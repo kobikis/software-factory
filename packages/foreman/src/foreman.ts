@@ -370,10 +370,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await askOwner(order, run, run.ticketId, event);
           return;
         }
-        const rounds = order.conversation.filter((message) => message.round).length;
-        await post(withRun({ ...order, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
+        // Holdout Scenarios written early are kept all the same, and never said.
+        const { order: asking, rest: preamble } = await holdout.keepScenarios(order, event.preamble ?? "");
+        const rounds = asking.conversation.filter((message) => message.round).length;
+        await post(withRun({ ...asking, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
           author: "PM",
-          text: event.preamble ?? "",
+          text: preamble,
           round: {
             number: rounds + 1,
             questions: event.questions.map(({ question, recommendedAnswer }, index) => ({

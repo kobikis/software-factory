@@ -58,6 +58,20 @@ describe("Holdout Scenarios", () => {
     expect(prompt).toContain("<holdout-scenarios>");
   });
 
+  it("are kept, and kept out of the conversation, even when the PM writes them before its last round of questions", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
+    if (!started.ok) throw new Error(started.error);
+
+    await ports.agentRunner.ask("run-1", [{ question: "Anything else?" }], `One more thing.\n${grillingEnd()}`);
+
+    const order = foreman.orders()[0]!;
+    expect(order.holdout?.scenarioCount).toBe(3);
+    expect(order.conversation.at(-1)!.text).toBe("One more thing.\nThat's everything I need to write the spec.");
+    for (const scenario of SCENARIOS) expect(JSON.stringify(order.conversation)).not.toContain(scenario);
+  });
+
   it("aren't kept unless there are 3 to 10, and still never reach the conversation", async () => {
     const { ports, order } = await grilledOrder(SCENARIOS.slice(0, 2));
 
