@@ -66,3 +66,11 @@ export interface SandboxResult {
   /** The captured Claude Code session, if Sandcastle reported it. */
   readonly sessionId?: string;
 }
+
+/**
+ * The sandbox refused to start the invocation for a reason a retry can't fix,
+ * e.g. an unsafe Target Repo clone. The runner fails the Run without a retry.
+ */
+export class SandboxRefused extends Error {
+  override readonly name = "SandboxRefused";
+}

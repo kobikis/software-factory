@@ -199,6 +199,8 @@ export type RunEvent =
       readonly reason: string;
       /** Set when the Run failed because the owner's plan hit its usage limit. */
       readonly planLimit?: PlanLimit;
+      /** `false` when a retry can't fix the failure, e.g. an unsafe Target Repo clone: the owner decides. */
+      readonly retry?: false;
     }
   | {
       /** The agent did something. It changes nothing about the Run; it feeds the Run's activity stream. */

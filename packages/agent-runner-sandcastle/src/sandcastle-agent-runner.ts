@@ -18,7 +18,7 @@ import {
   type StateStore,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
-import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
+import { SandboxRefused, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
@@ -271,6 +271,10 @@ export class SandcastleAgentRunner implements AgentRunner {
       failure = error;
     }
     if (run.state !== "Running") return;
+    if (failure instanceof SandboxRefused) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, retry: false });
+      return;
+    }
 
     const sessionId = transcript.sessionId ?? result?.sessionId ?? run.sessionId;
     if (sessionId !== undefined) run.sessionId = sessionId;
