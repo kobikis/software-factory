@@ -1,7 +1,7 @@
 import type { ForemanContext } from "./context.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView } from "./orders.ts";
-import type { FinishCheck, FinishCheckRequest, ForemanPorts, Tracker } from "./ports/index.ts";
+import type { FinishCheck, FinishCheckRequest, ForemanPorts, RepoHost, Tracker } from "./ports/index.ts";
 import { withActivity } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
 import { errorText, plural } from "./text.ts";
@@ -19,7 +19,8 @@ export type FinishCheckPlan =
 
 const NO_TEST_SECTION = `The Run Recipe (${ONBOARDING_FILES.runRecipe}) on the default branch has no Test section, so nothing checks the tests before the Implementer finishes. Add one (see the README's "Finish check").`;
 
-function timeLimit(seconds: number | undefined): string {
+/** " of 10 minutes", or nothing without a time limit. */
+export function timeLimit(seconds: number | undefined): string {
   if (seconds === undefined) return "";
   return ` of ${seconds % 60 === 0 ? plural(seconds / 60, "minute") : plural(seconds, "second")}`;
 }
@@ -37,6 +38,26 @@ export function describeFinishCheck(check: FinishCheck): string {
       return `Finish check failed: the repo's tests (\`${check.command ?? "the test command"}\`) still ${how}.${output}`;
     }
   }
+}
+
+/** The Target Repo's test command, or why there is none: its Run Recipe couldn't be read, or has no runnable Test section. */
+export type TestCommand =
+  | { readonly request: FinishCheckRequest; readonly unreadable?: undefined }
+  | { readonly request?: undefined; readonly unreadable?: string };
+
+/**
+ * The Target Repo's test command, from the Run Recipe's Test section on its
+ * default branch, so no branch's own changes can alter or disable it.
+ */
+export async function readTestCommand(repoHost: RepoHost, targetRepo: string): Promise<TestCommand> {
+  let recipe: string | undefined;
+  try {
+    recipe = await repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
+  } catch (error) {
+    return { unreadable: errorText(error) };
+  }
+  const request = recipe === undefined ? undefined : testCommand(recipe);
+  return request ? { request } : {};
 }
 
 /**
@@ -59,14 +80,10 @@ export function createFinishChecks(context: FinishChecksContext) {
   return {
     /** The finish check for an Implementer Run of the Order's Target Repo. */
     async plan(order: OrderView): Promise<FinishCheckPlan> {
-      let recipe: string | undefined;
-      try {
-        recipe = await context.ports.repoHost.readFile(order.targetRepo, ONBOARDING_FILES.runRecipe);
-      } catch (error) {
-        return { skipped: { outcome: "skipped", reason: `The Run Recipe couldn't be read: ${errorText(error)}` } };
-      }
-      const request = recipe === undefined ? undefined : testCommand(recipe);
-      return request ? { request } : { skipped: { outcome: "skipped", reason: NO_TEST_SECTION } };
+      const test = await readTestCommand(context.ports.repoHost, order.targetRepo);
+      if (test.request) return { request: test.request };
+      const reason = test.unreadable === undefined ? NO_TEST_SECTION : `The Run Recipe couldn't be read: ${test.unreadable}`;
+      return { skipped: { outcome: "skipped", reason } };
     },
 
     /** An Implementer Run started without a finish check: its activity and its Ticket say why. */

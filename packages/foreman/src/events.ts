@@ -22,6 +22,7 @@ export type ForemanEvent =
   | SupervisorIntervened
   | MessagePosted
   | InboxItemOpened
+  | InboxItemUpdated
   | InboxItemResolved
   | TicketStateChanged
   | CostUpdated
@@ -199,6 +200,11 @@ interface InboxEvent {
 /** Something new is waiting on the owner. */
 export interface InboxItemOpened extends InboxEvent {
   readonly type: "InboxItemOpened";
+}
+
+/** An open Inbox item changed while it waits, e.g. a merge Gate's local tests ended: `item` is its newer self. */
+export interface InboxItemUpdated extends InboxEvent {
+  readonly type: "InboxItemUpdated";
 }
 
 /** An Inbox item is no longer waiting: `item.resolution` says how it ended, on every Surface. */

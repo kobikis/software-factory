@@ -16,6 +16,8 @@ import {
   type RunHandle,
   type RunRequest,
   type StateStore,
+  type TestRunRequest,
+  type TestRunResult,
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
@@ -266,6 +268,35 @@ export class SandcastleAgentRunner implements AgentRunner {
     const tail = run.work?.tail;
     const testOutput = run.work?.testOutput;
     return { ...branch, ...(tail !== undefined && { outputTail: tail }), ...(testOutput !== undefined && { testOutput }) };
+  }
+
+  /**
+   * Runs the Target Repo's tests in a sandbox, in the background: no agent,
+   * so no tokens, and none of the factory's or the Run Recipe's secrets. The
+   * sandbox works on a throwaway branch cut from `request.branch`, so nothing
+   * lands on the branch under test.
+   */
+  async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    const play = async (): Promise<TestRunResult> => {
+      if (this.#sandbox.runCommand === undefined) return { outcome: "failed", error: "This sandbox can't run tests." };
+      try {
+        const ran = await this.#sandbox.runCommand({
+          targetRepo: request.targetRepo,
+          branch: `${request.branch.replace(/\/[^/]*$/, "")}/local-tests-${randomUUID().slice(0, 8)}`,
+          baseBranch: request.branch,
+          command: request.test.command,
+          timeoutSeconds: request.test.timeoutSeconds,
+        });
+        const output = ran.output === "" ? {} : { output: ran.output };
+        if (ran.timedOut === true) return { outcome: "failed", ...output, timedOut: true };
+        return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output };
+      } catch (error) {
+        return { outcome: "failed", error: error instanceof Error ? error.message : String(error) };
+      }
+    };
+    play()
+      .then(onResult)
+      .catch((error: unknown) => console.error(`The tests of ${request.targetRepo} could not report`, error));
   }
 
   /** Starts one agent turn in the background; the Run reports how it went. */

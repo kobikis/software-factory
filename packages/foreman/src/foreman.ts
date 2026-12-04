@@ -486,6 +486,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return resolution;
   }
 
+  /** An open item changed while it waits, e.g. its merge Gate's local tests ended: every Surface shows its newer self. */
+  async function updateInboxItem(item: InboxItem): Promise<void> {
+    if (!inbox.has(item.id)) return;
+    inbox.set(item.id, item);
+    const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
+    await emit({ type: "InboxItemUpdated", at: now(), item, ...(order && { order }) });
+  }
+
   const assistantTasks = createAssistantTasks({
     assistant: ports.assistant,
     now,
@@ -663,6 +671,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     later: (delayMs, task) => {
       ports.clock.setTimer(delayMs, () => serially(task));
     },
+    serially,
+    updateInboxItem,
     ticketFeedback: (order, comment) => budget.startWhenAllowed(order, () => startFeedbackTicketing(order, comment)),
     regrill: (order, comment) =>
       budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, { comment, spec: order.spec! }))),
@@ -1559,7 +1569,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    */
   async function takeNextStep(orderId: string): Promise<void> {
     const order = orders.get(orderId)!;
-    if (waitsOnOwner(orderId)) return;
+    // An open merge Gate waits on the owner, but a Local repo's local tests that were running must run again.
+    if (waitsOnOwner(orderId) && order.phase !== "MergeGate") return;
     switch (order.phase) {
       case "Intake":
         if (order.queued === undefined && !hasActiveRun(order)) await admit(order);

@@ -2,10 +2,10 @@ import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { AgentStreamEvent, RunOptions, RunResult } from "@ai-hero/sandcastle";
+import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { sandcastleSandbox } from "./index.ts";
-import type { AgentStreamEvent as RunnerStreamEvent, SandboxInvocation } from "./sandbox.ts";
+import type { AgentStreamEvent as RunnerStreamEvent, SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
 /** Sandcastle's `run()`, recorded instead of starting Docker. */
 function fakeRun(result: Partial<RunResult> = {}, stream: AgentStreamEvent[] = []) {
@@ -288,5 +288,78 @@ describe("sandcastleSandbox", () => {
     expect(asked).toEqual([{ cwd: "/repo", commits: ["a1", "b2"] }]);
     expect(result.changedFiles).toEqual(["infra/main.tf", "src/app.ts"]);
     expect((await sandbox.invoke(invocation())).changedFiles).toBeUndefined();
+  });
+});
+
+describe("sandcastleSandbox's commands", () => {
+  const COMMAND: SandboxCommand = {
+    targetRepo: "local/tools/offline",
+    branch: "factory/order-1/local-tests-abcd1234",
+    baseBranch: "factory/order-1/integration",
+    command: "npm ci && npm test",
+    timeoutSeconds: 600,
+  };
+
+  /** Sandcastle's `createSandbox()`, recorded instead of starting Docker; its `exec` answers with `result`. */
+  function fakeCreateSandbox(result: { exitCode: number; stdout: string } | Error) {
+    const created: CreateSandboxOptions[] = [];
+    const execs: string[] = [];
+    let closed = 0;
+    const createSandbox = async (options: CreateSandboxOptions) => {
+      created.push(options);
+      if (result instanceof Error) throw result;
+      return {
+        branch: options.branch,
+        worktreePath: "/repo/.sandcastle/worktrees/x",
+        exec: async (command: string) => (execs.push(command), { stderr: "", ...result }),
+        close: async () => (closed++, { preservedWorktreePath: "/repo/.sandcastle/worktrees/x" }),
+      } as unknown as SandcastleSandboxHandle;
+    };
+    return { createSandbox, created, execs, closed: () => closed };
+  }
+
+  it("runs the command with a time limit in a sandbox of the repo's image, with no secrets or mounts, on the throwaway branch", async () => {
+    const fake = fakeCreateSandbox({ exitCode: 0, stdout: "12 passed\n" });
+    const dockers: DockerOptions[] = [];
+    const discarded: unknown[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      imageName: "sandcastle:offline",
+      agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-123" },
+      createSandbox: fake.createSandbox,
+      docker: (options) => (dockers.push(options), docker(options)),
+      discardBranch: async (...args) => void discarded.push(args),
+    });
+
+    const result = await sandbox.runCommand!(COMMAND);
+
+    expect(result).toEqual({ exitCode: 0, output: "12 passed\n" });
+    expect(dockers).toEqual([{ imageName: "sandcastle:offline" }]);
+    expect(fake.created[0]).toMatchObject({ cwd: "/repo", branch: COMMAND.branch, baseBranch: COMMAND.baseBranch });
+    expect(fake.execs).toEqual([`timeout --kill-after=10 600 sh -c 'npm ci && npm test' 2>&1`]);
+    expect(JSON.stringify(fake.created)).not.toContain("oauth-token-123");
+    expect(fake.closed()).toBe(1);
+    expect(discarded).toEqual([["/repo", COMMAND.branch, "/repo/.sandcastle/worktrees/x"]]);
+  });
+
+  it("says a command killed at its time limit timed out, quoting it for the shell", async () => {
+    const fake = fakeCreateSandbox({ exitCode: 124, stdout: "still going" });
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", createSandbox: fake.createSandbox, discardBranch: async () => {} });
+
+    expect(await sandbox.runCommand!({ ...COMMAND, command: "it's slow" })).toEqual({ exitCode: 124, output: "still going", timedOut: true });
+    expect(fake.execs[0]).toBe(`timeout --kill-after=10 600 sh -c 'it'\\''s slow' 2>&1`);
+  });
+
+  it("fails as a setup failure when the sandbox can't start, and still removes the throwaway branch", async () => {
+    const fake = fakeCreateSandbox(new Error("no such image"));
+    const discarded: unknown[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      createSandbox: fake.createSandbox,
+      discardBranch: async (...args) => void discarded.push(args),
+    });
+
+    await expect(sandbox.runCommand!(COMMAND)).rejects.toThrow(/sandbox setup.*no such image/);
+    expect(discarded).toEqual([["/repo", COMMAND.branch, undefined]]);
   });
 });

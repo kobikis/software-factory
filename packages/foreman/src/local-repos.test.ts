@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, DEFAULT_RECONCILE_EVERY_MS, ONBOARDING_FILES, type ForemanEvent } from "./index.ts";
-import { cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryTracker } from "./fakes/index.ts";
+import { createForeman, DEFAULT_RECONCILE_EVERY_MS, ONBOARDING_FILES, type ForemanEvent, type MergeGateItem } from "./index.ts";
+import { CANNED_RUN_RECIPE, cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryTracker, ScriptedAgentRunner } from "./fakes/index.ts";
 
 /** The owner's repos folder, as FACTORY_LOCAL_REPOS_ROOT would name it. */
 const ROOT = "/Users/owner/PycharmProjects";
@@ -211,32 +211,32 @@ describe("Onboarding a brand-new Local repo through a Delivered branch", () => {
   });
 });
 
+async function toMergeGate(context: Factory) {
+  return toMergeGateFrom(context, await start(context, REPO));
+}
+
+/** Takes the started Order through grilling, the spec Gate, one Ticket and Verifying to its merge Gate. */
+async function toMergeGateFrom(context: Factory, orderId: string) {
+  const { ports, foreman } = context;
+  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, SPEC);
+  const specGate = foreman.inbox().find((item) => item.orderId === orderId && item.kind === "SpecGate")!;
+  await foreman.execute({ type: "ResolveInboxItem", itemId: specGate.id, decision: "approve", from: "ui" });
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, "```json\n" + JSON.stringify(TICKETS) + "\n```");
+  for (const ticket of order().tickets.filter((candidate) => candidate.state === "Running")) {
+    const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticket.id}`;
+    const sha = await ports.repo.commit(REPO, branch, `Work on ${ticket.title}`, { [`src/ticket-${ticket.id}.ts`]: "done\n" }, order().integrationBranch);
+    await ports.agentRunner.reportCost(ticket.runId!, cannedCost(0.5));
+    await ports.agentRunner.finishReviewed(ticket.runId!, `Built ${ticket.title}.`, { branch, commits: [sha] });
+  }
+  const verifier = lastRunOf(context, orderId);
+  expect(verifier.request.role).toBe("verifier");
+  await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+  return order;
+}
+
 describe("an Order on a hand-onboarded Local repo", () => {
-  async function toMergeGate(context: Factory) {
-    return toMergeGateFrom(context, await start(context, REPO));
-  }
-
-  /** Takes the started Order through grilling, the spec Gate, one Ticket and Verifying to its merge Gate. */
-  async function toMergeGateFrom(context: Factory, orderId: string) {
-    const { ports, foreman } = context;
-    const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
-    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
-    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, SPEC);
-    const specGate = foreman.inbox().find((item) => item.orderId === orderId && item.kind === "SpecGate")!;
-    await foreman.execute({ type: "ResolveInboxItem", itemId: specGate.id, decision: "approve", from: "ui" });
-    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, "```json\n" + JSON.stringify(TICKETS) + "\n```");
-    for (const ticket of order().tickets.filter((candidate) => candidate.state === "Running")) {
-      const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticket.id}`;
-      const sha = await ports.repo.commit(REPO, branch, `Work on ${ticket.title}`, { [`src/ticket-${ticket.id}.ts`]: "done\n" }, order().integrationBranch);
-      await ports.agentRunner.reportCost(ticket.runId!, cannedCost(0.5));
-      await ports.agentRunner.finishReviewed(ticket.runId!, `Built ${ticket.title}.`, { branch, commits: [sha] });
-    }
-    const verifier = lastRunOf(context, orderId);
-    expect(verifier.request.role).toBe("verifier");
-    await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
-    return order;
-  }
-
   it("keeps its spec and Tickets in the Local repo's own tracker", async () => {
     const context = factory();
 
@@ -263,13 +263,13 @@ describe("an Order on a hand-onboarded Local repo", () => {
         number: branch,
         delivered: { branch, mergeCommand: `git merge ${branch}`, stat: expect.stringContaining("src/ticket-") },
       },
-      checks: [],
+      checks: [{ name: "local tests", state: "pending" }],
     });
     expect(order().mergeGate?.pullRequest.number).toBe(branch);
     expect(order().conversation.map((message) => message.text)).toEqual(
       expect.arrayContaining([
         `Delivered the Integration Branch as branch ${branch} in ${ROOT}/tools/offline.`,
-        `The merge Gate is open: branch ${branch} has no Checks. Merge it yourself with \`git merge ${branch}\`, then press Done (or let the factory notice).`,
+        `The merge Gate is open: branch ${branch}, whose local tests are running. Merge it yourself with \`git merge ${branch}\`, then press Done (or let the factory notice).`,
       ]),
     );
     expect(context.ports.repoHost.pullRequests).toEqual([expect.objectContaining({ number: branch, branch: order().integrationBranch })]);
@@ -295,6 +295,7 @@ describe("an Order on a hand-onboarded Local repo", () => {
     const { foreman } = context;
     const order = await toMergeGate(context);
     const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await context.ports.agentRunner.finishTests({ outcome: "passed", output: "ok" });
 
     expect(await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId: order().id });
 
@@ -320,6 +321,7 @@ describe("an Order on a hand-onboarded Local repo", () => {
     // The Run Recipe on main has no Test section, so the Retro asks for one.
     ports.repoHost.writeFile(REPO, ONBOARDING_FILES.runRecipe, "# Run Recipe\n\n## Boot\n\n`npm run dev`\n");
     const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await ports.agentRunner.finishTests({ outcome: "passed", output: "ok" });
     await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
     const retro = lastRunOf(context, order().id);
     await ports.agentRunner.finish(retro.runId, "## Retro\n\nFine.\n\n<test-command>npm ci && npm test</test-command>");
@@ -379,5 +381,127 @@ describe("an Order on a hand-onboarded Local repo", () => {
     expect(page).toMatch(/^# local\/tools\/offline\n/);
     expect(page).toContain("Add a dark mode toggle");
     expect(page).not.toContain("github.com");
+  });
+});
+
+describe("the merge Gate's local tests on a Local repo", () => {
+  const PENDING = { name: "local tests", state: "pending" };
+  const gateOf = ({ foreman }: Factory, orderId?: string) =>
+    foreman.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate" && (orderId === undefined || item.orderId === orderId));
+  const done = (context: Factory) =>
+    context.foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context)!.id, decision: "approve", from: "ui" });
+
+  it("runs the Run Recipe's Test command in a sandbox on the Integration Branch, with no credentials, and shows it pending", async () => {
+    const context = factory();
+
+    const order = await toMergeGate(context);
+
+    expect(context.ports.agentRunner.testRuns.map((run) => run.request)).toEqual([
+      { orderId: order().id, targetRepo: REPO, branch: order().integrationBranch, test: { command: "npm ci && npm test", timeoutSeconds: 600 } },
+    ]);
+    expect(gateOf(context)).toMatchObject({ checks: [PENDING] });
+    expect(order().mergeGate?.checks).toEqual([PENDING]);
+  });
+
+  it("shows them passed, with their output, on the open item and the Order, and then Done moves the Order on", async () => {
+    const context = factory();
+    const order = await toMergeGate(context);
+
+    await context.ports.agentRunner.finishTests({ outcome: "passed", output: "12 tests passed" });
+
+    const passed = { name: "local tests", state: "passed", output: "12 tests passed" };
+    expect(gateOf(context)?.checks).toEqual([passed]);
+    expect(order().mergeGate?.checks).toEqual([passed]);
+    expect(context.events.filter((event) => event.type === "InboxItemUpdated")).toEqual([
+      expect.objectContaining({ item: expect.objectContaining({ id: gateOf(context)!.id, checks: [passed] }), order: expect.objectContaining({ id: order().id }) }),
+    ]);
+    expect(order().conversation.at(-1)?.text).toBe("The local tests (`npm ci && npm test`) pass on the Integration Branch.");
+    expect(await done(context)).toEqual({ ok: true, orderId: order().id });
+    expect(order().phase).toBe("Retro");
+  });
+
+  it("blocks Done while they are still running, saying so", async () => {
+    const context = factory();
+    const order = await toMergeGate(context);
+
+    expect(await done(context)).toEqual({ ok: false, error: expect.stringContaining("still running") });
+    expect(order().phase).toBe("MergeGate");
+  });
+
+  it("shows them failed with the end of their output, and blocks Done with the reason", async () => {
+    const context = factory();
+    const order = await toMergeGate(context);
+    const output = `${"x".repeat(10_000)}\n1 test failed: header toggle`;
+
+    await context.ports.agentRunner.finishTests({ outcome: "failed", output });
+
+    const reason = "The local tests (`npm ci && npm test`) fail on the Integration Branch.";
+    const check = gateOf(context)!.checks[0]!;
+    expect(check).toMatchObject({ name: "local tests", state: "failed", reason });
+    expect(check.output!.length).toBeLessThanOrEqual(4000);
+    expect(check.output).toMatch(/1 test failed: header toggle$/);
+    expect(order().conversation.at(-1)?.text).toContain(reason);
+    expect(await done(context)).toEqual({ ok: false, error: expect.stringContaining(reason) });
+    expect(order().phase).toBe("MergeGate");
+    expect(gateOf(context)).toBeDefined();
+  });
+
+  it("counts tests past their time limit as failed", async () => {
+    const context = factory();
+    await toMergeGate(context);
+
+    await context.ports.agentRunner.finishTests({ outcome: "failed", output: "waiting…", timedOut: true });
+
+    expect(gateOf(context)?.checks).toEqual([
+      expect.objectContaining({
+        state: "failed",
+        reason: "The local tests (`npm ci && npm test`) ran past their time limit of 10 minutes on the Integration Branch.",
+      }),
+    ]);
+  });
+
+  it("shows them failed, running nothing, when the Run Recipe has no Test section", async () => {
+    const context = factory();
+    context.ports.repoHost.writeFile(REPO, ONBOARDING_FILES.runRecipe, CANNED_RUN_RECIPE.slice(0, CANNED_RUN_RECIPE.indexOf("## Test")));
+    const order = await toMergeGate(context);
+
+    expect(context.ports.agentRunner.testRuns).toEqual([]);
+    const reason = expect.stringContaining("has no Test section");
+    expect(gateOf(context)?.checks).toEqual([{ name: "local tests", state: "failed", reason }]);
+    expect(await done(context)).toEqual({ ok: false, error: reason });
+    expect(order().phase).toBe("MergeGate");
+  });
+
+  it("runs them again when a new commit lands on the Integration Branch, ignoring the earlier run's result", async () => {
+    const context = factory();
+    const { ports } = context;
+    const first = await toMergeGate(context);
+    const second = await toMergeGate(context);
+    expect(ports.agentRunner.testRuns).toHaveLength(2);
+
+    // The owner merges the first Order's branch: main moves, and the second Order merges it into its Integration Branch.
+    ports.repoHost.ownerMerges(REPO, `factory/order-${first().id.slice(0, 8)}`);
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+
+    expect(ports.agentRunner.testRuns).toHaveLength(3);
+    expect(ports.agentRunner.testRuns[2]!.request).toMatchObject({ orderId: second().id, branch: second().integrationBranch });
+    expect(gateOf(context, second().id)?.checks).toEqual([PENDING]);
+    await ports.agentRunner.finishTests({ outcome: "failed", output: "stale" }, 1);
+    expect(gateOf(context, second().id)?.checks).toEqual([PENDING]);
+    await ports.agentRunner.finishTests({ outcome: "passed", output: "fresh" }, 2);
+    expect(gateOf(context, second().id)?.checks).toEqual([{ name: "local tests", state: "passed", output: "fresh" }]);
+  });
+
+  it("runs tests still pending again after the factory restarts", async () => {
+    const context = factory();
+    const order = await toMergeGate(context);
+    const runner = new ScriptedAgentRunner({ runIdPrefix: "after" });
+
+    const again = createForeman({ ...context.ports, agentRunner: runner, clock: new FakeClock(context.ports.clock.now()), trackerFor: () => context.localTracker });
+    await again.ready();
+
+    expect(runner.testRuns.map((run) => run.request.orderId)).toEqual([order().id]);
+    await runner.finishTests({ outcome: "passed", output: "ok" });
+    expect(again.inbox().find((item) => item.kind === "MergeGate")).toMatchObject({ checks: [{ state: "passed" }] });
   });
 });

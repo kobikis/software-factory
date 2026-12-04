@@ -1,5 +1,5 @@
 import { createForeman, DEFAULT_RECONCILE_EVERY_MS, ONBOARDING_FILES } from "@software-factory/foreman";
-import { createFakePorts } from "@software-factory/foreman/fakes";
+import { cannedVerdict, createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeSlack } from "./fakes.ts";
 import { APPROVE_ACTION } from "./render.ts";
@@ -85,5 +85,75 @@ describe("a Delivered branch's Inbox item in Slack", () => {
     await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
 
     await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Merged by you*, seen by the factory."));
+  });
+});
+
+const SCENARIOS = [
+  "A visitor who picks dark mode still has it after reloading the page.",
+  "A visitor whose system prefers dark colours gets dark mode on the first visit.",
+  "Switching themes never loses text typed into an open form.",
+];
+
+/** An onboarded Local repo's Order, started in Slack, at its merge Gate with its local tests running. */
+async function atLocalMergeGate() {
+  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: ROOT });
+  ports.localRepos.add(`${ROOT}/notes`, REPO);
+  const foreman = createForeman(ports);
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+  await slack.receive({
+    type: "event_callback",
+    team_id: "T1",
+    api_app_id: "A1",
+    event_id: "Ev1",
+    event_time: 1_700_000_000,
+    event: {
+      type: "app_mention",
+      user: "UOWNER",
+      text: `<@${slack.botUserId}> Add a dark mode toggle repo:${REPO}`,
+      ts: THREAD.threadTs,
+      event_ts: THREAD.threadTs,
+      channel: THREAD.channel,
+    },
+  });
+  const tickets = [{ key: "T1", title: "Header toggle", body: "A toggle.", roles: ["frontend"], blockedBy: [] }];
+  await ports.agentRunner.finish("run-1", `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+  await ports.agentRunner.finish("run-2", "# Dark mode toggle\n\nA toggle.");
+  await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+  await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
+  const order = foreman.orders()[0]!;
+  const branch = `factory/order-${order.id.slice(0, 8)}/ticket-${order.tickets[0]!.id}`;
+  const sha = await ports.repo.commit(REPO, branch, "Toggle", { "src/toggle.ts": "done\n" }, order.integrationBranch);
+  await ports.agentRunner.finishReviewed(order.tickets[0]!.runId!, "Built it.", { branch, commits: [sha] });
+  const verifier = ports.agentRunner.runs.at(-1)!;
+  await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+  const item = foreman.inbox().find((candidate) => candidate.kind === "MergeGate")!;
+  const gateMessage = () => slack.messages().find((message) => message.text.startsWith("*Inbox:* Merge Dark mode toggle"));
+  await vi.waitFor(() => expect(gateMessage()).toBeDefined());
+  return { ports, foreman, slack, item, gateMessage };
+}
+
+describe("a Local repo's merge Gate in Slack", () => {
+  it("shows its local tests pending, then updates the same message with their result and output", async () => {
+    const { ports, gateMessage } = await atLocalMergeGate();
+    expect(JSON.stringify(gateMessage()!.blocks)).toContain("local tests: pending");
+
+    await ports.agentRunner.finishTests({ outcome: "failed", output: "FAIL src/toggle.test.ts\n1 failed" });
+
+    await vi.waitFor(() => expect(JSON.stringify(gateMessage()!.blocks)).toContain("local tests: failed"));
+    const blocks = JSON.stringify(gateMessage()!.blocks);
+    expect(blocks).toContain("The local tests (`npm ci &amp;&amp; npm test`) fail on the Integration Branch.");
+    expect(blocks).toContain("FAIL src/toggle.test.ts");
+  });
+
+  it("refuses Done while the local tests fail, saying why in the thread", async () => {
+    const { ports, foreman, slack, item, gateMessage } = await atLocalMergeGate();
+    await ports.agentRunner.finishTests({ outcome: "failed", output: "1 failed" });
+
+    await slack.receive(click(APPROVE_ACTION, item.id, gateMessage()!.ts));
+
+    await vi.waitFor(() =>
+      expect(slack.messages().some((message) => message.text.includes("Done is blocked until they pass"))).toBe(true),
+    );
+    expect(foreman.orders()[0]?.phase).toBe("MergeGate");
   });
 });

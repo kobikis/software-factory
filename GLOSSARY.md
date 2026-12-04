@@ -21,7 +21,7 @@ One agent working one Ticket (or one Order phase) in its own isolated workspace,
 _Avoid_: Job, session, execution, build
 
 **Check**:
-An automated verification result on code, such as CI.
+An automated verification result on code, such as CI. A Local repo has no CI, so its merge Gate's one Check is `local tests`: the Run Recipe's Test command, run by the factory in a sandbox on the Integration Branch.
 _Avoid_: Build, pipeline
 
 **Gate**:

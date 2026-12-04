@@ -58,6 +58,7 @@ export function useForemanOrders(): {
       const { order } = event;
       if (order) setOrders((current) => upsert(current, order));
       if (event.type === "InboxItemOpened") setInbox((current) => [...current.filter((item) => item.id !== event.item.id), event.item]);
+      if (event.type === "InboxItemUpdated") setInbox((current) => current.map((item) => (item.id === event.item.id ? event.item : item)));
       if (event.type === "InboxItemResolved") setInbox((current) => current.filter((item) => item.id !== event.item.id));
       if (event.type === "CostUpdated") setCosts(event.report);
       if (event.type === "SettingsChanged") setSettings(event.settings);

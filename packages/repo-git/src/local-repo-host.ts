@@ -188,7 +188,10 @@ export class LocalRepoHost implements RepoHost {
     return (await run(folder, ["merge-base", "--is-ancestor", sha, `refs/heads/${defaultBranch}`])).code === 0;
   }
 
-  /** A Local repo's merge Gate check will come from its Run Recipe; until then it has none. */
+  /**
+   * A Local repo has no host CI. Its merge Gate's one Check, `local tests`, is
+   * run by the Foreman itself through the agent runner (see local-tests.ts).
+   */
   async checks(_targetRepo: string, _number: string): Promise<readonly Check[]> {
     return [];
   }

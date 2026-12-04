@@ -5,16 +5,27 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import {
   claudeCode,
+  createSandbox as sandcastleCreateSandbox,
   run as sandcastleRun,
   type AgentProvider,
+  type CreateSandboxOptions,
   type RunOptions,
   type RunResult,
+  type Sandbox as SandcastleSandboxHandle,
   type SandboxProvider,
 } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR } from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
-import { SandboxRefused, SandboxSetupFailed, type BranchWork, type Sandbox, type SandboxInvocation } from "./sandbox.ts";
+import {
+  SandboxRefused,
+  SandboxSetupFailed,
+  type BranchWork,
+  type Sandbox,
+  type SandboxCommand,
+  type SandboxCommandResult,
+  type SandboxInvocation,
+} from "./sandbox.ts";
 
 export interface SandcastleSandboxOptions {
   /** The host clone of a Target Repo (`owner/name`). Sandcastle makes each Run's worktree from it. */
@@ -43,14 +54,41 @@ export interface SandcastleSandboxOptions {
   readonly git?: (cwd: string, args: readonly string[]) => Promise<string>;
   /** Locks on each clone's worktrees. Default: the process's own `CLONE_LOCKS`, shared by every sandbox. */
   readonly locks?: CloneLocks;
+  /** Sandcastle's `createSandbox()`, for commands; tests stand in a recording one. */
+  readonly createSandbox?: (options: CreateSandboxOptions) => Promise<SandcastleSandboxHandle>;
+  /**
+   * Removes a command's throwaway branch from the host clone at `cwd`, and
+   * its worktree if Sandcastle kept it. Default: `git worktree remove --force`
+   * and `git branch -D`.
+   */
+  readonly discardBranch?: (cwd: string, branch: string, worktree: string | undefined) => Promise<void>;
 }
 
 /** The most of a Run's diff the Supervisor is ever handed; its own budget trims it further. */
 export const MAX_INSPECTED_DIFF = 200_000;
 
+/** The most of a command's output kept: its end. */
+export const MAX_COMMAND_OUTPUT = 64_000;
+
+/** The exit status of `timeout` when it stopped the command at its limit. */
+const TIMED_OUT = 124;
+
 async function hostGit(cwd: string, args: readonly string[]): Promise<string> {
   const { stdout } = await promisify(execFile)("git", [...args], { cwd, maxBuffer: 8 * MAX_INSPECTED_DIFF });
   return stdout;
+}
+
+/** Removes a command's throwaway worktree (if kept) and branch from the host clone; whatever is already gone is fine. */
+async function discardHostBranch(cwd: string, branch: string, worktree: string | undefined): Promise<void> {
+  const git = (args: readonly string[]) => promisify(execFile)("git", [...args], { cwd }).catch(() => undefined);
+  if (worktree !== undefined) await git(["worktree", "remove", "--force", worktree]);
+  await git(["worktree", "prune"]);
+  await git(["branch", "-D", branch]);
+}
+
+/** `text` as one single-quoted word for `sh`. */
+function shellQuote(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
 }
 
 /**
@@ -152,7 +190,52 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     async inspect(work) {
       return inspectBranch(options.git ?? hostGit, await options.repoDir(work.targetRepo), work);
     },
+    async runCommand(command) {
+      const cwd = await options.repoDir(command.targetRepo);
+      await refuseSandcastleEnvFile(cwd);
+      return runCommandIn(command, cwd);
+    },
   };
+
+  /**
+   * One command in a sandbox of the repo's image, with no agent and none of
+   * the factory's or a Run's secrets: `exec` gets no environment, and the
+   * sandbox no mounts. Its worktree is on a throwaway branch, removed after.
+   */
+  async function runCommandIn(command: SandboxCommand, cwd: string): Promise<SandboxCommandResult> {
+    const sandbox = dockerProvider({ ...(options.imageName !== undefined && { imageName: options.imageName }) });
+    const lock = cloneLock(locks, cwd);
+    await lock.take();
+    let preserved: string | undefined;
+    try {
+      let handle: SandcastleSandboxHandle;
+      try {
+        handle = await (options.createSandbox ?? sandcastleCreateSandbox)({
+          branch: command.branch,
+          baseBranch: command.baseBranch,
+          sandbox: holdingCloneLock(sandbox, lock),
+          cwd,
+        });
+      } catch (error) {
+        throw new SandboxSetupFailed(`The command failed during sandbox setup: ${messageOf(error)}`, { cause: error });
+      }
+      try {
+        const limit = Math.max(1, Math.round(command.timeoutSeconds));
+        const ran = await handle.exec(`timeout --kill-after=10 ${limit} sh -c ${shellQuote(command.command)} 2>&1`);
+        const output = `${ran.stdout}${ran.stderr}`.slice(-MAX_COMMAND_OUTPUT);
+        return { exitCode: ran.exitCode, output, ...(ran.exitCode === TIMED_OUT && { timedOut: true }) };
+      } finally {
+        preserved = (await handle.close()).preservedWorktreePath;
+      }
+    } finally {
+      await lock.take();
+      try {
+        await (options.discardBranch ?? discardHostBranch)(cwd, command.branch, preserved);
+      } finally {
+        lock.release();
+      }
+    }
+  }
 
   async function turn(invocation: SandboxInvocation, cwd: string, secretsFolder: string | undefined) {
     const env = {

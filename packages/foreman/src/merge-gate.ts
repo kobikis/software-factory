@@ -3,9 +3,11 @@ import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
 import { isDelivered, orderDeliveredBranch, pullRequestName } from "./delivered-branches.ts";
 import { isLocalRepo } from "./target-repos.ts";
-import { MERGE_GATE_RETURNS, type MergeGateItem } from "./inbox.ts";
+import { readTestCommand } from "./finish-checks.ts";
+import { MERGE_GATE_RETURNS, type InboxItem, type MergeGateItem } from "./inbox.ts";
+import { localTestsBlock, localTestsCheck, localTestsPhrase, localTestsText, PENDING_LOCAL_TESTS, unrunnableLocalTests } from "./local-tests.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
-import type { Check, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
+import type { Check, FinishCheckRequest, ForemanPorts, RepoPullRequest, TestRunResult } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 import { errorText, plural, usd } from "./text.ts";
 
@@ -19,6 +21,10 @@ export interface MergeGateDeps extends Pick<ForemanContext, "now" | "save" | "em
   reconcile(): Promise<void>;
   /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
   later(delayMs: number, task: () => Promise<void>): void;
+  /** Runs `task` in turn with the Foreman's commands and Run events. */
+  serially(task: () => Promise<void>): Promise<void>;
+  /** Replaces an open Inbox item with `item`, its newer self, on every Surface. */
+  updateInboxItem(item: InboxItem): Promise<void>;
   /** Back to Building by way of Ticketing: a PM Run cuts the owner's comment into more Tickets for the Order. */
   ticketFeedback(order: OrderView, comment: string): Promise<void>;
   /** Back to Grilling with the owner's comment, so the spec Gate runs again. */
@@ -164,10 +170,75 @@ export function createMergeGate(deps: MergeGateDeps) {
       await sayOnce(orderId, `Couldn't ${what}: ${errorText(error)}`);
       return;
     }
+    if (isDelivered(pullRequest)) {
+      await delivered(orderId, generation, pullRequest, brought);
+      return;
+    }
     const pushed = withGate(deps.current(orderId), { pullRequest, checks: [], checking: true });
     await deps.post(pushed, { author: "Factory", text: deliveryLead(order, pullRequest, brought) });
     startedChecking.set(orderId, ports.clock.now().getTime());
     await readChecks(orderId, generation);
+  }
+
+  /**
+   * A Local repo's Integration Branch is delivered: the Gate opens at once,
+   * its one Check, the local tests, pending while the agent runner runs them.
+   */
+  async function delivered(orderId: string, generation: number, pullRequest: RepoPullRequest, brought: number): Promise<void> {
+    const order = deps.current(orderId);
+    const test = await readTestCommand(ports.repoHost, order.targetRepo);
+    const checks = [test.request ? PENDING_LOCAL_TESTS : unrunnableLocalTests(test)];
+    const gated = withGate(deps.current(orderId), { pullRequest, checks, checking: false });
+    await open(await deps.post(gated, { author: "Factory", text: deliveryLead(order, pullRequest, brought) }));
+    if (test.request) await runLocalTests(orderId, generation, test.request);
+  }
+
+  /**
+   * Has the agent runner run the Run Recipe's Test command on the Integration
+   * Branch, in a sandbox with no credentials. Only the result of the Gate's
+   * latest preparation counts: a new commit prepares it afresh.
+   */
+  async function runLocalTests(orderId: string, generation: number, test: FinishCheckRequest): Promise<void> {
+    const order = deps.current(orderId);
+    const ended = (result: TestRunResult) => localTestsEnded(orderId, generation, test, result);
+    try {
+      await ports.agentRunner.runTests(
+        { orderId, targetRepo: order.targetRepo, branch: order.integrationBranch!, test },
+        (result) => deps.serially(() => ended(result)),
+      );
+    } catch (error) {
+      await ended({ outcome: "failed", error: errorText(error) });
+    }
+  }
+
+  /** The local tests ended: the Order's Gate and its open item show how, with the end of their output. */
+  async function localTestsEnded(orderId: string, generation: number, test: FinishCheckRequest, result: TestRunResult): Promise<void> {
+    const order = deps.current(orderId);
+    if (generations.get(orderId) !== generation || order.phase !== "MergeGate" || !order.mergeGate) return;
+    const check = localTestsCheck(test, result);
+    const updated = withGate(order, { ...order.mergeGate, checks: [check] });
+    const item = openItemOf(orderId);
+    if (item) await deps.updateInboxItem({ ...item, checks: [check] });
+    await deps.post(updated, { author: "Factory", text: localTestsText(test, check) });
+  }
+
+  /** After a restart, local tests that were running died with the runner: they run again. */
+  async function rerunLocalTests(orderId: string, item: MergeGateItem): Promise<void> {
+    const generation = (generations.get(orderId) ?? 0) + 1;
+    generations.set(orderId, generation);
+    const test = await readTestCommand(ports.repoHost, deps.current(orderId).targetRepo);
+    if (test.request) {
+      await runLocalTests(orderId, generation, test.request);
+      return;
+    }
+    const check = unrunnableLocalTests(test);
+    const order = deps.current(orderId);
+    withGate(order, { ...order.mergeGate!, checks: [check] });
+    await deps.updateInboxItem({ ...item, checks: [check] });
+  }
+
+  function openItemOf(orderId: string): MergeGateItem | undefined {
+    return deps.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate" && item.orderId === orderId);
   }
 
   /** Reads the PR's Checks; while any is pending, reads them again later. Opens the Gate once they are done. */
@@ -195,13 +266,10 @@ export function createMergeGate(deps: MergeGateDeps) {
   /** The Gate opens in the Inbox with everything the owner decides on. */
   async function open(order: OrderView): Promise<void> {
     const { pullRequest, checks } = order.mergeGate!;
-    const how = isDelivered(pullRequest)
-      ? ` Merge it yourself with \`${pullRequest.delivered.mergeCommand}\`, then press Done (or let the factory notice).`
-      : "";
-    const told = await deps.post(order, {
-      author: "Factory",
-      text: `The merge Gate is open: ${pullRequestName(pullRequest)} has ${checksSummary(checks)}.${how}`,
-    });
+    const text = isDelivered(pullRequest)
+      ? `The merge Gate is open: ${pullRequestName(pullRequest)}, ${localTestsPhrase(checks)}. Merge it yourself with \`${pullRequest.delivered.mergeCommand}\`, then press Done (or let the factory notice).`
+      : `The merge Gate is open: ${pullRequestName(pullRequest)} has ${checksSummary(checks)}.`;
+    const told = await deps.post(order, { author: "Factory", text });
     await deps.openInboxItem({
       kind: "MergeGate",
       orderId: told.id,
@@ -254,7 +322,12 @@ export function createMergeGate(deps: MergeGateDeps) {
    */
   async function resolve(item: MergeGateItem, command: ResolveInboxItem): Promise<CommandResult> {
     const order = deps.current(item.orderId);
-    if (command.decision === "approve") return approved(item, command.from);
+    if (command.decision === "approve") {
+      // A Local repo's Done waits for its local tests to pass, as a failed GitHub Check keeps a PR from merging.
+      const blocked = isDelivered(item.pullRequest) ? localTestsBlock(item.checks) : undefined;
+      if (blocked !== undefined) return { ok: false, error: blocked };
+      return approved(item, command.from);
+    }
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (comment === "") return { ok: false, error: "Rejecting needs a comment saying what to change." };
     const backTo = MERGE_GATE_RETURNS.find((choice) => choice === command.backTo);
@@ -341,7 +414,11 @@ export function createMergeGate(deps: MergeGateDeps) {
   async function recover(orderId: string): Promise<void> {
     const order = deps.current(orderId);
     if (order.phase !== "MergeGate") return;
-    if (deps.inbox().some((item) => item.kind === "MergeGate" && item.orderId === orderId)) return;
+    const item = openItemOf(orderId);
+    if (item) {
+      if (isDelivered(item.pullRequest) && item.checks.some((check) => check.state === "pending")) await rerunLocalTests(orderId, item);
+      return;
+    }
     if (!order.mergeGate?.checking) {
       await prepare(orderId);
       return;

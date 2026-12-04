@@ -14,6 +14,35 @@ export interface Sandbox {
    * the runner reports no changed files or diff.
    */
   inspect?(work: { readonly targetRepo: string; readonly branch: string; readonly baseBranch?: string }): Promise<BranchWork>;
+  /**
+   * Runs one shell command, not an agent, in a sandbox of the Target Repo's
+   * image on `branch`, a throwaway branch cut from `baseBranch`, and then
+   * removes that branch and its worktree. The sandbox gets no secrets and no
+   * mounts. Resolves with how the command ended; rejects when the sandbox
+   * couldn't run it. Without it, the runner can't run tests.
+   */
+  runCommand?(command: SandboxCommand): Promise<SandboxCommandResult>;
+}
+
+/** A shell command to run in a sandbox, such as a Target Repo's tests. */
+export interface SandboxCommand {
+  readonly targetRepo: string;
+  /** The throwaway branch the sandbox's worktree is on. */
+  readonly branch: string;
+  /** Where `branch` is cut from: the branch under test. */
+  readonly baseBranch: string;
+  /** Run with `sh -c` from the repo's root. */
+  readonly command: string;
+  /** Past this, the command is killed. */
+  readonly timeoutSeconds: number;
+}
+
+export interface SandboxCommandResult {
+  readonly exitCode: number;
+  /** Its stdout and stderr, interleaved, maybe only their end. */
+  readonly output: string;
+  /** It was killed at its time limit. */
+  readonly timedOut?: boolean;
 }
 
 /** A Run's branch's changes so far. */

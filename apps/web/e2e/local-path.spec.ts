@@ -89,6 +89,11 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   const gate = items.filter({ hasText: "Merge Gate" });
   await expect(gate.getByTestId("merge-command")).toHaveText(`git merge ${branch}`);
   await expect(gate.getByTestId("delivered-stat")).toContainText("tickets/");
+  // Its one Check is the Run Recipe's Test command, run on the Integration Branch; Done waits for it to pass.
+  await expect(gate.getByTestId("checks")).toContainText("local tests: passed");
+  await expect(gate.getByTestId("check-output")).toContainText("12 passed");
+  await expect(page.getByTestId("checks")).toContainText("local tests: passed");
+  await expect(page.getByRole("list", { name: "Conversation" })).toContainText("pass on the Integration Branch.");
   await gate.getByRole("button", { name: "Done" }).click();
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText(`Branch ${branch} is merged into main.`);
   await expect(page.getByTestId("order-phase")).toHaveText("Closed", { timeout: 20_000 });

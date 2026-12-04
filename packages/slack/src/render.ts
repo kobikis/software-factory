@@ -313,6 +313,7 @@ function mergeGateDetail(item: MergeGateItem): string {
     checks.length === 0
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
+    ...checks.flatMap((check) => (check.reason ? [`_${escapeMrkdwn(check.name)}:_ ${escapeMrkdwn(check.reason)}`] : [])),
     `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.`,
     ...(holdout.boot
       ? [`*${holdout.boot.passed ? "Booted" : "Didn't boot"}* from the Run Recipe: ${escapeMrkdwn(holdout.boot.evidence)}`]
@@ -360,10 +361,21 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
       section(headline),
       section(inboxDetail(item)),
       ...(isDeliveredItem(item) && item.pullRequest.delivered ? deliveredBlocks(item.pullRequest.delivered) : []),
+      ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       section(`_${prompt}_`),
       buttons,
     ],
   };
+}
+
+/** The end of each Check's output, for a Check the factory ran itself (a Local repo's local tests). */
+function checkOutputBlocks(checks: MergeGateItem["checks"]): SlackBlock[] {
+  return checks.flatMap((check) => {
+    if (!check.output) return [];
+    const limit = SECTION_LIMIT - 60;
+    const tail = check.output.length > limit ? `…${check.output.slice(-limit)}` : check.output;
+    return [section(`*${escapeMrkdwn(check.name)} output:*\n\`\`\`${tail}\`\`\``)];
+  });
 }
 
 /** A Delivered branch as the owner merges it: where it is, the exact command, then its diff stat and as much of the patch as fits. */

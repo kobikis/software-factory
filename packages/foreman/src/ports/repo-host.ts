@@ -109,6 +109,10 @@ export interface Check {
   readonly state: CheckState;
   /** Where its details are, when the host says. */
   readonly url?: string;
+  /** The end of what it printed, when the factory ran it itself (a Local repo's `local tests`). */
+  readonly output?: string;
+  /** Why it failed, in a sentence, when the factory ran it itself or couldn't run it. */
+  readonly reason?: string;
 }
 
 export type CheckState = "pending" | "passed" | "failed";

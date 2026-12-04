@@ -38,6 +38,8 @@ import type {
   RepoDocs,
   Repo,
   RepoHost,
+  TestRunRequest,
+  TestRunResult,
   RepoPullRequest,
   ReattachedRun,
   ResumedTurn,
@@ -980,6 +982,19 @@ export class ScriptedAgentRunner implements AgentRunner {
   restart(): void {
     for (const run of this.#runs.values()) if (run.state === "Running") run.state = "Lost";
   }
+  /** Every test run asked for, in order; each stays running until a test ends it with `finishTests`. */
+  readonly testRuns: { readonly request: TestRunRequest; ended: boolean; readonly onResult: (result: TestRunResult) => Promise<void> }[] = [];
+  async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    this.testRuns.push({ request, ended: false, onResult });
+  }
+  /** The test run (the latest, by default) ends with `result`; resolves once the Foreman has handled it. */
+  finishTests(result: TestRunResult, index = this.testRuns.length - 1): Promise<void> {
+    const run = this.testRuns[index];
+    if (run === undefined) throw new Error(`No test run ${index}`);
+    if (run.ended) throw new Error(`Test run ${index} already ended`);
+    run.ended = true;
+    return run.onResult(result);
+  }
   /** What the Run is doing now. */
   state(runId: string): FakeRunState {
     return this.#require(runId).state;
@@ -1211,6 +1226,9 @@ export const CANNED_RUN_RECIPE = [
   "",
 ].join("\n");
 
+/** What canned tests print when they pass. */
+export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 passed (12)";
+
 /** What the canned Onboarding Run says it did. */
 export const CANNED_ONBOARDING_SUMMARY =
   "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
@@ -1264,7 +1282,8 @@ export interface CannedAgentRunnerOptions {
  * a canned Question then asks it; an Onboarding Run finishes with one commit
  * on its own branch; every Implementer Run commits one change on its own
  * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
- * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
+ * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts,
+ * and every test run (a Local repo's merge Gate check) passes as long after it starts.
  * A Verifier Run keeps a boot log and a script and a screenshot per scenario
  * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. A
  * Retro Run proposes CANNED_RETRO_LESSONS at once and finishes with
@@ -1368,6 +1387,14 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       this.#next(runId);
     }
     return handle;
+  }
+  /** Canned tests pass, `reviewRunMs` after they start. */
+  override async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    await super.runTests(request, onResult);
+    const index = this.testRuns.length - 1;
+    setTimeout(() => {
+      this.finishTests({ outcome: "passed", output: CANNED_TEST_OUTPUT }, index).catch((error: unknown) => console.error("Canned tests failed to report", error));
+    }, this.#reviewRunMs);
   }
   override async resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void> {
     await super.resumeRun(runId, reply, turn);
