@@ -16,7 +16,7 @@ async function orderWithDossier(page: Page, request: string) {
   await expect(conversation.nth(2)).toContainText("Grilling round 2");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
   await page.goto("/inbox");
   await (await openInboxItem(page, request)).getByRole("button", { name: "Approve" }).click();
   await expect(inboxRows(page, request)).toHaveCount(0);

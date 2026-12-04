@@ -13,8 +13,9 @@ import { testCommand, testSection, withTestSection } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { errorText, plural, usd } from "./text.ts";
 
-/** The Role a Retro Run applies. It runs on the PM's model. */
-export const RETRO_ROLE = "retro";
+import { RETRO_ROLE } from "./phase-roles.ts";
+
+export { RETRO_ROLE };
 
 /** The files a repo lesson goes to when it names none: the repo's agent instructions, the first that exists. */
 export const AGENT_INSTRUCTIONS = ["CLAUDE.md", "AGENTS.md"] as const;

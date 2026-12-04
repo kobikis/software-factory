@@ -18,14 +18,14 @@ async function orderAtMergeGate(page: Page, inbox: Page, request: string, target
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 
   await inbox.goto("/inbox");
   await (await openInboxItem(inbox, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
   const question = await openInboxItem(inbox, request, { kind: "Question", timeout: 15_000 });
   await question.getByLabel("Your answer").fill("Local storage.");
   await question.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("MergeGate", { timeout: 20_000 });
+  await expect(page.getByTestId("order-phase")).toHaveText("Merge Gate", { timeout: 20_000 });
 }
 
 
@@ -41,7 +41,7 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
   await expect(card).toContainText("Merge Gate");
   await expect(card.getByRole("link", { name: /^PR #\d+$/ })).toBeVisible();
   await expect(card.getByTestId("checks")).toHaveText("No Checks on this repo.");
-  await expect(card.getByTestId("gate-holdout")).toHaveText("3 / 3 passed");
+  await expect(card.getByTestId("gate-holdout")).toHaveText("3 of 3 Holdout Scenarios passed");
   await expect(card.getByRole("list", { name: "Holdout evidence" }).locator(":scope > li")).toHaveCount(3);
   // The Verifier's evidence files open from the Gate.
   await expect(card.getByTestId("gate-boot")).toContainText("Booted");
@@ -66,7 +66,7 @@ test("after the merge, the Retro's lessons wait in the Inbox, the Order closes i
 
   await (await openInboxItem(inbox, request, { kind: "Merge Gate" })).getByRole("button", { name: "Merge" }).click();
 
-  await expect(page.getByTestId("order-phase")).toHaveText("Closed", { timeout: 15_000 });
+  await expect(page.getByTestId("order-phase")).toHaveAttribute("data-phase", "Closed", { timeout: 15_000 });
   const conversation = page.getByRole("list", { name: "Conversation" });
   await expect(conversation).toContainText(
     `Order closed. Its Dossier is final and frozen. 3 Holdout Scenarios joined the Holdout Suite of ${targetRepo}.`,

@@ -12,12 +12,12 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { useShortcut } from "@/hooks/use-shortcuts";
-import { decideHref, decideRowLabel, menuInboxItems, onCommandMenuRequested } from "@/lib/command-menu";
+import { decideRowLabel, menuInboxItems, onCommandMenuRequested } from "@/lib/command-menu";
 import { openNewOrder } from "@/lib/new-order";
 import { ariaKeyShortcuts, goToShortcut, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { THEME_PREFERENCES, useThemePreference, type ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { itemHref } from "@/app/inbox/selection";
+import { inboxItemHref } from "@/lib/inbox-href";
 import { NAV_ITEMS } from "./shell/nav-items";
 
 const THEME_ROWS: Readonly<Record<ThemePreference, { label: string; icon: LucideIcon }>> = {
@@ -95,7 +95,7 @@ function MenuContent({ close, confirm }: { close: () => void; confirm: (toggle: 
           <CommandInput
             aria-label="Search commands, Orders and Inbox items"
             placeholder="Type a command or search…"
-            className="h-[50px] pr-12 text-[15px]"
+            className="h-[50px] pr-12 text-base"
             wrapperClassName="h-[52px] gap-2.5 border-border-subtle px-4"
           />
           <kbd aria-hidden className="absolute top-1/2 right-4 -translate-y-1/2 rounded-sm border border-input px-1.5 font-mono text-2xs text-muted-foreground">
@@ -116,7 +116,7 @@ function MenuContent({ close, confirm }: { close: () => void; confirm: (toggle: 
                 icon={ChevronsRight}
                 keywords={[next.title]}
                 hint={`${INBOX_KIND_LABELS[next.kind]} · ${inboxItemSubject(next, orders)}`}
-                onSelect={go(itemHref(next.id))}
+                onSelect={go(inboxItemHref(next.id))}
               >
                 Go to the next Inbox item
               </Row>
@@ -128,7 +128,7 @@ function MenuContent({ close, confirm }: { close: () => void; confirm: (toggle: 
                 icon={Check}
                 iconClassName="text-done"
                 hint={inboxItemSubject(current, orders)}
-                onSelect={go(decideHref(current.id))}
+                onSelect={go(inboxItemHref(current.id, { focusDecision: true }))}
               >
                 {decideRowLabel(current)}
               </Row>
@@ -181,7 +181,7 @@ function MenuContent({ close, confirm }: { close: () => void; confirm: (toggle: 
           {inbox.length > 0 && (
             <CommandGroup heading="Inbox" className={GROUP}>
               {inbox.map((item) => (
-                <InboxRow key={item.id} item={item} orders={orders} onSelect={go(itemHref(item.id))} />
+                <InboxRow key={item.id} item={item} orders={orders} onSelect={go(inboxItemHref(item.id))} />
               ))}
             </CommandGroup>
           )}
@@ -263,7 +263,7 @@ function Row({
       {...(keywords && { keywords })}
       onSelect={onSelect}
       aria-keyshortcuts={keys && ariaKeyShortcuts(keys)}
-      className="mx-1.5 justify-between gap-3 rounded-lg px-2.5 py-[9px] text-[13.5px] data-[selected=true]:bg-accent"
+      className="mx-1.5 justify-between gap-3 rounded-lg px-2.5 py-[9px] text-sm data-[selected=true]:bg-accent"
     >
       <span className="flex min-w-0 items-center gap-2.5">
         <Icon aria-hidden className={cn("size-[15px]", iconClassName)} />

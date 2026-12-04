@@ -1,22 +1,16 @@
 "use client";
 
-import type { Check, EvidenceFile, GlanceSummary, InboxItem } from "@software-factory/foreman";
+import type { Check, EvidenceFile, InboxItem } from "@software-factory/foreman";
 import { changeSize, checksSummary, holdoutSummary, isImageEvidence, mergeGateDeliveredText, usd } from "@software-factory/foreman/client";
 import { CheckCircle2, CircleDashed, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
+import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { evidenceUrl } from "../evidence-files";
 import { InboxWords } from "../inbox-words";
 import { Delivered } from "./delivered-branch";
 
 type MergeGateItem = Extract<InboxItem, { kind: "MergeGate" }>;
-
-const GLANCE_CLASSES: Readonly<Record<GlanceSummary["state"], string>> = {
-  passed: "text-done",
-  failed: "text-failed",
-  pending: "text-working",
-  none: "text-muted-foreground",
-};
 
 /**
  * A merge Gate: tiles for its Checks, Holdout pass rate and change size, the
@@ -32,10 +26,10 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
     <div className="flex flex-col gap-[18px]">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Tile label="Checks">
-          <span className={GLANCE_CLASSES[checks.state]}>{checks.text}</span>
+          <span className={TONE_CLASSES[GLANCE_TONES[checks.state]].text}>{checks.text}</span>
         </Tile>
         <Tile label="Holdout Scenarios">
-          <span className={GLANCE_CLASSES[holdout.state]} data-testid="gate-holdout">
+          <span className={TONE_CLASSES[GLANCE_TONES[holdout.state]].text} data-testid="gate-holdout">
             {holdout.text}
           </span>
         </Tile>
@@ -85,7 +79,7 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
             <InboxWords text={mergeGateDeliveredText(delivered)} />
           </p>
           <Delivered delivered={delivered} />
-          <span className="text-[12.5px] text-muted-foreground">The factory notices when you merge it and closes this item.</span>
+          <span className="text-xs text-muted-foreground">The factory notices when you merge it and closes this item.</span>
         </>
       ) : (
         <p className="m-0">
@@ -95,7 +89,7 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
           from the Integration Branch to main. Merging it is yours alone.
         </p>
       )}
-      <p className="m-0 text-[12.5px] text-muted-foreground" data-testid="gate-cost">
+      <p className="m-0 text-xs text-muted-foreground" data-testid="gate-cost">
         Cost: {usd(item.cost.estimatedUsd)} estimated
       </p>
     </div>
@@ -134,7 +128,7 @@ function ChecksCard({ checks }: { checks: readonly Check[] }) {
           <li key={check.name} className="flex flex-col gap-1.5 border-b border-border-subtle px-3.5 py-2.5 last:border-b-0">
             <span className="flex items-center justify-between gap-3">
               <span className="flex items-center gap-2.5">
-                <Icon aria-hidden className={cn("size-3.5", GLANCE_CLASSES[check.state])} />
+                <Icon aria-hidden className={cn("size-3.5", TONE_CLASSES[GLANCE_TONES[check.state]].text)} />
                 {check.url ? (
                   <a href={check.url} target="_blank" rel="noreferrer" className="text-link">
                     {check.name}

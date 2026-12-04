@@ -1,12 +1,13 @@
 "use client";
 
-import type { Check, ConversationMessage, OrderView, SeamCheckItem, Surface } from "@software-factory/foreman";
-import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, orderWaitingOn, pullRequestName, specSummary } from "@software-factory/foreman/client";
+import type { Check, ConversationMessage, OrderView, SeamCheckItem } from "@software-factory/foreman";
+import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, ORIGIN_NAMES, orderWaitingOn, pullRequestName, specSummary } from "@software-factory/foreman/client";
 import { useState, type FormEvent } from "react";
 import { Markdown, type LinkRenderer } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../../inbox-words";
 import { sendCommand } from "../../send-command";
@@ -33,10 +34,10 @@ function SpecCard({ order, spec }: { order: OrderView; spec: NonNullable<OrderVi
         </h2>
         <p className="m-0 font-medium">{spec.title}</p>
         {summary !== "" && <p className="m-0 leading-relaxed text-foreground/85">{summary}</p>}
-        <a href={spec.url} target="_blank" rel="noreferrer" className="w-fit text-[12.5px] text-link">
+        <a href={spec.url} target="_blank" rel="noreferrer" className="w-fit text-xs text-link">
           Spec #{spec.ticketId} on the tracker
         </a>
-        <details open={order.phase === "SpecGate"} className="text-[12.5px]">
+        <details open={order.phase === "SpecGate"} className="text-xs">
           <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">The full spec</summary>
           <div data-testid="spec-body" className="mt-2 max-h-[560px] overflow-auto rounded-lg border border-border-subtle bg-background p-4">
             <Markdown source={spec.body} renderLink={externalLink} className="text-sm" />
@@ -76,30 +77,24 @@ function MergeGateCard({ order, mergeGate }: { order: OrderView; mergeGate: NonN
             from <code>{order.integrationBranch}</code> to main
           </p>
         )}
-        {mergeGate.checking && <p className="m-0 text-[12.5px] text-muted-foreground">Waiting for its Checks…</p>}
+        {mergeGate.checking && <p className="m-0 text-xs text-muted-foreground">Waiting for its Checks…</p>}
         <ChecksList checks={mergeGate.checks} />
       </section>
     </Card>
   );
 }
 
-const CHECK_TONES: Readonly<Record<Check["state"], string>> = {
-  passed: "text-done",
-  failed: "text-failed",
-  pending: "text-needs-you",
-};
-
 /** The PR's Checks, each linked when the host gave a link; a failed one the factory ran itself shows why and its output. */
 function ChecksList({ checks }: { checks: readonly Check[] }) {
   if (checks.length === 0) {
     return (
-      <p data-testid="checks" className="m-0 text-[12.5px] text-muted-foreground">
+      <p data-testid="checks" className="m-0 text-xs text-muted-foreground">
         No Checks on this repo.
       </p>
     );
   }
   return (
-    <ul aria-label="Checks" data-testid="checks" className="m-0 flex list-none flex-col gap-1.5 p-0 text-[12.5px]">
+    <ul aria-label="Checks" data-testid="checks" className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs">
       {checks.map((check) => (
         <li key={check.name}>
           {check.url ? (
@@ -110,7 +105,7 @@ function ChecksList({ checks }: { checks: readonly Check[] }) {
             check.name
           )}
           :{" "}
-          <span data-testid="check-state" className={cn("font-medium", CHECK_TONES[check.state])}>
+          <span data-testid="check-state" className={cn("font-medium", TONE_CLASSES[GLANCE_TONES[check.state]].text)}>
             {check.state}
           </span>
           {check.reason && <p className="m-0 text-muted-foreground">{check.reason}</p>}
@@ -128,7 +123,6 @@ function ChecksList({ checks }: { checks: readonly Check[] }) {
   );
 }
 
-const SURFACE_LABELS: Readonly<Record<Surface, string>> = { slack: "Slack", ui: "UI" };
 const AUTHORS = {
   Owner: { name: "You", initials: "You", avatar: "bg-primary text-primary-foreground" },
   PM: { name: "PM", initials: "PM", avatar: "bg-grilling text-on-state" },
@@ -170,7 +164,7 @@ function MessageFrame({ author, meta, children }: { author: keyof typeof AUTHORS
   const who = AUTHORS[author];
   return (
     <li className="flex gap-3 border-b border-border-subtle/70 px-[18px] py-3.5 last:border-b-0">
-      <span aria-hidden className={cn("flex size-[26px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold", who.avatar)}>
+      <span aria-hidden className={cn("flex size-[26px] shrink-0 items-center justify-center rounded-full text-2xs font-bold", who.avatar)}>
         {who.initials}
       </span>
       <div className="flex min-w-0 flex-col gap-1">
@@ -187,7 +181,7 @@ function MessageFrame({ author, meta, children }: { author: keyof typeof AUTHORS
 }
 
 function Message({ message, now }: { message: ConversationMessage; now: Date }) {
-  const via = message.from && message.author === "Owner" ? ` · via ${SURFACE_LABELS[message.from]}` : "";
+  const via = message.from && message.author === "Owner" ? ` · via ${ORIGIN_NAMES[message.from]}` : "";
   return (
     <MessageFrame author={message.author} meta={`${via} · ${whenText(message.at, now)}`}>
       {message.round && <strong className="font-semibold">Grilling round {message.round.number}</strong>}
@@ -217,7 +211,7 @@ function Questions({ questions }: { questions: readonly { number: number; questi
             <strong>{question.number}.</strong> {question.question}
           </p>
           {question.recommendedAnswer !== undefined && (
-            <p className="m-0 text-[12.5px] text-muted-foreground">Recommended: {question.recommendedAnswer}</p>
+            <p className="m-0 text-xs text-muted-foreground">Recommended: {question.recommendedAnswer}</p>
           )}
         </div>
       ))}
@@ -263,7 +257,7 @@ function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: stri
         </Button>
       </div>
       {error && (
-        <p role="alert" className="m-0 text-[12.5px] text-failed">
+        <p role="alert" className="m-0 text-xs text-failed">
           {error}
         </p>
       )}

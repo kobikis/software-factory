@@ -16,7 +16,7 @@ test("the Order detail lists the commits each Ticket landed on the Integration B
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
   await expect(page.getByRole("heading", { name: "Commits" })).toHaveCount(0);
 
   const inbox = await context.newPage();

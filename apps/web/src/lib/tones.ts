@@ -1,0 +1,110 @@
+import type { GlanceSummary, InboxItemKind, OrderPhase, RunLogEntry, RunStatus, TicketProgress } from "@software-factory/foreman";
+
+/**
+ * The design system's state colours (theme.css) and which state takes which:
+ * amber when something waits on the owner, purple for grilling and questions,
+ * blue while working, green when done, red when it failed. Every page colours
+ * states from here, and always says the state in words too, so colour is never
+ * the only cue.
+ */
+export type Tone = "needsYou" | "grilling" | "working" | "done" | "failed" | "muted" | "plain";
+
+export interface ToneClasses {
+  /** Text in the colour. */
+  readonly text: string;
+  /** A tinted background behind text in the colour (badges, icons). */
+  readonly tint: string;
+  /** A solid fill: dots, bars, meters. */
+  readonly fill: string;
+  /** A border that stands out in the colour. */
+  readonly border: string;
+}
+
+export const TONE_CLASSES: Readonly<Record<Tone, ToneClasses>> = {
+  needsYou: { text: "text-needs-you", tint: "bg-needs-you/12", fill: "bg-needs-you", border: "border-needs-you/45" },
+  grilling: { text: "text-grilling", tint: "bg-grilling/12", fill: "bg-grilling", border: "border-grilling/45" },
+  working: { text: "text-working", tint: "bg-working/12", fill: "bg-working", border: "border-working/45" },
+  done: { text: "text-done", tint: "bg-done/12", fill: "bg-done", border: "border-done/45" },
+  failed: { text: "text-failed", tint: "bg-failed/12", fill: "bg-failed", border: "border-failed/45" },
+  muted: { text: "text-muted-foreground", tint: "bg-muted", fill: "bg-muted-foreground", border: "border-border-subtle" },
+  plain: { text: "text-foreground", tint: "bg-muted", fill: "bg-foreground", border: "border-border-subtle" },
+};
+
+/** Each Order phase: the gates and a pause wait on the owner, grilling talks with them, a merged Order is done. */
+export const PHASE_TONES: Readonly<Record<OrderPhase, Tone>> = {
+  Intake: "working",
+  Onboarding: "working",
+  Grilling: "grilling",
+  SpecGate: "needsYou",
+  Ticketing: "working",
+  Building: "working",
+  Paused: "needsYou",
+  Verifying: "working",
+  MergeGate: "needsYou",
+  Retro: "done",
+  Closed: "done",
+  Abandoned: "muted",
+};
+
+export const TICKET_TONES: Readonly<Record<TicketProgress, Tone>> = {
+  Blocked: "muted",
+  Ready: "plain",
+  Running: "working",
+  InReview: "grilling",
+  NeedsInfo: "needsYou",
+  Retrying: "needsYou",
+  Done: "done",
+  Failed: "failed",
+  Stopped: "muted",
+};
+
+export const RUN_STATUS_TONES: Readonly<Record<RunStatus, Tone>> = {
+  Running: "working",
+  WaitingOnOwner: "needsYou",
+  Finished: "done",
+  Failed: "failed",
+  Interrupted: "needsYou",
+  SandboxFailed: "needsYou",
+  Stopped: "muted",
+};
+
+export const LOG_TONES: Readonly<Record<RunLogEntry["tone"], Tone>> = {
+  text: "plain",
+  tool: "working",
+  done: "done",
+  failed: "failed",
+  warning: "needsYou",
+  muted: "muted",
+};
+
+/** A count at a glance (Checks, Holdout Scenarios), or one Check: passed, failed, still running, or none. */
+export const GLANCE_TONES: Readonly<Record<GlanceSummary["state"], Tone>> = {
+  passed: "done",
+  failed: "failed",
+  pending: "working",
+  none: "muted",
+};
+
+/**
+ * Each kind of Inbox item (the mockup's: Gates amber, an agent's question
+ * purple, what went wrong red; a Delivered branch is blue, see kind-style).
+ */
+export const INBOX_KIND_TONES: Readonly<Record<InboxItemKind, Tone>> = {
+  SpecGate: "needsYou",
+  Question: "grilling",
+  SeamCheck: "grilling",
+  Onboarding: "needsYou",
+  BrainChange: "needsYou",
+  OrderCap: "needsYou",
+  MonthlyCeiling: "needsYou",
+  FailedTicket: "failed",
+  VerifyingEscalation: "failed",
+  VerifierFailed: "failed",
+  CredentialRequest: "needsYou",
+  PlanLimit: "needsYou",
+  MergeGate: "needsYou",
+  AssistantAction: "needsYou",
+  OrderSuggestion: "needsYou",
+  CreateRepo: "needsYou",
+  DeliveryRefused: "failed",
+};

@@ -1,7 +1,7 @@
 "use client";
 
 import type { EvidenceFile, HoldoutView, OrderView, VerifyingRound } from "@software-factory/foreman";
-import { isImageEvidence, plural } from "@software-factory/foreman/client";
+import { isImageEvidence, plural, verifyingRoundSummary } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { evidenceUrl } from "../../evidence-files";
@@ -43,7 +43,7 @@ export function EvidenceTab({ order }: { order: OrderView }) {
         .map((round) => (
           <details key={round.number} className="rounded-xl border border-border-subtle bg-card px-4 py-3">
             <summary className="cursor-pointer">
-              Round {round.number}: {passCount(round)} of {round.results!.length} passed
+              Round {round.number}: {verifyingRoundSummary(round)!.text}
             </summary>
             <div className="mt-3">
               <RoundResults round={round} />
@@ -59,7 +59,7 @@ function PassRate({ holdout, latest }: { holdout: HoldoutView; latest: Verifying
   return (
     <Card className="flex flex-wrap items-baseline gap-x-2 px-4 py-3">
       <strong data-testid="holdout-pass-rate" className="font-semibold">
-        {latest ? `${passCount(latest)} of ${latest.results!.length} pass` : `${holdout.scenarioCount} not verified yet`}
+        {latest ? verifyingRoundSummary(latest)!.text : `${holdout.scenarioCount} not verified yet`}
       </strong>
       <span className="text-muted-foreground">
         {latest && `in Verifying round ${latest.number}`}
@@ -68,15 +68,11 @@ function PassRate({ holdout, latest }: { holdout: HoldoutView; latest: Verifying
             ? ` · the Verifier is checking round ${pending.number}…`
             : ` · the Verifier failed round ${pending.number} ${pending.failures ?? 1}×; retrying…`)}
       </span>
-      <Link href={`/brain/${holdout.path}`} className="ml-auto text-[12.5px] text-link">
+      <Link href={`/brain/${holdout.path}`} className="ml-auto text-xs text-link">
         Scenarios in the Brain
       </Link>
     </Card>
   );
-}
-
-function passCount(round: VerifyingRound): number {
-  return round.results!.filter((result) => result.passed).length;
 }
 
 function RoundResults({ round }: { round: VerifyingRound }) {
@@ -107,7 +103,7 @@ function RoundResults({ round }: { round: VerifyingRound }) {
               </span>
             </span>
             {result.fixTicketId !== undefined && <span className="text-xs text-muted-foreground">Fix Ticket #{result.fixTicketId}</span>}
-            <p data-testid="holdout-evidence" className="m-0 text-[12.5px] leading-normal text-foreground/85">
+            <p data-testid="holdout-evidence" className="m-0 text-xs leading-normal text-foreground/85">
               {result.evidence}
             </p>
             <Files runId={round.runId} files={result.files} />
@@ -122,7 +118,7 @@ function RoundResults({ round }: { round: VerifyingRound }) {
 function Files({ runId, files }: { runId: string | undefined; files: readonly EvidenceFile[] | undefined }) {
   if (runId === undefined || files === undefined || files.length === 0) return null;
   return (
-    <ul aria-label="Evidence files" className="m-0 flex list-none flex-wrap gap-3 p-0 text-[12.5px]">
+    <ul aria-label="Evidence files" className="m-0 flex list-none flex-wrap gap-3 p-0 text-xs">
       {files.map((file) => {
         const url = evidenceUrl(runId, file.path);
         return (

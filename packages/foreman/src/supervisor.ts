@@ -3,6 +3,7 @@ import { addCost, NO_COST } from "./costs.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
 import { withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
 import type { OrderView, RunActivityEntry, RunSupervision, RunView, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
+import { VERIFIER_ROLE } from "./phase-roles.ts";
 import type { AssessmentReply, AssessmentRequest, Cost, ForemanPorts, RunEvent, Ticket, Timer, WorkInProgress } from "./ports/index.ts";
 import type { Settings } from "./settings.ts";
 import { CHECK_QUESTIONS, decide, parseScores, steeringGuidance, SUPERVISOR_CHECKS, type Decision } from "./supervisor-policy.ts";
@@ -300,7 +301,7 @@ export interface SupervisorOptions {
 
 /** A Run the Supervisor watches: a working Ticket Run (Implementer or Reviewer) or Verifier Run it hasn't given up on. */
 export function isSupervised(run: RunView): boolean {
-  return run.status === "Running" && (run.ticketId !== undefined || run.role === "verifier") && run.supervision?.off === undefined;
+  return run.status === "Running" && (run.ticketId !== undefined || run.role === VERIFIER_ROLE) && run.supervision?.off === undefined;
 }
 
 const NO_SUPERVISION: RunSupervision = { assessments: 0, interventions: [], errors: 0 };

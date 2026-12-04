@@ -1,6 +1,6 @@
 "use client";
 
-import type { OrderGroup, OrderSummary } from "@software-factory/foreman";
+import type { BoardColumn, OrderGroup, OrderSummary } from "@software-factory/foreman";
 import { boardColumns, groupOrders, isOpenOrder, ORDER_GROUPS, orderAge, ticketProgress, usd } from "@software-factory/foreman/client";
 import { CircleCheck, CircleX, LoaderCircle, MessageSquare, Plus, TriangleAlert, type LucideIcon } from "lucide-react";
 import Link from "next/link";
@@ -11,8 +11,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { openNewOrder } from "@/lib/new-order";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
+import { PHASE_TONES, TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { CostTotals } from "./cost-totals";
+import { Eyebrow } from "@/components/eyebrow";
 
 type View = "list" | "board";
 type Filter = "All" | OrderGroup;
@@ -23,21 +25,22 @@ const VIEW_KEY = "sf.orders.view";
 /** Rows drawn per group (or Board column) before "Show more", so hundreds of Orders stay fast. */
 const PAGE_SIZE = 100;
 
-/** How each state looks: its icon and colour. The phase badge and group heading say it in words too. */
-type Tone = "needs-you" | "working" | "grilling" | "done" | "abandoned";
+/** The tones an Order row takes. */
+type RowTone = Extract<Tone, "needsYou" | "working" | "grilling" | "done" | "muted">;
 
-const TONES: Readonly<Record<Tone, { readonly icon: LucideIcon; readonly text: string; readonly badge: string; readonly bar: string; readonly dot: string }>> = {
-  "needs-you": { icon: TriangleAlert, text: "text-needs-you", badge: "bg-needs-you/12 text-needs-you", bar: "bg-needs-you", dot: "bg-needs-you" },
-  working: { icon: LoaderCircle, text: "text-working", badge: "bg-working/12 text-working", bar: "bg-working", dot: "bg-working" },
-  grilling: { icon: MessageSquare, text: "text-grilling", badge: "bg-grilling/12 text-grilling", bar: "bg-grilling", dot: "bg-grilling" },
-  done: { icon: CircleCheck, text: "text-done", badge: "bg-done/12 text-done", bar: "bg-done", dot: "bg-done" },
-  abandoned: { icon: CircleX, text: "text-muted-foreground", badge: "bg-muted text-muted-foreground", bar: "bg-muted-foreground", dot: "bg-muted-foreground" },
+/** Each row tone's icon; its colour is the tone's. The phase badge and group heading say it in words too. */
+const TONE_ICONS: Readonly<Record<RowTone, LucideIcon>> = {
+  needsYou: TriangleAlert,
+  working: LoaderCircle,
+  grilling: MessageSquare,
+  done: CircleCheck,
+  muted: CircleX,
 };
 
-const GROUP_TONES: Readonly<Record<OrderGroup, Tone>> = { NeedsYou: "needs-you", Working: "working", Done: "done" };
+const GROUP_TONES: Readonly<Record<OrderGroup, RowTone>> = { NeedsYou: "needsYou", Working: "working", Done: "done" };
 
-/** Each Board column's colour: the gates wait on the owner, grilling talks with them, the rest work. */
-const COLUMN_TONES: Readonly<Record<string, Tone>> = { Grilling: "grilling", "Spec Gate": "needs-you", "Merge Gate": "needs-you" };
+/** A Board column's colour: its own phase's (the gates wait on the owner, grilling talks with them, the rest work). */
+const columnTone = (column: Pick<BoardColumn, "phases">): Tone => PHASE_TONES[column.phases[0]!];
 
 const EMPTY_FILTER_TEXT:Readonly<Record<OrderGroup, string>> = {
   NeedsYou: "Nothing needs you right now.",
@@ -45,9 +48,9 @@ const EMPTY_FILTER_TEXT:Readonly<Record<OrderGroup, string>> = {
   Done: "Nothing done yet.",
 };
 
-function toneOf({ group, order }: OrderSummary): Tone {
-  if (group === "NeedsYou") return "needs-you";
-  if (group === "Done") return order.phase === "Abandoned" ? "abandoned" : "done";
+function toneOf({ group, order }: OrderSummary): RowTone {
+  if (group === "NeedsYou") return "needsYou";
+  if (group === "Done") return order.phase === "Abandoned" ? "muted" : "done";
   return order.phase === "Grilling" ? "grilling" : "working";
 }
 
@@ -80,7 +83,7 @@ export function OrdersBoard() {
                 aria-pressed={view === choice}
                 onClick={() => setView(choice)}
                 className={cn(
-                  "h-[26px] rounded-md px-3 text-[12.5px] font-medium text-muted-foreground hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+                  "h-[26px] rounded-md px-3 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
                   view === choice && "bg-border text-foreground",
                 )}
               >
@@ -104,7 +107,7 @@ export function OrdersBoard() {
           All
         </Chip>
         {ORDER_GROUPS.map(({ group, label }) => (
-          <Chip key={group} pressed={filter === group} onClick={() => setFilter(group)} count={groups[group].length} dot={TONES[GROUP_TONES[group]].dot}>
+          <Chip key={group} pressed={filter === group} onClick={() => setFilter(group)} count={groups[group].length} dot={TONE_CLASSES[GROUP_TONES[group]].fill}>
             {label}
           </Chip>
         ))}
@@ -146,7 +149,7 @@ function Chip({ pressed, onClick, count, dot, children }: { pressed: boolean; on
       aria-pressed={pressed}
       onClick={onClick}
       className={cn(
-        "flex h-7 items-center gap-1.5 rounded-full border border-border px-3 text-[12.5px] text-sidebar-foreground hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+        "flex h-7 items-center gap-1.5 rounded-full border border-border px-3 text-xs text-sidebar-foreground hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
         pressed && "border-transparent bg-secondary font-medium text-foreground",
       )}
     >
@@ -160,11 +163,11 @@ function OrderGroupList({ label, tone, summaries, now }: { label: string; tone: 
   const [limit, setLimit] = useState(PAGE_SIZE);
   return (
     <section className="flex flex-col">
-      <h2 className="mt-3 mb-1.5 flex items-center gap-2 text-[11.5px] font-semibold tracking-[0.06em] text-muted-foreground uppercase">
-        <span aria-hidden className={cn("size-[7px] rounded-full", TONES[tone].dot)} />
+      <Eyebrow className="mt-3 mb-1.5 flex items-center gap-2">
+        <span aria-hidden className={cn("size-[7px] rounded-full", TONE_CLASSES[tone].fill)} />
         {label}
         <span className="font-medium">{summaries.length}</span>
-      </h2>
+      </Eyebrow>
       <ul aria-label={label} className="m-0 list-none overflow-hidden rounded-xl border border-border-subtle bg-card p-0">
         {summaries.slice(0, limit).map((summary) => (
           <OrderRow key={summary.order.id} summary={summary} now={now} />
@@ -186,8 +189,8 @@ function ShowMore({ total, limit, onMore }: { total: number; limit: number; onMo
 
 function OrderRow({ summary, now }: { summary: OrderSummary; now: Date }) {
   const { order, detail, phaseLabel } = summary;
-  const tone = TONES[toneOf(summary)];
-  const Icon = tone.icon;
+  const tone = TONE_CLASSES[toneOf(summary)];
+  const Icon = TONE_ICONS[toneOf(summary)];
   const { done, total } = ticketProgress(order);
   return (
     <li className="border-t border-border-subtle first:border-t-0">
@@ -203,11 +206,11 @@ function OrderRow({ summary, now }: { summary: OrderSummary; now: Date }) {
           </span>
         </span>
         <span className="col-start-2 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 md:contents">
-          <span className={cn("flex h-[22px] items-center justify-self-start rounded-md px-2 text-xs font-medium whitespace-nowrap", tone.badge)}>{phaseLabel}</span>
+          <span className={cn("flex h-[22px] items-center justify-self-start rounded-md px-2 text-xs font-medium whitespace-nowrap", tone.tint, tone.text)}>{phaseLabel}</span>
           <TargetRepoName order={order} />
           <span className="flex items-center gap-2">
             <span aria-hidden className="h-1 w-16 overflow-hidden rounded-sm bg-border md:w-auto md:grow">
-              <span className={cn("block h-1", tone.bar)} style={{ width: `${total ? Math.round((done / total) * 100) : 0}%` }} />
+              <span className={cn("block h-1", tone.fill)} style={{ width: `${total ? Math.round((done / total) * 100) : 0}%` }} />
             </span>
             <span data-testid="ticket-progress" className="text-xs text-muted-foreground tabular-nums">
               {total ? `${done}/${total}` : "—"}
@@ -238,26 +241,25 @@ function TargetRepoName({ order }: { order: OrderSummary["order"] }) {
   );
 }
 
-function Board({ columns }: { columns: readonly { label: string; orders: readonly OrderSummary[] }[] }) {
+function Board({ columns }: { columns: readonly BoardColumn[] }) {
   return (
     // Focusable so the keyboard can scroll it sideways.
     <div role="region" aria-label="Board" tabIndex={0} className="-mx-1 overflow-x-auto px-1 pb-2 focus-visible:outline-2 focus-visible:outline-ring">
       <div className="grid auto-cols-[minmax(220px,1fr)] grid-flow-col gap-3.5">
         {columns.map((column) => (
-          <BoardColumnView key={column.label} label={column.label} summaries={column.orders} />
+          <BoardColumnView key={column.label} label={column.label} tone={columnTone(column)} summaries={column.orders} />
         ))}
       </div>
     </div>
   );
 }
 
-function BoardColumnView({ label, summaries }: { label: string; summaries: readonly OrderSummary[] }) {
+function BoardColumnView({ label, tone, summaries }: { label: string; tone: Tone; summaries: readonly OrderSummary[] }) {
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const tone = TONES[COLUMN_TONES[label] ?? "working"];
   return (
     <section className="flex min-w-0 flex-col gap-2.5">
-      <h2 className="m-0 flex items-center gap-2 text-[12.5px] font-semibold text-sidebar-foreground">
-        <span aria-hidden className={cn("size-[7px] rounded-full", tone.dot)} />
+      <h2 className="m-0 flex items-center gap-2 text-xs font-semibold text-sidebar-foreground">
+        <span aria-hidden className={cn("size-[7px] rounded-full", TONE_CLASSES[tone].fill)} />
         {label}
         <span className="text-muted-foreground">{summaries.length}</span>
       </h2>

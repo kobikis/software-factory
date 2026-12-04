@@ -38,7 +38,7 @@ export function SetCapButton({ order }: { order: OrderView }) {
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-8 rounded-lg border-input bg-transparent text-[12.5px] dark:bg-transparent">
+        <Button variant="outline" size="sm" className="h-8 rounded-lg border-input bg-transparent text-xs dark:bg-transparent">
           Set cap
         </Button>
       </DialogTrigger>

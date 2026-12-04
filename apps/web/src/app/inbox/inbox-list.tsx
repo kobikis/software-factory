@@ -4,8 +4,9 @@ import type { InboxItem, OrderView } from "@software-factory/foreman";
 import { inboxItemSubject, INBOX_KIND_LABELS, isDeliveredItem, orderAge } from "@software-factory/foreman/client";
 import type { MouseEvent } from "react";
 import { cn } from "@/lib/utils";
-import { kindStyle, TONE_CLASSES } from "./kind-style";
-import { itemHref } from "./selection";
+import { TONE_CLASSES } from "@/lib/tones";
+import { kindStyle } from "./kind-style";
+import { inboxItemHref } from "@/lib/inbox-href";
 
 /**
  * The Inbox's left pane: one row per item with its kind's icon and colour,
@@ -69,7 +70,7 @@ function InboxRow({
   return (
     <li className="border-b border-border-subtle">
       <a
-        href={itemHref(item.id)}
+        href={inboxItemHref(item.id)}
         onClick={select}
         aria-current={selected ? "true" : undefined}
         className={cn(

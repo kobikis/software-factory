@@ -76,7 +76,7 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 
   await (await openInboxItem(inbox, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
 
@@ -90,7 +90,7 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   const question = await openInboxItem(inbox, request, { kind: "Question", timeout: 20_000 });
   await question.getByLabel("Your answer").fill("Local storage.");
   await question.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("MergeGate", { timeout: 45_000 });
+  await expect(page.getByTestId("order-phase")).toHaveText("Merge Gate", { timeout: 45_000 });
 
   // The Integration Branch is delivered as factory/order-<id>, which the owner merges and then marks Done.
   const orderId = page.url().split("/").at(-1)!;
@@ -112,7 +112,7 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("pass on the Integration Branch.");
   await gate.getByRole("button", { name: "Done" }).click();
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText(`Branch ${branch} is merged into main.`);
-  await expect(page.getByTestId("order-phase")).toHaveText("Closed", { timeout: 20_000 });
+  await expect(page.getByTestId("order-phase")).toHaveAttribute("data-phase", "Closed", { timeout: 20_000 });
 });
 
 test("a path outside FACTORY_LOCAL_REPOS_ROOT is refused with the reason", async ({ page }) => {

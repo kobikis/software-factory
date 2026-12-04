@@ -1,6 +1,7 @@
 import type { CostReport, CostSource } from "@software-factory/foreman";
 import Link from "next/link";
 import { tokenBreakdown, tokens, usd } from "./cost-format";
+import { Eyebrow } from "@/components/eyebrow";
 
 const SOURCES: readonly { readonly source: CostSource; readonly label: string }[] = [
   { source: "factory", label: "Factory" },
@@ -18,9 +19,9 @@ export function CostTotals({ report }: { report: CostReport | undefined }) {
   if (!report) return null;
   return (
     <section aria-labelledby="cost-totals-heading" className="flex flex-col gap-2">
-      <h2 id="cost-totals-heading" className="m-0 text-[11.5px] font-semibold tracking-[0.06em] text-muted-foreground uppercase">
+      <Eyebrow id="cost-totals-heading">
         Cost
-      </h2>
+      </Eyebrow>
       {report.newRunsPaused && (
         <p className="m-0 text-sm text-needs-you" data-testid="new-runs-paused">
           New Runs are paused at the monthly ceiling. Continue from the{" "}

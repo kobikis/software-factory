@@ -27,7 +27,7 @@
 /* Dark: the default. */
 :root {
   color-scheme: dark;
-  /* Background and surfaces, darkest first. */
+  /* Background and surfaces, darkest first. layout.tsx's themeColor copies both --background values. */
   --background: #0a0a0b;
   --sidebar: #0f0f11;
   --card: #111114;

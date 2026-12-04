@@ -40,10 +40,10 @@ const FRIDAY_NOON_UTC = new Date("2026-12-04T12:00:00Z");
 const FRIDAY_NIGHT_UTC = new Date("2026-12-04T21:00:00Z");
 
 describe("the month's Cost against the monthly ceiling", () => {
-  it("adds the factory's and the Assistant's spend this month, as the ceiling does, and names the month in UTC", () => {
+  it("adds the factory's and the Assistant's Cost this month, as the ceiling does, and names the month in UTC", () => {
     expect(monthCost(costs(10, 4.2), settings({ monthlyCeilingUsd: 100 }), FRIDAY_NOON_UTC)).toEqual({
       month: "December",
-      spentUsd: 14.2,
+      costUsd: 14.2,
       ceilingUsd: 100,
       share: 0.142,
     });

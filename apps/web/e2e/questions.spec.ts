@@ -49,7 +49,7 @@ async function orderPausedOnQuestion(page: Page, request: string): Promise<strin
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
   await page.goto("/inbox");
   await (await openInboxItem(page, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
   await expect(inboxRows(page, request, "Spec Gate")).toHaveCount(0);
@@ -104,7 +104,7 @@ test("a Question answered in the UI Inbox resumes the Run, unpauses the Order an
 
   await expect.poll(async () => (await currentMessage(api, slackQuestion.ts))?.text).toContain("*Answered* via UI: Local storage is fine.");
   await page.goto(orderUrl);
-  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/, { timeout: 15_000 });
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate/, { timeout: 15_000 });
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done");
 });
 
@@ -154,5 +154,5 @@ test("a Question answered from its Slack thread resumes the Run and leaves the U
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
   await expect(inboxRows(page, request)).toHaveCount(0);
   await page.goto(orderUrl);
-  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/, { timeout: 15_000 });
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate/, { timeout: 15_000 });
 });

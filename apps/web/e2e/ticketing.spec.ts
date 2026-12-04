@@ -20,7 +20,7 @@ async function grillToSpecGate(page: Page) {
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 }
 
 function ticket(page: Page, title: string) {
@@ -69,7 +69,7 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   await question.getByRole("button", { name: "Send answer" }).click();
 
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 15_000 });
-  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/);
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate/);
   await page.getByRole("tab", { name: "Overview" }).click();
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("All 4 Tickets are done.");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("The Supervisor steered");

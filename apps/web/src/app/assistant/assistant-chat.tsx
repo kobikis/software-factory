@@ -1,17 +1,17 @@
 "use client";
 
-import type { AssistantApprovalView, AssistantTaskView, Surface } from "@software-factory/foreman";
+import type { AssistantApprovalView, AssistantTaskView } from "@software-factory/foreman";
+import { ORIGIN_NAMES } from "@software-factory/foreman/client";
 import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
-
-const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
 
 /**
  * The Assistant chat: every Assistant Task, from either Surface, oldest first,
@@ -52,9 +52,9 @@ export function AssistantChat() {
   return (
     <section aria-labelledby="assistant-tasks-heading" className="flex min-h-[calc(100dvh-160px)] min-w-0 flex-col">
       <header className="flex items-center justify-between gap-3 pb-2">
-        <h2 id="assistant-tasks-heading" className="m-0 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
+        <Eyebrow id="assistant-tasks-heading">
           Tasks
-        </h2>
+        </Eyebrow>
         <span className="text-xs text-muted-foreground" data-testid="assistant-status">
           {status}
         </span>
@@ -118,7 +118,7 @@ function AssistantTask({ task }: { task: AssistantTaskView }) {
         avatarClass="bg-primary text-primary-foreground"
         meta={
           <>
-            <strong className="font-semibold text-foreground">Owner</strong> · via {SURFACE_LABELS[task.from]}
+            <strong className="font-semibold text-foreground">Owner</strong> · via {ORIGIN_NAMES[task.from]}
             <time dateTime={task.startedAt}> · {new Date(task.startedAt).toLocaleString()}</time>
           </>
         }

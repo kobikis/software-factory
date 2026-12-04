@@ -1,14 +1,6 @@
 import { BRAIN_PATHS } from "./brain.ts";
-import {
-  isDeliveredItem,
-  rejectionNeedsComment,
-  type ApprovableBrainProposal,
-  type DecisionItemKind,
-  type InboxItem,
-  type MergeGateItem,
-  type MergeGateReturn,
-} from "./inbox.ts";
-import type { OrderView, Surface } from "./orders.ts";
+import { INBOX_OUTCOME_WORDS, isDeliveredItem, type ApprovableBrainProposal, type InboxItem, type MergeGateItem } from "./inbox.ts";
+import { surfacePlace, type OrderView, type VerifyingRound } from "./orders.ts";
 import type { Check } from "./ports/index.ts";
 import { plural } from "./text.ts";
 
@@ -40,9 +32,16 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
   return order?.request ?? `Order ${item.orderId}`;
 }
 
+/** The Order's open Inbox items, oldest first, including a plan-limit pause that holds it. Resolved items in `inbox` are left out. */
+export function orderInboxItems(order: Pick<OrderView, "id">, inbox: readonly InboxItem[]): InboxItem[] {
+  return inbox
+    .filter((item) => !item.resolution && (item.orderId === order.id || (item.kind === "PlanLimit" && item.orderIds.includes(order.id))))
+    .toSorted((a, b) => a.openedAt.localeCompare(b.openedAt));
+}
+
 /** A count at a glance, and whether it is good (passed), bad (failed), still running (pending) or empty (none). */
 export interface GlanceSummary {
-  /** "3 / 3 passed" */
+  /** "3 of 3 Checks passed" */
   readonly text: string;
   readonly state: "passed" | "failed" | "pending" | "none";
 }
@@ -52,12 +51,23 @@ export function checksSummary(checks: readonly Check[]): GlanceSummary {
   if (checks.length === 0) return { text: "None", state: "none" };
   const passed = checks.filter((check) => check.state === "passed").length;
   const state = checks.some((check) => check.state === "failed") ? "failed" : passed === checks.length ? "passed" : "pending";
-  return { text: `${passed} / ${checks.length} passed`, state };
+  return { text: passedText(passed, checks.length, "Check"), state };
 }
 
 /** A merge Gate's last Verifying round: how many Holdout Scenarios pass. */
 export function holdoutSummary({ passed, scenarioCount }: Pick<MergeGateItem["holdout"], "passed" | "scenarioCount">): GlanceSummary {
-  return { text: `${passed} / ${scenarioCount} passed`, state: passed === scenarioCount ? "passed" : "failed" };
+  return { text: passedText(passed, scenarioCount, "Holdout Scenario"), state: passed === scenarioCount ? "passed" : "failed" };
+}
+
+/** A Verifying round's Holdout Scenarios: how many pass, once the Verifier judged it; none before. */
+export function verifyingRoundSummary(round: Pick<VerifyingRound, "results">): GlanceSummary | undefined {
+  if (round.results === undefined) return undefined;
+  return holdoutSummary({ passed: round.results.filter((result) => result.passed).length, scenarioCount: round.results.length });
+}
+
+/** "3 of 3 Checks passed": the one wording for how many of something passed. */
+function passedText(passed: number, total: number, noun: string): string {
+  return `${passed} of ${plural(total, noun)} passed`;
 }
 
 export interface ChangeSize {
@@ -86,42 +96,6 @@ export function brainChangeDestination(proposal: ApprovableBrainProposal): strin
   }
 }
 
-/**
- * What a Surface asks for when the owner rejects an item: every rejection
- * takes the owner's words. A Gate asks what should change, taking over a
- * failed Ticket asks for a note for the Ticket, and any other choice asks why.
- */
-export function rejectionPrompt(kind: DecisionItemKind): string {
-  if (rejectionNeedsComment(kind)) return "What should change?";
-  return kind === "FailedTicket" ? "A note for the Ticket" : "Why?";
-}
-
-/** Where a rejected merge Gate can send the Order, in the words every Surface shows. */
-export const MERGE_GATE_RETURN_LABELS: Readonly<Record<MergeGateReturn, string>> = {
-  Building: "Back to Building: your comment becomes Tickets",
-  Grilling: "Back to Grilling: the spec was wrong",
-};
-
-/** How each kind of item reads once the owner chose: "Approved", "Continued", … Every Surface uses the same words. */
-export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: string; readonly Rejected: string }>> = {
-  SpecGate: { Approved: "Approved", Rejected: "Rejected" },
-  Onboarding: { Approved: "Approved", Rejected: "Rejected" },
-  BrainChange: { Approved: "Approved", Rejected: "Rejected" },
-  OrderCap: { Approved: "Continued", Rejected: "Stopped" },
-  MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
-  VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
-  VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
-  CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
-  FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
-  PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
-  MergeGate: { Approved: "Merged", Rejected: "Rejected" },
-  AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
-  OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
-  CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
-  DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
-};
-
-const SURFACE_PLACES: Readonly<Record<Surface, string>> = { slack: "Slack", ui: "the UI" };
 
 /** How a resolved item ended: where ("Resolved in Slack"), the outcome in the kind's own word, and the owner's comment or answer. */
 export interface ResolutionSummary {
@@ -136,7 +110,7 @@ export function resolutionSummary(item: InboxItem): ResolutionSummary | undefine
   if (!resolution) return undefined;
   const comment = resolution.comment ? { comment: resolution.comment } : {};
   if (resolution.outcome === "Withdrawn") return { where: "Withdrawn", outcome: "Withdrawn", ...comment };
-  const where = resolution.from === undefined ? "Resolved by the factory" : `Resolved in ${SURFACE_PLACES[resolution.from]}`;
+  const where = resolution.from === undefined ? "Resolved by the factory" : `Resolved in ${surfacePlace(resolution.from)}`;
   if (resolution.outcome === "Answered" || item.kind === "Question" || item.kind === "SeamCheck") return { where, outcome: resolution.outcome, ...comment };
   if (resolution.outcome === "Approved" && isDeliveredItem(item)) return { where, outcome: resolution.from === undefined ? "Merged by you" : "Done" };
   const word = INBOX_OUTCOME_WORDS[item.kind][resolution.outcome];

@@ -1,6 +1,6 @@
 import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
+import { checksSummary, orderInboxItems, verifyingRoundSummary } from "./inbox-view.ts";
 import type { OrderPhase, OrderView } from "./orders.ts";
-import type { Check } from "./ports/repo-host.ts";
 import { plural, usd } from "./text.ts";
 
 /**
@@ -58,6 +58,8 @@ const BOARD_COLUMNS: readonly { readonly label: string; readonly phases: readonl
 
 export interface BoardColumn {
   readonly label: string;
+  /** The phases it holds, the one it is named for first. */
+  readonly phases: readonly OrderPhase[];
   /** Newest first. */
   readonly orders: readonly OrderSummary[];
 }
@@ -65,10 +67,10 @@ export interface BoardColumn {
 /** The Orders not yet done, in a column per phase. */
 export function boardColumns(orders: readonly OrderView[], inbox: readonly InboxItem[]): BoardColumn[] {
   const open = [...orders]
-    .filter((order) => !DONE_PHASES.includes(order.phase))
+    .filter(isOpenOrder)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((order) => summarizeOrder(order, inbox));
-  return BOARD_COLUMNS.map(({ label, phases }) => ({ label, orders: open.filter((summary) => phases.includes(summary.order.phase)) })).filter(
+  return BOARD_COLUMNS.map(({ label, phases }) => ({ label, phases, orders: open.filter((summary) => phases.includes(summary.order.phase)) })).filter(
     (column, index) => BOARD_COLUMNS[index]!.always || column.orders.length > 0,
   );
 }
@@ -85,21 +87,19 @@ export function orderAge(createdAt: string, now: Date): string {
 /** Phases whose Orders are done with: merged (Retro, then Closed) or abandoned. */
 const DONE_PHASES: readonly OrderPhase[] = ["Retro", "Closed", "Abandoned"];
 
-/** The Order's open Inbox items, oldest first. */
-function itemsFor(order: OrderView, inbox: readonly InboxItem[]): InboxItem[] {
-  return inbox
-    .filter((item) => !item.resolution && (item.orderId === order.id || (item.kind === "PlanLimit" && item.orderIds.includes(order.id))))
-    .sort((a, b) => a.openedAt.localeCompare(b.openedAt));
+/** True until the Order is done with: merged (a Retro Order is done) or abandoned. The one definition every Surface uses. */
+export function isOpenOrder(order: Pick<OrderView, "phase">): boolean {
+  return !DONE_PHASES.includes(order.phase);
 }
 
 export function summarizeOrder(order: OrderView, inbox: readonly InboxItem[]): OrderSummary {
-  const items = itemsFor(order, inbox);
-  const group: OrderGroup = items.length > 0 || order.awaitingAnswer ? "NeedsYou" : DONE_PHASES.includes(order.phase) ? "Done" : "Working";
+  const items = orderInboxItems(order, inbox);
+  const group: OrderGroup = items.length > 0 || order.awaitingAnswer ? "NeedsYou" : isOpenOrder(order) ? "Working" : "Done";
   const detail = items[0]
     ? waitingOn(items[0])
     : order.awaitingAnswer
       ? `Waiting on your answer to round ${latestRound(order)}`
-      : order.hold && !DONE_PHASES.includes(order.phase)
+      : order.hold && isOpenOrder(order)
         ? order.hold.reason === "OrderCap"
           ? `On hold · reached its ${usd(order.costCapUsd)} cap`
           : "On hold · plan limit"
@@ -131,12 +131,12 @@ function phaseActivity(order: OrderView): string {
       return round ? `Verifying · round ${round.number}` : "Verifying · starting the Verifier";
     }
     case "MergeGate":
-      return order.mergeGate ? `Merge Gate · waiting on Checks, ${checksPassed(order.mergeGate.checks)}` : "Merge Gate · opening the pull request";
+      return order.mergeGate ? `Merge Gate · waiting on Checks, ${checksSummary(order.mergeGate.checks).text}` : "Merge Gate · opening the pull request";
     case "Retro":
       return "Merged · writing the Retro";
     case "Closed": {
-      const results = order.holdout?.rounds.findLast((round) => round.results)?.results;
-      const holdout = results ? ` · ${results.filter((result) => result.passed).length}/${results.length} Holdout Scenarios` : "";
+      const judged = order.holdout?.rounds.findLast((round) => round.results);
+      const holdout = judged ? ` · ${verifyingRoundSummary(judged)!.text}` : "";
       return `Merged · ${plural(order.tickets.length, "Ticket")}${holdout}`;
     }
     case "Abandoned": {
@@ -174,7 +174,7 @@ function waitingOn(item: InboxItem): string {
     case "SpecGate":
       return "Spec Gate · spec ready to approve";
     case "MergeGate":
-      return item.checks.length === 0 ? "Merge Gate · ready to merge" : `Merge Gate · ${checksPassed(item.checks)}`;
+      return item.checks.length === 0 ? "Merge Gate · ready to merge" : `Merge Gate · ${checksSummary(item.checks).text}`;
     case "Question":
       return `Ticket #${item.ticketId} · Question waiting on your answer`;
     case "SeamCheck":
@@ -204,11 +204,6 @@ function waitingOn(item: InboxItem): string {
     case "OrderSuggestion":
       return `${INBOX_KIND_LABELS[item.kind]} · waiting on you`;
   }
-}
-
-/** "3 of 3 Checks passed" */
-function checksPassed(checks: readonly Check[]): string {
-  return `${checks.filter((check) => check.state === "passed").length} of ${plural(checks.length, "Check")} passed`;
 }
 
 /** The number of the PM's latest grilling round, 0 before the first. */

@@ -114,7 +114,7 @@ test("a crash at the spec Gate and again mid-Building loses nothing: the Order g
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 
   // Crash with the spec Gate open: after the restart the Gate is still in the Inbox.
   factory.crash();
@@ -140,7 +140,7 @@ test("a crash at the spec Gate and again mid-Building loses nothing: the Order g
   await question.getByRole("button", { name: "Send answer" }).click();
   await page.goto(orderUrl);
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 20_000 });
-  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate|Retro|Done/);
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate|Merged/);
   await page.getByRole("tab", { name: /^Tickets/ }).click();
   await expect(ticket(page, "Walking skeleton").getByTestId("ticket-state")).toHaveText("Done");
 });

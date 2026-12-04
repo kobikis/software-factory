@@ -1,7 +1,7 @@
 "use client";
 
 import type { DeliveredBranch } from "@software-factory/foreman";
-import { changeSize, deliveredBranchText } from "@software-factory/foreman/client";
+import { changeSize, deliveredBranchText, plural } from "@software-factory/foreman/client";
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,7 @@ export function Delivered({ delivered }: { delivered: DeliveredBranch }) {
           <span>Diff stat</span>
           {size && (
             <span>
-              {size.files} {size.files === 1 ? "file" : "files"} · <span className="text-done">+{size.insertions}</span>{" "}
+              {plural(size.files, "file")} · <span className="text-done">+{size.insertions}</span>{" "}
               <span className="text-failed">−{size.deletions}</span>
             </span>
           )}
@@ -64,7 +64,7 @@ function MergeCommand({ command, folder }: { command: string; folder: string }) 
   }
 
   return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-background px-4 py-3 font-mono text-[12.5px]">
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-background px-4 py-3 font-mono text-xs">
       <code className="min-w-0 break-all" title={`Run in ${folder}`} data-testid="merge-command">
         {command}
       </code>

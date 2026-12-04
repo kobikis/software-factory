@@ -1,25 +1,21 @@
+import type { NewRunsStatus } from "./factory-summary.ts";
 import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
+import { orderInboxItems } from "./inbox-view.ts";
 import { ORDER_PHASE_LABELS } from "./order-summary.ts";
-import type { OrderPhase, OrderView, RunView, TicketView } from "./orders.ts";
+import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
+import { ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
 
 /**
  * One Order at a glance, as a Surface shows it on the Order's own page: where
  * it came from, its phases as steps, what it waits on, and its Runs and their
  * logs in words. Plain values only, so browser code can import them from
- * `@software-factory/foreman/client` (which is why the Onboarding and Retro
- * Roles are named here rather than imported from their modules).
+ * `@software-factory/foreman/client`.
  */
 
-const ONBOARDING_ROLE = "devops";
-const RETRO_ROLE = "retro";
-const VERIFIER_ROLE = "verifier";
-
-const ORIGIN_LABELS = { ui: "UI", slack: "Slack", assistant: "Assistant" } as const;
-
 /** "UI", "Slack" or "Assistant"; undefined for an Order saved before its origin was kept. */
-export function orderOrigin(order: Pick<OrderView, "startedFrom">): "UI" | "Slack" | "Assistant" | undefined {
-  return order.startedFrom === undefined ? undefined : ORIGIN_LABELS[order.startedFrom];
+export function orderOrigin(order: Pick<OrderView, "startedFrom">): string | undefined {
+  return order.startedFrom === undefined ? undefined : ORIGIN_NAMES[order.startedFrom];
 }
 
 /** done: behind the Order. current: where it is. waiting: still ahead. skipped: an abandoned Order never finished it. */
@@ -59,7 +55,7 @@ const stepLabel = (step: Step): string => (step === "Done" ? "Done" : ORDER_PHAS
  * holds the Order: its own hold, its queue, or what holds every new Run
  * (`newRuns`, from `newRunsStatus`: Coding Hours, a plan limit, the monthly ceiling).
  */
-export function orderPhaseSteps(order: OrderView, newRuns?: { readonly state: string; readonly text: string }): PhaseStep[] {
+export function orderPhaseSteps(order: OrderView, newRuns?: NewRunsStatus): PhaseStep[] {
   const onboarded = order.phase === "Onboarding" || order.runs.some((run) => run.role === ONBOARDING_ROLE && run.ticketId === undefined);
   const steps: Step[] = ["Intake", ...(onboarded ? (["Onboarding"] as const) : []), "Grilling", "SpecGate", "Building", "Verifying", "MergeGate", "Done"];
   if (order.phase === "Abandoned") {
@@ -90,7 +86,7 @@ function furthestStep(order: OrderView): Step {
   return "Intake";
 }
 
-function holdNote(order: OrderView, newRuns: { readonly state: string; readonly text: string } | undefined): string | undefined {
+function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
   if (order.phase === "Retro") return "Retro";
   if (order.hold?.reason === "OrderCap") return "On hold at its cap";
   if (order.hold?.reason === "PlanLimit") return "On hold: plan limit";
@@ -124,7 +120,7 @@ const RUN_STATUS_TEXT: Readonly<Record<RunView["status"], string>> = {
 };
 
 const PHASE_RUN_NAMES: Readonly<Record<string, string>> = {
-  pm: "PM",
+  [PM_ROLE]: "PM",
   [ONBOARDING_ROLE]: "Onboarding",
   [VERIFIER_ROLE]: "Verifier",
   [RETRO_ROLE]: "Retro",
@@ -323,13 +319,6 @@ export function orderWaitingOn(order: OrderView, inbox: readonly InboxItem[]): O
   return { on: "factory", title: "Nothing from you", reason: factoryReason(order), more: 0, answerHere: false };
 }
 
-/** The Order's open Inbox items, oldest first, including a plan-limit pause that holds it. */
-export function orderInboxItems(order: Pick<OrderView, "id">, inbox: readonly InboxItem[]): InboxItem[] {
-  return inbox
-    .filter((item) => item.orderId === order.id || (item.kind === "PlanLimit" && item.orderIds.includes(order.id)))
-    .toSorted((a, b) => a.openedAt.localeCompare(b.openedAt));
-}
-
 function nobody(title: string, reason: string): OrderWaitingOn {
   return { on: "nobody", title, reason, more: 0, answerHere: false };
 }
@@ -385,6 +374,22 @@ export interface RoleCost {
   readonly cost: Cost;
   /** Its share of the Order's estimated total, from 0 to 1. */
   readonly share: number;
+}
+
+/** How much of its cap an Order's Cost uses. */
+export interface OrderCapUse {
+  readonly costUsd: number;
+  readonly capUsd: number;
+  /** From 0 to 1; 1 when the cap is 0. */
+  readonly share: number;
+  /** True once the Cost reached the cap. */
+  readonly reached: boolean;
+}
+
+export function orderCapUse(order: Pick<OrderView, "cost" | "costCapUsd">): OrderCapUse {
+  const costUsd = order.cost.total.estimatedUsd;
+  const capUsd = order.costCapUsd;
+  return { costUsd, capUsd, share: capUsd > 0 ? Math.min(1, costUsd / capUsd) : 1, reached: costUsd >= capUsd };
 }
 
 /** The Order's Cost by Role, in the order the Roles first ran. */

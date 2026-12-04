@@ -1,7 +1,9 @@
 import { codingHoursEnd, WEEKDAYS, type CodingHours } from "./coding-hours.ts";
 import type { CostReport } from "./costs.ts";
+import { isOpenOrder } from "./order-summary.ts";
 import type { OrderView } from "./orders.ts";
 import type { Settings } from "./settings.ts";
+import { clockTime } from "./text.ts";
 
 /**
  * Factory-wide summaries a Surface shows at a glance (the web UI's sidebar):
@@ -10,29 +12,24 @@ import type { Settings } from "./settings.ts";
  * `@software-factory/foreman/client`.
  */
 
-/** True until the Order is Closed or Abandoned. */
-export function isOpenOrder(order: OrderView): boolean {
-  return order.phase !== "Closed" && order.phase !== "Abandoned";
-}
-
 export interface MonthCost {
   /** The month, in UTC as Cost months are, e.g. "December". */
   readonly month: string;
-  /** The factory's and the Assistant's estimated spend this month, as the monthly ceiling counts it. */
-  readonly spentUsd: number;
+  /** The factory's and the Assistant's estimated Cost this month, as the monthly ceiling counts it. */
+  readonly costUsd: number;
   readonly ceilingUsd: number;
-  /** How much of the ceiling is spent, from 0 to 1. */
+  /** How much of the ceiling the Cost uses, from 0 to 1. */
   readonly share: number;
 }
 
 export function monthCost(costs: CostReport, settings: Settings, now: Date): MonthCost {
-  const spentUsd = costs.month.factory.estimatedUsd + costs.month.assistant.estimatedUsd;
+  const costUsd = costs.month.factory.estimatedUsd + costs.month.assistant.estimatedUsd;
   const ceilingUsd = settings.monthlyCeilingUsd;
   return {
     month: new Intl.DateTimeFormat("en-GB", { month: "long", timeZone: "UTC" }).format(now),
-    spentUsd,
+    costUsd,
     ceilingUsd,
-    share: ceilingUsd > 0 ? Math.min(1, spentUsd / ceilingUsd) : 1,
+    share: ceilingUsd > 0 ? Math.min(1, costUsd / ceilingUsd) : 1,
   };
 }
 
@@ -65,8 +62,9 @@ export function newRunsStatus({
 }): NewRunsStatus {
   const timeZone = settings.codingHours.timeZone;
   if (costs.newRunsPaused) return { state: "Ceiling", text: "Paused at the monthly ceiling" };
-  const planLimit = orders.find((order) => isOpenOrder(order) && order.hold?.reason === "PlanLimit" && order.hold.until)?.hold?.until;
-  if (planLimit) return { state: "PlanLimit", text: `Plan limit until ${clockTime(new Date(planLimit), timeZone)}` };
+  // Any Order a plan limit holds, a Retro's too: only an Order that still runs things is ever held.
+  const planLimit = orders.find((order) => order.hold?.reason === "PlanLimit" && order.hold.until)?.hold?.until;
+  if (planLimit) return { state: "PlanLimit", text: `Plan limit until ${clockTime(planLimit, { timeZone })}` };
   const codingHoursEndAt = codingHoursEnd(settings.codingHours, now);
   if (codingHoursEndAt) return { state: "CodingHours", text: `Coding Hours until ${settings.codingHours.end}` };
   return { state: "Open", text: "Runs may start" };
@@ -117,11 +115,6 @@ export function newRunsToggle(settings: Settings, now: Date): NewRunsToggle {
 function describeCodingHours(hours: CodingHours): string {
   const days = hours.days.map((day) => day[0]!.toUpperCase() + day.slice(1)).join(", ");
   return `${days} ${hours.start}–${hours.end}`;
-}
-
-/** "15:45", 24-hour, in the time zone. */
-function clockTime(at: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
 }
 
 export interface TargetRepoSummary {

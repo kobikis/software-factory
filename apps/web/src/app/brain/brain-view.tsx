@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/shell/page";
 import { cn } from "@/lib/utils";
 import { getBrainStore, getForeman } from "@/server/foreman";
 import { brainHref, resolveBrainLink } from "./brain-links";
+import { Eyebrow } from "@/components/eyebrow";
 
 /** The Brain's sections: its index, its folders and the owner's preferences. */
 const SECTIONS = [
@@ -136,7 +137,7 @@ function TreeLink({ href, current, icon, children }: { href: string; current: bo
       href={href}
       aria-current={current ? "page" : undefined}
       className={cn(
-        "flex min-h-[30px] items-center gap-2 rounded-lg px-2.5 py-1 text-[13px] text-sidebar-foreground no-underline hover:bg-accent hover:text-foreground",
+        "flex min-h-[30px] items-center gap-2 rounded-lg px-2.5 py-1 text-sm text-sidebar-foreground no-underline hover:bg-accent hover:text-foreground",
         current && "bg-accent font-medium text-foreground",
       )}
     >
@@ -149,9 +150,9 @@ function TreeLink({ href, current, icon, children }: { href: string; current: bo
 function PageList({ pages }: { pages: readonly PageLink[] }) {
   return (
     <section aria-labelledby="brain-pages-heading" className="flex flex-col gap-2.5">
-      <h2 id="brain-pages-heading" className="m-0 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
+      <Eyebrow id="brain-pages-heading">
         Pages
-      </h2>
+      </Eyebrow>
       {pages.length === 0 ? (
         <p className="m-0 rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
           Nothing here yet. The Foreman adds pages as Orders go through the factory.

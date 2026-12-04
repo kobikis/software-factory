@@ -1,6 +1,7 @@
 "use client";
 
 import type { AssistantNotice, AssistantTaskView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
+import { withRecentlyResolved } from "@software-factory/foreman/client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { reconnectDelayMs, statusAfterDrop, type ConnectionStatus } from "@/lib/live-connection";
 import { showToast } from "@/lib/show-toast";
@@ -116,9 +117,6 @@ export function ForemanProvider({ children }: { children: ReactNode }) {
   return <ForemanContext value={state}>{children}</ForemanContext>;
 }
 
-/** As many resolved items as the Foreman's snapshot keeps. */
-const RECENTLY_RESOLVED_ITEMS = 20;
-
 /** What one Foreman event changes. */
 function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState> {
   const change: { -readonly [K in keyof ForemanState]?: ForemanState[K] } = {};
@@ -127,7 +125,7 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   if (event.type === "InboxItemUpdated") change.inbox = current.inbox.map((item) => (item.id === event.item.id ? event.item : item));
   if (event.type === "InboxItemResolved") {
     change.inbox = current.inbox.filter((item) => item.id !== event.item.id);
-    change.resolvedInbox = [event.item, ...current.resolvedInbox.filter((item) => item.id !== event.item.id)].slice(0, RECENTLY_RESOLVED_ITEMS);
+    change.resolvedInbox = withRecentlyResolved(current.resolvedInbox, event.item);
   }
   if (event.type === "CostUpdated") change.costs = event.report;
   if (event.type === "SettingsChanged") change.settings = event.settings;

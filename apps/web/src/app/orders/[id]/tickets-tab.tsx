@@ -1,9 +1,14 @@
 "use client";
 
-import type { OrderView, TicketView } from "@software-factory/foreman";
-import { plural, ticketAttempts, ticketWaves, tokenBreakdown, tokenCount, usd } from "@software-factory/foreman/client";
+import type { OrderView, TicketProgress, TicketView } from "@software-factory/foreman";
+import { clockTime, plural, ticketAttempts, ticketWaves, tokenBreakdown, tokenCount, usd } from "@software-factory/foreman/client";
+import { Eyebrow } from "@/components/eyebrow";
+import { TICKET_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
-import { Card, clockTime, Eyebrow, TICKET_TONES } from "./parts";
+import { Card } from "./parts";
+
+/** The states whose card takes its colour on the border too: a Ticket working, in review, waiting on the owner or failed. */
+const OUTLINED: ReadonlySet<TicketProgress> = new Set(["Running", "InReview", "NeedsInfo", "Failed"]);
 
 /**
  * The Ticket graph in waves, left to right: a Ticket sits one wave right of
@@ -39,11 +44,11 @@ export function TicketsTab({ order }: { order: OrderView }) {
 }
 
 function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView }) {
-  const tone = TICKET_TONES[ticket.state];
+  const tone = TONE_CLASSES[TICKET_TONES[ticket.state]];
   const { attempts, sandboxRetries } = ticketAttempts(order, ticket.id);
   const commits = ticket.commits?.length ?? 0;
   return (
-    <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", tone.border)}>
+    <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", OUTLINED.has(ticket.state) ? tone.border : "border-border-subtle")}>
       <span className="flex justify-between gap-2 text-xs text-muted-foreground">
         <span className="font-mono">#{ticket.id}</span>
         <span data-testid="ticket-state" className={cn("font-medium", tone.text)}>
@@ -53,14 +58,14 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
       <strong className="leading-snug font-medium">{ticket.title}</strong>
       <span className="flex flex-wrap gap-1.5">
         {ticket.roles.map((role) => (
-          <span key={role} className="flex h-5 items-center rounded-[5px] bg-secondary px-[7px] text-[11.5px] text-foreground/80">
+          <span key={role} className="flex h-5 items-center rounded-[5px] bg-secondary px-[7px] text-2xs text-foreground/80">
             {role}
           </span>
         ))}
       </span>
       <span className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
         {attempts > 0 && <span>Attempt {attempts}</span>}
-        {sandboxRetries > 0 && <span>{sandboxRetries} sandbox {sandboxRetries === 1 ? "retry" : "retries"}</span>}
+        {sandboxRetries > 0 && <span>{plural(sandboxRetries, "sandbox retry", "sandbox retries")}</span>}
         {ticket.cost && (
           <span title={tokenBreakdown(ticket.cost)}>
             {usd(ticket.cost.estimatedUsd)} · {tokenCount(ticket.cost)}
@@ -92,16 +97,16 @@ function TicketCommits({ integrationBranch, tickets }: { integrationBranch: stri
         <h2 id="commits-heading" className="m-0 text-sm font-semibold text-muted-foreground">
           Commits
         </h2>
-        <p className="m-0 text-[12.5px] text-muted-foreground">
+        <p className="m-0 text-xs text-muted-foreground">
           Integration Branch: <code className="font-mono text-xs text-foreground">{integrationBranch}</code>
         </p>
         {tickets.map((ticket) => (
           <div key={ticket.id} id={`commits-${ticket.id}`} data-testid="ticket-commits" className="flex scroll-mt-4 flex-col gap-1">
-            <h3 className="m-0 text-[12.5px] font-medium">
+            <h3 className="m-0 text-xs font-medium">
               <span className="font-mono text-muted-foreground">#{ticket.id}</span> {ticket.title}
             </h3>
             {ticket.commits && ticket.commits.length > 0 ? (
-              <ol aria-label={`Commits of Ticket #${ticket.id}`} className="m-0 flex list-none flex-col gap-0.5 p-0 text-[12.5px]">
+              <ol aria-label={`Commits of Ticket #${ticket.id}`} className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs">
                 {ticket.commits.map((commit) => (
                   <li key={commit.sha}>
                     <code title={commit.sha} className="font-mono text-xs text-muted-foreground">
@@ -112,7 +117,7 @@ function TicketCommits({ integrationBranch, tickets }: { integrationBranch: stri
                 ))}
               </ol>
             ) : (
-              <p className="m-0 text-[12.5px] text-muted-foreground">{ticket.state === "Done" ? "Landed no commits." : "Nothing landed yet."}</p>
+              <p className="m-0 text-xs text-muted-foreground">{ticket.state === "Done" ? "Landed no commits." : "Nothing landed yet."}</p>
             )}
           </div>
         ))}

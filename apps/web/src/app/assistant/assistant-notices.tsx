@@ -4,6 +4,7 @@ import type { AssistantNotice } from "@software-factory/foreman";
 import { Newspaper, TriangleAlert } from "lucide-react";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { cn } from "@/lib/utils";
+import { Eyebrow } from "@/components/eyebrow";
 
 const KIND_LABELS: Record<AssistantNotice["kind"], string> = { Digest: "Digest", Urgent: "Urgent" };
 
@@ -13,9 +14,9 @@ export function AssistantNotices() {
 
   return (
     <section aria-labelledby="assistant-notices-heading" className="flex min-w-0 flex-col gap-2">
-      <h2 id="assistant-notices-heading" className="m-0 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
+      <Eyebrow id="assistant-notices-heading">
         Digest and urgent news
-      </h2>
+      </Eyebrow>
       {assistantNotices.length === 0 ? (
         <p className="m-0 rounded-xl border border-dashed border-border px-4 py-5 text-sm text-muted-foreground">
           Nothing yet. The digest arrives at 08:00 on weekdays; otherwise the Assistant stays quiet unless something is urgent.

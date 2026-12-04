@@ -47,7 +47,7 @@ export function ItemControls({
 }) {
   return (
     <div className="flex flex-col gap-3">
-      <p className="m-0 text-[12.5px] text-muted-foreground">{choiceText(item)}</p>
+      <p className="m-0 text-xs text-muted-foreground">{choiceText(item)}</p>
       {isAnswerItem(item) ? (
         <AnswerForm itemId={item.id} onResolved={onResolved} ref={ref} />
       ) : (

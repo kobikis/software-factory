@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { neighbourOf, step } from "./inbox-selection";
+import { neighbourOf, step } from "./list-steps";
 
 describe("moving through the Inbox list", () => {
   const ids = ["a", "b", "c"];

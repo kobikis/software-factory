@@ -86,7 +86,7 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
   },
   MergeGate: {
     item: { ...base, id: "i13", kind: "MergeGate", title: "Merge Dark mode into main", pullRequest: { number: "18", url: "https://example.com/pr/18" }, checks: [{ name: "CI / e2e", state: "passed" }], holdout, cost },
-    shows: ["Checks", "1 / 1 passed", "Holdout Scenarios", "3 / 3 passed", "Change", "CI / e2e", "Saw the toggle.", "PR #18", "Cost: $4.10 estimated"],
+    shows: ["Checks", "1 of 1 Check passed", "Holdout Scenarios", "3 of 3 Holdout Scenarios passed", "Change", "CI / e2e", "Saw the toggle.", "PR #18", "Cost: $4.10 estimated"],
     controls: ["Merge", "Reject…"],
   },
   "MergeGate (Delivered branch)": {

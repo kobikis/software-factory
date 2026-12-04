@@ -24,6 +24,7 @@ import { HOLDOUT_REQUEST, readHoldoutPage } from "./holdout.ts";
 import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
+  withRecentlyResolved,
   isDeliveredItem,
   type DeliveredItem,
   type DecisionItemKind,
@@ -64,6 +65,7 @@ import {
 } from "./orders.ts";
 import type { CommitSummary, ForemanPorts, PlanLimit, ReattachedRun, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
+import { PM_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { createRunSecrets } from "./secrets.ts";
 import {
@@ -260,9 +262,6 @@ export interface ForemanOptions {
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
 
-/** How many resolved Inbox items `resolvedInbox()` keeps. */
-const RECENTLY_RESOLVED_ITEMS = 20;
-
 /** How often the reconcile loop runs on its own, besides after every event. */
 export const DEFAULT_RECONCILE_EVERY_MS = 60_000;
 
@@ -416,7 +415,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
   async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
-    const started = await startPhaseRun(order, "pm", prompt);
+    const started = await startPhaseRun(order, PM_ROLE, prompt);
     if (started) pmSteps.set(started.runs.at(-1)!.id, step);
     return started;
   }
@@ -424,7 +423,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
   async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
     // A phase Run other than the PM's (Onboarding's) builds, so it runs on the implementer model.
-    return launchRun(order, { role, prompt }, {}, role === "pm" ? "pm" : "implementer");
+    return launchRun(order, { role, prompt }, {}, role === PM_ROLE ? "pm" : "implementer");
   }
 
   /**
@@ -503,7 +502,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox.delete(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     const resolution = { ...fields, at };
-    resolvedInbox = [{ ...item, resolution }, ...resolvedInbox].slice(0, RECENTLY_RESOLVED_ITEMS);
+    resolvedInbox = withRecentlyResolved(resolvedInbox, { ...item, resolution });
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     if (fields.outcome === "Approved" && isDeliveredItem(item)) await forgetDelivered(item);
     return resolution;
@@ -773,7 +772,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
     // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
-    const secrets = request.role === "verifier" ? await runSecrets.devValues(order) : {};
+    const secrets = request.role === VERIFIER_ROLE ? await runSecrets.devValues(order) : {};
     const started = await launchRun(
       orders.get(order.id)!,
       { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
@@ -1440,7 +1439,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const lost: RunView[] = [];
     for (const run of order.runs.filter((candidate) => candidate.status === "Running" || candidate.status === "WaitingOnOwner")) {
       // A waiting Implementer or Verifier gets its dev values again for its later turns; no runner keeps them.
-      const getsSecrets = run.status === "WaitingOnOwner" && ((run.ticketId !== undefined && run.reviewer !== true) || run.role === "verifier");
+      const getsSecrets = run.status === "WaitingOnOwner" && ((run.ticketId !== undefined && run.reviewer !== true) || run.role === VERIFIER_ROLE);
       const secrets = getsSecrets ? await runSecrets.devValues(orders.get(order.id)!) : {};
       let state: ReattachedRun;
       try {
@@ -1604,7 +1603,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "Grilling": {
         if (hasActiveRun(order) || order.awaitingAnswer) return;
-        const last = order.runs.filter((run) => run.role === "pm").at(-1);
+        const last = order.runs.filter((run) => run.role === PM_ROLE).at(-1);
         const grilled = last !== undefined && pmSteps.get(last.id) === "grilling" && last.status === "Finished";
         if (grilled) await budget.startWhenAllowed(order, () => startSpec(orders.get(orderId)!));
         else await budget.startWhenAllowed(order, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(order)));

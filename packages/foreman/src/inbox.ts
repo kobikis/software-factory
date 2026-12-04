@@ -42,7 +42,7 @@ export type InboxItem =
 
 export type InboxItemKind = InboxItem["kind"];
 
-/** What each kind of item is called in a Surface's list or notification, e.g. "Spec Gate". */
+/** What each kind of item is called in a Surface's list or message, e.g. "Spec Gate". */
 export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   SpecGate: "Spec Gate",
   Question: "Question",
@@ -379,6 +379,14 @@ export interface InboxResolution {
   readonly backTo?: MergeGateReturn;
 }
 
+/** How many resolved items the Foreman keeps for the Surfaces to show (`resolvedInbox()`), newest first. */
+export const RECENTLY_RESOLVED_ITEMS = 20;
+
+/** The recently resolved items once `resolved` joins them: newest first, each item once, at most RECENTLY_RESOLVED_ITEMS. */
+export function withRecentlyResolved(items: readonly InboxItem[], resolved: InboxItem): InboxItem[] {
+  return [resolved, ...items.filter((item) => item.id !== resolved.id)].slice(0, RECENTLY_RESOLVED_ITEMS);
+}
+
 /** A resolution the owner made on a Surface, such as a Gate approval. */
 export type OwnerResolution = InboxResolution & { readonly from: Surface };
 
@@ -404,14 +412,6 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
 };
 
-/**
- * Whether a Surface asks for the owner's comment when they reject this kind of
- * item. A rejected spec, Onboarding or merge Gate needs one: it says what to change, and
- * the Run starts again with it. A rejected Brain change is asked for its
- * reason too, though the Foreman accepts it without one. Stopping or staying
- * paused on a cap pause, and denying real credentials, act straight away,
- * and taking over a failed Ticket takes an optional note.
- */
 /**
  * How the owner resolves each kind of item, so every Surface shows the same
  * controls: an answer in words (a Question, or the seam check), one of two
@@ -517,6 +517,50 @@ export function choiceText(item: InboxItem): string {
     : `${merge} Reject deletes the branch and onboards again with your comment.`;
 }
 
+/**
+ * Whether a Surface asks for the owner's comment when they reject this kind of
+ * item. A rejected spec, Onboarding or merge Gate needs one: it says what to change, and
+ * the Run starts again with it. A rejected Brain change is asked for its
+ * reason too, though the Foreman accepts it without one. Stopping or staying
+ * paused on a cap pause, and denying real credentials, act straight away,
+ * and taking over a failed Ticket takes an optional note.
+ */
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {
   return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange" || kind === "MergeGate";
 }
+
+/**
+ * What a Surface asks for when the owner rejects an item: every rejection
+ * takes the owner's words. A Gate asks what should change, taking over a
+ * failed Ticket asks for a note for the Ticket, and any other choice asks why.
+ */
+export function rejectionPrompt(kind: DecisionItemKind): string {
+  if (rejectionNeedsComment(kind)) return "What should change?";
+  return kind === "FailedTicket" ? "A note for the Ticket" : "Why?";
+}
+
+/** Where a rejected merge Gate can send the Order, in the words every Surface shows. */
+export const MERGE_GATE_RETURN_LABELS: Readonly<Record<MergeGateReturn, string>> = {
+  Building: "Back to Building: your comment becomes Tickets",
+  Grilling: "Back to Grilling: the spec was wrong",
+};
+
+/** How each kind of item reads once the owner chose: "Approved", "Continued", … Every Surface uses the same words. */
+export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: string; readonly Rejected: string }>> = {
+  SpecGate: { Approved: "Approved", Rejected: "Rejected" },
+  Onboarding: { Approved: "Approved", Rejected: "Rejected" },
+  BrainChange: { Approved: "Approved", Rejected: "Rejected" },
+  OrderCap: { Approved: "Continued", Rejected: "Stopped" },
+  MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
+  VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
+  VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
+  CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
+  FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
+  PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
+  MergeGate: { Approved: "Merged", Rejected: "Rejected" },
+  AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
+  OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
+  CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
+  DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
+};
+

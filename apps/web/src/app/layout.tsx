@@ -10,6 +10,8 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
+  // The browser chrome's colour is a <meta> tag, which can't read CSS variables, so these copy `--background` from
+  // theme.css (dark, then light). Change them together.
   themeColor: [
     { media: "(prefers-color-scheme: dark)", color: "#0a0a0b" },
     { media: "(prefers-color-scheme: light)", color: "#fafafb" },

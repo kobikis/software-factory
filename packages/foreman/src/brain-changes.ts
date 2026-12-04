@@ -1,6 +1,6 @@
 import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
 import type { ApprovableBrainProposal, BrainChangeItem, NewInboxItem } from "./inbox.ts";
-import type { ConversationMessage, OrderView, RunView, Surface } from "./orders.ts";
+import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type RunView, type Surface } from "./orders.ts";
 import type { BrainChange, BrainPage, BrainProposal, BrainStore } from "./ports/index.ts";
 import { errorText } from "./text.ts";
 
@@ -12,8 +12,6 @@ import { errorText } from "./text.ts";
  * Dossier never changes: an edit to one becomes a correction, a new decision
  * that links back to it.
  */
-
-const SURFACE_NAMES: Record<Surface, string> = { slack: "Slack", ui: "UI" };
 
 /** Marks a closed Dossier. The Foreman writes it when it closes one; proposed text can't contain it. */
 const CLOSED_MARK = "<!-- software-factory: dossier closed -->";
@@ -183,7 +181,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
         const page = [
           `# ${number}. ${proposal.title}`,
           "",
-          `- Accepted: ${approval.at} via ${SURFACE_NAMES[approval.from]}`,
+          `- Accepted: ${approval.at} via ${ORIGIN_NAMES[approval.from]}`,
           ...(order ? [`- Order: ${orderLink(order, path)}`] : []),
           ...(proposal.corrects ? [`- Corrects: [${proposal.corrects}](${relative(path, proposal.corrects)})`] : []),
           `- Proposed by: the ${item.proposedBy.role.toUpperCase()} Run ${item.proposedBy.runId}`,
@@ -211,7 +209,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
         const page = [
           `# ${proposal.title}`,
           "",
-          `- Learned: ${approval.at} via ${SURFACE_NAMES[approval.from]}`,
+          `- Learned: ${approval.at} via ${ORIGIN_NAMES[approval.from]}`,
           ...(order ? [`- Order: ${orderLink(order, path)}`] : []),
           "",
           proposal.text,

@@ -12,37 +12,51 @@ export {
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_KIND_LABELS,
+  INBOX_OUTCOME_WORDS,
   INBOX_RESOLUTION,
   isAnswerItem,
   isDeliveredItem,
+  MERGE_GATE_RETURN_LABELS,
   MERGE_GATE_RETURNS,
+  RECENTLY_RESOLVED_ITEMS,
   rejectionNeedsComment,
+  rejectionPrompt,
+  withRecentlyResolved,
 } from "./inbox.ts";
+export { ORIGIN_NAMES } from "./orders.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
-export { errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
+export { clockTime, errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";
-export { isOpenOrder, monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
+export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 export {
   brainChangeDestination,
   changeSize,
   checksSummary,
   holdoutSummary,
   inboxItemSubject,
-  INBOX_OUTCOME_WORDS,
-  MERGE_GATE_RETURN_LABELS,
   newestFirst,
-  rejectionPrompt,
+  orderInboxItems,
   resolutionSummary,
+  verifyingRoundSummary,
 } from "./inbox-view.ts";
-export { boardColumns, groupOrders, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
+export {
+  boardColumns,
+  groupOrders,
+  isOpenOrder,
+  ORDER_GROUPS,
+  ORDER_PHASE_LABELS,
+  orderAge,
+  summarizeOrder,
+  ticketProgress,
+} from "./order-summary.ts";
 export {
   durationText,
   finishCheckText,
+  orderCapUse,
   orderCostByRole,
-  orderInboxItems,
   orderOrigin,
   orderPhaseSteps,
   orderRuns,

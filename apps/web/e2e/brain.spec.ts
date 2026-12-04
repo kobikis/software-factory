@@ -27,7 +27,7 @@ async function grillToSpecGate(page: Page, answers: readonly [string, string]) {
   await expect(conversation(page).nth(2)).toContainText("Grilling round 2");
   await page.getByLabel("Your answer").fill(answers[1]);
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 }
 
 function brainPage(page: Page) {

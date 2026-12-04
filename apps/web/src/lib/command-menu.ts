@@ -1,6 +1,6 @@
 import type { InboxItem } from "@software-factory/foreman";
 import { decisionLabels, INBOX_KIND_LABELS, isAnswerItem, newestFirst } from "@software-factory/foreman/client";
-import { step } from "./inbox-selection";
+import { step } from "./list-steps";
 
 /**
  * The sidebar's "Search or jump to… ⌘K" button and the ⌘K shortcut ask for
@@ -46,9 +46,4 @@ export function menuInboxItems(
 export function decideRowLabel(item: InboxItem): string {
   const verb = isAnswerItem(item) ? "Answer" : decisionLabels(item).approve;
   return `${verb}: ${INBOX_KIND_LABELS[item.kind]}`;
-}
-
-/** Where the menu's decision row goes: the item's detail, with its decision focused (the Inbox reads `focus=decision`). */
-export function decideHref(itemId: string): string {
-  return `/inbox?${new URLSearchParams({ item: itemId, focus: "decision" })}`;
 }

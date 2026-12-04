@@ -6,12 +6,10 @@ import {
   checksSummary,
   holdoutSummary,
   inboxItemSubject,
-  INBOX_OUTCOME_WORDS,
-  MERGE_GATE_RETURN_LABELS,
   newestFirst,
-  rejectionPrompt,
   resolutionSummary,
 } from "./inbox-view.ts";
+import { INBOX_OUTCOME_WORDS, MERGE_GATE_RETURN_LABELS, rejectionPrompt } from "./inbox.ts";
 
 const item = (fields: Partial<InboxItem> & Pick<InboxItem, "id">): InboxItem =>
   ({ kind: "PlanLimit", title: "t", openedAt: "2026-12-04T10:00:00Z", resetsAt: "", resetKnown: true, message: "", orderIds: [], ...fields }) as InboxItem;
@@ -55,9 +53,9 @@ const check = (name: string, state: Check["state"]): Check => ({ name, state });
 
 describe("a merge Gate's Checks at a glance", () => {
   it("counts the passed Checks, and says failed if any failed", () => {
-    expect(checksSummary([check("a", "passed"), check("b", "passed"), check("c", "passed")])).toEqual({ text: "3 / 3 passed", state: "passed" });
-    expect(checksSummary([check("a", "passed"), check("b", "failed")])).toEqual({ text: "1 / 2 passed", state: "failed" });
-    expect(checksSummary([check("a", "passed"), check("b", "pending")])).toEqual({ text: "1 / 2 passed", state: "pending" });
+    expect(checksSummary([check("a", "passed"), check("b", "passed"), check("c", "passed")])).toEqual({ text: "3 of 3 Checks passed", state: "passed" });
+    expect(checksSummary([check("a", "passed"), check("b", "failed")])).toEqual({ text: "1 of 2 Checks passed", state: "failed" });
+    expect(checksSummary([check("a", "passed"), check("b", "pending")])).toEqual({ text: "1 of 2 Checks passed", state: "pending" });
   });
 
   it("says when the repo has none", () => {
@@ -67,8 +65,8 @@ describe("a merge Gate's Checks at a glance", () => {
 
 describe("a merge Gate's Holdout Scenarios at a glance", () => {
   it("counts the passing scenarios", () => {
-    expect(holdoutSummary({ passed: 6, scenarioCount: 6 })).toEqual({ text: "6 / 6 passed", state: "passed" });
-    expect(holdoutSummary({ passed: 2, scenarioCount: 3 })).toEqual({ text: "2 / 3 passed", state: "failed" });
+    expect(holdoutSummary({ passed: 6, scenarioCount: 6 })).toEqual({ text: "6 of 6 Holdout Scenarios passed", state: "passed" });
+    expect(holdoutSummary({ passed: 2, scenarioCount: 3 })).toEqual({ text: "2 of 3 Holdout Scenarios passed", state: "failed" });
   });
 });
 

@@ -129,15 +129,15 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
     <DialogContent className="top-[120px] translate-y-0 gap-0 overflow-hidden rounded-[14px] border-border bg-popover p-0 sm:max-w-[560px]">
       <form ref={form} onSubmit={submit} onKeyDown={onKeyDown} noValidate>
         <DialogHeader className="border-b border-border-subtle px-[18px] py-4">
-          <DialogTitle className="text-[15px] font-semibold">New Order</DialogTitle>
+          <DialogTitle className="text-base font-semibold">New Order</DialogTitle>
           <DialogDescription className="sr-only">Say what to build and where; the PM grills you on it before anything is built.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3.5 p-[18px]">
-          <Label className="text-[12.5px]">
+          <Label className="text-xs">
             What should the factory build?
             <Textarea rows={4} value={request} onChange={(e) => setRequest(e.target.value)} className="resize-y" autoFocus />
           </Label>
-          <Label className="text-[12.5px]">
+          <Label className="text-xs">
             Target Repo
             <Input
               value={targetRepo}
@@ -153,12 +153,12 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
             id="target-repo-preview"
             data-testid="target-repo-preview"
             aria-live="polite"
-            className={cn("m-0 flex min-h-5 items-center gap-2 text-[12.5px]", preview?.ok ? "text-done" : "text-failed")}
+            className={cn("m-0 flex min-h-5 items-center gap-2 text-xs", preview?.ok ? "text-done" : "text-failed")}
           >
             {preview !== undefined && (preview.ok ? <Check aria-hidden className="size-3.5" /> : <CircleAlert aria-hidden className="size-3.5" />)}
             {preview === undefined ? "" : preview.ok ? `→ ${preview.targetRepo}` : preview.error}
           </p>
-          <Label className="flex-row items-center justify-between gap-3 text-[12.5px]">
+          <Label className="flex-row items-center justify-between gap-3 text-xs">
             Cost cap for this Order
             <Input
               value={costCap}
@@ -170,7 +170,7 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
             />
           </Label>
           {error && (
-            <p role="alert" className="m-0 text-[12.5px] text-failed">
+            <p role="alert" className="m-0 text-xs text-failed">
               {error}
             </p>
           )}

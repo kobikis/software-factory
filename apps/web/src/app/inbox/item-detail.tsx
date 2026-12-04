@@ -18,7 +18,8 @@ import { cn } from "@/lib/utils";
 import { InboxWords } from "../inbox-words";
 import { Delivered } from "./delivered-branch";
 import { ItemControls, type ItemControlsHandle } from "./item-controls";
-import { kindStyle, TONE_CLASSES } from "./kind-style";
+import { TONE_CLASSES } from "@/lib/tones";
+import { kindStyle } from "./kind-style";
 import { MergeGateDetail } from "./merge-gate-detail";
 
 /**
@@ -50,7 +51,7 @@ export function ItemDetail({
         <h2 id={`inbox-item-${item.id}`} className="m-0 text-xl font-semibold">
           {item.title}
         </h2>
-        <span className="flex flex-wrap gap-x-1.5 text-[12.5px] text-muted-foreground">
+        <span className="flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
           {order ? (
             <Link href={`/orders/${order.id}`} className="text-link">
               {order.request}
@@ -300,7 +301,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
     case "DeliveryRefused":
       return (
         <Para testId="delivery-refused">
-          Couldn&apos;t deliver branch <code className="font-mono text-sm">{item.branch}</code> into your folder ({item.tries} {item.tries === 1 ? "try" : "tries"}):{" "}
+          Couldn&apos;t deliver branch <code className="font-mono text-sm">{item.branch}</code> into your folder ({plural(item.tries, "try", "tries")}):{" "}
           {item.reason} The factory tries again at <When at={item.nextTryAt} testId="delivery-next-try" />.
         </Para>
       );

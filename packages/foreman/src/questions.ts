@@ -1,9 +1,6 @@
 import type { QuestionItem } from "./inbox.ts";
-import type { OrderView, Surface, TicketView } from "./orders.ts";
+import { surfacePlace, type OrderView, type Surface, type TicketView } from "./orders.ts";
 import type { AgentQuestion } from "./ports/agent-runner.ts";
-
-
-const SURFACE_NAMES: Record<Surface, string> = { slack: "Slack", ui: "the UI" };
 
 /** The Inbox headline for an Implementer's Question about a Ticket. */
 export function questionTitle(role: string, ticket: TicketView): string {
@@ -22,7 +19,7 @@ export function questionComment(item: Pick<QuestionItem, "preamble" | "questions
 
 /** The owner's answer as a tracker comment on the Ticket. */
 export function answerComment(text: string, from: Surface): string {
-  return `**The owner answered (via ${SURFACE_NAMES[from]}):**\n\n${text}`;
+  return `**The owner answered (via ${surfacePlace(from)}):**\n\n${text}`;
 }
 
 function numbered(questions: readonly AgentQuestion[]): string[] {

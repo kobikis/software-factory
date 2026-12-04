@@ -1,5 +1,7 @@
-import type { OrderPhase, RunLogEntry, RunView, TicketProgress } from "@software-factory/foreman";
-import { useEffect, useState, type ReactNode } from "react";
+import type { OrderPhase } from "@software-factory/foreman";
+import { clockTime, ORDER_PHASE_LABELS } from "@software-factory/foreman/client";
+import { useEffect, useState } from "react";
+import { PHASE_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 
 /** A card on the Order page, as in the mockup: hairline border, card surface, 12px radius. */
@@ -8,15 +10,6 @@ export function Card({ className, children, ...props }: React.ComponentProps<"di
     <div className={cn("rounded-xl border border-border-subtle bg-card", className)} {...props}>
       {children}
     </div>
-  );
-}
-
-/** The small capitalised label over a rail card or a wave. */
-export function Eyebrow({ id, children, as: As = "h2" }: { id?: string; children: ReactNode; as?: "h2" | "h3" | "span" }) {
-  return (
-    <As id={id} className="m-0 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
-      {children}
-    </As>
   );
 }
 
@@ -38,60 +31,15 @@ export function Meter({ label, share, valueText, tone = "bg-primary" }: { label:
   );
 }
 
-/** Each phase's state colour: amber when it waits on the owner, purple while grilling, blue while working, green when done. */
-const PHASE_TONES: Readonly<Record<OrderPhase, string>> = {
-  Intake: "text-working bg-working/8",
-  Onboarding: "text-working bg-working/8",
-  Grilling: "text-grilling bg-grilling/8",
-  SpecGate: "text-needs-you bg-needs-you/8",
-  Ticketing: "text-working bg-working/8",
-  Building: "text-working bg-working/8",
-  Paused: "text-needs-you bg-needs-you/8",
-  Verifying: "text-working bg-working/8",
-  MergeGate: "text-needs-you bg-needs-you/8",
-  Retro: "text-done bg-done/8",
-  Closed: "text-done bg-done/8",
-  Abandoned: "text-muted-foreground bg-muted",
-};
-
+/** The phase in the words every Surface uses (a Retro and a Closed Order both read "Merged"); `data-phase` holds the phase itself. */
 export function PhaseBadge({ phase }: { phase: OrderPhase }) {
+  const tone = TONE_CLASSES[PHASE_TONES[phase]];
   return (
-    <span data-testid="order-phase" className={cn("flex h-[22px] items-center rounded-md px-2 font-medium", PHASE_TONES[phase])}>
-      {phase}
+    <span data-testid="order-phase" data-phase={phase} className={cn("flex h-[22px] items-center rounded-md px-2 font-medium", tone.text, tone.tint)}>
+      {ORDER_PHASE_LABELS[phase]}
     </span>
   );
 }
-
-export const TICKET_TONES: Readonly<Record<TicketProgress, { readonly text: string; readonly border: string }>> = {
-  Blocked: { text: "text-muted-foreground", border: "border-border-subtle" },
-  Ready: { text: "text-foreground", border: "border-border-subtle" },
-  Running: { text: "text-working", border: "border-working/45" },
-  InReview: { text: "text-grilling", border: "border-grilling/45" },
-  NeedsInfo: { text: "text-needs-you", border: "border-needs-you/45" },
-  Retrying: { text: "text-needs-you", border: "border-border-subtle" },
-  Done: { text: "text-done", border: "border-border-subtle" },
-  Failed: { text: "text-failed", border: "border-failed/45" },
-  Stopped: { text: "text-muted-foreground", border: "border-border-subtle" },
-};
-
-export const RUN_STATUS_TONES: Readonly<Record<RunView["status"], string>> = {
-  Running: "text-working",
-  WaitingOnOwner: "text-needs-you",
-  Finished: "text-done",
-  Failed: "text-failed",
-  Interrupted: "text-needs-you",
-  SandboxFailed: "text-needs-you",
-  Stopped: "text-muted-foreground",
-};
-
-export const LOG_TONES: Readonly<Record<RunLogEntry["tone"], string>> = {
-  text: "text-foreground",
-  tool: "text-working",
-  done: "text-done",
-  failed: "text-failed",
-  warning: "text-needs-you",
-  muted: "text-muted-foreground",
-};
 
 /** Re-renders every `everyMs`, so durations and times stay right. */
 export function useNow(everyMs: number): Date {
@@ -103,15 +51,10 @@ export function useNow(everyMs: number): Date {
   return now;
 }
 
-/** "14:43:58", in the viewer's time zone. */
-export function clockTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-}
-
 /** "today 14:15", or "3 Dec, 14:15" on another day. */
 export function whenText(iso: string, now: Date): string {
   const at = new Date(iso);
-  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const time = clockTime(at);
   if (at.toDateString() === now.toDateString()) return `today ${time}`;
   return `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${time}`;
 }

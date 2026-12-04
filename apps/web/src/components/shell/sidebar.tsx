@@ -12,6 +12,7 @@ import { openCommandMenu } from "@/lib/command-menu";
 import { ariaKeyShortcuts, goToShortcut, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { isActiveNavItem, NAV_ITEMS } from "./nav-items";
+import { Eyebrow } from "@/components/eyebrow";
 
 /**
  * The app shell's sidebar (the mockup's Sidebar): the factory's name and live
@@ -99,7 +100,7 @@ function Places() {
                     href={item.href}
                     aria-current={active ? "page" : undefined}
                     className={cn(
-                      "flex h-[34px] items-center justify-between rounded-lg px-2.5 text-[13.5px] text-sidebar-foreground no-underline hover:bg-accent hover:text-foreground",
+                      "flex h-[34px] items-center justify-between rounded-lg px-2.5 text-sm text-sidebar-foreground no-underline hover:bg-accent hover:text-foreground",
                       active && "bg-accent font-medium text-foreground",
                     )}
                   >
@@ -109,8 +110,8 @@ function Places() {
                     </span>
                     {item.href === "/inbox" && inboxKnown && inbox.length > 0 && (
                       <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-needs-you px-1.5 text-2xs font-bold text-on-state">
-                        {inbox.length}
-                        <span className="sr-only"> open {inbox.length === 1 ? "item" : "items"}</span>
+                        <span aria-hidden>{inbox.length}</span>
+                        <span className="sr-only">{plural(inbox.length, "open item")}</span>
                       </span>
                     )}
                   </Link>
@@ -138,7 +139,7 @@ function TargetRepos() {
   if (repos.length === 0) return null;
   return (
     <section className="flex flex-col gap-1.5">
-      <h2 className="px-2.5 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">Target Repos</h2>
+      <Eyebrow className="px-2.5">Target Repos</Eyebrow>
       <ul className="flex flex-col">
         {repos.map((repo) => (
           <li key={repo.name} className="flex min-w-0 items-center gap-2 px-2.5 py-1 text-sidebar-foreground">
@@ -186,7 +187,7 @@ function CostCard() {
       <div className="flex flex-wrap justify-between gap-x-2 text-xs whitespace-nowrap">
         <span className="text-muted-foreground">Cost · {month.month}</span>
         <span className="font-semibold tabular-nums">
-          <span data-testid="month-cost">{usd(month.spentUsd)}</span>{" "}
+          <span data-testid="month-cost">{usd(month.costUsd)}</span>{" "}
           <span className="font-normal text-muted-foreground">
             / <span data-testid="monthly-ceiling">{usd(month.ceilingUsd)}</span>
           </span>
@@ -203,7 +204,7 @@ function CostCard() {
       >
         <div className={cn("h-1.5", month.share >= 1 ? "bg-failed" : "bg-primary")} style={{ width: `${percent}%` }} />
       </div>
-      <div className="flex flex-wrap justify-between gap-x-2 text-[11.5px] text-muted-foreground">
+      <div className="flex flex-wrap justify-between gap-x-2 text-2xs text-muted-foreground">
         <span data-testid="runs-working">{plural(working, "Run")} working</span>
         <span data-testid="new-runs-status" className={cn(newRuns.state !== "Open" && "text-needs-you")}>
           {newRuns.text}

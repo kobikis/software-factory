@@ -5,14 +5,15 @@ import { deliveredText, isDelivered, pullRequestName } from "./delivered-branche
 import { ONBOARDING_DELIVERED_BRANCH } from "./branches.ts";
 import type { InboxResolution, OnboardingItem } from "./inbox.ts";
 import { isLocalRepo } from "./target-repos.ts";
-import type { OrderView, Surface } from "./orders.ts";
+import { ORIGIN_NAMES, type OrderView, type Surface } from "./orders.ts";
 import type { BrainPage, ForemanPorts, RepoPullRequest, RunEvent } from "./ports/index.ts";
 import { testCommand } from "./run-recipe.ts";
 import { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 import { errorText } from "./text.ts";
 
-/** The Role an Onboarding Run applies: the sandbox image and the Run Recipe are devops work. */
-export const ONBOARDING_ROLE = "devops";
+import { ONBOARDING_ROLE } from "./phase-roles.ts";
+
+export { ONBOARDING_ROLE };
 
 /**
  * What Onboarding adds to a Target Repo, by the role each file plays. The
@@ -193,7 +194,7 @@ export function recordOnboarding(existing: string | undefined, record: Onboardin
   const file = (label: string, path: string, kind = "blob") =>
     local ? `\`${path}\`` : `[${label}](https://github.com/${targetRepo}/${kind}/HEAD/${path})`;
   const how = pullRequest ? `through ${pullRequestName(pullRequest, "markdown")}` : "as it already was";
-  const by = approval.from === undefined ? "merged by the owner" : `approved via ${SURFACE_NAMES[approval.from]}`;
+  const by = approval.from === undefined ? "merged by the owner" : `approved via ${ORIGIN_NAMES[approval.from]}`;
   const section = [
     ONBOARDING_HEADING,
     "",

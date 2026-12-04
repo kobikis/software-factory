@@ -1,16 +1,18 @@
 "use client";
 
 import type { InboxItem, OrderView } from "@software-factory/foreman";
-import { decisionLabels, INBOX_RESOLUTION, isOpenOrder, orderWaitingOn, usd } from "@software-factory/foreman/client";
+import { decisionLabels, INBOX_RESOLUTION, isOpenOrder, orderCapUse, orderWaitingOn, plural, ticketProgress, usd } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { inboxItemHref } from "@/lib/inbox-href";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../../send-command";
-import { Card, Eyebrow, Meter } from "./parts";
+import { Card, Meter } from "./parts";
 
 /** The right rail: what the Order waits on (with the owner's action), its progress, and Abandon. */
 export function OrderRail({ order }: { order: OrderView }) {
@@ -35,25 +37,25 @@ function WaitingOn({ order }: { order: OrderView }) {
           {waiting.on === "owner" && <span className="sr-only">You: </span>}
           {waiting.title}
         </span>
-        <span className="text-[12.5px] leading-normal text-muted-foreground">{waiting.reason}</span>
+        <span className="text-xs leading-normal text-muted-foreground">{waiting.reason}</span>
         {waiting.on === "owner" && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             {waiting.item && INLINE_DECISIONS.has(INBOX_RESOLUTION[waiting.item.kind]) && <ApproveButton item={waiting.item} />}
             {waiting.answerHere && (
-              <Link href={`${pathname}?tab=overview#reply`} className="text-[12.5px] text-link">
+              <Link href={`${pathname}?tab=overview#reply`} className="text-xs text-link">
                 Answer in the conversation
               </Link>
             )}
             {waiting.item && (
-              <Link href={`/inbox?item=${encodeURIComponent(waiting.item.id)}`} className="text-[12.5px] text-link">
+              <Link href={inboxItemHref(waiting.item.id)} className="text-xs text-link">
                 Open in the Inbox
               </Link>
             )}
           </div>
         )}
         {waiting.more > 0 && (
-          <span className="text-[12.5px] text-muted-foreground">
-            {waiting.more === 1 ? "1 more item waits" : `${waiting.more} more items wait`} in the <Link href="/inbox">Inbox</Link>.
+          <span className="text-xs text-muted-foreground">
+            {plural(waiting.more, "more item", "more items")} {waiting.more === 1 ? "waits" : "wait"} in the <Link href="/inbox">Inbox</Link>.
           </span>
         )}
       </section>
@@ -88,9 +90,8 @@ function ApproveButton({ item }: { item: InboxItem }) {
 }
 
 function Progress({ order }: { order: OrderView }) {
-  const done = order.tickets.filter((ticket) => ticket.state === "Done").length;
-  const total = order.tickets.length;
-  const spent = order.cost.total.estimatedUsd;
+  const { done, total } = ticketProgress(order);
+  const cap = orderCapUse(order);
   return (
     <Card className="p-4">
       <section aria-labelledby="progress-heading" className="flex flex-col gap-3">
@@ -103,18 +104,18 @@ function Progress({ order }: { order: OrderView }) {
         <div className="flex justify-between gap-2">
           <span className="text-muted-foreground">Cost</span>
           <span className="tabular-nums">
-            {usd(spent)} / {usd(order.costCapUsd)}
+            {usd(cap.costUsd)} / {usd(cap.capUsd)}
           </span>
         </div>
         <Meter
           label="Share of the Order's cap spent"
-          share={order.costCapUsd > 0 ? spent / order.costCapUsd : 1}
-          valueText={`${usd(spent)} of ${usd(order.costCapUsd)}`}
-          tone={spent >= order.costCapUsd ? "bg-failed" : "bg-primary"}
+          share={cap.share}
+          valueText={`${usd(cap.costUsd)} of ${usd(cap.capUsd)}`}
+          tone={cap.reached ? "bg-failed" : "bg-primary"}
         />
         <div className="flex flex-wrap justify-between gap-x-2 gap-y-1">
           <span className="text-muted-foreground">Integration Branch</span>
-          <span className="min-w-0 font-mono text-[11.5px] break-all">{order.integrationBranch ?? "Not cut yet"}</span>
+          <span className="min-w-0 font-mono text-2xs break-all">{order.integrationBranch ?? "Not cut yet"}</span>
         </div>
         {order.dossier && (
           <div className="flex justify-between gap-2">

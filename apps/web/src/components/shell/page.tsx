@@ -36,7 +36,7 @@ export function PageHeader({ title, summary, actions }: { title: ReactNode; summ
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-[18px] md:px-gutter">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-3.5 gap-y-1">
         <h1 className="m-0 text-xl font-semibold">{title}</h1>
-        {summary !== undefined && <span className="text-[12.5px] text-muted-foreground">{summary}</span>}
+        {summary !== undefined && <span className="text-xs text-muted-foreground">{summary}</span>}
       </div>
       {actions !== undefined && <div className="flex items-center gap-2.5">{actions}</div>}
     </header>

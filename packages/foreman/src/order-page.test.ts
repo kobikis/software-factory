@@ -3,6 +3,7 @@ import { createForeman, type InboxItem, type OrderView, type RunView } from "./i
 import { createFakePorts } from "./fakes/index.ts";
 import {
   durationText,
+  orderCapUse,
   orderCostByRole,
   orderOrigin,
   orderPhaseSteps,
@@ -103,6 +104,11 @@ describe("an Order's Cost by Role", () => {
       { role: "supervisor", runs: 0, share: 0 },
     ]);
     expect(orderCostByRole(order())).toEqual([]);
+  });
+
+  it("says how much of its cap the Order's Cost uses, and whether it reached it", () => {
+    expect(orderCapUse({ cost: { total: { ...NO_COST, estimatedUsd: 5 }, byRole: [] }, costCapUsd: 20 })).toEqual({ costUsd: 5, capUsd: 20, share: 0.25, reached: false });
+    expect(orderCapUse({ cost: { total: { ...NO_COST, estimatedUsd: 25 }, byRole: [] }, costCapUsd: 20 })).toEqual({ costUsd: 25, capUsd: 20, share: 1, reached: true });
   });
 });
 

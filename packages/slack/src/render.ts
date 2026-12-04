@@ -12,6 +12,7 @@ import {
   INBOX_RESOLUTION,
   isAnswerItem,
   isDeliveredItem,
+  ORIGIN_NAMES,
   rejectionNeedsComment,
   tokenCount,
   usd,
@@ -28,7 +29,6 @@ import {
   type OrderPhase,
   type OrderView,
   type Settings,
-  type Surface,
 } from "@software-factory/foreman";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
 
@@ -129,8 +129,6 @@ export function renderSettings(settings: Settings, uiUrl?: string): string {
   ].join("\n");
 }
 
-const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
-
 /** One conversation message as it reads in the Order's thread. */
 export function renderMessage(message: ConversationMessage): string {
   const text = escapeMrkdwn(message.text);
@@ -151,7 +149,7 @@ export function renderMessage(message: ConversationMessage): string {
     case "PM":
       return `*PM:* ${text}`;
     case "Owner":
-      return message.from ? `*Owner (via ${SURFACE_LABELS[message.from]}):* ${text}` : `*Owner:* ${text}`;
+      return message.from ? `*Owner (via ${ORIGIN_NAMES[message.from]}):* ${text}` : `*Owner:* ${text}`;
     case "Factory":
       return text;
   }
@@ -425,22 +423,19 @@ export function renderResolvedInboxItem(item: InboxItem & { resolution: InboxRes
   return { text: `${headline}\n${outcome}`, blocks: [section(headline), section(outcome)] };
 }
 
-/** How each kind of item reads once the owner chose: "Approved", "Continued", … (shared with every Surface). */
-const OUTCOME_WORDS = INBOX_OUTCOME_WORDS;
-
 /** How a Delivered branch's item ended: the owner pressed Done, the factory saw the merge, or it was rejected or withdrawn. */
 function renderDeliveredResolution(resolution: InboxResolution): string {
   if (resolution.outcome !== "Approved") return renderResolution("MergeGate", resolution);
-  return resolution.from === undefined ? "*Merged by you*, seen by the factory." : `*Done* via ${SURFACE_LABELS[resolution.from]}.`;
+  return resolution.from === undefined ? "*Merged by you*, seen by the factory." : `*Done* via ${ORIGIN_NAMES[resolution.from]}.`;
 }
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {
-  const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;
+  const via = from === undefined ? "by the factory" : `via ${ORIGIN_NAMES[from]}`;
   switch (outcome) {
     case "Approved":
-      return `*${kind === "Question" || kind === "SeamCheck" ? "Approved" : OUTCOME_WORDS[kind].Approved}* ${via}.`;
+      return `*${kind === "Question" || kind === "SeamCheck" ? "Approved" : INBOX_OUTCOME_WORDS[kind].Approved}* ${via}.`;
     case "Rejected": {
-      const rejected = kind === "Question" || kind === "SeamCheck" ? "Rejected" : OUTCOME_WORDS[kind].Rejected;
+      const rejected = kind === "Question" || kind === "SeamCheck" ? "Rejected" : INBOX_OUTCOME_WORDS[kind].Rejected;
       const word = backTo === undefined ? rejected : `${rejected}, back to ${backTo},`;
       return comment ? `*${word}* ${via}: ${escapeMrkdwn(comment)}` : `*${word}* ${via}.`;
     }

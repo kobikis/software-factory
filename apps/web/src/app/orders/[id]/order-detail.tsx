@@ -112,7 +112,7 @@ function OrderHeader({ order }: { order: OrderView }) {
   const origin = orderOrigin(order);
   return (
     <>
-      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-muted-foreground">
         <Link href="/" className="text-muted-foreground no-underline hover:text-foreground">
           Orders
         </Link>
@@ -123,8 +123,8 @@ function OrderHeader({ order }: { order: OrderView }) {
       </nav>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-2">
-          <h1 className="m-0 text-[21px] leading-tight font-semibold tracking-[-0.01em]">{order.request}</h1>
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[12.5px] text-muted-foreground">
+          <h1 className="m-0 text-2xl leading-tight font-semibold tracking-[-0.01em]">{order.request}</h1>
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs text-muted-foreground">
             <PhaseBadge phase={order.phase} />
             <span className="font-mono text-foreground">
               <TargetRepo order={order} />
@@ -151,7 +151,7 @@ function OrderHeader({ order }: { order: OrderView }) {
 }
 
 const HEADER_ACTION =
-  "flex h-8 items-center rounded-lg border border-input bg-transparent px-3 text-[12.5px] font-medium text-foreground no-underline hover:bg-accent";
+  "flex h-8 items-center rounded-lg border border-input bg-transparent px-3 text-xs font-medium text-foreground no-underline hover:bg-accent";
 
 /** Open on GitHub, or for a Local repo the folder's path to copy. */
 function OpenRepo({ order }: { order: OrderView }) {

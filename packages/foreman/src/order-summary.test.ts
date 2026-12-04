@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InboxItem, OrderView, RunView, TicketView } from "./index.ts";
-import { boardColumns, groupOrders, orderAge, summarizeOrder } from "./order-summary.ts";
+import { boardColumns, groupOrders, isOpenOrder, orderAge, summarizeOrder } from "./order-summary.ts";
 
 const NO_COST = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0 };
 
@@ -63,6 +63,11 @@ describe("which group an Order is in", () => {
     for (const phase of ["Intake", "Onboarding", "Grilling", "Ticketing", "Building", "Paused", "Verifying", "MergeGate"] as const) {
       expect(group(order({ phase }))).toBe("Working");
     }
+  });
+
+  it("counts an Order open exactly while it isn't Done: a merged Order in its Retro is done", () => {
+    for (const phase of ["Retro", "Closed", "Abandoned"] as const) expect(isOpenOrder(order({ phase }))).toBe(false);
+    expect(isOpenOrder(order({ phase: "MergeGate" }))).toBe(true);
   });
 
   it("groups Orders newest first within each group", () => {
@@ -186,7 +191,7 @@ describe("what's happening, phase by phase", () => {
     expect(detail(order({ phase: "Retro" }))).toBe("Merged · writing the Retro");
     const rounds = [{ number: 1, results: [{ scenarioId: "H1", passed: true, evidence: "" }, { scenarioId: "H2", passed: false, evidence: "" }] }];
     const merged = order({ phase: "Closed", tickets: [ticket("1", "Done"), ticket("2", "Done")], holdout: { path: "h", scenarioCount: 2, rounds } });
-    expect(detail(merged)).toBe("Merged · 2 Tickets · 1/2 Holdout Scenarios");
+    expect(detail(merged)).toBe("Merged · 2 Tickets · 1 of 2 Holdout Scenarios passed");
     expect(detail(order({ phase: "Closed", tickets: [ticket("1", "Done")] }))).toBe("Merged · 1 Ticket");
   });
 

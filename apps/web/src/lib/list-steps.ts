@@ -1,7 +1,7 @@
 /**
- * Which Inbox item is selected as the list changes: J/K step through it, and
- * when the selected item leaves (resolved here), the selection moves on to
- * the item that followed it.
+ * Stepping a selection through a list of ids as the list changes: J/K step
+ * through the Inbox or the Orders, and when the selected Inbox item leaves the
+ * list, the selection moves on to the item that followed it.
  */
 
 /** The item `by` places from `current` in `ids`, stopping at either end; the first item when `current` isn't listed. */

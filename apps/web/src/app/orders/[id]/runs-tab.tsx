@@ -1,11 +1,26 @@
 "use client";
 
 import type { FinishCheck, OrderView, RunSummary, RunSupervision } from "@software-factory/foreman";
-import { durationText, finishCheckText, orderRuns, runLog, SUPERVISOR_CHECKS, tokenBreakdown, tokenCount, usd } from "@software-factory/foreman/client";
+import {
+  clockTime,
+  durationText,
+  finishCheckText,
+  orderRuns,
+  plural,
+  runLog,
+  SUPERVISOR_CHECKS,
+  tokenBreakdown,
+  tokenCount,
+  usd,
+} from "@software-factory/foreman/client";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
+import { LOG_TONES, RUN_STATUS_TONES, TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
-import { Card, clockTime, LOG_TONES, RUN_STATUS_TONES, useNow } from "./parts";
+import { Card, useNow } from "./parts";
+
+/** "14:43:58": a log's times go to the second. */
+const logTime = (at: string) => clockTime(at, { seconds: true });
 
 /**
  * Every Run the Order started, newest first (`?run=` selects one, else the
@@ -41,7 +56,7 @@ export function RunsTab({ order }: { order: OrderView }) {
             >
               <span className="flex justify-between gap-2">
                 <span className="font-medium">{summary.name}</span>{" "}
-                <span className={cn("text-xs", RUN_STATUS_TONES[summary.run.status])}>{summary.status}</span>
+                <span className={cn("text-xs", TONE_CLASSES[RUN_STATUS_TONES[summary.run.status]].text)}>{summary.status}</span>
               </span>{" "}
               <span className="text-xs text-muted-foreground">{runMeta(summary)}</span>
             </Link>
@@ -56,7 +71,7 @@ export function RunsTab({ order }: { order: OrderView }) {
 /** "attempt 1 · 6m · $0.24", or for a Run of no Ticket its start time instead of an attempt. */
 function runMeta({ run, attempt, durationMs }: RunSummary): string {
   return [
-    attempt ?? (run.startedAt === undefined ? undefined : clockTime(run.startedAt).slice(0, 5)),
+    attempt ?? (run.startedAt === undefined ? undefined : clockTime(run.startedAt)),
     durationMs === undefined ? undefined : durationText(durationMs),
     run.cost ? usd(run.cost.estimatedUsd) : undefined,
     run.status === "SandboxFailed" ? "not a failed attempt" : undefined,
@@ -82,7 +97,7 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
             Live
           </span>
         ) : (
-          <span data-testid="run-status" className={cn("text-xs", RUN_STATUS_TONES[run.status])}>
+          <span data-testid="run-status" className={cn("text-xs", TONE_CLASSES[RUN_STATUS_TONES[run.status]].text)}>
             {summary.status}
           </span>
         )}
@@ -90,11 +105,11 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
       <p className="m-0 flex flex-wrap gap-x-3 px-4 pt-2.5 text-xs text-muted-foreground">
         <span>Role: {run.role}</span>
         {ticket && <span>{ticket.title}</span>}
-        {run.startedAt && <span>Started {clockTime(run.startedAt)}</span>}
+        {run.startedAt && <span>Started {logTime(run.startedAt)}</span>}
         <span title={run.cost ? tokenBreakdown(run.cost) : undefined}>
-          {run.cost ? `${usd(run.cost.estimatedUsd)} · ${tokenCount(run.cost)} tokens` : "No Cost yet"}
+          {run.cost ? `${usd(run.cost.estimatedUsd)} · ${tokenCount(run.cost)}` : "No Cost yet"}
         </span>
-        {run.commits && run.commits.length > 0 && <span>{run.commits.length === 1 ? "1 commit" : `${run.commits.length} commits`}</span>}
+        {run.commits && run.commits.length > 0 && <span>{plural(run.commits.length, "commit")}</span>}
       </p>
       {log.length === 0 ? (
         <p className="m-0 px-4 py-3 text-muted-foreground">No activity reported yet.</p>
@@ -104,12 +119,12 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
             <li key={index} className="grid grid-cols-[64px_80px_minmax(0,1fr)] gap-3 px-4 py-1 text-foreground/85">
               {entry.at ? (
                 <time dateTime={entry.at} className="text-muted-foreground">
-                  {clockTime(entry.at)}
+                  {logTime(entry.at)}
                 </time>
               ) : (
                 <span className="text-muted-foreground">—</span>
               )}
-              <span className={cn("truncate", LOG_TONES[entry.tone])}>{entry.kind}</span>
+              <span className={cn("truncate", TONE_CLASSES[LOG_TONES[entry.tone]].text)}>{entry.kind}</span>
               <span className="break-words whitespace-pre-wrap">{entry.text}</span>
             </li>
           ))}
@@ -121,16 +136,12 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
   );
 }
 
-const FINISH_CHECK_BOXES = {
-  passed: "border-done/30 bg-done/8",
-  failed: "border-failed/30 bg-failed/8",
-  skipped: "border-needs-you/30 bg-needs-you/8",
-} as const;
+const FINISH_CHECK_TONES: Readonly<Record<FinishCheck["outcome"], Tone>> = { passed: "done", failed: "failed", skipped: "needsYou" };
 
 /** The Run's latest finish check, with the end of a failing run's output. */
 function FinishCheckResult({ check }: { check: FinishCheck }) {
   return (
-    <div className={cn("mx-4 mb-3 rounded-lg border px-3 py-2.5 text-[12.5px] leading-normal", FINISH_CHECK_BOXES[check.outcome])}>
+    <div className={cn("mx-4 mb-3 rounded-lg border px-3 py-2.5 text-xs leading-normal", TONE_CLASSES[FINISH_CHECK_TONES[check.outcome]].border, TONE_CLASSES[FINISH_CHECK_TONES[check.outcome]].tint)}>
       <p data-testid="run-finish-check" className="m-0">
         {finishCheckText(check)}
       </p>
@@ -149,9 +160,9 @@ function SupervisorScores({ supervision }: { supervision: RunSupervision }) {
   const latest = supervision.latest;
   if (!latest) return null;
   return (
-    <details className="mx-4 mb-4 text-[12.5px]">
+    <details className="mx-4 mb-4 text-xs">
       <summary className="cursor-pointer text-muted-foreground">
-        Supervisor, last assessed at {clockTime(latest.at)} ({supervision.assessments} {supervision.assessments === 1 ? "assessment" : "assessments"})
+        Supervisor, last assessed at {logTime(latest.at)} ({plural(supervision.assessments, "assessment")})
       </summary>
       {latest.scores ? (
         <dl data-testid="supervisor-scores" className="m-0 mt-2 grid grid-cols-[auto_auto] justify-start gap-x-4 gap-y-0.5 font-mono text-xs">

@@ -9,13 +9,13 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { useShortcut } from "@/hooks/use-shortcuts";
-import { neighbourOf, step } from "@/lib/inbox-selection";
+import { neighbourOf, step } from "@/lib/list-steps";
 import { keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { InboxList } from "./inbox-list";
 import type { ItemControlsHandle } from "./item-controls";
 import { ItemDetail } from "./item-detail";
-import { selectItem } from "./selection";
+import { itemInUrl, selectItem } from "./select-item";
 
 /** How often the list's ages ("12m") move on. */
 const AGE_TICK_MS = 30_000;

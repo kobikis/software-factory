@@ -28,7 +28,7 @@ test("the Order detail shows the Holdout pass rate and the Verifier's evidence, 
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 
   // The scenarios are kept, not said: the conversation and the spec never show them.
   await expect(page.getByRole("list", { name: "Conversation" })).not.toContainText(SCENARIO);
@@ -47,8 +47,8 @@ test("the Order detail shows the Holdout pass rate and the Verifier's evidence, 
   await question.getByRole("button", { name: "Send answer" }).click();
 
   // Verifying: the canned Verifier passes all three, and the Order moves on to the merge Gate.
-  await expect(page.getByTestId("order-phase")).toHaveText("MergeGate", { timeout: 20_000 });
-  await expect(page.getByTestId("holdout-pass-rate")).toHaveText("3 of 3 pass");
+  await expect(page.getByTestId("order-phase")).toHaveText("Merge Gate", { timeout: 20_000 });
+  await expect(page.getByTestId("holdout-pass-rate")).toHaveText("3 of 3 Holdout Scenarios passed");
   const results = page.getByRole("list", { name: "Verifying round 1" });
   await expect(results.locator(":scope > li")).toHaveCount(3);
   await expect(results.locator(":scope > li").first()).toContainText("H1");
