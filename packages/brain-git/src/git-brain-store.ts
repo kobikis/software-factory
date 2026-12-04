@@ -1,0 +1,164 @@
+import { execFile } from "node:child_process";
+import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
+import {
+  assertBrainChange,
+  assertBrainPagePath,
+  BRAIN_SKELETON,
+  brainFolder,
+  isBrainPagePath,
+  type BrainChange,
+  type BrainStore,
+} from "@software-factory/foreman";
+
+export interface GitBrainStoreOptions {
+  /** The Brain's folder. It is created, and made a git repo with the skeleton, if it doesn't exist or is empty. */
+  readonly path: string;
+}
+
+/** Every Brain commit is the Foreman's (ADR-0003: agents propose, only the Foreman commits). */
+const AUTHOR = ["-c", "user.name=Software Factory Foreman", "-c", "user.email=foreman@software-factory.invalid"];
+
+/**
+ * The Brain as a git repo of markdown on this machine (ADR-0003). Each change
+ * is one commit, so git keeps the history. Reads come from the working tree,
+ * listings from what git tracks. It never pushes; syncing the repo elsewhere is
+ * the owner's choice.
+ */
+export class GitBrainStore implements BrainStore {
+  readonly #path: string;
+  #ready: Promise<string> | undefined;
+  /** Commits run one at a time. */
+  #queue: Promise<unknown> = Promise.resolve();
+
+  constructor(options: GitBrainStoreOptions) {
+    this.#path = resolve(options.path);
+  }
+
+  async read(path: string): Promise<string | undefined> {
+    assertBrainPagePath(path);
+    const root = await this.#root();
+    const file = join(root, path);
+    try {
+      // A page must be a file inside the Brain, never a link out of it.
+      if (!(await realpath(file)).startsWith(root + sep)) throw new Error(`Brain page ${path} points outside the Brain`);
+      return await readFile(file, "utf8");
+    } catch (error) {
+      if (isMissing(error)) return undefined;
+      throw error;
+    }
+  }
+
+  async list(dir: string): Promise<readonly string[]> {
+    const folder = brainFolder(dir);
+    const root = await this.#root();
+    const output = await git(root, ["ls-files", "-z", "--", folder === "" ? "." : folder]);
+    return output
+      .split("\0")
+      .filter((path) => isBrainPagePath(path))
+      .sort();
+  }
+
+  commit(change: BrainChange): Promise<void> {
+    const result = this.#queue.then(() => this.#commit(change));
+    this.#queue = result.catch(() => {});
+    return result;
+  }
+
+  async #commit(change: BrainChange): Promise<void> {
+    assertBrainChange(change);
+    const root = await this.#root();
+    const paths = change.pages.map((page) => page.path);
+    const previous = await Promise.all(paths.map((path) => this.read(path)));
+    try {
+      for (const page of change.pages) {
+        await mkdir(dirname(join(root, page.path)), { recursive: true });
+        await writeFile(join(root, page.path), page.content);
+      }
+      await git(root, ["add", "--", ...paths]);
+      if (await nothingStaged(root, paths)) return;
+      await git(root, [...AUTHOR, "-c", "commit.gpgsign=false", "commit", "-q", "-m", change.message, "--", ...paths]);
+    } catch (error) {
+      // Put the pages back as they were, so a failed change leaves nothing behind.
+      await git(root, ["reset", "-q", "--", ...paths]).catch(() => {});
+      for (const [index, path] of paths.entries()) {
+        const before = previous[index];
+        if (before === undefined) await rm(join(root, path), { force: true });
+        else await writeFile(join(root, path), before);
+      }
+      throw error;
+    }
+  }
+
+  /** The Brain's folder, made a git repo with the skeleton on first use. */
+  #root(): Promise<string> {
+    this.#ready ??= this.#open().catch((error: unknown) => {
+      this.#ready = undefined;
+      throw error;
+    });
+    return this.#ready;
+  }
+
+  async #open(): Promise<string> {
+    await mkdir(this.#path, { recursive: true });
+    const root = await realpath(this.#path);
+    if (await isRepoRoot(root)) {
+      if (await hasCommits(root)) return root;
+    } else {
+      if ((await readdir(root)).length > 0) {
+        throw new Error(`The Brain folder ${root} has files but is not a git repo. Point FACTORY_BRAIN_PATH at an empty folder or a Brain repo.`);
+      }
+      await git(root, ["init", "-q", "-b", "main"]);
+    }
+    for (const page of BRAIN_SKELETON) {
+      await mkdir(dirname(join(root, page.path)), { recursive: true });
+      await writeFile(join(root, page.path), page.content);
+    }
+    await git(root, ["add", "--", ...BRAIN_SKELETON.map((page) => page.path)]);
+    await git(root, [...AUTHOR, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Start the Brain"]);
+    return root;
+  }
+}
+
+/** Runs git in the Brain, ignoring any GIT_* variables (such as GIT_DIR) inherited from the caller. */
+function git(cwd: string, args: readonly string[]): Promise<string> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  return new Promise((resolvePromise, reject) => {
+    execFile("git", args, { cwd, env, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`git ${args.join(" ")} failed in ${cwd}: ${stderr.trim() || error.message}`));
+      else resolvePromise(stdout);
+    });
+  });
+}
+
+async function isRepoRoot(root: string): Promise<boolean> {
+  try {
+    await lstat(join(root, ".git"));
+    const top = (await git(root, ["rev-parse", "--show-toplevel"])).trim();
+    return (await realpath(top)) === root;
+  } catch {
+    return false;
+  }
+}
+
+async function hasCommits(root: string): Promise<boolean> {
+  try {
+    await git(root, ["rev-parse", "--verify", "-q", "HEAD"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function nothingStaged(root: string, paths: readonly string[]): Promise<boolean> {
+  try {
+    await git(root, ["diff", "--cached", "--quiet", "--", ...paths]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isMissing(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
+}
