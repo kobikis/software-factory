@@ -1,20 +1,18 @@
 import type { SpecView, Surface } from "./orders.ts";
 import type { RepoPullRequest } from "./ports/index.ts";
+import type { AgentQuestion } from "./ports/agent-runner.ts";
 
 /**
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
- * So far: the spec Gate and a Target Repo's Onboarding. Agent questions, Brain
- * changes, Assistant actions, cap pauses and the merge Gate join as further
- * members of the union.
+ * So far: the spec Gate, agent Questions and a Target Repo's Onboarding.
+ * Brain changes, Assistant actions, cap pauses and the merge Gate join as
+ * further members of the union.
  */
-export type InboxItem = SpecGateItem | OnboardingItem;
+export type InboxItem = SpecGateItem | QuestionItem | OnboardingItem;
 
 export type InboxItemKind = InboxItem["kind"];
-
-/** What opening an item of any kind takes: everything but the id and time the Foreman gives it. */
-export type NewInboxItem = InboxItem extends infer Item ? (Item extends InboxItem ? Omit<Item, "id" | "openedAt"> : never) : never;
 
 interface InboxItemBase {
   readonly id: string;
@@ -36,6 +34,22 @@ export interface SpecGateItem extends InboxItemBase {
 }
 
 /**
+ * A Ticket's Implementer is stuck and asks the owner rather than guess. Its Run
+ * waits, in the same agent session, until the owner answers.
+ */
+export interface QuestionItem extends InboxItemBase {
+  readonly kind: "Question";
+  readonly orderId: string;
+  readonly ticketId: string;
+  /** The waiting Run that the answer resumes. */
+  readonly runId: string;
+  /** What the agent says before its questions. */
+  readonly preamble?: string;
+  /** Answered together, in one reply. */
+  readonly questions: readonly AgentQuestion[];
+}
+
+/**
  * A Target Repo's Onboarding waits for the owner before the repo's first Order
  * is grilled. Approving merges the Onboarding PR; rejecting needs a comment
  * and starts the Onboarding again with it.
@@ -54,12 +68,12 @@ export interface OnboardingItem extends InboxItemBase {
 
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned. */
-  readonly outcome: "Approved" | "Rejected" | "Withdrawn";
+  readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
   /** The Surface the owner acted on. */
   readonly from: Surface;
-  /** The owner's reason, on a rejection. */
+  /** The owner's reason, on a rejection, or their answer, on a Question. */
   readonly comment?: string;
 }
 

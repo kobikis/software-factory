@@ -188,12 +188,12 @@ describe("dispatching the Frontier", () => {
     expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Ready", "Ready"]);
   });
 
-  it("counts a Run waiting on the owner as running", async () => {
+  it("doesn't count a Run waiting on the owner's answer, since it isn't working, so the next Ready Ticket starts", async () => {
     const { ports, order } = await orderBuilding(independent(4));
 
     await ports.agentRunner.ask("run-4", [{ question: "Which database?" }]);
 
-    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Running", "Running", "Ready"]);
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["NeedsInfo", "Running", "Running", "Running"]);
   });
 
   it("shares the limit across Orders, oldest Order first", async () => {

@@ -3,7 +3,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const PORT = 3100;
+// Parallel worktrees each run their own e2e server: set SF_E2E_PORT to avoid clashes.
+const PORT = Number(process.env.SF_E2E_PORT ?? 3100);
 
 // The server keeps its Brain in a fresh git repo in a temp folder, never the
 // owner's FACTORY_BRAIN_PATH. Set once in the main process; the test workers
