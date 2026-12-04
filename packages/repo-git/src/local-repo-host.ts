@@ -99,6 +99,25 @@ async function refuseCheckedOut(folder: string, branch: string, doing: string): 
   }
 }
 
+/**
+ * The folder behind a Local repo's name, resolved through the LocalRepos port
+ * afresh on every operation: refused when it no longer resolves to that same
+ * Local repo (moved, deleted, swapped for a link to another repo, or given a
+ * GitHub origin). The folder could still change between this check and the
+ * git that follows; the README's "Local repos" says so.
+ */
+async function localFolder(localRepos: LocalRepos, targetRepo: string): Promise<{ ok: true; folder: string } | { ok: false; error: string }> {
+  const resolved = await localRepos.resolveName(targetRepo);
+  if (!resolved.ok) return resolved;
+  if (resolved.kind !== "local") {
+    return { ok: false, error: `${targetRepo}'s folder now has a GitHub origin (${resolved.targetRepo}), so it isn't that Local repo any more.` };
+  }
+  if (resolved.targetRepo !== targetRepo) {
+    return { ok: false, error: `${targetRepo}'s folder now resolves to ${resolved.targetRepo}, so it isn't that Local repo any more.` };
+  }
+  return { ok: true, folder: resolved.folder };
+}
+
 /** The commit `ref` points at in `dir`, or undefined when there is none. Reads only. */
 async function tipOf(dir: string, ref: string): Promise<string | undefined> {
   return (await read(dir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))?.trim() || undefined;
@@ -165,6 +184,7 @@ export class LocalRepoHost implements RepoHost {
   }
 
   async hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean> {
+    await this.#folder(targetRepo);
     const dir = await this.#repoDir(targetRepo);
     for (const path of paths) {
       if ((await read(dir, ["cat-file", "-e", `${DEFAULT_BRANCH}:${path}`])) === undefined) return false;
@@ -173,11 +193,12 @@ export class LocalRepoHost implements RepoHost {
   }
 
   async readFile(targetRepo: string, path: string): Promise<string | undefined> {
+    await this.#folder(targetRepo);
     return read(await this.#repoDir(targetRepo), ["cat-file", "blob", `${DEFAULT_BRANCH}:${path}`]);
   }
 
   async repoExists(targetRepo: string): Promise<boolean> {
-    return (await this.#localRepos.resolveName(targetRepo)).ok;
+    return (await localFolder(this.#localRepos, targetRepo)).ok;
   }
 
   async canCreateRepoIn(_owner: string): Promise<boolean> {
@@ -220,10 +241,10 @@ export class LocalRepoHost implements RepoHost {
 
   async isMerged(targetRepo: string, number: string): Promise<boolean> {
     const name = checkDeliveredName(number);
-    const clone = await this.#repoDir(targetRepo);
-    const sha = (await read(clone, ["rev-parse", "--verify", "--quiet", `${DELIVERED_REFS}/${name}`]))?.trim();
-    if (!sha) return false;
     const folder = await this.#folder(targetRepo);
+    const clone = await this.#repoDir(targetRepo);
+    const sha = await tipOf(clone, `${DELIVERED_REFS}/${name}`);
+    if (!sha) return false;
     const defaultBranch = await this.#defaultBranch(clone);
     return (await run(folder, ["merge-base", "--is-ancestor", sha, `refs/heads/${defaultBranch}`])).code === 0;
   }
@@ -250,9 +271,9 @@ export class LocalRepoHost implements RepoHost {
     await must(folder, [...IN_OWNERS_FOLDER, "branch", "--quiet", "-D", name]);
   }
 
-  /** The owner's folder behind a Local repo's name. */
+  /** The owner's folder behind a Local repo's name, resolved afresh, or a rejection saying why it isn't that Local repo any more. */
   async #folder(targetRepo: string): Promise<string> {
-    const resolved = await this.#localRepos.resolveName(targetRepo);
+    const resolved = await localFolder(this.#localRepos, targetRepo);
     if (!resolved.ok) throw new Error(resolved.error);
     return resolved.folder;
   }
@@ -278,7 +299,7 @@ export class LocalRepoDocs implements RepoDocs {
   }
 
   async read(targetRepo: string): Promise<readonly RepoDoc[]> {
-    const resolved = await this.#localRepos.resolveName(targetRepo);
+    const resolved = await localFolder(this.#localRepos, targetRepo);
     if (!resolved.ok) throw new Error(resolved.error);
     const dir = await this.#repoDir(targetRepo);
     const listing = (await read(dir, ["ls-tree", "--name-only", `${DEFAULT_BRANCH}:${ADR_FOLDER}`])) ?? "";

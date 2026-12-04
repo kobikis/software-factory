@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -299,6 +299,62 @@ describe("LocalRepoHost delivering branches", () => {
     }
   });
 });
+
+describe("LocalRepoHost when the folder changes under it", () => {
+  /** A Local repo `local/<name>` with one commit, its clone made, and work on a branch ready to deliver. */
+  async function localRepo(name: string): Promise<{ dir: string; targetRepo: string; deliver: () => Promise<unknown> }> {
+    const dir = join(base, "code", name);
+    await mkdir(dir, { recursive: true });
+    await git(dir, ["init", "--quiet", "--initial-branch=main"]);
+    await commitAll(dir, { "README.md": `${name}\n` }, "Start");
+    const targetRepo = `local/${name}`;
+    await localRepos.refresh(targetRepo);
+    const repo = new GitRepo({ repoDir: (candidate) => localRepos.clone(candidate) });
+    await repo.commitFiles(targetRepo, { branch: "factory/order-20/integration", message: "Work", files: { "x.md": "x\n" } });
+    const deliver = () =>
+      host().proposeBranch({ targetRepo, branch: "factory/order-20/integration", title: "T", body: "B", deliverAs: "factory/order-20" });
+    return { dir, targetRepo, deliver };
+  }
+
+  /** Every operation of the host on `targetRepo`, each expected to refuse with `reason`. */
+  async function refusesEverything(targetRepo: string, deliver: () => Promise<unknown>, reason: RegExp): Promise<void> {
+    await expect(deliver()).rejects.toThrow(reason);
+    await expect(host().hasFiles(targetRepo, ["README.md"])).rejects.toThrow(reason);
+    await expect(host().readFile(targetRepo, "README.md")).rejects.toThrow(reason);
+    await expect(host().isMerged(targetRepo, "factory/order-20")).rejects.toThrow(reason);
+    await expect(host().closePullRequest(targetRepo, "factory/order-20", "Rejected")).rejects.toThrow(reason);
+    expect(await host().repoExists(targetRepo)).toBe(false);
+    await expect(new LocalRepoDocs({ repoDir: (candidate) => localRepos.clone(candidate), localRepos }).read(targetRepo)).rejects.toThrow(reason);
+  }
+
+  it("refuses every operation once the folder has a GitHub origin", async () => {
+    const { dir, targetRepo, deliver } = await localRepo("went-public");
+    await git(dir, ["remote", "add", "origin", "git@github.com:owner/went-public.git"]);
+
+    await refusesEverything(targetRepo, deliver, /now has a GitHub origin \(owner\/went-public\)/);
+  });
+
+  it("refuses every operation once the folder is gone", async () => {
+    const { dir, targetRepo, deliver } = await localRepo("gone-away");
+    await rm(dir, { recursive: true, force: true });
+
+    await refusesEverything(targetRepo, deliver, /There's no folder/);
+  });
+
+  it("refuses every operation once the folder is a link to another Local repo", async () => {
+    const { dir, targetRepo, deliver } = await localRepo("swapped");
+    const other = await localRepo("other");
+    await rm(dir, { recursive: true, force: true });
+    await symlink(other.dir, dir);
+
+    await refusesEverything(targetRepo, deliver, /now resolves to local\/other/);
+    expect(await ownerBranches(other.dir)).toEqual(["main"]);
+  });
+});
+
+async function ownerBranches(dir: string): Promise<string[]> {
+  return (await git(dir, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])).trim().split("\n");
+}
 
 describe("LocalRepoDocs", () => {
   it("reads the glossary and the ADRs from the default branch, ADRs in order, linking to the owner's folder", async () => {
