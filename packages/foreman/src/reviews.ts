@@ -1,0 +1,319 @@
+import type { ForemanContext } from "./context.ts";
+import type { OrderView, ReviewVerdict, RunView, TicketView } from "./orders.ts";
+import type { RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
+import { implementerPermissions, implementerPrompt, REVIEWER_PERMISSIONS, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
+import { skillPrompt } from "./skills.ts";
+
+/** How many times a Ticket's Reviewers may send its work back before the Ticket fails. */
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+
+/** How a Reviewer ends its final message to pass the work. */
+export const PASS_VERDICT = "<verdict>pass</verdict>";
+/** How a Reviewer ends its final message, below its findings, to send the work back. */
+export const CHANGES_VERDICT = "<verdict>changes</verdict>";
+
+const VERDICT = /<verdict>\s*(pass|changes)\s*<\/verdict>/gi;
+
+/** A Reviewer's last words, read: its verdict and the findings it gave for it. */
+export function parseReview(summary: string): { readonly verdict: ReviewVerdict; readonly findings: string } | undefined {
+  const last = [...summary.matchAll(VERDICT)].at(-1);
+  if (!last) return undefined;
+  return {
+    verdict: last[1]!.toLowerCase() === "pass" ? "Passed" : "ChangesRequested",
+    findings: summary.replace(VERDICT, "").trim(),
+  };
+}
+
+/** The prompt for one Role's Reviewer of a Ticket: Matt Pocock's code-review of the work since the Integration Branch. */
+export function reviewerPrompt(role: string, ticket: Ticket, integrationBranch: string, summary: string): string {
+  return [
+    skillPrompt(
+      REVIEWER_SKILL,
+      `the changes on this branch since ${integrationBranch}, for Ticket #${ticket.id}: ${ticket.title}, from the ${role} Role's perspective`,
+    ),
+    "",
+    `You are the ${role} Reviewer of Ticket #${ticket.id}. You are read-only: don't edit files and don't commit. The Implementer's work is the current branch (HEAD); review every change since the Integration Branch ${integrationBranch}.`,
+    `As the ${role} Reviewer, look hardest at ${reviewFocusOf(role)}.`,
+    "",
+    "The Ticket, which is the spec for this review:",
+    ticket.body,
+    ...(summary === "" ? [] : ["", "The Implementer's summary of its work:", summary]),
+    "",
+    `End your final message with your verdict: ${PASS_VERDICT} if the work can land as it is, or ${CHANGES_VERDICT} with a numbered list of findings above it that the Implementer can act on. Request changes only for real problems, not for taste.`,
+  ].join("\n");
+}
+
+/** A Ticket under review: the round its Reviewers are in and the work they judge. */
+export interface Review {
+  readonly round: number;
+  readonly implementerRunId: string;
+  readonly branch: string | undefined;
+  readonly summary: string;
+  readonly reviewerRunIds: readonly string[];
+}
+
+export interface ReviewsDeps extends Pick<ForemanContext, "now" | "save" | "emit"> {
+  /** The tracker of an Order's Target Repo. */
+  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly maxRounds: number;
+  readonly order: (id: string) => OrderView;
+  /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
+  readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
+  /**
+   * Starts a Run of the Order, with its model and budget from Settings, and records it with these view fields.
+   * Returns the Run's id, or undefined if it couldn't start.
+   */
+  readonly startRun: (
+    order: OrderView,
+    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
+    view: Partial<RunView>,
+  ) => Promise<string | undefined>;
+  readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
+  /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
+  readonly failRun: (runId: string, reason: string) => Promise<void>;
+  /** Lands the reviewed work on the Integration Branch and completes the Ticket, or fails its Implementer Run. */
+  readonly land: (order: OrderView, ticketId: string, implementerRunId: string, branch: string | undefined, summary: string) => Promise<void>;
+}
+
+/**
+ * Reviewers by Role (ADR-0002): when a Ticket's Implementer finishes, one
+ * read-only Reviewer Run per Role on the Ticket judges the work, before
+ * anything lands. When all of them pass, the work lands; when any requests
+ * changes, their findings go to a new Implementer pass on the same branch,
+ * which is reviewed again, up to `maxRounds` times. Work that can't be
+ * reviewed, or that the Reviewers still reject after the last round, fails
+ * its Implementer Run: a failed attempt at the Ticket, like any other.
+ * Reviewers and later passes start only while the Order may start Runs.
+ */
+export function createReviews(deps: ReviewsDeps) {
+  /** Tickets under review, by Order and Ticket. */
+  const reviews = new Map<string, Review>();
+  /** Each Reviewer's findings, by Run. */
+  const findingsOf = new Map<string, string>();
+  /** The review round a Ticket's current Implementer pass leads to, if it isn't the first. */
+  const pass = new Map<string, number>();
+  /** The Implementer Run whose work each Ticket under review is, from the moment its round is due, even while held. */
+  const reviewing = new Map<string, string>();
+  const key = (orderId: string, ticketId: string) => `${orderId}#${ticketId}`;
+
+  async function published(order: OrderView, ticketId: string): Promise<Ticket | undefined> {
+    try {
+      return await deps.trackerOf(order).getTicket(ticketId);
+    } catch (error) {
+      console.error(`Foreman could not read Ticket ${ticketId} for review`, error);
+      return undefined;
+    }
+  }
+
+  async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
+    try {
+      await deps.trackerOf(order).comment(ticketId, body);
+    } catch (error) {
+      console.error(`Foreman could not comment a review on Ticket ${ticketId}`, error);
+    }
+  }
+
+  /** Starts a review round of the Implementer's finished work: one Reviewer per Role. A Ticket without Roles lands at once. */
+  async function startRound(order: OrderView, ticketId: string, round: number, implementerRunId: string, branch: string | undefined, summary: string) {
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    if (ticket.roles.length === 0) {
+      await deps.land(order, ticketId, implementerRunId, branch, summary);
+      return;
+    }
+    // Unreviewed work never lands: without the Ticket's text there is nothing to review against.
+    const tracked = await published(order, ticketId);
+    if (!tracked) {
+      await failAttempt(order, ticketId, implementerRunId, `Couldn't read Ticket #${ticketId} from the tracker to review its work.`);
+      return;
+    }
+    const inReview = await deps.changeTicket(order, ticketId, { state: "InReview" });
+    reviewing.set(key(order.id, ticketId), implementerRunId);
+    await deps.startWhenAllowed(inReview, () => startReviewers(order.id, ticketId, round, implementerRunId, branch, summary, tracked));
+  }
+
+  /** The round's Reviewers start, one per Role, unless the attempt ended while they were held. */
+  async function startReviewers(
+    orderId: string,
+    ticketId: string,
+    round: number,
+    implementerRunId: string,
+    branch: string | undefined,
+    summary: string,
+    tracked: Ticket,
+  ) {
+    if (reviewing.get(key(orderId, ticketId)) !== implementerRunId) return;
+    const order = deps.order(orderId);
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const since = order.integrationBranch ?? "the default branch";
+    const reviewerRunIds: string[] = [];
+    for (const role of ticket.roles) {
+      const runId = await deps.startRun(
+        deps.order(order.id),
+        {
+          role,
+          ticketId,
+          readOnly: REVIEWER_PERMISSIONS.readOnly,
+          prompt: reviewerPrompt(role, tracked, since, summary),
+          ...(branch !== undefined && { baseBranch: branch }),
+        },
+        { role, ticketId, reviewer: true },
+      );
+      if (runId === undefined) {
+        await failAttempt(deps.order(order.id), ticketId, implementerRunId, `Couldn't start the ${role} Reviewer of Ticket #${ticketId}.`);
+        return;
+      }
+      reviewerRunIds.push(runId);
+    }
+    reviews.set(key(order.id, ticketId), { round, implementerRunId, branch, summary, reviewerRunIds });
+  }
+
+  /** The attempt's work can't land: its Implementer Run fails, which ends the review (see `forget`). */
+  async function failAttempt(order: OrderView, ticketId: string, implementerRunId: string, reason: string): Promise<void> {
+    forget(order.id, ticketId);
+    await deps.failRun(implementerRunId, reason);
+  }
+
+  /** The Ticket's attempt is over: nothing more of its review starts or ends a round. */
+  function forget(orderId: string, ticketId: string): void {
+    reviews.delete(key(orderId, ticketId));
+    reviewing.delete(key(orderId, ticketId));
+    pass.delete(key(orderId, ticketId));
+  }
+
+  /** The round is over: land the work if every Reviewer passed, or send the findings back to the Implementer. */
+  async function endRound(order: OrderView, ticketId: string, review: Review): Promise<void> {
+    const reviewers = review.reviewerRunIds.map((runId) => order.runs.find((run) => run.id === runId)!);
+    if (reviewers.every((run) => run.verdict === "Passed")) {
+      forget(order.id, ticketId);
+      await deps.land(order, ticketId, review.implementerRunId, review.branch, review.summary);
+      return;
+    }
+    if (review.round >= deps.maxRounds) {
+      const rounds = `${review.round} review round${review.round === 1 ? "" : "s"}`;
+      await failAttempt(order, ticketId, review.implementerRunId, `Its Reviewers still request changes after ${rounds}.`);
+      return;
+    }
+    const tracked = await published(order, ticketId);
+    if (!tracked) {
+      await failAttempt(order, ticketId, review.implementerRunId, `Couldn't read Ticket #${ticketId} to send its Reviewers' findings back.`);
+      return;
+    }
+    // The round is over; the next pass starts when the Order may start Runs.
+    reviews.delete(key(order.id, ticketId));
+    await deps.startWhenAllowed(order, () => startPass(order.id, ticketId, review, reviewers, tracked));
+  }
+
+  /** Sends the Reviewers' findings back to a new Implementer pass on the same work, unless the attempt ended while it was held. */
+  async function startPass(orderId: string, ticketId: string, review: Review, reviewers: readonly RunView[], tracked: Ticket) {
+    if (reviewing.get(key(orderId, ticketId)) !== review.implementerRunId) return;
+    const order = deps.order(orderId);
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const findings = reviewers
+      .filter((run) => run.verdict === "ChangesRequested")
+      .map((run) => `## The ${run.role} Reviewer's findings\n\n${findingsOf.get(run.id) ?? ""}`)
+      .join("\n\n");
+    const role = ticket.roles[0] ?? "implementer";
+    const { editablePaths } = implementerPermissions(ticket.roles);
+    const runId = await deps.startRun(
+      order,
+      {
+        role,
+        ticketId,
+        prompt: implementerPrompt(tracked, ticket.roles, findings),
+        ...(editablePaths !== undefined && { editablePaths }),
+        ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
+      },
+      { role, ticketId },
+    );
+    if (runId === undefined) {
+      await failAttempt(order, ticketId, review.implementerRunId, `Couldn't start another Implementer pass on Ticket #${ticketId}.`);
+      return;
+    }
+    reviewing.delete(key(order.id, ticketId));
+    pass.set(key(order.id, ticketId), review.round + 1);
+    await deps.changeTicket(deps.order(order.id), ticketId, { state: "Running", runId });
+  }
+
+  return {
+    forget,
+
+    /** What to keep across a restart: each review in progress, the findings it has, and the pass each Ticket is on. */
+    snapshot(): ReviewsState {
+      return {
+        reviews: [...reviews],
+        findings: [...findingsOf],
+        passes: [...pass],
+        reviewing: [...reviewing],
+      };
+    },
+
+    restore(state: ReviewsState): void {
+      for (const [key, review] of state.reviews) reviews.set(key, review);
+      for (const [runId, findings] of state.findings) findingsOf.set(runId, findings);
+      for (const [key, round] of state.passes) pass.set(key, round);
+      for (const [key, runId] of state.reviewing) reviewing.set(key, runId);
+    },
+
+    /** A Ticket's Implementer finished: its Reviewers start. */
+    async implementerFinished(order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string) {
+      const round = pass.get(key(order.id, ticketId)) ?? 1;
+      pass.delete(key(order.id, ticketId));
+      await startRound(order, ticketId, round, implementerRunId, branch, summary);
+    },
+
+    /**
+     * A Reviewer Run finished. A Reviewer that committed is refused, and so
+     * is one without a verdict: either fails its Run, and so its attempt at the Ticket.
+     */
+    async reviewerFinished(order: OrderView, run: RunView, event: Extract<RunEvent, { type: "RunFinished" }>, summary: string) {
+      const commits = event.commits ?? [];
+      if (commits.length > 0) {
+        await deps.failRun(
+          run.id,
+          `The ${run.role} Reviewer is read-only, but it made ${commits.length} commit${commits.length === 1 ? "" : "s"}; none of it lands.`,
+        );
+        return;
+      }
+      const review = parseReview(summary);
+      if (!review) {
+        await deps.failRun(run.id, `The ${run.role} Reviewer finished without a verdict.`);
+        return;
+      }
+      findingsOf.set(run.id, review.findings);
+      const finished = deps.save({
+        ...order,
+        runs: order.runs.map((candidate) =>
+          candidate.id === run.id ? { ...candidate, status: "Finished", verdict: review.verdict } : candidate,
+        ),
+      });
+      await deps.emit({ type: "RunFinished", at: deps.now(), order: finished, runId: run.id });
+      const ticketId = run.ticketId!;
+      await comment(
+        finished,
+        ticketId,
+        review.verdict === "Passed"
+          ? `The ${run.role} Reviewer passed this Ticket.${review.findings === "" ? "" : `\n\n${review.findings}`}`
+          : `The ${run.role} Reviewer requested changes:\n\n${review.findings}`,
+      );
+
+      const current = reviews.get(key(order.id, ticketId));
+      if (!current?.reviewerRunIds.includes(run.id)) return;
+      const ticket = finished.tickets.find((candidate) => candidate.id === ticketId);
+      if (!ticket || ticket.state === "Failed" || ticket.state === "Stopped" || ticket.state === "Done") return;
+      const latest = deps.order(order.id);
+      const pending = current.reviewerRunIds.some((runId) => {
+        const status = latest.runs.find((candidate) => candidate.id === runId)?.status;
+        return status === "Running" || status === "WaitingOnOwner";
+      });
+      if (!pending) await endRound(latest, ticketId, current);
+    },
+  };
+}
+
+/** The reviews' part of the factory's checkpoint. */
+export interface ReviewsState {
+  readonly reviews: readonly (readonly [string, Review])[];
+  readonly findings: readonly (readonly [string, string])[];
+  readonly passes: readonly (readonly [string, number])[];
+  readonly reviewing: readonly (readonly [string, string])[];
+}

@@ -1,0 +1,349 @@
+# Software Factory
+
+A personal system that turns a request into merged code. See `GLOSSARY.md` for the domain language and `docs/adr/` for the decisions behind it.
+
+## Quick start
+
+Everything below goes through the `Makefile`. Run `make` to list every target.
+
+### 1. Try it with canned agents (no tokens, no GitHub, no Slack)
+
+You need Node 26 and npm 11.
+
+```sh
+make install        # npm install + the Playwright browser
+make dev            # the UI at http://127.0.0.1:3000
+```
+
+Then, in the UI:
+
+1. Start an Order. Write a request and a Target Repo such as `repo:you/demo`. The repo doesn't have to exist.
+2. Answer the PM's grilling rounds on the Order's page.
+3. Open `/inbox` and approve the spec Gate. Tickets appear on the Order's page, with Implementers and Reviewers moving them along live.
+4. Answer the agent's Question when it shows up in `/inbox`.
+5. Watch Verifying collect evidence, then approve the merge Gate in `/inbox`. The Order goes through Retro to Closed.
+6. Look around `/settings` (caps, models per Role, Coding Hours), `/brain` (Dossiers and decisions), `/assistant`, and the Cost totals on the board.
+
+`make demo-onboarding` does the same, but with one fake repo that hasn't been onboarded, so you also see the Onboarding step. Nothing leaves your Mac and nothing is spent. With canned agents on `127.0.0.1` there is no login, unless you set `FACTORY_OWNER_TOKEN` (see "Owner login").
+
+### 2. Run real agents
+
+Real agents spend tokens from your Claude subscription. The $20 Order cap and $300 monthly ceiling apply, and you can lower them in `/settings` first. Start with a throwaway Target Repo, never one that matters.
+
+You need Docker Desktop running, `gh auth login` done, and the `claude` CLI installed.
+
+```sh
+claude setup-token                              # prints a subscription token for the agents
+make env-file                                   # creates ~/.config/software-factory/env (mode 600, never overwritten)
+```
+
+`make env-file` also puts a fresh `FACTORY_OWNER_TOKEN` in the file: the UI asks for it on its login page (see "Owner login"). Edit `~/.config/software-factory/env` and set:
+
+- `CLAUDE_CODE_OAUTH_TOKEN` to the token from `claude setup-token`.
+- `FACTORY_BRAIN_PATH` to a folder for the Brain (the template suggests `~/factory-brain`). Without it, the Brain lives in memory.
+- Optionally, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` and `SLACK_FACTORY_CHANNEL` to use Slack as well as the UI (see "Slack" below for the app setup).
+
+```sh
+make image                                      # builds the sandbox image (Claude Code, gh, Matt Pocock's skills, Playwright)
+gh repo create <you>/sf-playground --private --add-readme
+make real                                       # checks the token and the image, then starts the UI
+```
+
+Start an Order on `repo:<you>/sf-playground`. The first Order on a repo goes through Onboarding: approve its PR in `/inbox`. Every outbound step waits for you in `/inbox` (or Slack): the spec Gate, real credentials, Brain changes, and the merge Gate. Only your approval merges to main.
+
+### 3. Keep it running (optional)
+
+```sh
+make service-preview    # shows what would be installed; changes nothing
+make service-install    # a LaunchAgent: starts at login, restarts if it exits; reads the same env file
+make service-status     # is it running, and where does it listen
+make logs               # follow the service log
+make service-restart    # after editing the env file
+make service-uninstall  # stop and remove it (keeps the env file and logs)
+```
+
+To reach the UI from your phone, use `tailscale serve --bg 3000` (tailnet only). See "Always-on service" below.
+
+### Owner login
+
+Agents in their sandboxes reach the UI server at `host.docker.internal` for the Brain's MCP server, so every page and every `/api/*` route needs the owner's login, or an agent could approve its own Gates. The login page at `/login` takes `FACTORY_OWNER_TOKEN` from the env file (`make env-file` and the service installer generate one with `openssl rand -hex 32`) and sets an HttpOnly, SameSite=Strict session cookie (Secure over https) that holds an HMAC of the token, never the token itself.
+
+- `/api/mcp` is the one exception. It takes its own bearer token, a fresh one at every server start, which the runner hands to Claude Code in each Run's `--mcp-config`. It opens only the read-only MCP server, never commands, events or evidence.
+- Without `FACTORY_OWNER_TOKEN`, the server refuses to start with real agents (`FACTORY_AGENT_RUNNER=sandcastle`) or when it listens beyond loopback. `make dev` on `127.0.0.1` with canned agents needs no login.
+- The end-to-end tests log in once through the login page and reuse the cookie (Playwright `storageState`).
+
+### Before you rely on it
+
+- **Untested against real services.** The default tests use fakes. Real Docker, Claude Code and GitHub have only opt-in contract tests (listed under "Development" and "Real agent runner"). Expect rough edges on the first real Orders.
+- **Tests and the env file.** `make check` runs everything a change must pass. `make e2e E2E_PORT=3300` picks another port if 3100 is taken. `make real` and the service both read `~/.config/software-factory/env`. `make dev` ignores it and uses canned agents (unless your shell exports `FACTORY_AGENT_RUNNER`).
+
+## Development
+
+Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
+
+- `packages/foreman`: the Foreman. One command interface (`execute`) and one event stream (`subscribe`), plus the ports it depends on (agent runner, tracker, repo, Brain store, Target Repo docs, clock, event log) and an in-memory fake for each (`@software-factory/foreman/fakes`). A new Order starts a PM Run that grills the owner. The Foreman owns each Order's conversation: rounds of numbered questions with recommended answers, the owner's answers from either Surface, and factory notices. A Run that asks waits for as long as it takes, until an answer resumes it. When grilling ends, a second PM Run writes the spec (to-spec), the Foreman publishes it to the tracker labelled `ready-for-agent`, and the Order stops at the spec Gate. The Gate is an item in the Inbox (`inbox()`, the `ResolveInboxItem` command, and `InboxItemOpened`/`InboxItemResolved` events), a general list that later kinds of item join. Approving starts the Order's Dossier in the Brain (the verbatim grilling transcript and a link to the spec, listed on the Target Repo's Brain page, in one commit) and moves the Order to Ticketing. Rejecting needs a comment: it resumes grilling with a new PM Run, takes `ready-for-agent` off the rejected spec, and the rewritten spec supersedes it. In Ticketing a third PM Run (to-tickets) proposes Tickets as a JSON block, each with one or more Roles (backend, frontend, data, devops) and the earlier Tickets that block it. The Foreman publishes them to the tracker with native blockers and the labels `ready-for-agent`, `order:<order id>` and `role:<role>`, and the Order moves to Building. The reconcile loop then asks the tracker for the Order's Frontier (scoped by the `order:` label) and starts one Implementer Run per Frontier Ticket, oldest Order first, with at most 3 Ticket Runs working at once across all Orders (`createForeman(ports, { maxConcurrentRuns })`). A Run waiting on the owner's answer doesn't count toward that limit, since its session is saved rather than working; an answered Run resumes at once. Every Order gets one Integration Branch, `factory/order-<id>/integration`, created from the default branch when its first Ticket Run starts (`OrderView.integrationBranch`). Each Ticket Run's branch is cut from it. A Ticket has one Implementer at a time (ADR-0002). Its prompt is `/mattpocock-skills:tdd` plus the skill packs of the Ticket's Roles, which `packages/foreman/src/roles.ts` maps in one place (`ROLE_PACKS`), next to each Role's permission profile (`ROLE_PERMISSIONS`): a devops-only Ticket's Implementer may change only infra paths (CI, containers, deployment, infrastructure as code, `scripts/`; `INFRA_PATHS`), passed as `RunRequest.editablePaths`, and the runner fails the Run if its commits change anything else. A Ticket that also carries an app Role may change app source too. Reviewers stay read-only. When the Implementer finishes, the Ticket goes InReview and one read-only Reviewer Run per Role label starts (`/mattpocock-skills:code-review` of the changes since the Integration Branch, from that Role's perspective; `RunView.reviewer`, `RunRequest.readOnly`), on the reviewer model from Settings. Each Reviewer ends with `<verdict>pass</verdict>` or a list of findings and `<verdict>changes</verdict>`, recorded as `RunView.verdict` and commented on the Ticket. Findings from any Reviewer start another Implementer pass on the same branch with the findings in its prompt, which is reviewed again, up to `maxReviewRounds` rounds (default 3). Reviewers and later passes start only while the Order may start Runs, like every Run. When every Reviewer passes, the Foreman merges the Ticket's branch into the Integration Branch, lists the commits that landed on the Ticket (`TicketView.commits`), closes the Ticket, and its dependents join the Frontier. A merge that conflicts fails the Run, naming its branch and the conflicting files, and leaves the Integration Branch as it was. Nothing writes the default branch: that waits for the merge Gate. A failed attempt is retried: a failed or stalled Ticket Run (Implementer or Reviewer, e.g. a Reviewer that commits or ends without a verdict), work whose merge conflicts, and work its Reviewers still reject after the last review round all fail the attempt (the Implementer Run, or the failing Reviewer, carries the reason), stop its other Reviewers, and the Ticket is retried from a fresh Implementer Run, up to 3 attempts in all: the Ticket waits in state Retrying for 1 minute before the second attempt and 2 minutes before the third (`retryAt` on the Ticket), then goes back to Ready for the reconcile loop. A working Run that reports nothing (no activity, Cost or Brain proposal) for 20 minutes is stalled: the Foreman stops it and counts it as a failed attempt. A Run waiting on the owner's answer is never stalled. After 3 failed attempts the Ticket is Failed, swaps `ready-for-agent` for `ready-for-human`, gets a comment listing each attempt's failure, and a `FailedTicket` item opens in the Inbox: approving it (Retry) gives the Ticket a fresh round of 3 attempts, rejecting it (Take over, with an optional note) leaves it to the owner. Timers come from the clock port (`setTimer`); the fake clock runs them as tests advance it. Each Run's view keeps its attempt number (an attempt's Reviewers and later passes share it), its failure reason and its latest 20 activities (`RunProgressed` events). Each Ticket's state (Blocked, Ready, Running, InReview, NeedsInfo, Retrying, Done, Failed, Stopped) is on `OrderView.tickets` and changes with a `TicketStateChanged` event. When every Ticket is done (its work passed review and landed), the Order moves to Verifying. Holdout Scenarios (ADR-0006): the grilling PM is asked to end grilling with 3 to 10 plain-language scenarios in a `<holdout-scenarios>` JSON block. The Foreman takes the block out of what the PM said, so the scenarios never reach the conversation, the spec, the tracker or any Implementer's or Reviewer's prompt, and the Brain's search and MCP server never return them. It commits them to the Brain at `holdout/orders/<date>-<request>-<id>.md` (`OrderView.holdout`). In Verifying a Verifier Run (role `verifier`, on the verifier model, on a branch cut from the Integration Branch) is the only Run whose prompt carries them. It ends with a JSON verdict per scenario, with evidence, which the Foreman records on `OrderView.holdout.rounds`. A scenario it skipped fails. If every scenario passes, the Order moves to the merge Gate (phase MergeGate): the Foreman merges whatever main gained since the Integration Branch was cut into it (`Repo.mergeDefaultBranch`), pushes it and opens the Order's one PR into main through the repo host (`RepoHost.proposeBranch`; an Order that comes back to the Gate reuses its open PR), and reads the PR's Checks (`RepoHost.checks`, from `gh pr view --json statusCheckRollup`) every 30 seconds until none is pending, or for an hour at most (`OrderView.mergeGate`). Then a `MergeGate` item opens in the Inbox with the PR, its Checks, the last Verifying round's pass rate and evidence, and the Order's Cost. Merge (approve) merges the PR through the repo host: the owner is the only one who ever merges to main. The Order then moves to Retro, and every other Order on the same repo waiting at its merge Gate has its item withdrawn, merges the new main in, pushes, and waits for its Checks again before its Gate reopens. If main conflicts with an Integration Branch, a Ticket "Merge main into the Integration Branch" naming the files is filed and the Order goes back to Building. Reject needs a comment and a choice (`ResolveInboxItem.backTo`): back to Building, where a PM Run (to-tickets) cuts the comment into more Tickets, or back to Grilling with the comment, so the spec Gate runs again. Abandoning an Order closes its PR unmerged. A Target Repo has at most 2 open Orders (Settings: `maxOpenOrdersPerRepo`); a further Order waits in Intake (`OrderView.queued`) and starts, oldest first, when one of them merges (reaches Retro) or is abandoned, or when the limit is raised. Each failure becomes a fix Ticket labelled `holdout-fix` (`TicketView.fixesVerifyingRound`), written from the Verifier's description of the failed behaviour with any quote of a scenario (five words in a row) replaced by `[withheld]`. The Order then goes back to Building, and verifies again when the fixes are done. Every third failed round in a row files its fix Tickets but doesn't build them: a `VerifyingEscalation` item opens in the Inbox, where Try again goes back to Building and Stop abandons the Order. The Verifier boots the app from the Target Repo's Run Recipe (`docs/agents/run-recipe.md` on the default branch: its Boot, Seed and Health check sections go into the Verifier's prompt), waits for the health check, then exercises each scenario with throwaway Playwright or API scripts. It keeps evidence files (logs, scripts, screenshots) in `$EVIDENCE_DIR`: `boot/` for the boot, `H1/`, `H2/`, … per scenario. The Foreman reads them through the evidence store port (`EvidenceStore`, for a Run started with `RunRequest.collectsEvidence`) and attaches them to the round (`files`) and to each scenario's result. The verdict opens with a `boot` entry. If the app didn't pass its health check, every scenario fails as not checked and one fix Ticket asks to make the app boot. A Run Recipe without a Boot or Health check section can't be verified: a `VerifierFailed` item opens in the Inbox at once. A Verifier Run that fails or stalls, can't be started, or ends without a usable verdict never leaves the Order stuck in Verifying: the round is tried again after 1 minute, then 2 minutes (`failures` and `retryAt` on the round), and after 3 failed attempts a `VerifierFailed` item opens in the Inbox, where Retry gives the round 3 fresh attempts and Stop abandons the Order. An Implementer that is genuinely stuck asks rather than guesses: its Ticket gets the `needs-info` label, a comment with the question and the NeedsInfo state, and a `Question` item opens in the Inbox. The `AnswerQuestion` command (or an `Answer` to an Order with exactly one open Question) resolves it, takes `needs-info` off, comments the answer on the Ticket and resumes the same Run session. The rest of the Frontier keeps working meanwhile. The Order pauses (phase Paused) only when every remaining Ticket waits on a Question, directly or behind one, and goes back to Building when one is answered. Cost, the per-Run budget, the Order cap (which puts an Order on hold, a different thing from the Paused phase), the monthly ceiling and Settings are described under "Cost, caps and Settings". Agents never write the Brain: a Run proposes changes (`RunProposedBrainChange`) and the Foreman commits them. A section for a Dossier is committed at once. A new decision, a preference change or a lesson becomes a Brain change Inbox item and is committed only when the owner approves it (decisions are numbered `decisions/NNNN-title.md`, lessons go to `lessons/`). Abandoning an Order closes its Dossier. A closed Dossier never changes: the Foreman refuses any write to it, and an agent's edit to one becomes a correction, a new decision that links back to it. `search(query)` is full-text search over the Brain and every known Target Repo's `GLOSSARY.md` and `docs/adr/` (every word must match, a quoted phrase stays together; no embeddings and no index).
+- `packages/slack`: the Slack Surface (Bolt, Socket Mode). It turns mentions, "status?" messages and replies in an Order's thread into Foreman calls, and Foreman events into thread messages. Every conversation message is posted in the Order's thread, except the owner's own Slack replies, which are already there. Inbox items are posted there with Approve and Reject buttons (Reject asks for a comment in a modal), Continue and Stop for a cap pause (no comment needed), or, for an agent's Question, an Answer button that opens a modal for the answer, or, for a Ticket that failed every attempt, Retry and Take over buttons (Take over asks for an optional note), or, for a Verifying escalation, Try again and Stop buttons. Each is updated in place when it is resolved on either Surface. `@software-factory/slack/fakes` runs the same Bolt wiring against an in-memory Slack.
+- `packages/agent-runner-sandcastle`: the real agent runner. Each Run is Claude Code in a Sandcastle Docker sandbox, on its own named branch of a host clone of the Target Repo. See "Real agent runner" below.
+- `packages/assistant`: the Assistant (ADR-0004), in its own process and trust zone. See "Assistant" below.
+- `packages/brain-git`: the real Brain store (ADR-0003), a git repo of markdown on this machine. A new Brain starts with an index, `decisions/`, `repos/` (one page per Target Repo), `dossiers/` (one page per Order) and `preferences.md`. Every change is one commit by the Foreman; it never pushes. The Brain contract (`@software-factory/foreman/testing`) runs against it in a real git repo in a temp folder, and against the in-memory fake.
+- `packages/repo-git`: the real Repo port. Plain git on the host clone of the Target Repo (the same clone the agent runner uses). Merges are computed with `git merge-tree` and recorded with `commit-tree` and `update-ref`, so nothing checked out is touched and parallel Runs are safe. It never pushes, and it refuses the default branch. The Repo contract (`@software-factory/foreman/testing`) runs against it with real git in temp dirs, and against the in-memory fake.
+- `packages/tracker-github`: the real Tracker, on GitHub Issues through the `gh` CLI. Native issue dependencies for blocking, with a `Blocked by: #n` body line as the fallback. The Tracker contract (`@software-factory/foreman/testing`) runs against it with a fake GitHub by default. It also holds `GitHubRepoHost`, the repo host: it pushes a Run's branch from the factory's clone of a Target Repo with host git, and opens, merges and closes its pull request with `gh`. `GitHubRepoDocs` reads a Target Repo's `GLOSSARY.md` and `docs/adr/*.md` through `gh api` for search; the UI server uses it with the real agent runner, and a `GitHubTracker` per Target Repo as the Foreman's tracker. A Foreman test drives Orders on two Target Repos through it on fake GitHubs.
+- `packages/brain-mcp`: the Brain as a read-only MCP server for agents (`search_brain` and `read_brain_page`), served by the UI at `POST /api/mcp` (stateless Streamable HTTP, one JSON reply per request). Holdout Scenarios (`holdout/`) are never found or read through it.
+- `packages/secret-store-keychain`: the real secret store, reading Run Recipe secrets from the macOS Keychain with the `security` CLI (see "Secrets per Run" below). The SecretStore contract runs against it with a fake `security` by default.
+- `packages/service`: runs the factory as an always-on launchd service on the owner's Mac (see "Always-on service" below). It picks the UI's bind address and renders the LaunchAgent; `bin/` holds the scripts the owner runs.
+- `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. Each Order's detail page (`/orders/<id>`) shows the conversation, the spec, the Ticket graph (one column per wave of blockers, each Ticket with its Roles, blockers and live state) the commits each Ticket landed on the Integration Branch, the Holdout pass rate with the Verifier's evidence for each scenario per Verifying round, whether the app booted, and its evidence files, with screenshots inline (the scenarios' own text stays on their Brain page). The merge Gate in the Inbox shows the same evidence. `GET /api/evidence/<runId>/<path>` serves a Verifier Run's files, sandboxed by its Content-Security-Policy so a captured HTML page can't run scripts in the UI's origin, and the Run drill-down (every Run, with each Ticket's attempts in order, each with its outcome, failure reason and latest activity; a Run cut off by Claude's plan limit or a restart shows as Interrupted, which is never a failed attempt), takes answers and abandons the Order. The Inbox (`/inbox`) lists everything waiting on the owner, with Approve and Reject, Continue and Stop for a cap pause, Try again and Stop for a Verifying escalation, Retry and Stop for a Verifier that failed every attempt, an answer box for an agent's Question or for the to-spec PM Run's seam check (questions in the grilling rounds stay in the conversation), Retry and Take over for a Ticket that failed every attempt, Resume now and Keep waiting at a plan limit, with its reset time, Approve and Reject for an Assistant action, or an editable Start Order and Dismiss for an Order the Assistant suggests. Each Order shows its Cost by Role and per Run, live, and the board shows the Cost totals. `/settings` edits the caps, the Run limit, the model per Role and Coding Hours (see "Cost, caps and Settings"). The Assistant chat (`/assistant`) shows the Assistant's digests and urgent news, lists every Assistant Task from either Surface, with its answer, its Cost in dollars and its tokens (Slack shows both under the answer too), and asks new ones. The Brain browser (`/brain`) shows the Brain's index, decisions, Target Repo pages, Dossiers, lessons and preferences, read-only; an Order's detail page links to its Dossier once it has one. It holds no business logic. By default its agents are canned fakes: the PM asks two grilling rounds and ends with three canned Holdout Scenarios, writes a canned spec and cuts four canned Tickets, and each Ticket Run reports one activity, commits one change to an in-memory repo and finishes after a second (its canned Reviewers pass it half a second later), except that the Implementer of "Saved settings" first asks a Question. The canned Verifier boots, keeps a boot log and a script and a screenshot per scenario, and passes every scenario a second after Verifying starts. `FACTORY_AGENT_RUNNER=sandcastle` switches to the real agent runner. The Settings start from env (see "Cost, caps and Settings").
+
+```sh
+npm install
+npx playwright install chromium   # once, for the end-to-end tests
+
+npm run check       # typecheck + unit tests (Vitest) + end-to-end tests (Playwright); `npm test` is the same
+npm run typecheck   # every workspace
+npm run test:unit   # Vitest, through the Foreman's command/event seam
+npm run test:e2e    # Playwright: builds and starts the UI on port 3100 against a Foreman wired to fakes
+npm run dev         # the UI at http://127.0.0.1:3000 (loopback only), with in-memory fakes behind the Foreman
+```
+
+The GitHub tracker's contract test against real GitHub is off by default. It creates issues, labels, a branch and a pull request, so give it a throwaway repo (never this one):
+
+```sh
+gh repo create <you>/sf-tracker-test --private --add-readme
+SF_GITHUB_CONTRACT_REPO=<you>/sf-tracker-test npx vitest run packages/tracker-github
+gh repo delete <you>/sf-tracker-test --yes   # needs: gh auth refresh -s delete_repo
+```
+
+Reading a real repo's glossary and ADRs through `gh` is also off by default. It only reads this repo: `SF_GITHUB_REPO_DOCS=1 npx vitest run packages/tracker-github`.
+
+### Brain
+
+Set `FACTORY_BRAIN_PATH` to the folder that holds the Brain, for example `FACTORY_BRAIN_PATH=$HOME/factory-brain`. On first use the UI server creates it as a git repo with the starting pages. An existing Brain repo is used as it is. A folder that has files but isn't a git repo is refused. Without the variable the Brain lives in memory, saved with the factory's checkpoint (see "Restarts"). The end-to-end tests always use a fresh temp folder of their own, never this one. To keep a copy elsewhere, add a remote to the Brain repo and push it yourself.
+
+### Restarts
+
+The factory can be killed at any moment and picks up where it left off (ADR-0009). After every step the Foreman saves a checkpoint, `foreman.json` in `FACTORY_DATA_DIR` (default `~/.local/share/software-factory/state`, readable only by you, never inside the Brain or a Target Repo): Orders and their phases and holds, Tickets with their attempts and retry times, Runs and their Cost, open Inbox items (Gates, Questions, failed Tickets, Assistant approvals, …), Verifying rounds, the merge Gate's Checks, Settings changed on `/settings`, spend, a plan-limit pause, Assistant Tasks and notices. Secret values are never saved. A save writes a temp file and renames it over the old one, so a crash mid-save keeps the last checkpoint; a checkpoint that can't be read is set aside as `foreman.json.unreadable-<time>` and the factory starts empty. On start the Foreman loads it and reconciles it with the tracker, the Brain and git, which stay the source of truth: Tickets closed meanwhile are Done, Tickets of an Order the checkpoint doesn't know about are adopted, and the Frontier is re-read. Each Run is re-attached to the agent runner. A Run that was working died with the process, so it is started again, which doesn't count as a failed attempt; a Run waiting on your answer resumes in its saved session with the real runner (which keeps its waiting Runs, without secrets, in `runner.json` beside the checkpoint), and with the canned runner its Question is withdrawn and asked again. Timers are armed again: retries, the stall watchdog, a plan-limit resume, Verifier retries, the merge Gate's Check polling, Coding Hours and the Assistant's heartbeat (a digest missed while the factory was down isn't sent late). An Assistant Task that was working fails and can be asked again. The event log is history only: deleting it changes nothing. It is `events.sqlite` in `FACTORY_DATA_DIR` (`canned-events.sqlite` with canned agents), an append-only SQLite file on Node's built-in `node:sqlite` (ADR-0010): one slim row per Foreman event (time, type, Order, Run and Ticket ids, and the event without its Order view), including each Run's activity as the runner reads it from Claude Code's stream-json. While running, the Foreman reconciles every Order with the tracker once a minute (`createForeman(ports, { reconcileEveryMs })`), so a Ticket closed by hand unblocks its dependents. With real agents (or `FACTORY_TRACKER=github`), each Order's spec and Tickets live in its Target Repo's GitHub Issues (`ForemanPorts.trackerFor`), which are never saved in the checkpoint: a restart reconciles with GitHub itself. `FACTORY_TRACKER=fake` keeps the in-memory tracker even with real agents. With fakes, the in-memory tracker, repo, repo host and Brain are saved with the checkpoint, so `make dev` restarts into the same world. Canned agents use `canned-foreman.json` instead, so a demo never mixes with real Orders; delete it to start the demo over. The end-to-end tests use a temp folder of their own.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FACTORY_DATA_DIR` | `~/.local/share/software-factory/state` | The factory's checkpoint and the real runner's waiting Runs |
+
+### Real agent runner
+
+The default agent runner is a canned PM. Set `FACTORY_AGENT_RUNNER=sandcastle` to run real agents: Claude Code (`claude --print`, stream-json) in a [Sandcastle](https://github.com/mattpocock/sandcastle) Docker sandbox. Sandcastle is pinned at 0.18.0.
+
+- **Skills.** The Foreman starts each phase by sending the skill's plugin slash command as the Run's prompt, for example `/mattpocock-skills:grill-with-docs <request>`. `skillPrompt()` in `@software-factory/foreman` builds it. The runner passes the prompt to Claude Code verbatim.
+- **Questions and resume.** Headless Claude can't wait for a reply in the middle of a turn. The runner appends a short protocol to the system prompt: the agent ends its turn with a `<questions>` JSON block, or with `<promise>COMPLETE</promise>` when it is done. A turn that ends in plain words counts as one question. The owner's answer resumes the same captured Claude Code session (`--resume`).
+- **Brain.** Every Claude Code invocation gets the Brain's MCP server (`--mcp-config`), so agents can call `search_brain` and `read_brain_page`. The system prompt tells agents they can't write the Brain and how to propose a change: one `<brain-proposal>` JSON block per change in the turn's final message. The runner reports each block to the Foreman, which checks it. Docker Desktop forwards `host.docker.internal` to the Mac's loopback, where the UI listens. If the UI listens elsewhere (for example `FACTORY_BIND=tailscale`), set `FACTORY_BRAIN_MCP_URL`.
+- **Workspace.** Each Target Repo is cloned once with `gh repo clone` into `FACTORY_REPOS_DIR/<owner>/<name>`. Each Run works on its own branch, `factory/order-<id>/<role>-<run>`. A Ticket's Runs share `factory/order-<id>/ticket-<n>`. A read-only Run (a Reviewer) works on its own throwaway branch `factory/order-<id>/ticket-<n>-review-<role>-<run>`, cut from the Ticket's branch, and is also denied Edit, Write, NotebookEdit and git commands that make or move commits; if it commits anyway, the runner fails the Run. Sandcastle creates the worktree, so your own checkouts are never touched. A Ticket Run's branch starts from the Order's Integration Branch, which the Foreman creates in the same clone and merges each finished Ticket Run into (after fetching the default branch from `origin`). Agents are denied `git push` and `gh pr merge` through Claude Code's `permissions.deny`, so no Run can push to main.
+- **Reports.** A Run reports activity (`RunProgressed`), commits and branch (on `RunFinished`), and Cost (`RunCostUpdated`). Cost is the tokens and Claude Code's cost estimate from its final `result` line. A resumed session reports cumulative totals, so the runner records only the difference. A Run's latest Cost appears on its `RunView`. Each turn runs with `--max-budget-usd` set to what is left of the Run's budget (`RunRequest.budgetUsd`), and a turn stopped there fails the Run with "It reached its per-Run budget". The Run's model is `RunRequest.model`. A usage-limit failure (a rejected `rate_limit_event`, or "You've hit your … limit") comes with `planLimit` on `RunFailed`, which includes the reset time when Claude Code gives one. A turn with no output for 20 minutes fails.
+- **No `.sandcastle/.env`.** Sandcastle 0.18.0 reads `<clone>/.sandcastle/.env` on every `run()`, fills each key listed there with an empty value (`KEY=`) from the host's environment, and passes the result into the sandbox. The host's environment is the factory's own, with `CLAUDE_CODE_OAUTH_TOKEN`, `FACTORY_OWNER_TOKEN`, Slack and GitHub tokens. So before every agent turn (a Run's start, every resumed turn, and Verifier, Onboarding and Reviewer Runs alike), the runner checks the Target Repo's clone. If `.sandcastle/.env` exists, whether it is a file, a symlink or anything else, the Run fails without being retried, and its reason names the file. The runner never reads or logs the file's contents. Remove the file from the clone (and from the repo, if it is committed), then retry. Secrets reach a Run only the factory's way: the Run Recipe's Required secrets from the secret store, plus the OAuth token, in the read-only `/run/factory-env/env` file (see "Secrets per Run"). Don't follow `sandcastle init`'s advice to put a `GH_TOKEN` in `.sandcastle/.env`, and don't create `.sandcastle/.env.example`.
+- **What else reaches the sandbox.** Checked in Sandcastle 0.18.0: the container's environment is only `docker run -e K=V` built from that `.env` result, the sandbox provider's `env` and the agent provider's `env`. The runner passes no sandbox `env`, and the agent `env` holds only `EVIDENCE_DIR` for a Verifier. Claude Code's `env` defaults to empty, not to the host's. `docker exec` adds no `-e` flags, and every `-e` carries its value, so Docker never copies a variable from the host. Sandcastle's host-side `git` and `docker` commands inherit the factory's environment, but they run on the host, not in the sandbox. Sandcastle's `noSandbox()` provider would pass the whole host environment, so the runner only uses Docker. The check happens just before Sandcastle runs, so a file created between the check and Sandcastle reading it would still be read. That only matters if something on the host writes to the factory's clones while a turn starts.
+
+Settings (in the env file):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FACTORY_AGENT_RUNNER` | (canned PM) | `sandcastle` for real agents |
+| `CLAUDE_CODE_OAUTH_TOKEN` | none | Subscription auth for the agent, from `claude setup-token` |
+| `FACTORY_REPOS_DIR` | `~/.local/share/software-factory/repos` | Where Target Repos are cloned |
+| `FACTORY_SANDBOX_IMAGE` | `sandcastle:<repo-dir-name>` | Docker image for every Run |
+| `FACTORY_EVIDENCE_DIR` | `~/.local/share/software-factory/evidence` | Where Verifier Runs keep their evidence files, one folder per Run, mounted into the sandbox at `/home/agent/evidence` (`$EVIDENCE_DIR`) |
+| `FACTORY_MODEL_<ROLE>` | `claude-opus-5-5` for PM and Verifier, `claude-sonnet-5-5` for other Roles | Fallback model for a Run that names none. The Foreman always names one from Settings (see "Cost, caps and Settings"). |
+| `FACTORY_BRAIN_MCP_URL` | `http://host.docker.internal:<FACTORY_PORT or 3000>/api/mcp` | Where agents in their sandboxes reach the Brain's MCP server |
+
+The image must contain git, gh, Claude Code, Matt Pocock's skills plugin and Playwright with Chromium (for the Verifier; `npm install -g playwright` with `PLAYWRIGHT_BROWSERS_PATH` and `NODE_PATH` set, as in `packages/agent-runner-sandcastle/sandbox/Dockerfile` and the Onboarding Dockerfile, so rebuild an older image); see "Onboarding" below for how it gets the plugin. The runner keeps each Run waiting on the owner (its captured session, never its secrets) in `runner.json` in `FACTORY_DATA_DIR`, so after a restart it resumes in the same session (see "Restarts").
+
+The contract test against real Claude Code is off by default. It spends real tokens (two short Opus turns), so point it at a throwaway repo. The steps are in `packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts`:
+
+```sh
+CLAUDE_CODE_OAUTH_TOKEN=… SF_SANDCASTLE_CONTRACT_REPO=<you>/sf-runner-test \
+  npx vitest run packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts
+```
+
+The real Verifier's end-to-end test is off by default too (`SF_VERIFIER_E2E=1`). It copies a sample Target Repo (`packages/agent-runner-sandcastle/fixtures/sample-target-repo`) into a temp git repo, so no GitHub repo is involved, and has the Verifier boot it from its Run Recipe and judge three scenarios with evidence files. It needs Docker, the sandbox image with Playwright and one Opus turn of tokens; the steps are in `packages/agent-runner-sandcastle/src/verifier.e2e.test.ts`:
+
+```sh
+SF_VERIFIER_E2E=1 FACTORY_SANDBOX_IMAGE=sandcastle:factory CLAUDE_CODE_OAUTH_TOKEN=… \
+  npx vitest run packages/agent-runner-sandcastle/src/verifier.e2e.test.ts
+```
+
+### Onboarding
+
+An Order on a repo that isn't onboarded yet waits in the Onboarding phase. A repo counts as onboarded when either:
+
+- its Brain page (`repos/<owner>/<name>.md`) has an `## Onboarding` section, which the Foreman writes when an Onboarding is approved, or
+- its default branch already has all four Onboarding files (a repo onboarded by hand): `docs/agents/issue-tracker.md` (the skills config), `.sandcastle/Dockerfile` (the sandbox image definition), `docs/agents/agent-map.md` and `docs/agents/run-recipe.md` (the Run Recipe: Boot, Seed, Health check, Required secrets).
+
+Otherwise one `devops` Run starts with `/mattpocock-skills:setup-matt-pocock-skills`, with the answers given up front (GitHub Issues, default triage labels, single-context docs). It also writes the other three files and commits them. The Foreman pushes the Run's branch from the factory's clone (agents never push) and opens one pull request into the default branch. The pull request waits in the Inbox as an Onboarding item on both Surfaces. Approve merges it, records the Onboarding on the repo's Brain page (with links to the files in the repo, not copies), and sends every Order waiting on that repo on to grilling. If GitHub won't merge the pull request, the item stays open and the reason is shown. Reject (with a comment) closes the pull request and starts a fresh Onboarding Run with the comment. If the Run finds nothing to change, the item asks you to confirm the repo as it is, with no pull request. Other Orders on the same repo wait for the Onboarding already in progress. If its Order is abandoned, the oldest waiting Order takes it over. A failed Onboarding Run is not retried: the next new Order on the repo starts a fresh one.
+
+**The skills plugin in the sandbox.** Every Run's prompt is a `/mattpocock-skills:<skill>` slash command, so Claude Code in the sandbox must load the plugin. The image installs it at build time for the `agent` user (`claude plugin marketplace add mattpocock/skills && claude plugin install mattpocock-skills@mattpocock`). The factory's own image definition is `packages/agent-runner-sandcastle/sandbox/Dockerfile`. It is the same template Onboarding gives each Target Repo as `.sandcastle/Dockerfile`, which a test keeps in step with `SANDBOX_DOCKERFILE`. Before a repo has its own image, build the factory's image and point `FACTORY_SANDBOX_IMAGE` at it:
+
+```sh
+npx sandcastle docker build-image --image-name software-factory-sandbox \
+  --dockerfile packages/agent-runner-sandcastle/sandbox/Dockerfile
+```
+
+Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. Build that image from the repo's own `.sandcastle/Dockerfile` in its clone (`npx sandcastle docker build-image` in `FACTORY_REPOS_DIR/<owner>/<name>`). Don't run `sandcastle init` in a clone, and ignore its advice to set `GH_TOKEN` in `.sandcastle/.env`: the runner refuses every Run while that file exists (see "Real agent runner"). If Claude Code's init line shows the plugin missing, a skill Run fails straight away with a reason that says to rebuild the image.
+
+The repo host pushes with your host git credentials and uses your `gh` auth. With the canned runner (the default), the repo host is in memory and every repo counts as onboarded. List repos in `FACTORY_FAKE_NEW_REPOS` (comma-separated `owner/name`) to see Onboarding with fakes. The canned Onboarding Run finishes with one commit.
+### Cost, caps and Settings
+
+Every Run reports its Cost (tokens and Claude Code's API-equivalent dollar estimate). The Foreman rolls it up onto the Run, its Ticket (all of the Ticket's Runs), its Order (`OrderView.cost`: total and by Role, covering PM, Implementer, Reviewer and Verifier Runs), and the factory's totals for today, this month and all time, split between the factory and the Assistant (`foreman.costs()`; days and months are UTC). Each report emits `CostUpdated`, so the UI updates live. An Assistant Task's Cost counts in the Assistant's column only, and toward the monthly ceiling. Three limits act on the estimate:
+
+- **Per-Run budget** (default $5). Every Run gets it as `RunRequest.budgetUsd`. When a Run's reported Cost reaches it, the Foreman stops the Run and fails it; for a Ticket Run that counts as a failed attempt, and the retry gets a fresh budget but waits like any new Run while the Order is on hold or new Runs are paused.
+- **Order cap** (default $20, set per Order with `SetOrderCap` or on the Order detail page). When an Order's Cost reaches its cap, the Order goes on hold (`OrderView.hold`, `OrderHeld`) and an `OrderCap` Inbox item asks whether to go on. Continue raises the cap by another default cap and releases it (`OrderReleased`). Stop abandons the Order. Raising the cap above the spend also releases it. A hold is not the Paused phase: the Order keeps its phase, its working Runs finish, and the new Runs it would start are held until it is released.
+- **Monthly ceiling** (default $300). When the month's Cost reaches it, no new Run starts anywhere (`costs().newRunsPaused`), and a `MonthlyCeiling` Inbox item asks whether to continue for the rest of the month. Stay paused keeps new Runs held until the month ends or the ceiling is raised. Runs already working finish.
+
+Two more pauses act on time rather than spend (packages/foreman/src/pauses.ts):
+
+- **Plan limit.** When a Run fails with `planLimit` (Claude's plan hit its usage limit), every open Order goes on hold with `hold.reason` `PlanLimit` and `hold.until` the reset time, and a `PlanLimit` Inbox item (no Order of its own; in Slack it goes to the factory channel) shows the reset time and the agent's message. At the reset the holds lift, the item is withdrawn, and the Orders resume on their own. If the agent didn't say when the limit resets, the factory tries again after an hour. Resume now (approve) lifts the pause at once; Keep waiting (reject) only closes the item. The Run that hit the limit isn't a failed attempt: its Ticket goes back to Ready, and an interrupted PM or Onboarding step starts afresh after the reset (a cut-off grilling carries on from its transcript). An Order on hold at its cap stays held after the reset, since only the owner can lift that.
+- **Coding Hours** (default weekdays 09:00–19:00 in the host's time zone). No new Run starts during them; Runs already working finish, and an answered Question still resumes its Run. What waited starts when they end. They are `Settings.codingHours` (days, start, end, time zone), edited on `/settings`. The Foreman on its own keeps none (`NO_CODING_HOURS`); the UI server starts with the default unless `FACTORY_CODING_HOURS` says otherwise.
+
+The Settings screen (`/settings`, the `UpdateSettings` command, `SettingsChanged` event) edits the three limits, the Run limit, the open-Order limit per Target Repo, the model for each kind of Run, and Coding Hours. It saves only the fields you changed. The defaults are `claude-opus-5-5` for PM and Verifier and `claude-sonnet-5-5` for Implementer and Reviewer. Every Ticket Role's Implementer Run uses the Implementer model, and so does the Onboarding Run. Onboarding Runs, like every other Run, wait while their Order is on hold or new Runs are paused. Settings you change are saved with the checkpoint and outlive a restart (see "Restarts"); the env file gives the values you haven't changed:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FACTORY_RUN_BUDGET_USD` | `5` | Per-Run budget, in estimated dollars |
+| `FACTORY_ORDER_CAP_USD` | `20` | The cap each new Order starts with |
+| `FACTORY_MONTHLY_CEILING_USD` | `300` | Monthly ceiling |
+| `FACTORY_MAX_CONCURRENT_RUNS` | `3` | Run limit: Ticket Runs working at once |
+| `FACTORY_MAX_OPEN_ORDERS_PER_REPO` | `2` | Open Orders one Target Repo may have; a further Order waits in Intake until one merges |
+| `FACTORY_MODEL_PM`, `_IMPLEMENTER`, `_REVIEWER`, `_VERIFIER` | see above | Model per Role |
+| `FACTORY_CODING_HOURS` | `mon-fri 09:00-19:00` | Coding Hours in the host's time zone, e.g. `mon,wed,fri 10:00-16:00`, or `off`. The end-to-end tests set `off`. |
+
+### Secrets per Run
+
+Production credentials never enter a sandbox by default (ADR-0007). A Target Repo's Run Recipe (`docs/agents/run-recipe.md`) lists the environment variables its app needs under `## Required secrets`, one per bullet or table row, starting with the variable's name. The values live in the host's secret store, never in the repo or an image:
+
+- **Dev and test values.** Every Implementer Run (each later pass after review findings too) and the Verifier Run get the dev value of each Required secret in its agent's environment, read fresh from the store for that Run. If the store has none for a variable, the Run starts without it and the Order's conversation says which. PM, Onboarding and read-only Reviewer Runs get none.
+- **Real credentials.** Only a devops Run may ask for production values, by ending a turn with a `<credentials>` block naming them. Each request opens a "Real credentials" item in the Inbox. Approving reads the production values and gives them to the Run's next turn only; it must ask again for any later turn. Denying (Reject, with a reason) stops and fails the Run. A request from any other Role or from a Reviewer, or for a variable the Run Recipe doesn't declare, fails the Run without asking, and its Ticket goes to the owner without a retry. Approvals are never remembered.
+
+Only secret names appear in events, the Inbox, the conversation, the tracker and the Brain. The Sandcastle runner never puts a value on a command line, where `ps` or `docker inspect` would show it: for each turn it writes the values (and `CLAUDE_CODE_OAUTH_TOKEN`) to a mode-600 file in a new private temp folder, mounts that folder read-only into the sandbox, and the agent's command sources it before starting Claude Code. The folder is deleted when the turn ends, failed or not, so no production credential stays on disk after its turn.
+
+Set `FACTORY_SECRET_STORE=keychain` to read them from the macOS Keychain. Without it the store is empty, so Runs get no secrets. Each secret is a generic password whose service is `software-factory:<tier>:<owner>/<name>` (tier `dev` or `production`) and whose account is the variable's name. Add one with (`-w` last, so `security` prompts for the value instead of taking it on the command line):
+
+```sh
+security add-generic-password -s 'software-factory:dev:octo/app' -a DATABASE_URL -w
+security add-generic-password -s 'software-factory:production:octo/app' -a STRIPE_API_KEY -w
+```
+
+An item added another way (e.g. in Keychain Access) may make macOS ask whether `security` may read it, and the factory waits for that answer. The default tests use a fake `security`. To run the store's contract against the real CLI (it creates and deletes a throwaway keychain file and never reads yours): `SF_KEYCHAIN_CONTRACT=1 npx vitest run packages/secret-store-keychain`.
+
+### Slack
+
+The UI server connects to Slack over Socket Mode (no public URL) when all three variables are set:
+
+- `SLACK_BOT_TOKEN`: the bot token (`xoxb-…`). Bot scopes: `app_mentions:read`, `chat:write`, `channels:history`, `groups:history`, `im:history`.
+- `SLACK_APP_TOKEN`: an app-level token (`xapp-…`) with `connections:write`.
+- `SLACK_FACTORY_CHANNEL`: the channel id where Orders started in the UI get their thread. Invite the bot to it.
+
+Subscribe the app to the `app_mention`, `message.channels`, `message.groups` and `message.im` bot events, and turn on Interactivity (Socket Mode delivers button clicks and modal submissions, so no request URL is needed). Then mention the bot with a request and `repo:owner/name` to start an Order, or say `status?`. In an Order's thread, reply without mentioning the bot to answer a grilling round, mention it with `cap $40` to set the Order's cap, or with `abandon` to abandon the Order. Mention the bot with `settings` to see the current Settings and a link to change them in the UI (`FACTORY_UI_URL`, e.g. `http://localhost:3000`, makes it a link). Editing Settings and the Brain browser are UI-only (ADR-0005). Approve or Reject the spec Gate with the buttons on its message. Mention the bot with `ask` and a question to give the Assistant a Task; it answers in that thread. Tasks asked in the UI stay out of Slack.
+
+Which Slack message shows each open Inbox item is kept in `slack.json` beside the checkpoint in `FACTORY_DATA_DIR` (`canned-slack.json` with canned agents), so after a restart an item resolved on either Surface still updates its Slack message in place.
+
+The end-to-end tests set `FACTORY_FAKE_SLACK=1` instead, which runs the same Slack Surface on a fake Slack reachable at `/api/fake-slack`.
+
+### Assistant
+
+The Assistant is the owner's personal agent, in a trust zone of its own (ADR-0004). Give it a Task from the Assistant chat (`/assistant`) or by mentioning the bot in Slack with `ask …`. It does read-only research, on the web and in your Gmail, Calendar and Drive, and answers on the Surface you asked on. Its Cost shows apart from the factory's in the Cost totals. At 08:00 on weekdays it sends a digest to both Surfaces; otherwise it stays silent unless something is urgent.
+
+- **Its own process.** The UI server starts it with `fork` on the first Task, and again if it stops. The only messages that cross are a Task (the owner's words) or the owner's decision on an action going in, and an answer, a failure, the Task's Cost, a proposal or what came of an approved action coming out (`packages/assistant/src/protocol.ts`). The Foreman keeps the Task (`foreman.assistantTasks()`, the `StartAssistantTask` command, and the `AssistantTaskStarted`, `AssistantTaskFinished`, `AssistantTaskFailed` and `AssistantApprovalChanged` events). Nothing the Assistant says starts an Order.
+- **Its own environment.** The process gets `PATH`, `LANG`, `TZ` and the `ASSISTANT_*` variables, and nothing else: no factory tokens, no GitHub or Slack credentials, no Brain path and no repos folder. A test checks that its code (`packages/assistant/src/zone`) imports nothing from the factory.
+- **Read-only research.** On the Agent SDK it has `WebSearch`, plus its own in-process tools (`web_fetch`, `gmail_search`, `calendar_events`, `drive_search`, `drive_read` and `memory_recall`), and no other tool. That means no shell, no files and no MCP server but its own, so it can't reach the Brain. It loads none of your Claude settings, hooks or plugins. The SDK's own `WebFetch` is withheld, because it checks only a URL's name (`127.0.0.1.nip.io` would reach this machine). `web_fetch` resolves the name first and refuses it if any address is loopback, private, link-local (cloud metadata), carrier-grade NAT (the tailnet), unique local or Docker-internal; it then connects to the address it checked, so a second lookup can't swap it, checks every redirect the same way, and reads at most 1 MB. Its working folder is an empty folder of its own.
+- **Read-only connectors.** Gmail, Calendar and Drive come through Google's own REST APIs with the Assistant's own OAuth client and refresh token, never yours or the factory's (`packages/assistant/src/zone/google-connectors.ts`). They are read-only three ways: the connector interface has no method that writes (not even marking mail read); the token must carry only the `gmail.readonly`, `calendar.readonly` and `drive.readonly` scopes, or every lookup fails; and their fetch refuses anything but a GET to those three APIs and the token refresh. No third-party Google MCP server holds the token. Without Google credentials the connectors find nothing.
+- **Its own memory.** Each Task is remembered in `memory/tasks.jsonl` under its data folder, and each heartbeat (its digest and what it flagged as urgent, so it flags each thing once) in `memory/heartbeats.jsonl`, along with its Claude config and transcripts. The files are readable by your user only. It recalls earlier Tasks with its `memory_recall` lookup. Nothing in the factory reads this folder: not the Brain, search, the Brain MCP server or any Run's sandbox. The UI server refuses a data folder that overlaps the Brain (`FACTORY_BRAIN_PATH`) or the Target Repo clones (`FACTORY_REPOS_DIR`).
+- **Its own credentials.** It never uses the factory's credentials or your Claude login. Without credentials of its own, a real Task fails and says so.
+- **Heartbeat and digest.** The Foreman's clock sends the Assistant a heartbeat every 30 minutes (`FACTORY_ASSISTANT_HEARTBEAT_MINUTES`), and at 08:00 on weekdays in the server's time zone a digest heartbeat. The Assistant checks its connectors without calling the model: the digest lists today's calendar, unread mail since the last digest and Drive files changed since yesterday, and any heartbeat flags a meeting starting within 30 minutes or unread mail that says it is urgent (urgent, asap, emergency, immediately, outage). The Foreman posts the digest and urgent news as `AssistantNoticePosted` events (`foreman.assistantNotices()`): Slack posts them in the factory channel, and the Assistant page shows them. A heartbeat with nothing urgent posts nothing. If the digest can't be put together, the owner hears why.
+- **Approvals, never actions.** Anything it would send, create or change outside itself comes back as a proposal (an `<outbound-action>` block in its answer) and opens an `AssistantAction` Inbox item. The Assistant holds the action, and carries it out only if you approve (once; reject drops it). What came of it shows on the Task in the chat and in its Slack thread. Its connectors are read-only, so for now a real Assistant reports an approved action as not carried out; the canned one pretends.
+- **Order suggestions only.** It can suggest an Order (an `<order-suggestion>` block), for example from a bug report it read, and that opens an `OrderSuggestion` Inbox item. Nothing becomes an Order until you choose Start Order, as it is or after rewriting the request and Target Repo (`ResolveInboxItem` with `request` and `targetRepo`; Rewrite… in Slack). Dismiss drops it. Only the approved request and Target Repo reach the factory, never the Assistant's reason. Each Task opens at most five items. Proposals post in the Slack thread the Task was asked in, or the factory channel.
+
+By default the Assistant is canned: it looks nothing up, and each Task costs $0.01. To try the approvals, ask it `suggest an Order: <request> repo:owner/name` or `send <who>: <text>`. Settings (in the env file):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ASSISTANT_RUNTIME` | (canned) | `agent-sdk` for Claude on the Agent SDK |
+| `ASSISTANT_ANTHROPIC_API_KEY` | none | The Assistant's own Console API key |
+| `ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN` | none | Or a subscription token of its own, from `claude setup-token` |
+| `ASSISTANT_MODEL` | `claude-sonnet-5-5` | The Assistant's model |
+| `ASSISTANT_TASK_BUDGET_USD` | `1` | Each Task stops at this estimated Cost |
+| `ASSISTANT_DATA_DIR` | `~/.local/share/software-factory/assistant` | Its private folder |
+| `ASSISTANT_GOOGLE_CLIENT_ID`, `ASSISTANT_GOOGLE_CLIENT_SECRET` | none | The Assistant's own Google OAuth client (a Desktop app client in a Google Cloud project of its own, with the Gmail, Calendar and Drive APIs enabled) |
+| `ASSISTANT_GOOGLE_REFRESH_TOKEN` | none | A refresh token for that client, granted only the `gmail.readonly`, `calendar.readonly` and `drive.readonly` scopes |
+| `ASSISTANT_CONNECTORS` | (Google, if set up) | `demo` for made-up mail, calendar and Drive, to try it out (the end-to-end tests use it) |
+| `FACTORY_ASSISTANT_HEARTBEAT_MINUTES` | `30` | How often the Assistant checks in; `0` for no heartbeat and no digest |
+
+The contract test against the real Agent SDK is off by default, because it spends real tokens:
+
+```sh
+SF_ASSISTANT_CONTRACT=1 ASSISTANT_ANTHROPIC_API_KEY=… npx vitest run packages/assistant/src/zone/agent-sdk.contract.test.ts
+```
+
+So is the one against a real Google account, which reads it with the read-only token:
+
+```sh
+SF_GOOGLE_CONNECTORS_CONTRACT=1 ASSISTANT_GOOGLE_CLIENT_ID=… ASSISTANT_GOOGLE_CLIENT_SECRET=… ASSISTANT_GOOGLE_REFRESH_TOKEN=… \
+  npx vitest run packages/assistant/src/zone/google.contract.test.ts
+```
+
+## Always-on service
+
+On the owner's Mac the factory (the UI server, the Foreman inside it and the Slack Surface) runs as a per-user launchd service, a LaunchAgent. It starts at login, launchd restarts it whenever it exits (at most once every 10 seconds), and it is reachable only from this Mac and over Tailscale. Nothing in the repo installs it. The owner runs these steps by hand.
+
+### What it does
+
+- `packages/service/bin/install.sh` builds the UI, then writes `~/Library/LaunchAgents/local.software-factory.plist` (`RunAtLoad`, `KeepAlive`) and loads it with `launchctl bootstrap gui/$UID`. The plist runs `packages/service/bin/run.sh` from this checkout, with `NODE_ENV=production` and a PATH that includes the directories where your shell finds `node`, `npm`, `git`, `gh`, `claude` and `docker`. If you run it again, it reinstalls.
+- `run.sh` reads `~/.config/software-factory/env`, chooses the bind address, and runs `exec next start -H <address> -p <port>`. Logs go to `~/Library/Logs/software-factory/service.log`.
+- Secrets such as Slack tokens go only in the env file. The installer creates it once with mode 600 and never overwrites it. They are never written to the plist.
+- The installer adds a fresh `FACTORY_OWNER_TOKEN` to the env file if it has none, and leaves everything else as it is. Paste it on the UI's login page (see "Owner login"). `run.sh` tells the server where it listens (`FACTORY_LISTEN_HOST`), and the server refuses to start beyond loopback without the token.
+- `uninstall.sh` stops the service and removes the plist. It keeps the env file and the logs.
+
+### Where the UI listens
+
+`FACTORY_BIND` in the env file decides, and the UI never listens on all interfaces. `run.sh` refuses `0.0.0.0`, `::`, LAN and public addresses and hostnames, and exits with the reason in the log. `npm run dev` and `npm run start` also bind to `127.0.0.1`.
+
+| `FACTORY_BIND` | Listens on | Reach it from the tailnet |
+| --- | --- | --- |
+| `localhost` (default) | `127.0.0.1` | `tailscale serve` (recommended, below) |
+| `tailscale` | this Mac's Tailscale IPv4 (`100.64.0.0/10`) | `http://<mac-name>:3000` directly. Not reachable on `localhost` from the Mac itself |
+| an IP | a loopback address, or a Tailscale address on this Mac | as above |
+
+`FACTORY_PORT` sets the port (default `3000`). With `tailscale`, if Tailscale isn't up yet at login, `run.sh` exits and launchd retries every 10 seconds until it is.
+
+### Install (manual steps)
+
+1. Prerequisites: Node 26 on your PATH (the service keeps using the one in that directory, so reinstall after switching Node versions), `npm install` in this checkout, and Tailscale installed and signed in on the Mac and on every device you want to use the UI from. Keep the checkout outside `~/Documents`, `~/Desktop` and `~/Downloads`, because macOS privacy controls block launchd jobs from those folders.
+2. Preview, then install:
+   ```sh
+   npm run service:install -- --dry-run   # shows the plist and every step; changes nothing
+   npm run service:install                # add `-- --no-build` if the UI is already built
+   ```
+3. Add the Slack tokens and settings to `~/.config/software-factory/env` (shell `KEY=value` lines: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_FACTORY_CHANNEL`, `FACTORY_BIND`, `FACTORY_PORT`, `FACTORY_BRAIN_PATH`, and optionally `FACTORY_MAX_CONCURRENT_RUNS` and `FACTORY_SECRET_STORE`), then restart:
+   ```sh
+   launchctl kickstart -k gui/$(id -u)/local.software-factory
+   ```
+4. Expose the UI to your tailnet only. With the default `FACTORY_BIND=localhost`:
+   ```sh
+   tailscale serve --bg 3000     # https://<mac-name>.<tailnet>.ts.net, tailnet members only
+   tailscale serve status
+   ```
+   The App Store build's CLI is `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. Never use `tailscale funnel`, which publishes to the public internet. To skip `serve`, set `FACTORY_BIND=tailscale` instead and open `http://<mac-name>:3000` from the tailnet. macOS may ask once whether `node` may accept incoming connections.
+
+### Check it
+
+```sh
+launchctl print gui/$(id -u)/local.software-factory | grep -E 'state|pid'
+lsof -nP -iTCP:3000 -sTCP:LISTEN                          # 127.0.0.1:3000 or 100.x.y.z:3000, never *:3000
+tail -f ~/Library/Logs/software-factory/service.log
+launchctl kill SIGKILL gui/$(id -u)/local.software-factory # crash it: a new pid appears within ~10 s
+```
+
+Slack keeps working with no public URL. The Slack Surface uses Socket Mode, an outbound WebSocket from the Mac to Slack, so it needs no open port, no `serve` and no Funnel. To test it, mention the bot with `status?` in the factory channel.
+
+The service runs while you're logged in and the Mac is awake. To keep it available with the display off, turn on "Prevent automatic sleeping when the display is off" in System Settings, under Battery or Energy.
+
+### Update and remove
+
+```sh
+git pull && npm install && npm run service:install   # rebuilds and reloads
+npm run service:uninstall                            # stops it and removes the LaunchAgent; keeps env file and logs
+tailscale serve --https=443 off                      # if you set up serve
+```

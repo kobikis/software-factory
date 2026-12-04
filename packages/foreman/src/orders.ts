@@ -1,0 +1,315 @@
+import type { OrderCost } from "./costs.ts";
+import type { Cost, RunActivity } from "./ports/agent-runner.ts";
+import type { EvidenceFile } from "./ports/evidence-store.ts";
+import type { CommitSummary } from "./ports/repo.ts";
+import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
+
+/**
+ * The phases an Order moves through. The lifecycle is a fixed state machine
+ * owned by the Foreman. Paused and Abandoned are side states: Building pauses
+ * when every remaining Ticket waits on the owner's answer to a Question, and
+ * resumes when one is answered. Abandoned is reachable from any open phase.
+ */
+export const ORDER_PHASES = [
+  "Onboarding",
+  "Intake",
+  "Grilling",
+  "SpecGate",
+  "Ticketing",
+  "Building",
+  "Verifying",
+  "MergeGate",
+  "Retro",
+  "Closed",
+  "Paused",
+  "Abandoned",
+] as const;
+
+export type OrderPhase = (typeof ORDER_PHASES)[number];
+
+/** What every Surface sees of an Order. Plain JSON so it can cross the wire. */
+export interface OrderView {
+  readonly id: string;
+  readonly request: string;
+  readonly targetRepo: string;
+  readonly phase: OrderPhase;
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly createdAt: string;
+  /** The Order's own Slack thread, once it has one. */
+  readonly slackThread?: SlackThread;
+  /** The conversation between the owner and the Order's agents, oldest first. The Foreman owns it. */
+  readonly conversation: readonly ConversationMessage[];
+  /** True while a grilling round is waiting for the owner's answer. */
+  readonly awaitingAnswer: boolean;
+  /** Every Run started for this Order, oldest first. */
+  readonly runs: readonly RunView[];
+  /** The spec the PM published to the tracker, once there is one. A rewritten spec replaces it. */
+  readonly spec?: SpecView;
+  /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */
+  readonly tickets: readonly TicketView[];
+  /** The branch every Ticket Run lands on, created when the Order's first Ticket Run starts. */
+  readonly integrationBranch?: string;
+  /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
+  readonly dossier?: string;
+  /** What the Order's Runs have spent so far, in total and by Role. */
+  readonly cost: OrderCost;
+  /** The Order's cap in estimated dollars. Reaching it puts the Order on hold until the owner says to continue. */
+  readonly costCapUsd: number;
+  /**
+   * Set while the Order is on hold: it starts no new Runs, in whatever phase
+   * it is in, and its working Runs finish. Unlike the Paused phase (every
+   * remaining Ticket waits on a Question), a hold keeps the Order's phase.
+   */
+  readonly hold?: OrderHold;
+  /** The Order's Holdout Scenarios and how each Verifying round judged them, once grilling wrote them. */
+  readonly holdout?: HoldoutView;
+  /** The Order's one PR from its Integration Branch to main and its Checks, once Verifying first passed. */
+  readonly mergeGate?: MergeGateView;
+  /**
+   * Set while a new Order waits in Intake because its Target Repo already has
+   * as many open Orders as the Settings allow. It starts, oldest first, when
+   * one of them merges or is abandoned.
+   */
+  readonly queued?: { readonly since: string };
+}
+
+/**
+ * The Order's PR from its Integration Branch to main. The merge Gate opens
+ * once no Check on its latest push is pending; only the owner's approval
+ * merges it.
+ */
+export interface MergeGateView {
+  readonly pullRequest: RepoPullRequest;
+  /** The Checks on the PR's latest push, as last read. None for a repo without CI. */
+  readonly checks: readonly Check[];
+  /** True while the Foreman waits for pending Checks before opening the Gate. */
+  readonly checking: boolean;
+}
+
+/**
+ * Where an Order's Holdout Scenarios are kept and how they fared (ADR-0006).
+ * Their text stays in the Brain, which only the Verifier reads; Surfaces see
+ * scenario ids, verdicts and evidence.
+ */
+export interface HoldoutView {
+  /** The Brain page that holds the scenarios. */
+  readonly path: string;
+  readonly scenarioCount: number;
+  /** Every Verifying round so far, oldest first. */
+  readonly rounds: readonly VerifyingRound[];
+}
+
+/**
+ * One Verifier check of every Holdout Scenario. A Verifier Run that fails, or
+ * whose verdict can't be used, is retried with a new Run for the same round.
+ */
+export interface VerifyingRound {
+  /** 1 for the Order's first round, then 2, 3, … */
+  readonly number: number;
+  /** The round's latest Verifier Run, once one started. */
+  readonly runId?: string;
+  /** How many of the round's attempts failed. */
+  readonly failures?: number;
+  /** ISO-8601: when the round's next attempt starts, while it waits out a backoff. */
+  readonly retryAt?: string;
+  /**
+   * How many of the Target Repo's Holdout Suite scenarios (S1, S2, …) the
+   * round checked after the Order's own, as the suite stood when it started.
+   */
+  readonly suiteScenarios?: number;
+  /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
+  readonly results?: readonly ScenarioResult[];
+  /** Whether the app booted from its Run Recipe, if the Verifier said. */
+  readonly boot?: BootResult;
+  /** The round's evidence files that aren't about one scenario, such as the boot output and the app's log. */
+  readonly files?: readonly EvidenceFile[];
+}
+
+/** The Verifier's verdict on one Holdout Scenario. */
+export interface ScenarioResult {
+  /** "H1", "H2", … in the order the PM wrote them. */
+  readonly scenarioId: string;
+  readonly passed: boolean;
+  /** What the Verifier did and saw. */
+  readonly evidence: string;
+  /** The fix Ticket filed for a failed scenario. */
+  readonly fixTicketId?: string;
+  /** The evidence files the Verifier kept for this scenario (its `H1/…` folder), served from the EvidenceStore under the round's Run. */
+  readonly files?: readonly EvidenceFile[];
+}
+
+/** Whether the Verifier got the app up from its Run Recipe and past its health check. */
+export interface BootResult {
+  readonly passed: boolean;
+  /** How it booted the app, or how booting failed. */
+  readonly evidence: string;
+  /** The fix Ticket filed for an app that wouldn't boot. */
+  readonly fixTicketId?: string;
+}
+
+/** Why an Order is on hold, and since when. */
+export interface OrderHold {
+  /**
+   * OrderCap: the Order's Cost reached its cap, until the owner continues it.
+   * PlanLimit: Claude's plan hit its usage limit, until it resets. A cap
+   * outranks a plan limit, since only the owner can lift it.
+   */
+  readonly reason: "OrderCap" | "PlanLimit";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly since: string;
+  /** ISO-8601, when a plan-limit hold lifts on its own. */
+  readonly until?: string;
+}
+
+/**
+ * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
+ * the Frontier, waiting for a free Run. Running: its Implementer Run is working.
+ * InReview: its Implementer finished and its read-only Reviewers, one per
+ * Role, are judging the work; nothing has landed yet.
+ * NeedsInfo: its Run asked the owner a Question and waits for the answer.
+ * Retrying: an attempt failed (a Run failed or stalled, its work didn't
+ * land, or its Reviewers still requested changes after the last review
+ * round) and the next attempt waits out a backoff.
+ * Done: its Reviewers passed, its work landed and the Ticket is closed.
+ * Failed: every attempt failed (or the tracker refused it), and it waits for the owner.
+ * Stopped: its Run was stopped with the Order.
+ */
+export type TicketProgress =
+  | "Blocked"
+  | "Ready"
+  | "Running"
+  | "InReview"
+  | "NeedsInfo"
+  | "Retrying"
+  | "Done"
+  | "Failed"
+  | "Stopped";
+
+/** What every Surface sees of a Ticket: enough to draw the Order's Ticket graph. */
+export interface TicketView {
+  /** The tracker's id for the Ticket. */
+  readonly id: string;
+  readonly title: string;
+  /** The Ticket's Roles, e.g. "backend". */
+  readonly roles: readonly string[];
+  /** Ids of the Tickets that block this one. */
+  readonly blockedBy: readonly string[];
+  readonly state: TicketProgress;
+  /**
+   * The Ticket's latest Implementer Run, once it has been dispatched. Each
+   * attempt starts a new one, and so does each review round that requests changes.
+   */
+  readonly runId?: string;
+  /** Failed attempts in a row since the Ticket was cut or the owner last retried it. */
+  readonly failures?: number;
+  /** ISO-8601, when a Retrying Ticket's next attempt is due. */
+  readonly retryAt?: string;
+  /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */
+  readonly commits?: readonly CommitSummary[];
+  /** Set on a fix Ticket: the Verifying round whose failure it fixes. */
+  readonly fixesVerifyingRound?: number;
+  /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
+  readonly cost?: Cost;
+}
+
+/** A spec as published to the tracker. */
+export interface SpecView {
+  /** The tracker Ticket that holds the spec. */
+  readonly ticketId: string;
+  /** Where the owner can open the spec on the tracker. */
+  readonly url: string;
+  readonly title: string;
+  /** Markdown. */
+  readonly body: string;
+}
+
+/** A place where the owner talks to the factory. */
+export type Surface = "slack" | "ui";
+
+/** One message in an Order's conversation, as every Surface shows it. */
+export interface ConversationMessage {
+  /** Unique within the Order: "1", "2", … in posting order. */
+  readonly id: string;
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  /** The PM Role's agent, the owner, or the factory itself (e.g. "Order abandoned"). */
+  readonly author: "PM" | "Owner" | "Factory";
+  /** Plain text. For a grilling round, the PM's lead-in, which may be empty. */
+  readonly text: string;
+  /** Set when the PM posts a grilling round. */
+  readonly round?: GrillingRound;
+  /** The Surface the owner used, on the owner's messages and on the factory's replies to them. */
+  readonly from?: Surface;
+}
+
+/** Numbered questions from the PM, each with a recommended answer the owner can accept with a word. */
+export interface GrillingRound {
+  /** 1 for the Order's first round, then 2, 3, … */
+  readonly number: number;
+  readonly questions: readonly GrillingQuestion[];
+}
+
+export interface GrillingQuestion {
+  /** 1-based, within the round. */
+  readonly number: number;
+  readonly question: string;
+  readonly recommendedAnswer?: string;
+}
+
+/** What a Reviewer decided: the work can land, or the Implementer must address its findings first. */
+export type ReviewVerdict = "Passed" | "ChangesRequested";
+
+/**
+ * Interrupted: cut off through no fault of its own (Claude's plan limit, a
+ * restart of the factory). Its work starts again, and it never counts as a
+ * failed attempt; `failure` says what cut it off.
+ */
+export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Interrupted" | "Stopped";
+
+/** What every Surface sees of a Run. */
+export interface RunView {
+  readonly id: string;
+  /** The Ticket an Implementer Run works. Order-phase (PM) Runs have none. */
+  readonly ticketId?: string;
+  /** The Role applied to the agent, e.g. "pm". */
+  readonly role: string;
+  readonly status: RunStatus;
+  /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective. */
+  readonly reviewer?: boolean;
+  /** A finished Reviewer Run's verdict. */
+  readonly verdict?: ReviewVerdict;
+  /** The Run's tokens and cost estimate so far, once the agent has reported any. */
+  readonly cost?: Cost;
+  /** The branch a finished Run's commits landed on. */
+  readonly branch?: string;
+  /** A finished Run's commits, oldest first, by sha. */
+  readonly commits?: readonly string[];
+  /** For a Ticket Run, which attempt at its Ticket it is: 1 for the first Run, then 2, 3, … */
+  readonly attempt?: number;
+  /** Why a failed Run failed, e.g. that it stalled. */
+  readonly failure?: string;
+  /** ISO-8601, when the Run last did something. */
+  readonly lastActivityAt?: string;
+  /** What the agent did lately, oldest first; only the latest few are kept. */
+  readonly activity?: readonly RunActivityEntry[];
+}
+
+/** Something a Run's agent did, and when. */
+export type RunActivityEntry = RunActivity & {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+};
+
+/** A summary of what is in flight and what is waiting on the owner. */
+export interface FactoryStatus {
+  /** Phases that have open Orders, in lifecycle order; each phase's Orders oldest first. */
+  readonly openOrdersByPhase: readonly { readonly phase: OrderPhase; readonly orders: readonly OrderView[] }[];
+  /** How many items are in the Inbox. */
+  readonly inboxCount: number;
+}
+
+/** A Slack thread: the channel and the `ts` of the thread's first message. */
+export interface SlackThread {
+  readonly channel: string;
+  readonly threadTs: string;
+}

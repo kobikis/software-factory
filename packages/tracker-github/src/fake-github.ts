@@ -1,0 +1,396 @@
+import type { GhExec, GhResult } from "./gh.ts";
+
+/**
+ * An in-memory GitHub that answers the `gh` commands the GitHub tracker sends,
+ * shaped like gh 2.95 output (checked against live calls; see the opt-in
+ * contract test for the real thing). It is a test double, not a gh emulator:
+ * anything it doesn't recognise fails loudly.
+ */
+export interface FakeGitHubOptions {
+  /** "unavailable" mimics a GitHub (or gh) without native issue dependencies. */
+  readonly dependencies?: "native" | "unavailable";
+  /** How many blockers `--json blockedBy` returns before truncating. */
+  readonly blockedByPageSize?: number;
+}
+
+interface FakeIssue {
+  readonly number: number;
+  title: string;
+  body: string;
+  labels: string[];
+  state: "open" | "closed";
+  blockedBy: number[];
+  comments: { author: string; body: string }[];
+}
+
+interface FakePull {
+  readonly number: number;
+  readonly title: string;
+  readonly head: string;
+  readonly base: string;
+  state: "open" | "closed" | "merged";
+  comments: string[];
+  /** As `gh pr view --json statusCheckRollup` gives it: check runs and commit statuses mixed. */
+  statusCheckRollup: Record<string, unknown>[];
+}
+
+const LOGIN = "factory-bot";
+
+export class FakeGitHub {
+  readonly #repo: string;
+  readonly #options: FakeGitHubOptions;
+  readonly #issues = new Map<number, FakeIssue>();
+  readonly #pulls = new Map<number, FakePull>();
+  /** Files on the default branch: their content, by path. */
+  readonly #files = new Map<string, string>();
+  /** Pull requests GitHub refuses to merge, with why. */
+  readonly #unmergeable = new Map<number, string>();
+  #nextNumber = 1;
+
+  constructor(repo: string, options: FakeGitHubOptions = {}) {
+    this.#repo = repo;
+    this.#options = options;
+  }
+
+  /** Puts a file on the default branch. */
+  addFile(path: string, content = ""): void {
+    this.#files.set(path, content);
+  }
+
+  /** Makes GitHub refuse to merge the pull request, e.g. for a conflict. */
+  refuseMerge(number: number, reason: string): void {
+    this.#unmergeable.set(number, reason);
+  }
+
+  /** Sets the Checks GitHub reports on the pull request's head commit. */
+  setStatusCheckRollup(number: number, rollup: Record<string, unknown>[]): void {
+    const pull = this.#pulls.get(number);
+    if (!pull) throw new Error(`No pull request #${number}`);
+    pull.statusCheckRollup = rollup;
+  }
+
+  /** The stored pull request, for assertions about what reached GitHub. */
+  pull(number: number): Readonly<FakePull> | undefined {
+    return this.#pulls.get(number);
+  }
+
+  /** The stored issue, for assertions about what reached GitHub. */
+  issue(number: number): Readonly<FakeIssue> | undefined {
+    return this.#issues.get(number);
+  }
+
+  readonly gh: GhExec = async (args, options = {}) => {
+    const command = parse(args);
+    const [group, verb] = command.positional;
+    if (group === "api") return this.#api(command, options.stdin ?? "");
+    if (command.flag("repo") !== this.#repo) return fail(`unexpected repo in: gh ${args.join(" ")}`);
+    if (group === "issue" && verb === "list") return this.#issueList(command);
+    if (group === "issue" && verb === "view") return this.#issueView(command);
+    if (group === "issue" && verb === "edit") return this.#issueEdit(command);
+    if (group === "pr" && verb === "list") return this.#prList(command);
+    if (group === "pr" && verb === "view") return this.#prView(command);
+    if (group === "pr" && verb === "merge") return this.#prMerge(command);
+    if (group === "pr" && verb === "close") return this.#prClose(command);
+    return fail(`FakeGitHub does not understand: gh ${args.join(" ")}`);
+  };
+
+  #issueList(command: Command): GhResult {
+    const fields = jsonFields(command);
+    const fieldError = this.#checkFields(fields);
+    if (fieldError) return fieldError;
+    const state = command.flag("state") ?? "open";
+    const labels = command.flags("label");
+    const issues = [...this.#issues.values()]
+      .filter((issue) => state === "all" || issue.state === state)
+      .filter((issue) => labels.every((label) => issue.labels.includes(label)))
+      .sort((a, b) => b.number - a.number)
+      .slice(0, Number(command.flag("limit") ?? 30));
+    return ok(issues.map((issue) => this.#issueJson(issue, fields)));
+  }
+
+  #issueView(command: Command): GhResult {
+    const number = Number(command.positional[2]);
+    const fields = jsonFields(command);
+    const fieldError = this.#checkFields(fields);
+    if (fieldError) return fieldError;
+    const issue = this.#issues.get(number);
+    if (issue) return ok(this.#issueJson(issue, fields));
+    const pull = this.#pulls.get(number);
+    if (pull) {
+      return ok(
+        pick(
+          {
+            number,
+            title: pull.title,
+            body: "",
+            state: "OPEN",
+            labels: [],
+            url: this.#url("pull", number),
+            blockedBy: { nodes: [], totalCount: 0 },
+            comments: [],
+          },
+          fields,
+        ),
+      );
+    }
+    return fail(
+      `GraphQL: Could not resolve to an issue or pull request with the number of ${number}. (repository.issue)`,
+    );
+  }
+
+  #issueEdit(command: Command): GhResult {
+    const issue = this.#issues.get(Number(command.positional[2]));
+    if (!issue) return fail("GraphQL: Could not resolve to an issue or pull request");
+    for (const value of command.flags("add-blocked-by")) {
+      if (this.#options.dependencies === "unavailable") {
+        return fail("GraphQL: Issue dependencies are not available for this repository (addBlockedBy)");
+      }
+      for (const blocker of value.split(",").map(Number)) {
+        if (!this.#issues.has(blocker)) return fail(`GraphQL: Could not resolve to an issue with the number of ${blocker}`);
+        if (!issue.blockedBy.includes(blocker)) issue.blockedBy.push(blocker);
+      }
+    }
+    return ok(this.#url("issues", issue.number), false);
+  }
+
+  #prList(command: Command): GhResult {
+    const state = command.flag("state") ?? "open";
+    const pulls = [...this.#pulls.values()]
+      .filter((pull) => state === "all" || pull.state === state)
+      .filter((pull) => pull.head === command.flag("head") && pull.base === command.flag("base"));
+    return ok(pulls.map((pull) => pick(this.#pullJson(pull), jsonFields(command))));
+  }
+
+  #prView(command: Command): GhResult {
+    const pull = this.#pulls.get(Number(command.positional[2]));
+    if (!pull) return fail("GraphQL: Could not resolve to a PullRequest with the number of 0. (repository.pullRequest)");
+    return ok(pick(this.#pullJson(pull), jsonFields(command)));
+  }
+
+  #prMerge(command: Command): GhResult {
+    const number = Number(command.positional[2]);
+    const pull = this.#pulls.get(number);
+    if (!pull) return fail("GraphQL: Could not resolve to a PullRequest with the number of 0. (repository.pullRequest)");
+    if (pull.state === "merged") return fail(`X Pull request ${this.#repo}#${number} was already merged`);
+    if (pull.state === "closed") return fail(`X Pull request ${this.#repo}#${number} is closed`);
+    const refusal = this.#unmergeable.get(number);
+    if (refusal !== undefined) return fail(`X Pull request ${this.#repo}#${number} is not mergeable: ${refusal}`);
+    pull.state = "merged";
+    return ok(`✓ Merged pull request ${this.#repo}#${number}`, false);
+  }
+
+  #prClose(command: Command): GhResult {
+    const number = Number(command.positional[2]);
+    const pull = this.#pulls.get(number);
+    if (!pull) return fail("GraphQL: Could not resolve to a PullRequest with the number of 0. (repository.pullRequest)");
+    if (pull.state !== "open") return fail(`! Pull request ${this.#repo}#${number} is already ${pull.state}`);
+    const comment = command.flag("comment");
+    if (comment !== undefined) pull.comments.push(comment);
+    pull.state = "closed";
+    return ok(`✓ Closed pull request ${this.#repo}#${number}`, false);
+  }
+
+  #api(command: Command, stdin: string): GhResult {
+    const path = command.positional[1] ?? "";
+    const method = command.flag("method") ?? "GET";
+    const input = stdin ? (JSON.parse(stdin) as Record<string, unknown>) : {};
+    if (method === "GET" && path === `repos/${this.#repo}`) {
+      return ok({ full_name: this.#repo, default_branch: "main" });
+    }
+    const prefix = `repos/${this.#repo}/`;
+    if (!path.startsWith(prefix)) return fail(`unexpected api path ${path}`);
+    const route = path.slice(prefix.length).split("/");
+
+    if (method === "GET" && route[0] === "contents") {
+      const file = route.slice(1).map(decodeURIComponent).join("/");
+      if (!this.#files.has(file)) return fail("gh: Not Found (HTTP 404)");
+      // Like GitHub, the content comes base64-encoded with a line break every 60 characters.
+      const content = Buffer.from(this.#files.get(file)!, "utf8").toString("base64").replace(/.{60}/g, "$&\n");
+      return ok({ type: "file", path: file, name: file.split("/").at(-1), encoding: "base64", content });
+    }
+    if (method === "POST" && route.length === 1 && route[0] === "issues") {
+      const issue: FakeIssue = {
+        number: this.#nextNumber++,
+        title: String(input.title),
+        body: String(input.body ?? ""),
+        labels: [...new Set((input.labels as string[] | undefined) ?? [])],
+        state: "open",
+        blockedBy: [],
+        comments: [],
+      };
+      this.#issues.set(issue.number, issue);
+      return ok(this.#restIssue(issue));
+    }
+    if (method === "POST" && route.length === 1 && route[0] === "pulls") {
+      const head = String(input.head);
+      const base = String(input.base);
+      if ([...this.#pulls.values()].some((pull) => pull.state === "open" && pull.head === head && pull.base === base)) {
+        return fail(`gh: Validation Failed: A pull request already exists for ${head}. (HTTP 422)`);
+      }
+      const pull: FakePull = { number: this.#nextNumber++, title: String(input.title), head, base, state: "open", comments: [], statusCheckRollup: [] };
+      this.#pulls.set(pull.number, pull);
+      return ok({
+        number: pull.number,
+        html_url: this.#url("pull", pull.number),
+        title: pull.title,
+        head: { ref: head },
+        base: { ref: base },
+        state: "open",
+      });
+    }
+
+    const issue = route[0] === "issues" ? this.#issues.get(Number(route[1])) : undefined;
+    if (!issue) return fail("gh: Not Found (HTTP 404)");
+    const rest = route.slice(2).join("/");
+
+    if (method === "PATCH" && rest === "") {
+      if (input.state === "open" || input.state === "closed") issue.state = input.state;
+      if (typeof input.body === "string") issue.body = input.body;
+      if (typeof input.title === "string") issue.title = input.title;
+      return ok(this.#restIssue(issue));
+    }
+    if (method === "POST" && rest === "labels") {
+      issue.labels = [...new Set([...issue.labels, ...(input.labels as string[])])];
+      return ok(issue.labels.map((name) => ({ name })));
+    }
+    if (method === "DELETE" && route[2] === "labels" && route.length === 4) {
+      const name = decodeURIComponent(route[3] ?? "");
+      if (!issue.labels.includes(name)) return fail("gh: Label does not exist (HTTP 404)");
+      issue.labels = issue.labels.filter((label) => label !== name);
+      return ok(issue.labels.map((label) => ({ name: label })));
+    }
+    if (method === "POST" && rest === "comments") {
+      issue.comments.push({ author: LOGIN, body: String(input.body) });
+      return ok({ body: input.body, user: { login: LOGIN } });
+    }
+    if (method === "GET" && rest === "comments") {
+      return ok(pages(issue.comments.map((comment) => ({ body: comment.body, user: { login: comment.author } }))));
+    }
+    if (method === "GET" && rest === "dependencies/blocked_by") {
+      if (this.#options.dependencies === "unavailable") return fail("gh: Not Found (HTTP 404)");
+      const blockers = issue.blockedBy.map((number) => this.#issues.get(number)).filter((b) => b !== undefined);
+      return ok(pages(blockers.map((blocker) => this.#restIssue(blocker))));
+    }
+    return fail(`FakeGitHub does not understand: ${method} ${path}`);
+  }
+
+  #checkFields(fields: readonly string[]): GhResult | undefined {
+    if (this.#options.dependencies === "unavailable" && fields.includes("blockedBy")) {
+      return fail('Unknown JSON field: "blockedBy"\nAvailable fields:\n  assignees\n  body\n  ...');
+    }
+    return undefined;
+  }
+
+  #issueJson(issue: FakeIssue, fields: readonly string[]): Record<string, unknown> {
+    const pageSize = this.#options.blockedByPageSize ?? 100;
+    return pick(
+      {
+        number: issue.number,
+        title: issue.title,
+        body: issue.body,
+        state: issue.state.toUpperCase(),
+        url: this.#url("issues", issue.number),
+        labels: issue.labels.map((name) => ({ id: `LA_${name}`, name, description: "", color: "ededed" })),
+        blockedBy: {
+          nodes: issue.blockedBy.slice(0, pageSize).map((number) => {
+            const blocker = this.#issues.get(number);
+            return {
+              id: `I_${number}`,
+              number,
+              state: blocker?.state.toUpperCase(),
+              title: blocker?.title,
+              url: this.#url("issues", number),
+            };
+          }),
+          totalCount: issue.blockedBy.length,
+        },
+        comments: issue.comments.map((comment) => ({
+          id: "IC_x",
+          author: { login: comment.author },
+          authorAssociation: "OWNER",
+          body: comment.body,
+        })),
+      },
+      fields,
+    );
+  }
+
+  #restIssue(issue: FakeIssue): Record<string, unknown> {
+    return {
+      id: 6_000_000_000 + issue.number,
+      number: issue.number,
+      title: issue.title,
+      body: issue.body,
+      state: issue.state,
+      labels: issue.labels.map((name) => ({ name })),
+      html_url: this.#url("issues", issue.number),
+    };
+  }
+
+  #pullJson(pull: FakePull): Record<string, unknown> {
+    return {
+      number: pull.number,
+      url: this.#url("pull", pull.number),
+      title: pull.title,
+      headRefName: pull.head,
+      baseRefName: pull.base,
+      state: pull.state.toUpperCase(),
+      statusCheckRollup: pull.statusCheckRollup,
+    };
+  }
+
+  #url(kind: "issues" | "pull", number: number): string {
+    return `https://github.com/${this.#repo}/${kind}/${number}`;
+  }
+}
+
+interface Command {
+  readonly positional: readonly string[];
+  flag(name: string): string | undefined;
+  flags(name: string): readonly string[];
+}
+
+const ALIASES: Record<string, string> = { R: "repo", X: "method", L: "limit", s: "state", l: "label" };
+const BOOLEAN_FLAGS = new Set(["paginate", "slurp"]);
+
+function parse(args: readonly string[]): Command {
+  const positional: string[] = [];
+  const values = new Map<string, string[]>();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (!arg.startsWith("-")) {
+      positional.push(arg);
+      continue;
+    }
+    const raw = arg.replace(/^-+/, "");
+    const name = ALIASES[raw] ?? raw;
+    const value = BOOLEAN_FLAGS.has(name) ? "true" : (args[++i] ?? "");
+    values.set(name, [...(values.get(name) ?? []), value]);
+  }
+  return {
+    positional,
+    flag: (name) => values.get(name)?.at(-1),
+    flags: (name) => values.get(name) ?? [],
+  };
+}
+
+function jsonFields(command: Command): string[] {
+  return (command.flag("json") ?? "").split(",").filter(Boolean);
+}
+
+function pick(source: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(fields.map((field) => [field, source[field]]));
+}
+
+/** `gh api --paginate --slurp` output: an array of pages. */
+function pages(items: readonly unknown[]): unknown[][] {
+  return [[...items]];
+}
+
+function ok(value: unknown, json = true): GhResult {
+  return { code: 0, stdout: json ? JSON.stringify(value) : `${String(value)}\n`, stderr: "" };
+}
+
+function fail(stderr: string): GhResult {
+  return { code: 1, stdout: "", stderr: `${stderr}\n` };
+}

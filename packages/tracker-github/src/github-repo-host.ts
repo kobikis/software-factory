@@ -1,0 +1,176 @@
+import { spawn } from "node:child_process";
+import type { Check, CheckState, ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
+import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
+import { GitHubTracker } from "./github-tracker.ts";
+
+/** Runs one `git` command in `cwd`. */
+export type GitExec = (args: readonly string[], cwd: string) => Promise<GhResult>;
+
+/** Runs the real `git`, with whatever credentials it already has for the remote. */
+export const runGit: GitExec = (args, cwd) =>
+  new Promise((resolve, reject) => {
+    const child = spawn("git", [...args], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+  });
+
+export interface GitHubRepoHostOptions {
+  /** The factory's clone of a Target Repo: where Sandcastle's Run branches land. */
+  readonly repoDir: (targetRepo: string) => Promise<string>;
+  /** Defaults to the real `gh` CLI. */
+  readonly gh?: GhExec;
+  /** Defaults to the real `git`. */
+  readonly git?: GitExec;
+}
+
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+
+/**
+ * Target Repos on GitHub. Branches are pushed with host git from the factory's
+ * own clone (agents in sandboxes never push); everything else goes through gh.
+ */
+export class GitHubRepoHost implements RepoHost {
+  readonly #repoDir: (targetRepo: string) => Promise<string>;
+  readonly #gh: GhExec;
+  readonly #git: GitExec;
+
+  constructor(options: GitHubRepoHostOptions) {
+    this.#repoDir = options.repoDir;
+    this.#gh = options.gh ?? runGh;
+    this.#git = options.git ?? runGit;
+  }
+
+  async hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean> {
+    const repo = checkRepo(targetRepo);
+    for (const path of paths) {
+      const contents = contentsPath(repo, path);
+      const result = await this.#gh(["api", contents]);
+      if (result.code === 0) continue;
+      if (/HTTP 404/.test(result.stderr)) return false;
+      throw new GhError(["api", contents], result);
+    }
+    return true;
+  }
+
+  async readFile(targetRepo: string, path: string): Promise<string | undefined> {
+    const args = ["api", contentsPath(checkRepo(targetRepo), path)];
+    const result = await this.#gh(args);
+    if (result.code !== 0) {
+      if (/HTTP 404/.test(result.stderr)) return undefined;
+      throw new GhError(args, result);
+    }
+    const file = JSON.parse(result.stdout) as { type?: string; encoding?: string; content?: string };
+    if (file.type !== "file" || file.encoding !== "base64" || file.content === undefined) {
+      throw new Error(`${path} in ${targetRepo} is not a file GitHub returned the content of`);
+    }
+    return Buffer.from(file.content, "base64").toString("utf8");
+  }
+
+  async proposeBranch(input: ProposedBranch): Promise<RepoPullRequest> {
+    const repo = checkRepo(input.targetRepo);
+    if (!/^[\w./-]+$/.test(input.branch) || input.branch.startsWith("-") || input.branch.includes("..")) {
+      throw new Error(`Not a branch the factory pushes: ${JSON.stringify(input.branch)}`);
+    }
+    const ref = `refs/heads/${input.branch}`;
+    const args = ["push", "origin", `${ref}:${ref}`];
+    const pushed = await this.#git(args, await this.#repoDir(repo));
+    if (pushed.code !== 0) {
+      throw new Error(`git ${args.join(" ")} failed (exit ${pushed.code}): ${pushed.stderr.trim() || pushed.stdout.trim()}`);
+    }
+    const { default_branch: base } = await this.#json<{ default_branch: string }>(["api", `repos/${repo}`]);
+    const pullRequest = await new GitHubTracker({ repo, gh: this.#gh }).openPullRequest({
+      head: input.branch,
+      base,
+      title: input.title,
+      body: input.body,
+    });
+    return { number: pullRequest.id, url: pullRequest.url };
+  }
+
+  async mergePullRequest(targetRepo: string, number: string): Promise<void> {
+    const repo = checkRepo(targetRepo);
+    const { state } = await this.#json<{ state: string }>(["pr", "view", prNumber(number), "--repo", repo, "--json", "state"]);
+    if (state === "MERGED") return;
+    await this.#run(["pr", "merge", prNumber(number), "--repo", repo, "--merge"]);
+  }
+
+  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+    const repo = checkRepo(targetRepo);
+    const { statusCheckRollup } = await this.#json<{ statusCheckRollup: RollupEntry[] | null }>([
+      "pr",
+      "view",
+      prNumber(number),
+      "--repo",
+      repo,
+      "--json",
+      "statusCheckRollup",
+    ]);
+    return (statusCheckRollup ?? []).map((entry) => {
+      const url = entry.__typename === "StatusContext" ? entry.targetUrl : entry.detailsUrl;
+      return {
+        name: (entry.__typename === "StatusContext" ? entry.context : entry.name) ?? "Check",
+        state: checkState(entry),
+        ...(url && { url }),
+      };
+    });
+  }
+
+  async closePullRequest(targetRepo: string, number: string, comment: string): Promise<void> {
+    await this.#run(["pr", "close", prNumber(number), "--repo", checkRepo(targetRepo), "--comment", comment]);
+  }
+
+  async #run(args: string[]): Promise<string> {
+    const result = await this.#gh(args);
+    if (result.code !== 0) throw new GhError(args, result);
+    return result.stdout;
+  }
+
+  async #json<T>(args: string[]): Promise<T> {
+    return JSON.parse(await this.#run(args)) as T;
+  }
+}
+
+/** One entry of `gh pr view --json statusCheckRollup`: a check run or a legacy commit status. */
+type RollupEntry =
+  | { readonly __typename: "StatusContext"; readonly context?: string; readonly state?: string; readonly targetUrl?: string }
+  | {
+      readonly __typename?: "CheckRun";
+      readonly name?: string;
+      readonly status?: string;
+      readonly conclusion?: string;
+      readonly detailsUrl?: string;
+    };
+
+const PASSING_CONCLUSIONS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+
+function checkState(entry: RollupEntry): CheckState {
+  if (entry.__typename === "StatusContext") {
+    if (entry.state === "PENDING" || entry.state === "EXPECTED") return "pending";
+    return entry.state === "SUCCESS" ? "passed" : "failed";
+  }
+  if (entry.status !== "COMPLETED") return "pending";
+  return PASSING_CONCLUSIONS.has(entry.conclusion ?? "") ? "passed" : "failed";
+}
+
+function checkRepo(targetRepo: string): string {
+  if (!REPO.test(targetRepo)) throw new Error(`Not an owner/name repo: ${targetRepo}`);
+  return targetRepo;
+}
+
+/** The REST path of a file on the repo's default branch. */
+function contentsPath(repo: string, path: string): string {
+  return `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function prNumber(number: string): string {
+  if (!/^\d+$/.test(number)) throw new Error(`Not a pull request number: ${number}`);
+  return number;
+}

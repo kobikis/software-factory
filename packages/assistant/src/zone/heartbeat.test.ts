@@ -1,0 +1,140 @@
+import { describe, expect, it } from "vitest";
+import type { FromAssistant } from "../protocol.ts";
+import { createAssistant } from "./assistant.ts";
+import { InMemoryConnectors, type CalendarEvent, type MailMessage } from "./connectors.ts";
+import { InMemoryAssistantMemory } from "./memory.ts";
+
+// Friday 4 December 2026, 08:00 in Jerusalem (06:00 UTC).
+const EIGHT_AM = "2026-12-04T06:00:00.000Z";
+const TZ = "Asia/Jerusalem";
+
+function mail(id: string, subject: string, receivedAt: string, extra: Partial<MailMessage> = {}): MailMessage {
+  return { id, from: "dana@example.com", subject, snippet: "…", receivedAt, unread: true, important: false, ...extra };
+}
+
+function event(id: string, title: string, start: string, extra: Partial<CalendarEvent> = {}): CalendarEvent {
+  const end = new Date(new Date(start).getTime() + 30 * 60_000).toISOString();
+  return { id, title, start, end, allDay: false, ...extra };
+}
+
+function setup(world: ConstructorParameters<typeof InMemoryConnectors>[0] = {}) {
+  const memory = new InMemoryAssistantMemory();
+  const sent: FromAssistant[] = [];
+  const zone = createAssistant({
+    runtime: {
+      async research() {
+        throw new Error("A heartbeat never calls the model.");
+      },
+    },
+    connectors: new InMemoryConnectors(world),
+    memory,
+    now: () => new Date(EIGHT_AM),
+    send: (message) => sent.push(message),
+  });
+  let next = 0;
+  async function heartbeat(at: string, digest: boolean) {
+    const heartbeatId = `h${++next}`;
+    await zone.handle({ type: "Heartbeat", heartbeatId, at, digest, timeZone: TZ });
+    const report = sent.find((message) => "heartbeatId" in message && message.heartbeatId === heartbeatId);
+    if (!report) throw new Error("No heartbeat report");
+    return report;
+  }
+  return { heartbeat, memory, sent };
+}
+
+describe("the Assistant's heartbeat", () => {
+  it("puts together the morning digest from the owner's calendar, unread mail and Drive", async () => {
+    const { heartbeat } = setup({
+      events: [
+        event("e1", "Standup", "2026-12-04T07:30:00.000Z"),
+        event("e2", "Dentist", "2026-12-04T13:00:00.000Z"),
+        event("e3", "Tomorrow's thing", "2026-12-05T07:00:00.000Z"),
+      ],
+      mail: [
+        mail("m1", "Invoice for November", "2026-12-03T15:00:00.000Z"),
+        mail("m2", "Old read mail", "2026-12-03T16:00:00.000Z", { unread: false }),
+      ],
+      files: [{ id: "f1", name: "Q4 plan", mimeType: "text/plain", modifiedAt: "2026-12-03T20:00:00.000Z" }],
+    });
+
+    const report = await heartbeat(EIGHT_AM, true);
+
+    expect(report).toEqual({
+      type: "HeartbeatReported",
+      heartbeatId: "h1",
+      urgent: [],
+      digest: [
+        "Good morning. Your digest for Friday 4 December:",
+        "• Calendar today (2): 09:30 Standup; 15:00 Dentist",
+        "• Unread mail (1): dana@example.com: Invoice for November",
+        "• Drive, changed since yesterday (1): Q4 plan",
+      ].join("\n"),
+    });
+  });
+
+  it("says so when there is nothing to report in the digest", async () => {
+    const { heartbeat } = setup();
+
+    const report = await heartbeat(EIGHT_AM, true);
+
+    expect(report).toMatchObject({
+      digest: [
+        "Good morning. Your digest for Friday 4 December:",
+        "• Nothing on your calendar today.",
+        "• No unread mail.",
+        "• Nothing changed in Drive since yesterday.",
+      ].join("\n"),
+    });
+  });
+
+  it("stays silent when nothing is urgent", async () => {
+    const { heartbeat } = setup({
+      events: [event("e1", "Lunch", "2026-12-04T10:00:00.000Z")],
+      mail: [mail("m1", "Newsletter", "2026-12-04T05:00:00.000Z")],
+    });
+
+    expect(await heartbeat("2026-12-04T08:00:00.000Z", false)).toEqual({ type: "HeartbeatReported", heartbeatId: "h1", urgent: [] });
+  });
+
+  it("flags a meeting about to start and urgent unread mail, once each", async () => {
+    const { heartbeat } = setup({
+      events: [event("e1", "Board call", "2026-12-04T08:20:00.000Z"), event("e2", "All-day offsite", "2026-12-04T00:00:00.000Z", { allDay: true })],
+      mail: [
+        mail("m1", "URGENT: production is down", "2026-12-04T07:50:00.000Z", { from: "ops@example.com" }),
+        mail("m2", "Can you look at this asap?", "2026-12-04T07:55:00.000Z", { unread: false }),
+      ],
+    });
+
+    expect(await heartbeat("2026-12-04T08:00:00.000Z", false)).toMatchObject({
+      urgent: ["Board call starts at 10:20, in 20 minutes.", "Urgent mail from ops@example.com: URGENT: production is down"],
+    });
+    expect(await heartbeat("2026-12-04T08:10:00.000Z", false)).toMatchObject({ urgent: [] });
+  });
+
+  it("remembers its digests in its private memory", async () => {
+    const { heartbeat, memory } = setup();
+
+    await heartbeat(EIGHT_AM, true);
+
+    expect(await memory.heartbeats()).toEqual([
+      expect.objectContaining({ heartbeatId: "h1", at: EIGHT_AM, digest: expect.stringContaining("Good morning"), alerted: [] }),
+    ]);
+  });
+
+  it("reports why it couldn't check in", async () => {
+    const memory = new InMemoryAssistantMemory();
+    const sent: FromAssistant[] = [];
+    const broken = new InMemoryConnectors();
+    const zone = createAssistant({
+      runtime: { research: async () => "" },
+      connectors: { ...broken, mail: { search: () => Promise.reject(new Error("Google said no.")) } },
+      memory,
+      now: () => new Date(EIGHT_AM),
+      send: (message) => sent.push(message),
+    });
+
+    await zone.handle({ type: "Heartbeat", heartbeatId: "h1", at: EIGHT_AM, digest: true, timeZone: TZ });
+
+    expect(sent).toEqual([{ type: "HeartbeatFailed", heartbeatId: "h1", reason: "Google said no." }]);
+  });
+});

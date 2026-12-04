@@ -1,0 +1,124 @@
+import { applyCodingHours, NO_CODING_HOURS, type CodingHours } from "./coding-hours.ts";
+
+/**
+ * The kinds of Run that get their own model. Every Ticket Role (backend,
+ * frontend, …) runs its Implementer on the implementer model.
+ */
+export const MODEL_ROLES = ["pm", "implementer", "reviewer", "verifier"] as const;
+
+export type ModelRole = (typeof MODEL_ROLES)[number];
+
+/** What the owner tunes on the Settings screen. Plain JSON, so it can cross the wire. */
+export interface Settings {
+  /** A Run stops when its estimated Cost reaches this many dollars. */
+  readonly runBudgetUsd: number;
+  /** The cap a new Order starts with, in estimated dollars. Each Order's cap can be changed on its own. */
+  readonly orderCapUsd: number;
+  /** New Runs pause when the month's estimated Cost reaches this many dollars. */
+  readonly monthlyCeilingUsd: number;
+  /** The most Ticket Runs working at once, across every Order. */
+  readonly maxConcurrentRuns: number;
+  /**
+   * The most open Orders on one Target Repo, so Integration Branches don't
+   * drift far apart. A further Order waits in Intake until one merges.
+   */
+  readonly maxOpenOrdersPerRepo: number;
+  /** The model each kind of Run uses. */
+  readonly models: Readonly<Record<ModelRole, string>>;
+  /** When no new Run starts, so the owner's own work keeps its share of the plan. */
+  readonly codingHours: CodingHours;
+}
+
+/** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
+export const DEFAULT_SETTINGS: Settings = {
+  runBudgetUsd: 5,
+  orderCapUsd: 20,
+  monthlyCeilingUsd: 300,
+  maxConcurrentRuns: 3,
+  maxOpenOrdersPerRepo: 2,
+  models: {
+    pm: "claude-opus-5-5",
+    implementer: "claude-sonnet-5-5",
+    reviewer: "claude-sonnet-5-5",
+    verifier: "claude-opus-5-5",
+  },
+  // The Foreman on its own keeps none; the factory's server starts with weekdays 09:00–19:00 (`defaultCodingHours()`).
+  codingHours: NO_CODING_HOURS,
+};
+
+/** A change to some Settings. Models not named keep their current value. */
+export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours">> & {
+  readonly models?: Partial<Record<ModelRole, string>>;
+  /** Fields not named keep their current value. */
+  readonly codingHours?: Partial<CodingHours>;
+};
+
+/**
+ * Applies an untrusted change (it may come as JSON from a Surface) to the
+ * Settings, or says what is wrong with it. Nothing changes unless all of it is valid.
+ */
+export function applySettings(current: Settings, change: unknown): { settings: Settings } | { error: string } {
+  if (typeof change !== "object" || change === null) return { error: "Settings must be an object." };
+  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours } =
+    change as Record<
+    string,
+    unknown
+  >;
+  for (const [name, value] of [
+    ["The per-Run budget", runBudgetUsd],
+    ["The default Order cap", orderCapUsd],
+    ["The monthly ceiling", monthlyCeilingUsd],
+  ] as const) {
+    if (value !== undefined && !isPositiveAmount(value)) return { error: `${name} must be a positive dollar amount.` };
+  }
+  if (maxConcurrentRuns !== undefined && !(Number.isInteger(maxConcurrentRuns) && (maxConcurrentRuns as number) > 0)) {
+    return { error: "The Run limit must be a positive whole number." };
+  }
+  if (maxOpenOrdersPerRepo !== undefined && !(Number.isInteger(maxOpenOrdersPerRepo) && (maxOpenOrdersPerRepo as number) > 0)) {
+    return { error: "The open-Order limit per Target Repo must be a positive whole number." };
+  }
+  const nextModels: Record<ModelRole, string> = { ...current.models };
+  if (models !== undefined) {
+    if (typeof models !== "object" || models === null) return { error: "Models must map Roles to model ids." };
+    for (const [role, model] of Object.entries(models)) {
+      if (!(MODEL_ROLES as readonly string[]).includes(role)) {
+        return { error: `There is no model setting for ${role}; the Roles are ${MODEL_ROLES.join(", ")}.` };
+      }
+      if (typeof model !== "string" || model.trim() === "") return { error: `The ${role} model needs a model id.` };
+      nextModels[role as ModelRole] = model.trim();
+    }
+  }
+  let nextCodingHours = current.codingHours;
+  if (codingHours !== undefined) {
+    const applied = applyCodingHours(current.codingHours, codingHours);
+    if ("error" in applied) return { error: applied.error };
+    nextCodingHours = applied.codingHours;
+  }
+  return {
+    settings: {
+      runBudgetUsd: (runBudgetUsd as number | undefined) ?? current.runBudgetUsd,
+      orderCapUsd: (orderCapUsd as number | undefined) ?? current.orderCapUsd,
+      monthlyCeilingUsd: (monthlyCeilingUsd as number | undefined) ?? current.monthlyCeilingUsd,
+      maxConcurrentRuns: (maxConcurrentRuns as number | undefined) ?? current.maxConcurrentRuns,
+      maxOpenOrdersPerRepo: (maxOpenOrdersPerRepo as number | undefined) ?? current.maxOpenOrdersPerRepo,
+      models: nextModels,
+      codingHours: nextCodingHours,
+    },
+  };
+}
+
+/** One Settings change after another, as a single change: later fields win, models and Coding Hours merge field by field. */
+export function mergeSettingsChanges(earlier: SettingsChange, later: SettingsChange): SettingsChange {
+  const models = { ...earlier.models, ...later.models };
+  const codingHours = { ...earlier.codingHours, ...later.codingHours };
+  return {
+    ...earlier,
+    ...later,
+    ...(Object.keys(models).length > 0 && { models }),
+    ...(Object.keys(codingHours).length > 0 && { codingHours }),
+  };
+}
+
+export function isPositiveAmount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}

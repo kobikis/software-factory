@@ -1,0 +1,402 @@
+import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
+import type {
+  AgentQuestion,
+  AssistantOrderSuggestion,
+  AssistantOutboundAction,
+  BrainProposal,
+  Check,
+  Cost,
+  EvidenceFile,
+  RepoPullRequest,
+} from "./ports/index.ts";
+
+/**
+ * Everything currently waiting on the owner. Each kind of item says what it
+ * waits for; every Surface lists and resolves the same items (ADR-0005).
+ *
+ * So far: the spec Gate, agent Questions, to-spec's seam check, a Target Repo's Onboarding, Brain
+ * changes, cap pauses, Tickets that failed every attempt, Verifying
+ * escalations, a devops Run's request for real credentials, plan-limit
+ * pauses, the merge Gate, and the Assistant's actions and Order suggestions.
+ */
+export type InboxItem =
+  | SpecGateItem
+  | QuestionItem
+  | SeamCheckItem
+  | OnboardingItem
+  | BrainChangeItem
+  | OrderCapItem
+  | MonthlyCeilingItem
+  | FailedTicketItem
+  | VerifyingEscalationItem
+  | VerifierFailedItem
+  | CredentialRequestItem
+  | PlanLimitItem
+  | MergeGateItem
+  | AssistantActionItem
+  | OrderSuggestionItem;
+
+export type InboxItemKind = InboxItem["kind"];
+
+/** The kinds of item the owner answers in words, rather than deciding on. */
+export type AnswerItemKind = "Question" | "SeamCheck";
+
+/** The kinds of item the owner decides on (approve or reject), rather than answers. */
+export type DecisionItemKind = Exclude<InboxItemKind, AnswerItemKind>;
+
+/** Whether the owner answers this item in words (AnswerQuestion), rather than approving or rejecting it. */
+export function isAnswerItem(item: InboxItem): item is QuestionItem | SeamCheckItem {
+  return item.kind === "Question" || item.kind === "SeamCheck";
+}
+
+/** An Inbox item's own fields, before the Foreman gives it an id and an opening time. */
+export type NewInboxItem = InboxItem extends infer Item ? (Item extends InboxItem ? Omit<Item, "id" | "openedAt"> : never) : never;
+
+interface InboxItemBase {
+  readonly id: string;
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly openedAt: string;
+  /** One line saying what the owner is asked to do. */
+  readonly title: string;
+  /** The Order the item belongs to, when it belongs to one. */
+  readonly orderId?: string;
+  /** Set once the item is resolved; open items have none. */
+  readonly resolution?: InboxResolution;
+}
+
+/** The spec waits for the owner's approval before any Tickets are cut. */
+export interface SpecGateItem extends InboxItemBase {
+  readonly kind: "SpecGate";
+  readonly orderId: string;
+  readonly spec: SpecView;
+}
+
+/**
+ * A Ticket's Implementer is stuck and asks the owner rather than guess. Its Run
+ * waits, in the same agent session, until the owner answers.
+ */
+export interface QuestionItem extends InboxItemBase {
+  readonly kind: "Question";
+  readonly orderId: string;
+  readonly ticketId: string;
+  /** The waiting Run that the answer resumes. */
+  readonly runId: string;
+  /** What the agent says before its questions. */
+  readonly preamble?: string;
+  /** Answered together, in one reply. */
+  readonly questions: readonly AgentQuestion[];
+}
+
+/**
+ * to-spec's seam check: while writing the spec, the PM Run found a seam the
+ * grilling left open and asks the owner. Its Run waits, in the same agent
+ * session, until the owner answers; it is answered like a Question. (Questions
+ * in the grilling rounds stay in the Order's conversation.)
+ */
+export interface SeamCheckItem extends InboxItemBase {
+  readonly kind: "SeamCheck";
+  readonly orderId: string;
+  /** The waiting to-spec Run that the answer resumes. */
+  readonly runId: string;
+  /** What the PM says before its questions. */
+  readonly preamble?: string;
+  /** Answered together, in one reply. */
+  readonly questions: readonly AgentQuestion[];
+}
+
+/**
+ * Verifying failed round after round (ADR-0006): the Order stops going back to
+ * Building on its own and waits for the owner. Approving (Try again) builds
+ * the last round's fix Tickets and verifies again; rejecting (Stop) abandons
+ * the Order.
+ */
+export interface VerifyingEscalationItem extends InboxItemBase {
+  readonly kind: "VerifyingEscalation";
+  readonly orderId: string;
+  /** How many Verifying rounds failed in a row. */
+  readonly failedRounds: number;
+  /** How many Holdout Scenarios passed in the last round, of `scenarioCount`. */
+  readonly passed: number;
+  readonly scenarioCount: number;
+}
+
+/**
+ * The Verifier couldn't give a usable verdict on a Verifying round: its Run
+ * failed or stalled, or its verdict couldn't be read, every attempt; or the
+ * Target Repo's Run Recipe doesn't say how to boot the app. The Order stays in
+ * Verifying until the owner decides. Approving (Retry) starts the round again
+ * with a fresh round of attempts; rejecting (Stop) abandons the Order.
+ */
+export interface VerifierFailedItem extends InboxItemBase {
+  readonly kind: "VerifierFailed";
+  readonly orderId: string;
+  /** The Verifying round's number. */
+  readonly round: number;
+  /** How many attempts failed. */
+  readonly attempts: number;
+  /** Why the last attempt failed. */
+  readonly reason: string;
+}
+
+/**
+ * Every Holdout Scenario passed and the Order's one PR, from its Integration
+ * Branch to main, waits for the owner. Approving merges it: the owner is the
+ * only one who ever merges to main. Rejecting needs a comment and a choice:
+ * back to Building (the comment is cut into Tickets) or back to Grilling (the
+ * spec was wrong, so the spec Gate runs again).
+ */
+export interface MergeGateItem extends InboxItemBase {
+  readonly kind: "MergeGate";
+  readonly orderId: string;
+  readonly pullRequest: RepoPullRequest;
+  /** The Checks on the PR's latest push when the Gate opened. */
+  readonly checks: readonly Check[];
+  /** The last Verifying round: how many scenarios passed, and each one's evidence. */
+  readonly holdout: {
+    readonly passed: number;
+    readonly scenarioCount: number;
+    readonly results: readonly ScenarioResult[];
+    /** The round's Verifier Run, under which the EvidenceStore serves its evidence files. */
+    readonly runId?: string;
+    /** Whether the app booted from its Run Recipe. */
+    readonly boot?: BootResult;
+    /** The round's evidence files that aren't about one scenario, such as the boot output. */
+    readonly files?: readonly EvidenceFile[];
+  };
+  /** What the Order's Runs spent in all. */
+  readonly cost: Cost;
+}
+
+/** Where a rejected merge Gate sends the Order. */
+export type MergeGateReturn = "Building" | "Grilling";
+
+export const MERGE_GATE_RETURNS: readonly MergeGateReturn[] = ["Building", "Grilling"];
+
+/**
+ * A Ticket failed every attempt and is labelled ready-for-human. Approving
+ * retries it with a fresh round of attempts; rejecting leaves it to the owner,
+ * with their comment on the Ticket.
+ */
+export interface FailedTicketItem extends InboxItemBase {
+  readonly kind: "FailedTicket";
+  readonly orderId: string;
+  readonly ticketId: string;
+  /** The failed attempts, oldest first. */
+  readonly attempts: readonly { readonly runId: string; readonly attempt: number; readonly reason: string }[];
+}
+
+/**
+ * A Target Repo's Onboarding waits for the owner before the repo's first Order
+ * is grilled. Approving merges the Onboarding PR; rejecting needs a comment
+ * and starts the Onboarding again with it.
+ */
+export interface OnboardingItem extends InboxItemBase {
+  readonly kind: "Onboarding";
+  /** The Order that started the Onboarding. Other Orders on the repo wait for it too. */
+  readonly orderId: string;
+  /** As `owner/name`. */
+  readonly targetRepo: string;
+  /** The Onboarding PR. None when the repo already had everything, so approving only confirms it. */
+  readonly pullRequest?: RepoPullRequest;
+  /** What the Onboarding Run said it found and wrote. */
+  readonly summary: string;
+}
+
+/**
+ * A devops Run asks for real (production) credentials. It waits until the
+ * owner approves, which gives it the values for its next turn only, or denies,
+ * which fails it. Every request is a new item: an approval never stands for
+ * later ones (ADR-0007). The item names the secrets; it never holds a value.
+ */
+export interface CredentialRequestItem extends InboxItemBase {
+  readonly kind: "CredentialRequest";
+  readonly orderId: string;
+  /** The waiting Run that an approval resumes and a denial fails. */
+  readonly runId: string;
+  /** The Ticket the Run works on, when it works on one. */
+  readonly ticketId?: string;
+  /** As `owner/name`: whose production credentials these are. */
+  readonly targetRepo: string;
+  /** Names of the Run Recipe's Required secrets the Run asks for. */
+  readonly secrets: readonly string[];
+  /** Why the Run needs them, in the agent's words. */
+  readonly reason: string;
+}
+
+/**
+ * An agent proposed a new decision, a preference change or a lesson. Nothing
+ * reaches the Brain until the owner approves it (ADR-0003); the Foreman then
+ * commits it.
+ */
+export interface BrainChangeItem extends InboxItemBase {
+  readonly kind: "BrainChange";
+  /** The Order whose Run proposed the change. */
+  readonly orderId: string;
+  readonly proposal: ApprovableBrainProposal;
+  /** The Run that proposed it, and its Role. */
+  readonly proposedBy: { readonly runId: string; readonly role: string };
+}
+
+/** The Brain proposals that wait for the owner. A Dossier section never does. */
+export type ApprovableBrainProposal = Exclude<BrainProposal, { readonly kind: "dossier" }>;
+
+/** The Order's Cost reached its cap, so it is paused. Approve continues it with a higher cap; reject stops it. */
+export interface OrderCapItem extends InboxItemBase {
+  readonly kind: "OrderCap";
+  readonly orderId: string;
+  /** What the Order had spent when it paused, in estimated dollars. */
+  readonly costUsd: number;
+  readonly capUsd: number;
+}
+
+/**
+ * The month's Cost reached the monthly ceiling, so no new Run starts. Approve
+ * lets new Runs start for the rest of the month; reject keeps them paused
+ * until the month ends or the ceiling is raised.
+ */
+export interface MonthlyCeilingItem extends InboxItemBase {
+  readonly kind: "MonthlyCeiling";
+  /** The month, as "2026-12" (UTC). */
+  readonly month: string;
+  readonly costUsd: number;
+  readonly ceilingUsd: number;
+}
+
+/**
+ * Claude's plan hit its usage limit, so the open Orders are paused until it
+ * resets, and then resume on their own. It belongs to no one Order. Approve
+ * resumes them now (say, after a plan upgrade); reject leaves them to wait for
+ * the reset and closes the item.
+ */
+export interface PlanLimitItem extends InboxItemBase {
+  readonly kind: "PlanLimit";
+  /** ISO-8601, when the paused Orders resume. */
+  readonly resetsAt: string;
+  /** False when the agent didn't say when the limit resets, so `resetsAt` is the factory's guess. */
+  readonly resetKnown: boolean;
+  /** What the agent reported, e.g. "You've hit your session limit · resets 3:45pm". */
+  readonly message: string;
+  /** The Orders the limit paused. */
+  readonly orderIds: readonly string[];
+}
+
+/**
+ * The Assistant would send, create or change something outside itself
+ * (ADR-0004). It does nothing until the owner approves; rejecting drops it.
+ */
+export interface AssistantActionItem extends InboxItemBase {
+  readonly kind: "AssistantAction";
+  /** The Assistant Task that proposed it. */
+  readonly taskId: string;
+  /** The Assistant's id for the action. */
+  readonly actionId: string;
+  readonly action: AssistantOutboundAction;
+}
+
+/**
+ * The Assistant suggests an Order (ADR-0004). Nothing becomes an Order until
+ * the owner approves it, as it is or with their own text and Target Repo;
+ * rejecting dismisses it. Only the approved request and Target Repo reach the
+ * factory, never the Assistant's reason.
+ */
+export interface OrderSuggestionItem extends InboxItemBase {
+  readonly kind: "OrderSuggestion";
+  /** The Assistant Task that suggested it. */
+  readonly taskId: string;
+  readonly suggestionId: string;
+  readonly suggestion: AssistantOrderSuggestion;
+}
+
+export interface InboxResolution {
+  /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
+  readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  /** The Surface the owner acted on. None when the factory resolved the item itself, e.g. a plan limit that reset. */
+  readonly from?: Surface;
+  /** The owner's reason on a rejection, their answer on a Question, or why the item was withdrawn. */
+  readonly comment?: string;
+  /** Where a rejected merge Gate sent the Order. */
+  readonly backTo?: MergeGateReturn;
+}
+
+/** A resolution the owner made on a Surface, such as a Gate approval. */
+export type OwnerResolution = InboxResolution & { readonly from: Surface };
+
+/** What the owner decides about an Inbox item. */
+export type InboxDecision = "approve" | "reject";
+
+/** What the owner's two choices on an item are called, by kind: a Gate is approved, a pause continued. */
+export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<Record<InboxDecision, string>>>> = {
+  SpecGate: { approve: "Approve", reject: "Reject" },
+  Onboarding: { approve: "Approve", reject: "Reject" },
+  BrainChange: { approve: "Approve", reject: "Reject" },
+  OrderCap: { approve: "Continue", reject: "Stop" },
+  MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
+  VerifyingEscalation: { approve: "Try again", reject: "Stop" },
+  VerifierFailed: { approve: "Retry", reject: "Stop" },
+  CredentialRequest: { approve: "Approve", reject: "Deny" },
+  FailedTicket: { approve: "Retry", reject: "Take over" },
+  MergeGate: { approve: "Merge", reject: "Reject" },
+  PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
+  AssistantAction: { approve: "Approve", reject: "Reject" },
+  OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
+};
+
+/**
+ * Whether a Surface asks for the owner's comment when they reject this kind of
+ * item. A rejected spec, Onboarding or merge Gate needs one: it says what to change, and
+ * the Run starts again with it. A rejected Brain change is asked for its
+ * reason too, though the Foreman accepts it without one. Stopping or staying
+ * paused on a cap pause, and denying real credentials, act straight away,
+ * and taking over a failed Ticket takes an optional note.
+ */
+/**
+ * How the owner resolves each kind of item, so every Surface shows the same
+ * controls: an answer in words (a Question, or the seam check), one of two
+ * choices, approve or reject with a comment, the merge Gate's merge or reject
+ * back to Building or Grilling, or an Order suggestion's start, rewrite or
+ * dismiss.
+ */
+export type InboxControl = "answer" | "seamCheck" | "choose" | "decideWithComment" | "mergeGate" | "suggestion";
+
+export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
+  SpecGate: "decideWithComment",
+  Question: "answer",
+  SeamCheck: "seamCheck",
+  Onboarding: "decideWithComment",
+  BrainChange: "decideWithComment",
+  OrderCap: "choose",
+  MonthlyCeiling: "choose",
+  FailedTicket: "choose",
+  VerifyingEscalation: "choose",
+  VerifierFailed: "choose",
+  CredentialRequest: "choose",
+  PlanLimit: "choose",
+  MergeGate: "mergeGate",
+  AssistantAction: "choose",
+  OrderSuggestion: "suggestion",
+};
+
+/** What each choice on an item does, in the words every Surface shows next to its controls. */
+export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
+  SpecGate: "Approve it, or reject it with a comment.",
+  Question: "Answer it to resume the Run.",
+  SeamCheck: "Answer it to resume writing the spec.",
+  Onboarding: "Approve it, or reject it with a comment.",
+  BrainChange: "Approve it, or reject it with a comment.",
+  OrderCap: "Continue raises the cap; Stop abandons the Order.",
+  MonthlyCeiling: "Continue lets new Runs start again this month; Stay paused waits for the month to end or the ceiling to be raised.",
+  FailedTicket: "Retry it with fresh attempts, or take it over yourself.",
+  VerifyingEscalation: "Try again builds the last round's fix Tickets and verifies once more; Stop abandons the Order.",
+  VerifierFailed: "Retry starts the round again; Stop abandons the Order.",
+  CredentialRequest: "Approve gives the production values to the Run's next turn only; Deny stops and fails the Run.",
+  PlanLimit: "Resume now starts the paused Orders again at once; Keep waiting leaves them until the reset.",
+  MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
+  AssistantAction: "Approve it, or reject it.",
+  OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
+};
+
+export function rejectionNeedsComment(kind: InboxItemKind): boolean {
+  return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange" || kind === "MergeGate";
+}

@@ -1,0 +1,1306 @@
+import type {
+  AgentRunner,
+  AssistantHeartbeatReport,
+  AssistantHeartbeatRequest,
+  AssistantActionDecision,
+  AssistantActionOutcome,
+  AssistantOrderSuggestion,
+  AssistantOutboundAction,
+  AssistantPort,
+  AssistantReport,
+  AssistantTaskRequest,
+  BrainChange,
+  BrainProposal,
+  BrainStore,
+  Clock,
+  Check,
+  CommitSummary,
+  Cost,
+  EventLog,
+  EventRecord,
+  EvidenceContent,
+  EvidenceFile,
+  EvidenceStore,
+  FileChange,
+  ForemanPorts,
+  MergeOutcome,
+  MergeRequest,
+  NewPullRequest,
+  NewTicket,
+  PlanLimit,
+  ProposedBranch,
+  PullRequest,
+  RepoDoc,
+  RepoDocs,
+  Repo,
+  RepoHost,
+  RepoPullRequest,
+  ReattachedRun,
+  ResumedTurn,
+  RunActivity,
+  RunEvent,
+  RunHandle,
+  RunRequest,
+  SecretRef,
+  SecretStore,
+  StateStore,
+  Ticket,
+  TicketComment,
+  TicketFilter,
+  Timer,
+  Tracker,
+} from "../ports/index.ts";
+import type { ForemanEvent } from "../events.ts";
+import { eventRecord } from "../ports/event-log.ts";
+import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
+import { ONBOARDING_FILES } from "../onboarding.ts";
+import { PASS_VERDICT } from "../reviews.ts";
+import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
+
+/**
+ * A clock that only moves when told to. Its timers run as `advance` moves
+ * time past them, earliest first, each with the clock set to its due time;
+ * `advance` resolves once every task it ran has settled.
+ */
+export class FakeClock implements Clock {
+  #now: Date;
+  #timers: { readonly at: number; readonly seq: number; readonly task: () => unknown }[] = [];
+  #seq = 0;
+  constructor(now: Date = new Date("2026-01-01T00:00:00Z")) {
+    this.#now = now;
+  }
+  now(): Date {
+    return new Date(this.#now);
+  }
+  set(now: Date): void {
+    this.#now = now;
+  }
+  setTimer(delayMs: number, task: () => unknown): Timer {
+    const timer = { at: this.#now.getTime() + Math.max(0, delayMs), seq: this.#seq++, task };
+    this.#timers.push(timer);
+    return {
+      cancel: () => {
+        this.#timers = this.#timers.filter((candidate) => candidate !== timer);
+      },
+    };
+  }
+  async advance(ms: number): Promise<void> {
+    const until = this.#now.getTime() + ms;
+    for (;;) {
+      const due = this.#timers.filter((timer) => timer.at <= until).sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
+      if (!due) break;
+      this.#timers = this.#timers.filter((timer) => timer !== due);
+      // Time never goes back: a timer that fell due while the clock was `set` past it runs late, at the current time.
+      this.#now = new Date(Math.max(due.at, this.#now.getTime()));
+      await due.task();
+    }
+    this.#now = new Date(until);
+  }
+}
+
+/**
+ * A checkpoint in memory. Like a file, it keeps only what survives a trip
+ * through JSON, so state that wouldn't persist doesn't seem to.
+ */
+export class InMemoryStateStore implements StateStore {
+  #saved: string | undefined;
+  /** How many times a checkpoint was saved. */
+  saves = 0;
+  async load(): Promise<unknown> {
+    return this.#saved === undefined ? undefined : JSON.parse(this.#saved);
+  }
+  async save(state: unknown): Promise<void> {
+    this.#saved = JSON.stringify(state);
+    this.saves += 1;
+  }
+  /** The checkpoint as saved, for a test to look into. */
+  get text(): string | undefined {
+    return this.#saved;
+  }
+}
+
+export class InMemoryEventLog implements EventLog {
+  readonly #records: EventRecord[] = [];
+  async append(event: ForemanEvent): Promise<void> {
+    this.#records.push(eventRecord(event));
+  }
+  async read(): Promise<readonly EventRecord[]> {
+    return [...this.#records];
+  }
+}
+
+export class InMemoryTracker implements Tracker {
+  readonly #tickets = new Map<string, MutableTicket>();
+  readonly #comments = new Map<string, TicketComment[]>();
+  readonly #pullRequests: PullRequest[] = [];
+
+  async createTicket(input: NewTicket): Promise<Ticket> {
+    for (const blockerId of input.blockedBy ?? []) this.#require(blockerId);
+    const ticket: MutableTicket = {
+      id: String(this.#tickets.size + 1),
+      title: input.title,
+      body: input.body,
+      labels: [...new Set(input.labels ?? [])],
+      blockedBy: [...new Set(input.blockedBy ?? [])],
+      state: "open",
+      url: `memory://issues/${this.#tickets.size + 1}`,
+    };
+    this.#tickets.set(ticket.id, ticket);
+    return snapshot(ticket);
+  }
+  async getTicket(id: string): Promise<Ticket | undefined> {
+    const ticket = this.#tickets.get(id);
+    return ticket && snapshot(ticket);
+  }
+  async listTickets(filter: TicketFilter = {}): Promise<readonly Ticket[]> {
+    return [...this.#tickets.values()].filter((ticket) => matches(ticket, filter)).map(snapshot);
+  }
+  async frontier(filter: TicketFilter = {}): Promise<readonly Ticket[]> {
+    const open = await this.listTickets({ ...filter, state: "open" });
+    return open.filter((ticket) =>
+      ticket.blockedBy.every((blockerId) => this.#tickets.get(blockerId)?.state === "closed"),
+    );
+  }
+  async addBlocker(id: string, blockerId: string): Promise<void> {
+    const ticket = this.#require(id);
+    this.#require(blockerId);
+    if (!ticket.blockedBy.includes(blockerId)) ticket.blockedBy.push(blockerId);
+  }
+  async addLabels(id: string, labels: readonly string[]): Promise<void> {
+    const ticket = this.#require(id);
+    ticket.labels = [...new Set([...ticket.labels, ...labels])];
+  }
+  async removeLabels(id: string, labels: readonly string[]): Promise<void> {
+    const ticket = this.#require(id);
+    ticket.labels = ticket.labels.filter((label) => !labels.includes(label));
+  }
+  async comment(id: string, body: string): Promise<void> {
+    this.#require(id);
+    this.#comments.set(id, [...(this.#comments.get(id) ?? []), { author: "factory", body }]);
+  }
+  async listComments(id: string): Promise<readonly TicketComment[]> {
+    this.#require(id);
+    return [...(this.#comments.get(id) ?? [])];
+  }
+  async openPullRequest(input: NewPullRequest): Promise<PullRequest> {
+    const existing = this.#pullRequests.find((pr) => pr.head === input.head && pr.base === input.base);
+    if (existing) return existing;
+    const id = String(this.#pullRequests.length + 1);
+    const pullRequest: PullRequest = {
+      id,
+      url: `memory://pull/${id}`,
+      head: input.head,
+      base: input.base,
+      title: input.title,
+    };
+    this.#pullRequests.push(pullRequest);
+    return pullRequest;
+  }
+  async closeTicket(id: string): Promise<void> {
+    this.#require(id).state = "closed";
+  }
+  /** Its Tickets, comments and pull requests as plain JSON, so a fake world can outlive a restart of the UI server. */
+  snapshot(): unknown {
+    return { tickets: [...this.#tickets.values()], comments: [...this.#comments], pullRequests: this.#pullRequests };
+  }
+  restore(saved: unknown): void {
+    const { tickets, comments, pullRequests } = saved as {
+      tickets: MutableTicket[];
+      comments: [string, TicketComment[]][];
+      pullRequests: PullRequest[];
+    };
+    this.#tickets.clear();
+    for (const ticket of tickets) this.#tickets.set(ticket.id, ticket);
+    this.#comments.clear();
+    for (const [id, list] of comments) this.#comments.set(id, list);
+    this.#pullRequests.splice(0, this.#pullRequests.length, ...pullRequests);
+  }
+  #require(id: string): MutableTicket {
+    const ticket = this.#tickets.get(id);
+    if (!ticket) throw new Error(`No Ticket ${id}`);
+    return ticket;
+  }
+}
+
+type MutableTicket = { -readonly [K in keyof Ticket]: Ticket[K] } & { labels: string[]; blockedBy: string[] };
+
+function snapshot(ticket: MutableTicket): Ticket {
+  return { ...ticket, labels: [...ticket.labels], blockedBy: [...ticket.blockedBy] };
+}
+
+function matches(ticket: Ticket, filter: TicketFilter): boolean {
+  const state = filter.state ?? "all";
+  if (state !== "all" && ticket.state !== state) return false;
+  return (filter.labels ?? []).every((label) => ticket.labels.includes(label));
+}
+
+interface FakeCommit {
+  readonly sha: string;
+  readonly subject: string;
+  readonly parents: readonly string[];
+  /** The files this commit changed, by path, with their whole new content. */
+  readonly changes: Readonly<Record<string, string>>;
+}
+
+/**
+ * Git history in memory: a commit graph per Target Repo, starting with one
+ * commit on `main`. Like git, a merge conflicts when both sides changed the
+ * same file differently since they forked. `commit` stands in for a Run's work.
+ */
+export class InMemoryRepo implements Repo {
+  readonly defaultBranch = "main";
+  readonly #repos = new Map<string, { commits: Map<string, FakeCommit>; branches: Map<string, string> }>();
+  #shas = 0;
+
+  async createBranch(targetRepo: string, branch: string): Promise<void> {
+    this.#refuseDefault(branch);
+    const { branches } = this.#repo(targetRepo);
+    if (!branches.has(branch)) branches.set(branch, branches.get(this.defaultBranch)!);
+  }
+
+  async merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
+    return this.#merge(targetRepo, request);
+  }
+
+  async mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome> {
+    return this.#merge(targetRepo, { from: this.defaultBranch, into, message });
+  }
+
+  /**
+   * Lands `branch` on the default branch, as the host does when a pull request
+   * from it is merged. A branch this repo doesn't have (e.g. an Onboarding
+   * Run's, which the fake never committed) changes nothing.
+   */
+  landOnDefault(targetRepo: string, branch: string): void {
+    const repo = this.#repo(targetRepo);
+    const from = repo.branches.get(branch);
+    if (from === undefined) return;
+    const main = this.#tip(targetRepo, this.defaultBranch);
+    if (this.#ancestors(targetRepo, main).has(from)) return;
+    repo.branches.set(this.defaultBranch, this.#add(targetRepo, `Merge ${branch}`, [main, from], {}));
+  }
+
+  async #merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
+    this.#refuseDefault(request.into);
+    const repo = this.#repo(targetRepo);
+    const into = this.#tip(targetRepo, request.into);
+    const from = this.#tip(targetRepo, request.from);
+    if (this.#ancestors(targetRepo, into).has(from)) return { merged: true, commit: into, commits: [] };
+    const ours = this.#changes(targetRepo, into, from);
+    const theirs = this.#changes(targetRepo, from, into);
+    const conflicts = Object.keys(theirs)
+      .filter((path) => path in ours && ours[path] !== theirs[path])
+      .sort();
+    if (conflicts.length > 0) return { merged: false, conflicts };
+    const commits = this.#only(targetRepo, from, into).filter((commit) => commit.parents.length < 2);
+    const merge = this.#add(targetRepo, request.message, [into, from], {});
+    repo.branches.set(request.into, merge);
+    return { merged: true, commit: merge, commits: commits.map(({ sha, subject }) => ({ sha, subject })) };
+  }
+
+  async log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]> {
+    const { branches } = this.#repo(targetRepo);
+    const tip = branches.get(branch);
+    if (tip === undefined) return [];
+    return this.#only(targetRepo, tip, branches.get(this.defaultBranch)!)
+      .filter((commit) => commit.parents.length < 2)
+      .map(({ sha, subject }) => ({ sha, subject }));
+  }
+
+  async commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary> {
+    this.#refuseDefault(change.branch);
+    await this.createBranch(targetRepo, change.branch);
+    const sha = await this.commit(targetRepo, change.branch, change.message, change.files);
+    return { sha, subject: change.message.split("\n")[0]! };
+  }
+
+  /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
+  fileAt(targetRepo: string, branch: string, path: string): string | undefined {
+    const repo = this.#repo(targetRepo);
+    const tip = repo.branches.get(branch);
+    if (tip === undefined) return undefined;
+    const commits = [...this.#ancestors(targetRepo, tip)]
+      .map((sha) => repo.commits.get(sha)!)
+      .sort((a, b) => Number.parseInt(b.sha, 16) - Number.parseInt(a.sha, 16));
+    return commits.find((commit) => path in commit.changes)?.changes[path];
+  }
+
+  /** Commits `files` on `branch`, first creating it from `base` if it doesn't exist. Returns the sha. */
+  async commit(
+    targetRepo: string,
+    branch: string,
+    subject: string,
+    files: Readonly<Record<string, string>>,
+    base: string = this.defaultBranch,
+  ): Promise<string> {
+    const { branches } = this.#repo(targetRepo);
+    const parent = branches.get(branch) ?? this.#tip(targetRepo, base);
+    const sha = this.#add(targetRepo, subject, [parent], files);
+    branches.set(branch, sha);
+    return sha;
+  }
+
+  /** Every repo's commit graph as plain JSON, so a fake world can outlive a restart of the UI server. */
+  snapshot(): unknown {
+    return {
+      shas: this.#shas,
+      repos: [...this.#repos].map(([name, repo]) => [name, { commits: [...repo.commits.values()], branches: [...repo.branches] }]),
+    };
+  }
+  restore(saved: unknown): void {
+    const { shas, repos } = saved as { shas: number; repos: [string, { commits: FakeCommit[]; branches: [string, string][] }][] };
+    this.#shas = shas;
+    this.#repos.clear();
+    for (const [name, repo] of repos) {
+      this.#repos.set(name, { commits: new Map(repo.commits.map((commit) => [commit.sha, commit])), branches: new Map(repo.branches) });
+    }
+  }
+
+  #repo(targetRepo: string) {
+    let repo = this.#repos.get(targetRepo);
+    if (!repo) {
+      repo = { commits: new Map(), branches: new Map() };
+      this.#repos.set(targetRepo, repo);
+      repo.branches.set(this.defaultBranch, this.#add(targetRepo, "Initial commit", [], {}, repo));
+    }
+    return repo;
+  }
+
+  #add(
+    targetRepo: string,
+    subject: string,
+    parents: readonly string[],
+    changes: Readonly<Record<string, string>>,
+    repo = this.#repo(targetRepo),
+  ): string {
+    const sha = (++this.#shas).toString(16).padStart(7, "0");
+    repo.commits.set(sha, { sha, subject, parents, changes: { ...changes } });
+    return sha;
+  }
+
+  #tip(targetRepo: string, branch: string): string {
+    const tip = this.#repo(targetRepo).branches.get(branch);
+    if (tip === undefined) throw new Error(`There is no branch ${branch} in ${targetRepo}`);
+    return tip;
+  }
+
+  /** Commits reachable from `tip` but not from `other`, oldest first. */
+  #only(targetRepo: string, tip: string, other: string): FakeCommit[] {
+    const excluded = this.#ancestors(targetRepo, other);
+    return [...this.#ancestors(targetRepo, tip)]
+      .filter((sha) => !excluded.has(sha))
+      .map((sha) => this.#repo(targetRepo).commits.get(sha)!)
+      .sort((a, b) => Number.parseInt(a.sha, 16) - Number.parseInt(b.sha, 16));
+  }
+
+  /** What `tip` changed since it forked from `other`: each path's latest content. */
+  #changes(targetRepo: string, tip: string, other: string): Record<string, string> {
+    const changes: Record<string, string> = {};
+    for (const commit of this.#only(targetRepo, tip, other)) Object.assign(changes, commit.changes);
+    return changes;
+  }
+
+  #ancestors(targetRepo: string, sha: string): Set<string> {
+    const { commits } = this.#repo(targetRepo);
+    const seen = new Set<string>();
+    const stack = [sha];
+    while (stack.length > 0) {
+      const next = stack.pop()!;
+      if (seen.has(next)) continue;
+      seen.add(next);
+      stack.push(...commits.get(next)!.parents);
+    }
+    return seen;
+  }
+
+  #refuseDefault(branch: string): void {
+    if (branch === this.defaultBranch) throw new Error(`Refusing to write the default branch ${branch}`);
+  }
+}
+
+/** A Brain in memory. It starts with the skeleton and keeps every commit it was given. */
+export class InMemoryBrainStore implements BrainStore {
+  readonly #pages = new Map<string, string>(BRAIN_SKELETON.map((page) => [page.path, page.content]));
+  readonly commits: BrainChange[] = [];
+  async read(path: string): Promise<string | undefined> {
+    assertBrainPagePath(path);
+    return this.#pages.get(path);
+  }
+  async list(dir: string): Promise<readonly string[]> {
+    const folder = brainFolder(dir);
+    return [...this.#pages.keys()].filter((path) => isInBrainFolder(path, folder)).sort();
+  }
+  async commit(change: BrainChange): Promise<void> {
+    assertBrainChange(change);
+    for (const page of change.pages) this.#pages.set(page.path, page.content);
+    this.commits.push(change);
+  }
+  /** Its pages as plain JSON, so a fake world can outlive a restart of the UI server. */
+  snapshot(): unknown {
+    return [...this.#pages];
+  }
+  restore(saved: unknown): void {
+    this.#pages.clear();
+    for (const [path, content] of saved as [string, string][]) this.#pages.set(path, content);
+  }
+}
+
+/** A pull request as the in-memory host keeps it. */
+export interface FakePullRequest extends RepoPullRequest {
+  readonly targetRepo: string;
+  readonly branch: string;
+  readonly title: string;
+  body: string;
+  state: "open" | "merged" | "closed";
+  /** Why it was closed, if it was. */
+  closingComment?: string;
+  /** How many times its branch was pushed: 1 when it was opened, then once per update. */
+  pushes: number;
+}
+
+/**
+ * Target Repos in memory. A repo it hasn't been told about is an existing,
+ * onboarded repo: its default branch has every file Onboarding adds. Tests
+ * describe other repos with `setFiles`. Merging and closing follow the host's
+ * rules: only an open pull request can be merged or closed, and merging one
+ * that is already merged changes nothing.
+ */
+export class InMemoryRepoHost implements RepoHost {
+  readonly #files = new Map<string, Set<string>>();
+  /** File contents by repo, then path. A file listed by `setFiles` alone reads as empty. */
+  readonly #contents = new Map<string, Map<string, string>>();
+  readonly #unmergeable = new Map<string, string>();
+  readonly #checks = new Map<string, readonly Check[]>();
+  readonly #ci = new Map<string, readonly Check[]>();
+  readonly #repo: InMemoryRepo | undefined;
+  readonly pullRequests: FakePullRequest[] = [];
+
+  /**
+   * With `repo`, the factory's clone of each Target Repo: merging a pull
+   * request lands its branch on that repo's default branch, as merging on
+   * GitHub moves main.
+   */
+  constructor(options: { readonly repo?: InMemoryRepo } = {}) {
+    this.#repo = options.repo;
+  }
+
+  /** Sets the files on the repo's default branch. */
+  setFiles(targetRepo: string, paths: readonly string[]): void {
+    this.#files.set(targetRepo, new Set(paths));
+    this.#contents.delete(targetRepo);
+  }
+  /** Puts a file with `content` on the repo's default branch, keeping its other files. */
+  writeFile(targetRepo: string, path: string, content: string): void {
+    const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));
+    this.#files.set(targetRepo, files.add(path));
+    const contents = this.#contents.get(targetRepo) ?? new Map<string, string>();
+    this.#contents.set(targetRepo, contents.set(path, content));
+  }
+  async readFile(targetRepo: string, path: string): Promise<string | undefined> {
+    if (!(await this.hasFiles(targetRepo, [path]))) return undefined;
+    const content = this.#contents.get(targetRepo)?.get(path);
+    if (content !== undefined) return content;
+    // An onboarded repo's Run Recipe says how to boot its app, as Onboarding asks.
+    return path === ONBOARDING_FILES.runRecipe ? CANNED_RUN_RECIPE : "";
+  }
+  /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
+  refuseMerge(number: string, reason: string): void {
+    this.#unmergeable.set(number, reason);
+  }
+  /**
+   * Gives the repo CI: every push to a pull request starts its Checks over as
+   * `checks` (typically pending). A repo without CI reports none.
+   */
+  setCi(targetRepo: string, checks: readonly Check[]): void {
+    this.#ci.set(targetRepo, checks);
+  }
+  /** Sets the Checks the host reports on the pull request's latest push, e.g. once CI has finished. */
+  setChecks(targetRepo: string, number: string, checks: readonly Check[]): void {
+    this.#require(targetRepo, number);
+    this.#checks.set(`${targetRepo}#${number}`, checks);
+  }
+  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+    this.#require(targetRepo, number);
+    return this.#checks.get(`${targetRepo}#${number}`) ?? [];
+  }
+  async hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean> {
+    const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));
+    return paths.every((path) => files.has(path));
+  }
+  async proposeBranch(input: ProposedBranch): Promise<RepoPullRequest> {
+    const open = this.pullRequests.find(
+      (pr) => pr.targetRepo === input.targetRepo && pr.branch === input.branch && pr.state === "open",
+    );
+    const ci = this.#ci.get(input.targetRepo) ?? [];
+    if (open) {
+      open.pushes += 1;
+      open.body = input.body;
+      this.#checks.set(`${input.targetRepo}#${open.number}`, ci);
+      return { number: open.number, url: open.url };
+    }
+    const number = String(this.pullRequests.length + 1);
+    const url = `memory://${input.targetRepo}/pull/${number}`;
+    this.pullRequests.push({ ...input, number, url, state: "open", pushes: 1 });
+    this.#checks.set(`${input.targetRepo}#${number}`, ci);
+    return { number, url };
+  }
+  async mergePullRequest(targetRepo: string, number: string): Promise<void> {
+    const pr = this.#require(targetRepo, number);
+    if (pr.state === "merged") return;
+    if (pr.state === "closed") throw new Error(`Pull request #${number} is closed`);
+    const refusal = this.#unmergeable.get(number);
+    if (refusal !== undefined) throw new Error(refusal);
+    pr.state = "merged";
+    this.#repo?.landOnDefault(targetRepo, pr.branch);
+  }
+  async closePullRequest(targetRepo: string, number: string, comment: string): Promise<void> {
+    const pr = this.#require(targetRepo, number);
+    if (pr.state !== "open") throw new Error(`Pull request #${number} is ${pr.state}`);
+    pr.state = "closed";
+    pr.closingComment = comment;
+  }
+  /** Its repos' files, CI and pull requests as plain JSON, so a fake world can outlive a restart of the UI server. */
+  snapshot(): unknown {
+    return {
+      files: [...this.#files].map(([repo, paths]) => [repo, [...paths]]),
+      contents: [...this.#contents].map(([repo, files]) => [repo, [...files]]),
+      unmergeable: [...this.#unmergeable],
+      checks: [...this.#checks],
+      ci: [...this.#ci],
+      pullRequests: this.pullRequests,
+    };
+  }
+  restore(saved: unknown): void {
+    const state = saved as {
+      files: [string, string[]][];
+      contents: [string, [string, string][]][];
+      unmergeable: [string, string][];
+      checks: [string, Check[]][];
+      ci: [string, Check[]][];
+      pullRequests: FakePullRequest[];
+    };
+    this.#files.clear();
+    for (const [repo, paths] of state.files) this.#files.set(repo, new Set(paths));
+    this.#contents.clear();
+    for (const [repo, files] of state.contents) this.#contents.set(repo, new Map(files));
+    this.#unmergeable.clear();
+    for (const [number, reason] of state.unmergeable) this.#unmergeable.set(number, reason);
+    this.#checks.clear();
+    for (const [key, checks] of state.checks) this.#checks.set(key, checks);
+    this.#ci.clear();
+    for (const [repo, checks] of state.ci) this.#ci.set(repo, checks);
+    this.pullRequests.splice(0, this.pullRequests.length, ...state.pullRequests);
+  }
+  #require(targetRepo: string, number: string): FakePullRequest {
+    const pr = this.pullRequests.find((candidate) => candidate.targetRepo === targetRepo && candidate.number === number);
+    if (!pr) throw new Error(`No pull request #${number} on ${targetRepo}`);
+    return pr;
+  }
+}
+
+/** Target Repos' glossaries and ADRs in memory. Records every read, so a test can see what was fetched. */
+export class InMemoryRepoDocs implements RepoDocs {
+  readonly #docs = new Map<string, readonly RepoDoc[]>();
+  readonly #failures = new Map<string, Error>();
+  /** Every Target Repo read, in order. */
+  readonly reads: string[] = [];
+  /** Gives the Target Repo these docs, replacing any it had. */
+  set(targetRepo: string, docs: readonly { readonly path: string; readonly content: string }[]): void {
+    this.#docs.set(
+      targetRepo,
+      docs.map((doc) => ({ ...doc, url: `memory://${targetRepo}/${doc.path}` })),
+    );
+  }
+  /** Makes reading the Target Repo fail, as an unreachable repo would. */
+  fail(targetRepo: string, error: Error): void {
+    this.#failures.set(targetRepo, error);
+  }
+  async read(targetRepo: string): Promise<readonly RepoDoc[]> {
+    this.reads.push(targetRepo);
+    const failure = this.#failures.get(targetRepo);
+    if (failure) throw failure;
+    return this.#docs.get(targetRepo) ?? [];
+  }
+}
+
+/** "Lost": the Run was working when the runner's process restarted, so it is gone. */
+export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped" | "Lost";
+/**
+ * The host secret store in memory. It starts empty; tests put values in with
+ * `set`. It records which secrets were read (never their values), so a test
+ * can tell when a production credential was taken out of it.
+ */
+export class InMemorySecretStore implements SecretStore {
+  readonly #values = new Map<string, string>();
+  readonly reads: SecretRef[] = [];
+
+  set(ref: SecretRef, value: string): void {
+    this.#values.set(secretKey(ref), value);
+  }
+  async read(ref: SecretRef): Promise<string | undefined> {
+    this.reads.push({ targetRepo: ref.targetRepo, name: ref.name, tier: ref.tier });
+    return this.#values.get(secretKey(ref));
+  }
+}
+
+function secretKey({ targetRepo, name, tier }: SecretRef): string {
+  return JSON.stringify([targetRepo, tier, name]);
+}
+
+/**
+ * Verifier Runs' evidence folders in memory. A test (or the canned Verifier)
+ * saves files into a Run's folder with `save`, as a real agent would in its sandbox.
+ */
+export class InMemoryEvidenceStore implements EvidenceStore {
+  readonly #runs = new Map<string, Map<string, Uint8Array>>();
+
+  /** The agent of `runId` saves a file at `path` in its evidence folder. */
+  save(runId: string, path: string, content: string | Uint8Array): void {
+    if (!isEvidenceRunId(runId) || evidencePathSegments(path) === undefined) throw new Error(`Not an evidence path: ${runId} ${path}`);
+    const files = this.#runs.get(runId) ?? new Map<string, Uint8Array>();
+    this.#runs.set(runId, files.set(path, typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)));
+  }
+  async list(runId: string): Promise<readonly EvidenceFile[]> {
+    const files = this.#runs.get(runId);
+    if (!files) return [];
+    return [...files.entries()]
+      .map(([path, content]) => ({ path, contentType: evidenceContentType(path), size: content.length }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  }
+  async read(runId: string, path: string): Promise<EvidenceContent | undefined> {
+    if (evidencePathSegments(path) === undefined) return undefined;
+    const content = this.#runs.get(runId)?.get(path);
+    return content === undefined ? undefined : { contentType: evidenceContentType(path), content: new Uint8Array(content) };
+  }
+}
+
+
+/**
+ * Records every Run it is asked to start, resume or stop; a test then scripts
+ * what each Run does with `ask`, `finish` or `fail`. Each of those resolves
+ * once the Foreman has handled the event. Like a real runner, it refuses what
+ * a Run in its state can't do: only a working Run speaks, and only a waiting
+ * Run can be resumed.
+ */
+export class ScriptedAgentRunner implements AgentRunner {
+  readonly runs: { readonly runId: string; readonly request: RunRequest }[] = [];
+  /** Every reply a Run was resumed with, in order. */
+  readonly replies: { readonly runId: string; readonly reply: string }[] = [];
+  /** Every set of secrets a resumed turn was given, in order. */
+  readonly turnSecrets: { readonly runId: string; readonly secrets: Readonly<Record<string, string>> }[] = [];
+  readonly #runs = new Map<string, { state: FakeRunState; onEvent: (event: RunEvent) => Promise<void> }>();
+  readonly #prefix: string;
+
+  /** Runs are named `<runIdPrefix>-1`, `-2`, …; a runner after a restart needs a prefix of its own. */
+  constructor(options: { readonly runIdPrefix?: string } = {}) {
+    this.#prefix = options.runIdPrefix ?? "run";
+  }
+
+  async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
+    const runId = `${this.#prefix}-${this.runs.length + 1}`;
+    this.runs.push({ runId, request });
+    this.#runs.set(runId, { state: "Running", onEvent });
+    return { runId };
+  }
+  async resumeRun(runId: string, reply: string, turn: ResumedTurn = {}): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
+    run.state = "Running";
+    this.replies.push({ runId, reply });
+    if (turn.secrets !== undefined) this.turnSecrets.push({ runId, secrets: { ...turn.secrets } });
+  }
+  async stopRun(runId: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state === "Running" || run.state === "WaitingOnOwner") run.state = "Stopped";
+  }
+  /** Every Run the Foreman re-attached after a restart, in order, with the secrets its later turns get again. */
+  readonly reattached: { readonly runId: string; readonly secrets?: Readonly<Record<string, string>> }[] = [];
+  /**
+   * A working Run carries on, reporting to the new `onEvent`; a waiting one
+   * keeps its saved session. A Run the runner lost (see `restart`), never
+   * had, or that already ended is lost.
+   */
+  async reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn: ResumedTurn = {}): Promise<ReattachedRun> {
+    const run = this.#runs.get(runId);
+    if (run?.state !== "Running" && run?.state !== "WaitingOnOwner") return "lost";
+    run.onEvent = onEvent;
+    this.reattached.push({ runId, ...(turn.secrets !== undefined && { secrets: { ...turn.secrets } }) });
+    return run.state === "Running" ? "working" : "waiting";
+  }
+  /**
+   * The runner's process restarted with the factory's: every working Run's
+   * agent died with it and is Lost, while a Run waiting on the owner keeps its
+   * saved session, as the real runner keeps it on disk.
+   */
+  restart(): void {
+    for (const run of this.#runs.values()) if (run.state === "Running") run.state = "Lost";
+  }
+  /** What the Run is doing now. */
+  state(runId: string): FakeRunState {
+    return this.#require(runId).state;
+  }
+  ask(runId: string, questions: RunEventOf<"RunAsked">["questions"], preamble?: string): Promise<void> {
+    return this.#emit({ type: "RunAsked", runId, questions, ...(preamble !== undefined && { preamble }) }, "WaitingOnOwner");
+  }
+  /** The working devops Run asks for real credentials and waits for the owner. */
+  requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
+    return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
+  }
+  finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+    return this.#emit(
+      {
+        type: "RunFinished",
+        runId,
+        ...(summary !== undefined && { summary }),
+        ...(work.branch !== undefined && { branch: work.branch }),
+        ...(work.commits !== undefined && { commits: work.commits }),
+      },
+      "Finished",
+    );
+  }
+  /** Every working read-only Reviewer Run (of the one Ticket, if given) finishes, passing the work. */
+  async passReviews(ticketId?: string): Promise<void> {
+    const reviewers = this.runs.filter(
+      ({ runId, request }) =>
+        request.readOnly === true &&
+        (ticketId === undefined || request.ticketId === ticketId) &&
+        this.#runs.get(runId)?.state === "Running",
+    );
+    for (const { runId } of reviewers) await this.finish(runId, `No findings.\n\n${PASS_VERDICT}`);
+  }
+  /** The Implementer Run finishes, and then every Reviewer of its Ticket passes the work. */
+  async finishReviewed(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+    const ticketId = this.runs.find((run) => run.runId === runId)?.request.ticketId;
+    await this.finish(runId, summary, work);
+    await this.passReviews(ticketId);
+  }
+  fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
+  }
+  /** The runner fails the Run for a reason a retry can't fix (`retry: false`). */
+  failWithoutRetry(runId: string, reason: string): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason, retry: false }, "Failed");
+  }
+  /** The working Run reports its Cost so far; it keeps working. */
+  reportCost(runId: string, cost: Cost): Promise<void> {
+    return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");
+  }
+  /** The working Run proposes a Brain change; it keeps working. */
+  propose(runId: string, proposal: BrainProposal): Promise<void> {
+    return this.#emit({ type: "RunProposedBrainChange", runId, proposal }, "Running");
+  }
+  /** The working Run reports something it did; it keeps working. */
+  progress(runId: string, activity: RunActivity): Promise<void> {
+    return this.#emit({ type: "RunProgressed", runId, activity }, "Running");
+  }
+  #emit(event: RunEvent, next: FakeRunState): Promise<void> {
+    const run = this.#require(event.runId);
+    if (run.state !== "Running") throw new Error(`Run ${event.runId} is ${run.state} and can't report ${event.type}`);
+    run.state = next;
+    return run.onEvent(event);
+  }
+  #require(runId: string) {
+    const run = this.#runs.get(runId);
+    if (!run) throw new Error(`No Run ${runId}`);
+    return run;
+  }
+}
+
+type RunEventOf<T extends RunEvent["type"]> = Extract<RunEvent, { type: T }>;
+
+/** One scripted grilling round: what the PM says first, then its questions. */
+export interface CannedRound {
+  readonly preamble: string;
+  readonly questions: RunEventOf<"RunAsked">["questions"];
+}
+
+export const CANNED_GRILLING: readonly CannedRound[] = [
+  {
+    preamble: "Before I write the spec, a few questions.",
+    questions: [
+      { question: "Who is this for?", recommendedAnswer: "Every signed-in user." },
+      { question: "Should it ship behind a feature flag?", recommendedAnswer: "No, ship it to everyone." },
+    ],
+  },
+  {
+    preamble: "Thanks. One more round.",
+    questions: [{ question: "How will we know it works?", recommendedAnswer: "An end-to-end test of the main path." }],
+  },
+];
+
+/** The Holdout Scenarios the canned PM writes at the end of grilling. */
+export const CANNED_HOLDOUT_SCENARIOS = [
+  "A signed-in user who makes the change sees it straight away, without reloading the page.",
+  "A signed-in user who makes the change still sees it after signing out and back in.",
+  "Someone who isn't signed in sees the page exactly as it was before the Order.",
+] as const;
+
+/** How the canned PM ends grilling: its last words, then its Holdout Scenarios, which the Foreman keeps hidden. */
+export const CANNED_GRILLING_END = [
+  "That's everything I need to write the spec.",
+  "",
+  "<holdout-scenarios>",
+  JSON.stringify(CANNED_HOLDOUT_SCENARIOS),
+  "</holdout-scenarios>",
+].join("\n");
+
+/** The lessons the canned Retro Run proposes: one about the Target Repo, one about the factory. */
+export const CANNED_RETRO_LESSONS: readonly BrainProposal[] = [
+  {
+    kind: "lesson",
+    scope: "repo",
+    title: "Point agents at the agent map",
+    text: "Implementers searched for the test command; docs/agents/agent-map.md has it.",
+  },
+  { kind: "lesson", title: "Ask where settings are saved while grilling", text: "An Implementer had to ask it as a Question." },
+];
+
+/** What the canned Retro Run ends with. */
+export const CANNED_RETRO = [
+  "## Retro",
+  "",
+  "1. **Navigation**: Implementers searched for the test command. A pointer to the agent map would save them the search.",
+  "2. **Information access**: where settings are saved was only settled by a Question mid-build.",
+].join("\n");
+
+/** The scenario ids a Verifier prompt lists: "H1: …", or "S1: …" from the Holdout Suite. */
+function scenarioIdsIn(prompt: string): string[] {
+  return [...prompt.matchAll(/^([HS]\d+): /gm)].map((match) => match[1]!);
+}
+
+/** The canned Verifier's verdict: the app booted, and every scenario named in its prompt passes. */
+export function cannedVerdict(prompt: string): string {
+  const verdicts = [
+    { scenario: "boot", passed: true, evidence: "Canned boot: started the app from the Run Recipe and its health check passed." },
+    ...scenarioIdsIn(prompt).map((scenario) => ({
+      scenario,
+      passed: true,
+      evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described (see ${scenario}/screenshot.png).`,
+    })),
+  ];
+  return ["Every scenario passes.", "", "```json", JSON.stringify(verdicts, null, 2), "```"].join("\n");
+}
+
+/** A 1×1 PNG, the canned Verifier's screenshot of every scenario. */
+const CANNED_SCREENSHOT = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="),
+  (char) => char.charCodeAt(0),
+);
+
+/** The evidence files the canned Verifier keeps: the boot log, and a script and a screenshot per scenario. */
+function saveCannedEvidence(store: InMemoryEvidenceStore, runId: string, prompt: string): void {
+  store.save(runId, "boot/app.log", "> npm start\nlistening on http://127.0.0.1:3000\nhealth check passed\n");
+  for (const scenario of scenarioIdsIn(prompt)) {
+    store.save(
+      runId,
+      `${scenario}/check.cjs`,
+      `const { chromium } = require("playwright");\n// Canned check of ${scenario}.\n`,
+    );
+    store.save(runId, `${scenario}/screenshot.png`, CANNED_SCREENSHOT);
+  }
+}
+
+/** The spec the canned PM writes when a Run is started with to-spec. */
+export const CANNED_SPEC = [
+  "# Canned spec",
+  "",
+  "## What to build",
+  "What the owner asked for, as agreed during grilling.",
+  "",
+  "## Acceptance criteria",
+  "- [ ] An end-to-end test covers the main path",
+].join("\n");
+
+/** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
+export const CANNED_TICKETS = [
+  { key: "T1", title: "Walking skeleton", body: "The thinnest end-to-end path.", roles: ["backend"], blockedBy: [] },
+  { key: "T2", title: "Main screen", body: "The screen the owner asked for.", roles: ["frontend"], blockedBy: ["T1"] },
+  { key: "T3", title: "Saved settings", body: "Remember the owner's choice.", roles: ["backend", "data"], blockedBy: ["T1"] },
+  { key: "T4", title: "End-to-end test", body: "Cover the main path.", roles: ["frontend"], blockedBy: ["T2", "T3"] },
+] as const;
+
+/** The Question the canned Implementer of each canned Ticket asks before it works, by Ticket title. */
+export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
+  "Saved settings": {
+    preamble: "Before I save anything:",
+    questions: [{ question: "Where should the choice be saved?", recommendedAnswer: "In the browser's local storage." }],
+  },
+};
+
+/** What the canned PM's Ticketing Run ends with. */
+export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
+
+/** The Run Recipe every onboarded repo in InMemoryRepoHost has, unless a test writes another. */
+export const CANNED_RUN_RECIPE = [
+  "# Run Recipe",
+  "",
+  "## Boot",
+  "",
+  "```sh",
+  "npm ci && PORT=3000 npm start",
+  "```",
+  "",
+  "The app listens on port 3000.",
+  "",
+  "## Seed",
+  "",
+  "None.",
+  "",
+  "## Health check",
+  "",
+  "`curl -fsS http://127.0.0.1:3000/` succeeds within 60 seconds.",
+  "",
+  "## Required secrets",
+  "",
+  "None.",
+  "",
+].join("\n");
+
+/** What the canned Onboarding Run says it did. */
+export const CANNED_ONBOARDING_SUMMARY =
+  "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
+
+/** What each canned PM turn adds to its Run's Cost, what each canned Implementer Run spends, and each canned Reviewer. */
+export const CANNED_PM_TURN_USD = 0.02;
+export const CANNED_TICKET_RUN_USD = 0.25;
+export const CANNED_REVIEW_RUN_USD = 0.05;
+/** What a canned Verifier Run spends as it starts. */
+export const CANNED_VERIFIER_RUN_USD = 0.1;
+
+/** A canned Cost: `usd` dollars, with tokens in a plausible proportion. */
+export function cannedCost(usd: number): Cost {
+  const tokens = Math.round(usd * 100_000);
+  return {
+    inputTokens: tokens,
+    outputTokens: Math.round(tokens / 5),
+    cacheCreationInputTokens: 0,
+    cacheReadInputTokens: tokens * 4,
+    estimatedUsd: usd,
+  };
+}
+
+export interface CannedAgentRunnerOptions {
+  readonly rounds?: readonly CannedRound[];
+  /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
+  readonly ticketRunMs?: number;
+  /** How long each Reviewer Run takes to pass its Ticket's work. Defaults to half a second. */
+  readonly reviewRunMs?: number;
+  /** How long a Verifier Run works before it gives its verdict. Defaults to `ticketRunMs`. */
+  readonly verifierRunMs?: number;
+  /** How long a Retro Run works before it ends with its retro. Defaults to `ticketRunMs`. */
+  readonly retroRunMs?: number;
+  /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
+  readonly repo?: InMemoryRepo;
+  /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
+  readonly ticketQuestions?: Readonly<Record<string, CannedRound>>;
+  /** Where a Verifier Run keeps its canned evidence files. Without one, it keeps none. */
+  readonly evidenceStore?: InMemoryEvidenceStore;
+  /** Names Runs `<runIdPrefix>-1`, … (default "run"), so Runs started after a restart don't take an earlier Run's name. */
+  readonly runIdPrefix?: string;
+}
+
+/**
+ * A fake PM and fake Implementers, for running the UI without a real agent:
+ * each grilling PM Run asks the canned rounds one by one, moving on whenever it
+ * is resumed with a reply, then finishes; a PM Run started with to-spec
+ * finishes with the canned spec, and one started with to-tickets with the
+ * canned Tickets. Grilling ends with canned Holdout Scenarios. Every
+ * Implementer Run reports one activity at once. A Ticket Run whose Ticket has
+ * a canned Question then asks it; an Onboarding Run finishes with one commit
+ * on its own branch; every Implementer Run commits one change on its own
+ * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
+ * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
+ * A Verifier Run keeps a boot log and a script and a screenshot per scenario
+ * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. A
+ * Retro Run proposes CANNED_RETRO_LESSONS at once and finishes with
+ * CANNED_RETRO `retroRunMs` after it starts. Like a
+ * real agent, each Run reports its Cost before it speaks: every PM turn adds
+ * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
+ * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
+ */
+export class CannedAgentRunner extends ScriptedAgentRunner {
+  readonly #rounds: readonly CannedRound[];
+  readonly #ticketRunMs: number;
+  readonly #reviewRunMs: number;
+  readonly #verifierRunMs: number;
+  readonly #retroRunMs: number;
+  readonly #repo: InMemoryRepo | undefined;
+  readonly #evidenceStore: InMemoryEvidenceStore | undefined;
+  readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
+  readonly #asked = new Map<string, number>();
+  readonly #pmTurns = new Map<string, number>();
+  /** Ticket Runs that asked their Question; each finishes once resumed. */
+  readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
+
+  constructor({
+    rounds = CANNED_GRILLING,
+    ticketRunMs = 1000,
+    reviewRunMs = 500,
+    verifierRunMs = ticketRunMs,
+    retroRunMs = ticketRunMs,
+    ticketQuestions = CANNED_TICKET_QUESTIONS,
+    repo,
+    evidenceStore,
+    runIdPrefix,
+  }: CannedAgentRunnerOptions = {}) {
+    super(runIdPrefix === undefined ? {} : { runIdPrefix });
+    this.#evidenceStore = evidenceStore;
+    this.#rounds = rounds;
+    this.#ticketRunMs = ticketRunMs;
+    this.#reviewRunMs = reviewRunMs;
+    this.#verifierRunMs = verifierRunMs;
+    this.#retroRunMs = retroRunMs;
+    this.#ticketQuestions = ticketQuestions;
+    this.#repo = repo;
+  }
+  override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
+    const handle = await super.startRun(request, onEvent);
+    const { runId } = handle;
+    if (request.prompt.startsWith("/mattpocock-skills:retro")) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_PM_TURN_USD)));
+      for (const lesson of CANNED_RETRO_LESSONS) this.#later(runId, () => this.propose(runId, lesson));
+      this.#later(runId, () => this.finish(runId, CANNED_RETRO), this.#retroRunMs);
+    } else if (request.readOnly === true) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_REVIEW_RUN_USD)));
+      this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);
+    } else if (request.ticketId !== undefined) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_TICKET_RUN_USD)));
+      const ticketId = request.ticketId;
+      const finish = async () => this.finish(runId, `Canned work on Ticket #${ticketId}.`, await this.#work(request, ticketId));
+      this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${ticketId}.` }));
+      const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
+      if (title === undefined) {
+        this.#later(runId, finish, this.#ticketRunMs);
+      } else {
+        const { questions, preamble } = this.#ticketQuestions[title]!;
+        this.#ticketRunsAsking.set(runId, finish);
+        this.#later(runId, () => this.ask(runId, questions, preamble));
+      }
+    } else if (request.role === "verifier") {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_VERIFIER_RUN_USD)));
+      this.#later(
+        runId,
+        async () => {
+          const store = this.#evidenceStore;
+          if (store !== undefined && request.collectsEvidence === true) saveCannedEvidence(store, runId, request.prompt);
+          await this.finish(runId, cannedVerdict(request.prompt));
+        },
+        this.#verifierRunMs,
+      );
+    } else if (request.prompt.startsWith("/mattpocock-skills:setup-matt-pocock-skills")) {
+      const work = { branch: `factory/order-${request.orderId.slice(0, 8)}/${request.role}-${runId}`, commits: [`canned-${runId}`] };
+      this.#later(runId, () => this.finish(runId, CANNED_ONBOARDING_SUMMARY, work));
+    } else if (request.role !== "pm") {
+      return handle;
+    } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
+      this.#laterPmTurn(runId, () => this.finish(runId, CANNED_SPEC));
+    } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
+      this.#laterPmTurn(runId, () => this.finish(runId, CANNED_TICKETS_MESSAGE));
+    } else {
+      this.#next(runId);
+    }
+    return handle;
+  }
+  override async resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void> {
+    await super.resumeRun(runId, reply, turn);
+    const finish = this.#ticketRunsAsking.get(runId);
+    if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
+    else if (this.#asked.has(runId)) this.#next(runId);
+  }
+  /** Commits the Ticket's canned change on its branch, named as the real runner names it. */
+  async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
+    if (!this.#repo || request.targetRepo === undefined) return {};
+    const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
+    const sha = await this.#repo.commit(
+      request.targetRepo,
+      branch,
+      `Canned work on Ticket #${ticketId}`,
+      { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` },
+      request.baseBranch,
+    );
+    return { branch, commits: [sha] };
+  }
+  /** Speaks after the call that prompted it returns, as a real agent would. */
+  #next(runId: string): void {
+    const asked = this.#asked.get(runId) ?? 0;
+    this.#asked.set(runId, asked + 1);
+    const round = this.#rounds[asked];
+    this.#laterPmTurn(runId, () =>
+      round
+        ? this.ask(runId, round.questions, round.preamble)
+        : this.finish(runId, CANNED_GRILLING_END),
+    );
+  }
+  /** Ends a PM turn: the Run reports its Cost so far, then speaks unless that stopped it. */
+  #laterPmTurn(runId: string, speak: () => Promise<void>): void {
+    const turns = (this.#pmTurns.get(runId) ?? 0) + 1;
+    this.#pmTurns.set(runId, turns);
+    this.#later(runId, async () => {
+      await this.reportCost(runId, cannedCost(Math.round(turns * CANNED_PM_TURN_USD * 100) / 100));
+      if (this.state(runId) === "Running") await speak();
+    });
+  }
+  #later(runId: string, speak: () => Promise<void>, ms = 0): void {
+    setTimeout(() => {
+      if (this.state(runId) !== "Running") return;
+      speak().catch((error: unknown) => console.error("Canned agent failed to speak", error));
+    }, ms);
+  }
+}
+
+export interface FakePorts extends ForemanPorts {
+  readonly agentRunner: ScriptedAgentRunner;
+  readonly tracker: InMemoryTracker;
+  readonly repo: InMemoryRepo;
+  readonly brainStore: InMemoryBrainStore;
+  readonly repoDocs: InMemoryRepoDocs;
+  readonly clock: FakeClock;
+  readonly eventLog: InMemoryEventLog;
+  readonly repoHost: InMemoryRepoHost;
+  readonly assistant: ScriptedAssistant;
+  readonly secretStore: InMemorySecretStore;
+  readonly stateStore: InMemoryStateStore;
+  readonly evidenceStore: InMemoryEvidenceStore;
+}
+
+/**
+ * The Assistant as a script: each Task waits until the test answers it,
+ * fails it or reports its Cost, and each heartbeat until the test reports
+ * what it found.
+ */
+export class ScriptedAssistant implements AssistantPort {
+  readonly tasks: AssistantTaskRequest[] = [];
+  readonly heartbeats: AssistantHeartbeatRequest[] = [];
+  readonly #reporters = new Map<string, (report: AssistantReport) => Promise<void>>();
+  readonly #heartbeatReporters = new Map<string, (report: AssistantHeartbeatReport) => Promise<void>>();
+
+  async heartbeat(request: AssistantHeartbeatRequest, onReport: (report: AssistantHeartbeatReport) => Promise<void>): Promise<void> {
+    this.heartbeats.push(request);
+    this.#heartbeatReporters.set(request.heartbeatId, onReport);
+  }
+  /** Reports what the latest heartbeat (or the given one) found. */
+  reportHeartbeat(found: { digest?: string; urgent?: readonly string[] }, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {
+    return this.#reportHeartbeat({
+      type: "HeartbeatReported",
+      heartbeatId: heartbeatId ?? "",
+      ...(found.digest !== undefined && { digest: found.digest }),
+      urgent: found.urgent ?? [],
+    });
+  }
+  failHeartbeat(reason: string, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {
+    return this.#reportHeartbeat({ type: "HeartbeatFailed", heartbeatId: heartbeatId ?? "", reason });
+  }
+  #reportHeartbeat(report: AssistantHeartbeatReport): Promise<void> {
+    const onReport = this.#heartbeatReporters.get(report.heartbeatId);
+    if (!onReport) throw new Error(`No Assistant heartbeat ${report.heartbeatId}`);
+    this.#heartbeatReporters.delete(report.heartbeatId);
+    return onReport(report);
+  }
+
+  async startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void> {
+    this.tasks.push(request);
+    this.#reporters.set(request.taskId, onReport);
+  }
+  answer(taskId: string, result: string): Promise<void> {
+    return this.#report({ type: "Answered", taskId, result });
+  }
+  fail(taskId: string, reason: string): Promise<void> {
+    return this.#report({ type: "Failed", taskId, reason });
+  }
+  reportCost(taskId: string, cost: Cost): Promise<void> {
+    return this.#report({ type: "CostReported", taskId, cost });
+  }
+
+  /** The owner's decisions on proposed actions, in the order the Assistant got them. */
+  readonly decisions: AssistantActionDecision[] = [];
+  readonly #settlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
+
+  /** The Assistant would take an action; it waits for the owner. */
+  proposeAction(taskId: string, actionId: string, action: AssistantOutboundAction): Promise<void> {
+    return this.#report({ type: "ActionProposed", taskId, actionId, action });
+  }
+  /** The Assistant suggests an Order. */
+  suggestOrder(taskId: string, suggestionId: string, suggestion: AssistantOrderSuggestion): Promise<void> {
+    return this.#report({ type: "OrderSuggested", taskId, suggestionId, suggestion });
+  }
+  /** Any report, as it would arrive from the Assistant's process: unchecked. */
+  report(report: AssistantReport): Promise<void> {
+    return this.#report(report);
+  }
+  /** A rejected action settles at once; an approved one waits until the test says what came of it. */
+  async decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome> {
+    this.decisions.push(decision);
+    if (!decision.approved) return { performed: false, detail: "Rejected by the owner." };
+    return new Promise((resolve) => this.#settlers.set(decision.actionId, resolve));
+  }
+  /** Says what came of carrying out an approved action. */
+  async settleAction(actionId: string, outcome: AssistantActionOutcome): Promise<void> {
+    const settle = this.#settlers.get(actionId);
+    if (!settle) throw new Error(`No approved action ${actionId}`);
+    this.#settlers.delete(actionId);
+    settle(outcome);
+  }
+
+  #report(report: AssistantReport): Promise<void> {
+    const onReport = this.#reporters.get(report.taskId);
+    if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);
+    return onReport(report);
+  }
+}
+
+/** A fake that can be saved as plain JSON and put back. */
+export interface SavableFake {
+  snapshot(): unknown;
+  restore(saved: unknown): void;
+}
+
+/**
+ * A state store that saves the fakes standing in for the outside world (the
+ * tracker, the repo, the repo host) with the Foreman's checkpoint, in the same
+ * save, and puts them back before the Foreman reads it. A UI server running on
+ * fakes then restarts into the same world, as a real one would find GitHub
+ * and git as it left them.
+ */
+export function withFakeWorld(store: StateStore, world: Readonly<Record<string, SavableFake>>): StateStore {
+  return {
+    async load() {
+      const saved = (await store.load()) as { checkpoint?: unknown; fakeWorld?: Record<string, unknown> } | undefined;
+      if (typeof saved !== "object" || saved === null || saved.fakeWorld === undefined) return undefined;
+      for (const [name, fake] of Object.entries(world)) {
+        if (saved.fakeWorld[name] !== undefined) fake.restore(saved.fakeWorld[name]);
+      }
+      return saved.checkpoint;
+    },
+    save(state) {
+      const fakeWorld = Object.fromEntries(Object.entries(world).map(([name, fake]) => [name, fake.snapshot()]));
+      return store.save({ checkpoint: state, fakeWorld });
+    },
+  };
+}
+
+/** A full set of in-memory ports, for tests and for running the UI locally. */
+export function createFakePorts(
+  options: {
+    now?: Date;
+    agentRunner?: ScriptedAgentRunner;
+    repo?: InMemoryRepo;
+    assistant?: ScriptedAssistant;
+    evidenceStore?: InMemoryEvidenceStore;
+  } = {},
+): FakePorts {
+  const repo = options.repo ?? new InMemoryRepo();
+  return {
+    agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
+    tracker: new InMemoryTracker(),
+    repo,
+    brainStore: new InMemoryBrainStore(),
+    repoDocs: new InMemoryRepoDocs(),
+    clock: new FakeClock(options.now),
+    eventLog: new InMemoryEventLog(),
+    repoHost: new InMemoryRepoHost({ repo }),
+    assistant: options.assistant ?? new ScriptedAssistant(),
+    secretStore: new InMemorySecretStore(),
+    evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),
+    stateStore: new InMemoryStateStore(),
+  };
+}

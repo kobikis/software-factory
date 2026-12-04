@@ -1,0 +1,184 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CommitSummary, FileChange, MergeOutcome, MergeRequest, Repo } from "@software-factory/foreman";
+
+/** Who the factory's own merge commits are by. */
+const FACTORY_IDENTITY = {
+  GIT_AUTHOR_NAME: "Software Factory",
+  GIT_AUTHOR_EMAIL: "factory@software-factory.invalid",
+  GIT_COMMITTER_NAME: "Software Factory",
+  GIT_COMMITTER_EMAIL: "factory@software-factory.invalid",
+};
+
+/** Runs one git command in `dir` and returns its stdout. Rejects with git's stderr when it exits non-zero. */
+export function git(dir: string, args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<string> {
+  return gitResult(dir, args, env).then((result) => {
+    if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed (exit ${result.code}): ${result.stderr.trim()}`);
+    return result.stdout;
+  });
+}
+
+function gitResult(
+  dir: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      [...args],
+      { cwd: dir, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env }, maxBuffer: 64 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error && typeof error.code !== "number") reject(error);
+        else resolve({ code: typeof error?.code === "number" ? error.code : 0, stdout, stderr });
+      },
+    );
+  });
+}
+
+export interface GitRepoOptions {
+  /** The host clone of a Target Repo (`owner/name`), the same one the agent runner makes Run worktrees from. */
+  readonly repoDir: (targetRepo: string) => Promise<string>;
+}
+
+/**
+ * The real Repo: plain git on the host clone of the Target Repo. Merges are
+ * computed with `git merge-tree` and recorded with `commit-tree` and
+ * `update-ref`, so nothing checked out in the clone is touched and parallel
+ * Run worktrees are safe. It never pushes, and refuses the default branch.
+ */
+export class GitRepo implements Repo {
+  readonly #repoDir: (targetRepo: string) => Promise<string>;
+
+  constructor(options: GitRepoOptions) {
+    this.#repoDir = options.repoDir;
+  }
+
+  async createBranch(targetRepo: string, branch: string): Promise<void> {
+    const dir = await this.#repoDir(targetRepo);
+    const main = await defaultBranch(dir);
+    refuseDefault(branch, main.name);
+    if (await tip(dir, branch)) return;
+    if (main.remote) await git(dir, ["fetch", "--quiet", "origin", main.name]);
+    await git(dir, ["branch", "--no-track", "--", branch, main.ref]);
+  }
+
+  async merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
+    const dir = await this.#repoDir(targetRepo);
+    refuseDefault(request.into, (await defaultBranch(dir)).name);
+    const from = await tip(dir, request.from);
+    if (!from) throw new Error(`There is no branch ${request.from} in ${targetRepo}`);
+    return mergeInto(dir, targetRepo, request.into, from, request.message);
+  }
+
+  async mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome> {
+    const dir = await this.#repoDir(targetRepo);
+    const main = await defaultBranch(dir);
+    refuseDefault(into, main.name);
+    if (main.remote) await git(dir, ["fetch", "--quiet", "origin", main.name]);
+    const from = (await git(dir, ["rev-parse", "--verify", `${main.ref}^{commit}`])).trim();
+    return mergeInto(dir, targetRepo, into, from, message);
+  }
+
+  async log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]> {
+    const dir = await this.#repoDir(targetRepo);
+    const head = await tip(dir, branch);
+    if (!head) return [];
+    return commitsBetween(dir, (await defaultBranch(dir)).ref, head);
+  }
+
+  /**
+   * Builds the commit in a throwaway index (`read-tree`, `update-index`,
+   * `write-tree`, `commit-tree`), so the clone's own index and checkout are
+   * never touched.
+   */
+  async commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary> {
+    const dir = await this.#repoDir(targetRepo);
+    refuseDefault(change.branch, (await defaultBranch(dir)).name);
+    await this.createBranch(targetRepo, change.branch);
+    const parent = (await tip(dir, change.branch))!;
+    const scratch = await mkdtemp(join(tmpdir(), "sf-commit-files-"));
+    const index = { GIT_INDEX_FILE: join(scratch, "index") };
+    try {
+      await git(dir, ["read-tree", parent], index);
+      let files = 0;
+      for (const [path, content] of Object.entries(change.files)) {
+        const file = join(scratch, `file-${++files}`);
+        await writeFile(file, content);
+        const blob = (await git(dir, ["hash-object", "-w", "--no-filters", file])).trim();
+        await git(dir, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], index);
+      }
+      const tree = (await git(dir, ["write-tree"], index)).trim();
+      const commit = (
+        await git(dir, ["commit-tree", "--no-gpg-sign", tree, "-p", parent, "-m", change.message], FACTORY_IDENTITY)
+      ).trim();
+      // Only moves the branch if nothing else moved it since we read it.
+      await git(dir, ["update-ref", "-m", change.message, `refs/heads/${change.branch}`, commit, parent]);
+      return { sha: commit, subject: change.message.split("\n")[0]! };
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+}
+
+/**
+ * Lands commit `from` on `branch` with one merge commit. The merge is computed
+ * with merge-tree, so nothing checked out is touched.
+ */
+async function mergeInto(dir: string, targetRepo: string, branch: string, from: string, message: string): Promise<MergeOutcome> {
+  const into = await tip(dir, branch);
+  if (!into) throw new Error(`There is no branch ${branch} in ${targetRepo}`);
+  const alreadyLanded = await gitResult(dir, ["merge-base", "--is-ancestor", from, into]);
+  if (alreadyLanded.code === 0) return { merged: true, commit: into, commits: [] };
+
+  const merged = await gitResult(dir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", into, from]);
+  if (merged.code === 1) {
+    const conflicts = merged.stdout.split("\n").slice(1).filter((line) => line !== "");
+    return { merged: false, conflicts: [...new Set(conflicts)].sort() };
+  }
+  if (merged.code !== 0) throw new Error(`git merge-tree failed (exit ${merged.code}): ${merged.stderr.trim()}`);
+  const tree = merged.stdout.split("\n")[0]!.trim();
+
+  const commits = await commitsBetween(dir, into, from);
+  const commit = (
+    await git(dir, ["commit-tree", "--no-gpg-sign", tree, "-p", into, "-p", from, "-m", message], FACTORY_IDENTITY)
+  ).trim();
+  // Only moves the branch if nothing else moved it since we read it.
+  await git(dir, ["update-ref", "-m", message, `refs/heads/${branch}`, commit, into]);
+  return { merged: true, commit, commits };
+}
+
+/** The Target Repo's default branch: origin's HEAD when the clone has one, else the clone's own HEAD. */
+async function defaultBranch(dir: string): Promise<{ name: string; ref: string; remote: boolean }> {
+  const remote = await gitResult(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (remote.code === 0) {
+    const ref = remote.stdout.trim();
+    return { name: ref.replace(/^refs\/remotes\/origin\//, ""), ref, remote: true };
+  }
+  const ref = (await git(dir, ["symbolic-ref", "--quiet", "HEAD"])).trim();
+  return { name: ref.replace(/^refs\/heads\//, ""), ref, remote: false };
+}
+
+function refuseDefault(branch: string, main: string): void {
+  if (branch === main) throw new Error(`Refusing to write the default branch ${main}: only the merge Gate lands work there.`);
+}
+
+/** The branch's tip sha, or undefined if there's no such branch. */
+async function tip(dir: string, branch: string): Promise<string | undefined> {
+  const result = await gitResult(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+  return result.code === 0 ? result.stdout.trim() : undefined;
+}
+
+/** Commits reachable from `head` but not from `base`, merge commits left out, oldest first. */
+async function commitsBetween(dir: string, base: string, head: string): Promise<CommitSummary[]> {
+  const out = await git(dir, ["log", "--reverse", "--topo-order", "--no-merges", "--format=%H%x1f%s", `${base}..${head}`]);
+  return out
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [sha, subject] = line.split("\x1f");
+      return { sha: sha!, subject: subject ?? "" };
+    });
+}

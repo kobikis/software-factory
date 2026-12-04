@@ -1,0 +1,72 @@
+/**
+ * The Target Repo's git history, as the Foreman sees it: Runs commit on their
+ * own branches, and the Foreman lands them on the Order's Integration Branch.
+ * A Repo never writes the Target Repo's default branch: that is the merge
+ * Gate's job, and no Run may push to main.
+ */
+export interface Repo {
+  /**
+   * Creates `branch` at the tip of the Target Repo's default branch. Does
+   * nothing if it already exists. Refuses the default branch itself.
+   */
+  createBranch(targetRepo: string, branch: string): Promise<void>;
+  /**
+   * Lands the commits of `from` on `into` with one merge commit. A merge that
+   * conflicts changes nothing and names the conflicting files. Refuses to
+   * merge into the default branch.
+   */
+  merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome>;
+  /**
+   * Brings what the default branch gained (e.g. another Order merged at its
+   * merge Gate) onto `into`, with one merge commit, after fetching it from the
+   * host. Like `merge`, a conflict changes nothing and names the files, and
+   * `into` may not be the default branch. `commits` lists main's new commits.
+   */
+  mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome>;
+  /** The commits on `branch` that aren't on the default branch, oldest first. Empty if there's no such branch. */
+  log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]>;
+  /**
+   * The Foreman's own small change, such as a lesson for the repo's agent
+   * instructions: commits `files` (path to whole content) on `branch` in one
+   * commit, first cutting the branch from the default branch's tip if it
+   * doesn't exist. Nothing checked out is touched. Refuses the default branch.
+   */
+  commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary>;
+}
+
+export interface FileChange {
+  readonly branch: string;
+  readonly message: string;
+  /** Repo-relative path to the file's whole new content. */
+  readonly files: Readonly<Record<string, string>>;
+}
+
+export interface MergeRequest {
+  /** The branch whose commits land, e.g. a Ticket Run's branch. */
+  readonly from: string;
+  /** The branch they land on, e.g. the Order's Integration Branch. */
+  readonly into: string;
+  /** The merge commit's message. */
+  readonly message: string;
+}
+
+export type MergeOutcome =
+  | {
+      readonly merged: true;
+      /** The merge commit now at the tip of `into`. */
+      readonly commit: string;
+      /** The commits of `from` that `into` didn't have before, oldest first. Merge commits are left out. */
+      readonly commits: readonly CommitSummary[];
+    }
+  | {
+      readonly merged: false;
+      /** Paths that both branches changed in ways git couldn't combine. */
+      readonly conflicts: readonly string[];
+    };
+
+/** One commit, as the Order detail screen lists it. */
+export interface CommitSummary {
+  readonly sha: string;
+  /** The first line of the commit message. */
+  readonly subject: string;
+}

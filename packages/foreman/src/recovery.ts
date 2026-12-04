@@ -1,0 +1,101 @@
+import type { AssistantNotice } from "./assistant-heartbeat.ts";
+import type { AssistantTasksState } from "./assistant-tasks.ts";
+import type { BudgetState } from "./budget.ts";
+import type { InboxItem } from "./inbox.ts";
+import type { MergeGateState } from "./merge-gate.ts";
+import type { OnboardingState } from "./onboarding.ts";
+import type { OrderView, TicketView } from "./orders.ts";
+import type { PausesState } from "./pauses.ts";
+import type { Ticket } from "./ports/index.ts";
+import type { RetroState } from "./retro.ts";
+import type { ReviewsState } from "./reviews.ts";
+import { TICKET_ROLES } from "./tickets.ts";
+
+/**
+ * Restart recovery (ADR-0009). The tracker is the control plane: what it says
+ * about an Order's Tickets wins over the checkpoint. Everything the tracker,
+ * the Brain and git can't hold (Orders' conversations and phases, the Inbox,
+ * the owner's Settings, spend, what each Run is for) is in the checkpoint,
+ * which the Foreman replaces after every command, Run event and timer. The
+ * event log is history only; recovery never reads it.
+ */
+export const CHECKPOINT_VERSION = 1;
+
+/** What a PM Run is for, and the owner's merge Gate comment when it cuts Tickets from one. */
+export type PmStepState = "grilling" | "spec" | "tickets" | { readonly feedback: string };
+
+/** Everything the Foreman keeps across a restart. Plain JSON; never a secret's value. */
+export interface Checkpoint {
+  readonly version: typeof CHECKPOINT_VERSION;
+  /** ISO-8601, from the Foreman's clock. */
+  readonly savedAt: string;
+  readonly orders: readonly OrderView[];
+  /** Open Inbox items, oldest first. */
+  readonly inbox: readonly InboxItem[];
+  readonly pmSteps: readonly (readonly [string, PmStepState])[];
+  readonly budget: BudgetState;
+  readonly pauses: PausesState;
+  readonly reviews: ReviewsState;
+  readonly mergeGate: MergeGateState;
+  readonly retro: RetroState;
+  readonly onboarding: OnboardingState;
+  readonly assistant: AssistantTasksState;
+  readonly assistantNotices: readonly AssistantNotice[];
+}
+
+/** The checkpoint in `saved`, or undefined if there is none or it is from another version or isn't one. */
+export function readCheckpoint(saved: unknown): Checkpoint | undefined {
+  if (typeof saved !== "object" || saved === null) return undefined;
+  const checkpoint = saved as Partial<Checkpoint>;
+  if (checkpoint.version !== CHECKPOINT_VERSION) {
+    console.error(`Foreman ignored a checkpoint of version ${String(checkpoint.version)}; it reads version ${CHECKPOINT_VERSION}.`);
+    return undefined;
+  }
+  if (!Array.isArray(checkpoint.orders) || !Array.isArray(checkpoint.inbox)) return undefined;
+  return checkpoint as Checkpoint;
+}
+
+/** Why a Run the factory lost in a restart failed. It isn't a failed attempt: its work starts again. */
+export const RESTARTED_REASON = "The factory restarted while the Run was at work, so its work starts again.";
+
+/** Why a Run waiting on the owner was lost in a restart: its agent session couldn't be kept. */
+export const LOST_WAITING_REASON = "The factory restarted and the Run's saved session was lost, so its work starts again.";
+
+function isOpenTicketState(state: TicketView["state"]): boolean {
+  return state !== "Done" && state !== "Failed" && state !== "Stopped";
+}
+
+/**
+ * The Order's Tickets brought in line with the tracker, which wins: a Ticket
+ * of the Order (by its `order:` label) the Order doesn't know yet, e.g. one
+ * published just before the factory died, joins it as Blocked for the
+ * reconcile loop; and a Ticket closed on the tracker while it was still open
+ * here is Done. Returns the Tickets, and whether anything changed.
+ */
+export function ticketsFromTracker(order: OrderView, published: readonly Ticket[]): { tickets: TicketView[]; changed: boolean } {
+  let changed = false;
+  const tickets = order.tickets.map((ticket) => {
+    const tracked = published.find((candidate) => candidate.id === ticket.id);
+    if (tracked?.state === "closed" && isOpenTicketState(ticket.state)) {
+      changed = true;
+      const { retryAt: _, ...rest } = ticket;
+      return { ...rest, state: "Done" as const };
+    }
+    return ticket;
+  });
+  for (const tracked of published) {
+    if (tickets.some((ticket) => ticket.id === tracked.id) || order.spec?.ticketId === tracked.id) continue;
+    changed = true;
+    tickets.push({
+      id: tracked.id,
+      title: tracked.title,
+      roles: tracked.labels.flatMap((label) => {
+        const role = label.startsWith("role:") ? label.slice("role:".length) : undefined;
+        return role !== undefined && (TICKET_ROLES as readonly string[]).includes(role) ? [role] : [];
+      }) as TicketView["roles"],
+      blockedBy: [...tracked.blockedBy],
+      state: tracked.state === "closed" ? "Done" : "Blocked",
+    });
+  }
+  return { tickets, changed };
+}

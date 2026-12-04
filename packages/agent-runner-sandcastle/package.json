@@ -1,0 +1,15 @@
+{
+  "name": "@software-factory/agent-runner-sandcastle",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ai-hero/sandcastle": "0.18.0",
+    "@software-factory/foreman": "*"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

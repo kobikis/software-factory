@@ -1,0 +1,130 @@
+import type { Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
+
+/**
+ * A stand-in for Sandcastle + Claude Code in tests: no Docker, no tokens. Each
+ * time the runner invokes the agent, a test picks the invocation up with
+ * `next()` and plays the agent's side: stream-json lines, then an exit.
+ */
+export class ScriptedSandbox implements Sandbox {
+  readonly invocations: SandboxInvocation[] = [];
+  readonly #waiting: ((turn: ScriptedTurn) => void)[] = [];
+  readonly #unclaimed: ScriptedTurn[] = [];
+
+  invoke(invocation: SandboxInvocation): Promise<SandboxResult> {
+    this.invocations.push(invocation);
+    return new Promise((resolve, reject) => {
+      const turn = new ScriptedTurn(invocation, resolve, reject);
+      const waiter = this.#waiting.shift();
+      if (waiter) waiter(turn);
+      else this.#unclaimed.push(turn);
+    });
+  }
+
+  /** The next agent invocation, once the runner makes it. */
+  next(): Promise<ScriptedTurn> {
+    const turn = this.#unclaimed.shift();
+    if (turn) return Promise.resolve(turn);
+    return new Promise((resolve) => this.#waiting.push(resolve));
+  }
+}
+
+export class ScriptedTurn {
+  readonly invocation: SandboxInvocation;
+  readonly #resolve: (result: SandboxResult) => void;
+  readonly #reject: (error: unknown) => void;
+
+  constructor(
+    invocation: SandboxInvocation,
+    resolve: (result: SandboxResult) => void,
+    reject: (error: unknown) => void,
+  ) {
+    this.invocation = invocation;
+    this.#resolve = resolve;
+    this.#reject = reject;
+  }
+
+  /** Streams stdout lines from Claude Code, as Sandcastle's `onAgentStreamEvent` would. */
+  stream(...lines: readonly object[]): this {
+    for (const line of lines) {
+      const message = line as Record<string, unknown>;
+      if (message.type === "assistant") {
+        for (const part of (message.message as { content: Record<string, unknown>[] }).content) {
+          if (part.type === "text") this.invocation.onStreamEvent({ type: "text", message: String(part.text) });
+          if (part.type === "tool_use") {
+            this.invocation.onStreamEvent({ type: "toolCall", name: String(part.name), formattedArgs: JSON.stringify(part.input) });
+          }
+        }
+      }
+      this.invocation.onStreamEvent({ type: "raw", line: JSON.stringify(line) });
+    }
+    return this;
+  }
+
+  /** The agent process exits and Sandcastle collects its commits. */
+  exit(result: Partial<SandboxResult> = {}): void {
+    this.#resolve({ branch: this.invocation.branch, commits: [], ...result });
+  }
+
+  /** Sandcastle rejects, e.g. with an AgentError carrying the result text. */
+  crash(error: unknown): void {
+    this.#reject(error);
+  }
+}
+
+/** Claude Code stream-json lines, shaped like `claude -p --output-format stream-json`. */
+export const line = {
+  init(sessionId: string) {
+    return { type: "system", subtype: "init", session_id: sessionId, model: "claude-opus-5-5", tools: [] };
+  },
+  text(text: string, sessionId = "session-1") {
+    return { type: "assistant", message: { content: [{ type: "text", text }] }, parent_tool_use_id: null, session_id: sessionId };
+  },
+  toolUse(name: string, input: object, sessionId = "session-1") {
+    return {
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "toolu_1", name, input }] },
+      parent_tool_use_id: null,
+      session_id: sessionId,
+    };
+  },
+  rateLimit(status: "allowed" | "allowed_warning" | "rejected", resetsAt: number) {
+    return { type: "rate_limit_event", rate_limit_info: { status, resetsAt }, session_id: "session-1" };
+  },
+  result(options: {
+    text: string;
+    sessionId?: string;
+    totalCostUsd?: number;
+    isError?: boolean;
+    /** Claude Code's result subtype, e.g. "error_max_budget_usd". Defaults to "success". */
+    subtype?: string;
+    models?: Record<string, { input: number; output: number; cacheRead?: number; cacheCreation?: number; usd: number }>;
+  }) {
+    const models = options.models ?? {};
+    return {
+      type: "result",
+      subtype: options.subtype ?? "success",
+      is_error: options.isError ?? false,
+      session_id: options.sessionId ?? "session-1",
+      result: options.text,
+      num_turns: 1,
+      total_cost_usd: options.totalCostUsd ?? Object.values(models).reduce((sum, model) => sum + model.usd, 0),
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      modelUsage: Object.fromEntries(
+        Object.entries(models).map(([name, model]) => [
+          name,
+          {
+            inputTokens: model.input,
+            outputTokens: model.output,
+            cacheReadInputTokens: model.cacheRead ?? 0,
+            cacheCreationInputTokens: model.cacheCreation ?? 0,
+            webSearchRequests: 0,
+            costUSD: model.usd,
+            contextWindow: 200000,
+            maxOutputTokens: 32000,
+          },
+        ]),
+      ),
+      permission_denials: [],
+    };
+  },
+};

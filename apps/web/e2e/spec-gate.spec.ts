@@ -1,0 +1,176 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+
+// The server's PM is a canned fake (two grilling rounds, then the canned spec)
+// and its Slack Surface runs on a fake Slack (FACTORY_FAKE_SLACK=1) reachable
+// at /api/fake-slack. The tracker is in memory.
+
+const FACTORY_CHANNEL = "CFACTORY";
+
+interface PostedMessage {
+  channel: string;
+  threadTs?: string;
+  ts: string;
+  text: string;
+  blocks?: { type: string; elements?: { action_id: string; value: string }[] }[];
+}
+
+interface OpenedModal {
+  triggerId: string;
+  view: { callback_id: string; private_metadata: string };
+}
+
+async function fakeSlack(
+  api: APIRequestContext,
+): Promise<{ botUserId: string; messages: PostedMessage[]; modals: OpenedModal[] }> {
+  const response = await api.get("/api/fake-slack");
+  expect(response.ok()).toBe(true);
+  return response.json();
+}
+
+/** Delivers a raw Slack payload, as Socket Mode would. */
+async function slackDelivers(api: APIRequestContext, body: Record<string, unknown>) {
+  const response = await api.post("/api/fake-slack", { data: body });
+  expect(response.ok()).toBe(true);
+}
+
+async function startOrderInUi(page: Page, request: string) {
+  await page.goto("/");
+  await page.getByLabel("Request").fill(request);
+  await page.getByLabel("Target Repo").fill("kobikis/example-app");
+  await page.getByRole("button", { name: "Start Order" }).click();
+  await page.getByRole("link", { name: request }).click();
+  await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
+}
+
+function conversation(page: Page) {
+  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+}
+
+/** Answers both canned grilling rounds in the UI, so the canned PM writes its spec. */
+async function grillToSpecGate(page: Page) {
+  await expect(conversation(page).first()).toContainText("Grilling round 1");
+  await page.getByLabel("Your answer").fill("1 yes, 2 yes");
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await expect(conversation(page).nth(2)).toContainText("Grilling round 2");
+  await page.getByLabel("Your answer").fill("1 an e2e test");
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+}
+
+/** The spec Gate's message in the Order's Slack thread, found by the Order's request. */
+async function gateMessage(api: APIRequestContext, request: string): Promise<PostedMessage> {
+  let found: PostedMessage | undefined;
+  await expect
+    .poll(async () => {
+      const { messages } = await fakeSlack(api);
+      const root = messages.find(
+        (message) => message.channel === FACTORY_CHANNEL && message.threadTs === undefined && message.text.includes(request),
+      );
+      found = messages.find((message) => message.threadTs === root?.ts && message.text.startsWith("*Inbox:*"));
+      return found;
+    })
+    .toBeDefined();
+  return found!;
+}
+
+async function currentGateMessage(api: APIRequestContext, ts: string): Promise<PostedMessage | undefined> {
+  return (await fakeSlack(api)).messages.find((message) => message.ts === ts);
+}
+
+function buttons(message: PostedMessage | undefined) {
+  return message?.blocks?.find((block) => block.type === "actions")?.elements ?? [];
+}
+
+function inboxCard(page: Page, request: string) {
+  return page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
+}
+
+test("the spec Gate approved in the UI Inbox is resolved in the Slack thread too", async ({ page, request: api }) => {
+  const request = `Add a dark mode toggle ${randomUUID()}`;
+  await startOrderInUi(page, request);
+  await grillToSpecGate(page);
+
+  // The Order detail shows the published spec and points to the Inbox.
+  await expect(page.getByText("Canned spec (Ticket #")).toBeVisible();
+  await expect(page.getByTestId("gate-notice")).toBeVisible();
+
+  // Slack: the Gate is in the Order's thread with Approve and Reject.
+  const gate = await gateMessage(api, request);
+  expect(buttons(gate).map((button) => button.action_id)).toEqual(["inbox_approve", "inbox_reject"]);
+
+  // UI: the Gate is in the Inbox; approve it there.
+  await page.getByRole("link", { name: "Inbox" }).click();
+  await expect(inboxCard(page, request)).toContainText("Approve the spec: Canned spec");
+  await expect(inboxCard(page, request)).toContainText("Acceptance criteria");
+  await inboxCard(page, request).getByRole("button", { name: "Approve" }).click();
+  await expect(inboxCard(page, request)).toHaveCount(0);
+
+  // Both Surfaces show it resolved, and the Order moved on past the Gate (Ticketing, then building its Tickets).
+  await expect.poll(async () => (await currentGateMessage(api, gate.ts))?.text).toContain("*Approved* via UI.");
+  expect(buttons(await currentGateMessage(api, gate.ts))).toEqual([]);
+  await page.goto("/");
+  await expect(page.getByRole("listitem").filter({ hasText: request })).toContainText(/Ticketing|Building|Verifying/);
+});
+
+test("rejecting the spec Gate in Slack with a comment resolves it in the UI and resumes grilling", async ({
+  page,
+  request: api,
+}) => {
+  const request = `Fix the login redirect ${randomUUID()}`;
+  await startOrderInUi(page, request);
+  await grillToSpecGate(page);
+  const orderUrl = page.url();
+  const gate = await gateMessage(api, request);
+  const itemId = buttons(gate).find((button) => button.action_id === "inbox_reject")!.value;
+  await page.goto("/inbox");
+  await expect(inboxCard(page, request)).toBeVisible();
+
+  // Slack: click Reject, which asks for a comment in a modal, then submit it.
+  const triggerId = `trigger-${randomUUID()}`;
+  await slackDelivers(api, {
+    type: "block_actions",
+    team: { id: "T1" },
+    user: { id: "UOWNER" },
+    api_app_id: "A1",
+    trigger_id: triggerId,
+    container: { type: "message", message_ts: gate.ts, channel_id: gate.channel, is_ephemeral: false },
+    channel: { id: gate.channel },
+    message: { type: "message", ts: gate.ts, thread_ts: gate.threadTs, text: gate.text },
+    actions: [{ type: "button", action_id: "inbox_reject", block_id: `inbox:${itemId}`, value: itemId, action_ts: "1" }],
+  });
+  let modal: OpenedModal | undefined;
+  await expect
+    .poll(async () => {
+      modal = (await fakeSlack(api)).modals.find((candidate) => candidate.triggerId === triggerId);
+      return modal;
+    })
+    .toBeDefined();
+  await slackDelivers(api, {
+    type: "view_submission",
+    team: { id: "T1" },
+    user: { id: "UOWNER" },
+    api_app_id: "A1",
+    view: {
+      id: "V1",
+      type: "modal",
+      callback_id: modal!.view.callback_id,
+      private_metadata: modal!.view.private_metadata,
+      state: { values: { comment: { comment: { type: "plain_text_input", value: "Keep the old URL working." } } } },
+    },
+  });
+
+  // UI: the item leaves the Inbox, and the Order is back in Grilling with the comment.
+  await expect(inboxCard(page, request)).toHaveCount(0);
+  await page.goto(orderUrl);
+  await expect(page.getByTestId("order-phase")).toHaveText("Grilling");
+  await expect(conversation(page).nth(5)).toContainText("Keep the old URL working.");
+  await expect(conversation(page).nth(5)).toContainText("via Slack");
+  await expect(conversation(page).nth(6)).toContainText("Grilling round 3");
+
+  // Slack: the Gate message shows the rejection, without buttons.
+  await expect
+    .poll(async () => (await currentGateMessage(api, gate.ts))?.text)
+    .toContain("*Rejected* via Slack: Keep the old URL working.");
+  expect(buttons(await currentGateMessage(api, gate.ts))).toEqual([]);
+});

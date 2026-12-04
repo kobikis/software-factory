@@ -1,0 +1,230 @@
+/**
+ * Starts Runs: one agent working one Ticket (or one Order phase) in its own
+ * isolated workspace. A Run reports back through `onEvent`, which resolves
+ * once the Foreman has handled the event.
+ *
+ * A Run that asks the owner something (`RunAsked`) stops working and waits,
+ * for as long as it takes, until `resumeRun` continues the same agent session
+ * with the owner's reply. The real runner keeps the captured session for that.
+ */
+export interface AgentRunner {
+  startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle>;
+  /**
+   * Continues a Run that is waiting on the owner, in its same agent session,
+   * with the owner's reply. `turn.secrets` join the Run's environment for that
+   * one resumed turn only; the runner keeps nothing of them afterwards.
+   */
+  resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void>;
+  /** Stops a Run, working or waiting. A stopped Run reports nothing more. */
+  stopRun(runId: string): Promise<void>;
+  /**
+   * After the factory restarts: hands a Run the Foreman still counts as
+   * working or waiting back to it, reporting through the new `onEvent`.
+   * "working" if the agent is still at it, "waiting" if its saved session
+   * waits on the owner (a later `resumeRun` continues it), and "lost" if the
+   * runner can't carry the Run on, e.g. its agent process died with the
+   * factory. A waiting Run's `turn.secrets` (its dev values, which no runner
+   * keeps across a restart) join its environment again for its later turns.
+   */
+  reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn?: ResumedTurn): Promise<ReattachedRun>;
+}
+
+/** What became of a Run across a restart of the factory. */
+export type ReattachedRun = "working" | "waiting" | "lost";
+
+export interface RunRequest {
+  /** The Role applied to the agent for this Run, e.g. "pm" or "backend". */
+  readonly role: string;
+  readonly prompt: string;
+  readonly orderId: string;
+  readonly ticketId?: string;
+  /** The Order's Target Repo, as `owner/name`. A real runner works in a clone of it. */
+  readonly targetRepo?: string;
+  /**
+   * Where the Run's branch starts, if the branch doesn't exist yet: the
+   * Order's Integration Branch for a Ticket Run. Otherwise the default branch.
+   */
+  readonly baseBranch?: string;
+  /** The model to run the agent on, from Settings. A runner without one picks its own default. */
+  readonly model?: string;
+  /**
+   * The Run's budget in estimated dollars, over all its turns. The Foreman
+   * stops the Run once its reported Cost reaches it; a real runner should also
+   * stop the agent there itself, since Cost is often only reported per turn.
+   */
+  readonly budgetUsd?: number;
+  /**
+   * A read-only Run, such as a Reviewer's, may read the Target Repo but not
+   * change it: the runner forbids editing and committing, and fails the Run
+   * if it commits anyway.
+   */
+  readonly readOnly?: boolean;
+  /**
+   * Globs, relative to the repo root, of the only files this Run's commits
+   * may change (its Roles' permission profile, e.g. a devops Implementer's
+   * infra paths). The runner fails the Run if its commits change anything
+   * else. None: anywhere.
+   */
+  readonly editablePaths?: readonly string[];
+  /**
+   * Environment variables for this Run's agent process only, by name: the dev
+   * and test values of the Run Recipe's Required secrets. A runner passes them
+   * to the sandbox at run time and never logs, persists or bakes them into an
+   * image (ADR-0007).
+   */
+  readonly secrets?: Readonly<Record<string, string>>;
+  /**
+   * A Run that keeps evidence, such as the Verifier's: the runner gives its
+   * agent an empty folder of its own, named by the EVIDENCE_DIR environment
+   * variable, and the EvidenceStore serves what the agent saves there under
+   * the Run's id.
+   */
+  readonly collectsEvidence?: boolean;
+}
+
+/** What a resumed turn gets besides the owner's reply. */
+export interface ResumedTurn {
+  /** Production credentials the owner approved, by name, for this turn's environment only (ADR-0007). */
+  readonly secrets?: Readonly<Record<string, string>>;
+}
+
+export interface RunHandle {
+  readonly runId: string;
+}
+
+/** A question an agent asks the owner, with the answer it would pick itself. */
+export interface AgentQuestion {
+  readonly question: string;
+  readonly recommendedAnswer?: string;
+}
+
+/**
+ * The tokens a Run consumed and Claude Code's API-equivalent dollar estimate
+ * for them. Runs bill to the subscription, so this is a measure, not a charge.
+ */
+export interface Cost {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheCreationInputTokens: number;
+  readonly cacheReadInputTokens: number;
+  readonly estimatedUsd: number;
+}
+
+/** Something a working agent did, for a Run's activity stream. */
+export type RunActivity =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "toolCall"; readonly name: string; readonly args: string };
+
+/** The owner's Claude plan refused more work until it resets. */
+export interface PlanLimit {
+  /** ISO-8601, when the plan's limit resets, if the agent said. */
+  readonly resetsAt?: string;
+  /** What the agent reported, e.g. "You've hit your session limit · resets 3:45pm". */
+  readonly message: string;
+}
+
+export type RunEvent =
+  | {
+      /** The Run asks the owner these questions, in order, and waits for one reply. */
+      readonly type: "RunAsked";
+      readonly runId: string;
+      readonly questions: readonly AgentQuestion[];
+      /** What the agent says before its questions. */
+      readonly preamble?: string;
+    }
+  | {
+      /**
+       * A devops Run needs real (production) credentials and waits, like a
+       * Run that asked, until the owner approves or denies them. Only the
+       * secrets' names travel; the runner never sees a value it wasn't given.
+       */
+      readonly type: "RunRequestedCredentials";
+      readonly runId: string;
+      /** Names of the Run Recipe's Required secrets it needs. */
+      readonly secrets: readonly string[];
+      /** Why it needs them, in the agent's words. */
+      readonly reason: string;
+    }
+  | {
+      readonly type: "RunFinished";
+      readonly runId: string;
+      /** The agent's last words, if it has any for the owner. */
+      readonly summary?: string;
+      /** The branch the Run's commits landed on, if it worked in one. */
+      readonly branch?: string;
+      /** The Run's commits, oldest first, by sha. */
+      readonly commits?: readonly string[];
+    }
+  | {
+      readonly type: "RunFailed";
+      readonly runId: string;
+      readonly reason: string;
+      /** Set when the Run failed because the owner's plan hit its usage limit. */
+      readonly planLimit?: PlanLimit;
+      /** `false` when a retry can't fix the failure, e.g. an unsafe Target Repo clone: the owner decides. */
+      readonly retry?: false;
+    }
+  | {
+      /** The agent did something. It changes nothing about the Run; it feeds the Run's activity stream. */
+      readonly type: "RunProgressed";
+      readonly runId: string;
+      readonly activity: RunActivity;
+    }
+  | {
+      /**
+       * The agent proposes a change to the Brain. Agents never write the Brain
+       * themselves (ADR-0003): the Foreman commits a Dossier section at once and
+       * puts every other proposal in the Inbox for the owner's approval.
+       */
+      readonly type: "RunProposedBrainChange";
+      readonly runId: string;
+      readonly proposal: BrainProposal;
+    }
+  | {
+      /** The Run's Cost so far, over all its turns. Reported before the Run asks, finishes or fails. */
+      readonly type: "RunCostUpdated";
+      readonly runId: string;
+      readonly cost: Cost;
+    };
+
+/**
+ * A change an agent proposes to the Brain. Only the Foreman turns it into
+ * pages and commits it, and only the kinds below exist.
+ */
+export type BrainProposal =
+  | {
+      /** A section for a Dossier: the Run's own Order's, unless `dossier` names another one by path. */
+      readonly kind: "dossier";
+      readonly heading: string;
+      /** Markdown. */
+      readonly text: string;
+      readonly dossier?: string;
+    }
+  | {
+      /** A new cross-repo decision. `corrects` is the Brain path of an earlier page it corrects. */
+      readonly kind: "decision";
+      readonly title: string;
+      readonly text: string;
+      readonly corrects?: string;
+    }
+  | {
+      /** A new line for the owner's working preferences. */
+      readonly kind: "preference";
+      readonly text: string;
+    }
+  | {
+      /**
+       * A lesson learned, e.g. in a retro. A "factory" lesson (the default) is
+       * committed to the Brain; a "repo" lesson is about the Order's Target
+       * Repo alone and becomes a pull request against its agent instructions,
+       * or against the repo's markdown file at `path`.
+       */
+      readonly kind: "lesson";
+      readonly title: string;
+      readonly text: string;
+      readonly scope?: LessonScope;
+      readonly path?: string;
+    };
+
+/** Where a lesson belongs: the factory's Brain, or the Order's Target Repo. */
+export type LessonScope = "factory" | "repo";

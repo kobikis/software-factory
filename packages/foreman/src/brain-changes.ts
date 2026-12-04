@@ -1,0 +1,318 @@
+import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
+import type { ApprovableBrainProposal, BrainChangeItem, NewInboxItem } from "./inbox.ts";
+import type { ConversationMessage, OrderView, RunView, Surface } from "./orders.ts";
+import type { BrainChange, BrainPage, BrainProposal, BrainStore } from "./ports/index.ts";
+import { errorText } from "./text.ts";
+
+/**
+ * How agents' Brain proposals become Brain commits (ADR-0003). Agents never
+ * write the Brain: they propose, and only the Foreman commits. A Dossier
+ * section is mechanical, so it is committed at once. A new decision, a
+ * preference change or a lesson waits in the Inbox for the owner. A closed
+ * Dossier never changes: an edit to one becomes a correction, a new decision
+ * that links back to it.
+ */
+
+const SURFACE_NAMES: Record<Surface, string> = { slack: "Slack", ui: "UI" };
+
+/** Marks a closed Dossier. The Foreman writes it when it closes one; proposed text can't contain it. */
+const CLOSED_MARK = "<!-- software-factory: dossier closed -->";
+
+const TITLE_LIMIT = 100;
+
+/** True if the page is a Dossier that has been closed. */
+export function isDossierClosed(content: string | undefined): boolean {
+  return content !== undefined && content.includes(CLOSED_MARK);
+}
+
+/** The closed form of a Dossier: a final section saying how the Order ended, and the closed mark. */
+export function closeDossier(content: string, outcome: string, at: string): string {
+  if (isDossierClosed(content)) return content;
+  return `${content.trimEnd()}\n\n## Closed\n\n${outcome} ${at}.\n\n${CLOSED_MARK}\n`;
+}
+
+function isDossierPage(path: string): boolean {
+  return path.startsWith(`${BRAIN_PATHS.dossiers}/`) && path !== `${BRAIN_PATHS.dossiers}/index.md`;
+}
+
+/**
+ * The Brain as the Foreman writes it: every commit that would change a closed
+ * Dossier is refused, so no code path can edit one.
+ */
+export function guardClosedDossiers(store: BrainStore): BrainStore {
+  return {
+    read: (path) => store.read(path),
+    list: (dir) => store.list(dir),
+    async commit(change: BrainChange) {
+      for (const page of change.pages) {
+        if (!isDossierPage(page.path)) continue;
+        const existing = await store.read(page.path);
+        if (isDossierClosed(existing) && existing !== page.content) {
+          throw new Error(`The Dossier ${page.path} is closed and never changes; record a correction as a new decision.`);
+        }
+      }
+      await store.commit(change);
+    },
+  };
+}
+
+/** Reads an agent's proposal, which nothing about is trusted. */
+export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainProposal } | { ok: false; error: string } {
+  if (typeof value !== "object" || value === null) return { ok: false, error: "a proposal must be an object" };
+  const fields = value as Record<string, unknown>;
+  const text = typeof fields.text === "string" ? fields.text.replaceAll(CLOSED_MARK, "").trim() : "";
+  if (text === "") return { ok: false, error: "a proposal needs some text" };
+  const line = (name: string): string | undefined => {
+    const field = fields[name];
+    return typeof field === "string" && field.trim() !== "" ? field.replace(/\s+/g, " ").trim() : undefined;
+  };
+  const path = (name: string): string | undefined | false => {
+    const field = fields[name];
+    if (field === undefined) return undefined;
+    return isBrainPagePath(field) ? (field as string) : false;
+  };
+
+  switch (fields.kind) {
+    case "dossier": {
+      const heading = line("heading");
+      const dossier = path("dossier");
+      if (!heading) return { ok: false, error: "a Dossier section needs a heading" };
+      if (dossier === false || (dossier !== undefined && !isDossierPage(dossier))) {
+        return { ok: false, error: "the Dossier must be a page under dossiers/" };
+      }
+      return { ok: true, proposal: { kind: "dossier", heading, text, ...(dossier && { dossier }) } };
+    }
+    case "decision": {
+      const title = line("title");
+      const corrects = path("corrects");
+      if (!title) return { ok: false, error: "a decision needs a title" };
+      if (corrects === false) return { ok: false, error: "a correction must name a Brain page" };
+      return { ok: true, proposal: { kind: "decision", title, text, ...(corrects && { corrects }) } };
+    }
+    case "preference":
+      return { ok: true, proposal: { kind: "preference", text: text.replace(/\s+/g, " ") } };
+    case "lesson": {
+      const title = line("title");
+      if (!title) return { ok: false, error: "a lesson needs a title" };
+      const scope = fields.scope ?? "factory";
+      if (scope !== "factory" && scope !== "repo") return { ok: false, error: 'a lesson\'s scope must be "factory" or "repo"' };
+      if (scope === "factory") {
+        if (fields.path !== undefined) return { ok: false, error: "only a repo lesson names a file in the repo" };
+        return { ok: true, proposal: { kind: "lesson", title, text } };
+      }
+      if (fields.path !== undefined && !isRepoMarkdownPath(fields.path)) {
+        return { ok: false, error: "a repo lesson's path must be a markdown file in the repo, like CODING_STANDARDS.md" };
+      }
+      const repoPath = fields.path as string | undefined;
+      return { ok: true, proposal: { kind: "lesson", title, text, scope, ...(repoPath !== undefined && { path: repoPath }) } };
+    }
+    default:
+      return { ok: false, error: `there is no kind of Brain change called ${JSON.stringify(fields.kind)}` };
+  }
+}
+
+export interface BrainChangesDeps {
+  /** The Brain as the Foreman writes it, with closed Dossiers guarded. */
+  readonly brain: BrainStore;
+  readonly now: () => string;
+  readonly orders: () => Iterable<OrderView>;
+  readonly post: (order: OrderView, message: Omit<ConversationMessage, "id" | "at">) => Promise<OrderView>;
+  readonly openInboxItem: (fields: NewInboxItem) => Promise<void>;
+}
+
+export interface BrainChanges {
+  /** A Run proposed a Brain change: commit it, queue it for the owner, or refuse it and say why. */
+  propose(order: OrderView, run: RunView, proposal: unknown): Promise<void>;
+  /** The owner approved the item: commit what it proposes. Throws if the Brain can't be written. */
+  commitApproved(item: BrainChangeItem, approval: { readonly at: string; readonly from: Surface }): Promise<void>;
+  /** The Order ended: its Dossier, if it has one, is closed for good. */
+  closeDossierOf(order: OrderView, outcome: string): Promise<void>;
+}
+
+export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
+  const { brain } = deps;
+
+  async function refuse(order: OrderView, run: RunView, reason: string): Promise<void> {
+    await deps.post(order, { author: "Factory", text: `Ignored a Brain change from the ${run.role.toUpperCase()} Run: ${reason}.` });
+  }
+
+  async function queue(order: OrderView, run: RunView, proposal: ApprovableBrainProposal): Promise<void> {
+    await deps.openInboxItem({
+      kind: "BrainChange",
+      orderId: order.id,
+      title: itemTitle(proposal, order),
+      proposal,
+      proposedBy: { runId: run.id, role: run.role },
+    });
+  }
+
+  async function addDossierSection(order: OrderView, run: RunView, proposal: Extract<BrainProposal, { kind: "dossier" }>) {
+    const path = proposal.dossier ?? order.dossier;
+    if (path === undefined) return refuse(order, run, "the Order has no Dossier yet");
+    const page = await brain.read(path);
+    if (page === undefined) return refuse(order, run, `there is no Dossier at ${path}`);
+    const about = dossierSubject(page, path);
+    if (isDossierClosed(page)) {
+      return queue(order, run, {
+        kind: "decision",
+        title: `Correction to the Dossier for ${about}: ${proposal.heading}`,
+        text: proposal.text,
+        corrects: path,
+      });
+    }
+    try {
+      await brain.commit({
+        message: `Add "${proposal.heading}" to the Dossier for "${about}"`,
+        pages: [{ path, content: `${page.trimEnd()}\n\n## ${proposal.heading}\n\n${proposal.text}\n` }],
+      });
+    } catch (error) {
+      await deps.post(order, { author: "Factory", text: `Couldn't add "${proposal.heading}" to the Dossier: ${errorText(error)}` });
+    }
+  }
+
+  async function pagesFor(item: BrainChangeItem, approval: { at: string; from: Surface }): Promise<BrainChange> {
+    const { proposal } = item;
+    const order = [...deps.orders()].find((candidate) => candidate.id === item.orderId);
+    switch (proposal.kind) {
+      case "decision": {
+        const pages = await brain.list(BRAIN_PATHS.decisions);
+        const last = Math.max(0, ...pages.map((path) => Number(/^decisions\/(\d{4})-/.exec(path)?.[1] ?? 0)));
+        const number = String(last + 1).padStart(4, "0");
+        const file = `${number}-${slug(proposal.title)}.md`;
+        const path = `${BRAIN_PATHS.decisions}/${file}`;
+        const page = [
+          `# ${number}. ${proposal.title}`,
+          "",
+          `- Accepted: ${approval.at} via ${SURFACE_NAMES[approval.from]}`,
+          ...(order ? [`- Order: ${orderLink(order, path)}`] : []),
+          ...(proposal.corrects ? [`- Corrects: [${proposal.corrects}](${relative(path, proposal.corrects)})`] : []),
+          `- Proposed by: the ${item.proposedBy.role.toUpperCase()} Run ${item.proposedBy.runId}`,
+          "",
+          proposal.text,
+          "",
+        ].join("\n");
+        const index = await withEntry(`${BRAIN_PATHS.decisions}/index.md`, `- [${number}. ${proposal.title}](${file})`);
+        return {
+          message: `Record decision ${number}: ${proposal.title}`,
+          pages: [{ path, content: page }, index],
+        };
+      }
+      case "preference":
+        return {
+          message: `Add a preference: ${truncate(proposal.text, 60)}`,
+          pages: [await withEntry(BRAIN_PATHS.preferences, `- ${proposal.text}`)],
+        };
+      case "lesson": {
+        const date = approval.at.slice(0, 10);
+        const existing = new Set(await brain.list(BRAIN_PATHS.lessons));
+        let file = `${date}-${slug(proposal.title)}.md`;
+        for (let n = 2; existing.has(`${BRAIN_PATHS.lessons}/${file}`); n++) file = `${date}-${slug(proposal.title)}-${n}.md`;
+        const path = `${BRAIN_PATHS.lessons}/${file}`;
+        const page = [
+          `# ${proposal.title}`,
+          "",
+          `- Learned: ${approval.at} via ${SURFACE_NAMES[approval.from]}`,
+          ...(order ? [`- Order: ${orderLink(order, path)}`] : []),
+          "",
+          proposal.text,
+          "",
+        ].join("\n");
+        const index = await withEntry(`${BRAIN_PATHS.lessons}/index.md`, `- [${date} ${proposal.title}](${file})`);
+        return { message: `Record a lesson: ${proposal.title}`, pages: [{ path, content: page }, index] };
+      }
+    }
+  }
+
+  /** The page with one more list line at its end. A missing page starts from its skeleton. */
+  async function withEntry(path: string, entry: string): Promise<BrainPage> {
+    const page = (await brain.read(path)) ?? BRAIN_SKELETON.find((candidate) => candidate.path === path)?.content ?? "";
+    return { path, content: `${page.trimEnd()}\n${page.trimEnd().split("\n").at(-1)?.startsWith("- ") ? "" : "\n"}${entry}\n` };
+  }
+
+  return {
+    async propose(order, run, raw) {
+      const parsed = parseBrainProposal(raw);
+      if (!parsed.ok) return refuse(order, run, parsed.error);
+      const { proposal } = parsed;
+      if (proposal.kind === "dossier") return addDossierSection(order, run, proposal);
+      if (proposal.kind === "decision" && proposal.corrects && (await brain.read(proposal.corrects)) === undefined) {
+        return refuse(order, run, `the page it corrects, ${proposal.corrects}, isn't in the Brain`);
+      }
+      return queue(order, run, proposal);
+    },
+
+    async commitApproved(item, approval) {
+      await brain.commit(await pagesFor(item, approval));
+    },
+
+    async closeDossierOf(order, outcome) {
+      if (order.dossier === undefined) return;
+      try {
+        const page = await brain.read(order.dossier);
+        if (page === undefined || isDossierClosed(page)) return;
+        await brain.commit({
+          message: `Close the Dossier for "${dossierSubject(page, order.dossier)}": ${outcome}`,
+          pages: [{ path: order.dossier, content: closeDossier(page, outcome, deps.now()) }],
+        });
+      } catch (error) {
+        console.error(`Foreman could not close the Dossier ${order.dossier}`, error);
+      }
+    },
+  };
+}
+
+/** A relative path to a markdown file inside a repo, outside its .git folder. */
+export function isRepoMarkdownPath(path: unknown): path is string {
+  if (typeof path !== "string" || !path.endsWith(".md") || path.length > 200) return false;
+  return path
+    .split("/")
+    .every((segment) => /^[\w.-]+$/.test(segment) && segment !== "." && segment !== ".." && segment !== ".git");
+}
+
+/** True for a lesson about the Order's Target Repo alone: it lands as a pull request there, not in the Brain. */
+export function isRepoLesson(
+  proposal: ApprovableBrainProposal,
+): proposal is Extract<ApprovableBrainProposal, { kind: "lesson" }> {
+  return proposal.kind === "lesson" && proposal.scope === "repo";
+}
+
+/** One line saying what the owner is asked to approve. */
+function itemTitle(proposal: ApprovableBrainProposal, order: OrderView): string {
+  switch (proposal.kind) {
+    case "decision":
+      return truncate(`Approve a new decision: ${proposal.title}`, TITLE_LIMIT);
+    case "preference":
+      return truncate(`Approve a preference change: ${proposal.text}`, TITLE_LIMIT);
+    case "lesson":
+      return truncate(`Approve a lesson${proposal.scope === "repo" ? ` for ${order.targetRepo}` : ""}: ${proposal.title}`, TITLE_LIMIT);
+  }
+}
+
+/** What a Dossier is about: its Order's request, from its heading. */
+function dossierSubject(page: string, path: string): string {
+  return /^# Dossier: (.+)$/m.exec(page)?.[1]?.trim() ?? path;
+}
+
+function orderLink(order: OrderView, from: string): string {
+  return order.dossier ? `[${order.request}](${relative(from, order.dossier)})` : order.request;
+}
+
+function slug(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .slice(0, 48)
+      .replace(/^-+|-+$/g, "") || "untitled"
+  );
+}
+
+function truncate(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
+}
+
+/** A relative link from the page at `from` to the page at `to`, both Brain paths. */
+function relative(from: string, to: string): string {
+  return `${"../".repeat(from.split("/").length - 1)}${to}`;
+}
+

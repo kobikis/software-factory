@@ -1,0 +1,106 @@
+import { App, LogLevel, type BlockAction, type ButtonAction } from "@slack/bolt";
+import type { Foreman, StateStore } from "@software-factory/foreman";
+import {
+  ANSWER_ACTION,
+  ANSWER_INPUT,
+  ANSWER_MODAL,
+  APPROVE_ACTION,
+  REJECT_ACTION,
+  REJECT_BACK_TO,
+  REJECT_COMMENT,
+  REJECT_MODAL,
+  REWRITE_ACTION,
+  REWRITE_MODAL,
+  REWRITE_REQUEST,
+  REWRITE_TARGET_REPO,
+} from "./render.ts";
+import { webClientSlackApi } from "./slack-api.ts";
+import { createSlackSurface, type MessageEvent, type SlackSurface } from "./slack-surface.ts";
+
+/** Routes the Bolt events the Slack Surface understands to it. */
+export function attachSlackSurface(app: App, surface: SlackSurface): void {
+  app.event("app_mention", async ({ event }) => {
+    await surface.onAppMention(event);
+  });
+  app.message(async ({ message, context }) => {
+    // Every message subtype is a variant of this shape; the Surface ignores the ones it doesn't handle.
+    await surface.onMessage(message as MessageEvent, context.botUserId);
+  });
+  app.action<BlockAction<ButtonAction>>(
+    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION}|${REWRITE_ACTION})$`) },
+    async ({ ack, action, body }) => {
+      // Slack wants an ack within 3 s; the Foreman's answer arrives as an event.
+      await ack();
+      await surface.onButtonClick({
+        actionId: action.action_id,
+        value: action.value ?? "",
+        triggerId: body.trigger_id,
+        channel: body.channel?.id ?? body.container?.channel_id,
+        threadTs: body.message?.thread_ts ?? body.message?.ts,
+      });
+    },
+  );
+  app.view(REJECT_MODAL, async ({ ack, view }) => {
+    await ack();
+    const backTo = view.state.values[REJECT_BACK_TO]?.[REJECT_BACK_TO]?.selected_option?.value;
+    await surface.onRejectSubmitted({
+      privateMetadata: view.private_metadata,
+      comment: view.state.values[REJECT_COMMENT]?.[REJECT_COMMENT]?.value ?? "",
+      ...(backTo && { backTo }),
+    });
+  });
+  app.view(ANSWER_MODAL, async ({ ack, view }) => {
+    await ack();
+    await surface.onAnswerSubmitted({
+      privateMetadata: view.private_metadata,
+      answer: view.state.values[ANSWER_INPUT]?.[ANSWER_INPUT]?.value ?? "",
+    });
+  });
+  app.view(REWRITE_MODAL, async ({ ack, view }) => {
+    await ack();
+    await surface.onRewriteSubmitted({
+      privateMetadata: view.private_metadata,
+      request: view.state.values[REWRITE_REQUEST]?.[REWRITE_REQUEST]?.value ?? "",
+      targetRepo: view.state.values[REWRITE_TARGET_REPO]?.[REWRITE_TARGET_REPO]?.value ?? "",
+    });
+  });
+}
+
+export interface SocketModeOptions {
+  readonly foreman: Foreman;
+  /** `xoxb-…` bot token. */
+  readonly botToken: string;
+  /** `xapp-…` app-level token with `connections:write`. */
+  readonly appToken: string;
+  /** Channel id where Orders started on another Surface get their thread. */
+  readonly factoryChannel: string;
+  /** Where the Surface keeps which message shows each open Inbox item, across restarts. */
+  readonly messageStore?: StateStore;
+  /** The factory UI's address, for links such as the Settings page. */
+  readonly uiUrl?: string;
+}
+
+/** Connects the Slack Surface to Slack over Socket Mode: no public URL needed. */
+export async function startSlackSocketMode(options: SocketModeOptions): Promise<{ stop(): Promise<void> }> {
+  const app = new App({
+    token: options.botToken,
+    appToken: options.appToken,
+    socketMode: true,
+    logLevel: LogLevel.INFO,
+  });
+  const surface = createSlackSurface({
+    foreman: options.foreman,
+    slack: webClientSlackApi(app.client),
+    factoryChannel: options.factoryChannel,
+    ...(options.messageStore !== undefined && { messageStore: options.messageStore }),
+    ...(options.uiUrl !== undefined && { uiUrl: options.uiUrl }),
+  });
+  attachSlackSurface(app, surface);
+  await app.start();
+  return {
+    async stop() {
+      surface.stop();
+      await app.stop();
+    },
+  };
+}

@@ -1,0 +1,503 @@
+import {
+  type AssistantNotice,
+  type AssistantApprovalView,
+  type AssistantTaskView,
+  INBOX_CHOICE_TEXT,
+  INBOX_DECISION_LABELS,
+  INBOX_RESOLUTION,
+  isAnswerItem,
+  rejectionNeedsComment,
+  tokenCount,
+  usd,
+  type ConversationMessage,
+  type FactoryStatus,
+  type DecisionItemKind,
+  type InboxDecision,
+  type InboxItem,
+  type InboxItemKind,
+  type InboxResolution,
+  type MergeGateItem,
+  type MergeGateReturn,
+  type OrderPhase,
+  type OrderView,
+  type Settings,
+  type Surface,
+} from "@software-factory/foreman";
+import type { SlackBlock, SlackModal } from "./slack-api.ts";
+
+/** Slack mrkdwn treats these three characters as control characters. */
+export function escapeMrkdwn(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Undoes the escaping Slack applies to the text of incoming messages. */
+export function unescapeMrkdwn(text: string): string {
+  return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
+export function renderOrderStarted(order: OrderView): string {
+  return `Order started: *${escapeMrkdwn(order.request)}* on \`${escapeMrkdwn(order.targetRepo)}\`. Phase: ${order.phase}.`;
+}
+
+export function renderStatus(status: FactoryStatus): string {
+  const inbox = `*Inbox:* ${status.inboxCount} ${status.inboxCount === 1 ? "item" : "items"} waiting on you`;
+  if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
+  const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
+    `*${phaseLabel(phase)}* (${orders.length})`,
+    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (\`${escapeMrkdwn(order.targetRepo)}\`)`),
+  ]);
+  return ["*Open Orders*", ...phases, inbox].join("\n");
+}
+
+/** "SpecGate" reads as "Spec Gate". */
+function phaseLabel(phase: OrderPhase): string {
+  return phase.replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+
+export function renderRefusal(error: string): string {
+  return `Couldn't start that Order: ${escapeMrkdwn(error)}\nMention me with a request and \`repo:owner/name\`.`;
+}
+
+export function renderAnswerRefusal(error: string): string {
+  return `Couldn't take that answer: ${escapeMrkdwn(error)}`;
+}
+
+export function renderAbandonRefusal(error: string): string {
+  return `Couldn't abandon: ${escapeMrkdwn(error)}`;
+}
+
+export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
+
+export function renderAssistantRefusal(error: string): string {
+  return `Couldn't ask the Assistant: ${escapeMrkdwn(error)}\nMention me with \`ask\` and what you want to know.`;
+}
+
+/** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
+export function renderAssistantTaskEnded(task: AssistantTaskView): string {
+  if (task.status === "Failed") return `The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`;
+  const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
+  return task.cost ? `${answer}\n_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_` : answer;
+}
+
+/** The Assistant's digest or urgent news, as it reads in the factory channel. */
+export function renderAssistantNotice(notice: AssistantNotice): string {
+  const text = escapeMrkdwn(notice.text);
+  return notice.kind === "Digest" ? `*Assistant digest*\n${text}` : `:rotating_light: *Assistant:* ${text}`;
+}
+
+export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";
+
+export const CAP_OUTSIDE_THREAD = "To set an Order's cap, mention me with `cap $<amount>` in that Order's thread.";
+
+export function renderCapSet(capUsd: number): string {
+  return `This Order's cap is now ${usd(capUsd)}.`;
+}
+
+export function renderCapRefusal(error: string): string {
+  return `Couldn't set the cap: ${escapeMrkdwn(error)}`;
+}
+
+/** The current Settings, read-only: they are changed in the UI (ADR-0005). */
+export function renderSettings(settings: Settings, uiUrl?: string): string {
+  const hours = settings.codingHours;
+  const where = uiUrl === undefined ? "`/settings` in the factory UI" : `<${uiUrl.replace(/\/$/, "")}/settings|Settings in the factory UI>`;
+  return [
+    "*Settings*",
+    `Run budget: ${usd(settings.runBudgetUsd)}`,
+    `Order cap: ${usd(settings.orderCapUsd)}`,
+    `Monthly ceiling: ${usd(settings.monthlyCeilingUsd)}`,
+    `Run limit: ${settings.maxConcurrentRuns}`,
+    `Open Orders per Target Repo: ${settings.maxOpenOrdersPerRepo}`,
+    `Models: ${Object.entries(settings.models)
+      .map(([role, model]) => `${role} ${escapeMrkdwn(model)}`)
+      .join(", ")}`,
+    `Coding Hours: ${hours.days.join(", ")} ${hours.start}–${hours.end} (${escapeMrkdwn(hours.timeZone)})`,
+    `Change them in ${where}.`,
+  ].join("\n");
+}
+
+const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
+
+/** One conversation message as it reads in the Order's thread. */
+export function renderMessage(message: ConversationMessage): string {
+  const text = escapeMrkdwn(message.text);
+  if (message.round) {
+    return [
+      `*Grilling round ${message.round.number}*`,
+      ...(text === "" ? [] : [text]),
+      ...message.round.questions.flatMap((question) => [
+        `*${question.number}.* ${escapeMrkdwn(question.question)}`,
+        ...(question.recommendedAnswer === undefined
+          ? []
+          : [`      _Recommended:_ ${escapeMrkdwn(question.recommendedAnswer)}`]),
+      ]),
+      "_Reply in this thread to answer, e.g. “1 yes, 2 no”._",
+    ].join("\n");
+  }
+  switch (message.author) {
+    case "PM":
+      return `*PM:* ${text}`;
+    case "Owner":
+      return message.from ? `*Owner (via ${SURFACE_LABELS[message.from]}):* ${text}` : `*Owner:* ${text}`;
+    case "Factory":
+      return text;
+  }
+}
+
+/** The action ids of the buttons on an open Inbox item. */
+export const APPROVE_ACTION = "inbox_approve";
+export const REJECT_ACTION = "inbox_reject";
+export const ANSWER_ACTION = "inbox_answer";
+/** The callback id of the modal that takes the answer to a Question. */
+export const ANSWER_MODAL = "inbox_answer";
+/** The block and action id of the answer field in the answer modal. */
+export const ANSWER_INPUT = "answer";
+/** The button on an Order suggestion that opens the rewrite modal, and that modal's callback id. */
+export const REWRITE_ACTION = "inbox_rewrite";
+export const REWRITE_MODAL = "inbox_rewrite";
+/** The block and action ids of the rewrite modal's request and Target Repo fields. */
+export const REWRITE_REQUEST = "request";
+export const REWRITE_TARGET_REPO = "target_repo";
+/** The callback id of the modal that asks for a rejection's comment. */
+export const REJECT_MODAL = "inbox_reject";
+/** The block and action id of the comment field in the reject modal. */
+export const REJECT_COMMENT = "comment";
+/** The block and action id of the merge Gate reject modal's choice: back to Building or to Grilling. */
+export const REJECT_BACK_TO = "back_to";
+
+/** Slack caps a section's text at 3000 characters. */
+const SECTION_LIMIT = 2900;
+
+function truncate(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
+}
+
+function section(text: string): SlackBlock {
+  return { type: "section", text: { type: "mrkdwn", text } };
+}
+
+
+/** The headline every Slack message about an Inbox item starts with. */
+function inboxHeadline(item: InboxItem): string {
+  switch (item.kind) {
+    case "SpecGate":
+      return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
+    case "BrainChange":
+    case "Question":
+    case "SeamCheck":
+    case "VerifyingEscalation":
+    case "VerifierFailed":
+    case "Onboarding":
+    case "OrderCap":
+    case "MonthlyCeiling":
+    case "CredentialRequest":
+    case "FailedTicket":
+    case "MergeGate":
+    case "PlanLimit":
+    case "AssistantAction":
+    case "OrderSuggestion":
+      return `*Inbox:* ${escapeMrkdwn(item.title)}`;
+  }
+}
+
+function inboxDetail(item: InboxItem): string {
+  switch (item.kind) {
+    case "SpecGate":
+      return escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT));
+    case "Onboarding": {
+      const lead = item.pullRequest
+        ? `<${item.pullRequest.url}|PR #${escapeMrkdwn(item.pullRequest.number)}> adds the skills config, the sandbox image definition, the agent map and the Run Recipe. Approving merges it.`
+        : "The Onboarding Run found nothing to change. Approving records the repo as onboarded.";
+      return truncate(item.summary === "" ? lead : `${lead}\n\n${escapeMrkdwn(item.summary)}`, SECTION_LIMIT);
+    }
+    case "BrainChange": {
+      const { proposal, proposedBy } = item;
+      const repoLesson = proposal.kind === "lesson" && proposal.scope === "repo";
+      const destination = repoLesson
+        ? `the Target Repo: approving opens a pull request adding it to ${proposal.path ? `\`${escapeMrkdwn(proposal.path)}\`` : "its agent instructions"}`
+        : "the Brain";
+      const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
+      if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
+      lines.push("", escapeMrkdwn(proposal.text));
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
+    case "OrderCap":
+      return `Cost ${usd(item.costUsd)} of its ${usd(item.capUsd)} cap.`;
+    case "MonthlyCeiling":
+      return `Cost ${usd(item.costUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
+    case "PlanLimit":
+      return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.`;
+    case "Question":
+    case "SeamCheck": {
+      const lines = [
+        ...(item.preamble === undefined ? [] : [escapeMrkdwn(item.preamble)]),
+        ...item.questions.flatMap((question, index) => [
+          `*${index + 1}.* ${escapeMrkdwn(question.question)}`,
+          ...(question.recommendedAnswer === undefined ? [] : [`      _Recommended:_ ${escapeMrkdwn(question.recommendedAnswer)}`]),
+        ]),
+      ];
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
+    case "VerifyingEscalation":
+      return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. Its fix Tickets are filed but not built.`;
+    case "VerifierFailed":
+      return truncate(
+        `The Verifier couldn't judge Verifying round ${item.round} (${item.attempts} failed attempts): ${escapeMrkdwn(item.reason)}`,
+        SECTION_LIMIT,
+      );
+    case "CredentialRequest": {
+      const names = item.secrets.map((name) => `\`${escapeMrkdwn(name)}\``).join(", ");
+      const lead = `The Run asks for the production values of ${names} from ${escapeMrkdwn(item.targetRepo)}'s secret store. Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.`;
+      return truncate(`${lead}\n\n*Why:* ${escapeMrkdwn(item.reason)}`, SECTION_LIMIT);
+    }
+    case "FailedTicket": {
+      const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
+    case "MergeGate":
+      return truncate(mergeGateDetail(item), SECTION_LIMIT);
+    case "AssistantAction": {
+      const { kind, target, body } = item.action;
+      const lead = `_The Assistant would ${kind} this (${escapeMrkdwn(target)}). Nothing happens unless you approve._`;
+      return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
+    }
+    case "OrderSuggestion": {
+      const { request, targetRepo, reason } = item.suggestion;
+      return truncate(
+        [
+          `*Request:* ${escapeMrkdwn(request)}`,
+          `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`,
+          ...(reason === "" ? [] : [`*Why:* ${escapeMrkdwn(reason)}`]),
+          "_No Order starts unless you approve. Only the request and the Target Repo reach the factory._",
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
+    }
+  }
+}
+
+/** A link in mrkdwn, or the bare text when there is no address. */
+function link(url: string | undefined, text: string): string {
+  return url ? `<${url}|${escapeMrkdwn(text)}>` : escapeMrkdwn(text);
+}
+
+function evidenceCount(files: readonly unknown[] | undefined): string {
+  const count = files?.length ?? 0;
+  return count === 0 ? "" : ` (${count} evidence file${count === 1 ? "" : "s"})`;
+}
+
+function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
+  return (holdout.files?.length ?? 0) > 0 || holdout.results.some((result) => (result.files?.length ?? 0) > 0);
+}
+
+/** The merge Gate as the owner decides it: the PR, its Checks, the Holdout evidence and the Cost. */
+function mergeGateDetail(item: MergeGateItem): string {
+  const { pullRequest, checks, holdout, cost } = item;
+  return [
+    `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+    checks.length === 0
+      ? "*Checks:* none on this repo."
+      : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
+    `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.`,
+    ...(holdout.boot
+      ? [`*${holdout.boot.passed ? "Booted" : "Didn't boot"}* from the Run Recipe: ${escapeMrkdwn(holdout.boot.evidence)}`]
+      : []),
+    ...holdout.results.map(
+      (result) =>
+        `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}${evidenceCount(result.files)}`,
+    ),
+    ...(hasEvidenceFiles(holdout) ? ["Evidence files open from the merge Gate in the factory's Inbox."] : []),
+    `*Cost:* ${usd(cost.estimatedUsd)} estimated.`,
+  ].join("\n");
+}
+
+/** What the owner can do about an open item, and the buttons to do it. */
+function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & { type: "actions" } } {
+  const button = (action_id: string, text: string, style?: "primary" | "danger") =>
+    ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text } }) as const;
+  const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
+  const prompt = INBOX_CHOICE_TEXT[item.kind];
+  if (isAnswerItem(item)) return { prompt, buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
+  const labels = INBOX_DECISION_LABELS[item.kind];
+  if (INBOX_RESOLUTION[item.kind] === "suggestion") {
+    return {
+      prompt,
+      buttons: actions(
+        button(APPROVE_ACTION, labels.approve, "primary"),
+        button(REWRITE_ACTION, "Rewrite…"),
+        button(REJECT_ACTION, labels.reject, "danger"),
+      ),
+    };
+  }
+  return {
+    prompt,
+    buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject, "danger")),
+  };
+}
+
+/** An open Inbox item, with the buttons that resolve it. */
+export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackBlock[] } {
+  const headline = inboxHeadline(item);
+  const { prompt, buttons } = inboxActions(item);
+  return {
+    text: `${headline}\n${prompt}`,
+    blocks: [section(headline), section(inboxDetail(item)), section(`_${prompt}_`), buttons],
+  };
+}
+
+/** A resolved Inbox item: its buttons give way to how it ended. */
+export function renderResolvedInboxItem(item: InboxItem & { resolution: InboxResolution }): { text: string; blocks: SlackBlock[] } {
+  const headline = inboxHeadline(item);
+  const outcome = renderResolution(item.kind, item.resolution);
+  return { text: `${headline}\n${outcome}`, blocks: [section(headline), section(outcome)] };
+}
+
+/** How each kind of item reads once the owner chose: "Approved", "Continued", … */
+const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: string; readonly Rejected: string }>> = {
+  SpecGate: { Approved: "Approved", Rejected: "Rejected" },
+  Onboarding: { Approved: "Approved", Rejected: "Rejected" },
+  BrainChange: { Approved: "Approved", Rejected: "Rejected" },
+  OrderCap: { Approved: "Continued", Rejected: "Stopped" },
+  MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
+  VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
+  VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
+  CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
+  FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
+  PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
+  MergeGate: { Approved: "Merged", Rejected: "Rejected" },
+  AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
+  OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
+};
+
+function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {
+  const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;
+  switch (outcome) {
+    case "Approved":
+      return `*${kind === "Question" || kind === "SeamCheck" ? "Approved" : OUTCOME_WORDS[kind].Approved}* ${via}.`;
+    case "Rejected": {
+      const rejected = kind === "Question" || kind === "SeamCheck" ? "Rejected" : OUTCOME_WORDS[kind].Rejected;
+      const word = backTo === undefined ? rejected : `${rejected}, back to ${backTo},`;
+      return comment ? `*${word}* ${via}: ${escapeMrkdwn(comment)}` : `*${word}* ${via}.`;
+    }
+    case "Answered":
+      return `*Answered* ${via}: ${escapeMrkdwn(comment ?? "")}`;
+    case "Withdrawn":
+      return `*Withdrawn:* ${comment ? escapeMrkdwn(comment) : "the Order was abandoned."}`;
+  }
+}
+
+/** Where a reject modal came from, so the Surface can answer in the same thread. */
+export interface RejectContext {
+  readonly itemId: string;
+  readonly channel?: string;
+  readonly threadTs?: string;
+}
+
+/**
+ * Asks for the comment that a rejection needs. Taking over a failed Ticket
+ * is a rejection too, where the comment is an optional note for the Ticket.
+ */
+export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): SlackModal {
+  const takeOver = kind === "FailedTicket";
+  const option = (value: MergeGateReturn, text: string) => ({ value, text: { type: "plain_text" as const, text } });
+  const action = takeOver ? "Take over" : "Reject";
+  return {
+    type: "modal",
+    callback_id: REJECT_MODAL,
+    private_metadata: JSON.stringify(context),
+    title: { type: "plain_text", text: action },
+    submit: { type: "plain_text", text: action },
+    close: { type: "plain_text", text: "Cancel" },
+    blocks: [
+      {
+        type: "input",
+        block_id: REJECT_COMMENT,
+        ...(takeOver && { optional: true }),
+        label: { type: "plain_text", text: takeOver ? "A note for the Ticket (optional)" : "What should change?" },
+        element: { type: "plain_text_input", action_id: REJECT_COMMENT, multiline: true },
+      },
+      ...(kind === "MergeGate"
+        ? [
+            {
+              type: "input" as const,
+              block_id: REJECT_BACK_TO,
+              label: { type: "plain_text" as const, text: "Where should the Order go?" },
+              element: {
+                type: "radio_buttons" as const,
+                action_id: REJECT_BACK_TO,
+                options: [
+                  option("Building", "Back to Building: your comment becomes Tickets"),
+                  option("Grilling", "Back to Grilling: the spec was wrong"),
+                ],
+              },
+            },
+          ]
+        : []),
+    ],
+  };
+}
+
+/**
+ * Holds an Order suggestion's request and Target Repo for the owner to
+ * rewrite. Submitting starts the Order with what the fields hold.
+ */
+export function rewriteModal(context: RejectContext, suggestion: { readonly request: string; readonly targetRepo?: string }): SlackModal {
+  const field = (id: string, label: string, initial: string | undefined, multiline: boolean) => ({
+    type: "input" as const,
+    block_id: id,
+    label: { type: "plain_text" as const, text: label },
+    element: {
+      type: "plain_text_input" as const,
+      action_id: id,
+      multiline,
+      // Slack caps an input's initial value at 3000 characters.
+      ...(initial !== undefined && initial !== "" && { initial_value: truncate(initial, 3000) }),
+    },
+  });
+  return {
+    type: "modal",
+    callback_id: REWRITE_MODAL,
+    private_metadata: JSON.stringify(context),
+    title: { type: "plain_text", text: "Rewrite the Order" },
+    submit: { type: "plain_text", text: "Start Order" },
+    close: { type: "plain_text", text: "Cancel" },
+    blocks: [
+      field(REWRITE_REQUEST, "Request", suggestion.request, true),
+      field(REWRITE_TARGET_REPO, "Target Repo (owner/name)", suggestion.targetRepo, false),
+    ],
+  };
+}
+
+/** What came of an approved Assistant action, as it reads in the Task's thread. */
+export function renderAssistantApprovalSettled(approval: AssistantApprovalView): string {
+  const what = escapeMrkdwn(approval.summary);
+  const detail = approval.detail ? ` ${escapeMrkdwn(approval.detail)}` : "";
+  return approval.status === "Done" ? `*Assistant:* Done: ${what}.${detail}` : `*Assistant:* Couldn't do it: ${what}.${detail}`;
+}
+
+/** Where an answer modal came from, so the Surface can answer in the same thread. */
+export type AnswerContext = RejectContext;
+
+/** Asks for the owner's answer to a Question. */
+export function answerModal(context: AnswerContext): SlackModal {
+  return {
+    type: "modal",
+    callback_id: ANSWER_MODAL,
+    private_metadata: JSON.stringify(context),
+    title: { type: "plain_text", text: "Answer" },
+    submit: { type: "plain_text", text: "Answer" },
+    close: { type: "plain_text", text: "Cancel" },
+    blocks: [
+      {
+        type: "input",
+        block_id: ANSWER_INPUT,
+        label: { type: "plain_text", text: "Your answer" },
+        element: { type: "plain_text_input", action_id: ANSWER_INPUT, multiline: true },
+      },
+    ],
+  };
+}
+
+export function renderDecisionRefusal(decision: InboxDecision, error: string): string {
+  return `Couldn't ${decision}: ${escapeMrkdwn(error)}`;
+}

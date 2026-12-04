@@ -1,0 +1,69 @@
+/**
+ * One `claude --print` invocation inside a sandbox: the boundary between the
+ * runner and Sandcastle. The real one is `sandcastleSandbox`; tests stand in a
+ * scripted one, so default tests need no Docker and spend no tokens.
+ */
+export interface Sandbox {
+  /** Resolves when the agent process exits; rejects when Sandcastle fails the invocation. */
+  invoke(invocation: SandboxInvocation): Promise<SandboxResult>;
+}
+
+export interface SandboxInvocation {
+  /** The Target Repo, as `owner/name`, whose clone the sandbox works in. */
+  readonly targetRepo: string;
+  /** The named branch the agent's commits land on. */
+  readonly branch: string;
+  /** Where `branch` starts if it doesn't exist yet, e.g. the Order's Integration Branch. Default: the clone's HEAD. */
+  readonly baseBranch?: string;
+  readonly model: string;
+  /** Sent to Claude Code verbatim, so a leading slash command is expanded as a skill. */
+  readonly prompt: string;
+  /** Appended to Claude Code's system prompt: how to ask the owner and how to say it's done. */
+  readonly appendSystemPrompt: string;
+  /**
+   * Environment variables for this one agent process: the Run's secrets.
+   * Passed at run time only; never written to the repo or baked into an image.
+   */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Claude Code stops the turn once its estimate reaches this many dollars (`--max-budget-usd`). */
+  readonly maxBudgetUsd?: number;
+  /** The agent may read the clone but not edit it or commit, e.g. a Reviewer. */
+  readonly readOnly?: boolean;
+  /** Globs of the only files the agent's commits may change; the sandbox then reports `changedFiles`. */
+  readonly editablePaths?: readonly string[];
+  /**
+   * The host folder where the agent keeps evidence files, e.g. a Verifier's
+   * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.
+   */
+  readonly evidenceDir?: string;
+  /** Continue this captured Claude Code session instead of starting a new one. */
+  readonly resumeSession?: string;
+  /** Aborting kills the agent process. */
+  readonly signal: AbortSignal;
+  /** Every stream event, as Sandcastle's `onAgentStreamEvent` delivers them. */
+  readonly onStreamEvent: (event: AgentStreamEvent) => void;
+}
+
+/** The subset of Sandcastle's `AgentStreamEvent` the runner reads. */
+export type AgentStreamEvent =
+  | { readonly type: "text"; readonly message: string }
+  | { readonly type: "toolCall"; readonly name: string; readonly formattedArgs: string }
+  | { readonly type: "raw"; readonly line: string };
+
+export interface SandboxResult {
+  readonly branch: string;
+  /** Commits the invocation made, oldest first, by sha. */
+  readonly commits: readonly string[];
+  /** Every file those commits changed, relative to the repo root, when the invocation had `editablePaths`. */
+  readonly changedFiles?: readonly string[];
+  /** The captured Claude Code session, if Sandcastle reported it. */
+  readonly sessionId?: string;
+}
+
+/**
+ * The sandbox refused to start the invocation for a reason a retry can't fix,
+ * e.g. an unsafe Target Repo clone. The runner fails the Run without a retry.
+ */
+export class SandboxRefused extends Error {
+  override readonly name = "SandboxRefused";
+}

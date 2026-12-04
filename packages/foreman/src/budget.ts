@@ -1,0 +1,312 @@
+import type { ForemanContext } from "./context.ts";
+import type { AssistantTaskView } from "./assistant-tasks.ts";
+import type { CommandResult, SetOrderCap, UpdateSettings } from "./commands.ts";
+import { CostLedger, costSince, monthOf, NO_COST, type CostReport, type SpendEntry } from "./costs.ts";
+import type {
+  InboxDecision,
+  InboxResolution,
+  MonthlyCeilingItem,
+  OrderCapItem,
+} from "./inbox.ts";
+import type { OrderView, RunView, Surface } from "./orders.ts";
+import type { Cost } from "./ports/agent-runner.ts";
+import { applySettings, isPositiveAmount, mergeSettingsChanges, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
+import { usd } from "./text.ts";
+
+/** What the budget needs from the Foreman that hosts it. */
+export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
+  /** The Foreman\'s clock, as a Date. */
+  clock(): Date;
+  order(orderId: string): OrderView | undefined;
+  stopRun(runId: string): Promise<void>;
+  failRun(runId: string, reason: string): Promise<void>;
+  abandon(order: OrderView, from: Surface): Promise<void>;
+  /** Dispatches every Order's Frontier that may start Runs. */
+  reconcile(): Promise<void>;
+  /** Why no new Run may start anywhere now (Coding Hours, the plan limit), or undefined when they may. */
+  newRunsWait(): string | undefined;
+  /** The Settings changed. */
+  settingsChanged(): void;
+}
+
+
+function isOpen(order: OrderView): boolean {
+  return order.phase !== "Closed" && order.phase !== "Abandoned";
+}
+
+/**
+ * Everything about spend: the Settings, the Cost ledger and the three limits
+ * that act on it. A Run stops at its budget. An Order goes on hold at its cap until
+ * the owner continues or stops it. New Runs pause at the monthly ceiling.
+ * While an Order may not start Runs, the Runs it would start are held, and
+ * they start when it may again.
+ */
+export function createBudget(host: BudgetHost, initial: Settings) {
+  let settings = initial;
+  /** What the owner changed on the Settings screen, over `initial`, so the changes outlive a restart. */
+  let ownerChanges: SettingsChange = {};
+  const ledger = new CostLedger();
+  /** Run starts waiting for their Order to be allowed to start Runs, by Order, oldest first. */
+  const held = new Map<string, (() => Promise<void>)[]>();
+
+  function at(): string {
+    return host.now();
+  }
+
+  /** The month the owner chose to continue past the monthly ceiling, if they did. */
+  let continuedMonth: string | undefined;
+  /** The month and ceiling the owner was last asked about, so they are asked once per ceiling per month. */
+  let asked: { readonly month: string; readonly ceilingUsd: number } | undefined;
+
+  function report(): CostReport {
+    return ledger.report(host.clock(), newRunsPaused());
+  }
+
+  /** True while the month's Cost is at the monthly ceiling and the owner hasn't continued past it this month. */
+  function newRunsPaused(): boolean {
+    const now = host.clock();
+    return ledger.monthUsd(now) >= settings.monthlyCeilingUsd && continuedMonth !== monthOf(now);
+  }
+
+  function mayStartRuns(orderId: string): boolean {
+    return !newRunsPaused() && !host.order(orderId)?.hold && host.newRunsWait() === undefined;
+  }
+
+  function openCeilingItem(): MonthlyCeilingItem | undefined {
+    return host.inbox().find((item): item is MonthlyCeilingItem => item.kind === "MonthlyCeiling");
+  }
+
+  /**
+   * Asks the owner whether to continue once new Runs pause at the monthly
+   * ceiling. When a Settings change lifts the pause (`from` says where), the
+   * question is withdrawn.
+   */
+  async function checkCeiling(from?: Surface): Promise<void> {
+    const now = host.clock();
+    const month = monthOf(now);
+    const open = openCeilingItem();
+    if (!newRunsPaused()) {
+      if (open && from) await host.closeInboxItem(open, { outcome: "Withdrawn", from, comment: "The monthly ceiling was raised." });
+      return;
+    }
+    if (open || (asked?.month === month && asked.ceilingUsd === settings.monthlyCeilingUsd)) return;
+    asked = { month, ceilingUsd: settings.monthlyCeilingUsd };
+    await host.openInboxItem({
+      kind: "MonthlyCeiling",
+      title: `New Runs are paused at the ${usd(settings.monthlyCeilingUsd)} monthly ceiling. Continue this month?`,
+      month,
+      costUsd: ledger.monthUsd(now),
+      ceilingUsd: settings.monthlyCeilingUsd,
+    });
+  }
+
+  /** Tells every Surface whether new Runs may start, when that changed without new spend. */
+  async function reportPauseChange(wasPaused: boolean): Promise<void> {
+    if (newRunsPaused() !== wasPaused) await host.emit({ type: "CostUpdated", at: at(), report: report() });
+  }
+
+  function openCapItem(orderId: string): OrderCapItem | undefined {
+    return host.inbox().find((item): item is OrderCapItem => item.kind === "OrderCap" && item.orderId === orderId);
+  }
+
+  /** Puts the Order on hold if its Cost has reached its cap, and asks the owner whether to continue. */
+  async function checkOrderCap(orderId: string): Promise<void> {
+    const order = host.order(orderId);
+    // A plan-limit hold gives way to the cap, which only the owner can lift.
+    if (!order || order.hold?.reason === "OrderCap" || !isOpen(order)) return;
+    const costUsd = order.cost.total.estimatedUsd;
+    if (costUsd < order.costCapUsd) return;
+    const held = host.save({ ...order, hold: { reason: "OrderCap", since: order.hold?.since ?? at() } });
+    await host.emit({ type: "OrderHeld", at: at(), order: held });
+    await host.openInboxItem({
+      kind: "OrderCap",
+      orderId,
+      title: `Continue past the ${usd(order.costCapUsd)} cap? ${order.request}`,
+      costUsd,
+      capUsd: order.costCapUsd,
+    });
+  }
+
+  /** The Order may start Runs again: its cap item is resolved, and the Runs it held start. */
+  async function releaseOrder(orderId: string, resolution: Omit<InboxResolution, "at">): Promise<void> {
+    const item = openCapItem(orderId);
+    if (item) await host.closeInboxItem(item, resolution);
+    const { hold: _hold, ...order } = host.order(orderId)!;
+    const resumed = host.save(order);
+    await host.emit({ type: "OrderReleased", at: at(), order: resumed });
+    await releaseHeld();
+  }
+
+  /** Starts the Runs that were held, for every Order that may start Runs now, then dispatches Frontiers. */
+  async function releaseHeld(): Promise<void> {
+    for (const [orderId, starts] of [...held]) {
+      if (!mayStartRuns(orderId)) continue;
+      held.delete(orderId);
+      for (const start of starts) await start();
+    }
+    await host.reconcile();
+  }
+
+  function heldNotice(order: OrderView): string {
+    if (order.hold?.reason === "OrderCap") {
+      return `The Order is on hold at its ${usd(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
+    }
+    const wait = host.newRunsWait();
+    if (wait !== undefined) return wait;
+    return `New Runs are paused at the ${usd(settings.monthlyCeilingUsd)} monthly ceiling, so the Order's next Run waits.`;
+  }
+
+  return {
+    settings(): Settings {
+      return settings;
+    },
+
+    /** What to keep across a restart: the owner's Settings, the spend, and what the owner said at the monthly ceiling. */
+    snapshot(): BudgetState {
+      return {
+        ownerSettings: ownerChanges,
+        spend: ledger.entries(),
+        ...(continuedMonth !== undefined && { continuedMonth }),
+        ...(asked !== undefined && { asked }),
+      };
+    },
+
+    /** Picks up where the factory left off before a restart. Owner Settings that no longer apply are dropped. */
+    restore(state: BudgetState): void {
+      const applied = applySettings(initial, state.ownerSettings);
+      if ("settings" in applied) {
+        settings = applied.settings;
+        ownerChanges = state.ownerSettings;
+      } else {
+        console.error(`Foreman dropped the owner's saved Settings: ${applied.error}`);
+      }
+      ledger.load(state.spend);
+      continuedMonth = state.continuedMonth;
+      asked = state.asked;
+    },
+
+    /** What a new Run of this kind runs on, and may spend. */
+    runLimits(kind: ModelRole): { model: string; budgetUsd: number } {
+      return { model: settings.models[kind], budgetUsd: settings.runBudgetUsd };
+    },
+
+    report,
+    mayStartRuns,
+    releaseHeld,
+
+    /** Starts a Run for the Order now, or holds it until the Order may start Runs again, and tells the owner. */
+    async startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void> {
+      if (mayStartRuns(order.id)) {
+        await start();
+        return;
+      }
+      held.set(order.id, [...(held.get(order.id) ?? []), start]);
+      const current = host.order(order.id)!;
+      await host.post(current, { author: "Factory", text: heldNotice(current) });
+    },
+
+    /** The Order is gone for good: nothing it held will start. */
+    forget(orderId: string): void {
+      held.delete(orderId);
+    },
+
+    /**
+     * A Run reported its Cost so far: what it added counts toward its Ticket,
+     * its Order and the factory's totals. A Run that reached its budget stops,
+     * and an Order that reached its cap goes on hold.
+     */
+    async onRunCost(order: OrderView, run: RunView, cost: Cost): Promise<void> {
+      ledger.record(host.clock(), "factory", costSince(run.cost ?? NO_COST, cost));
+      const updated = host.save({
+        ...order,
+        runs: order.runs.map((candidate) => (candidate.id === run.id ? { ...candidate, cost } : candidate)),
+      });
+      await host.emit({ type: "CostUpdated", at: at(), report: report(), order: updated, runId: run.id });
+      if (cost.estimatedUsd >= settings.runBudgetUsd) {
+        try {
+          await host.stopRun(run.id);
+        } catch (error) {
+          console.error(`Foreman could not stop Run ${run.id} at its budget`, error);
+        }
+        await host.failRun(run.id, `It reached its per-Run budget of ${usd(settings.runBudgetUsd)}.`);
+      }
+      await checkOrderCap(order.id);
+      await checkCeiling();
+    },
+
+    /** An Assistant Task reported its Cost so far: what it added counts toward the Assistant's totals. */
+    async onAssistantCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void> {
+      ledger.record(host.clock(), "assistant", costSince(before ?? NO_COST, task.cost));
+      await host.emit({ type: "CostUpdated", at: at(), report: report(), assistantTask: task });
+      await checkCeiling();
+    },
+
+    async setOrderCap(command: SetOrderCap): Promise<CommandResult<SetOrderCap>> {
+      const order = typeof command.orderId === "string" ? host.order(command.orderId) : undefined;
+      if (!order) return { ok: false, error: "There is no such Order." };
+      if (!isOpen(order)) return { ok: false, error: "That Order is no longer open." };
+      if (!isPositiveAmount(command.capUsd)) return { ok: false, error: "An Order's cap must be a positive dollar amount." };
+
+      const changed = host.save({ ...order, costCapUsd: command.capUsd });
+      await host.emit({ type: "OrderCapChanged", at: at(), order: changed });
+      if (changed.hold?.reason === "OrderCap" && changed.cost.total.estimatedUsd < changed.costCapUsd) {
+        await releaseOrder(order.id, { outcome: "Withdrawn", from: command.from, comment: "The Order's cap was raised." });
+      } else {
+        await checkOrderCap(order.id);
+      }
+      return { ok: true, orderId: order.id };
+    },
+
+    async updateSettings(command: UpdateSettings): Promise<CommandResult<UpdateSettings>> {
+      const applied = applySettings(settings, command.settings);
+      if ("error" in applied) return { ok: false, error: applied.error };
+      const wasPaused = newRunsPaused();
+      settings = applied.settings;
+      ownerChanges = mergeSettingsChanges(ownerChanges, command.settings as SettingsChange);
+      host.settingsChanged();
+      await host.emit({ type: "SettingsChanged", at: at(), settings });
+      await reportPauseChange(wasPaused);
+      await checkCeiling(command.from);
+      await releaseHeld();
+      return { ok: true };
+    },
+
+    /**
+     * The owner's decision on a cap item. At an Order's cap: continue with a
+     * higher cap, or stop the Order. At the monthly ceiling: continue this
+     * month, or stay paused.
+     */
+    async resolve(item: OrderCapItem | MonthlyCeilingItem, decision: InboxDecision, from: Surface): Promise<void> {
+      if (item.kind === "MonthlyCeiling") {
+        const wasPaused = newRunsPaused();
+        if (decision === "approve") continuedMonth = item.month;
+        await host.closeInboxItem(item, { outcome: decision === "approve" ? "Approved" : "Rejected", from });
+        await reportPauseChange(wasPaused);
+        await releaseHeld();
+        return;
+      }
+      const order = host.order(item.orderId)!;
+      if (decision === "approve") {
+        const raised = host.save({
+          ...order,
+          costCapUsd: Math.max(order.costCapUsd, order.cost.total.estimatedUsd) + settings.orderCapUsd,
+        });
+        await host.emit({ type: "OrderCapChanged", at: at(), order: raised });
+        await releaseOrder(order.id, { outcome: "Approved", from });
+        return;
+      }
+      await host.closeInboxItem(item, { outcome: "Rejected", from });
+      await host.abandon(order, from);
+    },
+  };
+}
+
+export type Budget = ReturnType<typeof createBudget>;
+
+/** The budget's part of the factory's checkpoint. */
+export interface BudgetState {
+  readonly ownerSettings: SettingsChange;
+  readonly spend: readonly SpendEntry[];
+  readonly continuedMonth?: string;
+  readonly asked?: { readonly month: string; readonly ceilingUsd: number };
+}

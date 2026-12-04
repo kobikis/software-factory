@@ -1,0 +1,158 @@
+import { randomUUID } from "node:crypto";
+import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
+import type { CommandResult, StartAssistantTask } from "./commands.ts";
+import type { ForemanEvent } from "./events.ts";
+import type { SlackThread, Surface } from "./orders.ts";
+import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
+import { errorText } from "./text.ts";
+
+export type AssistantTaskStatus = "Working" | "Done" | "Failed";
+
+/** What every Surface sees of an Assistant Task. Plain JSON so it can cross the wire. */
+export interface AssistantTaskView {
+  readonly id: string;
+  /** The owner's request, in their words. */
+  readonly text: string;
+  /** The Surface the owner asked on. */
+  readonly from: Surface;
+  /** Set when the Task was asked in Slack: the thread its answer goes to. */
+  readonly slackThread?: SlackThread;
+  readonly status: AssistantTaskStatus;
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly startedAt: string;
+  readonly endedAt?: string;
+  /** The Assistant's answer, once the Task is done. */
+  readonly result?: string;
+  /** Why the Task failed. */
+  readonly failure?: string;
+  /** The Task's tokens and cost estimate so far, once the Assistant has reported any. */
+  readonly cost?: Cost;
+  /** What the Task proposed for the owner's approval, oldest first, once it proposed anything. */
+  readonly approvals?: readonly AssistantApprovalView[];
+}
+
+/** What Assistant Tasks need from the Foreman that hosts them. */
+export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "startOrder"> {
+  readonly assistant: AssistantPort;
+  now(): string;
+  emit(event: ForemanEvent): Promise<void>;
+  /** Runs work one at a time with the Foreman's commands and Run events. */
+  serially(task: () => Promise<void>): Promise<void>;
+  /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
+  onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
+}
+
+function isSlackThread(value: unknown): value is SlackThread {
+  if (typeof value !== "object" || value === null) return false;
+  const { channel, threadTs } = value as Record<string, unknown>;
+  return typeof channel === "string" && channel !== "" && typeof threadTs === "string" && threadTs !== "";
+}
+
+/**
+ * The owner's Assistant Tasks, as the factory tracks them. The Assistant
+ * itself lives in another process and trust zone (ADR-0004): it gets the
+ * owner's words and nothing else, and all that comes back is the answer, a
+ * failure or the Task's Cost, which the owner reads, and proposals, which
+ * wait for the owner in the Inbox. Nothing it says starts factory work.
+ */
+export function createAssistantTasks(host: AssistantTasksHost) {
+  const tasks = new Map<string, AssistantTaskView>();
+  const approvals = createAssistantApprovals({ ...host, task: (taskId) => tasks.get(taskId), saveTask: save });
+
+  function save<T extends AssistantTaskView>(task: T): T {
+    tasks.set(task.id, task);
+    return task;
+  }
+
+  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure">) {
+    const ended = save({ ...task, ...change, endedAt: host.now() });
+    await host.emit({
+      type: ended.status === "Done" ? "AssistantTaskFinished" : "AssistantTaskFailed",
+      at: ended.endedAt!,
+      task: ended,
+    });
+  }
+
+  async function onReport(report: AssistantReport): Promise<void> {
+    const task = tasks.get(report.taskId);
+    if (!task) return;
+    switch (report.type) {
+      case "CostReported":
+        // Spend is real even when it is reported after the answer.
+        await host.onCost(save({ ...task, cost: report.cost }), task.cost);
+        return;
+      case "Answered":
+        if (task.status === "Working") await end(task, { status: "Done", result: report.result });
+        return;
+      case "Failed":
+        if (task.status === "Working") await end(task, { status: "Failed", failure: report.reason });
+        return;
+      case "ActionProposed":
+      case "OrderSuggested":
+        await approvals.propose(task, report);
+        return;
+    }
+  }
+
+  return {
+    async start(command: StartAssistantTask): Promise<CommandResult<StartAssistantTask>> {
+      if (command.from !== "ui" && command.from !== "slack") {
+        return { ok: false, error: "An Assistant Task must say which Surface it came from." };
+      }
+      const text = typeof command.text === "string" ? command.text.trim() : "";
+      if (text === "") return { ok: false, error: "An Assistant Task needs a request." };
+      if (command.slackThread !== undefined && !isSlackThread(command.slackThread)) {
+        return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
+      }
+      const task = save({
+        id: randomUUID(),
+        text,
+        from: command.from,
+        ...(command.slackThread && {
+          slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
+        }),
+        status: "Working",
+        startedAt: host.now(),
+      });
+      await host.emit({ type: "AssistantTaskStarted", at: task.startedAt, task });
+      try {
+        await host.assistant.startTask({ taskId: task.id, text }, (report) => host.serially(() => onReport(report)));
+      } catch (error) {
+        await end(task, { status: "Failed", failure: `Couldn't reach the Assistant: ${errorText(error)}` });
+      }
+      return { ok: true, taskId: task.id };
+    },
+    /** Every Assistant Task, oldest first. */
+    tasks(): readonly AssistantTaskView[] {
+      return [...tasks.values()];
+    },
+    /** The latest view of a Task, for an event about it. */
+    task(taskId: string): AssistantTaskView | undefined {
+      return tasks.get(taskId);
+    },
+    /** The owner's decision on an action the Assistant proposed or an Order it suggested. */
+    resolve: approvals.resolve,
+    /** What to keep across a restart: every Task, and what each one proposed. */
+    snapshot(): AssistantTasksState {
+      return { tasks: [...tasks.values()], proposed: approvals.snapshot() };
+    },
+    /**
+     * After a restart. The Assistant's process restarted too, so a Task it was
+     * working on is gone: it fails, and the owner can ask again. Its proposals
+     * waiting in the Inbox stay there.
+     */
+    async restore(state: AssistantTasksState): Promise<void> {
+      for (const task of state.tasks) tasks.set(task.id, task);
+      approvals.restore(state.proposed);
+      for (const task of state.tasks.filter((candidate) => candidate.status === "Working")) {
+        await end(task, { status: "Failed", failure: "The factory restarted while the Assistant was working on it. Ask again." });
+      }
+    },
+  };
+}
+
+/** Assistant Tasks' part of the factory's checkpoint. */
+export interface AssistantTasksState {
+  readonly tasks: readonly AssistantTaskView[];
+  readonly proposed: readonly (readonly [string, readonly string[]])[];
+}

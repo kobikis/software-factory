@@ -1,0 +1,143 @@
+# Software Factory — common tasks. Run `make` (or `make help`) to list them.
+# Everything here wraps npm scripts and the README's steps; nothing runs system-wide
+# unless you ask for it with a `service-*` target.
+
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+
+ENV_FILE      ?= $(HOME)/.config/software-factory/env
+SANDBOX_IMAGE ?= software-factory-sandbox
+SANDBOX_DOCKERFILE := packages/agent-runner-sandcastle/sandbox/Dockerfile
+WEB           := @software-factory/web
+SERVICE_LABEL := gui/$(shell id -u)/local.software-factory
+SERVICE_LOG   := $(HOME)/Library/Logs/software-factory/service.log
+E2E_PORT      ?= 3100
+DEMO_NEW_REPO ?= you/onboarding-demo
+
+##@ Setup
+
+.PHONY: install
+install: ## Install dependencies and the Playwright browser
+	npm install
+	npx playwright install chromium
+
+.PHONY: env-file
+env-file: ## Create the env file template (never overwrites an existing one)
+	@if [ -f "$(ENV_FILE)" ]; then echo "$(ENV_FILE) already exists, left as is"; exit 0; fi; \
+	mkdir -p "$$(dirname "$(ENV_FILE)")"; \
+	umask 077; \
+	printf '%s\n' \
+	  '# Software Factory settings (KEY=value). Keep this file private (mode 600).' \
+	  '# Real agents' \
+	  'FACTORY_AGENT_RUNNER=sandcastle' \
+	  'CLAUDE_CODE_OAUTH_TOKEN=' \
+	  'FACTORY_SANDBOX_IMAGE=$(SANDBOX_IMAGE)' \
+	  'FACTORY_BRAIN_PATH=$(HOME)/factory-brain' \
+	  '# Slack (optional)' \
+	  'SLACK_BOT_TOKEN=' \
+	  'SLACK_APP_TOKEN=' \
+	  'SLACK_FACTORY_CHANNEL=' \
+	  '# The owner login to the UI: paste it on the login page. Keep it secret.' \
+	  "FACTORY_OWNER_TOKEN=$$(openssl rand -hex 32)" \
+	  '# Where the UI listens: localhost (default) or tailscale' \
+	  'FACTORY_BIND=localhost' \
+	  'FACTORY_PORT=3000' \
+	  > "$(ENV_FILE)"; \
+	chmod 600 "$(ENV_FILE)"; \
+	echo "Created $(ENV_FILE) — fill in CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) and the rest"
+
+.PHONY: image
+image: ## Build the sandbox Docker image for real agent Runs
+	npx sandcastle docker build-image --image-name $(SANDBOX_IMAGE) --dockerfile $(SANDBOX_DOCKERFILE)
+
+##@ Run
+
+.PHONY: dev
+dev: ## Run the UI with canned agents at http://127.0.0.1:3000 (no tokens, no GitHub)
+	npm run dev
+
+.PHONY: demo
+demo: dev ## Same as dev
+
+.PHONY: demo-onboarding
+demo-onboarding: ## Canned agents, with one fake repo (DEMO_NEW_REPO) that needs Onboarding
+	FACTORY_FAKE_NEW_REPOS=$(DEMO_NEW_REPO) npm run dev
+
+.PHONY: real
+real: ## Run the UI with real agents, using ~/.config/software-factory/env (spends real tokens)
+	@test -f "$(ENV_FILE)" || { echo "Missing $(ENV_FILE): run 'make env-file' and fill it in"; exit 1; }
+	@set -a; . "$(ENV_FILE)"; set +a; \
+	: "$${CLAUDE_CODE_OAUTH_TOKEN:?is empty in $(ENV_FILE) (get one with: claude setup-token)}"; \
+	export FACTORY_AGENT_RUNNER=sandcastle; \
+	export FACTORY_SANDBOX_IMAGE="$${FACTORY_SANDBOX_IMAGE:-$(SANDBOX_IMAGE)}"; \
+	docker image inspect "$$FACTORY_SANDBOX_IMAGE" >/dev/null 2>&1 || \
+	  { echo "Sandbox image $$FACTORY_SANDBOX_IMAGE not found: run 'make image' first"; exit 1; }; \
+	[ -n "$$FACTORY_BRAIN_PATH" ] || echo "Note: FACTORY_BRAIN_PATH is unset, so the Brain lives in memory"; \
+	echo "Real agents on $$FACTORY_SANDBOX_IMAGE. Use a throwaway Target Repo."; \
+	npm run dev
+
+.PHONY: build
+build: ## Production build of the UI
+	npm run build --workspace $(WEB)
+
+.PHONY: start
+start: build ## Production build, then serve it on 127.0.0.1
+	npm run start --workspace $(WEB)
+
+##@ Test
+
+.PHONY: check
+check: ## Typecheck + unit tests + end-to-end tests (what every ticket must pass)
+	SF_E2E_PORT=$(E2E_PORT) npm run check
+
+.PHONY: typecheck
+typecheck: ## Typecheck every workspace
+	npm run typecheck
+
+.PHONY: test
+test: ## Unit tests (Vitest)
+	npm run test:unit
+
+.PHONY: e2e
+e2e: ## End-to-end tests (Playwright); override the port with E2E_PORT=...
+	SF_E2E_PORT=$(E2E_PORT) npm run test:e2e
+
+##@ Always-on service (macOS LaunchAgent)
+
+.PHONY: service-preview
+service-preview: ## Show what installing the service would do; changes nothing
+	npm run service:install -- --dry-run
+
+.PHONY: service-install
+service-install: ## Build and install the LaunchAgent (starts at login, restarts on exit)
+	npm run service:install
+
+.PHONY: service-restart
+service-restart: ## Restart the service (after editing the env file)
+	launchctl kickstart -k $(SERVICE_LABEL)
+
+.PHONY: service-status
+service-status: ## Show whether the service is running and where it listens
+	@launchctl print $(SERVICE_LABEL) 2>/dev/null | grep -E '^\s*(state|pid) =' || echo "Service not installed"
+	@lsof -nP -iTCP:$${FACTORY_PORT:-3000} -sTCP:LISTEN 2>/dev/null || true
+
+.PHONY: logs
+logs: ## Follow the service log
+	tail -f "$(SERVICE_LOG)"
+
+.PHONY: service-uninstall
+service-uninstall: ## Stop and remove the LaunchAgent (keeps the env file and logs)
+	npm run service:uninstall
+
+##@ Housekeeping
+
+.PHONY: clean
+clean: ## Remove build output and test reports
+	rm -rf apps/web/.next coverage test-results playwright-report
+
+.PHONY: help
+help: ## List the targets
+	@awk 'BEGIN {FS = ":.*## "} \
+	  /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5); next } \
+	  /^[a-zA-Z0-9_-]+:.*## / { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@echo

@@ -1,0 +1,126 @@
+import type { Cost } from "./agent-runner.ts";
+
+/**
+ * The Assistant, as the factory reaches it: a separate process in its own
+ * trust zone (ADR-0004). The factory hands it the owner's Assistant Task and
+ * hears back the result, its Cost, and proposals: actions it would take and
+ * Orders it suggests, each of which waits for the owner in the Inbox. The
+ * Assistant can't reach the Foreman, the Brain, a Target Repo or a factory
+ * sandbox.
+ */
+export interface AssistantPort {
+  /** Hands the Assistant a Task. It reports back through `onReport`, which resolves once the Foreman has handled the report. */
+  startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void>;
+  /**
+   * Asks the Assistant to check the owner's connectors: for the digest when
+   * `digest` is set, and for anything urgent. It reports back once through `onReport`.
+   */
+  heartbeat(request: AssistantHeartbeatRequest, onReport: (report: AssistantHeartbeatReport) => Promise<void>): Promise<void>;
+  /**
+   * Gives the Assistant the owner's decision on an action it proposed. On
+   * approval it carries out the action it holds (never one the factory
+   * describes) and resolves with what came of it.
+   */
+  decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome>;
+}
+
+export interface AssistantHeartbeatRequest {
+  readonly heartbeatId: string;
+  /** ISO-8601: when the heartbeat is for. */
+  readonly at: string;
+  /** Whether this is the morning digest. */
+  readonly digest: boolean;
+  /** The owner's IANA time zone. */
+  readonly timeZone: string;
+}
+
+/** What a heartbeat found: the digest when one was asked for, and urgent news, which is usually none. */
+export type AssistantHeartbeatReport =
+  | {
+      readonly type: "HeartbeatReported";
+      readonly heartbeatId: string;
+      readonly digest?: string;
+      readonly urgent: readonly string[];
+    }
+  | { readonly type: "HeartbeatFailed"; readonly heartbeatId: string; readonly reason: string };
+
+export interface AssistantTaskRequest {
+  /** Chosen by the Foreman, so it knows the Task before the Assistant answers. */
+  readonly taskId: string;
+  /** The owner's request, in their words. */
+  readonly text: string;
+}
+
+export type AssistantReport =
+  | AssistantCostReport
+  | AssistantAnswer
+  | AssistantFailure
+  | AssistantActionProposal
+  | AssistantOrderSuggestionReport;
+
+/** What the Task has cost so far, in total. Reports are cumulative. */
+export interface AssistantCostReport {
+  readonly type: "CostReported";
+  readonly taskId: string;
+  readonly cost: Cost;
+}
+
+/** The Task is done; `result` is the Assistant's answer for the owner. */
+export interface AssistantAnswer {
+  readonly type: "Answered";
+  readonly taskId: string;
+  readonly result: string;
+}
+
+export interface AssistantFailure {
+  readonly type: "Failed";
+  readonly taskId: string;
+  readonly reason: string;
+}
+
+/** Something the Assistant would send, create or change outside itself. */
+export interface AssistantOutboundAction {
+  readonly kind: "send" | "create" | "change";
+  /** Who or what it acts on, such as an email address or a calendar. */
+  readonly target: string;
+  /** One line saying what it does. */
+  readonly summary: string;
+  /** The full content, such as the email's text. */
+  readonly body: string;
+}
+
+/** The Assistant would take an action. It waits for the owner's decision. */
+export interface AssistantActionProposal {
+  readonly type: "ActionProposed";
+  readonly taskId: string;
+  /** The Assistant's id for the action, which the decision names. */
+  readonly actionId: string;
+  readonly action: AssistantOutboundAction;
+}
+
+/** An Order the Assistant suggests. Its text is untrusted: only the owner's approval or rewrite makes it an Order. */
+export interface AssistantOrderSuggestion {
+  readonly request: string;
+  /** As `owner/name`, when the Assistant can tell. */
+  readonly targetRepo?: string;
+  /** Why it suggests it, such as the email it read. For the owner's eyes only. */
+  readonly reason: string;
+}
+
+export interface AssistantOrderSuggestionReport {
+  readonly type: "OrderSuggested";
+  readonly taskId: string;
+  readonly suggestionId: string;
+  readonly suggestion: AssistantOrderSuggestion;
+}
+
+export interface AssistantActionDecision {
+  readonly actionId: string;
+  readonly approved: boolean;
+}
+
+/** What came of the owner's decision: whether the action was carried out, and what the Assistant says about it. */
+export interface AssistantActionOutcome {
+  readonly performed: boolean;
+  readonly detail: string;
+}

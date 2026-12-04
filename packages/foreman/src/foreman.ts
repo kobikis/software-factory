@@ -1,0 +1,1873 @@
+import { randomUUID } from "node:crypto";
+import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
+import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
+import { createBudget } from "./budget.ts";
+import type {
+  AbandonOrder,
+  Answer,
+  AnswerQuestion,
+  CommandResult,
+  ForemanCommand,
+  LinkSlackThread,
+  ResolveInboxItem,
+  SetOrderCap,
+  StartAssistantTask,
+  StartOrder,
+  UpdateSettings,
+} from "./commands.ts";
+import { createBrainChanges, guardClosedDossiers, isRepoLesson } from "./brain-changes.ts";
+import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
+import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
+import type { ForemanEvent } from "./events.ts";
+import { HOLDOUT_REQUEST } from "./holdout.ts";
+import {
+  isAnswerItem,
+  type DecisionItemKind,
+  type InboxItemKind,
+  type BrainChangeItem,
+  type FailedTicketItem,
+  type InboxDecision,
+  type InboxItem,
+  type InboxResolution,
+  type NewInboxItem,
+  type OwnerResolution,
+  type QuestionItem,
+  type SeamCheckItem,
+} from "./inbox.ts";
+import { integrationBranchOf, landTicketRun } from "./integration.ts";
+import { createMergeGate } from "./merge-gate.ts";
+import { createRepoQueue } from "./repo-queue.ts";
+import { createRetro } from "./retro.ts";
+import { createOnboarding } from "./onboarding.ts";
+import { createPauses } from "./pauses.ts";
+import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
+import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
+import {
+  ORDER_PHASES,
+  type ConversationMessage,
+  type FactoryStatus,
+  type OrderView,
+  type RunView,
+  type SlackThread,
+  type SpecView,
+  type Surface,
+  type TicketView,
+} from "./orders.ts";
+import type { CommitSummary, ForemanPorts, PlanLimit, ReattachedRun, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
+import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
+import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import { createRunSecrets } from "./secrets.ts";
+import {
+  failedAttempts,
+  failedTicketTitle,
+  failureMessage,
+  gaveUpComment,
+  MAX_ATTEMPTS,
+  retryBackoffMs,
+  RunWatchdog,
+  STALLED_REASON,
+  withActivity,
+} from "./retries.ts";
+import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
+import { implementerPermissions, implementerPrompt } from "./roles.ts";
+import { createSpecGate } from "./spec-gate.ts";
+import type { ForemanContext } from "./context.ts";
+import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
+import { skillPrompt } from "./skills.ts";
+import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
+import { createVerifying } from "./verifying.ts";
+import { errorText } from "./text.ts";
+
+export type Unsubscribe = () => void;
+
+const TARGET_REPO = /^[\w.-]+\/[\w.-]+$/;
+
+function isSlackThread(value: unknown): value is SlackThread {
+  if (typeof value !== "object" || value === null) return false;
+  const { channel, threadTs } = value as Record<string, unknown>;
+  return typeof channel === "string" && channel !== "" && typeof threadTs === "string" && threadTs !== "";
+}
+
+function isSurface(value: unknown): value is Surface {
+  return value === "slack" || value === "ui";
+}
+
+
+/**
+ * What a PM Run is for. Grilling and writing the spec are separate Runs, each
+ * started with its skill's slash command, since both skills are user-invocable only.
+ */
+type PmStep = "grilling" | "spec" | "tickets";
+
+/** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
+function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
+  const prompt = `${skillPrompt("grill-with-docs", order.request)}\n\n${HOLDOUT_REQUEST}`;
+  if (!rejection) return prompt;
+  return [
+    prompt,
+    "",
+    "The owner rejected the spec written after the last grilling, saying:",
+    rejection.comment,
+    "",
+    "Keep grilling until the spec can be fixed. The rejected spec:",
+    rejection.spec.body,
+    "",
+    "The grilling so far:",
+    transcript(order),
+  ].join("\n");
+}
+
+/** The prompt that carries on a grilling whose Run was cut off, e.g. by the plan's usage limit. */
+function resumedGrillingPrompt(order: OrderView): string {
+  if (order.conversation.length === 0) return grillingPrompt(order);
+  return [
+    grillingPrompt(order),
+    "",
+    "The grilling was cut off before it finished. Carry on from where it stopped; the grilling so far:",
+    transcript(order),
+  ].join("\n");
+}
+
+/** The prompt that turns a finished grilling into a spec. The Foreman, not the agent, publishes it. */
+function specPrompt(order: OrderView): string {
+  return [
+    skillPrompt("to-spec", order.request),
+    "",
+    "The grilling transcript:",
+    transcript(order),
+    "",
+    "Don't publish the spec yourself. End with the full spec in markdown as your final message, starting with a `# Title` line.",
+  ].join("\n");
+}
+
+/** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
+function ticketingPrompt(order: OrderView, spec: SpecView): string {
+  return [
+    skillPrompt("to-tickets", `the approved spec, Ticket #${spec.ticketId}: ${spec.title}`),
+    "",
+    "The approved spec:",
+    spec.body,
+    "",
+    "The owner has already approved this spec, so don't quiz them about the breakdown.",
+    "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
+    "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
+    '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
+  ].join("\n");
+}
+
+/** The prompt that cuts the owner's comment at the merge Gate into more Tickets for the Order. */
+function feedbackTicketingPrompt(order: OrderView, comment: string): string {
+  return [
+    skillPrompt("to-tickets", "the owner's feedback at the merge Gate"),
+    "",
+    "The owner reviewed the Order's PR at the merge Gate and sent it back to Building, saying:",
+    comment,
+    "",
+    ...(order.spec ? ["The approved spec, for context:", order.spec.body, ""] : []),
+    "The Tickets already built:",
+    ...order.tickets.map((ticket) => `- #${ticket.id} ${ticket.title}`),
+    "",
+    "Cut only the new work the feedback asks for. Don't quiz the owner; they have said what they want.",
+    "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
+    "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
+    '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
+  ].join("\n");
+}
+
+/** The Order's conversation as plain text, oldest first. */
+function transcript(order: OrderView): string {
+  return order.conversation
+    .map((message) => {
+      const lines = [`${message.author}: ${message.text}`.trimEnd()];
+      for (const question of message.round?.questions ?? []) {
+        const recommended = question.recommendedAnswer === undefined ? "" : ` (recommended: ${question.recommendedAnswer})`;
+        lines.push(`  ${question.number}. ${question.question}${recommended}`);
+      }
+      return lines.join("\n");
+    })
+    .join("\n");
+}
+
+/**
+ * The coordinator every Surface talks to: one command interface in, one event
+ * stream out. All state and rules live behind it (ADR-0005).
+ */
+export interface Foreman {
+  execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>>;
+  subscribe(listener: (event: ForemanEvent) => void): Unsubscribe;
+  /** The Orders that exist now, oldest first, so a Surface can render before the next event. */
+  orders(): readonly OrderView[];
+  /** Open Orders by phase and the Inbox count, as the "status?" summary shows them. */
+  status(): FactoryStatus;
+  /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
+  inbox(): readonly InboxItem[];
+  /** Full-text search over the Brain and every Target Repo's glossary and ADRs, best hits first. It changes nothing. */
+  search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
+  /** The factory's Cost today, this month and all time, and whether new Runs are paused. */
+  costs(): CostReport;
+  /** The caps, the Run limit and the model per Role, as the owner last set them. */
+  settings(): Settings;
+  /** The owner's Assistant Tasks, oldest first, with their answers. */
+  assistantTasks(): readonly AssistantTaskView[];
+  /** The Assistant's latest digests and urgent notices, oldest first. */
+  assistantNotices(): readonly AssistantNotice[];
+  /**
+   * Resolves once the Foreman has recovered from its last checkpoint after a
+   * (re)start (ADR-0009). Commands sent before then wait for it.
+   */
+  ready(): Promise<void>;
+}
+
+export interface ForemanOptions {
+  /** How often the reconcile loop runs on its own, besides after events. Defaults to a minute; 0 turns it off. */
+  readonly reconcileEveryMs?: number;
+  /** The most Ticket Runs working at once, across every Order. Defaults to 3. Same as `settings.maxConcurrentRuns`. */
+  readonly maxConcurrentRuns?: number;
+  /** The Settings the Foreman starts with; the rest are DEFAULT_SETTINGS. The owner can change them later. */
+  readonly settings?: SettingsChange;
+  /** How many times a Ticket's Reviewers may send its work back to the Implementer before the Ticket fails. Defaults to 3. */
+  readonly maxReviewRounds?: number;
+  /** When the Assistant checks the owner's connectors and sends the weekday digest. No heartbeat when not given. */
+  readonly assistantHeartbeat?: AssistantHeartbeatSchedule;
+}
+
+export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
+
+/** How often the reconcile loop runs on its own, besides after every event. */
+export const DEFAULT_RECONCILE_EVERY_MS = 60_000;
+
+export function createForeman(ports: ForemanPorts, options: ForemanOptions = {}): Foreman {
+  const initial = applySettings(DEFAULT_SETTINGS, {
+    ...options.settings,
+    ...(options.maxConcurrentRuns !== undefined && { maxConcurrentRuns: options.maxConcurrentRuns }),
+  });
+  if ("error" in initial) throw new Error(`Invalid Foreman settings: ${initial.error}`);
+  const listeners = new Set<(event: ForemanEvent) => void>();
+  const orders = new Map<string, OrderView>();
+  /** Which Order each Run works for. */
+  const runOrders = new Map<string, string>();
+  /** What each PM Run is for. */
+  const pmSteps = new Map<string, PmStep>();
+  /** The owner's merge Gate comment that each feedback Ticketing PM Run cuts into Tickets. */
+  const feedback = new Map<string, string>();
+  /** Open Inbox items, oldest first. */
+  const inbox = new Map<string, InboxItem>();
+  let queue: Promise<unknown> = Promise.resolve();
+  /** Every working Run is watched for stalls; one that stalls is stopped and fails like any other. */
+  /** What every module of the Foreman shares (ForemanContext); each adds its own deps. */
+  const context: ForemanContext = {
+    now: () => now(),
+    save: (order) => save(order),
+    emit: (event) => emit(event),
+    post: (order, message) => post(order, message),
+    openInboxItem: (fields) => openInboxItemReturning(fields),
+    closeInboxItem: (item, fields) => closeInboxItem(item, fields),
+    inbox: () => [...inbox.values()],
+  };
+
+  const watchdog = new RunWatchdog(ports.clock, (runId) => serially(() => stallRun(runId)));
+
+  const budget = createBudget(
+    {
+      ...context,
+      clock: () => ports.clock.now(),
+      order: (orderId) => orders.get(orderId),
+      stopRun: (runId) => ports.agentRunner.stopRun(runId),
+      failRun,
+      abandon,
+      reconcile,
+      newRunsWait: () => pauses.newRunsWait(),
+      settingsChanged: () => pauses.settingsChanged(),
+    },
+    initial.settings,
+  );
+  /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
+  const pauses = createPauses({
+    ...context,
+    clock: () => ports.clock.now(),
+    setTimer: (delayMs, task) => ports.clock.setTimer(delayMs, () => serially(task)),
+    settings: () => budget.settings(),
+    orders: () => [...orders.values()],
+    resume: () => budget.releaseHeld(),
+  });
+
+  /**
+   * Commands and Run events change state one at a time, in arrival order, so
+   * each event's view follows from the one before it.
+   */
+  function serially<T>(task: () => Promise<T>): Promise<T> {
+    // After each step the state is checkpointed, so a restart picks up from the last finished one.
+    const result = queue.then(async () => {
+      try {
+        return await task();
+      } finally {
+        await checkpoint();
+      }
+    });
+    queue = result.catch(() => {});
+    return result;
+  }
+
+  /** False until recovery read the last checkpoint, so an empty Foreman never overwrites it. */
+  let checkpointing = false;
+  let lastCheckpoint: string | undefined;
+
+  /** Replaces the checkpoint with the state as it is now, if it changed (ADR-0009). */
+  async function checkpoint(): Promise<void> {
+    if (!checkpointing) return;
+    const state: Omit<Checkpoint, "savedAt"> = {
+      version: CHECKPOINT_VERSION,
+      orders: [...orders.values()],
+      inbox: [...inbox.values()],
+      pmSteps: [...pmSteps].map(([runId, step]) => {
+        const comment = feedback.get(runId);
+        return [runId, comment === undefined ? step : { feedback: comment }] as const;
+      }),
+      budget: budget.snapshot(),
+      pauses: pauses.snapshot(),
+      reviews: reviews.snapshot(),
+      mergeGate: mergeGate.snapshot(),
+      retro: retro.snapshot(),
+      onboarding: onboarding.snapshot(),
+      assistant: assistantTasks.snapshot(),
+      assistantNotices: assistantHeartbeat?.notices() ?? [],
+    };
+    const text = JSON.stringify(state);
+    if (text === lastCheckpoint) return;
+    try {
+      await ports.stateStore.save({ ...state, savedAt: now() });
+      lastCheckpoint = text;
+    } catch (error) {
+      console.error("Foreman could not save its checkpoint", error);
+    }
+  }
+
+  const now = () => ports.clock.now().toISOString();
+  /** The Brain as the Foreman writes it: a closed Dossier never changes. */
+  const brain = guardClosedDossiers(ports.brainStore);
+  const brainChanges = createBrainChanges({
+    brain,
+    now,
+    orders: () => orders.values(),
+    post: (order, message) => post(order, message),
+    openInboxItem: (fields) => openInboxItem(fields),
+  });
+  const search = createKnowledgeSearch({
+    brain,
+    repoDocs: ports.repoDocs,
+    targetRepos: () => [...orders.values()].map((order) => order.targetRepo),
+    now: () => ports.clock.now().getTime(),
+  });
+
+  async function emit(event: ForemanEvent): Promise<void> {
+    await ports.eventLog.append(event);
+    for (const listener of listeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        // A broken Surface must not stop the Foreman or the other Surfaces.
+        console.error("Foreman event listener failed", error);
+      }
+    }
+  }
+
+  /** Stores the Order, with its Cost rolled up from its Runs, as every Surface will see it. */
+  function save(order: OrderView): OrderView {
+    const rolledUp = withCostRollup(order);
+    orders.set(order.id, rolledUp);
+    watchdog.sync(rolledUp.runs);
+    return rolledUp;
+  }
+
+  function withRun(order: OrderView, runId: string, change: Partial<RunView>): OrderView {
+    return { ...order, runs: order.runs.map((run) => (run.id === runId ? { ...run, ...change } : run)) };
+  }
+
+  /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
+  async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
+    const started = await startPhaseRun(order, "pm", prompt);
+    if (started) pmSteps.set(started.runs.at(-1)!.id, step);
+    return started;
+  }
+
+  /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
+  async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
+    // A phase Run other than the PM's (Onboarding's) builds, so it runs on the implementer model.
+    return launchRun(order, { role, prompt }, {}, role === "pm" ? "pm" : "implementer");
+  }
+
+  /**
+   * Starts a Run for the Order, on the model `modelRole` runs on and with the
+   * per-Run budget from Settings, and records it, with `view`'s fields, last
+   * on the Order. Undefined if it couldn't start. Callers decide whether the
+   * Order may start Runs (`budget.startWhenAllowed`, `budget.mayStartRuns`).
+   */
+  async function launchRun(
+    order: OrderView,
+    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
+    view: Partial<RunView>,
+    modelRole: ModelRole,
+  ): Promise<OrderView | undefined> {
+    let runId: string;
+    try {
+      ({ runId } = await ports.agentRunner.startRun(
+        { ...request, orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
+        (event) => serially(() => onRunEvent(event)),
+      ));
+    } catch (error) {
+      // Retry policy comes with the reconcile loop.
+      console.error(`Foreman could not start a ${request.role} Run`, error);
+      return undefined;
+    }
+    runOrders.set(runId, order.id);
+    const current = orders.get(order.id)!;
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running" }] });
+  }
+
+  /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
+  async function startGrilling(order: OrderView, prompt: string): Promise<void> {
+    const started = await startPmRun(order, "grilling", prompt);
+    if (!started) return;
+    const grilling = save({ ...started, phase: "Grilling" });
+    const at = now();
+    await emit({ type: "OrderPhaseChanged", at, order: grilling });
+    await emit({ type: "RunStarted", at, order: grilling, runId: grilling.runs.at(-1)!.id });
+  }
+
+  /** Grilling is over: a PM Run writes the spec from its transcript. */
+  async function startSpec(order: OrderView): Promise<void> {
+    const started = await startPmRun(order, "spec", specPrompt(order));
+    if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
+  }
+
+  /** The spec is approved: a PM Run cuts it into Tickets. */
+  async function startTicketing(order: OrderView, spec: SpecView): Promise<void> {
+    const started = await startPmRun(order, "tickets", ticketingPrompt(order, spec));
+    if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
+  }
+
+  const specGate = createSpecGate({
+    ...context,
+    order: (orderId) => orders.get(orderId)!,
+    trackerOf: (order) => trackerOf(order),
+    writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
+    startTicketing: (order, spec) => budget.startWhenAllowed(order, () => startTicketing(order, spec)),
+    regrill: (order, rejection) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, rejection))),
+  });
+
+  async function openInboxItem(fields: NewInboxItem): Promise<void> {
+    await openInboxItemReturning(fields);
+  }
+
+  async function openInboxItemReturning(fields: NewInboxItem): Promise<InboxItem> {
+    const at = now();
+    const item = { id: randomUUID(), openedAt: at, ...fields } as InboxItem;
+    inbox.set(item.id, item);
+    const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
+    await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
+    return item;
+  }
+
+  async function closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }> {
+    const at = now();
+    inbox.delete(item.id);
+    const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
+    const resolution = { ...fields, at };
+    await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
+    return resolution;
+  }
+
+  const assistantTasks = createAssistantTasks({
+    assistant: ports.assistant,
+    now,
+    emit,
+    serially,
+    onCost: (task, before) => budget.onAssistantCost(task, before),
+    openInboxItem: openInboxItemReturning,
+    closeInboxItem,
+    // Called inside the Foreman's queue, while it resolves the owner's decision.
+    startOrder: (command) => startOrder(command),
+  });
+
+  /** Where an Order's spec and Tickets live: its Target Repo's tracker. */
+  const trackerOf = (order: { readonly targetRepo: string }): Tracker => ports.trackerFor?.(order.targetRepo) ?? ports.tracker;
+
+  const assistantHeartbeat =
+    options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
+  assistantHeartbeat?.start();
+
+  const reviews = createReviews({
+    ...context,
+    trackerOf,
+    maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
+    order: (id) => orders.get(id)!,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    async startRun(order, request, view) {
+      // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
+      // Ticket's current attempt.
+      const attempt = request.ticketId === undefined ? undefined : attemptOf(order, request.ticketId);
+      // Another Implementer pass gets the dev secrets like the first; a read-only Reviewer gets none.
+      const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
+      const started = await launchRun(
+        orders.get(order.id)!,
+        { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
+        { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
+        request.readOnly === true ? "reviewer" : "implementer",
+      );
+      if (!started) return undefined;
+      const runId = started.runs.at(-1)!.id;
+      await emit({ type: "RunStarted", at: now(), order: started, runId });
+      return runId;
+    },
+    changeTicket,
+    failRun,
+    land: landTicket,
+  });
+
+  const onboarding = createOnboarding({
+    ...context,
+    ports,
+    order: (id) => orders.get(id),
+    orders: () => [...orders.values()],
+    startRun: startPhaseRun,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    startGrilling: (order) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order))),
+  });
+
+  const runSecrets = createRunSecrets({
+    ports,
+    order: (id) => orders.get(id),
+    save,
+    post,
+    openInboxItem,
+    closeInboxItem,
+    failRun,
+  });
+
+  /**
+   * Starts the Order's Dossier in the Brain with the verbatim grilling
+   * transcript and the approved spec's link, and lists it on the Target Repo's
+   * page, in one commit. A Dossier write is mechanical, so it needs no approval
+   * (ADR-0003). If the Brain can't be written the Order still moves on, and the
+   * owner is told.
+   */
+  async function writeDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): Promise<void> {
+    const dossier = startDossier(order, spec, approval);
+    try {
+      const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
+      await brain.commit({
+        message: `Start the Dossier for "${order.request}": grilling transcript and spec`,
+        pages: [dossier, repoPage],
+      });
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't write the Order's Dossier to the Brain: ${errorText(error)}` });
+      return;
+    }
+    save({ ...orders.get(order.id)!, dossier: dossier.path });
+  }
+
+  /** Adds a message to the Order's conversation and tells every Surface. */
+  async function post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView> {
+    const at = now();
+    const posted: ConversationMessage = { id: String(order.conversation.length + 1), at, ...message };
+    const updated = save({ ...order, conversation: [...order.conversation, posted] });
+    await emit({ type: "MessagePosted", at, order: updated, message: posted });
+    return updated;
+  }
+
+  const holdout = createVerifying({
+    ...context,
+    ports,
+    current: (orderId) => orders.get(orderId)!,
+    startRun: startOrderRun,
+    reconcile: () => reconcile(),
+    abandon: (order, from) => abandon(order, from),
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    serially,
+    reachedMergeGate: (orderId) => mergeGate.prepare(orderId),
+  });
+
+  const mergeGate = createMergeGate({
+    ...context,
+    ports,
+    current: (orderId) => orders.get(orderId)!,
+    orders: () => [...orders.values()],
+    reconcile: () => reconcile(),
+    later: (delayMs, task) => {
+      ports.clock.setTimer(delayMs, () => serially(task));
+    },
+    ticketFeedback: (order, comment) => budget.startWhenAllowed(order, () => startFeedbackTicketing(order, comment)),
+    regrill: (order, comment) =>
+      budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, { comment, spec: order.spec! }))),
+    repoFreed: (targetRepo) => repoQueue.release(targetRepo),
+    merged: (orderId) => retro.start(orderId),
+  });
+
+  /** After the merge: the Retro Run, then the Order closes into its frozen Dossier and grows its repo's Holdout Suite. */
+  const retro = createRetro({
+    ...context,
+    ports,
+    brain,
+    brainChanges,
+    current: (orderId) => orders.get(orderId)!,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    async startRun(order, request) {
+      const started = await launchRun(orders.get(order.id)!, request, {}, "pm");
+      if (!started) return undefined;
+      const runId = started.runs.at(-1)!.id;
+      await emit({ type: "RunStarted", at: now(), order: started, runId });
+      return runId;
+    },
+  });
+
+  /** New Orders wait in Intake while their Target Repo has as many open Orders as the Settings allow. */
+  const repoQueue = createRepoQueue({
+    orders: () => [...orders.values()],
+    limit: () => budget.settings().maxOpenOrdersPerRepo,
+    now,
+    save,
+    post,
+    start: (order) => admit(order),
+  });
+
+  /** Starts a new Order: Onboarding first if its repo needs it, else grilling. */
+  async function admit(order: OrderView): Promise<void> {
+    if (!(await onboarding.admit(order))) await budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order)));
+  }
+
+  /** The owner rejected the merge Gate back to Building: a PM Run cuts their comment into more Tickets. */
+  async function startFeedbackTicketing(order: OrderView, comment: string): Promise<void> {
+    const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
+    const started = await startPmRun(ticketing, "tickets", feedbackTicketingPrompt(ticketing, comment));
+    if (!started) return;
+    feedback.set(started.runs.at(-1)!.id, comment);
+    await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
+  }
+
+  /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
+  async function startOrderRun(
+    order: OrderView,
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
+  ): Promise<string | undefined> {
+    // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
+    const secrets = request.role === "verifier" ? await runSecrets.devValues(order) : {};
+    const started = await launchRun(
+      orders.get(order.id)!,
+      { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
+      {},
+      request.role,
+    );
+    if (!started) return undefined;
+    const runId = started.runs.at(-1)!.id;
+    await emit({ type: "RunStarted", at: now(), order: started, runId });
+    return runId;
+  }
+
+  async function onRunEvent(event: RunEvent): Promise<void> {
+    const orderId = runOrders.get(event.runId);
+    const order = orderId === undefined ? undefined : orders.get(orderId);
+    const run = order?.runs.find((candidate) => candidate.id === event.runId);
+    // A stopped Run's late words, or an unknown Run's, change nothing.
+    if (!order || run?.status !== "Running") return;
+
+    switch (event.type) {
+      case "RunAsked": {
+        if (run.ticketId !== undefined) {
+          await askOwner(order, run, run.ticketId, event);
+          return;
+        }
+        if (pmSteps.get(run.id) === "spec") {
+          await openSeamCheck(order, run, event);
+          return;
+        }
+        // Holdout Scenarios written early are kept all the same, and never said.
+        const { order: asking, rest: preamble } = await holdout.keepScenarios(order, event.preamble ?? "");
+        const rounds = asking.conversation.filter((message) => message.round).length;
+        await post(withRun({ ...asking, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
+          author: "PM",
+          text: preamble,
+          round: {
+            number: rounds + 1,
+            questions: event.questions.map(({ question, recommendedAnswer }, index) => ({
+              number: index + 1,
+              question,
+              ...(recommendedAnswer !== undefined && { recommendedAnswer }),
+            })),
+          },
+        });
+        return;
+      }
+      case "RunFinished": {
+        const summary = event.summary?.trim() ?? "";
+        if (run.ticketId !== undefined && run.reviewer) {
+          await reviews.reviewerFinished(order, run, event, summary);
+          return;
+        }
+        if (run.ticketId !== undefined) {
+          await finishTicketRun(order, run.id, run.ticketId, event, summary);
+          return;
+        }
+        let finished = save(
+          withRun(order, run.id, {
+            status: "Finished",
+            ...(event.branch !== undefined && { branch: event.branch }),
+            ...(event.commits !== undefined && { commits: [...event.commits] }),
+          }),
+        );
+        if (retro.owns(run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await retro.finished(order.id, run.id, summary);
+          return;
+        }
+        if (holdout.verifies(finished, run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await holdout.finishRound(order.id, run.id, summary);
+          return;
+        }
+        if (onboarding.owns(run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await onboarding.runFinished(finished, event);
+          return;
+        }
+        if (pmSteps.get(run.id) === "spec") {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          if (summary === "") await post(finished, { author: "Factory", text: "The PM finished without writing a spec." });
+          else await specGate.publish(finished, summary);
+          return;
+        }
+        if (pmSteps.get(run.id) === "tickets") {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await cutTickets(finished, summary);
+          return;
+        }
+        let said = summary;
+        if (pmSteps.get(run.id) === "grilling") ({ order: finished, rest: said } = await holdout.keepScenarios(finished, summary));
+        if (said !== "") finished = await post(finished, { author: "PM", text: said });
+        await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+        if (pmSteps.get(run.id) === "grilling") await budget.startWhenAllowed(finished, () => startSpec(finished));
+        return;
+      }
+      case "RunRequestedCredentials":
+        await runSecrets.requested(order, run, event);
+        return;
+      case "RunFailed":
+        if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
+        else await failRun(run.id, event.reason, event.retry === false ? { retry: false } : {});
+        return;
+      case "RunCostUpdated":
+        watchdog.touch(run.id);
+        await budget.onRunCost(order, run, event.cost);
+        return;
+      case "RunProposedBrainChange":
+        watchdog.touch(run.id);
+        await brainChanges.propose(order, run, event.proposal);
+        return;
+      case "RunProgressed": {
+        watchdog.touch(run.id);
+        const progressed = save(withRun(order, run.id, withActivity(run, event.activity, now())));
+        await emit({ type: "RunProgressed", at: now(), order: progressed, runId: run.id });
+        return;
+      }
+    }
+  }
+
+  /**
+   * A Run hit the plan's usage limit. That isn't the Run's fault, so it isn't
+   * a failed attempt: the Orders pause until the reset, and then the Run's
+   * work starts again. A Ticket's attempt (Implementer or Reviewer) starts
+   * over from Ready, for the reconcile loop; a PM, Onboarding or Verifying
+   * step starts afresh.
+   */
+  async function pauseAtPlanLimit(order: OrderView, run: RunView, reason: string, limit: PlanLimit): Promise<void> {
+    const failed = save(withRun({ ...order, awaitingAnswer: false }, run.id, { status: "Interrupted", failure: reason }));
+    await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
+    await post(failed, {
+      author: "Factory",
+      text: `The ${run.role.toUpperCase()} Run stopped at Claude's plan limit (${reason}). Its work starts again after the reset.`,
+    });
+    await pauses.planLimitHit(limit);
+    if (holdout.verifies(orders.get(order.id)!, run.id)) {
+      holdout.dropRound(order.id, run.id);
+      await budget.startWhenAllowed(orders.get(order.id)!, () => holdout.startRound(order.id));
+      return;
+    }
+    await startWorkAgain(order.id, run);
+    if (run.ticketId !== undefined) await reconcile();
+  }
+
+  /**
+   * The Run was cut off through no fault of its own (the plan limit, a
+   * restart of the factory), so it isn't a failed attempt: its work starts
+   * again once the Order may start Runs. A Ticket's attempt (Implementer or
+   * Reviewer) goes back to Ready, for the reconcile loop; a PM, Onboarding,
+   * Verifying or Retro step starts afresh.
+   */
+  async function startWorkAgain(orderId: string, run: RunView): Promise<void> {
+    const current = orders.get(orderId)!;
+    if (run.ticketId !== undefined) {
+      const state = current.tickets.find((ticket) => ticket.id === run.ticketId)?.state;
+      if (state !== "Running" && state !== "InReview" && state !== "NeedsInfo") return;
+      await endReview(orderId, run.ticketId);
+      await changeTicket(orders.get(orderId)!, run.ticketId, { state: "Ready" });
+    } else if (holdout.verifies(current, run.id)) {
+      await holdout.recover(orderId);
+    } else if (onboarding.owns(run.id)) {
+      await onboarding.restart(current);
+    } else if (retro.owns(run.id)) {
+      await retro.restart(orderId, run.id);
+    } else {
+      const step = pmSteps.get(run.id);
+      const comment = feedback.get(run.id);
+      // The step's phase is over, e.g. its Tickets were found on the tracker after a restart.
+      if (current.phase !== (step === "tickets" ? "Ticketing" : "Grilling")) return;
+      if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(current)));
+      if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(orderId)!));
+      if (step === "tickets" && comment !== undefined) {
+        await budget.startWhenAllowed(current, () => startFeedbackTicketing(orders.get(orderId)!, comment));
+      } else if (step === "tickets" && current.spec) {
+        const spec = current.spec;
+        await budget.startWhenAllowed(current, () => startTicketing(orders.get(orderId)!, spec));
+      }
+    }
+  }
+
+  /** A working Run said nothing for too long: it is stopped and fails, which counts as a failed attempt. */
+  async function stallRun(runId: string): Promise<void> {
+    const order = orders.get(runOrders.get(runId) ?? "");
+    if (order?.runs.find((run) => run.id === runId)?.status !== "Running") return;
+    try {
+      await ports.agentRunner.stopRun(runId);
+    } catch (error) {
+      console.error(`Foreman could not stop the stalled Run ${runId}`, error);
+    }
+    await failRun(runId, STALLED_REASON);
+  }
+
+  /**
+   * A Ticket's Implementer Run finished: its Reviewers judge the work before
+   * anything lands (see reviews.ts).
+   */
+  async function finishTicketRun(
+    order: OrderView,
+    runId: string,
+    ticketId: string,
+    event: Extract<RunEvent, { type: "RunFinished" }>,
+    summary: string,
+  ): Promise<void> {
+    const finished = save(
+      withRun(order, runId, {
+        status: "Finished",
+        ...(event.branch !== undefined && { branch: event.branch }),
+        ...(event.commits !== undefined && { commits: [...event.commits] }),
+      }),
+    );
+    await emit({ type: "RunFinished", at: now(), order: finished, runId });
+    await reviews.implementerFinished(finished, runId, ticketId, event.branch, summary);
+  }
+
+  /**
+   * The Ticket's Reviewers passed: its branch lands on the Order's Integration
+   * Branch, and then the Ticket is done. If the branch can't land, its
+   * Implementer Run fails instead.
+   */
+  async function landTicket(
+    order: OrderView,
+    ticketId: string,
+    implementerRunId: string,
+    branch: string | undefined,
+    summary: string,
+  ): Promise<void> {
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const landing = await landTicketRun(ports.repo, order, ticket, branch);
+    if (!landing.landed) {
+      await failRun(implementerRunId, landing.reason);
+      return;
+    }
+    await completeTicket(orders.get(order.id)!, ticketId, summary, landing.commits);
+  }
+
+  /**
+   * Marks a Run failed and tells the owner in the Order's conversation. A
+   * failed Ticket Run fails its attempt at the Ticket, and so does work that
+   * couldn't land or that its Reviewers still reject after the last review
+   * round (their Implementer Run fails): the attempt's review ends, its
+   * Reviewers stop, and the Ticket is retried after a backoff, up to
+   * MAX_ATTEMPTS attempts; then the Ticket fails, is labelled
+   * ready-for-human and goes to the Inbox. `retry: false` hands a failed
+   * Ticket straight to the owner, for a failure a retry can't fix, such as the
+   * owner denying the Run real credentials.
+   */
+  async function failRun(runId: string, reason: string, options: { readonly retry?: boolean } = {}): Promise<void> {
+    const order = orders.get(runOrders.get(runId) ?? "");
+    if (!order) return;
+    const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason }));
+    await emit({ type: "RunFailed", at: now(), order: failed, runId, reason });
+    const run = failed.runs.find((candidate) => candidate.id === runId)!;
+    const ticket = failed.tickets.find((candidate) => candidate.id === run.ticketId);
+    if (!ticket && holdout.verifies(failed, runId)) {
+      await holdout.runFailed(order.id, runId, reason, options);
+      return;
+    }
+    if (!ticket) {
+      await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
+      if (retro.owns(runId)) await retro.failed(order.id, runId, reason);
+      return;
+    }
+    await endReview(order.id, ticket.id);
+    const failures = (ticket.failures ?? 0) + 1;
+    if (options.retry === false) {
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} isn't retried, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text });
+      await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
+    } else if (failures < MAX_ATTEMPTS) {
+      const backoff = retryBackoffMs(failures);
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket, backoff) });
+      const retryAt = new Date(ports.clock.now().getTime() + backoff).toISOString();
+      await changeTicket(posted, ticket.id, { state: "Retrying", failures, retryAt });
+      ports.clock.setTimer(backoff, () => serially(() => retryTicket(order.id, ticket.id)));
+    } else {
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket) });
+      await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
+    }
+    await reconcile();
+  }
+
+  /** The Ticket's attempt failed: its review, if any, is over, and Reviewers still working on it stop. */
+  async function endReview(orderId: string, ticketId: string): Promise<void> {
+    reviews.forget(orderId, ticketId);
+    const working = orders
+      .get(orderId)!
+      .runs.filter((run) => run.ticketId === ticketId && run.reviewer === true && run.status === "Running")
+      .map((run) => run.id);
+    if (working.length === 0) return;
+    for (const runId of working) {
+      try {
+        await ports.agentRunner.stopRun(runId);
+      } catch (error) {
+        console.error(`Foreman could not stop the Reviewer Run ${runId}`, error);
+      }
+    }
+    const current = orders.get(orderId)!;
+    save({ ...current, runs: current.runs.map((run) => (working.includes(run.id) ? { ...run, status: "Stopped" } : run)) });
+  }
+
+  /** A Retrying Ticket's backoff is over: it is Ready again, for the reconcile loop to dispatch its next attempt. */
+  async function retryTicket(orderId: string, ticketId: string): Promise<void> {
+    const order = orders.get(orderId);
+    const ticket = order?.tickets.find((candidate) => candidate.id === ticketId);
+    // An Order abandoned meanwhile stopped the Ticket.
+    if (!order || ticket?.state !== "Retrying") return;
+    const { retryAt: _, ...rest } = ticket;
+    await changeTicket(
+      { ...order, tickets: order.tickets.map((candidate) => (candidate.id === ticketId ? rest : candidate)) },
+      ticketId,
+      { state: "Ready" },
+    );
+    await reconcile();
+  }
+
+  /** Every attempt failed: the Ticket is handed to the owner as ready-for-human, with an Inbox item to retry it. */
+  async function handOver(order: OrderView, ticketId: string): Promise<void> {
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const attempts = failedAttempts(order.runs, ticketId);
+    try {
+      await trackerOf(order).removeLabels(ticketId, [READY_FOR_AGENT]);
+      await trackerOf(order).addLabels(ticketId, [READY_FOR_HUMAN]);
+      await trackerOf(order).comment(ticketId, gaveUpComment(attempts));
+    } catch (error) {
+      console.error(`Foreman could not mark Ticket ${ticketId} ready-for-human`, error);
+    }
+    await openInboxItem({ kind: "FailedTicket", title: failedTicketTitle(ticket), orderId: order.id, ticketId, attempts });
+  }
+
+  /**
+   * A Ticket's Run is stuck and asks the owner: the Ticket is marked
+   * needs-info and the Question goes to the Inbox. The Run waits in its
+   * session; the Order's other Tickets keep going.
+   */
+  async function askOwner(order: OrderView, run: RunView, ticketId: string, asked: Extract<RunEvent, { type: "RunAsked" }>): Promise<void> {
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const question = {
+      ...(asked.preamble !== undefined && asked.preamble.trim() !== "" && { preamble: asked.preamble }),
+      questions: asked.questions.map(({ question, recommendedAnswer }) => ({
+        question,
+        ...(recommendedAnswer !== undefined && { recommendedAnswer }),
+      })),
+    };
+    try {
+      await trackerOf(order).addLabels(ticketId, [NEEDS_INFO]);
+      await trackerOf(order).comment(ticketId, questionComment(question));
+    } catch (error) {
+      console.error(`Foreman could not mark Ticket ${ticketId} needs-info`, error);
+    }
+    const waiting = save(withRun(order, run.id, { status: "WaitingOnOwner" }));
+    await changeTicket(waiting, ticketId, { state: "NeedsInfo" });
+    await openInboxItem({
+      kind: "Question",
+      title: questionTitle(run.role, ticket),
+      orderId: order.id,
+      ticketId,
+      runId: run.id,
+      ...question,
+    });
+    await reconcile();
+  }
+
+  /** to-spec's seam check goes to the Inbox, not the conversation; its Run waits for the owner's answer. */
+  async function openSeamCheck(order: OrderView, run: RunView, asked: Extract<RunEvent, { type: "RunAsked" }>): Promise<void> {
+    // The item's event carries the Order, so every Surface sees the Run waiting.
+    save(withRun(order, run.id, { status: "WaitingOnOwner" }));
+    await openInboxItem({
+      kind: "SeamCheck",
+      title: `Answer the PM's seam check on the spec for "${order.request}"`,
+      orderId: order.id,
+      runId: run.id,
+      ...(asked.preamble !== undefined && asked.preamble.trim() !== "" && { preamble: asked.preamble }),
+      questions: asked.questions.map(({ question, recommendedAnswer }) => ({
+        question,
+        ...(recommendedAnswer !== undefined && { recommendedAnswer }),
+      })),
+    });
+  }
+
+  /** The owner answered the seam check: the to-spec Run resumes in the same session. */
+  async function resumeAfterSeamCheck(item: SeamCheckItem, text: string, from: Surface): Promise<CommandResult> {
+    const order = save(withRun(orders.get(item.orderId)!, item.runId, { status: "Running" }));
+    await closeInboxItem(item, { outcome: "Answered", from, comment: text });
+    try {
+      await ports.agentRunner.resumeRun(item.runId, text);
+    } catch (error) {
+      await failRun(item.runId, `Could not resume the Run: ${errorText(error)}`);
+    }
+    return { ok: true, orderId: order.id };
+  }
+
+  /** Publishes the Tickets the Ticketing Run proposed, then starts building the Order's Frontier. */
+  async function cutTickets(order: OrderView, summary: string): Promise<void> {
+    const proposal = parseProposedTickets(summary);
+    if ("error" in proposal) {
+      await post(order, { author: "Factory", text: `Couldn't read the Tickets from the Ticketing Run: ${proposal.error}` });
+      return;
+    }
+    const ids = new Map<string, string>();
+    const tickets: TicketView[] = [];
+    try {
+      for (const proposed of proposal.tickets) {
+        const blockedBy = proposed.blockedBy.map((key) => ids.get(key)!);
+        const ticket = await trackerOf(order).createTicket({
+          title: proposed.title,
+          body: proposed.body,
+          labels: [READY_FOR_AGENT, orderLabel(order.id), ...proposed.roles.map(roleLabel)],
+          blockedBy,
+        });
+        ids.set(proposed.key, ticket.id);
+        // Whether a Ticket is Ready is the tracker's Frontier's call, made when the Order is reconciled.
+        tickets.push({ id: ticket.id, title: proposed.title, roles: proposed.roles, blockedBy, state: "Blocked" });
+      }
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't publish the Tickets to the tracker: ${errorText(error)}` });
+      return;
+    }
+    const current = orders.get(order.id)!;
+    // A rejected merge Gate cuts more Tickets; the ones already built stay.
+    const more = current.tickets.length > 0;
+    const building = save({ ...current, phase: "Building", tickets: [...current.tickets, ...tickets] });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: building });
+    await post(building, {
+      author: "Factory",
+      text: more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`,
+    });
+    await reconcile();
+  }
+
+  /** Updates one of the Order's Tickets and tells every Surface. */
+  async function changeTicket(order: OrderView, ticketId: string, change: Partial<TicketView>): Promise<OrderView> {
+    const changed = save({
+      ...order,
+      tickets: order.tickets.map((ticket) => (ticket.id === ticketId ? { ...ticket, ...change } : ticket)),
+    });
+    await emit({ type: "TicketStateChanged", at: now(), order: changed, ticketId });
+    return changed;
+  }
+
+  /** A Ticket's reviewed work landed: the Ticket is done, which may free its dependents and the Order. */
+  async function completeTicket(
+    order: OrderView,
+    ticketId: string,
+    summary: string,
+    commits: readonly CommitSummary[],
+  ): Promise<void> {
+    try {
+      if (summary !== "") await trackerOf(order).comment(ticketId, summary);
+      await trackerOf(order).closeTicket(ticketId);
+    } catch (error) {
+      const posted = await post(order, {
+        author: "Factory",
+        text: `Couldn't close Ticket #${ticketId} on the tracker: ${errorText(error)}`,
+      });
+      await changeTicket(posted, ticketId, { state: "Failed" });
+      await reconcile();
+      return;
+    }
+    await changeTicket(order, ticketId, { state: "Done", commits });
+    await verifyIfAllDone(order.id);
+    await reconcile();
+  }
+
+  /** When every Ticket of a building Order is done, the Order moves to Verifying. */
+  async function verifyIfAllDone(orderId: string): Promise<void> {
+    const done = orders.get(orderId)!;
+    if (done.phase !== "Building" && done.phase !== "Paused") return;
+    if (done.tickets.length === 0 || !done.tickets.every((ticket) => ticket.state === "Done")) return;
+    const verifying = save({ ...done, phase: "Verifying" });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: verifying });
+    await post(verifying, { author: "Factory", text: `All ${done.tickets.length} Tickets are done.` });
+    await budget.startWhenAllowed(orders.get(orderId)!, () => holdout.startRound(orderId));
+  }
+
+  /**
+   * Ticket Runs working now, across every Order. A Run waiting on the owner's
+   * answer isn't working (its agent session is saved, not running), so it
+   * leaves its place to the next Frontier Ticket. An answered Run resumes at
+   * once, even if that briefly puts one more Run over the limit.
+   */
+  function activeTicketRuns(): number {
+    let active = 0;
+    for (const order of orders.values()) {
+      active += order.runs.filter((run) => run.ticketId !== undefined && run.status === "Running").length;
+    }
+    return active;
+  }
+
+  /**
+   * The reconcile loop: brings every building Order's Tickets up to date with
+   * the tracker's Frontier and dispatches Ready Tickets, oldest Order first,
+   * while fewer than the maximum Ticket Runs are working. A Ticket only ever
+   * leaves Ready by being dispatched, so it gets exactly one Implementer Run.
+   * An Order left with nothing to do but wait on the owner's answers pauses.
+   */
+  async function reconcile(): Promise<void> {
+    for (const { id, targetRepo } of [...orders.values()].filter((order) => order.phase === "Building")) {
+      let frontier: readonly Ticket[];
+      try {
+        frontier = await trackerOf({ targetRepo }).frontier({ labels: [orderLabel(id)], state: "open" });
+      } catch (error) {
+        console.error(`Foreman could not read the Frontier of Order ${id}`, error);
+        continue;
+      }
+      for (const ticket of orders.get(id)!.tickets) {
+        if (ticket.state === "Blocked" && frontier.some((candidate) => candidate.id === ticket.id)) {
+          await changeTicket(orders.get(id)!, ticket.id, { state: "Ready" });
+        }
+      }
+      // While a cap holds the Order's new Runs, its Tickets stay Ready.
+      const ready = budget.mayStartRuns(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
+      for (const ticket of ready) {
+        if (activeTicketRuns() >= budget.settings().maxConcurrentRuns) break;
+        const published = frontier.find((candidate) => candidate.id === ticket.id);
+        // Without an Integration Branch no Ticket of the Order can start.
+        if (published && !(await dispatch(orders.get(id)!, ticket, published))) break;
+      }
+      if (waitsOnlyOnQuestions(orders.get(id)!)) {
+        const paused = save({ ...orders.get(id)!, phase: "Paused" });
+        await emit({ type: "OrderPhaseChanged", at: now(), order: paused });
+        await post(paused, {
+          author: "Factory",
+          text: "Paused: every remaining Ticket waits on your answer to a Question in the Inbox.",
+        });
+      }
+    }
+  }
+
+  /**
+   * Starts the Ticket's one Implementer Run, on a branch cut from the Order's
+   * Integration Branch. If it can't start, the Ticket stays Ready for the next
+   * reconcile. Returns false if the Order has no Integration Branch and can't get one.
+   */
+  async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<boolean> {
+    const baseBranch = await ensureIntegrationBranch(order);
+    if (baseBranch === undefined) return false;
+    const role = ticket.roles[0] ?? "implementer";
+    const secrets = await runSecrets.devValues(order);
+    const attempt = attemptOf(orders.get(order.id)!, ticket.id) + 1;
+    const { editablePaths } = implementerPermissions(ticket.roles);
+    const started = await launchRun(
+      orders.get(order.id)!,
+      {
+        role,
+        prompt: implementerPrompt(published, ticket.roles),
+        ticketId: ticket.id,
+        baseBranch,
+        ...(editablePaths !== undefined && { editablePaths }),
+        ...(Object.keys(secrets).length > 0 && { secrets }),
+      },
+      { ticketId: ticket.id, attempt },
+      "implementer",
+    );
+    if (!started) return true;
+    const runId = started.runs.at(-1)!.id;
+    await emit({ type: "RunStarted", at: now(), order: started, runId });
+    await changeTicket(started, ticket.id, { state: "Running", runId });
+    return true;
+  }
+
+  /**
+   * The Ticket's latest attempt, 0 before its first. An attempt is a fresh
+   * Implementer Run with every Reviewer Run and later Implementer pass of its
+   * review rounds; they all carry its number.
+   */
+  function attemptOf(order: OrderView, ticketId: string): number {
+    return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
+  }
+
+  /** The Order's Integration Branch, created before its first Ticket Run. Undefined if it can't be created. */
+  async function ensureIntegrationBranch(order: OrderView): Promise<string | undefined> {
+    if (order.integrationBranch !== undefined) return order.integrationBranch;
+    const branch = integrationBranchOf(order.id);
+    try {
+      await ports.repo.createBranch(order.targetRepo, branch);
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't create the Integration Branch: ${errorText(error)}` });
+      return undefined;
+    }
+    save({ ...orders.get(order.id)!, integrationBranch: branch });
+    return branch;
+  }
+
+  function roleOf(order: OrderView, runId: string): string {
+    return order.runs.find((run) => run.id === runId)?.role.toUpperCase() ?? "agent";
+  }
+
+  /**
+   * Restart recovery (ADR-0009): picks up from the last checkpoint, then
+   * brings it in line with the outside world. Runs the agent runner still
+   * has carry on; the work of Runs it lost starts again. The tracker's word
+   * on the Order's Tickets wins. Timers (retries, the plan limit's reset, the
+   * merge Gate's Checks, stalls) are set again, and every Order that was
+   * between steps takes its next one. Nothing is read from the event log.
+   */
+  async function recover(): Promise<void> {
+    let saved: unknown;
+    try {
+      saved = await ports.stateStore.load();
+    } catch (error) {
+      // Better to run without saving than to overwrite a checkpoint that couldn't be read.
+      console.error("Foreman could not read its checkpoint, so it starts empty and won't save one", error);
+      return;
+    }
+    checkpointing = true;
+    const restored = readCheckpoint(saved);
+    if (restored) await restore(restored);
+    armReconcileTick();
+  }
+
+  async function restore(checkpoint: Checkpoint): Promise<void> {
+    for (const order of checkpoint.orders) {
+      orders.set(order.id, order);
+      for (const run of order.runs) runOrders.set(run.id, order.id);
+    }
+    for (const saved of checkpoint.inbox) {
+      // Checkpoints from before the Cost rename call a cap item's Cost spentUsd.
+      const { spentUsd, ...rest } = saved as InboxItem & { spentUsd?: number };
+      const item = (spentUsd === undefined ? saved : { ...rest, costUsd: spentUsd }) as InboxItem;
+      inbox.set(item.id, item);
+    }
+    for (const [runId, step] of checkpoint.pmSteps) {
+      if (typeof step === "object") feedback.set(runId, step.feedback);
+      pmSteps.set(runId, typeof step === "object" ? "tickets" : step);
+    }
+    budget.restore(checkpoint.budget);
+    reviews.restore(checkpoint.reviews);
+    mergeGate.restore(checkpoint.mergeGate);
+    retro.restore(checkpoint.retro);
+    onboarding.restore(checkpoint.onboarding);
+    assistantHeartbeat?.restore(checkpoint.assistantNotices);
+    await assistantTasks.restore(checkpoint.assistant);
+
+    const open = () => [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
+    /** Orders whose lost Runs' work was started again: they have taken their next step. */
+    const lostRuns = new Map<string, RunView[]>();
+    for (const order of open()) {
+      const lost = await reattachRuns(order);
+      if (lost.length > 0) {
+        lostRuns.set(order.id, lost);
+        await loseRuns(order.id, lost);
+      }
+    }
+    for (const order of open()) {
+      // Every Run still at work is watched for stalls again.
+      save(orders.get(order.id)!);
+      await syncTickets(order.id);
+      await deriveDossier(order.id);
+      const lost = lostRuns.get(order.id);
+      if (lost === undefined) await takeNextStep(order.id);
+      else for (const run of lost) await startWorkAgain(order.id, run);
+    }
+    await pauses.restore(checkpoint.pauses);
+    await repoQueue.releaseAll();
+    await reconcile();
+  }
+
+  /** Hands each Run the Order counts as working or waiting back to the agent runner. Returns the Runs it lost. */
+  async function reattachRuns(order: OrderView): Promise<RunView[]> {
+    const lost: RunView[] = [];
+    for (const run of order.runs.filter((candidate) => candidate.status === "Running" || candidate.status === "WaitingOnOwner")) {
+      // A waiting Implementer or Verifier gets its dev values again for its later turns; no runner keeps them.
+      const getsSecrets = run.status === "WaitingOnOwner" && ((run.ticketId !== undefined && run.reviewer !== true) || run.role === "verifier");
+      const secrets = getsSecrets ? await runSecrets.devValues(orders.get(order.id)!) : {};
+      let state: ReattachedRun;
+      try {
+        state = await ports.agentRunner.reattach(
+          run.id,
+          (event) => serially(() => onRunEvent(event)),
+          Object.keys(secrets).length > 0 ? { secrets } : {},
+        );
+      } catch (error) {
+        console.error(`Foreman could not re-attach Run ${run.id}`, error);
+        state = "lost";
+      }
+      if (state === "working" && run.status === "WaitingOnOwner") {
+        // It was resumed just before the factory went down: it works on.
+        save(withRun(orders.get(order.id)!, run.id, { status: "Running" }));
+      } else if (state === "waiting" && run.status === "Running") {
+        // It asked just as the factory went down, and nobody heard the question: start its work again.
+        try {
+          await ports.agentRunner.stopRun(run.id);
+        } catch (error) {
+          console.error(`Foreman could not stop Run ${run.id}`, error);
+        }
+        lost.push(run);
+      } else if (state === "lost") {
+        lost.push(run);
+      }
+    }
+    return lost;
+  }
+
+  /** The Runs the restart lost are interrupted, and whatever waited on them in the Inbox is withdrawn. */
+  async function loseRuns(orderId: string, lost: readonly RunView[]): Promise<void> {
+    for (const run of lost) {
+      const reason = run.status === "WaitingOnOwner" ? LOST_WAITING_REASON : RESTARTED_REASON;
+      const order = orders.get(orderId)!;
+      const failed = save(
+        withRun({ ...order, awaitingAnswer: run.ticketId === undefined ? false : order.awaitingAnswer }, run.id, {
+          status: "Interrupted",
+          failure: reason,
+        }),
+      );
+      await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
+      for (const item of [...inbox.values()]) {
+        if ((item.kind === "Question" || item.kind === "SeamCheck" || item.kind === "CredentialRequest") && item.runId === run.id) {
+          await closeInboxItem(item, { outcome: "Withdrawn", comment: reason });
+          if (item.kind === "Question") await untagNeedsInfo(orders.get(item.orderId)!, item.ticketId);
+        }
+      }
+    }
+    const runs = lost.length === 1 ? `its ${lost[0]!.role.toUpperCase()} Run` : `${lost.length} of its Runs`;
+    await post(orders.get(orderId)!, { author: "Factory", text: `The factory restarted and lost ${runs}. Their work starts again.` });
+  }
+
+  async function untagNeedsInfo(order: OrderView, ticketId: string): Promise<void> {
+    try {
+      await trackerOf(order).removeLabels(ticketId, [NEEDS_INFO]);
+    } catch (error) {
+      console.error(`Foreman could not take needs-info off Ticket ${ticketId}`, error);
+    }
+  }
+
+  /**
+   * The tracker is the control plane: the Order's Tickets are brought in line
+   * with it (see `ticketsFromTracker`). A Ticket whose Run is gone goes back
+   * to Ready, a Retrying one waits out what is left of its backoff, and an
+   * Order whose Tickets were all published before the factory went down
+   * moves on to Building.
+   */
+  async function syncTickets(orderId: string): Promise<void> {
+    const order = orders.get(orderId)!;
+    if (!["Ticketing", "Building", "Paused", "Verifying", "MergeGate"].includes(order.phase)) return;
+    let published: readonly Ticket[];
+    try {
+      published = await trackerOf(order).listTickets({ labels: [orderLabel(orderId)], state: "all" });
+    } catch (error) {
+      console.error(`Foreman could not read the Tickets of Order ${orderId}`, error);
+      published = [];
+    }
+    const { tickets, changed } = ticketsFromTracker(order, published);
+    if (changed) {
+      const synced = save({ ...order, tickets });
+      for (const ticket of synced.tickets) {
+        if (order.tickets.find((before) => before.id === ticket.id)?.state === ticket.state) continue;
+        await emit({ type: "TicketStateChanged", at: now(), order: synced, ticketId: ticket.id });
+      }
+    }
+    const active = (ticketId: string) =>
+      orders.get(orderId)!.runs.some((run) => run.ticketId === ticketId && (run.status === "Running" || run.status === "WaitingOnOwner"));
+    const asked = (ticketId: string) => [...inbox.values()].some((item) => item.kind === "Question" && item.ticketId === ticketId);
+    for (const ticket of orders.get(orderId)!.tickets) {
+      const stale =
+        ((ticket.state === "Running" || ticket.state === "InReview") && !active(ticket.id)) ||
+        (ticket.state === "NeedsInfo" && !asked(ticket.id));
+      if (stale) {
+        reviews.forget(orderId, ticket.id);
+        await changeTicket(orders.get(orderId)!, ticket.id, { state: "Ready" });
+      } else if (ticket.state === "Retrying" && ticket.retryAt !== undefined) {
+        const wait = Math.max(0, new Date(ticket.retryAt).getTime() - ports.clock.now().getTime());
+        ports.clock.setTimer(wait, () => serially(() => retryTicket(orderId, ticket.id)));
+      }
+    }
+    const current = orders.get(orderId)!;
+    const adopted = current.tickets.length > order.tickets.length;
+    if (current.phase === "Ticketing" && adopted && !hasActiveRun(current)) {
+      const building = save({ ...current, phase: "Building" });
+      await emit({ type: "OrderPhaseChanged", at: now(), order: building });
+    }
+    if (current.phase === "Paused" && !waitsOnlyOnQuestions(current)) {
+      const building = save({ ...current, phase: "Building" });
+      await emit({ type: "OrderPhaseChanged", at: now(), order: building });
+    }
+    await verifyIfAllDone(orderId);
+  }
+
+  /** The Brain holds the Order's Dossier even if the factory went down before it noted the path. */
+  async function deriveDossier(orderId: string): Promise<void> {
+    const order = orders.get(orderId)!;
+    if (order.dossier !== undefined || ["Onboarding", "Intake", "Grilling", "SpecGate"].includes(order.phase)) return;
+    try {
+      const path = dossierPath(order);
+      if ((await brain.read(path)) !== undefined) save({ ...order, dossier: path });
+    } catch (error) {
+      console.error(`Foreman could not look for the Dossier of Order ${orderId}`, error);
+    }
+  }
+
+  function hasActiveRun(order: OrderView): boolean {
+    return order.runs.some((run) => run.status === "Running" || run.status === "WaitingOnOwner");
+  }
+
+  /** True while the Order waits on the owner at a Gate or a decision about the whole Order. */
+  function waitsOnOwner(orderId: string): boolean {
+    const kinds: readonly InboxItemKind[] = ["SpecGate", "SeamCheck", "Onboarding", "MergeGate", "VerifyingEscalation", "VerifierFailed"];
+    return [...inbox.values()].some((item) => item.orderId === orderId && kinds.includes(item.kind));
+  }
+
+  /**
+   * An Order that was between steps when the factory went down (a Run it
+   * held to start, a step that was about to begin) takes its next step now.
+   * One with a Run at work or a Gate open waits for that, as before. Building
+   * Orders are the reconcile loop's.
+   */
+  async function takeNextStep(orderId: string): Promise<void> {
+    const order = orders.get(orderId)!;
+    if (waitsOnOwner(orderId)) return;
+    switch (order.phase) {
+      case "Intake":
+        if (order.queued === undefined && !hasActiveRun(order)) await admit(order);
+        return;
+      case "Onboarding":
+        await onboarding.recover(order);
+        return;
+      case "Grilling": {
+        if (hasActiveRun(order) || order.awaitingAnswer) return;
+        const last = order.runs.filter((run) => run.role === "pm").at(-1);
+        const grilled = last !== undefined && pmSteps.get(last.id) === "grilling" && last.status === "Finished";
+        if (grilled) await budget.startWhenAllowed(order, () => startSpec(orders.get(orderId)!));
+        else await budget.startWhenAllowed(order, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(order)));
+        return;
+      }
+      case "Ticketing": {
+        if (hasActiveRun(order)) return;
+        const last = order.runs.filter((run) => pmSteps.get(run.id) === "tickets").at(-1);
+        const comment = last === undefined ? undefined : feedback.get(last.id);
+        if (comment !== undefined) await budget.startWhenAllowed(order, () => startFeedbackTicketing(orders.get(orderId)!, comment));
+        else if (order.spec) {
+          const spec = order.spec;
+          await budget.startWhenAllowed(order, () => startTicketing(orders.get(orderId)!, spec));
+        }
+        return;
+      }
+      case "Verifying":
+        await holdout.recover(orderId);
+        return;
+      case "MergeGate":
+        await mergeGate.recover(orderId);
+        return;
+      case "Retro":
+        await retro.recover(orderId);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /**
+   * The reconcile loop also runs on its own every `reconcileEveryMs`, not
+   * only after events, so changes made on the tracker by hand (a blocker
+   * closed, a Ticket reopened) and Ticket Runs that couldn't start are picked
+   * up without waiting for the next event.
+   */
+  function armReconcileTick(): void {
+    const every = options.reconcileEveryMs ?? DEFAULT_RECONCILE_EVERY_MS;
+    if (every <= 0) return;
+    ports.clock.setTimer(every, () =>
+      serially(async () => {
+        armReconcileTick();
+        await reconcile();
+      }),
+    );
+  }
+
+  async function startOrder(command: StartOrder): Promise<CommandResult> {
+    if (typeof command.request !== "string" || typeof command.targetRepo !== "string") {
+      return { ok: false, error: "StartOrder needs a request and a Target Repo." };
+    }
+    const request = command.request.trim();
+    const targetRepo = command.targetRepo.trim();
+    if (request === "") return { ok: false, error: "An Order needs a request." };
+    if (!TARGET_REPO.test(targetRepo)) {
+      return { ok: false, error: "The Target Repo must look like owner/name." };
+    }
+    if (command.slackThread !== undefined && !isSlackThread(command.slackThread)) {
+      return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
+    }
+
+    const at = now();
+    const order = save({
+      id: randomUUID(),
+      request,
+      targetRepo,
+      phase: "Intake",
+      createdAt: at,
+      ...(command.slackThread && {
+        slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
+      }),
+      conversation: [],
+      awaitingAnswer: false,
+      runs: [],
+      tickets: [],
+      cost: { total: NO_COST, byRole: [] },
+      costCapUsd: budget.settings().orderCapUsd,
+    });
+    await emit({ type: "OrderCreated", at, order });
+    if (!(await repoQueue.waits(order))) await admit(order);
+    return { ok: true, orderId: order.id };
+  }
+
+  async function answer(command: Answer): Promise<CommandResult> {
+    if (typeof command.text !== "string" || command.text.trim() === "") {
+      return { ok: false, error: "An answer needs some text." };
+    }
+    if (!isSurface(command.from)) return { ok: false, error: "An answer must say which Surface it came from." };
+    const order = typeof command.orderId === "string" ? orders.get(command.orderId) : undefined;
+    if (!order) return { ok: false, error: "There is no such Order." };
+    const text = command.text.trim();
+    const waiting = order.runs.find((run) => run.status === "WaitingOnOwner" && run.ticketId === undefined);
+    if (!order.awaitingAnswer || !waiting) {
+      const questions = [...inbox.values()].filter(
+        (item): item is QuestionItem | SeamCheckItem => isAnswerItem(item) && item.orderId === order.id,
+      );
+      if (questions.length === 1) return resumeAfterAnswer(questions[0]!, text, command.from);
+      if (questions.length > 1) {
+        return { ok: false, error: `${questions.length} Questions are open in this Order. Answer each one from its Inbox item.` };
+      }
+      return { ok: false, error: "The Order is not waiting for an answer right now." };
+    }
+
+    await post(withRun({ ...order, awaitingAnswer: false }, waiting.id, { status: "Running" }), {
+      author: "Owner",
+      text,
+      from: command.from,
+    });
+    try {
+      await ports.agentRunner.resumeRun(waiting.id, text);
+    } catch (error) {
+      await failRun(waiting.id, `Could not resume the Run: ${String(error)}`);
+    }
+    return { ok: true, orderId: order.id };
+  }
+
+  async function abandonOrder(command: AbandonOrder): Promise<CommandResult> {
+    if (!isSurface(command.from)) return { ok: false, error: "Abandoning must say which Surface it came from." };
+    const order = typeof command.orderId === "string" ? orders.get(command.orderId) : undefined;
+    if (!order) return { ok: false, error: "There is no such Order." };
+    if (order.phase === "Abandoned") return { ok: false, error: "That Order is already abandoned." };
+    if (order.phase === "Closed") return { ok: false, error: "That Order is already closed." };
+    await abandon(order, command.from);
+    return { ok: true, orderId: order.id };
+  }
+
+  /** Stops an open Order for good: its Runs stop, its Inbox items are withdrawn, and nothing it held will start. */
+  async function abandon(order: OrderView, from: Surface): Promise<void> {
+    budget.forget(order.id);
+    const active = order.runs.filter((run) => run.status === "Running" || run.status === "WaitingOnOwner");
+    for (const run of active) {
+      try {
+        await ports.agentRunner.stopRun(run.id);
+      } catch (error) {
+        console.error(`Foreman could not stop Run ${run.id}`, error);
+      }
+    }
+    const { hold: _hold, queued: _queued, ...unpaused } = order;
+    const abandoned = save({
+      ...unpaused,
+      phase: "Abandoned",
+      awaitingAnswer: false,
+      runs: order.runs.map((run) => (active.includes(run) ? { ...run, status: "Stopped" } : run)),
+      tickets: order.tickets.map((ticket) =>
+        ticket.state === "Running" || ticket.state === "InReview" || ticket.state === "NeedsInfo" || ticket.state === "Retrying"
+          ? { ...ticket, state: "Stopped" }
+          : ticket,
+      ),
+    });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
+    await brainChanges.closeDossierOf(abandoned, "Abandoned");
+    for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
+      await closeInboxItem(item, { outcome: "Withdrawn", from });
+    }
+    await post(abandoned, { author: "Factory", text: "Order abandoned.", from });
+    await mergeGate.abandoned(abandoned, from);
+    await onboarding.abandoned(abandoned);
+    await repoQueue.release(abandoned.targetRepo);
+  }
+
+  async function resolveInboxItem(command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
+    if (!isSurface(command.from)) return { ok: false, error: "A decision must say which Surface it came from." };
+    if (command.decision !== "approve" && command.decision !== "reject") {
+      return { ok: false, error: "The decision must be approve or reject." };
+    }
+    const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
+    if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (isAnswerItem(item)) return { ok: false, error: `A ${item.kind === "SeamCheck" ? "seam check" : "Question"} needs an answer, not a decision.` };
+    const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    const resolve = decide[item.kind] as Decide<typeof item.kind>;
+    return resolve(item as never, command, comment);
+  }
+
+  type Decide<K extends DecisionItemKind> = (
+    item: Extract<InboxItem, { kind: K }>,
+    command: ResolveInboxItem,
+    comment: string,
+  ) => Promise<CommandResult<ResolveInboxItem>>;
+
+  /** How the Foreman carries out the owner's decision on each kind of item. */
+  const decide: { readonly [K in DecisionItemKind]: Decide<K> } = {
+    SpecGate: (item, command, comment) => specGate.resolve(item, command, comment),
+    VerifyingEscalation: (item, command) => holdout.resolveEscalation(item, command),
+    VerifierFailed: (item, command) => holdout.resolveVerifierFailed(item, command),
+    MergeGate: (item, command) => mergeGate.resolve(item, command),
+    AssistantAction: (item, command) => assistantTasks.resolve(item, command),
+    OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
+    // A Brain change's rejection may come without a comment.
+    BrainChange: (item, command) => resolveBrainChange(item, command),
+    FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
+    PlanLimit: async (item, command) => {
+      await pauses.resolve(item, command.decision, command.from);
+      return { ok: true };
+    },
+    OrderCap: async (item, command) => {
+      await budget.resolve(item, command.decision, command.from);
+      return { ok: true, orderId: item.orderId };
+    },
+    MonthlyCeiling: async (item, command) => {
+      await budget.resolve(item, command.decision, command.from);
+      return { ok: true };
+    },
+    Onboarding: async (item, command, comment) => {
+      if (command.decision === "reject" && comment === "") return { ok: false, error: "Rejecting needs a comment saying what to change." };
+      const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
+    },
+    CredentialRequest: async (item, command, comment) => {
+      const { error } = await runSecrets.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
+    },
+  };
+
+  /**
+   * The owner decides about a Ticket that failed every attempt. Approve: it
+   * is ready-for-agent again and gets a fresh round of attempts. Reject: the
+   * owner takes it over; it stays Failed and ready-for-human, with their
+   * comment, if any, on the Ticket.
+   */
+  async function resolveFailedTicket(
+    item: FailedTicketItem,
+    decision: InboxDecision,
+    comment: string,
+    from: Surface,
+  ): Promise<CommandResult> {
+    if (decision === "reject") {
+      await closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
+      if (comment !== "") {
+        try {
+          await trackerOf(orders.get(item.orderId)!).comment(item.ticketId, `**The owner took this Ticket over:**\n\n${comment}`);
+        } catch (error) {
+          console.error(`Foreman could not comment on Ticket ${item.ticketId}`, error);
+        }
+      }
+      return { ok: true, orderId: item.orderId };
+    }
+    await closeInboxItem(item, { outcome: "Approved", from });
+    try {
+      await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [READY_FOR_HUMAN]);
+      await trackerOf(orders.get(item.orderId)!).addLabels(item.ticketId, [READY_FOR_AGENT]);
+    } catch (error) {
+      console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
+    }
+    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
+    await reconcile();
+    return { ok: true, orderId: item.orderId };
+  }
+
+  async function answerQuestion(command: AnswerQuestion): Promise<CommandResult> {
+    if (typeof command.text !== "string" || command.text.trim() === "") {
+      return { ok: false, error: "An answer needs some text." };
+    }
+    if (!isSurface(command.from)) return { ok: false, error: "An answer must say which Surface it came from." };
+    const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
+    if (!item || !isAnswerItem(item)) {
+      return { ok: false, error: "That Question is already answered, or there is no such Question." };
+    }
+    return resumeAfterAnswer(item, command.text.trim(), command.from);
+  }
+
+  function resumeAfterAnswer(item: QuestionItem | SeamCheckItem, text: string, from: Surface): Promise<CommandResult> {
+    return item.kind === "SeamCheck" ? resumeAfterSeamCheck(item, text, from) : resumeAfterQuestion(item, text, from);
+  }
+
+  /** The owner answered a Question: the Ticket loses needs-info and its Run resumes in the same session. */
+  async function resumeAfterQuestion(item: QuestionItem, text: string, from: Surface): Promise<CommandResult> {
+    await closeInboxItem(item, { outcome: "Answered", from, comment: text });
+    try {
+      await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [NEEDS_INFO]);
+      await trackerOf(orders.get(item.orderId)!).comment(item.ticketId, answerComment(text, from));
+    } catch (error) {
+      console.error(`Foreman could not take needs-info off Ticket ${item.ticketId}`, error);
+    }
+    let order = orders.get(item.orderId)!;
+    if (order.phase === "Paused") {
+      order = save({ ...order, phase: "Building" });
+      await emit({ type: "OrderPhaseChanged", at: now(), order });
+    }
+    await changeTicket(withRun(order, item.runId, { status: "Running" }), item.ticketId, { state: "Running" });
+    try {
+      await ports.agentRunner.resumeRun(item.runId, text);
+    } catch (error) {
+      await failRun(item.runId, `Could not resume the Run: ${errorText(error)}`);
+    }
+    return { ok: true, orderId: order.id };
+  }
+
+  /** Approving a Brain change commits it; rejecting it writes nothing. The item stays open if the Brain can't be written. */
+  async function resolveBrainChange(item: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
+    const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    if (command.decision === "approve") {
+      const approval = { at: now(), from: command.from };
+      try {
+        // A lesson about one Target Repo goes to that repo as a PR; everything else to the Brain.
+        if (isRepoLesson(item.proposal)) await retro.proposeRepoLesson(item, approval);
+        else await brainChanges.commitApproved(item, approval);
+      } catch (error) {
+        const where = isRepoLesson(item.proposal) ? "propose the lesson to the Target Repo" : "write the change to the Brain";
+        return { ok: false, error: `Couldn't ${where}: ${errorText(error)}` };
+      }
+      await closeInboxItem(item, { outcome: "Approved", from: command.from });
+    } else {
+      await closeInboxItem(item, { outcome: "Rejected", from: command.from, ...(comment !== "" && { comment }) });
+    }
+    return { ok: true, orderId: item.orderId };
+  }
+
+  async function linkSlackThread(command: LinkSlackThread): Promise<CommandResult> {
+    if (!isSlackThread(command.slackThread)) {
+      return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
+    }
+    const existing = typeof command.orderId === "string" ? orders.get(command.orderId) : undefined;
+    if (!existing) return { ok: false, error: "There is no such Order." };
+    if (existing.slackThread) return { ok: false, error: "That Order already has a Slack thread." };
+
+    const order = save({
+      ...existing,
+      slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
+    });
+    await emit({ type: "SlackThreadLinked", at: now(), order });
+    return { ok: true, orderId: order.id };
+  }
+
+  // Recovery runs first, before any command or Run event.
+  const recovered = serially(recover).catch((error: unknown) => console.error("Foreman could not recover after its restart", error));
+
+  return {
+    // Commands may arrive as untyped JSON from a Surface, so nothing about
+    // their shape is trusted here.
+    execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
+      return serially(async (): Promise<CommandResult> => {
+        switch (typeof command === "object" && command !== null ? command.type : undefined) {
+          case "StartOrder":
+            return startOrder(command as StartOrder);
+          case "LinkSlackThread":
+            return linkSlackThread(command as LinkSlackThread);
+          case "Answer":
+            return answer(command as Answer);
+          case "AbandonOrder":
+            return abandonOrder(command as AbandonOrder);
+          case "ResolveInboxItem":
+            return resolveInboxItem(command as ResolveInboxItem);
+          case "AnswerQuestion":
+            return answerQuestion(command as AnswerQuestion);
+          case "SetOrderCap":
+            if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
+            return budget.setOrderCap(command as SetOrderCap);
+          case "UpdateSettings":
+            if (!isSurface((command as UpdateSettings).from)) {
+              return { ok: false, error: "Settings must say which Surface they came from." };
+            }
+            return budget.updateSettings(command as UpdateSettings).then(async (result) => {
+              // A higher open-Order limit lets waiting Orders start.
+              if (result.ok) await repoQueue.releaseAll();
+              return result;
+            });
+          case "StartAssistantTask":
+            return assistantTasks.start(command as StartAssistantTask);
+          default:
+            return { ok: false, error: "Unknown command." };
+        }
+      }) as Promise<CommandResult<C>>;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    orders() {
+      return [...orders.values()];
+    },
+    status() {
+      const open = [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
+      return {
+        openOrdersByPhase: ORDER_PHASES.map((phase) => ({
+          phase,
+          orders: open.filter((order) => order.phase === phase),
+        })).filter((group) => group.orders.length > 0),
+        inboxCount: inbox.size,
+      };
+    },
+    inbox() {
+      return [...inbox.values()];
+    },
+    search,
+    costs() {
+      return budget.report();
+    },
+    settings() {
+      return budget.settings();
+    },
+    assistantTasks() {
+      return assistantTasks.tasks();
+    },
+    assistantNotices() {
+      return assistantHeartbeat?.notices() ?? [];
+    },
+    ready() {
+      return recovered;
+    },
+  };
+}

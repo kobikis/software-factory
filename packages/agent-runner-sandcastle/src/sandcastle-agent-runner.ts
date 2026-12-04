@@ -1,0 +1,458 @@
+import { randomUUID } from "node:crypto";
+import {
+  CREDENTIALS_ROLE,
+  pathMatchesAny,
+  usd,
+  SKILLS_PLUGIN,
+  type AgentRunner,
+  type BrainProposal,
+  type Cost,
+  type ReattachedRun,
+  type ResumedTurn,
+  type RunEvent,
+  type RunHandle,
+  type RunRequest,
+  type StateStore,
+} from "@software-factory/foreman";
+import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
+import { SandboxRefused, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
+
+/** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
+export const DEFAULT_MODELS: Readonly<Record<string, string>> = {
+  pm: "claude-opus-5-5",
+  verifier: "claude-opus-5-5",
+};
+export const DEFAULT_MODEL = "claude-sonnet-5-5";
+
+export interface SandcastleAgentRunnerOptions {
+  /** Where each agent invocation runs: `sandcastleSandbox()` for real, a scripted one in tests. */
+  readonly sandbox: Sandbox;
+  /** Model per Role; Roles not listed use `defaultModel`. */
+  readonly models?: Readonly<Record<string, string>>;
+  readonly defaultModel?: string;
+  /**
+   * Makes the empty host folder a Run that collects evidence (a Verifier's)
+   * keeps its files in, and returns its path: `DirectoryEvidenceStore.folderFor`.
+   * Without it, such a Run gets no evidence folder.
+   */
+  readonly evidenceFolder?: (runId: string) => Promise<string>;
+  /**
+   * Where the runner keeps each Run waiting on the owner (its captured
+   * session, branch and Cost; never its secrets), so the runner after a
+   * restart of the factory can resume it. Without one, a restart loses them.
+   */
+  readonly store?: StateStore;
+}
+
+/** A Run waiting on the owner, as the runner keeps it across a restart. */
+interface SavedRun {
+  readonly id: string;
+  readonly request: Omit<RunRequest, "secrets"> & { readonly targetRepo: string };
+  readonly branch: string;
+  readonly model: string;
+  readonly sessionId?: string;
+  readonly cost: Cost;
+  readonly commits: readonly string[];
+  readonly evidenceDir?: string;
+}
+
+interface SavedRuns {
+  readonly version: 1;
+  readonly runs: readonly SavedRun[];
+  readonly sessions: readonly (readonly [string, SessionTotals])[];
+}
+
+type RunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+
+interface Run {
+  readonly id: string;
+  request: RunRequest & { readonly targetRepo: string };
+  readonly branch: string;
+  readonly model: string;
+  onEvent: (event: RunEvent) => Promise<void>;
+  state: RunState;
+  sessionId?: string;
+  cost: Cost;
+  commits: string[];
+  /** The host folder its evidence files go in, for a Run that collects evidence. */
+  evidenceDir?: string;
+  controller?: AbortController;
+  /** Events reach the Foreman one at a time, in order. */
+  reports: Promise<void>;
+}
+
+/**
+ * The real agent runner: each Run is Claude Code in a Sandcastle sandbox, on
+ * its own named branch of the Target Repo. A Run's turn ends with questions
+ * or with the completion signal (see REPLY_PROTOCOL). Questions leave the Run
+ * waiting; the owner's reply resumes the same captured Claude Code session.
+ * Each turn's tokens and cost estimate are read from Claude Code's `result`
+ * line and reported as the Run's Cost. Brain proposal blocks in a turn's last
+ * words are reported to the Foreman, unchecked, before the turn's outcome.
+ */
+export class SandcastleAgentRunner implements AgentRunner {
+  readonly #sandbox: Sandbox;
+  readonly #models: Readonly<Record<string, string>>;
+  readonly #defaultModel: string;
+  readonly #evidenceFolder: ((runId: string) => Promise<string>) | undefined;
+  readonly #runs = new Map<string, Run>();
+  /** Each Claude Code session's totals at the end of its last turn, so a resumed turn's Cost is a difference. */
+  readonly #sessions = new Map<string, SessionTotals>();
+
+  readonly #store: StateStore | undefined;
+  /** The waiting Runs kept before a restart, read once, before anything is saved over them. */
+  readonly #loaded: Promise<void>;
+  /** Saves reach the store one at a time, in order. */
+  #saving: Promise<void> = Promise.resolve();
+
+  constructor(options: SandcastleAgentRunnerOptions) {
+    this.#sandbox = options.sandbox;
+    this.#models = { ...DEFAULT_MODELS, ...options.models };
+    this.#defaultModel = options.defaultModel ?? DEFAULT_MODEL;
+    this.#evidenceFolder = options.evidenceFolder;
+    this.#store = options.store;
+    this.#loaded = this.#load().catch((error: unknown) => console.error("The agent runner could not read its saved Runs", error));
+  }
+
+  /**
+   * After a restart of the factory: a Run this runner still has goes on
+   * reporting to `onEvent`. A Run that was waiting on the owner is resumed
+   * from its saved session, with `turn.secrets` (its dev values) in its
+   * environment again. A Run that was working died with the factory's
+   * process, as its agent did: it is lost.
+   */
+  async reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn: ResumedTurn = {}): Promise<ReattachedRun> {
+    await this.#loaded;
+    const run = this.#runs.get(runId);
+    if (!run || (run.state !== "Running" && run.state !== "WaitingOnOwner")) return "lost";
+    run.onEvent = onEvent;
+    if (turn.secrets !== undefined) run.request = { ...run.request, secrets: turn.secrets };
+    return run.state === "Running" ? "working" : "waiting";
+  }
+
+  async #load(): Promise<void> {
+    const saved = (await this.#store?.load()) as SavedRuns | undefined;
+    if (saved?.version !== 1) return;
+    for (const [key, totals] of saved.sessions) this.#sessions.set(key, totals);
+    for (const kept of saved.runs) {
+      this.#runs.set(kept.id, {
+        ...kept,
+        commits: [...kept.commits],
+        state: "WaitingOnOwner",
+        // Until the Foreman re-attaches it, nobody listens.
+        onEvent: async () => {},
+        reports: Promise.resolve(),
+      });
+    }
+  }
+
+  /** Keeps every Run waiting on the owner, without its secrets, for the runner after a restart. */
+  #save(): void {
+    const store = this.#store;
+    if (!store) return;
+    this.#saving = this.#saving
+      .then(() => this.#loaded)
+      .then(() => {
+        const runs = [...this.#runs.values()]
+          .filter((run) => run.state === "WaitingOnOwner")
+          .map((run): SavedRun => {
+            const { secrets: _, ...request } = run.request;
+            return {
+              id: run.id,
+              request,
+              branch: run.branch,
+              model: run.model,
+              ...(run.sessionId !== undefined && { sessionId: run.sessionId }),
+              cost: run.cost,
+              commits: run.commits,
+              ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
+            };
+          });
+        const saved: SavedRuns = { version: 1, runs, sessions: [...this.#sessions] };
+        return store.save(saved);
+      })
+      .catch((error: unknown) => console.error("The agent runner could not save its waiting Runs", error));
+  }
+
+  async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
+    const { targetRepo } = request;
+    if (!targetRepo) throw new Error("A real Run needs the Order's Target Repo.");
+    const id = randomUUID();
+    // The folder exists before the sandbox starts, so it can be mounted; a Run that can't keep evidence doesn't start.
+    const evidenceDir =
+      request.collectsEvidence === true && this.#evidenceFolder !== undefined ? await this.#evidenceFolder(id) : undefined;
+    const run: Run = {
+      id,
+      request: { ...request, targetRepo },
+      branch: branchFor(request, id),
+      model: request.model ?? this.#models[request.role] ?? this.#defaultModel,
+      onEvent,
+      state: "Running",
+      cost: NO_COST,
+      commits: [],
+      ...(evidenceDir !== undefined && { evidenceDir }),
+      reports: Promise.resolve(),
+    };
+    this.#runs.set(id, run);
+    this.#turn(run, request.prompt);
+    return { runId: id };
+  }
+
+  async resumeRun(runId: string, reply: string, turn: ResumedTurn = {}): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
+    run.state = "Running";
+    this.#save();
+    // Approved credentials join this one turn's environment only (ADR-0007): they are never saved with the Run, and the
+    // sandbox passes them in a private file that it deletes when the turn ends, never on a command line.
+    this.#turn(run, reply, run.sessionId, turn.secrets);
+  }
+
+  async stopRun(runId: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Running" && run.state !== "WaitingOnOwner") return;
+    const waiting = run.state === "WaitingOnOwner";
+    run.state = "Stopped";
+    run.controller?.abort(new Error(`Run ${runId} was stopped`));
+    if (waiting) this.#save();
+  }
+
+  /** Starts one agent turn in the background; the Run reports how it went. */
+  #turn(run: Run, prompt: string, resumeSession?: string, turnSecrets?: Readonly<Record<string, string>>): void {
+    const env = { ...run.request.secrets, ...turnSecrets };
+    this.#play(run, prompt, resumeSession, Object.keys(env).length > 0 ? env : undefined).catch((error: unknown) => {
+      console.error(`Run ${run.id} could not report its turn`, error);
+    });
+  }
+
+  async #play(
+    run: Run,
+    prompt: string,
+    resumeSession: string | undefined,
+    env: Readonly<Record<string, string>> | undefined,
+  ): Promise<void> {
+    const transcript = new Transcript();
+    const controller = new AbortController();
+    run.controller = controller;
+    const { budgetUsd } = run.request;
+    const budgetReason = `It reached its per-Run budget of ${usd(budgetUsd ?? 0)}.`;
+    // Claude Code's budget is per invocation, so each turn gets what the Run has left.
+    const maxBudgetUsd = budgetUsd === undefined ? undefined : budgetUsd - run.cost.estimatedUsd;
+    if (maxBudgetUsd !== undefined && maxBudgetUsd <= 0) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
+      return;
+    }
+    let result: SandboxResult | undefined;
+    let failure: unknown;
+    try {
+      result = await this.#sandbox.invoke({
+        targetRepo: run.request.targetRepo,
+        branch: run.branch,
+        ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
+        ...(run.request.readOnly === true && { readOnly: true }),
+        ...(run.request.editablePaths !== undefined && { editablePaths: run.request.editablePaths }),
+        model: run.model,
+        prompt,
+        appendSystemPrompt:
+          run.request.role === CREDENTIALS_ROLE ? `${REPLY_PROTOCOL}\n\n${CREDENTIALS_PROTOCOL}` : REPLY_PROTOCOL,
+        ...(env !== undefined && { env }),
+        ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
+        ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
+        ...(resumeSession !== undefined && { resumeSession }),
+        signal: controller.signal,
+        onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
+      });
+    } catch (error) {
+      failure = error;
+    }
+    if (run.state !== "Running") return;
+    if (failure instanceof SandboxRefused) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, retry: false });
+      return;
+    }
+
+    const sessionId = transcript.sessionId ?? result?.sessionId ?? run.sessionId;
+    if (sessionId !== undefined) run.sessionId = sessionId;
+    if (result) run.commits = [...run.commits, ...result.commits.filter((sha) => !run.commits.includes(sha))];
+    this.#account(run, transcript);
+
+    if (prompt.startsWith(`/${SKILLS_PLUGIN}:`) && transcript.plugins && !transcript.plugins.some(isSkillsPlugin)) {
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `Claude Code in the sandbox didn't load the ${SKILLS_PLUGIN} plugin, so the Run's skill prompt can't run. Rebuild the sandbox image from a Dockerfile that installs it (see the factory's sandbox/Dockerfile).`,
+      });
+      return;
+    }
+    if (transcript.result?.budgetReached) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
+      return;
+    }
+
+    if (run.request.readOnly === true && run.commits.length > 0) {
+      const count = run.commits.length;
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `The Run is read-only, but it made ${count} commit${count === 1 ? "" : "s"} (${run.commits.join(", ")}).`,
+      });
+      return;
+    }
+
+    const editable = run.request.editablePaths;
+    const outside = editable === undefined ? [] : (result?.changedFiles ?? []).filter((path) => !pathMatchesAny(path, editable));
+    if (editable !== undefined && outside.length > 0) {
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `The ${run.request.role} Run may change only ${editable.join(", ")}, but its commits changed ${outside.join(", ")}.`,
+      });
+      return;
+    }
+
+    if (failure !== undefined || transcript.result?.isError) {
+      const errorText = failure === undefined ? "" : messageOf(failure);
+      const planLimit = transcript.planLimit(errorText);
+      const reason = planLimit?.message ?? (errorText || transcript.finalText.trim() || "Claude Code reported an error.");
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }) });
+      return;
+    }
+
+    // Agents never write the Brain; their proposals go to the Foreman, which checks and commits them.
+    const { proposals, rest } = extractBrainProposals(transcript.finalText);
+    for (const proposal of proposals) {
+      this.#report(run, { type: "RunProposedBrainChange", runId: run.id, proposal: proposal as BrainProposal });
+    }
+    const reply = interpretReply(rest);
+    switch (reply.kind) {
+      case "asked":
+        if (run.sessionId === undefined) {
+          this.#end(run, "Failed", {
+            type: "RunFailed",
+            runId: run.id,
+            reason: "The agent asked a question, but its session was not captured, so it could not be resumed.",
+          });
+          return;
+        }
+        this.#end(run, "WaitingOnOwner", {
+          type: "RunAsked",
+          runId: run.id,
+          questions: reply.questions,
+          ...(reply.preamble !== undefined && { preamble: reply.preamble }),
+        });
+        return;
+      case "credentials":
+        if (run.sessionId === undefined) {
+          this.#end(run, "Failed", {
+            type: "RunFailed",
+            runId: run.id,
+            reason: "The agent asked for credentials, but its session was not captured, so it could not be resumed.",
+          });
+          return;
+        }
+        this.#end(run, "WaitingOnOwner", {
+          type: "RunRequestedCredentials",
+          runId: run.id,
+          secrets: reply.secrets,
+          reason: reply.reason,
+        });
+        return;
+      case "finished":
+        this.#end(run, "Finished", {
+          type: "RunFinished",
+          runId: run.id,
+          ...(reply.summary !== undefined && { summary: reply.summary }),
+          branch: result?.branch ?? run.branch,
+          commits: run.commits,
+        });
+        return;
+      case "silent":
+        this.#end(run, "Failed", {
+          type: "RunFailed",
+          runId: run.id,
+          reason: "The agent stopped without finishing or asking anything.",
+        });
+    }
+  }
+
+  #onStreamEvent(run: Run, transcript: Transcript, event: AgentStreamEvent): void {
+    if (event.type === "raw") {
+      transcript.read(event.line);
+      return;
+    }
+    if (run.state !== "Running") return;
+    this.#report(run, {
+      type: "RunProgressed",
+      runId: run.id,
+      activity:
+        event.type === "text"
+          ? { kind: "text", text: event.message }
+          : { kind: "toolCall", name: event.name, args: event.formattedArgs },
+    });
+  }
+
+  /** Adds what this turn spent to the Run's Cost and reports the new total. */
+  #account(run: Run, transcript: Transcript): void {
+    if (!transcript.result) return;
+    const totals = transcript.result.totals;
+    const key = run.sessionId;
+    const before = (key && this.#sessions.get(key)) || NO_COST;
+    run.cost = addCost(run.cost, costSince(before, totals));
+    if (key) this.#sessions.set(key, maxTotals(before, totals));
+    this.#report(run, { type: "RunCostUpdated", runId: run.id, cost: run.cost });
+  }
+
+  #end(run: Run, state: RunState, event: RunEvent): void {
+    this.#report(run, event);
+    run.state = state;
+    delete run.controller;
+    this.#save();
+  }
+
+  /** Queues an event from a working Run. It is dropped if the Run is stopped before it's delivered. */
+  #report(run: Run, event: RunEvent): void {
+    if (run.state !== "Running") return;
+    run.reports = run.reports.then(async () => {
+      if (run.state === "Stopped") return;
+      try {
+        await run.onEvent(event);
+      } catch (error) {
+        console.error(`Run ${run.id} could not report ${event.type}`, error);
+      }
+    });
+  }
+
+  #require(runId: string): Run {
+    const run = this.#runs.get(runId);
+    if (!run) throw new Error(`No Run ${runId}`);
+    return run;
+  }
+}
+
+/**
+ * One named branch per Run; a Ticket's Implementer Runs share the Ticket's
+ * branch so a retry or another review pass continues its work. A read-only
+ * Reviewer Run gets a throwaway branch of its own beside it, cut from the
+ * work it reviews, so it never shares the Implementer's worktree.
+ */
+function branchFor(request: RunRequest, runId: string): string {
+  const order = `factory/order-${request.orderId.slice(0, 8)}`;
+  if (request.ticketId !== undefined && request.readOnly === true) {
+    return `${order}/ticket-${request.ticketId}-review-${request.role}-${runId.slice(0, 8)}`;
+  }
+  return request.ticketId !== undefined
+    ? `${order}/ticket-${request.ticketId}`
+    : `${order}/${request.role}-${runId.slice(0, 8)}`;
+}
+
+/** The plugin's name as Claude Code lists it, with or without its marketplace. */
+function isSkillsPlugin(name: string): boolean {
+  return name === SKILLS_PLUGIN || name.startsWith(`${SKILLS_PLUGIN}@`);
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null && "message" in error) return String(error.message);
+  return String(error);
+}

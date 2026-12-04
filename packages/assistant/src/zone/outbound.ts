@@ -1,0 +1,131 @@
+import type { DecideActionMessage, FromAssistant, OrderSuggestion, OutboundAction, OutboundActionKind } from "../protocol.ts";
+
+/**
+ * What the model is told about acting outside the Assistant (ADR-0004): it
+ * can't, it can only propose. A proposal is a block in its final answer, which
+ * the Assistant takes out and sends to the owner's Inbox.
+ */
+export const OUTBOUND_INSTRUCTIONS = [
+  "You never send, create or change anything yourself. To propose an action for the owner's approval, end your answer with",
+  '<outbound-action>{"kind":"send|create|change","target":"who or what","summary":"one line","body":"the full content"}</outbound-action>.',
+  "To suggest that the software factory starts an Order (for example to fix a bug someone reported), end your answer with",
+  '<order-suggestion>{"request":"what to build or fix","targetRepo":"owner/name if known","reason":"why"}</order-suggestion>.',
+  "The owner decides on each in their Inbox; nothing happens until they approve.",
+].join("\n");
+
+/**
+ * Carries out an action the owner approved, through one of the Assistant's
+ * own connectors. Returns what it did, for the owner; throws with why it
+ * couldn't.
+ */
+export interface ActionPerformer {
+  perform(action: OutboundAction): Promise<string>;
+}
+
+/** Until the Assistant has a connector that can act, an approved action is reported as not carried out. */
+export const noConnectorPerformer: ActionPerformer = {
+  async perform(action) {
+    throw new Error(`The Assistant has no connector that can ${action.kind} that: its connectors are read-only.`);
+  },
+};
+
+/** Stands in for a connector when the Assistant runs canned. */
+export const cannedPerformer: ActionPerformer = {
+  async perform(action) {
+    return `Canned: the canned Assistant would ${action.kind} "${action.summary}" (${action.target}) now.`;
+  },
+};
+
+const KINDS: readonly OutboundActionKind[] = ["send", "create", "change"];
+const BLOCK = /<(outbound-action|order-suggestion)>([\s\S]*?)<\/\1>/g;
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function parseJson(raw: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseAction(raw: string): OutboundAction | undefined {
+  const fields = parseJson(raw);
+  if (!fields) return undefined;
+  const kind = KINDS.find((candidate) => candidate === fields.kind);
+  const target = text(fields.target);
+  const summary = text(fields.summary);
+  const body = typeof fields.body === "string" ? fields.body : "";
+  if (!kind || !target || !summary) return undefined;
+  return { kind, target, summary, body };
+}
+
+function parseSuggestion(raw: string): OrderSuggestion | undefined {
+  const fields = parseJson(raw);
+  const request = text(fields?.request);
+  if (!fields || !request) return undefined;
+  const targetRepo = text(fields.targetRepo);
+  return { request, ...(targetRepo && { targetRepo }), reason: text(fields.reason) ?? "" };
+}
+
+/**
+ * Takes the proposals out of the model's answer. What's left is the answer
+ * for the owner. A block that can't be read is dropped, never acted on.
+ */
+export function extractProposals(answer: string): {
+  readonly answer: string;
+  readonly actions: readonly OutboundAction[];
+  readonly suggestions: readonly OrderSuggestion[];
+} {
+  const actions: OutboundAction[] = [];
+  const suggestions: OrderSuggestion[] = [];
+  for (const [, tag, raw] of answer.matchAll(BLOCK)) {
+    if (tag === "outbound-action") {
+      const action = parseAction(raw!);
+      if (action) actions.push(action);
+    } else {
+      const suggestion = parseSuggestion(raw!);
+      if (suggestion) suggestions.push(suggestion);
+    }
+  }
+  return { answer: answer.replace(BLOCK, "").trim(), actions, suggestions };
+}
+
+/**
+ * The Assistant's outbox: the actions it proposed, held until the owner
+ * decides. Only the action held here is ever carried out, never one the
+ * factory describes, and only once, on approval.
+ */
+export function createOutbox(send: (message: FromAssistant) => void, performer: ActionPerformer) {
+  const waiting = new Map<string, OutboundAction>();
+  return {
+    /** Sends the proposals in a Task's answer to the owner and returns the answer without them. */
+    propose(taskId: string, answer: string): string {
+      const proposals = extractProposals(answer);
+      proposals.actions.forEach((action, index) => {
+        const actionId = `${taskId}:action:${index + 1}`;
+        waiting.set(actionId, action);
+        send({ type: "ActionProposed", taskId, actionId, action });
+      });
+      proposals.suggestions.forEach((suggestion, index) => {
+        send({ type: "OrderSuggested", taskId, suggestionId: `${taskId}:suggestion:${index + 1}`, suggestion });
+      });
+      return proposals.answer;
+    },
+    async decide({ actionId, approved }: DecideActionMessage): Promise<void> {
+      const action = waiting.get(actionId);
+      waiting.delete(actionId);
+      const settle = (performed: boolean, detail: string) => send({ type: "ActionSettled", actionId, performed, detail });
+      if (!action) return settle(false, "The Assistant has no such action waiting.");
+      if (!approved) return settle(false, "Rejected by the owner.");
+      try {
+        settle(true, await performer.perform(action));
+      } catch (error) {
+        settle(false, error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+}

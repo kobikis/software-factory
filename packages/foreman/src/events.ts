@@ -1,0 +1,187 @@
+import type { AssistantNotice } from "./assistant-heartbeat.ts";
+import type { AssistantTaskView } from "./assistant-tasks.ts";
+import type { CostReport } from "./costs.ts";
+import type { Settings } from "./settings.ts";
+import type { InboxItem } from "./inbox.ts";
+import type { ConversationMessage, OrderView } from "./orders.ts";
+
+/**
+ * The Foreman's single event stream. Surfaces render these; they never derive
+ * state on their own. Each event carries the full view of what changed so a
+ * Surface can upsert it without knowing any lifecycle rules.
+ */
+export type ForemanEvent =
+  | OrderCreated
+  | SlackThreadLinked
+  | OrderPhaseChanged
+  | RunStarted
+  | RunFinished
+  | RunFailed
+  | RunProgressed
+  | MessagePosted
+  | InboxItemOpened
+  | InboxItemResolved
+  | TicketStateChanged
+  | CostUpdated
+  | OrderCapChanged
+  | OrderHeld
+  | OrderReleased
+  | SettingsChanged
+  | AssistantTaskStarted
+  | AssistantTaskFinished
+  | AssistantTaskFailed
+  | AssistantApprovalChanged
+  | AssistantNoticePosted;
+
+/** The Assistant tells the owner something unasked: the morning digest, or urgent news from a heartbeat. */
+export interface AssistantNoticePosted {
+  readonly type: "AssistantNoticePosted";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly notice: AssistantNotice;
+  readonly order?: undefined;
+}
+
+/**
+ * Something the Assistant proposed changed state: it opened in the Inbox, the
+ * owner decided on it, or an approved action was carried out or failed.
+ * `itemId` names it among `task.approvals`.
+ */
+export interface AssistantApprovalChanged extends AssistantTaskEvent {
+  readonly type: "AssistantApprovalChanged";
+  readonly itemId: string;
+}
+
+interface AssistantTaskEvent {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly task: AssistantTaskView;
+  readonly order?: undefined;
+}
+
+/** The owner gave the Assistant a Task, and it is working on it. */
+export interface AssistantTaskStarted extends AssistantTaskEvent {
+  readonly type: "AssistantTaskStarted";
+}
+
+/** The Assistant answered: `task.result`. */
+export interface AssistantTaskFinished extends AssistantTaskEvent {
+  readonly type: "AssistantTaskFinished";
+}
+
+/** The Assistant couldn't do the Task: `task.failure` says why. */
+export interface AssistantTaskFailed extends AssistantTaskEvent {
+  readonly type: "AssistantTaskFailed";
+}
+
+/**
+ * Spend changed, or whether new Runs may start did. When a Run reported its
+ * Cost, `order` and `runId` say which; when an Assistant Task did,
+ * `assistantTask` does. `report` is always the factory's totals.
+ */
+export interface CostUpdated {
+  readonly type: "CostUpdated";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly report: CostReport;
+  readonly order?: OrderView;
+  readonly runId?: string;
+  readonly assistantTask?: AssistantTaskView;
+}
+
+/** The Order has a new cap, `order.costCapUsd`. */
+export interface OrderCapChanged extends OrderEvent {
+  readonly type: "OrderCapChanged";
+}
+
+/** The Order is on hold: it starts no new Runs, and `order.hold` says why. */
+export interface OrderHeld extends OrderEvent {
+  readonly type: "OrderHeld";
+}
+
+/** The Order is off hold and may start Runs again. */
+export interface OrderReleased extends OrderEvent {
+  readonly type: "OrderReleased";
+}
+
+/** The owner changed the factory's Settings. */
+export interface SettingsChanged {
+  readonly type: "SettingsChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly settings: Settings;
+  readonly order?: undefined;
+}
+
+interface OrderEvent {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly order: OrderView;
+}
+
+export interface OrderCreated extends OrderEvent {
+  readonly type: "OrderCreated";
+}
+
+/** An Order started elsewhere now has its own Slack thread. */
+export interface SlackThreadLinked extends OrderEvent {
+  readonly type: "SlackThreadLinked";
+}
+
+/** The Order moved to `order.phase`. */
+export interface OrderPhaseChanged extends OrderEvent {
+  readonly type: "OrderPhaseChanged";
+}
+
+export interface RunStarted extends OrderEvent {
+  readonly type: "RunStarted";
+  readonly runId: string;
+}
+
+export interface RunFinished extends OrderEvent {
+  readonly type: "RunFinished";
+  readonly runId: string;
+}
+
+export interface RunFailed extends OrderEvent {
+  /** Also sent for a Run that was interrupted (status Interrupted), which isn't a failed attempt. */
+  readonly type: "RunFailed";
+  readonly runId: string;
+  readonly reason: string;
+}
+
+/** A working Run did something; its view's `activity` ends with it. */
+export interface RunProgressed extends OrderEvent {
+  readonly type: "RunProgressed";
+  readonly runId: string;
+}
+
+/** One of the Order's Tickets moved to a new state, e.g. Ready when its blockers are done. */
+export interface TicketStateChanged extends OrderEvent {
+  readonly type: "TicketStateChanged";
+  readonly ticketId: string;
+}
+
+/** A message joined the Order's conversation; `order.conversation` ends with it. */
+export interface MessagePosted extends OrderEvent {
+  readonly type: "MessagePosted";
+  readonly message: ConversationMessage;
+}
+
+interface InboxEvent {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly item: InboxItem;
+  /** The Order the item belongs to, when it belongs to one. */
+  readonly order?: OrderView;
+}
+
+/** Something new is waiting on the owner. */
+export interface InboxItemOpened extends InboxEvent {
+  readonly type: "InboxItemOpened";
+}
+
+/** An Inbox item is no longer waiting: `item.resolution` says how it ended, on every Surface. */
+export interface InboxItemResolved extends InboxEvent {
+  readonly type: "InboxItemResolved";
+}

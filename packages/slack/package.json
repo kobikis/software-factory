@@ -1,0 +1,16 @@
+{
+  "name": "@software-factory/slack",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fakes": "./src/fakes.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@slack/bolt": "5.1.0",
+    "@software-factory/foreman": "*"
+  }
+}

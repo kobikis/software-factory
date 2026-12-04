@@ -25,8 +25,8 @@ An automated verification result on code, such as CI.
 _Avoid_: Build, pipeline
 
 **Gate**:
-A point where an Order stops until a human approves. There are exactly two: the spec Gate and the merge Gate.
-_Avoid_: Approval step, checkpoint
+A point where an Order stops until a human approves. There are exactly two: the spec Gate and the merge Gate. Not a Checkpoint, which is the Foreman's state file.
+_Avoid_: Approval step
 
 **Holdout Scenario**:
 An acceptance scenario written during grilling and kept from implementers, used to judge whether an Order's result satisfies the request.
@@ -54,9 +54,17 @@ _Avoid_: Feature branch, Order branch
 
 ## Actors
 
+**Owner**:
+The one human the factory works for. The Owner starts Orders, answers questions, decides at Gates and in the Inbox, and is the only one who ever merges to main.
+_Avoid_: User, admin, operator
+
 **Foreman**:
 The coordinator that moves Orders through their phases, dispatches Runs across the Frontier and stops at Gates. It decides when work happens, not how.
 _Avoid_: Orchestrator, manager, supervisor, Mayor
+
+**Checkpoint**:
+The Foreman's state file: everything it knows that the tracker can't hold (conversations, Runs, Inbox items, Settings), saved after every step so a restart picks up where it left off (ADR-0009). Not a Gate.
+_Avoid_: Snapshot, save file, database
 
 **Role**:
 A named bundle of skills, permissions and review perspective (PM, backend, frontend, data, devops) applied to an agent for a Run. A Role is not a separate long-lived agent.

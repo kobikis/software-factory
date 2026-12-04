@@ -1,0 +1,99 @@
+import { describe, expect, it, vi } from "vitest";
+import { createForeman } from "../index.ts";
+import {
+  CANNED_HOLDOUT_SCENARIOS,
+  CANNED_RETRO_LESSONS,
+  CANNED_TICKETS,
+  CannedAgentRunner,
+  createFakePorts,
+  InMemoryEvidenceStore,
+  InMemoryRepo,
+} from "./index.ts";
+
+describe("the canned agent runner", () => {
+  it("takes an Order from grilling through Ticketing, every Ticket and Verifying to the merge Gate on its own", async () => {
+    const repo = new InMemoryRepo();
+    const evidenceStore = new InMemoryEvidenceStore();
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, repo, evidenceStore });
+    const ports = createFakePorts({ agentRunner, repo, evidenceStore });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+
+    for (const answer of ["1 yes, 2 yes", "1 an e2e test"]) {
+      await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
+      await foreman.execute({ type: "Answer", orderId: order().id, text: answer, from: "ui" });
+    }
+    await vi.waitFor(() => expect(foreman.inbox()).toHaveLength(1));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+
+    // The canned Implementer of "Saved settings" asks one Question, and the Order pauses behind it.
+    await vi.waitFor(() => expect(order().phase).toBe("Paused"));
+    const [question] = foreman.inbox();
+    expect(question).toMatchObject({ kind: "Question", ticketId: order().tickets.find((ticket) => ticket.title === "Saved settings")!.id });
+    await foreman.execute({ type: "AnswerQuestion", itemId: question!.id, text: "Local storage.", from: "ui" });
+
+    await vi.waitFor(() => expect(order().phase).toBe("MergeGate"));
+    expect(order().tickets.map((ticket) => ticket.title)).toEqual(CANNED_TICKETS.map((ticket) => ticket.title));
+    expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
+    const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined && !run.request.readOnly);
+    expect(ticketRuns).toHaveLength(CANNED_TICKETS.length);
+    // Every Ticket was reviewed by one canned Reviewer per Role, and each passed it.
+    const reviews = order().runs.filter((run) => run.reviewer);
+    expect(reviews.map((run) => `${run.ticketId}:${run.role}`).sort()).toEqual(
+      order().tickets.flatMap((ticket) => ticket.roles.map((role) => `${ticket.id}:${role}`)).sort(),
+    );
+    expect(reviews.every((run) => run.verdict === "Passed")).toBe(true);
+    // Each canned Implementer commits on its Ticket's branch, which lands on the Integration Branch.
+    for (const ticket of order().tickets) {
+      expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);
+    }
+    expect(await repo.log("kobikis/app", order().integrationBranch!)).toHaveLength(CANNED_TICKETS.length);
+    // The canned PM wrote Holdout Scenarios while grilling, and the canned Verifier booted the app and passed every
+    // one, keeping a screenshot and the script it ran for each.
+    expect(order().holdout).toMatchObject({ scenarioCount: CANNED_HOLDOUT_SCENARIOS.length });
+    expect(order().holdout!.rounds).toEqual([
+      {
+        number: 1,
+        runId: expect.any(String),
+        boot: { passed: true, evidence: expect.stringContaining("health check") },
+        files: [{ path: "boot/app.log", contentType: "text/plain", size: expect.any(Number) }],
+        results: CANNED_HOLDOUT_SCENARIOS.map((_, index) => ({
+          scenarioId: `H${index + 1}`,
+          passed: true,
+          evidence: expect.stringContaining("Canned check"),
+          files: [
+            { path: `H${index + 1}/check.cjs`, contentType: "text/javascript", size: expect.any(Number) },
+            { path: `H${index + 1}/screenshot.png`, contentType: "image/png", size: expect.any(Number) },
+          ],
+        })),
+      },
+    ]);
+    // Every canned Run reports a small Cost, so the UI has spend to show.
+    expect(order().runs.every((run) => (run.cost?.estimatedUsd ?? 0) > 0)).toBe(true);
+    expect(foreman.costs().today.factory.estimatedUsd).toBeCloseTo(order().cost.total.estimatedUsd);
+
+    // Merged, the canned Retro proposes its lessons and the Order closes.
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(order().phase).toBe("Closed"));
+    expect(foreman.inbox().map((item) => item.title)).toEqual(
+      CANNED_RETRO_LESSONS.map((lesson) => `Approve a lesson${lesson.kind === "lesson" && lesson.scope === "repo" ? " for kobikis/app" : ""}: ${lesson.kind === "lesson" ? lesson.title : ""}`),
+    );
+  });
+
+  it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 0 });
+    const ports = createFakePorts({ agentRunner });
+    ports.repoHost.setFiles("kobikis/new-app", []);
+    const foreman = createForeman(ports);
+
+    await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/new-app" });
+
+    await vi.waitFor(() => expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "Onboarding" })]));
+    expect(ports.repoHost.pullRequests).toEqual([expect.objectContaining({ targetRepo: "kobikis/new-app", state: "open" })]);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(foreman.orders()[0]?.awaitingAnswer).toBe(true));
+  });
+});
