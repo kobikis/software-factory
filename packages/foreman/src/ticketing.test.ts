@@ -93,3 +93,218 @@ describe("cutting Tickets", () => {
     expect(events.map((event) => event.type)).toContain("OrderPhaseChanged");
   });
 });
+
+/** An Order whose Tickets were just cut from `tickets`. */
+async function orderBuilding(tickets: unknown[] = THREE_TICKETS, options: { maxConcurrentRuns?: number } = {}) {
+  const context = await orderInTicketing(options);
+  await context.ports.agentRunner.finish("run-3", ticketsMessage(tickets));
+  const ticketId = (title: string) => context.order().tickets.find((ticket) => ticket.title === title)!.id;
+  const runOf = (title: string) => context.order().tickets.find((ticket) => ticket.title === title)!.runId!;
+  return { ...context, ticketId, runOf };
+}
+
+function independent(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    key: `T${index + 1}`,
+    title: `Ticket ${index + 1}`,
+    body: `Slice ${index + 1}.`,
+    roles: ["backend"],
+    blockedBy: [],
+  }));
+}
+
+describe("dispatching the Frontier", () => {
+  it("starts one Implementer Run per Frontier Ticket, with the Ticket's Role and text", async () => {
+    const { ports, orderId, ticketId, events } = await orderBuilding();
+
+    expect(ports.agentRunner.runs.slice(3)).toEqual([
+      {
+        runId: "run-4",
+        request: {
+          role: "frontend",
+          orderId,
+          ticketId: ticketId("Theme tokens"),
+          prompt: expect.stringContaining("Add light and dark tokens."),
+        },
+      },
+    ]);
+    expect(events.slice(-2)).toMatchObject([
+      { type: "RunStarted", runId: "run-4" },
+      { type: "TicketStateChanged", ticketId: ticketId("Theme tokens") },
+    ]);
+  });
+
+  it("closes a Ticket whose Run finishes and dispatches the Tickets it was blocking", async () => {
+    const { ports, order, ticketId } = await orderBuilding();
+
+    await ports.agentRunner.finish("run-4", "Added the tokens.");
+
+    expect(await ports.tracker.getTicket(ticketId("Theme tokens"))).toMatchObject({ state: "closed" });
+    expect(await ports.tracker.listComments(ticketId("Theme tokens"))).toEqual([
+      { author: "factory", body: "Added the tokens." },
+    ]);
+    expect(order().tickets.map(({ title, state, runId }) => ({ title, state, runId }))).toEqual([
+      { title: "Theme tokens", state: "Done", runId: "run-4" },
+      { title: "Persist the choice", state: "Running", runId: "run-5" },
+      { title: "Header toggle", state: "Running", runId: "run-6" },
+    ]);
+    expect(order()).toMatchObject({ phase: "Building" });
+  });
+
+  it("dispatches only Tickets whose blockers are all done", async () => {
+    const { ports, order } = await orderBuilding([
+      { key: "A", title: "A", body: "a", roles: ["backend"], blockedBy: [] },
+      { key: "B", title: "B", body: "b", roles: ["backend"], blockedBy: [] },
+      { key: "C", title: "C", body: "c", roles: ["backend"], blockedBy: ["A", "B"] },
+    ]);
+    const state = (title: string) => order().tickets.find((ticket) => ticket.title === title)!.state;
+
+    await ports.agentRunner.finish("run-4");
+    expect(state("C")).toBe("Blocked");
+
+    await ports.agentRunner.finish("run-5");
+    expect(state("C")).toBe("Running");
+  });
+
+  it("runs at most 3 Ticket Runs at once, starting the next when one ends", async () => {
+    const { ports, order } = await orderBuilding(independent(5));
+    const states = () => order().tickets.map((ticket) => ticket.state);
+
+    expect(states()).toEqual(["Running", "Running", "Running", "Ready", "Ready"]);
+
+    await ports.agentRunner.finish("run-5");
+    expect(states()).toEqual(["Running", "Done", "Running", "Running", "Ready"]);
+
+    await ports.agentRunner.fail("run-4", "Out of ideas.");
+    expect(states()).toEqual(["Failed", "Done", "Running", "Running", "Running"]);
+  });
+
+  it("takes the limit from the Foreman's options", async () => {
+    const { order } = await orderBuilding(independent(3), { maxConcurrentRuns: 1 });
+
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Ready", "Ready"]);
+  });
+
+  it("counts a Run waiting on the owner as running", async () => {
+    const { ports, order } = await orderBuilding(independent(4));
+
+    await ports.agentRunner.ask("run-4", [{ question: "Which database?" }]);
+
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Running", "Running", "Ready"]);
+  });
+
+  it("shares the limit across Orders, oldest Order first", async () => {
+    const first = await orderBuilding(independent(2));
+    const { foreman, ports } = first;
+    const started = await foreman.execute({ type: "StartOrder", request: "Second", targetRepo: "kobikis/example-app" });
+    if (!started.ok) throw new Error(started.error);
+    const second = () => foreman.orders().find((order) => order.id === started.orderId)!;
+    const lastRun = () => ports.agentRunner.runs.at(-1)!.runId;
+    await ports.agentRunner.finish(lastRun());
+    await ports.agentRunner.finish(lastRun(), SPEC);
+    const item = foreman.inbox().find((candidate) => candidate.orderId === started.orderId)!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish(lastRun(), ticketsMessage(independent(2)));
+
+    expect(second().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Ready"]);
+
+    await ports.agentRunner.finish(first.runOf("Ticket 1"));
+    expect(second().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Running"]);
+  });
+});
+
+describe("one Implementer per Ticket", () => {
+  it("never starts a second Run for a Ticket, whether its Run is working, failed or done", async () => {
+    const { ports, order } = await orderBuilding(independent(3));
+
+    await ports.agentRunner.fail("run-4", "Broke the build.");
+    await ports.agentRunner.finish("run-5");
+
+    const ticketRuns = ports.agentRunner.runs.filter((run) => run.request.ticketId !== undefined);
+    expect(ticketRuns.map((run) => run.request.ticketId)).toEqual(order().tickets.map((ticket) => ticket.id));
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Failed", "Done", "Running"]);
+    expect(order().conversation.at(-1)).toMatchObject({
+      author: "Factory",
+      text: "The BACKEND Run failed: Broke the build.",
+    });
+  });
+
+  it("leaves a Ticket Ready when its Run can't start, and dispatches it on the next reconcile", async () => {
+    const { ports, order } = await orderInTicketing();
+    const startRun = ports.agentRunner.startRun.bind(ports.agentRunner);
+    let refusals = 1;
+    ports.agentRunner.startRun = async (request, onEvent) => {
+      if (request.ticketId !== undefined && refusals-- > 0) throw new Error("No sandbox");
+      return startRun(request, onEvent);
+    };
+
+    await ports.agentRunner.finish("run-3", ticketsMessage(independent(2)));
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Ready", "Running"]);
+
+    await ports.agentRunner.finish(order().tickets[1]!.runId!);
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Done"]);
+  });
+});
+
+describe("finishing the Tickets", () => {
+  it("moves the Order to Verifying when every Ticket is done", async () => {
+    const { ports, order, runOf, events } = await orderBuilding();
+    await ports.agentRunner.finish(runOf("Theme tokens"));
+    await ports.agentRunner.finish(runOf("Persist the choice"));
+    expect(order().phase).toBe("Building");
+
+    await ports.agentRunner.finish(runOf("Header toggle"));
+
+    expect(order().phase).toBe("Verifying");
+    expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
+    expect(order().conversation.at(-1)).toMatchObject({ author: "Factory", text: "All 3 Tickets are done." });
+    expect(events.filter((event) => event.type === "OrderPhaseChanged").at(-1)!.order.phase).toBe("Verifying");
+    expect(await ports.tracker.listTickets({ labels: [`order:${order().id}`], state: "open" })).toEqual([]);
+  });
+
+  it("doesn't move to Verifying while a Ticket has failed", async () => {
+    const { ports, order, runOf } = await orderBuilding();
+    await ports.agentRunner.finish(runOf("Theme tokens"));
+    await ports.agentRunner.fail(runOf("Persist the choice"), "Tests fail.");
+    await ports.agentRunner.finish(runOf("Header toggle"));
+
+    expect(order().phase).toBe("Building");
+  });
+});
+
+describe("a Ticketing Run that doesn't produce Tickets", () => {
+  it.each([
+    ["no JSON", "I couldn't split this."],
+    ["an empty list", ticketsMessage([])],
+    ["a Ticket without a Role", ticketsMessage([{ key: "T1", title: "A", body: "a", roles: [] }])],
+    ["an unknown Role", ticketsMessage([{ key: "T1", title: "A", body: "a", roles: ["pm"] }])],
+    ["a blocker that comes later", ticketsMessage([{ key: "T1", title: "A", body: "a", roles: ["data"], blockedBy: ["T2"] }])],
+  ])("leaves the Order in Ticketing and says why, for %s", async (_, summary) => {
+    const { ports, order } = await orderInTicketing();
+
+    await ports.agentRunner.finish("run-3", summary);
+
+    expect(order()).toMatchObject({ phase: "Ticketing", tickets: [] });
+    expect(order().conversation.at(-1)).toMatchObject({
+      author: "Factory",
+      text: expect.stringContaining("Couldn't read the Tickets from the Ticketing Run"),
+    });
+    expect(await ports.tracker.listTickets({ labels: [`order:${order().id}`] })).toEqual([]);
+  });
+});
+
+describe("abandoning a building Order", () => {
+  it("stops its Ticket Runs and dispatches nothing more", async () => {
+    const { foreman, ports, order, orderId } = await orderBuilding([
+      { key: "A", title: "A", body: "a", roles: ["backend"], blockedBy: [] },
+      { key: "B", title: "B", body: "b", roles: ["backend"], blockedBy: [] },
+      { key: "C", title: "C", body: "c", roles: ["backend"], blockedBy: ["A"] },
+    ]);
+
+    await foreman.execute({ type: "AbandonOrder", orderId, from: "ui" });
+
+    expect(ports.agentRunner.state("run-4")).toBe("Stopped");
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Stopped", "Stopped", "Blocked"]);
+    expect(ports.agentRunner.runs).toHaveLength(5);
+  });
+});
