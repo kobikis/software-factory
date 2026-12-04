@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
 
@@ -25,6 +26,8 @@ export interface ItemControlsHandle {
   reject(): void;
   /** Focuses the answer box (E). */
   answer(): void;
+  /** Focuses the item's decision, the approve-type button or the answer box, without taking it (the command menu). */
+  focusDecision(): void;
 }
 
 /**
@@ -54,11 +57,11 @@ export function ItemControls({
   );
 }
 
-/** A key's hint on its button; the button names the key in aria-keyshortcuts. */
-function KeyHint({ children, className }: { children: string; className?: string }) {
+/** A key's hint on its button, from the shortcut registry (or as given, for a form's own ⌘↵); the button names the key in aria-keyshortcuts. */
+function KeyHint({ keys, children, className }: { keys?: readonly string[]; children?: string; className?: string }) {
   return (
     <kbd aria-hidden className={cn("rounded-sm border border-current/25 px-[5px] opacity-75", className)}>
-      {children}
+      {keys ? keyHints(keys).join(" ") : children}
     </kbd>
   );
 }
@@ -99,7 +102,7 @@ function AnswerForm({ itemId, onResolved, ref }: { itemId: string; onResolved: (
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const { sending, error, send } = useSend(() => onResolved(itemId));
-  useImperativeHandle(ref, () => ({ approve() {}, reject() {}, answer: () => box.current?.focus() }), []);
+  useImperativeHandle(ref, () => ({ approve() {}, reject() {}, answer: () => box.current?.focus(), focusDecision: () => box.current?.focus() }), []);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -111,7 +114,7 @@ function AnswerForm({ itemId, onResolved, ref }: { itemId: string; onResolved: (
       <Textarea
         ref={box}
         aria-label="Your answer"
-        aria-keyshortcuts="E"
+        aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxAnswer.keys)}
         placeholder="Answer the agent…"
         value={text}
         onChange={(event) => setText(event.target.value)}
@@ -159,7 +162,8 @@ function Decision({ item, onResolved, ref }: { item: DecisionItem; onResolved: (
     });
   }
 
-  useImperativeHandle(ref, () => ({ approve, reject: () => setRejecting(true), answer() {} }));
+  const approveButton = useRef<HTMLButtonElement>(null);
+  useImperativeHandle(ref, () => ({ approve, reject: () => setRejecting(true), answer() {}, focusDecision: () => approveButton.current?.focus() }));
 
   return (
     <div className="flex flex-col gap-3">
@@ -193,11 +197,18 @@ function Decision({ item, onResolved, ref }: { item: DecisionItem; onResolved: (
         <RejectForm item={item} label={labels.reject} onCancel={() => setRejecting(false)} onResolved={onResolved} />
       ) : (
         <div className="flex flex-wrap items-center gap-2.5">
-          <Button type="button" onClick={approve} disabled={sending} aria-keyshortcuts="A" className="bg-done text-on-state hover:bg-done/90">
-            {labels.approve} <KeyHint>A</KeyHint>
+          <Button
+            ref={approveButton}
+            type="button"
+            onClick={approve}
+            disabled={sending}
+            aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxApprove.keys)}
+            className="bg-done text-on-state hover:bg-done/90"
+          >
+            {labels.approve} <KeyHint keys={SHORTCUTS.inboxApprove.keys} />
           </Button>
-          <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts="R">
-            {labels.reject}… <KeyHint className="text-muted-foreground">R</KeyHint>
+          <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxReject.keys)}>
+            {labels.reject}… <KeyHint keys={SHORTCUTS.inboxReject.keys} className="text-muted-foreground" />
           </Button>
         </div>
       )}

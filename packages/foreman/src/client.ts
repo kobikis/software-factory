@@ -24,7 +24,7 @@ export { WEEKDAYS } from "./coding-hours.ts";
 export { errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";
-export { isOpenOrder, monthCost, newRunsStatus, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
+export { isOpenOrder, monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 export {
   brainChangeDestination,
   changeSize,

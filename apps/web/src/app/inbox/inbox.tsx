@@ -8,8 +8,9 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
-import { useInboxKeys, type InboxKeyAction } from "@/lib/inbox-keys";
+import { useShortcut } from "@/hooks/use-shortcuts";
 import { neighbourOf, step } from "@/lib/inbox-selection";
+import { keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { InboxList } from "./inbox-list";
 import type { ItemControlsHandle } from "./item-controls";
@@ -24,7 +25,8 @@ const AGE_TICK_MS = 30_000;
  * first, and the selected item (`?item=`, the first item when none is named)
  * with its controls on the right. A toggle lists the recently resolved items
  * instead, read-only. At phone width the panes stack: the list, or the item
- * with a Back button. J/K/Enter/A/R/E work from the keyboard (lib/inbox-keys).
+ * with a Back button. J/K/Enter/A/R/E work from the keyboard (SHORTCUTS in
+ * lib/shortcuts), and `focus=decision` focuses the selected item's decision.
  *
  * After the owner decides here, the selection moves on to the next item. When
  * another Surface resolves the selected item, it stays open, read-only, saying
@@ -32,7 +34,9 @@ const AGE_TICK_MS = 30_000;
  */
 export function Inbox() {
   const { orders, inbox, resolvedInbox, status } = useForemanOrders();
-  const param = useSearchParams().get("item") ?? undefined;
+  const searchParams = useSearchParams();
+  const param = searchParams.get("item") ?? undefined;
+  const focusDecision = searchParams.get("focus") === "decision";
   const [showResolved, setShowResolved] = useState(false);
   const now = useNow();
   const controls = useRef<ItemControlsHandle>(null);
@@ -67,27 +71,39 @@ export function Inbox() {
     if (itemId === selectedId) selectItem(following(itemId), "replace");
   }
 
-  function onKey(action: InboxKeyAction) {
+  function move(by: 1 | -1) {
     const listed = selectedId !== undefined && ids.includes(selectedId);
-    switch (action) {
-      case "next":
-      case "previous": {
-        const by = action === "next" ? 1 : -1;
-        if (!listed && selectedId !== undefined && listWithSelected.current.includes(selectedId)) return selectItem(following(selectedId, by), "replace");
-        return selectItem(step(ids, selectedId, by), "replace");
-      }
-      case "openDetail":
-        if (selectedId === undefined) return;
-        if (param === undefined) selectItem(selectedId, "push");
-        // At phone width the detail shows once `?item=` is set; focus it after that render.
-        return void requestAnimationFrame(() => detail.current?.focus());
-    }
-    if (!selected || selected.resolution) return;
-    if (action === "approve") controls.current?.approve();
-    if (action === "reject") controls.current?.reject();
-    if (action === "answer") controls.current?.answer();
+    if (!listed && selectedId !== undefined && listWithSelected.current.includes(selectedId)) return selectItem(following(selectedId, by), "replace");
+    selectItem(step(ids, selectedId, by), "replace");
   }
-  useInboxKeys(onKey);
+
+  function openDetail() {
+    if (selectedId === undefined) return;
+    if (param === undefined) selectItem(selectedId, "push");
+    // At phone width the detail shows once `?item=` is set; focus it after that render.
+    requestAnimationFrame(() => detail.current?.focus());
+  }
+
+  /** A, R and E reach the selected item's own controls, and only while it waits on the owner. */
+  function act(control: "approve" | "reject" | "answer") {
+    if (!selected || selected.resolution) return;
+    controls.current?.[control]();
+  }
+
+  useShortcut(SHORTCUTS.inboxNext, () => move(1));
+  useShortcut(SHORTCUTS.inboxPrevious, () => move(-1));
+  useShortcut(SHORTCUTS.inboxOpen, openDetail);
+  useShortcut(SHORTCUTS.inboxApprove, () => act("approve"));
+  useShortcut(SHORTCUTS.inboxReject, () => act("reject"));
+  useShortcut(SHORTCUTS.inboxAnswer, () => act("answer"));
+
+  // `focus=decision` (the command menu's decision row): focus the item's decision once it shows, deciding nothing.
+  const shownId = selected && !selected.resolution ? selected.id : undefined;
+  useEffect(() => {
+    if (!focusDecision || shownId === undefined) return;
+    selectItem(shownId, "replace");
+    requestAnimationFrame(() => controls.current?.focusDecision());
+  }, [focusDecision, shownId]);
 
   return (
     <main className="redesigned flex min-h-[calc(100dvh-49px)] flex-col md:min-h-dvh md:flex-row">
@@ -99,7 +115,8 @@ export function Inbox() {
           </div>
           <div className="flex items-center gap-3">
             <span className="hidden text-xs text-muted-foreground md:inline">
-              <kbd className="rounded-sm border border-input px-1">J</kbd> <kbd className="rounded-sm border border-input px-1">K</kbd> to move
+              <kbd className="rounded-sm border border-input px-1">{keyHints(SHORTCUTS.inboxNext.keys)}</kbd>{" "}
+              <kbd className="rounded-sm border border-input px-1">{keyHints(SHORTCUTS.inboxPrevious.keys)}</kbd> to move
             </span>
             <Button type="button" variant="ghost" size="sm" aria-pressed={showResolved} onClick={() => setShowResolved((shown) => !shown)} className="aria-pressed:bg-accent">
               <History aria-hidden />
@@ -143,7 +160,7 @@ export function Inbox() {
             {selected.resolution && !showResolved && (
               <div className="px-4 pb-6 md:px-7">
                 <Button type="button" variant="outline" onClick={() => selectItem(following(selected.id), "replace")}>
-                  Next item <kbd aria-hidden>J</kbd>
+                  Next item <kbd aria-hidden>{keyHints(SHORTCUTS.inboxNext.keys)}</kbd>
                 </Button>
               </div>
             )}

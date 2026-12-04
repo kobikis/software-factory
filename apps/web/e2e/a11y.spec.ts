@@ -60,3 +60,18 @@ test("the login page has no serious accessibility violations in either theme", a
   await expectAccessibleInBothThemes(page);
   await context.close();
 });
+
+test("the command menu and the shortcuts overlay have no serious accessibility violations in either theme", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByRole("combobox", { name: "Search commands, Orders and Inbox items" })).toBeFocused();
+  await expectAccessibleInBothThemes(page);
+  await page.getByRole("combobox", { name: "Search commands, Orders and Inbox items" }).fill("zzzz-nothing-matches");
+  await expect(page.getByRole("dialog", { name: "Command menu" })).toContainText("Nothing matches");
+  await expectAccessibleInBothThemes(page);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("?");
+  await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+});

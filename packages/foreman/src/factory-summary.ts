@@ -1,4 +1,4 @@
-import { codingHoursEnd } from "./coding-hours.ts";
+import { codingHoursEnd, WEEKDAYS, type CodingHours } from "./coding-hours.ts";
 import type { CostReport } from "./costs.ts";
 import type { OrderView } from "./orders.ts";
 import type { Settings } from "./settings.ts";
@@ -70,6 +70,53 @@ export function newRunsStatus({
   const codingHoursEndAt = codingHoursEnd(settings.codingHours, now);
   if (codingHoursEndAt) return { state: "CodingHours", text: `Coding Hours until ${settings.codingHours.end}` };
   return { state: "Open", text: "Runs may start" };
+}
+
+/**
+ * The command menu's one switch for new Runs, which works through Coding
+ * Hours (the factory's only owner-set hold on new Runs): outside them it
+ * offers a pause, which sets Coding Hours to every day, all day; inside them
+ * it offers a resume, which turns them off. Either replaces the owner's Coding
+ * Hours, so the confirmation says what they were.
+ */
+export interface NewRunsToggle {
+  readonly action: "pause" | "resume";
+  readonly label: "Pause new Runs" | "Resume new Runs";
+  /** Beside the label: what pausing lasts for, or what holds Runs now. */
+  readonly hint: string;
+  /** What the owner confirms, before anything changes. */
+  readonly confirmation: string;
+  /** The Coding Hours to send with UpdateSettings. */
+  readonly codingHours: CodingHours;
+}
+
+const ALL_DAY = { start: "00:00", end: "23:59" } as const;
+
+export function newRunsToggle(settings: Settings, now: Date): NewRunsToggle {
+  const current = settings.codingHours;
+  if (codingHoursEnd(current, now)) {
+    return {
+      action: "resume",
+      label: "Resume new Runs",
+      hint: `Coding Hours until ${current.end}`,
+      confirmation: `New Runs may start again now. This turns Coding Hours off (they were ${describeCodingHours(current)}); set them again in Settings.`,
+      codingHours: { ...current, days: [] },
+    };
+  }
+  const replacing = current.days.length === 0 ? "; there are none now" : `, replacing ${describeCodingHours(current)}`;
+  return {
+    action: "pause",
+    label: "Pause new Runs",
+    hint: "until you resume them",
+    confirmation: `No new Run starts until you resume them; Runs already working finish. This sets Coding Hours to every day, ${ALL_DAY.start}–${ALL_DAY.end}${replacing}.`,
+    codingHours: { days: [...WEEKDAYS], ...ALL_DAY, timeZone: current.timeZone },
+  };
+}
+
+/** "Mon, Tue 09:00–19:00" */
+function describeCodingHours(hours: CodingHours): string {
+  const days = hours.days.map((day) => day[0]!.toUpperCase() + day.slice(1)).join(", ");
+  return `${days} ${hours.start}–${hours.end}`;
 }
 
 /** "15:45", 24-hour, in the time zone. */

@@ -12,7 +12,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useForemanOrders } from "@/hooks/use-foreman";
-import { isNewOrderKey, onNewOrderRequested, parseCostCap } from "@/lib/new-order";
+import { useShortcut } from "@/hooks/use-shortcuts";
+import { onNewOrderRequested, parseCostCap } from "@/lib/new-order";
+import { SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 /** How long the dialog waits after the owner stops typing before it asks what the Target Repo resolves to. */
@@ -51,7 +53,7 @@ function useTargetRepoPreview(input: string): TargetRepoChoice | undefined {
 
 /**
  * The New Order dialog, on every page of the shell. It opens from the Orders
- * page's button, the N key outside a field, or `openNewOrder()`. Starting
+ * page's button, the N shortcut, or `openNewOrder()` (the command menu). Starting
  * sends StartOrder (then SetOrderCap when a cap was given) and goes to the new
  * Order's page once the event stream has brought it.
  */
@@ -59,16 +61,7 @@ export function NewOrderDialog() {
   const [open, setOpen] = useState(false);
 
   useEffect(() => onNewOrderRequested(() => setOpen(true)), []);
-  useEffect(() => {
-    // The N shortcut. #53 moves it into the shared shortcut registry.
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!isNewOrderKey(event) || document.querySelector("[role=dialog]")) return;
-      event.preventDefault();
-      setOpen(true);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  useShortcut(SHORTCUTS.newOrder, () => setOpen(true));
 
   const close = useCallback(() => setOpen(false), []);
   return (

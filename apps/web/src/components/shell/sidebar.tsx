@@ -4,10 +4,12 @@ import { monthCost, newRunsStatus, plural, targetRepoSummaries, usd, workingRunC
 import { Search } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useForemanOrders, type ConnectionStatus } from "@/hooks/use-foreman";
 import { openCommandMenu } from "@/lib/command-menu";
+import { ariaKeyShortcuts, goToShortcut, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { isActiveNavItem, NAV_ITEMS } from "./nav-items";
 
@@ -69,11 +71,12 @@ function SearchButton() {
     <button
       type="button"
       onClick={openCommandMenu}
+      aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.commandMenu.keys)}
       className="flex h-[34px] items-center gap-2 rounded-lg border border-border bg-popover px-2.5 text-left text-sm text-muted-foreground hover:text-foreground"
     >
       <Search aria-hidden className="size-3.5" />
       <span className="grow">Search or jump to…</span>
-      <kbd className="rounded-sm border border-input px-1.5 py-px text-muted-foreground">⌘K</kbd>
+      <kbd className="rounded-sm border border-input px-1.5 py-px text-muted-foreground">{keyHints(SHORTCUTS.commandMenu.keys)}</kbd>
     </button>
   );
 }
@@ -90,25 +93,37 @@ function Places() {
           const Icon = item.icon;
           return (
             <li key={item.href}>
-              <Link
-                href={item.href}
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  "flex h-[34px] items-center justify-between rounded-lg px-2.5 text-[13.5px] text-sidebar-foreground no-underline hover:bg-accent hover:text-foreground",
-                  active && "bg-accent font-medium text-foreground",
-                )}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon aria-hidden className="size-4" strokeWidth={1.8} />
-                  {item.label}
-                </span>
-                {item.href === "/inbox" && inboxKnown && inbox.length > 0 && (
-                  <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-needs-you px-1.5 text-2xs font-bold text-on-state">
-                    {inbox.length}
-                    <span className="sr-only"> open {inbox.length === 1 ? "item" : "items"}</span>
-                  </span>
-                )}
-              </Link>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Link
+                    href={item.href}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "flex h-[34px] items-center justify-between rounded-lg px-2.5 text-[13.5px] text-sidebar-foreground no-underline hover:bg-accent hover:text-foreground",
+                      active && "bg-accent font-medium text-foreground",
+                    )}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon aria-hidden className="size-4" strokeWidth={1.8} />
+                      {item.label}
+                    </span>
+                    {item.href === "/inbox" && inboxKnown && inbox.length > 0 && (
+                      <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-needs-you px-1.5 text-2xs font-bold text-on-state">
+                        {inbox.length}
+                        <span className="sr-only"> open {inbox.length === 1 ? "item" : "items"}</span>
+                      </span>
+                    )}
+                  </Link>
+                </TooltipTrigger>
+                <TooltipContent side="right" sideOffset={6} className="flex items-center gap-1.5">
+                  {keyHints(goToShortcut(item).keys).map((key, index) => (
+                    <Fragment key={key}>
+                      {index > 0 && <span>then</span>}
+                      <kbd className="rounded-sm border border-background/30 px-1 font-mono text-2xs">{key}</kbd>
+                    </Fragment>
+                  ))}
+                </TooltipContent>
+              </Tooltip>
             </li>
           );
         })}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, defaultCodingHours, NO_CODING_HOURS, type CostReport, type OrderView, type RunView, type Settings } from "./index.ts";
-import { monthCost, newRunsStatus, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
+import { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 
 const NO_COST = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0 };
 const usdCost = (estimatedUsd: number) => ({ ...NO_COST, estimatedUsd });
@@ -116,5 +116,39 @@ describe("the Target Repos", () => {
       { name: "local/notes", openOrders: 0 },
       { name: "kobikis/old", openOrders: 0 },
     ]);
+  });
+});
+
+describe("pausing and resuming new Runs, through Coding Hours", () => {
+  it("offers a pause outside Coding Hours: Coding Hours every day, all day, replacing the owner's", () => {
+    const toggle = newRunsToggle(settings({ codingHours: defaultCodingHours("Asia/Jerusalem") }), FRIDAY_NIGHT_UTC);
+    expect(toggle).toEqual({
+      action: "pause",
+      label: "Pause new Runs",
+      hint: "until you resume them",
+      confirmation:
+        "No new Run starts until you resume them; Runs already working finish. This sets Coding Hours to every day, 00:00–23:59, replacing Mon, Tue, Wed, Thu, Fri 09:00–19:00.",
+      codingHours: { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], start: "00:00", end: "23:59", timeZone: "Asia/Jerusalem" },
+    });
+  });
+
+  it("says when there were no Coding Hours to replace", () => {
+    const toggle = newRunsToggle(settings({ codingHours: NO_CODING_HOURS }), FRIDAY_NOON_UTC);
+    expect(toggle.action).toBe("pause");
+    expect(toggle.confirmation).toBe(
+      "No new Run starts until you resume them; Runs already working finish. This sets Coding Hours to every day, 00:00–23:59; there are none now.",
+    );
+    expect(toggle.codingHours.timeZone).toBe("UTC");
+  });
+
+  it("offers a resume inside Coding Hours: Coding Hours off, keeping their times", () => {
+    const toggle = newRunsToggle(settings({ codingHours: defaultCodingHours("UTC") }), FRIDAY_NOON_UTC);
+    expect(toggle).toEqual({
+      action: "resume",
+      label: "Resume new Runs",
+      hint: "Coding Hours until 19:00",
+      confirmation: "New Runs may start again now. This turns Coding Hours off (they were Mon, Tue, Wed, Thu, Fri 09:00–19:00); set them again in Settings.",
+      codingHours: { days: [], start: "09:00", end: "19:00", timeZone: "UTC" },
+    });
   });
 });

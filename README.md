@@ -118,14 +118,35 @@ Reading a real repo's glossary and ADRs through `gh` is also off by default. It 
 
 Every page but `/login` sits in one app shell (`apps/web/src/components/shell`, drawn by the root layout). A fixed sidebar on the left holds:
 - the factory's name, with a live-connection dot: Live, Reconnecting… or Offline. The UI keeps one connection to `/api/events` for every page, and when it drops it reconnects by itself, backing off from 1 to 30 seconds;
-- a "Search or jump to… ⌘K" button, for the command menu;
-- the places: Inbox (with a live count of open items), Orders, Assistant, Brain and Settings, with the page you're on marked;
+- a "Search or jump to… ⌘K" button, for the command menu (see below);
+- the places: Inbox (with a live count of open items), Orders, Assistant, Brain and Settings, with the page you're on marked and each one's G shortcut in a tooltip;
 - the Target Repos the Orders work on, those with open Orders first;
 - a card with the month's Cost (factory and Assistant, UTC month) against the monthly ceiling, how many Runs are working, and whether new Runs may start: Coding Hours until when, a plan limit until when, or paused at the monthly ceiling.
 
 At phone width the sidebar is a menu button that opens it as a sheet. Toasts say when a new Inbox item opens and when a command sent from the UI worked or failed.
 
 The look comes from Tailwind CSS and shadcn/ui components (`apps/web/src/components/ui`, copied into the repo), with every colour, font size, radius and spacing a token in `apps/web/src/app/theme.css`. It is dark first. The light set follows the system's `prefers-color-scheme`, and Settings → Appearance overrides it (System, Dark or Light), remembered in the browser. Inter and JetBrains Mono are served by the factory itself (`next/font/local`, files in `apps/web/src/app/fonts`), so the UI makes no request to Google. The end-to-end tests run axe on every main page in both themes and fail on any serious or critical violation (`apps/web/e2e/axe.ts`).
+
+### The command menu and keyboard shortcuts
+
+**⌘K** (Ctrl+K), or the sidebar's "Search or jump to…" button, opens the command menu. Typing fuzzy-searches:
+- **Actions:** New Order; go to the next Inbox item; approve or answer the Inbox's selected item (or else the most recent one), which only opens it with its decision focused and never decides by itself; pause or resume new Runs; switch the theme.
+- **Places:** Inbox, Orders, Assistant, Brain and Settings.
+- **Orders**, by request, Target Repo or short id, and **Inbox items**, by title.
+
+Each row shows its shortcut. ↑↓ move, Enter runs the selected row, Esc closes. Pausing and resuming new Runs work through Coding Hours, after a confirmation that says what changes: pausing sets Coding Hours to every day, 00:00–23:59 (until you resume), and resuming turns them off. Either replaces the Coding Hours you had; set them again in Settings.
+
+Shortcuts, which do nothing while you type in a field or a dialog is open:
+
+| Keys | Does |
+| --- | --- |
+| ⌘K / Ctrl+K | Open the command menu |
+| ? | List every shortcut registered on the page, by scope |
+| N | New Order |
+| G then I, O, A, B or S | Go to Inbox, Orders, Assistant, Brain or Settings |
+| J / K, Enter, A, R, E | On the Inbox (see "The Inbox") |
+
+They all live in one registry (`apps/web/src/lib/shortcuts.ts`: `SHORTCUTS`, each `{ keys, scope, label }`), which the key handler, the **?** overlay, the menu's rows, the buttons' key hints and the sidebar's tooltips read. Whatever performs a shortcut registers it with its action (`useShortcut` in `apps/web/src/hooks/use-shortcuts.tsx`); keys that clash with another shortcut in the same scope, or with a global one, are refused.
 
 ### The Orders page
 
@@ -159,7 +180,7 @@ The UI's Brain browser (`/brain`) is read-only. On the left are the sections (In
 
 Every kind has its own view. A merge Gate shows tiles for its Checks, its Holdout pass rate and the size of the change, then the Check list with any output, the Holdout results with the Verifier's evidence, and the PR; a Delivered branch shows its folder, the `git merge` command with a Copy button, the diff stat and the patch. The wording of every choice comes from the Foreman's `inbox.ts`, as Slack's does. Rejecting anything opens a comment box first: a Gate asks what should change, taking over a failed Ticket asks for a note for the Ticket, and any other rejection asks why. A toast confirms each decision, and errors show under the controls. After you decide, the selection moves on to the next item.
 
-Keys, which do nothing while you type in a field or a dialog is open: **J**/**K** move through the list, **Enter** goes to the item, **A** takes its approve-type decision (Approve, Merge, Continue, Retry…), **R** opens its reject comment box (it never rejects by itself), and **E** goes to a Question's answer box. ⌘↵ sends an answer or a comment.
+Keys (in the shortcut registry under the Inbox's scope, so **?** lists them there), which do nothing while you type in a field or a dialog is open: **J**/**K** move through the list, **Enter** goes to the item, **A** takes its approve-type decision (Approve, Merge, Continue, Retry…), **R** opens its reject comment box (it never rejects by itself), and **E** goes to a Question's answer box. ⌘↵ sends an answer or a comment.
 
 When Slack (or another tab) resolves the item you have open, it leaves the list and the item stays on screen, read-only, saying where it was resolved and how ("Resolved in Slack: Rejected: …"), with a Next item button. "Recently resolved" lists the Foreman's latest 20 resolved items (`resolvedInbox()`), read-only; they live in memory only, so a restart empties the list.
 

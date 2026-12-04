@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { openNewOrder } from "@/lib/new-order";
+import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { CostTotals } from "./cost-totals";
 
@@ -87,11 +88,11 @@ export function OrdersBoard() {
               </button>
             ))}
           </div>
-          <Button onClick={openNewOrder} aria-keyshortcuts="N" className="h-[34px] font-semibold">
+          <Button onClick={openNewOrder} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.newOrder.keys)} className="h-[34px] font-semibold">
             <Plus aria-hidden strokeWidth={2.4} />
             New Order
             <kbd aria-hidden className="rounded-sm bg-primary-foreground/20 px-1.5 font-mono text-2xs">
-              N
+              {keyHints(SHORTCUTS.newOrder.keys)}
             </kbd>
           </Button>
         </>

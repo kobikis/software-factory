@@ -8,7 +8,9 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from 
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ForemanProvider } from "@/hooks/use-foreman";
+import { CommandMenu } from "../command-menu";
 import { NewOrderDialog } from "../new-order-dialog";
+import { Keyboard } from "./keyboard";
 import { FactoryName, Sidebar } from "./sidebar";
 
 /** Pages drawn without the shell: the login, which comes before the owner's session. */
@@ -17,7 +19,8 @@ const BARE_PAGES = ["/login"];
 /**
  * The frame around every page but the login: the sidebar (a Sheet behind a
  * menu button at phone width), the one live connection to the Foreman, the
- * toaster and tooltips. A page needs nothing to join it: whatever a route
+ * toaster and tooltips, the New Order dialog, the command menu and the
+ * keyboard shortcuts. A page needs nothing to join it: whatever a route
  * renders goes in the content column, and should be a `<main>` (PageHeader
  * draws its title bar).
  */
@@ -40,6 +43,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="legacy-page min-w-0 flex-1">{children}</div>
         </div>
         <NewOrderDialog />
+        <CommandMenu />
+        <Keyboard />
         <Toaster position="bottom-right" />
       </TooltipProvider>
     </ForemanProvider>
