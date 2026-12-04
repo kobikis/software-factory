@@ -1,4 +1,5 @@
 import {
+  type AssistantApprovalView,
   type AssistantTaskView,
   INBOX_DECISION_LABELS,
   rejectionNeedsComment,
@@ -109,6 +110,12 @@ export const ANSWER_ACTION = "inbox_answer";
 export const ANSWER_MODAL = "inbox_answer";
 /** The block and action id of the answer field in the answer modal. */
 export const ANSWER_INPUT = "answer";
+/** The button on an Order suggestion that opens the rewrite modal, and that modal's callback id. */
+export const REWRITE_ACTION = "inbox_rewrite";
+export const REWRITE_MODAL = "inbox_rewrite";
+/** The block and action ids of the rewrite modal's request and Target Repo fields. */
+export const REWRITE_REQUEST = "request";
+export const REWRITE_TARGET_REPO = "target_repo";
 /** The callback id of the modal that asks for a rejection's comment. */
 export const REJECT_MODAL = "inbox_reject";
 /** The block and action id of the comment field in the reject modal. */
@@ -148,6 +155,8 @@ function inboxHeadline(item: InboxItem): string {
     case "FailedTicket":
     case "MergeGate":
     case "PlanLimit":
+    case "AssistantAction":
+    case "OrderSuggestion":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -164,7 +173,11 @@ function inboxDetail(item: InboxItem): string {
     }
     case "BrainChange": {
       const { proposal, proposedBy } = item;
-      const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for the Brain._`];
+      const repoLesson = proposal.kind === "lesson" && proposal.scope === "repo";
+      const destination = repoLesson
+        ? `the Target Repo: approving opens a pull request adding it to ${proposal.path ? `\`${escapeMrkdwn(proposal.path)}\`` : "its agent instructions"}`
+        : "the Brain";
+      const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
       if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
       lines.push("", escapeMrkdwn(proposal.text));
       return truncate(lines.join("\n"), SECTION_LIMIT);
@@ -203,6 +216,23 @@ function inboxDetail(item: InboxItem): string {
     }
     case "MergeGate":
       return truncate(mergeGateDetail(item), SECTION_LIMIT);
+    case "AssistantAction": {
+      const { kind, target, body } = item.action;
+      const lead = `_The Assistant would ${kind} this (${escapeMrkdwn(target)}). Nothing happens unless you approve._`;
+      return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
+    }
+    case "OrderSuggestion": {
+      const { request, targetRepo, reason } = item.suggestion;
+      return truncate(
+        [
+          `*Request:* ${escapeMrkdwn(request)}`,
+          `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`,
+          ...(reason === "" ? [] : [`*Why:* ${escapeMrkdwn(reason)}`]),
+          "_No Order starts unless you approve. Only the request and the Target Repo reach the factory._",
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
+    }
   }
 }
 
@@ -243,13 +273,23 @@ function mergeGateDetail(item: MergeGateItem): string {
 
 /** What the owner can do about an open item, and the buttons to do it. */
 function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & { type: "actions" } } {
-  const button = (action_id: string, text: string, style: "primary" | "danger") =>
-    ({ type: "button", action_id, style, value: item.id, text: { type: "plain_text", text } }) as const;
+  const button = (action_id: string, text: string, style?: "primary" | "danger") =>
+    ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text } }) as const;
   const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
   if (item.kind === "Question") {
     return { prompt: "Answer it to resume the Run.", buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
   }
   const labels = INBOX_DECISION_LABELS[item.kind];
+  if (item.kind === "OrderSuggestion") {
+    return {
+      prompt: "Start the Order as suggested, rewrite it first, or dismiss it.",
+      buttons: actions(
+        button(APPROVE_ACTION, labels.approve, "primary"),
+        button(REWRITE_ACTION, "Rewrite…"),
+        button(REJECT_ACTION, labels.reject, "danger"),
+      ),
+    };
+  }
   return {
     // A cap pause's detail already says what each choice does.
     prompt:
@@ -294,6 +334,8 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
   PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
   MergeGate: { Approved: "Merged", Rejected: "Rejected" },
+  AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
+  OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
 };
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {
@@ -362,6 +404,44 @@ export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): S
         : []),
     ],
   };
+}
+
+/**
+ * Holds an Order suggestion's request and Target Repo for the owner to
+ * rewrite. Submitting starts the Order with what the fields hold.
+ */
+export function rewriteModal(context: RejectContext, suggestion: { readonly request: string; readonly targetRepo?: string }): SlackModal {
+  const field = (id: string, label: string, initial: string | undefined, multiline: boolean) => ({
+    type: "input" as const,
+    block_id: id,
+    label: { type: "plain_text" as const, text: label },
+    element: {
+      type: "plain_text_input" as const,
+      action_id: id,
+      multiline,
+      // Slack caps an input's initial value at 3000 characters.
+      ...(initial !== undefined && initial !== "" && { initial_value: truncate(initial, 3000) }),
+    },
+  });
+  return {
+    type: "modal",
+    callback_id: REWRITE_MODAL,
+    private_metadata: JSON.stringify(context),
+    title: { type: "plain_text", text: "Rewrite the Order" },
+    submit: { type: "plain_text", text: "Start Order" },
+    close: { type: "plain_text", text: "Cancel" },
+    blocks: [
+      field(REWRITE_REQUEST, "Request", suggestion.request, true),
+      field(REWRITE_TARGET_REPO, "Target Repo (owner/name)", suggestion.targetRepo, false),
+    ],
+  };
+}
+
+/** What came of an approved Assistant action, as it reads in the Task's thread. */
+export function renderAssistantApprovalSettled(approval: AssistantApprovalView): string {
+  const what = escapeMrkdwn(approval.summary);
+  const detail = approval.detail ? ` ${escapeMrkdwn(approval.detail)}` : "";
+  return approval.status === "Done" ? `*Assistant:* Done: ${what}.${detail}` : `*Assistant:* Couldn't do it: ${what}.${detail}`;
 }
 
 /** Where an answer modal came from, so the Surface can answer in the same thread. */

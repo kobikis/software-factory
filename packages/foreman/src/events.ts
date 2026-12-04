@@ -28,7 +28,18 @@ export type ForemanEvent =
   | SettingsChanged
   | AssistantTaskStarted
   | AssistantTaskFinished
-  | AssistantTaskFailed;
+  | AssistantTaskFailed
+  | AssistantApprovalChanged;
+
+/**
+ * Something the Assistant proposed changed state: it opened in the Inbox, the
+ * owner decided on it, or an approved action was carried out or failed.
+ * `itemId` names it among `task.approvals`.
+ */
+export interface AssistantApprovalChanged extends AssistantTaskEvent {
+  readonly type: "AssistantApprovalChanged";
+  readonly itemId: string;
+}
 
 interface AssistantTaskEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */

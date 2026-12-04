@@ -1,5 +1,8 @@
 import { execFile } from "node:child_process";
-import type { CommitSummary, MergeOutcome, MergeRequest, Repo } from "@software-factory/foreman";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CommitSummary, FileChange, MergeOutcome, MergeRequest, Repo } from "@software-factory/foreman";
 
 /** Who the factory's own merge commits are by. */
 const FACTORY_IDENTITY = {
@@ -84,6 +87,39 @@ export class GitRepo implements Repo {
     const head = await tip(dir, branch);
     if (!head) return [];
     return commitsBetween(dir, (await defaultBranch(dir)).ref, head);
+  }
+
+  /**
+   * Builds the commit in a throwaway index (`read-tree`, `update-index`,
+   * `write-tree`, `commit-tree`), so the clone's own index and checkout are
+   * never touched.
+   */
+  async commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary> {
+    const dir = await this.#repoDir(targetRepo);
+    refuseDefault(change.branch, (await defaultBranch(dir)).name);
+    await this.createBranch(targetRepo, change.branch);
+    const parent = (await tip(dir, change.branch))!;
+    const scratch = await mkdtemp(join(tmpdir(), "sf-commit-files-"));
+    const index = { GIT_INDEX_FILE: join(scratch, "index") };
+    try {
+      await git(dir, ["read-tree", parent], index);
+      let files = 0;
+      for (const [path, content] of Object.entries(change.files)) {
+        const file = join(scratch, `file-${++files}`);
+        await writeFile(file, content);
+        const blob = (await git(dir, ["hash-object", "-w", "--no-filters", file])).trim();
+        await git(dir, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], index);
+      }
+      const tree = (await git(dir, ["write-tree"], index)).trim();
+      const commit = (
+        await git(dir, ["commit-tree", "--no-gpg-sign", tree, "-p", parent, "-m", change.message], FACTORY_IDENTITY)
+      ).trim();
+      // Only moves the branch if nothing else moved it since we read it.
+      await git(dir, ["update-ref", "-m", change.message, `refs/heads/${change.branch}`, commit, parent]);
+      return { sha: commit, subject: change.message.split("\n")[0]! };
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   }
 }
 

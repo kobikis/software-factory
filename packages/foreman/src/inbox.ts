@@ -1,5 +1,14 @@
 import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
-import type { AgentQuestion, BrainProposal, Check, Cost, EvidenceFile, RepoPullRequest } from "./ports/index.ts";
+import type {
+  AgentQuestion,
+  AssistantOrderSuggestion,
+  AssistantOutboundAction,
+  BrainProposal,
+  Check,
+  Cost,
+  EvidenceFile,
+  RepoPullRequest,
+} from "./ports/index.ts";
 
 /**
  * Everything currently waiting on the owner. Each kind of item says what it
@@ -8,8 +17,7 @@ import type { AgentQuestion, BrainProposal, Check, Cost, EvidenceFile, RepoPullR
  * So far: the spec Gate, agent Questions, a Target Repo's Onboarding, Brain
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
- * pauses and the merge Gate. Assistant actions join as further members of
- * the union.
+ * pauses, the merge Gate, and the Assistant's actions and Order suggestions.
  */
 export type InboxItem =
   | SpecGateItem
@@ -23,7 +31,9 @@ export type InboxItem =
   | VerifierFailedItem
   | CredentialRequestItem
   | PlanLimitItem
-  | MergeGateItem;
+  | MergeGateItem
+  | AssistantActionItem
+  | OrderSuggestionItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -244,6 +254,33 @@ export interface PlanLimitItem extends InboxItemBase {
   readonly orderIds: readonly string[];
 }
 
+/**
+ * The Assistant would send, create or change something outside itself
+ * (ADR-0004). It does nothing until the owner approves; rejecting drops it.
+ */
+export interface AssistantActionItem extends InboxItemBase {
+  readonly kind: "AssistantAction";
+  /** The Assistant Task that proposed it. */
+  readonly taskId: string;
+  /** The Assistant's id for the action. */
+  readonly actionId: string;
+  readonly action: AssistantOutboundAction;
+}
+
+/**
+ * The Assistant suggests an Order (ADR-0004). Nothing becomes an Order until
+ * the owner approves it, as it is or with their own text and Target Repo;
+ * rejecting dismisses it. Only the approved request and Target Repo reach the
+ * factory, never the Assistant's reason.
+ */
+export interface OrderSuggestionItem extends InboxItemBase {
+  readonly kind: "OrderSuggestion";
+  /** The Assistant Task that suggested it. */
+  readonly taskId: string;
+  readonly suggestionId: string;
+  readonly suggestion: AssistantOrderSuggestion;
+}
+
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
   readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
@@ -276,6 +313,8 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   FailedTicket: { approve: "Retry", reject: "Take over" },
   MergeGate: { approve: "Merge", reject: "Reject" },
   PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
+  AssistantAction: { approve: "Approve", reject: "Reject" },
+  OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
 };
 
 /**

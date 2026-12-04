@@ -112,6 +112,11 @@ export interface VerifyingRound {
   readonly failures?: number;
   /** ISO-8601: when the round's next attempt starts, while it waits out a backoff. */
   readonly retryAt?: string;
+  /**
+   * How many of the Target Repo's Holdout Suite scenarios (S1, S2, …) the
+   * round checked after the Order's own, as the suite stood when it started.
+   */
+  readonly suiteScenarios?: number;
   /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
   readonly results?: readonly ScenarioResult[];
   /** Whether the app booted from its Run Recipe, if the Verifier said. */

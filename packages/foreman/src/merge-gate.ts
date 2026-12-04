@@ -29,6 +29,8 @@ export interface MergeGateDeps {
   regrill(order: OrderView, comment: string): Promise<void>;
   /** The Order's code reached main, so its Target Repo has room for a waiting Order. */
   repoFreed(targetRepo: string): Promise<void>;
+  /** The Order's PR merged into main: its Retro starts. */
+  merged(orderId: string): Promise<void>;
 }
 
 /** How often the Foreman reads a PR's pending Checks. */
@@ -254,6 +256,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       await deps.post(merged, { author: "Factory", text: `Merged PR #${item.pullRequest.number} into main.`, from: command.from });
       await mainMoved(merged, command.from);
       await deps.repoFreed(merged.targetRepo);
+      await deps.merged(merged.id);
       return { ok: true, orderId: order.id };
     }
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";

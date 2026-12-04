@@ -54,9 +54,44 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
 
   await card.getByRole("button", { name: "Merge" }).click();
 
-  await expect(page.getByTestId("order-phase")).toHaveText("Retro");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText(/Merged PR #\d+ into main\./);
-  await expect(inboxCard(inbox, request)).toHaveCount(0);
+  await expect(inboxCard(inbox, request).filter({ hasText: "Merge Gate" })).toHaveCount(0);
+});
+
+test("after the merge, the Retro's lessons wait in the Inbox, the Order closes into a frozen Dossier, and a repo lesson becomes a PR", async ({
+  page,
+  context,
+}) => {
+  const request = `Add a settings page ${randomUUID()}`;
+  const targetRepo = `kobikis/retro-e2e-${randomUUID().slice(0, 8)}`;
+  const inbox = await context.newPage();
+  await orderAtMergeGate(page, inbox, request, targetRepo);
+
+  await inboxCard(inbox, request).getByRole("button", { name: "Merge" }).click();
+
+  await expect(page.getByTestId("order-phase")).toHaveText("Closed", { timeout: 15_000 });
+  const conversation = page.getByRole("list", { name: "Conversation" });
+  await expect(conversation).toContainText(
+    `Order closed. Its Dossier is final and frozen. 3 Holdout Scenarios joined the Holdout Suite of ${targetRepo}.`,
+  );
+  const lessons = inboxCard(inbox, request).filter({ hasText: "Brain change" });
+  await expect(lessons).toHaveCount(2);
+  const repoLesson = lessons.filter({ hasText: `Approve a lesson for ${targetRepo}: Point agents at the agent map` });
+  await expect(repoLesson.getByTestId("lesson-destination")).toContainText("agent instructions (CLAUDE.md or AGENTS.md)");
+
+  await repoLesson.getByRole("button", { name: "Approve" }).click();
+
+  await expect(conversation).toContainText(new RegExp(`Opened PR #\\d+ on ${targetRepo} with the lesson "Point agents at the agent map"\\.`));
+  await expect(lessons).toHaveCount(1);
+
+  // The closed Dossier has its final sections and is marked closed.
+  await page.getByRole("link", { name: "Dossier" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: `Dossier: ${request}` })).toBeVisible();
+  const dossier = page.getByTestId("brain-page");
+  for (const section of ["Grilling transcript", "Tickets", "Decisions", "Run outcomes", "Verifying rounds", "Cost", "Retro", "Closed"]) {
+    await expect(dossier).toContainText(`## ${section}\n`);
+  }
+  await expect(dossier).toContainText("Implementers searched for the test command.");
 });
 
 test("rejecting the merge Gate asks for a comment and where to go, and back to Grilling grills again", async ({ page, context }) => {

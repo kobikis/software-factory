@@ -1,5 +1,9 @@
 import type {
   AgentRunner,
+  AssistantActionDecision,
+  AssistantActionOutcome,
+  AssistantOrderSuggestion,
+  AssistantOutboundAction,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -14,6 +18,7 @@ import type {
   EvidenceContent,
   EvidenceFile,
   EvidenceStore,
+  FileChange,
   ForemanPorts,
   MergeOutcome,
   MergeRequest,
@@ -256,6 +261,24 @@ export class InMemoryRepo implements Repo {
     return this.#only(targetRepo, tip, branches.get(this.defaultBranch)!)
       .filter((commit) => commit.parents.length < 2)
       .map(({ sha, subject }) => ({ sha, subject }));
+  }
+
+  async commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary> {
+    this.#refuseDefault(change.branch);
+    await this.createBranch(targetRepo, change.branch);
+    const sha = await this.commit(targetRepo, change.branch, change.message, change.files);
+    return { sha, subject: change.message.split("\n")[0]! };
+  }
+
+  /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
+  fileAt(targetRepo: string, branch: string, path: string): string | undefined {
+    const repo = this.#repo(targetRepo);
+    const tip = repo.branches.get(branch);
+    if (tip === undefined) return undefined;
+    const commits = [...this.#ancestors(targetRepo, tip)]
+      .map((sha) => repo.commits.get(sha)!)
+      .sort((a, b) => Number.parseInt(b.sha, 16) - Number.parseInt(a.sha, 16));
+    return commits.find((commit) => path in commit.changes)?.changes[path];
   }
 
   /** Commits `files` on `branch`, first creating it from `base` if it doesn't exist. Returns the sha. */
@@ -688,12 +711,31 @@ export const CANNED_GRILLING_END = [
   "</holdout-scenarios>",
 ].join("\n");
 
-/** The scenario ids ("H1", …) a Verifier prompt lists. */
+/** The lessons the canned Retro Run proposes: one about the Target Repo, one about the factory. */
+export const CANNED_RETRO_LESSONS: readonly BrainProposal[] = [
+  {
+    kind: "lesson",
+    scope: "repo",
+    title: "Point agents at the agent map",
+    text: "Implementers searched for the test command; docs/agents/agent-map.md has it.",
+  },
+  { kind: "lesson", title: "Ask where settings are saved while grilling", text: "An Implementer had to ask it as a Question." },
+];
+
+/** What the canned Retro Run ends with. */
+export const CANNED_RETRO = [
+  "## Retro",
+  "",
+  "1. **Navigation**: Implementers searched for the test command. A pointer to the agent map would save them the search.",
+  "2. **Information access**: where settings are saved was only settled by a Question mid-build.",
+].join("\n");
+
+/** The scenario ids a Verifier prompt lists: "H1: …", or "S1: …" from the Holdout Suite. */
 function scenarioIdsIn(prompt: string): string[] {
-  return [...prompt.matchAll(/^(H\d+): /gm)].map((match) => match[1]!);
+  return [...prompt.matchAll(/^([HS]\d+): /gm)].map((match) => match[1]!);
 }
 
-/** The canned Verifier's verdict: the app booted, and every scenario named in its prompt ("H1: …") passes. */
+/** The canned Verifier's verdict: the app booted, and every scenario named in its prompt passes. */
 export function cannedVerdict(prompt: string): string {
   const verdicts = [
     { scenario: "boot", passed: true, evidence: "Canned boot: started the app from the Run Recipe and its health check passed." },
@@ -812,6 +854,8 @@ export interface CannedAgentRunnerOptions {
   readonly reviewRunMs?: number;
   /** How long a Verifier Run works before it gives its verdict. Defaults to `ticketRunMs`. */
   readonly verifierRunMs?: number;
+  /** How long a Retro Run works before it ends with its retro. Defaults to `ticketRunMs`. */
+  readonly retroRunMs?: number;
   /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
   readonly repo?: InMemoryRepo;
   /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
@@ -832,7 +876,9 @@ export interface CannedAgentRunnerOptions {
  * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
  * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
  * A Verifier Run keeps a boot log and a script and a screenshot per scenario
- * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. Like a
+ * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. A
+ * Retro Run proposes CANNED_RETRO_LESSONS at once and finishes with
+ * CANNED_RETRO `retroRunMs` after it starts. Like a
  * real agent, each Run reports its Cost before it speaks: every PM turn adds
  * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
  * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
@@ -842,6 +888,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #ticketRunMs: number;
   readonly #reviewRunMs: number;
   readonly #verifierRunMs: number;
+  readonly #retroRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
   readonly #evidenceStore: InMemoryEvidenceStore | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
@@ -855,6 +902,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     ticketRunMs = 1000,
     reviewRunMs = 500,
     verifierRunMs = ticketRunMs,
+    retroRunMs = ticketRunMs,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
     evidenceStore,
@@ -865,13 +913,18 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     this.#ticketRunMs = ticketRunMs;
     this.#reviewRunMs = reviewRunMs;
     this.#verifierRunMs = verifierRunMs;
+    this.#retroRunMs = retroRunMs;
     this.#ticketQuestions = ticketQuestions;
     this.#repo = repo;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
-    if (request.readOnly === true) {
+    if (request.prompt.startsWith("/mattpocock-skills:retro")) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_PM_TURN_USD)));
+      for (const lesson of CANNED_RETRO_LESSONS) this.#later(runId, () => this.propose(runId, lesson));
+      this.#later(runId, () => this.finish(runId, CANNED_RETRO), this.#retroRunMs);
+    } else if (request.readOnly === true) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_REVIEW_RUN_USD)));
       this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);
     } else if (request.ticketId !== undefined) {
@@ -994,6 +1047,37 @@ export class ScriptedAssistant implements AssistantPort {
   reportCost(taskId: string, cost: Cost): Promise<void> {
     return this.#report({ type: "CostReported", taskId, cost });
   }
+
+  /** The owner's decisions on proposed actions, in the order the Assistant got them. */
+  readonly decisions: AssistantActionDecision[] = [];
+  readonly #settlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
+
+  /** The Assistant would take an action; it waits for the owner. */
+  proposeAction(taskId: string, actionId: string, action: AssistantOutboundAction): Promise<void> {
+    return this.#report({ type: "ActionProposed", taskId, actionId, action });
+  }
+  /** The Assistant suggests an Order. */
+  suggestOrder(taskId: string, suggestionId: string, suggestion: AssistantOrderSuggestion): Promise<void> {
+    return this.#report({ type: "OrderSuggested", taskId, suggestionId, suggestion });
+  }
+  /** Any report, as it would arrive from the Assistant's process: unchecked. */
+  report(report: AssistantReport): Promise<void> {
+    return this.#report(report);
+  }
+  /** A rejected action settles at once; an approved one waits until the test says what came of it. */
+  async decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome> {
+    this.decisions.push(decision);
+    if (!decision.approved) return { performed: false, detail: "Rejected by the owner." };
+    return new Promise((resolve) => this.#settlers.set(decision.actionId, resolve));
+  }
+  /** Says what came of carrying out an approved action. */
+  async settleAction(actionId: string, outcome: AssistantActionOutcome): Promise<void> {
+    const settle = this.#settlers.get(actionId);
+    if (!settle) throw new Error(`No approved action ${actionId}`);
+    this.#settlers.delete(actionId);
+    settle(outcome);
+  }
+
   #report(report: AssistantReport): Promise<void> {
     const onReport = this.#reporters.get(report.taskId);
     if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);
