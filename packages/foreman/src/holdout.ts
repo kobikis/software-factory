@@ -103,7 +103,7 @@ export const BOOT_ENTRY = "boot";
  * evidence files.
  */
 export function verifierPrompt(
-  order: OrderView,
+  order: Pick<OrderView, "request" | "targetRepo" | "integrationBranch">,
   scenarios: readonly HoldoutScenario[],
   round: number,
   recipe: BootSteps,
