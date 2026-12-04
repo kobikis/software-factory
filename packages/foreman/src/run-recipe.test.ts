@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { requiredSecrets, testCommand } from "./run-recipe.ts";
+import { requiredSecrets, testCommand, testSection, withTestSection } from "./run-recipe.ts";
 
 const RECIPE = [
   "# Run Recipe",
@@ -64,5 +64,13 @@ describe("a Run Recipe's Test section", () => {
   it("is missing when the recipe has no Test section, or the section says None", () => {
     expect(testCommand("## Boot\n\n`npm start`")).toBeUndefined();
     expect(testCommand("## Test\n\nNone.\n\n## Boot\n\n`npm start`")).toBeUndefined();
+  });
+
+  it("can be added: at the end of a recipe without one, or in place of one that says None", () => {
+    const section = testSection("make test");
+
+    expect(withTestSection("## Boot\n\n`npm start`\n", section)).toBe("## Boot\n\n`npm start`\n\n## Test\n\n```sh\nmake test\n```\n");
+    expect(withTestSection("## Boot\n\n`npm start`\n\n## Test\n\nNone.\n", section)).toBe("## Boot\n\n`npm start`\n\n## Test\n\n```sh\nmake test\n```\n");
+    expect(testCommand(withTestSection("## Test\n\nNone.\n\n## Boot\n\n`npm start`\n", section))).toEqual({ command: "make test", timeoutSeconds: 600 });
   });
 });
