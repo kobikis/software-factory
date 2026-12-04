@@ -105,6 +105,8 @@ function inboxHeadline(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate":
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
+    case "Onboarding":
+      return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
 
@@ -112,6 +114,12 @@ function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate":
       return escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT));
+    case "Onboarding": {
+      const lead = item.pullRequest
+        ? `<${item.pullRequest.url}|PR #${escapeMrkdwn(item.pullRequest.number)}> adds the skills config, the sandbox image definition, the agent map and the Run Recipe. Approving merges it.`
+        : "The Onboarding Run found nothing to change. Approving records the repo as onboarded.";
+      return truncate(item.summary === "" ? lead : `${lead}\n\n${escapeMrkdwn(item.summary)}`, SECTION_LIMIT);
+    }
   }
 }
 

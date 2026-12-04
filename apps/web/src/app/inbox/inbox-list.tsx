@@ -6,7 +6,7 @@ import { useState, type FormEvent } from "react";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
 
-const KIND_LABELS: Record<InboxItem["kind"], string> = { SpecGate: "Spec Gate" };
+const KIND_LABELS: Record<InboxItem["kind"], string> = { SpecGate: "Spec Gate", Onboarding: "Onboarding" };
 
 /** Everything waiting on the owner, oldest first, each with what they can do about it. */
 export function InboxList() {
@@ -55,6 +55,21 @@ function Detail({ item }: { item: InboxItem }) {
         <details open>
           <summary>Spec (Ticket #{item.spec.ticketId})</summary>
           <pre className="spec">{item.spec.body}</pre>
+        </details>
+      );
+    case "Onboarding":
+      return (
+        <details open>
+          <summary>
+            {item.pullRequest ? (
+              <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
+                Onboarding PR #{item.pullRequest.number}
+              </a>
+            ) : (
+              "Nothing to change: approving records the repo as onboarded"
+            )}
+          </summary>
+          {item.summary !== "" && <pre className="spec">{item.summary}</pre>}
         </details>
       );
   }

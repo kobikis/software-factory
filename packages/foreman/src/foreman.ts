@@ -10,7 +10,8 @@ import type {
 } from "./commands.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import type { InboxItem, InboxResolution } from "./inbox.ts";
+import type { InboxItem, InboxResolution, NewInboxItem } from "./inbox.ts";
+import { createOnboarding } from "./onboarding.ts";
 import {
   ORDER_PHASES,
   type ConversationMessage,
@@ -197,21 +198,27 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
   async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
+    const started = await startPhaseRun(order, "pm", prompt);
+    if (started) pmSteps.set(started.runs.at(-1)!.id, step);
+    return started;
+  }
+
+  /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
+  async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo },
+        { role, prompt, orderId: order.id, targetRepo: order.targetRepo },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
       // Retry policy comes with the reconcile loop.
-      console.error("Foreman could not start a PM Run", error);
+      console.error(`Foreman could not start a ${role} Run`, error);
       return undefined;
     }
     runOrders.set(runId, order.id);
-    pmSteps.set(runId, step);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { id: runId, role: "pm", status: "Running" }] });
+    return save({ ...current, runs: [...current.runs, { id: runId, role, status: "Running" }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -265,7 +272,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
-  async function openInboxItem(fields: Omit<InboxItem, "id" | "openedAt">): Promise<void> {
+  async function openInboxItem(fields: NewInboxItem): Promise<void> {
     const at = now();
     const item: InboxItem = { id: randomUUID(), openedAt: at, ...fields };
     inbox.set(item.id, item);
@@ -281,6 +288,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     return resolution;
   }
+
+  const onboarding = createOnboarding({
+    ports,
+    order: (id) => orders.get(id),
+    orders: () => [...orders.values()],
+    inbox: () => [...inbox.values()],
+    save,
+    emit,
+    now,
+    post,
+    startRun: startPhaseRun,
+    openInboxItem,
+    closeInboxItem,
+    startGrilling: (order) => startGrilling(order, grillingPrompt(order)),
+  });
 
   /**
    * Starts the Order's Dossier in the Brain with the verbatim grilling
@@ -349,6 +371,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         if (run.ticketId !== undefined) {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           await completeTicket(finished, run.ticketId, summary);
+          return;
+        }
+        if (onboarding.owns(run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await onboarding.runFinished(finished, event);
           return;
         }
         if (pmSteps.get(run.id) === "spec") {
@@ -555,7 +582,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       tickets: [],
     });
     await emit({ type: "OrderCreated", at, order });
-    await startGrilling(order, grillingPrompt(order));
+    if (!(await onboarding.admit(order))) await startGrilling(order, grillingPrompt(order));
     return { ok: true, orderId: order.id };
   }
 
@@ -612,6 +639,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await closeInboxItem(item, { outcome: "Withdrawn", from: command.from });
     }
     await post(abandoned, { author: "Factory", text: "Order abandoned.", from: command.from });
+    await onboarding.abandoned(abandoned);
     return { ok: true, orderId: order.id };
   }
 
@@ -624,9 +652,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (command.decision === "reject" && comment === "") {
-      return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
+      return { ok: false, error: "Rejecting needs a comment saying what to change." };
     }
     const order = orders.get(item.orderId)!;
+    if (item.kind === "Onboarding") {
+      const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
+    }
 
     if (command.decision === "approve") {
       const approval = await closeInboxItem(item, { outcome: "Approved", from: command.from });

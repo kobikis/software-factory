@@ -521,6 +521,47 @@ describe("the spec Gate in the Order's Slack thread", () => {
   });
 });
 
+describe("Onboarding in the Order's Slack thread", () => {
+  /** An Order started from Slack on a repo that was never onboarded, whose Onboarding PR waits in the Inbox. */
+  async function awaitingOnboarding() {
+    const context = setup();
+    context.ports.repoHost.setFiles("kobikis/new-app", []);
+    const payload = mention(context.slack.botUserId, "Add a dark mode toggle repo:kobikis/new-app");
+    await context.slack.receive(payload);
+    const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
+    await context.ports.agentRunner.finish("run-1", "Drafted a Run Recipe that boots with npm start.", {
+      branch: "factory/order-1/devops-1",
+      commits: ["abc"],
+    });
+    const item = context.foreman.inbox()[0]!;
+    const itemMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    await vi.waitFor(() => expect(itemMessage()).toBeDefined());
+    return { ...context, thread, item, itemMessage };
+  }
+
+  it("posts the Onboarding PR in the Order's thread with its link, what the Run said, and Approve and Reject buttons", async () => {
+    const { itemMessage, thread, item } = await awaitingOnboarding();
+
+    expect(itemMessage()).toMatchObject({
+      ...thread,
+      text: expect.stringMatching(/^\*Inbox:\* Approve onboarding kobikis\/new-app \(merges PR #1\)/),
+    });
+    const text = JSON.stringify(itemMessage()!.blocks);
+    expect(text).toContain("<memory://kobikis/new-app/pull/1|PR #1>");
+    expect(text).toContain("Drafted a Run Recipe that boots with npm start.");
+    expect(itemMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({ block_id: `inbox:${item.id}` });
+  });
+
+  it("resolves the Slack message when the Onboarding is approved in the UI", async () => {
+    const { foreman, item, itemMessage } = await awaitingOnboarding();
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Approved* via UI"));
+    expect(foreman.orders()[0]?.phase).toBe("Grilling");
+  });
+});
+
 describe("the real Slack Web API for Inbox items", () => {
   it("updates messages through chat.update and opens modals through views.open", async () => {
     const update = vi.fn().mockResolvedValue({ ok: true });

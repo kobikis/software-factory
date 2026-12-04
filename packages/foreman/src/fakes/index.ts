@@ -9,7 +9,10 @@ import type {
   NewPullRequest,
   NewTicket,
   PlanLimit,
+  ProposedBranch,
   PullRequest,
+  RepoHost,
+  RepoPullRequest,
   RunActivity,
   RunEvent,
   RunHandle,
@@ -20,6 +23,7 @@ import type {
   Tracker,
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
+import { ONBOARDING_FILES } from "../onboarding.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
 /** A clock that only moves when told to. */
@@ -157,7 +161,73 @@ export class InMemoryBrainStore implements BrainStore {
   }
 }
 
-export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+/** A pull request as the in-memory host keeps it. */
+export interface FakePullRequest extends RepoPullRequest {
+  readonly targetRepo: string;
+  readonly branch: string;
+  readonly title: string;
+  readonly body: string;
+  state: "open" | "merged" | "closed";
+  /** Why it was closed, if it was. */
+  closingComment?: string;
+}
+
+/**
+ * Target Repos in memory. A repo it hasn't been told about is an existing,
+ * onboarded repo: its default branch has every file Onboarding adds. Tests
+ * describe other repos with `setFiles`. Merging and closing follow the host's
+ * rules: only an open pull request can be merged or closed, and merging one
+ * that is already merged changes nothing.
+ */
+export class InMemoryRepoHost implements RepoHost {
+  readonly #files = new Map<string, Set<string>>();
+  readonly #unmergeable = new Map<string, string>();
+  readonly pullRequests: FakePullRequest[] = [];
+
+  /** Sets the files on the repo's default branch. */
+  setFiles(targetRepo: string, paths: readonly string[]): void {
+    this.#files.set(targetRepo, new Set(paths));
+  }
+  /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
+  refuseMerge(number: string, reason: string): void {
+    this.#unmergeable.set(number, reason);
+  }
+  async hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean> {
+    const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));
+    return paths.every((path) => files.has(path));
+  }
+  async proposeBranch(input: ProposedBranch): Promise<RepoPullRequest> {
+    const open = this.pullRequests.find(
+      (pr) => pr.targetRepo === input.targetRepo && pr.branch === input.branch && pr.state === "open",
+    );
+    if (open) return { number: open.number, url: open.url };
+    const number = String(this.pullRequests.length + 1);
+    const url = `memory://${input.targetRepo}/pull/${number}`;
+    this.pullRequests.push({ ...input, number, url, state: "open" });
+    return { number, url };
+  }
+  async mergePullRequest(targetRepo: string, number: string): Promise<void> {
+    const pr = this.#require(targetRepo, number);
+    if (pr.state === "merged") return;
+    if (pr.state === "closed") throw new Error(`Pull request #${number} is closed`);
+    const refusal = this.#unmergeable.get(number);
+    if (refusal !== undefined) throw new Error(refusal);
+    pr.state = "merged";
+  }
+  async closePullRequest(targetRepo: string, number: string, comment: string): Promise<void> {
+    const pr = this.#require(targetRepo, number);
+    if (pr.state !== "open") throw new Error(`Pull request #${number} is ${pr.state}`);
+    pr.state = "closed";
+    pr.closingComment = comment;
+  }
+  #require(targetRepo: string, number: string): FakePullRequest {
+    const pr = this.pullRequests.find((candidate) => candidate.targetRepo === targetRepo && candidate.number === number);
+    if (!pr) throw new Error(`No pull request #${number} on ${targetRepo}`);
+    return pr;
+  }
+}
+
+export type FakeRunState ="Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
 
 /**
  * Records every Run it is asked to start, resume or stop; a test then scripts
@@ -343,6 +413,7 @@ export interface FakePorts extends ForemanPorts {
   readonly brainStore: InMemoryBrainStore;
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
+  readonly repoHost: InMemoryRepoHost;
 }
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
@@ -353,5 +424,6 @@ export function createFakePorts(options: { now?: Date; agentRunner?: ScriptedAge
     brainStore: new InMemoryBrainStore(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
+    repoHost: new InMemoryRepoHost(),
   };
 }
