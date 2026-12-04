@@ -46,9 +46,13 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	chmod 600 "$(ENV_FILE)"; \
 	echo "Created $(ENV_FILE) — fill in CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) and the rest"
 
+# Same build as 'sandcastle docker build-image' (incl. UID/GID args); that command only works inside a .sandcastle/ folder.
 .PHONY: image
 image: ## Build the sandbox Docker image for real agent Runs
-	npx sandcastle docker build-image --image-name $(SANDBOX_IMAGE) --dockerfile $(SANDBOX_DOCKERFILE)
+	@docker info >/dev/null 2>&1 || { echo "Docker isn't running: start Docker Desktop first"; exit 1; }
+	docker build -t $(SANDBOX_IMAGE) \
+	  --build-arg AGENT_UID=$$(id -u) --build-arg AGENT_GID=$$(id -g) \
+	  -f $(SANDBOX_DOCKERFILE) $(dir $(SANDBOX_DOCKERFILE))
 
 ##@ Run
 

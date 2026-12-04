@@ -178,9 +178,10 @@ Otherwise one `devops` Run starts with `/mattpocock-skills:setup-matt-pocock-ski
 **The skills plugin in the sandbox.** Every Run's prompt is a `/mattpocock-skills:<skill>` slash command, so Claude Code in the sandbox must load the plugin. The image installs it at build time for the `agent` user (`claude plugin marketplace add mattpocock/skills && claude plugin install mattpocock-skills@mattpocock`). The factory's own image definition is `packages/agent-runner-sandcastle/sandbox/Dockerfile`. It is the same template Onboarding gives each Target Repo as `.sandcastle/Dockerfile`, which a test keeps in step with `SANDBOX_DOCKERFILE`. Before a repo has its own image, build the factory's image and point `FACTORY_SANDBOX_IMAGE` at it:
 
 ```sh
-npx sandcastle docker build-image --image-name software-factory-sandbox \
-  --dockerfile packages/agent-runner-sandcastle/sandbox/Dockerfile
+make image
 ```
+
+That runs `docker build` with the same UID/GID build args that `sandcastle docker build-image` passes. The Sandcastle command itself only works from a folder with a `.sandcastle/` directory, and the factory's repo has none.
 
 Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. Build that image from the repo's own `.sandcastle/Dockerfile` in its clone (`npx sandcastle docker build-image` in `FACTORY_REPOS_DIR/<owner>/<name>`). Don't run `sandcastle init` in a clone, and ignore its advice to set `GH_TOKEN` in `.sandcastle/.env`: the runner refuses every Run while that file exists (see "Real agent runner"). If Claude Code's init line shows the plugin missing, a skill Run fails straight away with a reason that says to rebuild the image.
 
