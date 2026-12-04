@@ -1,8 +1,9 @@
 import type { OrderCost } from "./costs.ts";
-import type { Cost, RunActivity } from "./ports/agent-runner.ts";
+import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
+import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -292,6 +293,61 @@ export interface RunView {
   readonly lastActivityAt?: string;
   /** What the agent did lately, oldest first; only the latest few are kept. */
   readonly activity?: readonly RunActivityEntry[];
+  /** ISO-8601, when the Run started. */
+  readonly startedAt?: string;
+  /** What the Supervisor made of the Run while it worked, once it assessed it. */
+  readonly supervision?: RunSupervision;
+  /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
+  readonly finishCheck?: FinishCheck;
+}
+
+/**
+ * The Supervisor's record of one Run: its latest assessment and every
+ * intervention, kept with the Run so it survives a restart.
+ */
+export interface RunSupervision {
+  /** How many assessments were made (sent, skipped or failed). */
+  readonly assessments: number;
+  /** The latest assessment. */
+  readonly latest?: SupervisorAssessment;
+  /** Every steer, stop or Question, oldest first. */
+  readonly interventions: readonly SupervisorIntervention[];
+  /** ISO-8601, when the Run was steered. A Run is steered at most once. */
+  readonly steeredAt?: string;
+  /** ISO-8601, when the Supervisor asked the owner about the Run. It asks at most once. */
+  readonly askedAt?: string;
+  /** Assessment errors in a row (a malformed or refused answer). */
+  readonly errors: number;
+  /** Set once the Supervisor stopped assessing the Run, saying why. The Run itself goes on. */
+  readonly off?: string;
+  /** What assessing the Run cost, under the supervisor Role. */
+  readonly cost?: Cost;
+}
+
+/** One assessment of a working Run, as the event log and the Run drill-down show it. */
+export interface SupervisorAssessment {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  /** sent: the model answered; skipped: the essential inputs didn't fit, so nothing was sent; error: the answer couldn't be used. */
+  readonly outcome: "sent" | "skipped" | "error";
+  /** The model's probabilities, when it answered usably. */
+  readonly scores?: SupervisorScores;
+  /** What the policy chose, when it had scores. */
+  readonly action?: SupervisorAction;
+  /** Why: the policy's reason, why it was skipped, or what was wrong with the answer. */
+  readonly reason: string;
+  /** The observation's size in bytes, as sent (or as it would have been, for a skipped one). */
+  readonly bytes: number;
+  /** What was trimmed or left out of the observation. Left out means unknown, not fine. */
+  readonly omitted: readonly string[];
+}
+
+/** Something the Supervisor did to a Run. */
+export interface SupervisorIntervention {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly action: Exclude<SupervisorAction, "continue">;
+  readonly reason: string;
 }
 
 /** Something a Run's agent did, and when. */

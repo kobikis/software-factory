@@ -46,7 +46,17 @@ export {
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
-export { bootSteps, requiredSecrets } from "./run-recipe.ts";
+export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
+export {
+  FINISH_CHECK_COMMAND_VAR,
+  FINISH_CHECK_HOOK,
+  FINISH_CHECK_HOOK_PATH,
+  FINISH_CHECK_SETTINGS,
+  FINISH_CHECK_SETTINGS_PATH,
+  FINISH_CHECK_TIMEOUT_VAR,
+  MAX_FINISH_CHECK_CONTINUATIONS,
+  parseFinishCheckReport,
+} from "./finish-check-hook.ts";
 export type { BootSteps } from "./run-recipe.ts";
 export {
   evidenceByScenario,
@@ -74,4 +84,14 @@ export {
   skillPackOf,
 } from "./roles.ts";
 export type { PermissionProfile, RolePack } from "./roles.ts";
+export { ACTED_CHECKS, CHECK_QUESTIONS, DEFAULT_SUPERVISOR_SETTINGS, parseScores, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
+export type * from "./supervisor-policy.ts";
+export {
+  DEFAULT_ASSESS_EVERY_MS,
+  DEFAULT_OBSERVATION_LIMITS,
+  MAX_ASSESSMENT_ERRORS,
+  REPO_INSTRUCTION_FILES,
+  SUPERVISOR_INSTRUCTIONS,
+} from "./supervisor.ts";
+export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";

@@ -54,4 +54,15 @@ describe("the Settings the factory starts with, from its env file", () => {
     expect(error).toHaveBeenCalledTimes(2);
     error.mockRestore();
   });
+
+  it("reads the Supervisor's model and whether it is on", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(settingsFromEnv({ FACTORY_MODEL_SUPERVISOR: "claude-haiku-5-5", FACTORY_SUPERVISOR: "off" })).toEqual({
+      models: { supervisor: "claude-haiku-5-5" },
+      supervisor: { enabled: false },
+    });
+    expect(settingsFromEnv({ FACTORY_SUPERVISOR: "sometimes" })).toEqual({});
+    expect(error).toHaveBeenCalledTimes(1);
+    error.mockRestore();
+  });
 });

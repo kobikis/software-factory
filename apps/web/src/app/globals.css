@@ -489,6 +489,21 @@ legend {
   color: var(--muted);
 }
 
+.finish-check p {
+  margin: 0;
+}
+
+.finish-check-failed p {
+  color: var(--danger);
+}
+
+.finish-check pre {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .run-activity li {
   overflow-wrap: anywhere;
   color: var(--muted);

@@ -1,4 +1,5 @@
 import type { ForemanContext } from "./context.ts";
+import { FINISH_CHECK_HOOK, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS, FINISH_CHECK_SETTINGS_PATH } from "./finish-check-hook.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
 import type { OnboardingItem, OwnerResolution } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
@@ -26,9 +27,10 @@ export const ONBOARDING_FILES = {
  * the factory runs Onboarding in before a repo has its own. It is Sandcastle's
  * Claude Code template plus Matt Pocock's skills plugin, installed for the
  * `agent` user at build time, so `/mattpocock-skills:*` prompts expand inside
- * every Run. Keep it in step with packages/agent-runner-sandcastle/sandbox/Dockerfile.
+ * every Run, and the finish-check Stop hook (finish-check-hook.ts). Keep it in step with packages/agent-runner-sandcastle/sandbox/Dockerfile.
  */
-export const SANDBOX_DOCKERFILE = `FROM node:22-bookworm
+export const SANDBOX_DOCKERFILE = `# syntax=docker/dockerfile:1
+FROM node:22-bookworm
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \\
@@ -52,6 +54,13 @@ RUN npm install -g playwright@1.65.2 \\
   && playwright install --with-deps chromium \\
   && chmod -R a+rX /ms-playwright \\
   && rm -rf /var/lib/apt/lists/*
+
+# The factory's finish check: a Claude Code Stop hook that won't let an Implementer finish while the
+# repo's tests fail. Root-owned managed settings, which a repo's own .claude/settings.json can't disable.
+COPY <<'FINISH_CHECK_HOOK' ${FINISH_CHECK_HOOK_PATH}
+${FINISH_CHECK_HOOK}FINISH_CHECK_HOOK
+COPY <<'FINISH_CHECK_SETTINGS' ${FINISH_CHECK_SETTINGS_PATH}
+${FINISH_CHECK_SETTINGS}FINISH_CHECK_SETTINGS
 
 # This repo's own toolchain (language runtimes, system packages) goes here.
 
@@ -105,9 +114,9 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     "- If neither CLAUDE.md nor AGENTS.md exists, create CLAUDE.md.",
     "",
     "Then also write:",
-    `1. \`${ONBOARDING_FILES.sandboxImage}\`, the sandbox image definition every Run of this repo works in. Start from the template below and add only what this repo needs to build and test it (language runtimes, system packages). Keep the Claude Code and skills plugin steps: every Run starts with a \`/${SKILLS_PLUGIN}:\` prompt, which fails without the plugin. Add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
+    `1. \`${ONBOARDING_FILES.sandboxImage}\`, the sandbox image definition every Run of this repo works in. Start from the template below and add only what this repo needs to build and test it (language runtimes, system packages). Keep the Claude Code and skills plugin steps: every Run starts with a \`/${SKILLS_PLUGIN}:\` prompt, which fails without the plugin. Keep the finish-check steps (its hook and managed settings) exactly as they are. Add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
     `2. \`${ONBOARDING_FILES.agentMap}\`, a short agent map (under 60 lines): what the repo is, where its main code, tests and docs live, the commands to install, build, test and lint it, and anything an agent must not touch.`,
-    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait) and \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store).`,
+    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails; "None" if the repo has no tests).`,
     "4. Link the agent map and the Run Recipe from the `## Agent skills` block.",
     "",
     "Commit everything on the current branch. Don't push and don't open a pull request: the factory does both. If the repo already has all of this, change nothing.",

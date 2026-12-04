@@ -114,7 +114,7 @@ describe("Verifying", () => {
     });
     SCENARIOS.forEach((scenario, index) => expect(run.request.prompt).toContain(`H${index + 1}: ${scenario}`));
     expect(order().holdout!.rounds).toEqual([{ number: 1, runId: run.runId }]);
-    expect(order().runs.at(-1)).toEqual({ id: run.runId, role: "verifier", status: "Running" });
+    expect(order().runs.at(-1)).toMatchObject({ id: run.runId, role: "verifier", status: "Running" });
     expect(events.at(-1)).toMatchObject({
       type: "MessagePosted",
       message: { text: "Verifying round 1: the Verifier checks 3 Holdout Scenarios." },

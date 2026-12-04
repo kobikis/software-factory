@@ -1,4 +1,5 @@
-import type { OrderView, RunActivityEntry, RunView } from "@software-factory/foreman";
+import type { FinishCheck, OrderView, RunActivityEntry, RunSupervision, RunView } from "@software-factory/foreman";
+import { SUPERVISOR_CHECKS } from "@software-factory/foreman/client";
 
 /**
  * Every Run the Order started, grouped by what it worked on: the PM's Runs,
@@ -77,6 +78,8 @@ function RunItem({ run, name }: { run: RunView; name: string }) {
         ) : (
           <p className="run-failure">{run.failure}</p>
         ))}
+      {run.finishCheck && <FinishCheckResult check={run.finishCheck} />}
+      {run.supervision && <Supervision supervision={run.supervision} />}
       {activity.length === 0 ? (
         <p className="status">No activity reported.</p>
       ) : (
@@ -104,5 +107,82 @@ function describe(entry: RunActivityEntry): string {
       return entry.text;
     case "toolCall":
       return `${entry.name} ${entry.args}`.trimEnd();
+    case "finishCheck":
+      return finishCheckText(entry.check);
   }
+}
+
+/** One line on a finish check: the Target Repo's tests when the Implementer said it was done. */
+function finishCheckText(check: FinishCheck): string {
+  const command = check.command === undefined ? "" : ` (${check.command})`;
+  switch (check.outcome) {
+    case "passed":
+      return `Finish check passed: the tests pass${command}.`;
+    case "skipped":
+      return `Finish check skipped: ${check.reason ?? "no test command."}`;
+    case "failed": {
+      const how = check.timedOut === true ? "ran past their time limit" : "fail";
+      const next =
+        check.continuation === undefined ? "The tests are still failing." : `The agent keeps working (continuation ${check.continuation} of 2).`;
+      return `Finish check failed: the tests ${how}${command}. ${next}`;
+    }
+  }
+}
+
+/** The Run's latest finish check, with the tail of a failing run's output. */
+function FinishCheckResult({ check }: { check: FinishCheck }) {
+  return (
+    <div className={`finish-check finish-check-${check.outcome}`} data-testid="run-finish-check">
+      <p className="status">{finishCheckText(check)}</p>
+      {check.output && (
+        <details>
+          <summary>Test output (the end)</summary>
+          <pre>{check.output}</pre>
+        </details>
+      )}
+    </div>
+  );
+}
+
+const INTERVENTION_LABELS = { steer: "Steered", stop: "Stopped", ask: "Asked the owner" } as const;
+
+/** What the Supervisor made of the Run: its latest scores, and each steer, stop or Question with its reason. */
+function Supervision({ supervision }: { supervision: RunSupervision }) {
+  const latest = supervision.latest;
+  return (
+    <div className="supervision" data-testid="run-supervision">
+      {supervision.interventions.length > 0 && (
+        <ol className="supervisor-interventions" aria-label="Supervisor interventions">
+          {supervision.interventions.map((intervention, index) => (
+            <li key={index} data-testid="supervisor-intervention">
+              <time dateTime={intervention.at}>{new Date(intervention.at).toLocaleTimeString()}</time> Supervisor:{" "}
+              {INTERVENTION_LABELS[intervention.action]}. {intervention.reason}
+            </li>
+          ))}
+        </ol>
+      )}
+      {supervision.off && <p className="status">Supervisor: {supervision.off}</p>}
+      {latest && (
+        <details>
+          <summary>
+            Supervisor, last assessed at {new Date(latest.at).toLocaleTimeString()} ({supervision.assessments}{" "}
+            {supervision.assessments === 1 ? "assessment" : "assessments"})
+          </summary>
+          {latest.scores ? (
+            <dl className="supervisor-scores" data-testid="supervisor-scores">
+              {SUPERVISOR_CHECKS.map((check) => (
+                <div key={check}>
+                  <dt>{check.replaceAll("_", " ")}</dt>
+                  <dd>{latest.scores![check].toFixed(2)}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="status">{latest.reason}</p>
+          )}
+          {latest.omitted.length > 0 && <p className="status">Left out: {latest.omitted.join("; ")}</p>}
+        </details>
+      )}
+    </div>
+  );
 }

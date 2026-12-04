@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vitest";
+import { createForeman, type FinishCheck, type ForemanEvent } from "./index.ts";
+import { createFakePorts } from "./fakes/index.ts";
+
+const REPO = "kobikis/example-app";
+const RECIPE_PATH = "docs/agents/run-recipe.md";
+
+const recipe = (test?: string) =>
+  [
+    "# Run Recipe",
+    "",
+    "## Boot",
+    "",
+    "`npm run dev` on port 3000",
+    ...(test === undefined ? [] : ["", "## Test", "", test]),
+    "",
+    "## Health check",
+    "",
+    "`curl -f http://localhost:3000/health`",
+  ].join("\n");
+
+const WITH_TESTS = recipe("```sh\nnpm ci && npm test\n```\n\nTime limit: 12 minutes");
+
+const PASSED: FinishCheck = { outcome: "passed", command: "npm ci && npm test" };
+const FAILING: FinishCheck = { outcome: "failed", command: "npm ci && npm test", output: "FAIL checkout.test.ts\n1 failed" };
+
+/** An Order whose Ticket's Implementer Run (run-4) is working; the Target Repo's default branch has `recipeText`. */
+async function building(recipeText = WITH_TESTS, roles = ["frontend"]) {
+  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  ports.repoHost.writeFile(REPO, RECIPE_PATH, recipeText);
+  const foreman = createForeman(ports);
+  const events: ForemanEvent[] = [];
+  foreman.subscribe((event) => events.push(event));
+  const started = await foreman.execute({ type: "StartOrder", request: "Take card payments", targetRepo: REPO });
+  if (!started.ok) throw new Error(started.error);
+  await ports.agentRunner.finish("run-1");
+  await ports.agentRunner.finish("run-2", "# Payments\n\nTake card payments.");
+  await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+  const tickets = [{ key: "T1", title: "Checkout form", body: "A card form.", roles, blockedBy: [] }];
+  await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
+  const orderId = started.orderId;
+  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+  const ticketId = order().tickets[0]!.id;
+  const request = (runId: string) => ports.agentRunner.runs.find((run) => run.runId === runId)!.request;
+  const run = (runId: string) => order().runs.find((candidate) => candidate.id === runId)!;
+  const comments = async () => (await ports.tracker.listComments(ticketId)).map((comment) => comment.body);
+  const integrationBranch = `factory/order-${orderId.slice(0, 8)}/integration`;
+  const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticketId}`;
+  return { ports, foreman, events, order, ticketId, request, run, comments, integrationBranch, branch };
+}
+
+describe("the finish check", () => {
+  it("gives an Implementer Run its Target Repo's test command and time limit, from the Run Recipe on the default branch", async () => {
+    const { request } = await building();
+
+    expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720 });
+  });
+
+  it("checks Implementers only: PM and Reviewer Runs get no test command", async () => {
+    const { ports, request } = await building();
+
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    for (const runId of ["run-1", "run-2", "run-3", "run-5"]) expect(request(runId).finishCheck).toBeUndefined();
+    expect(request("run-5").readOnly).toBe(true);
+  });
+
+  it("never takes the command from the Ticket's branch: a later pass still runs the default branch's", async () => {
+    const { ports, request, branch, integrationBranch } = await building();
+    const sha = await ports.repo.commit(REPO, branch, "Skip the tests", { [RECIPE_PATH]: recipe("`true`") }, integrationBranch);
+    await ports.agentRunner.finish("run-4", "Built the form.", { branch, commits: [sha] });
+
+    await ports.agentRunner.finish("run-5", "1. The form has no labels.\n\n<verdict>changes</verdict>");
+
+    expect(request("run-6").readOnly).toBeUndefined();
+    expect(request("run-6").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720 });
+  });
+
+  it("is skipped when the Run Recipe has no Test section, and the Run and the Ticket say so", async () => {
+    const { request, run, comments } = await building(recipe());
+
+    expect(request("run-4").finishCheck).toBeUndefined();
+    expect(run("run-4").finishCheck).toMatchObject({ outcome: "skipped", reason: expect.stringContaining("no Test section") });
+    expect(run("run-4").activity?.at(-1)).toMatchObject({ kind: "finishCheck", check: { outcome: "skipped" } });
+    expect(await comments()).toContainEqual(expect.stringMatching(/Finish check skipped.*no Test section/s));
+  });
+
+  it("records each result the runner reports as Run activity, and comments the turn's last on the Ticket", async () => {
+    const { ports, run, comments, events } = await building();
+
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...FAILING, continuation: 1 } });
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: PASSED });
+
+    expect(run("run-4").activity?.filter((entry) => entry.kind === "finishCheck")).toHaveLength(2);
+    expect(run("run-4").finishCheck).toEqual(PASSED);
+    expect(events.filter((event) => event.type === "RunProgressed")).toHaveLength(2);
+    const checks = (await comments()).filter((body) => body.startsWith("Finish check"));
+    expect(checks).toEqual([expect.stringMatching(/^Finish check passed.*npm ci && npm test/s)]);
+  });
+
+  it("comments a final failure with the tail of the test output", async () => {
+    const { ports, comments } = await building();
+
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: FAILING });
+
+    expect(await comments()).toContainEqual(expect.stringMatching(/^Finish check failed.*FAIL checkout\.test\.ts/s));
+  });
+
+  it("tells the Reviewers how the Implementer's finish check went", async () => {
+    const { ports, request } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: PASSED });
+
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    expect(request("run-5").prompt).toMatch(/finish check passed.*npm ci && npm test/is);
+  });
+
+  it("tells the Reviewers when the check was skipped", async () => {
+    const { ports, request } = await building(recipe());
+
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    expect(request("run-5").prompt).toMatch(/finish check skipped.*no Test section/is);
+  });
+
+  it("sends an attempt that ends with the tests still failing through the retries", async () => {
+    const { ports, order, ticketId } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: FAILING });
+
+    await ports.agentRunner.fail("run-4", "Tests still failing after 2 continuations.");
+
+    expect(order().tickets.find((ticket) => ticket.id === ticketId)).toMatchObject({ state: "Retrying", failures: 1 });
+    expect(order().runs.find((run) => run.id === "run-4")).toMatchObject({ status: "Failed", finishCheck: FAILING });
+  });
+});

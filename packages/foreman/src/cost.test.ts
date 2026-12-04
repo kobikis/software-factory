@@ -418,7 +418,7 @@ describe("the monthly ceiling", () => {
 });
 
 describe("Settings", () => {
-  it("start with Opus on the PM and Verifier, Sonnet on Implementers and Reviewers, and the spec's caps", async () => {
+  it("start with Opus on the PM and Verifier, Sonnet on Implementers and Reviewers, Haiku for the Supervisor, and the spec's caps", async () => {
     const { foreman } = await factory();
 
     expect(foreman.settings()).toEqual({
@@ -432,8 +432,14 @@ describe("Settings", () => {
         implementer: "claude-sonnet-5-5",
         reviewer: "claude-sonnet-5-5",
         verifier: "claude-opus-5-5",
+        supervisor: "claude-haiku-5-5",
       },
       codingHours: { days: [], start: "09:00", end: "19:00", timeZone: "UTC" },
+      supervisor: {
+        enabled: true,
+        thresholds: { needs_human: 0.8, worker_stuck: 0.8, work_off_track: 0.8, instructions_drift: 0.8 },
+        graceMinutes: 5,
+      },
     });
   });
 
@@ -490,7 +496,7 @@ describe("Settings", () => {
     [{ monthlyCeilingUsd: "300" }, "The monthly ceiling must be a positive dollar amount."],
     [{ maxConcurrentRuns: 1.5 }, "The Run limit must be a positive whole number."],
     [{ models: { pm: " " } }, "The pm model needs a model id."],
-    [{ models: { backend: "claude-sonnet-5-5" } }, "There is no model setting for backend; the Roles are pm, implementer, reviewer, verifier."],
+    [{ models: { backend: "claude-sonnet-5-5" } }, "There is no model setting for backend; the Roles are pm, implementer, reviewer, verifier, supervisor."],
   ])("refuses %o and changes nothing", async (change, error) => {
     const { foreman, events } = await factory();
     const before = foreman.settings();

@@ -197,7 +197,7 @@ describe("rejecting the spec Gate", () => {
     expect(result).toEqual({ ok: true, orderId });
     expect(foreman.inbox()).toEqual([]);
     expect(order()).toMatchObject({ phase: "Grilling", awaitingAnswer: false });
-    expect(order().runs.at(-1)).toEqual({ id: "run-3", role: "pm", status: "Running" });
+    expect(order().runs.at(-1)).toMatchObject({ id: "run-3", role: "pm", status: "Running" });
     expect(order().conversation.at(-1)).toMatchObject({
       author: "Owner",
       text: "It must follow the OS setting too.",

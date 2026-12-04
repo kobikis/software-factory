@@ -1,4 +1,4 @@
-import type { Cost, PlanLimit } from "@software-factory/foreman";
+import { parseFinishCheckReport, type Cost, type FinishCheck, type PlanLimit } from "@software-factory/foreman";
 
 /** A session's cumulative totals as Claude Code's `result` line reports them. */
 export type SessionTotals = Cost;
@@ -33,6 +33,8 @@ export class Transcript {
       }
     | undefined;
   #rateLimitRejected: { resetsAt?: string } | undefined;
+  /** Every finish check the sandbox's Stop hook reported, oldest first. */
+  readonly finishChecks: FinishCheck[] = [];
   #text: string[] = [];
 
   /** Reads one stdout line; anything that isn't a stream-json message is ignored. */
@@ -57,6 +59,10 @@ export class Transcript {
     }
     if (message.type === "assistant") this.#readAssistant(message);
     if (message.type === "rate_limit_event") this.#readRateLimit(message);
+    if (message.type === "system" && message.subtype === "hook_response" && message.hook_event === "Stop") {
+      const check = typeof message.stderr === "string" ? parseFinishCheckReport(message.stderr) : undefined;
+      if (check) this.finishChecks.push(check);
+    }
     // A background task can start another turn after a result, so the last one wins.
     if (message.type === "result") {
       if (typeof message.session_id === "string") this.sessionId = message.session_id;

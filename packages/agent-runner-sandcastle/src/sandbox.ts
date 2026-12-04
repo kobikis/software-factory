@@ -1,3 +1,5 @@
+import type { FinishCheckRequest } from "@software-factory/foreman";
+
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
  * runner and Sandcastle. The real one is `sandcastleSandbox`; tests stand in a
@@ -6,6 +8,18 @@
 export interface Sandbox {
   /** Resolves when the agent process exits; rejects when Sandcastle fails the invocation. */
   invoke(invocation: SandboxInvocation): Promise<SandboxResult>;
+  /**
+   * What a Run's branch has changed so far against `baseBranch`, committed or
+   * not, for the Supervisor: read on the host, changing nothing. Without it,
+   * the runner reports no changed files or diff.
+   */
+  inspect?(work: { readonly targetRepo: string; readonly branch: string; readonly baseBranch?: string }): Promise<BranchWork>;
+}
+
+/** A Run's branch's changes so far. */
+export interface BranchWork {
+  readonly changedFiles?: readonly string[];
+  readonly diff?: string;
 }
 
 export interface SandboxInvocation {
@@ -31,6 +45,11 @@ export interface SandboxInvocation {
   readonly readOnly?: boolean;
   /** Globs of the only files the agent's commits may change; the sandbox then reports `changedFiles`. */
   readonly editablePaths?: readonly string[];
+  /**
+   * An Implementer's finish check: the test command and time limit the
+   * sandbox image's Stop hook runs before the agent may finish. None: no check.
+   */
+  readonly finishCheck?: FinishCheckRequest;
   /**
    * The host folder where the agent keeps evidence files, e.g. a Verifier's
    * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.

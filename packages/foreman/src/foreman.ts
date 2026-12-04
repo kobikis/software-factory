@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
+import { createFinishChecks } from "./finish-checks.ts";
 import type {
   AbandonOrder,
   Answer,
@@ -19,7 +20,8 @@ import { createBrainChanges, guardClosedDossiers, isRepoLesson } from "./brain-c
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import { HOLDOUT_REQUEST } from "./holdout.ts";
+import { HOLDOUT_REQUEST, readHoldoutPage } from "./holdout.ts";
+import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
   type DecisionItemKind,
@@ -76,6 +78,7 @@ import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./sea
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
+import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
 import { errorText } from "./text.ts";
 
 export type Unsubscribe = () => void;
@@ -229,6 +232,8 @@ export interface ForemanOptions {
   readonly maxReviewRounds?: number;
   /** When the Assistant checks the owner's connectors and sends the weekday digest. No heartbeat when not given. */
   readonly assistantHeartbeat?: AssistantHeartbeatSchedule;
+  /** How often the Supervisor assesses a working Run, and its observation limits. Whether it does is in Settings. */
+  readonly supervisor?: SupervisorOptions;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -376,6 +381,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const rolledUp = withCostRollup(order);
     orders.set(order.id, rolledUp);
     watchdog.sync(rolledUp.runs);
+    supervision.sync(rolledUp.runs);
     return rolledUp;
   }
 
@@ -421,7 +427,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running" }] });
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now() }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -496,6 +502,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
   assistantHeartbeat?.start();
 
+  const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
+
   const reviews = createReviews({
     ...context,
     trackerOf,
@@ -506,17 +514,23 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
       // Ticket's current attempt.
       const attempt = request.ticketId === undefined ? undefined : attemptOf(order, request.ticketId);
-      // Another Implementer pass gets the dev secrets like the first; a read-only Reviewer gets none.
+      // Another Implementer pass gets the dev secrets and the finish check like the first; a read-only Reviewer neither.
       const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
+      const finishCheck = request.readOnly === true ? undefined : await finishChecks.plan(order);
       const started = await launchRun(
         orders.get(order.id)!,
-        { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
+        {
+          ...request,
+          ...(Object.keys(secrets).length > 0 && { secrets }),
+          ...(finishCheck?.request && { finishCheck: finishCheck.request }),
+        },
         { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
         request.readOnly === true ? "reviewer" : "implementer",
       );
       if (!started) return undefined;
       const runId = started.runs.at(-1)!.id;
       await emit({ type: "RunStarted", at: now(), order: started, runId });
+      if (finishCheck) await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
       return runId;
     },
     changeTicket,
@@ -543,6 +557,43 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     closeInboxItem,
     failRun,
   });
+
+  /** The Supervisor watches working Ticket and Verifier Runs and steers, stops or asks about them by the policy in Settings. */
+  const supervision = createSupervision(
+    {
+      ...context,
+      ports,
+      orderOfRun: (runId) => orders.get(runOrders.get(runId) ?? ""),
+      settings: () => budget.settings(),
+      serially,
+      ticket: (order, ticketId) => trackerOf(order).getTicket(ticketId),
+      hidden: hiddenFromSupervisor,
+      failRun: (runId, reason) => failRun(runId, reason),
+      askOwner: (order, run, ticketId, asked) => askOwner(order, run, ticketId, asked),
+      onCost: (order, runId, added) => budget.onSupervisorCost(order, runId, added),
+    },
+    options.supervisor,
+  );
+
+  /** What the Supervisor must never see of the Order: its Holdout Scenarios, its repo's Holdout Suite and its Runs' secret values. */
+  async function hiddenFromSupervisor(order: OrderView): Promise<Hidden> {
+    const read = async (path: string) => {
+      try {
+        return await brain.read(path);
+      } catch {
+        return undefined;
+      }
+    };
+    const own = order.holdout === undefined ? [] : readHoldoutPage((await read(order.holdout.path)) ?? "");
+    const suite = readHoldoutSuite(await read(holdoutSuitePath(order.targetRepo)));
+    let secrets: readonly string[] = [];
+    try {
+      secrets = Object.values(await runSecrets.devValues(order));
+    } catch (error) {
+      console.error(`The Supervisor could not read the secret values to withhold for Order ${order.id}`, error);
+    }
+    return { scenarios: [...own, ...suite], secrets };
+  }
 
   /**
    * Starts the Order's Dossier in the Brain with the verbatim grilling
@@ -765,6 +816,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "RunProgressed": {
         watchdog.touch(run.id);
+        if (event.activity.kind === "finishCheck") {
+          await finishChecks.reported(order, run, event.activity.check);
+          return;
+        }
         const progressed = save(withRun(order, run.id, withActivity(run, event.activity, now())));
         await emit({ type: "RunProgressed", at: now(), order: progressed, runId: run.id });
         return;
@@ -1190,6 +1245,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (baseBranch === undefined) return false;
     const role = ticket.roles[0] ?? "implementer";
     const secrets = await runSecrets.devValues(order);
+    const finishCheck = await finishChecks.plan(order);
     const attempt = attemptOf(orders.get(order.id)!, ticket.id) + 1;
     const { editablePaths } = implementerPermissions(ticket.roles);
     const started = await launchRun(
@@ -1201,6 +1257,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         baseBranch,
         ...(editablePaths !== undefined && { editablePaths }),
         ...(Object.keys(secrets).length > 0 && { secrets }),
+        ...(finishCheck.request && { finishCheck: finishCheck.request }),
       },
       { ticketId: ticket.id, attempt },
       "implementer",
@@ -1209,6 +1266,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const runId = started.runs.at(-1)!.id;
     await emit({ type: "RunStarted", at: now(), order: started, runId });
     await changeTicket(started, ticket.id, { state: "Running", runId });
+    await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
     return true;
   }
 

@@ -3,7 +3,7 @@ import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
-import type { ConversationMessage, OrderView } from "./orders.ts";
+import type { ConversationMessage, OrderView, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 
 /**
  * The Foreman's single event stream. Surfaces render these; they never derive
@@ -18,6 +18,8 @@ export type ForemanEvent =
   | RunFinished
   | RunFailed
   | RunProgressed
+  | SupervisorAssessed
+  | SupervisorIntervened
   | MessagePosted
   | InboxItemOpened
   | InboxItemResolved
@@ -154,6 +156,24 @@ export interface RunFailed extends OrderEvent {
 export interface RunProgressed extends OrderEvent {
   readonly type: "RunProgressed";
   readonly runId: string;
+}
+
+/**
+ * The Supervisor assessed a working Run: its scores, the action the policy
+ * chose and why, the bytes it sent and what it left out. The log keeps every
+ * one, so new thresholds can be replayed against history.
+ */
+export interface SupervisorAssessed extends OrderEvent {
+  readonly type: "SupervisorAssessed";
+  readonly runId: string;
+  readonly assessment: SupervisorAssessment;
+}
+
+/** The Supervisor steered or stopped a Run, or asked the owner about it. */
+export interface SupervisorIntervened extends OrderEvent {
+  readonly type: "SupervisorIntervened";
+  readonly runId: string;
+  readonly intervention: SupervisorIntervention;
 }
 
 /** One of the Order's Tickets moved to a new state, e.g. Ready when its blockers are done. */

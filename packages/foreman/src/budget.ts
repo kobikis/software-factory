@@ -235,6 +235,18 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     },
 
     /** An Assistant Task reported its Cost so far: what it added counts toward the Assistant's totals. */
+    /**
+     * The Supervisor's assessment of one of the Order's Runs cost `added`,
+     * already kept on the Run (`order` has it): it counts toward the Order's
+     * cap and the factory's totals like a Run's Cost, under the supervisor Role.
+     */
+    async onSupervisorCost(order: OrderView, runId: string, added: Cost): Promise<void> {
+      ledger.record(host.clock(), "factory", added);
+      await host.emit({ type: "CostUpdated", at: at(), report: report(), order, runId });
+      await checkOrderCap(order.id);
+      await checkCeiling();
+    },
+
     async onAssistantCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void> {
       ledger.record(host.clock(), "assistant", costSince(before ?? NO_COST, task.cost));
       await host.emit({ type: "CostUpdated", at: at(), report: report(), assistantTask: task });

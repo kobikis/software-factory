@@ -1,4 +1,4 @@
-import type { Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
+import type { BranchWork, Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
 
 /**
  * A stand-in for Sandcastle + Claude Code in tests: no Docker, no tokens. Each
@@ -18,6 +18,16 @@ export class ScriptedSandbox implements Sandbox {
       if (waiter) waiter(turn);
       else this.#unclaimed.push(turn);
     });
+  }
+
+  /** What `inspect` reports for a branch, as a test set it. */
+  readonly branchWork = new Map<string, BranchWork>();
+  /** Every inspection, in order. */
+  readonly inspections: { readonly targetRepo: string; readonly branch: string; readonly baseBranch?: string }[] = [];
+
+  async inspect(work: { readonly targetRepo: string; readonly branch: string; readonly baseBranch?: string }): Promise<BranchWork> {
+    this.inspections.push(work);
+    return this.branchWork.get(work.branch) ?? {};
   }
 
   /** The next agent invocation, once the runner makes it. */
@@ -85,6 +95,22 @@ export const line = {
       message: { content: [{ type: "tool_use", id: "toolu_1", name, input }] },
       parent_tool_use_id: null,
       session_id: sessionId,
+    };
+  },
+  /** A Stop hook's `hook_response` (with `--include-hook-events`): what the hook wrote to stdout and stderr. */
+  stopHook(stderr: string, stdout = "", hookEvent = "Stop") {
+    return {
+      type: "system",
+      subtype: "hook_response",
+      hook_id: "hook-1",
+      hook_name: hookEvent,
+      hook_event: hookEvent,
+      output: stdout,
+      stdout,
+      stderr,
+      exit_code: 0,
+      outcome: "success",
+      session_id: "session-1",
     };
   },
   rateLimit(status: "allowed" | "allowed_warning" | "rejected", resetsAt: number) {

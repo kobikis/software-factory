@@ -1,10 +1,12 @@
 import { applyCodingHours, NO_CODING_HOURS, type CodingHours } from "./coding-hours.ts";
+import { ACTED_CHECKS, DEFAULT_SUPERVISOR_SETTINGS, type ActedCheck, type SupervisorSettings } from "./supervisor-policy.ts";
 
 /**
  * The kinds of Run that get their own model. Every Ticket Role (backend,
- * frontend, …) runs its Implementer on the implementer model.
+ * frontend, …) runs its Implementer on the implementer model. The
+ * supervisor model scores working Runs for the Supervisor.
  */
-export const MODEL_ROLES = ["pm", "implementer", "reviewer", "verifier"] as const;
+export const MODEL_ROLES = ["pm", "implementer", "reviewer", "verifier", "supervisor"] as const;
 
 export type ModelRole = (typeof MODEL_ROLES)[number];
 
@@ -27,6 +29,8 @@ export interface Settings {
   readonly models: Readonly<Record<ModelRole, string>>;
   /** When no new Run starts, so the owner's own work keeps its share of the plan. */
   readonly codingHours: CodingHours;
+  /** Whether the Supervisor watches working Runs, and when it acts. */
+  readonly supervisor: SupervisorSettings;
 }
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
@@ -41,17 +45,29 @@ export const DEFAULT_SETTINGS: Settings = {
     implementer: "claude-sonnet-5-5",
     reviewer: "claude-sonnet-5-5",
     verifier: "claude-opus-5-5",
+    // A cheap decision model: it only answers five yes/no questions as probabilities.
+    supervisor: "claude-haiku-5-5",
   },
   // The Foreman on its own keeps none; the factory's server starts with weekdays 09:00–19:00 (`defaultCodingHours()`).
   codingHours: NO_CODING_HOURS,
+  supervisor: DEFAULT_SUPERVISOR_SETTINGS,
 };
 
 /** A change to some Settings. Models not named keep their current value. */
-export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours">> & {
+export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours" | "supervisor">> & {
   readonly models?: Partial<Record<ModelRole, string>>;
   /** Fields not named keep their current value. */
   readonly codingHours?: Partial<CodingHours>;
+  /** Fields and thresholds not named keep their current value. */
+  readonly supervisor?: SupervisorSettingsChange;
 };
+
+/** A change to the Supervisor's Settings. */
+export interface SupervisorSettingsChange {
+  readonly enabled?: boolean;
+  readonly thresholds?: Partial<Record<ActedCheck, number>>;
+  readonly graceMinutes?: number;
+}
 
 /**
  * Applies an untrusted change (it may come as JSON from a Surface) to the
@@ -59,7 +75,7 @@ export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours">> &
  */
 export function applySettings(current: Settings, change: unknown): { settings: Settings } | { error: string } {
   if (typeof change !== "object" || change === null) return { error: "Settings must be an object." };
-  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours } =
+  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours, supervisor } =
     change as Record<
     string,
     unknown
@@ -94,6 +110,8 @@ export function applySettings(current: Settings, change: unknown): { settings: S
     if ("error" in applied) return { error: applied.error };
     nextCodingHours = applied.codingHours;
   }
+  const nextSupervisor = applySupervisorSettings(current.supervisor, supervisor);
+  if ("error" in nextSupervisor) return { error: nextSupervisor.error };
   return {
     settings: {
       runBudgetUsd: (runBudgetUsd as number | undefined) ?? current.runBudgetUsd,
@@ -103,6 +121,38 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       maxOpenOrdersPerRepo: (maxOpenOrdersPerRepo as number | undefined) ?? current.maxOpenOrdersPerRepo,
       models: nextModels,
       codingHours: nextCodingHours,
+      supervisor: nextSupervisor.supervisor,
+    },
+  };
+}
+
+/** The Supervisor's Settings after an untrusted change, or what is wrong with it. */
+function applySupervisorSettings(current: SupervisorSettings, change: unknown): { supervisor: SupervisorSettings } | { error: string } {
+  if (change === undefined) return { supervisor: current };
+  if (typeof change !== "object" || change === null) return { error: "The Supervisor's Settings must be an object." };
+  const { enabled, thresholds, graceMinutes } = change as Record<string, unknown>;
+  if (enabled !== undefined && typeof enabled !== "boolean") return { error: "The Supervisor is either on or off." };
+  if (graceMinutes !== undefined && !isPositiveAmount(graceMinutes)) {
+    return { error: "The Supervisor's grace period must be a positive number of minutes." };
+  }
+  const nextThresholds: Record<ActedCheck, number> = { ...current.thresholds };
+  if (thresholds !== undefined) {
+    if (typeof thresholds !== "object" || thresholds === null) return { error: "The Supervisor's thresholds must map checks to probabilities." };
+    for (const [check, value] of Object.entries(thresholds)) {
+      if (!(ACTED_CHECKS as readonly string[]).includes(check)) {
+        return { error: `There is no Supervisor threshold for ${check}; the checks are ${ACTED_CHECKS.join(", ")}.` };
+      }
+      if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 1) {
+        return { error: `The ${check} threshold must be a probability above 0 and at most 1.` };
+      }
+      nextThresholds[check as ActedCheck] = value;
+    }
+  }
+  return {
+    supervisor: {
+      enabled: (enabled as boolean | undefined) ?? current.enabled,
+      thresholds: nextThresholds,
+      graceMinutes: (graceMinutes as number | undefined) ?? current.graceMinutes,
     },
   };
 }
@@ -111,11 +161,18 @@ export function applySettings(current: Settings, change: unknown): { settings: S
 export function mergeSettingsChanges(earlier: SettingsChange, later: SettingsChange): SettingsChange {
   const models = { ...earlier.models, ...later.models };
   const codingHours = { ...earlier.codingHours, ...later.codingHours };
+  const thresholds = { ...earlier.supervisor?.thresholds, ...later.supervisor?.thresholds };
+  const supervisor = {
+    ...earlier.supervisor,
+    ...later.supervisor,
+    ...(Object.keys(thresholds).length > 0 && { thresholds }),
+  };
   return {
     ...earlier,
     ...later,
     ...(Object.keys(models).length > 0 && { models }),
     ...(Object.keys(codingHours).length > 0 && { codingHours }),
+    ...(Object.keys(supervisor).length > 0 && { supervisor }),
   };
 }
 

@@ -17,6 +17,7 @@
     "@software-factory/repo-git": "*",
     "@software-factory/secret-store-keychain": "*",
     "@software-factory/slack": "*",
+    "@software-factory/supervisor-agent-sdk": "*",
     "@software-factory/tracker-github": "*",
     "next": "16.5.0",
     "react": "19.3.1",
