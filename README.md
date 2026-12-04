@@ -179,9 +179,17 @@ The Foreman resolves the path when the Order starts, the same way for every Surf
 - `~` means your home folder, and trailing slashes don't matter.
 - After `..` and symlinks are resolved, the folder must be inside `FACTORY_LOCAL_REPOS_ROOT` (not the root itself), and it must be the top folder of a git repo. A path that escapes the root through `..` or a symlink is refused.
 - The folder's `origin` remote names the repo. `git@github.com:owner/name.git`, `https://github.com/owner/name` and `https://github.com/owner/name.git` all resolve to `owner/name`, and from then on the Order is an ordinary GitHub Order on that repo, with pull requests, CI checks and Issues. The UI's board and Order page and the Order's Slack thread show the path and what it resolved to, e.g. `~/PycharmProjects/turncall → kobikis/turncall`.
-- A folder whose `origin` isn't on GitHub, or that has no `origin`, is refused for now: local-only repos aren't supported yet.
+- A folder whose `origin` isn't on GitHub, or that has no `origin`, is a **Local repo**, named `local/<path under the root>` (e.g. `local/turncall`, or `local/clients/acme` for a nested folder). You can start later Orders on it by typing either its path or that name.
 
-Each case is refused with its own reason. While `FACTORY_LOCAL_REPOS_ROOT` is unset, every path is refused with a reason that names the setting. The Foreman only reads the folder (`git rev-parse` and `git remote get-url origin`) and never changes it. Work still happens in the factory's own clone of `owner/name` under `FACTORY_REPOS_DIR`.
+Each case is refused with its own reason. While `FACTORY_LOCAL_REPOS_ROOT` is unset, every path (and every `local/…` name) is refused with a reason that names the setting. The Foreman only reads the folder and never changes it. For a GitHub repo, work happens in the factory's own clone of `owner/name` under `FACTORY_REPOS_DIR`.
+
+A Local repo works offline:
+
+- **Its own clone.** The factory clones the folder (`git clone <folder>`) into `FACTORY_REPOS_DIR/local/<path>`, and fetches the folder's default branch (`main`, else `master`, else the branch checked out there) into it before each Order. **The factory only sees what is committed on that branch.** Uncommitted changes, staged files and other branches in your folder are never seen, so commit what an Order should build on. Your working tree, index and checked-out branch are never touched.
+- **Its Tickets.** The spec and Tickets live in the factory's data folder, `FACTORY_DATA_DIR/trackers/local/<path>/issues/` (`canned-trackers/` with canned agents), one Markdown file per Ticket (`01-<title>.md`) in Matt Pocock's local-markdown format: the title, then `Status:`, `Labels:` and `Blocked by:` lines, the body, and a `## Comments` section. Your repo stays clean. They show in the UI and in Slack like GitHub Issues, and the Frontier, retries, Failed Tickets and restart recovery work on them as on GitHub.
+- **Its docs.** Search reads `GLOSSARY.md` and `docs/adr/` from the clone's default branch. The repo gets its own Brain page, `repos/local/<path>.md`.
+- **Onboarding isn't supported yet.** A Local repo counts as onboarded when its default branch already has the four Onboarding files (see "Onboarding"). Commit them by hand; until then an Order on it is refused, with the list of files.
+- **Delivery isn't supported yet.** An Order on a Local repo goes through grilling, the spec Gate, Tickets, Runs and Verifying, then stops at the merge Gate with a "not yet supported for local repos" message. Its Integration Branch stays in the factory's clone.
 
 ### Onboarding
 
