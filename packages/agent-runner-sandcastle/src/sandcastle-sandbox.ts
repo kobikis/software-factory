@@ -12,7 +12,7 @@ import {
   type SandboxProvider,
 } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
-import { EVIDENCE_DIR_VAR } from "@software-factory/foreman";
+import { EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR } from "@software-factory/foreman";
 import type { Sandbox, SandboxInvocation } from "./sandbox.ts";
 
 export interface SandcastleSandboxOptions {
@@ -110,7 +110,14 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   };
 
   async function turn(invocation: SandboxInvocation, cwd: string, secretsFolder: string | undefined) {
-    const env = { ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }) };
+    const env = {
+      ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
+      // Not secret: the image's finish-check Stop hook reads the Implementer's test command from Claude Code's environment.
+      ...(invocation.finishCheck !== undefined && {
+        [FINISH_CHECK_COMMAND_VAR]: invocation.finishCheck.command,
+        [FINISH_CHECK_TIMEOUT_VAR]: String(invocation.finishCheck.timeoutSeconds),
+      }),
+    };
     const mounts = [
       ...(invocation.evidenceDir !== undefined ? [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }] : []),
       ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
@@ -131,6 +138,8 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       extraArgs: [
         "--append-system-prompt",
         invocation.appendSystemPrompt,
+        // The finish-check hook's reports reach the runner as `hook_response` lines in the stream.
+        "--include-hook-events",
         ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl, options.brainMcpToken)]),
         ...(options.extraArgs ?? []),
       ],

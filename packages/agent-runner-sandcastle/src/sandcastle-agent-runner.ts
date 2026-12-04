@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import {
   CREDENTIALS_ROLE,
+  MAX_FINISH_CHECK_CONTINUATIONS,
+  plural,
   pathMatchesAny,
   usd,
   SKILLS_PLUGIN,
   type AgentRunner,
   type BrainProposal,
   type Cost,
+  type FinishCheck,
   type ReattachedRun,
   type ResumedTurn,
   type RunEvent,
@@ -252,6 +255,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
         ...(run.request.readOnly === true && { readOnly: true }),
         ...(run.request.editablePaths !== undefined && { editablePaths: run.request.editablePaths }),
+        ...(run.request.finishCheck !== undefined && { finishCheck: run.request.finishCheck }),
         model: run.model,
         prompt,
         appendSystemPrompt:
@@ -354,7 +358,13 @@ export class SandcastleAgentRunner implements AgentRunner {
           reason: reply.reason,
         });
         return;
-      case "finished":
+      case "finished": {
+        // The hook let the turn end only because its continuations were spent: the work can't go to review.
+        const lastCheck = transcript.finishChecks.at(-1);
+        if (lastCheck?.outcome === "failed" && lastCheck.continuation === undefined) {
+          this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: stillFailing(lastCheck) });
+          return;
+        }
         this.#end(run, "Finished", {
           type: "RunFinished",
           runId: run.id,
@@ -363,6 +373,7 @@ export class SandcastleAgentRunner implements AgentRunner {
           commits: run.commits,
         });
         return;
+      }
       case "silent":
         this.#end(run, "Failed", {
           type: "RunFailed",
@@ -374,7 +385,11 @@ export class SandcastleAgentRunner implements AgentRunner {
 
   #onStreamEvent(run: Run, transcript: Transcript, event: AgentStreamEvent): void {
     if (event.type === "raw") {
+      const checked = transcript.finishChecks.length;
       transcript.read(event.line);
+      for (const check of transcript.finishChecks.slice(checked)) {
+        this.#report(run, { type: "RunProgressed", runId: run.id, activity: { kind: "finishCheck", check } });
+      }
       return;
     }
     if (run.state !== "Running") return;
@@ -451,4 +466,16 @@ function messageOf(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "object" && error !== null && "message" in error) return String(error.message);
   return String(error);
+}
+
+/** Why an Implementer's attempt fails when its turn ends with the finish check still failing. */
+function stillFailing(check: FinishCheck): string {
+  const limit = check.timeLimitSeconds;
+  const how =
+    check.timedOut === true
+      ? `ran past their time limit${limit === undefined ? "" : ` of ${limit % 60 === 0 ? plural(limit / 60, "minute") : plural(limit, "second")}`}`
+      : "fail";
+  const command = check.command === undefined ? "" : ` (\`${check.command}\`)`;
+  const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n${check.output}`;
+  return `Tests still failing after ${MAX_FINISH_CHECK_CONTINUATIONS} continuations: the repo's tests${command} ${how}.${output}`;
 }

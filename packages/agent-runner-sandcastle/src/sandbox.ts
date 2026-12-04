@@ -1,3 +1,5 @@
+import type { FinishCheckRequest } from "@software-factory/foreman";
+
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
  * runner and Sandcastle. The real one is `sandcastleSandbox`; tests stand in a
@@ -31,6 +33,11 @@ export interface SandboxInvocation {
   readonly readOnly?: boolean;
   /** Globs of the only files the agent's commits may change; the sandbox then reports `changedFiles`. */
   readonly editablePaths?: readonly string[];
+  /**
+   * An Implementer's finish check: the test command and time limit the
+   * sandbox image's Stop hook runs before the agent may finish. None: no check.
+   */
+  readonly finishCheck?: FinishCheckRequest;
   /**
    * The host folder where the agent keeps evidence files, e.g. a Verifier's
    * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.
