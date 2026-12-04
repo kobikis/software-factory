@@ -1,5 +1,5 @@
 import type { OrderCost } from "./costs.ts";
-import type { Cost } from "./ports/agent-runner.ts";
+import type { Cost, RunActivity } from "./ports/agent-runner.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 
 /**
@@ -73,10 +73,12 @@ export interface OrderHold {
  * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
  * the Frontier, waiting for a free Run. Running: its Implementer Run is working.
  * NeedsInfo: its Run asked the owner a Question and waits for the answer.
- * Done: its Run finished and the Ticket is closed. Failed: its Run failed.
+ * Retrying: its Run failed and the next attempt waits out a backoff.
+ * Done: its Run finished and the Ticket is closed. Failed: every attempt
+ * failed (or the tracker refused it), and it waits for the owner.
  * Stopped: its Run was stopped with the Order.
  */
-export type TicketProgress = "Blocked" | "Ready" | "Running" | "NeedsInfo" | "Done" | "Failed" | "Stopped";
+export type TicketProgress = "Blocked" | "Ready" | "Running" | "NeedsInfo" | "Retrying" | "Done" | "Failed" | "Stopped";
 
 /** What every Surface sees of a Ticket: enough to draw the Order's Ticket graph. */
 export interface TicketView {
@@ -88,8 +90,12 @@ export interface TicketView {
   /** Ids of the Tickets that block this one. */
   readonly blockedBy: readonly string[];
   readonly state: TicketProgress;
-  /** The Ticket's one Implementer Run, once it has been dispatched. */
+  /** The Ticket's latest Implementer Run (attempt), once it has been dispatched. */
   readonly runId?: string;
+  /** Failed attempts in a row since the Ticket was cut or the owner last retried it. */
+  readonly failures?: number;
+  /** ISO-8601, when a Retrying Ticket's next attempt is due. */
+  readonly retryAt?: string;
   /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */
   readonly commits?: readonly CommitSummary[];
   /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
@@ -156,7 +162,21 @@ export interface RunView {
   readonly branch?: string;
   /** A finished Run's commits, oldest first, by sha. */
   readonly commits?: readonly string[];
+  /** For a Ticket Run, which attempt at its Ticket it is: 1 for the first Run, then 2, 3, … */
+  readonly attempt?: number;
+  /** Why a failed Run failed, e.g. that it stalled. */
+  readonly failure?: string;
+  /** ISO-8601, when the Run last did something. */
+  readonly lastActivityAt?: string;
+  /** What the agent did lately, oldest first; only the latest few are kept. */
+  readonly activity?: readonly RunActivityEntry[];
 }
+
+/** Something a Run's agent did, and when. */
+export type RunActivityEntry = RunActivity & {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+};
 
 /** A summary of what is in flight and what is waiting on the owner. */
 export interface FactoryStatus {

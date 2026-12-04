@@ -40,6 +40,11 @@ export function TicketGraph({ tickets }: { tickets: readonly TicketView[] }) {
                     {usd(ticket.cost.estimatedUsd)} · {tokens(ticket.cost)}
                   </span>
                 )}
+                {ticket.state === "Retrying" && ticket.retryAt && (
+                  <span className="ticket-retry">
+                    Next attempt at <time dateTime={ticket.retryAt}>{new Date(ticket.retryAt).toLocaleTimeString()}</time>
+                  </span>
+                )}
                 {ticket.blockedBy.length > 0 && (
                   <span className="ticket-blockers">Blocked by {ticket.blockedBy.map((id) => `#${id}`).join(", ")}</span>
                 )}

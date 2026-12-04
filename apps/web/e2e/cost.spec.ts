@@ -24,7 +24,7 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
   const cost = page.getByRole("region", { name: "Cost" });
   await expect(cost.getByTestId("order-cost")).toHaveText("$0.02");
   await expect(cost.getByRole("row", { name: /pm/ })).toContainText("$0.02");
-  await expect(page.getByRole("list", { name: "Runs" }).getByRole("listitem")).toContainText(["PM"]);
+  await expect(cost.getByRole("list", { name: "Runs" }).getByRole("listitem")).toContainText(["PM"]);
 
   // Answering starts the next turn, and its Cost arrives live.
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
