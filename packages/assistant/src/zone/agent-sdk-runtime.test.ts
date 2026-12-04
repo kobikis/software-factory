@@ -151,9 +151,26 @@ describe("the Assistant on the Agent SDK", () => {
     );
 
     it("is told it can look up the owner's mail, calendar, Drive and its own memory, read-only", async () => {
-      const prompt = (await optionsFor()).systemPrompt as string;
-      expect(prompt).toMatch(/Gmail, Calendar and Drive/);
-      expect(prompt).toMatch(/read-only/);
+      const prompt = (await optionsFor({ connectors: "connected" })).systemPrompt as string;
+      expect(prompt).toContain("Connected, read-only: the owner's Gmail, Calendar and Drive.");
+      expect(prompt).toMatch(/recall earlier Tasks from your own memory/);
+    });
+
+    it("is told when Gmail, Calendar and Drive aren't connected, so it says so at once instead of looking", async () => {
+      const prompt = (await optionsFor({ connectors: "not-connected" })).systemPrompt as string;
+      expect(prompt).toContain("Not connected: Gmail, Calendar and Drive.");
+      expect(prompt).toContain("Don't call gmail_search, calendar_events, drive_search or drive_read");
+      expect(prompt).toContain("see the README, Assistant section");
+      expect(prompt).not.toContain("Connected, read-only");
+    });
+
+    it("is told when Gmail, Calendar and Drive hold made-up demo data", async () => {
+      const prompt = (await optionsFor({ connectors: "demo" })).systemPrompt as string;
+      expect(prompt).toContain("Connected, read-only, to made-up demo data rather than the owner's account: Gmail, Calendar and Drive.");
+    });
+
+    it("assumes Gmail, Calendar and Drive aren't connected unless told otherwise", async () => {
+      expect((await optionsFor()).systemPrompt as string).toContain("Not connected: Gmail, Calendar and Drive.");
     });
 
     it("works in its own empty folder, with its own config and only its own credentials in its environment", async () => {

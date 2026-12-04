@@ -6,8 +6,9 @@
  * digest or urgent news it read through its own connectors. Anything it
  * would send, create or change outside itself, and any Order it would start,
  * crosses only as a proposal that waits in the owner's Inbox; the factory
- * hands back the owner's decision on an action. Nothing else crosses: no
- * Orders, no Brain, no Target Repo, no credentials.
+ * hands back the owner's decision on an action. When its process starts it
+ * says, in one word, whether it reads the owner's Gmail, Calendar and Drive.
+ * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
  *
  * This file imports nothing, so both sides can share it without either
  * reaching into the other.
@@ -78,10 +79,17 @@ export interface OrderSuggestion {
   readonly reason: string;
 }
 
+/**
+ * Whether the Assistant reads the owner's Gmail, Calendar and Drive: through
+ * its own Google access, from made-up demo data, or not at all. Only this
+ * word crosses, never a credential.
+ */
+export type AssistantConnectorState = "connected" | "demo" | "not-connected";
+
 /** From the Assistant to the factory. */
 export type FromAssistant =
-  /** The Assistant's process is up. `pid` and `cwd` are its own. */
-  | { readonly type: "Ready"; readonly pid: number; readonly cwd: string }
+  /** The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account. */
+  | { readonly type: "Ready"; readonly pid: number; readonly cwd: string; readonly connectors: AssistantConnectorState }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
   | { readonly type: "Answered"; readonly taskId: string; readonly result: string }

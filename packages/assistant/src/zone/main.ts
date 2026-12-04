@@ -12,7 +12,7 @@
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
  * - ASSISTANT_GOOGLE_CLIENT_ID, ASSISTANT_GOOGLE_CLIENT_SECRET and
  *   ASSISTANT_GOOGLE_REFRESH_TOKEN: its own read-only Google access. Without
- *   them its connectors find nothing;
+ *   them its connectors say they aren't connected;
  * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out).
  */
 import { lookup } from "node:dns/promises";
@@ -20,7 +20,7 @@ import { mkdir } from "node:fs/promises";
 import * as http from "node:http";
 import * as https from "node:https";
 import { join } from "node:path";
-import type { FromAssistant } from "../protocol.ts";
+import type { AssistantConnectorState, FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
@@ -39,18 +39,25 @@ if (!dataDir || !process.send) {
 const send = (message: FromAssistant) => process.send!(message);
 const memory = new FileAssistantMemory(join(dataDir, "memory"));
 
-/** The owner's Gmail, Calendar and Drive through the Assistant's own read-only Google token, if it has one. */
-function ownerConnectors(): Connectors {
-  if (env.ASSISTANT_CONNECTORS === "demo") return demoConnectors(new Date());
+/**
+ * The owner's Gmail, Calendar and Drive through the Assistant's own read-only
+ * Google token, if it has one, and which of those it is. Without a token every
+ * lookup says it isn't connected.
+ */
+function ownerConnectors(): { connectors: Connectors; state: AssistantConnectorState } {
+  if (env.ASSISTANT_CONNECTORS === "demo") return { connectors: demoConnectors(new Date()), state: "demo" };
   const {
     ASSISTANT_GOOGLE_CLIENT_ID: clientId,
     ASSISTANT_GOOGLE_CLIENT_SECRET: clientSecret,
     ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken,
   } = env;
-  if (!clientId || !clientSecret || !refreshToken) return NO_CONNECTORS;
-  return new GoogleConnectors({ credentials: { clientId, clientSecret, refreshToken }, fetch: readOnlyFetch(globalThis.fetch as FetchFn) });
+  if (!clientId || !clientSecret || !refreshToken) return { connectors: NO_CONNECTORS, state: "not-connected" };
+  return {
+    connectors: new GoogleConnectors({ credentials: { clientId, clientSecret, refreshToken }, fetch: readOnlyFetch(globalThis.fetch as FetchFn) }),
+    state: "connected",
+  };
 }
-const connectors = ownerConnectors();
+const { connectors, state: connectorState } = ownerConnectors();
 
 const WEB_TIMEOUT_MS = 20_000;
 
@@ -139,6 +146,7 @@ async function runtime(): Promise<AssistantRuntime> {
     taskBudgetUsd: Number.isFinite(budget) && budget > 0 ? budget : 1,
     path: env.PATH ?? "/usr/bin:/bin",
     tools: assistantTools({ connectors, memory, web: (url) => fetchPublicPage(url, { transport: pinnedWebTransport }) }),
+    connectors: connectorState,
   });
 }
 
@@ -157,4 +165,4 @@ process.on("message", (message) => {
 });
 // The factory went away: so does the Assistant.
 process.on("disconnect", () => process.exit(0));
-send({ type: "Ready", pid: process.pid, cwd: process.cwd() });
+send({ type: "Ready", pid: process.pid, cwd: process.cwd(), connectors: connectorState });
