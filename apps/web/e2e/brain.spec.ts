@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { startOrderFromDialog } from "./new-order";
 
 // The server keeps its Brain in a real git repo in a temp folder
 // (SF_E2E_BRAIN_PATH, set in playwright.config.ts). Its PM is the canned fake:
@@ -8,10 +9,7 @@ import { randomUUID } from "node:crypto";
 
 async function startOrderInUi(page: Page, request: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
 }
 

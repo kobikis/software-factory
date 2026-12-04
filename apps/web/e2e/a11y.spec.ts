@@ -22,6 +22,20 @@ for (const { path, heading } of PAGES) {
   });
 }
 
+test("the Orders Board and the New Order dialog have no serious accessibility violations in either theme", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
+  await page.getByRole("group", { name: "View" }).getByRole("button", { name: "Board" }).click();
+  await expect(page.getByRole("region", { name: "Board" })).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+
+  await page.getByRole("button", { name: "New Order", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New Order" });
+  await dialog.getByLabel("Target Repo").fill("not-a-repo");
+  await expect(dialog.getByTestId("target-repo-preview")).toContainText("owner/name");
+  await expectAccessibleInBothThemes(page);
+});
+
 test("an Order's page has no serious accessibility violations in either theme", async ({ page }) => {
   const request = `Add a print stylesheet ${randomUUID()}`;
   const started = await page.request.post("/api/commands", { data: { type: "StartOrder", request, targetRepo: "kobikis/example-app" } });

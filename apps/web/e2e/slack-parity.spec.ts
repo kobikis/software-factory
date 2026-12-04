@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { startOrderFromDialog } from "./new-order";
 
 // The server runs the real Slack Surface and Bolt App on a fake Slack
 // (FACTORY_FAKE_SLACK=1): /api/fake-slack delivers Slack payloads and lists
@@ -76,7 +77,8 @@ test("an Order started in Slack from a local folder path shows what the path res
 
   await slackSends(api, { type: "app_mention", user: "UOWNER", text: `<@${botUserId}> ${request} repo:${path}`, channel: "CWORK", ts, event_ts: ts });
 
-  await expect(orderCard(page, request).getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
+  await expect(orderCard(page, request).getByTestId("target-repo")).toHaveText("kobikis/turncall-e2e");
+  await expect(orderCard(page, request).getByTestId("target-repo")).toHaveAttribute("title", `${path} → kobikis/turncall-e2e`);
   await expect
     .poll(async () => (await fakeSlack(api)).messages.filter((message) => message.text.includes(request)))
     .toContainEqual(expect.objectContaining({ threadTs: ts, text: expect.stringContaining(`\`${path}\` → \`kobikis/turncall-e2e\``) }));
@@ -116,9 +118,8 @@ test("the same Order is started in the UI and followed from its Slack thread", a
   await page.goto("/");
 
   // UI side: start the Order.
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
+  await startOrderFromDialog(page, request);
+  await page.goto("/");
   await expect(orderCard(page, request)).toContainText("Grilling");
 
   // Slack side: the Order has its own thread in the factory channel.
