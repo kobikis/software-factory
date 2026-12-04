@@ -84,6 +84,11 @@ export function renderMessage(message: ConversationMessage): string {
 /** The action ids of the buttons on an open Inbox item. */
 export const APPROVE_ACTION = "inbox_approve";
 export const REJECT_ACTION = "inbox_reject";
+export const ANSWER_ACTION = "inbox_answer";
+/** The callback id of the modal that takes the answer to a Question. */
+export const ANSWER_MODAL = "inbox_answer";
+/** The block and action id of the answer field in the answer modal. */
+export const ANSWER_INPUT = "answer";
 /** The callback id of the modal that asks for a rejection's comment. */
 export const REJECT_MODAL = "inbox_reject";
 /** The block and action id of the comment field in the reject modal. */
@@ -106,6 +111,7 @@ function inboxHeadline(item: InboxItem): string {
     case "SpecGate":
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
     case "BrainChange":
+    case "Question":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -121,26 +127,43 @@ function inboxDetail(item: InboxItem): string {
       lines.push("", escapeMrkdwn(proposal.text));
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
+    case "Question": {
+      const lines = [
+        ...(item.preamble === undefined ? [] : [escapeMrkdwn(item.preamble)]),
+        ...item.questions.flatMap((question, index) => [
+          `*${index + 1}.* ${escapeMrkdwn(question.question)}`,
+          ...(question.recommendedAnswer === undefined ? [] : [`      _Recommended:_ ${escapeMrkdwn(question.recommendedAnswer)}`]),
+        ]),
+      ];
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
   }
 }
 
-/** An open Inbox item, with Approve and Reject buttons. */
+/** What the owner can do about an open item, and the buttons to do it. */
+function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & { type: "actions" } } {
+  const button = (action_id: string, text: string, style: "primary" | "danger") =>
+    ({ type: "button", action_id, style, value: item.id, text: { type: "plain_text", text } }) as const;
+  const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
+  switch (item.kind) {
+    case "SpecGate":
+    case "BrainChange":
+      return {
+        prompt: "Approve it, or reject it with a comment.",
+        buttons: actions(button(APPROVE_ACTION, "Approve", "primary"), button(REJECT_ACTION, "Reject", "danger")),
+      };
+    case "Question":
+      return { prompt: "Answer it to resume the Run.", buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
+  }
+}
+
+/** An open Inbox item, with the buttons that resolve it. */
 export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
+  const { prompt, buttons } = inboxActions(item);
   return {
-    text: `${headline}\nApprove it, or reject it with a comment.`,
-    blocks: [
-      section(headline),
-      section(inboxDetail(item)),
-      {
-        type: "actions",
-        block_id: `inbox:${item.id}`,
-        elements: [
-          { type: "button", action_id: APPROVE_ACTION, style: "primary", value: item.id, text: { type: "plain_text", text: "Approve" } },
-          { type: "button", action_id: REJECT_ACTION, style: "danger", value: item.id, text: { type: "plain_text", text: "Reject" } },
-        ],
-      },
-    ],
+    text: `${headline}\n${prompt}`,
+    blocks: [section(headline), section(inboxDetail(item)), buttons],
   };
 }
 
@@ -158,6 +181,8 @@ function renderResolution({ outcome, from, comment }: InboxResolution): string {
       return `*Approved* ${via}.`;
     case "Rejected":
       return comment ? `*Rejected* ${via}: ${escapeMrkdwn(comment)}` : `*Rejected* ${via}.`;
+    case "Answered":
+      return `*Answered* ${via}: ${escapeMrkdwn(comment ?? "")}`;
     case "Withdrawn":
       return "*Withdrawn:* the Order was abandoned.";
   }
@@ -185,6 +210,29 @@ export function rejectModal(context: RejectContext): SlackModal {
         block_id: REJECT_COMMENT,
         label: { type: "plain_text", text: "What should change?" },
         element: { type: "plain_text_input", action_id: REJECT_COMMENT, multiline: true },
+      },
+    ],
+  };
+}
+
+/** Where an answer modal came from, so the Surface can answer in the same thread. */
+export type AnswerContext = RejectContext;
+
+/** Asks for the owner's answer to a Question. */
+export function answerModal(context: AnswerContext): SlackModal {
+  return {
+    type: "modal",
+    callback_id: ANSWER_MODAL,
+    private_metadata: JSON.stringify(context),
+    title: { type: "plain_text", text: "Answer" },
+    submit: { type: "plain_text", text: "Answer" },
+    close: { type: "plain_text", text: "Cancel" },
+    blocks: [
+      {
+        type: "input",
+        block_id: ANSWER_INPUT,
+        label: { type: "plain_text", text: "Your answer" },
+        element: { type: "plain_text_input", action_id: ANSWER_INPUT, multiline: true },
       },
     ],
   };

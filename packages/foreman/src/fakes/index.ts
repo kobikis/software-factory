@@ -304,6 +304,14 @@ export const CANNED_TICKETS = [
   { key: "T4", title: "End-to-end test", body: "Cover the main path.", roles: ["frontend"], blockedBy: ["T2", "T3"] },
 ] as const;
 
+/** The Question the canned Implementer of each canned Ticket asks before it works, by Ticket title. */
+export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
+  "Saved settings": {
+    preamble: "Before I save anything:",
+    questions: [{ question: "Where should the choice be saved?", recommendedAnswer: "In the browser's local storage." }],
+  },
+};
+
 /** What the canned PM's Ticketing Run ends with. */
 export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
 
@@ -311,6 +319,8 @@ export interface CannedAgentRunnerOptions {
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
   readonly ticketRunMs?: number;
+  /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
+  readonly ticketQuestions?: Readonly<Record<string, CannedRound>>;
 }
 
 /**
@@ -318,23 +328,36 @@ export interface CannedAgentRunnerOptions {
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. Every Ticket Run finishes after `ticketRunMs`.
+ * canned Tickets. A Ticket Run whose Ticket has a canned Question asks it at
+ * once; every Ticket Run finishes `ticketRunMs` after it starts or is resumed.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
   readonly #ticketRunMs: number;
+  readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
+  /** Ticket Runs that asked their Question; each finishes once resumed. */
+  readonly #ticketRunsAsking = new Map<string, string>();
 
-  constructor({ rounds = CANNED_GRILLING, ticketRunMs = 1000 }: CannedAgentRunnerOptions = {}) {
+  constructor({ rounds = CANNED_GRILLING, ticketRunMs = 1000, ticketQuestions = CANNED_TICKET_QUESTIONS }: CannedAgentRunnerOptions = {}) {
     super();
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
+    this.#ticketQuestions = ticketQuestions;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
     if (request.ticketId !== undefined) {
-      this.#later(runId, () => this.finish(runId, `Canned work on Ticket #${request.ticketId}.`), this.#ticketRunMs);
+      const work = `Canned work on Ticket #${request.ticketId}.`;
+      const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
+      if (title === undefined) {
+        this.#later(runId, () => this.finish(runId, work), this.#ticketRunMs);
+      } else {
+        const { questions, preamble } = this.#ticketQuestions[title]!;
+        this.#ticketRunsAsking.set(runId, work);
+        this.#later(runId, () => this.ask(runId, questions, preamble));
+      }
     } else if (request.role !== "pm") {
       return handle;
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
@@ -348,7 +371,9 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   }
   override async resumeRun(runId: string, reply: string): Promise<void> {
     await super.resumeRun(runId, reply);
-    if (this.#asked.has(runId)) this.#next(runId);
+    const work = this.#ticketRunsAsking.get(runId);
+    if (work !== undefined) this.#later(runId, () => this.finish(runId, work), this.#ticketRunMs);
+    else if (this.#asked.has(runId)) this.#next(runId);
   }
   /** Speaks after the call that prompted it returns, as a real agent would. */
   #next(runId: string): void {

@@ -61,6 +61,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
           The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.
         </p>
       )}
+      {open && <QuestionsNotice order={order} />}
       {open && order.awaitingAnswer && <AnswerForm orderId={order.id} />}
       {open && !order.awaitingAnswer && order.phase !== "SpecGate" && <p className="status">{working(order)}</p>}
       {open && <AbandonButton orderId={order.id} />}
@@ -68,10 +69,24 @@ export function OrderDetail({ orderId }: { orderId: string }) {
   );
 }
 
+/** Tickets whose Implementer asked a Question wait on the owner's answer in the Inbox. */
+function QuestionsNotice({ order }: { order: OrderView }) {
+  const waiting = order.tickets.filter((ticket) => ticket.state === "NeedsInfo").length;
+  if (waiting === 0) return null;
+  return (
+    <p data-testid="questions-notice">
+      {waiting === 1 ? "A Ticket's Implementer asks" : `${waiting} Tickets' Implementers ask`} you a Question in the{" "}
+      <Link href="/inbox">Inbox</Link>.
+      {order.phase === "Paused" && " The Order is paused until you answer."}
+    </p>
+  );
+}
+
 function working(order: OrderView): string {
   const ticketRuns = order.runs.filter((run) => run.ticketId !== undefined && run.status === "Running").length;
   if (ticketRuns > 0) return `${ticketRuns} Ticket ${ticketRuns === 1 ? "Run is" : "Runs are"} working…`;
-  return order.runs.some((run) => run.status === "Running") ? "The PM is working…" : "Nothing is waiting on you.";
+  if (order.runs.some((run) => run.status === "Running")) return "The PM is working…";
+  return order.tickets.some((ticket) => ticket.state === "NeedsInfo") ? "Waiting on your answers." : "Nothing is waiting on you.";
 }
 
 function Message({ message }: { message: ConversationMessage }) {
