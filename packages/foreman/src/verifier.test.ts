@@ -215,6 +215,26 @@ describe("the Verifier's evidence", () => {
     ]);
   });
 
+  it("is shown at the merge Gate: the Inbox item carries the Verifier Run, its boot verdict and every evidence file", async () => {
+    const { ports, foreman, verifierRun } = await verifyingOrder();
+    const runId = verifierRun();
+    ports.evidenceStore.save(runId, "boot/app.log", "listening on 3000\n");
+    ports.evidenceStore.save(runId, "H2/home.png", new Uint8Array([137, 80, 78, 71]));
+
+    await ports.agentRunner.finish(runId, verdict([BOOTED, PASSED("H1"), PASSED("H2"), PASSED("H3")]));
+
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate");
+    if (gate?.kind !== "MergeGate") throw new Error("No merge Gate");
+    expect(gate.holdout).toMatchObject({
+      runId,
+      passed: 3,
+      scenarioCount: 3,
+      boot: { passed: true, evidence: BOOTED.evidence },
+      files: [{ path: "boot/app.log", contentType: "text/plain", size: 18 }],
+    });
+    expect(gate.holdout.results[1]!.files).toEqual([{ path: "H2/home.png", contentType: "image/png", size: 4 }]);
+  });
+
   it("from an app that never passed its health check files one fix Ticket, and no scenario counts as checked", async () => {
     const { ports, order, orderId, verifierRun } = await verifyingOrder();
     const runId = verifierRun();

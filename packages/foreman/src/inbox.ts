@@ -1,5 +1,5 @@
-import type { ScenarioResult, SpecView, Surface } from "./orders.ts";
-import type { AgentQuestion, BrainProposal, Check, Cost, RepoPullRequest } from "./ports/index.ts";
+import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
+import type { AgentQuestion, BrainProposal, Check, Cost, EvidenceFile, RepoPullRequest } from "./ports/index.ts";
 
 /**
  * Everything currently waiting on the owner. Each kind of item says what it
@@ -120,6 +120,12 @@ export interface MergeGateItem extends InboxItemBase {
     readonly passed: number;
     readonly scenarioCount: number;
     readonly results: readonly ScenarioResult[];
+    /** The round's Verifier Run, under which the EvidenceStore serves its evidence files. */
+    readonly runId?: string;
+    /** Whether the app booted from its Run Recipe. */
+    readonly boot?: BootResult;
+    /** The round's evidence files that aren't about one scenario, such as the boot output. */
+    readonly files?: readonly EvidenceFile[];
   };
   /** What the Order's Runs spent in all. */
   readonly cost: Cost;
