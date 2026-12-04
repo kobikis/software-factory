@@ -1,10 +1,11 @@
-import type {
-  ConversationMessage,
-  Foreman,
-  ForemanEvent,
-  InboxDecision,
-  InboxItem,
-  OrderView,
+import {
+  rejectionNeedsComment,
+  type ConversationMessage,
+  type Foreman,
+  type ForemanEvent,
+  type InboxDecision,
+  type InboxItem,
+  type OrderView,
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
@@ -139,6 +140,12 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "RunFinished":
       case "RunFailed":
       case "TicketStateChanged":
+      case "CostUpdated":
+      case "OrderCapChanged":
+      case "OrderPaused":
+      case "OrderResumed":
+      case "SettingsChanged":
+        // Cap pauses reach Slack as Inbox items; the rest is for the UI's live views.
         return;
     }
   }
@@ -260,6 +267,12 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         return;
       }
       if (click.actionId === REJECT_ACTION) {
+        const item = foreman.inbox().find((candidate) => candidate.id === click.value);
+        // Only a rejected spec needs a comment; Stop on a cap pause acts straight away.
+        if (item && !rejectionNeedsComment(item.kind)) {
+          await decide("reject", click.value, click);
+          return;
+        }
         const context: RejectContext = {
           itemId: click.value,
           ...(click.channel !== undefined && { channel: click.channel }),

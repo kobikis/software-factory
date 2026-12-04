@@ -1,12 +1,14 @@
-import type {
-  ConversationMessage,
-  FactoryStatus,
-  InboxDecision,
-  InboxItem,
-  InboxResolution,
-  OrderPhase,
-  OrderView,
-  Surface,
+import {
+  INBOX_DECISION_LABELS,
+  type ConversationMessage,
+  type FactoryStatus,
+  type InboxDecision,
+  type InboxItem,
+  type InboxItemKind,
+  type InboxResolution,
+  type OrderPhase,
+  type OrderView,
+  type Surface,
 } from "@software-factory/foreman";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
 
@@ -100,11 +102,19 @@ function section(text: string): SlackBlock {
   return { type: "section", text: { type: "mrkdwn", text } };
 }
 
+/** "$4.00" */
+function dollars(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
 /** The headline every Slack message about an Inbox item starts with. */
 function inboxHeadline(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate":
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
+    case "OrderCap":
+    case "MonthlyCeiling":
+      return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
 
@@ -112,14 +122,30 @@ function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate":
       return escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT));
+    case "OrderCap":
+      return `Spent ${dollars(item.spentUsd)} of its ${dollars(item.capUsd)} cap. Continue raises the cap; Stop abandons the Order.`;
+    case "MonthlyCeiling":
+      return `Spent ${dollars(item.spentUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
   }
 }
 
-/** An open Inbox item, with Approve and Reject buttons. */
+/** What the owner is asked to do, after the headline. */
+function inboxAsk(item: InboxItem): string {
+  switch (item.kind) {
+    case "SpecGate":
+      return "Approve it, or reject it with a comment.";
+    case "OrderCap":
+    case "MonthlyCeiling":
+      return inboxDetail(item);
+  }
+}
+
+/** An open Inbox item, with buttons for the owner's two choices (Approve and Reject, or Continue and Stop). */
 export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
+  const labels = INBOX_DECISION_LABELS[item.kind];
   return {
-    text: `${headline}\nApprove it, or reject it with a comment.`,
+    text: `${headline}\n${inboxAsk(item)}`,
     blocks: [
       section(headline),
       section(inboxDetail(item)),
@@ -127,8 +153,8 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
         type: "actions",
         block_id: `inbox:${item.id}`,
         elements: [
-          { type: "button", action_id: APPROVE_ACTION, style: "primary", value: item.id, text: { type: "plain_text", text: "Approve" } },
-          { type: "button", action_id: REJECT_ACTION, style: "danger", value: item.id, text: { type: "plain_text", text: "Reject" } },
+          { type: "button", action_id: APPROVE_ACTION, style: "primary", value: item.id, text: { type: "plain_text", text: labels.approve } },
+          { type: "button", action_id: REJECT_ACTION, style: "danger", value: item.id, text: { type: "plain_text", text: labels.reject } },
         ],
       },
     ],
@@ -138,19 +164,26 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
 /** A resolved Inbox item: its buttons give way to how it ended. */
 export function renderResolvedInboxItem(item: InboxItem & { resolution: InboxResolution }): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
-  const outcome = renderResolution(item.resolution);
+  const outcome = renderResolution(item.kind, item.resolution);
   return { text: `${headline}\n${outcome}`, blocks: [section(headline), section(outcome)] };
 }
 
-function renderResolution({ outcome, from, comment }: InboxResolution): string {
+/** How each kind of item reads once the owner chose: "Approved", "Continued", … */
+const OUTCOME_WORDS: Readonly<Record<InboxItemKind, { readonly Approved: string; readonly Rejected: string }>> = {
+  SpecGate: { Approved: "Approved", Rejected: "Rejected" },
+  OrderCap: { Approved: "Continued", Rejected: "Stopped" },
+  MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
+};
+
+function renderResolution(kind: InboxItemKind, { outcome, from, comment }: InboxResolution): string {
   const via = `via ${SURFACE_LABELS[from]}`;
   switch (outcome) {
     case "Approved":
-      return `*Approved* ${via}.`;
+      return `*${OUTCOME_WORDS[kind].Approved}* ${via}.`;
     case "Rejected":
-      return `*Rejected* ${via}: ${escapeMrkdwn(comment ?? "")}`;
+      return comment ? `*${OUTCOME_WORDS[kind].Rejected}* ${via}: ${escapeMrkdwn(comment)}` : `*${OUTCOME_WORDS[kind].Rejected}* ${via}.`;
     case "Withdrawn":
-      return "*Withdrawn:* the Order was abandoned.";
+      return `*Withdrawn:* ${comment ? escapeMrkdwn(comment) : "the Order was abandoned."}`;
   }
 }
 
