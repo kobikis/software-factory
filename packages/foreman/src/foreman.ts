@@ -22,7 +22,7 @@ import type { ForemanEvent } from "./events.ts";
 import { HOLDOUT_REQUEST } from "./holdout.ts";
 import {
   isAnswerItem,
-  rejectionNeedsComment,
+  type DecisionItemKind,
   type BrainChangeItem,
   type FailedTicketItem,
   type InboxDecision,
@@ -69,6 +69,7 @@ import {
 } from "./retries.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { implementerPermissions, implementerPrompt } from "./roles.ts";
+import { createSpecGate } from "./spec-gate.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
@@ -184,11 +185,6 @@ function transcript(order: OrderView): string {
       return lines.join("\n");
     })
     .join("\n");
-}
-
-/** A spec's title is its first heading, or else the Order's request. */
-function specTitle(body: string, order: OrderView): string {
-  return /^#\s+(.+?)\s*$/m.exec(body)?.[1] ?? `Spec: ${order.request}`;
 }
 
 function errorText(error: unknown): string {
@@ -451,34 +447,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
   }
 
-  /** Publishes the spec to the tracker and stops the Order at the spec Gate. */
-  async function publishSpec(order: OrderView, body: string): Promise<void> {
-    const title = specTitle(body, order);
-    let ticketId: string;
-    let url: string;
-    try {
-      ({ id: ticketId, url } = await trackerOf(order).createTicket({ title, body, labels: [READY_FOR_AGENT] }));
-    } catch (error) {
-      await post(order, { author: "Factory", text: `Couldn't publish the spec to the tracker: ${errorText(error)}` });
-      return;
-    }
-    if (order.spec) await supersede(order, order.spec.ticketId, ticketId);
-
-    const spec: SpecView = { ticketId, url, title, body };
-    const atGate = save({ ...orders.get(order.id)!, phase: "SpecGate", spec });
-    await emit({ type: "OrderPhaseChanged", at: now(), order: atGate });
-    await openInboxItem({ kind: "SpecGate", orderId: atGate.id, title: `Approve the spec: ${title}`, spec });
-  }
-
-  /** A rewritten spec replaces the rejected one on the tracker. */
-  async function supersede(order: OrderView, oldTicketId: string, newTicketId: string): Promise<void> {
-    try {
-      await trackerOf(order).comment(oldTicketId, `Superseded by #${newTicketId}.`);
-      await trackerOf(order).closeTicket(oldTicketId);
-    } catch (error) {
-      console.error(`Foreman could not close the superseded spec ${oldTicketId}`, error);
-    }
-  }
+  const specGate = createSpecGate({
+    now,
+    save,
+    emit,
+    post: (order, message) => post(order, message),
+    openInboxItem: openInboxItemReturning,
+    closeInboxItem,
+    inbox: () => [...inbox.values()],
+    order: (orderId) => orders.get(orderId)!,
+    trackerOf: (order) => trackerOf(order),
+    writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
+    startTicketing: (order, spec) => budget.startWhenAllowed(order, () => startTicketing(order, spec)),
+    regrill: (order, rejection) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, rejection))),
+  });
 
   async function openInboxItem(fields: NewInboxItem): Promise<void> {
     await openInboxItemReturning(fields);
@@ -781,7 +763,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         if (pmSteps.get(run.id) === "spec") {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           if (summary === "") await post(finished, { author: "Factory", text: "The PM finished without writing a spec." });
-          else await publishSpec(finished, summary);
+          else await specGate.publish(finished, summary);
           return;
         }
         if (pmSteps.get(run.id) === "tickets") {
@@ -1680,58 +1662,51 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
-    if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
-    if (item.kind === "VerifierFailed") return holdout.resolveVerifierFailed(item, command);
-    if (item.kind === "MergeGate") return mergeGate.resolve(item, command);
     if (isAnswerItem(item)) return { ok: false, error: `A ${item.kind === "SeamCheck" ? "seam check" : "Question"} needs an answer, not a decision.` };
-    if (item.kind === "AssistantAction" || item.kind === "OrderSuggestion") return assistantTasks.resolve(item, command);
-    // A Brain change's rejection may come without a comment.
-    if (item.kind === "BrainChange") return resolveBrainChange(item, command);
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
-    if (item.kind === "FailedTicket") return resolveFailedTicket(item, command.decision, comment, command.from);
-    if (command.decision === "reject" && comment === "" && rejectionNeedsComment(item.kind)) {
-      return { ok: false, error: "Rejecting needs a comment saying what to change." };
-    }
-    if (item.kind === "PlanLimit") {
+    const resolve = decide[item.kind] as Decide<typeof item.kind>;
+    return resolve(item as never, command, comment);
+  }
+
+  type Decide<K extends DecisionItemKind> = (
+    item: Extract<InboxItem, { kind: K }>,
+    command: ResolveInboxItem,
+    comment: string,
+  ) => Promise<CommandResult<ResolveInboxItem>>;
+
+  /** How the Foreman carries out the owner's decision on each kind of item. */
+  const decide: { readonly [K in DecisionItemKind]: Decide<K> } = {
+    SpecGate: (item, command, comment) => specGate.resolve(item, command, comment),
+    VerifyingEscalation: (item, command) => holdout.resolveEscalation(item, command),
+    VerifierFailed: (item, command) => holdout.resolveVerifierFailed(item, command),
+    MergeGate: (item, command) => mergeGate.resolve(item, command),
+    AssistantAction: (item, command) => assistantTasks.resolve(item, command),
+    OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
+    // A Brain change's rejection may come without a comment.
+    BrainChange: (item, command) => resolveBrainChange(item, command),
+    FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
+    PlanLimit: async (item, command) => {
       await pauses.resolve(item, command.decision, command.from);
       return { ok: true };
-    }
-    if (item.kind === "OrderCap" || item.kind === "MonthlyCeiling") {
+    },
+    OrderCap: async (item, command) => {
       await budget.resolve(item, command.decision, command.from);
-      return { ok: true, ...(item.orderId !== undefined && { orderId: item.orderId }) };
-    }
-    const order = orders.get(item.orderId)!;
-    if (item.kind === "Onboarding") {
+      return { ok: true, orderId: item.orderId };
+    },
+    MonthlyCeiling: async (item, command) => {
+      await budget.resolve(item, command.decision, command.from);
+      return { ok: true };
+    },
+    Onboarding: async (item, command, comment) => {
+      if (command.decision === "reject" && comment === "") return { ok: false, error: "Rejecting needs a comment saying what to change." };
       const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
-      return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
-    }
-    if (item.kind === "CredentialRequest") {
+      return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
+    },
+    CredentialRequest: async (item, command, comment) => {
       const { error } = await runSecrets.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
-      return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
-    }
-
-    if (command.decision === "approve") {
-      const approval = await closeInboxItem(item, { outcome: "Approved", from: command.from });
-      await writeDossier(orders.get(order.id)!, item.spec, approval);
-      const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
-      await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
-      await budget.startWhenAllowed(ticketing, () => startTicketing(ticketing, item.spec));
-      return { ok: true, orderId: order.id };
-    }
-
-    await closeInboxItem(item, { outcome: "Rejected", from: command.from, comment });
-    try {
-      await trackerOf(order).removeLabels(item.spec.ticketId, [READY_FOR_AGENT]);
-      await trackerOf(order).comment(item.spec.ticketId, `Rejected at the spec Gate: ${comment}`);
-    } catch (error) {
-      console.error(`Foreman could not mark the spec ${item.spec.ticketId} rejected`, error);
-    }
-    const commented = await post(order, { author: "Owner", text: comment, from: command.from });
-    await budget.startWhenAllowed(commented, () =>
-      startGrilling(commented, grillingPrompt(commented, { comment, spec: item.spec })),
-    );
-    return { ok: true, orderId: order.id };
-  }
+      return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
+    },
+  };
 
   /**
    * The owner decides about a Ticket that failed every attempt. Approve: it
