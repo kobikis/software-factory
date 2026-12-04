@@ -23,6 +23,7 @@ import { HOLDOUT_REQUEST } from "./holdout.ts";
 import {
   isAnswerItem,
   type DecisionItemKind,
+  type InboxItemKind,
   type BrainChangeItem,
   type FailedTicketItem,
   type InboxDecision,
@@ -1443,7 +1444,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** True while the Order waits on the owner at a Gate or a decision about the whole Order. */
   function waitsOnOwner(orderId: string): boolean {
-    const kinds = ["SpecGate", "Onboarding", "MergeGate", "VerifyingEscalation", "VerifierFailed"];
+    const kinds: readonly InboxItemKind[] = ["SpecGate", "SeamCheck", "Onboarding", "MergeGate", "VerifyingEscalation", "VerifierFailed"];
     return [...inbox.values()].some((item) => item.orderId === orderId && kinds.includes(item.kind));
   }
 
