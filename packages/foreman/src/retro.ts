@@ -1,6 +1,7 @@
 import type { ForemanContext } from "./context.ts";
 import { BRAIN_PATHS } from "./brain.ts";
 import type { BrainChanges } from "./brain-changes.ts";
+import { deliveredText, isDelivered, lessonDeliveredBranch, pullRequestName } from "./delivered-branches.ts";
 import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
 import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
@@ -259,7 +260,11 @@ export function createRetro(deps: RetroDeps) {
     const pullRequest = order.mergeGate?.pullRequest;
     await deps.brainChanges.closeDossierOf(
       deps.current(orderId),
-      pullRequest ? `Merged into main with PR #${pullRequest.number} (${pullRequest.url}); closed` : "Closed",
+      !pullRequest
+        ? "Closed"
+        : isDelivered(pullRequest)
+          ? `Merged into main from ${pullRequestName(pullRequest)}; closed`
+          : `Merged into main with PR #${pullRequest.number} (${pullRequest.url}); closed`,
     );
     const closed = deps.save({ ...deps.current(orderId), phase: "Closed" });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: closed });
@@ -393,10 +398,13 @@ export function createRetro(deps: RetroDeps) {
         "",
         "Opened by the Software Factory. Only the owner merges it.",
       ].join("\n"),
+      deliverAs: lessonDeliveredBranch(item.id),
     });
     await deps.post(deps.current(order.id), {
       author: "Factory",
-      text: `Opened PR #${pullRequest.number} on ${order.targetRepo} with the lesson "${proposal.title}".`,
+      text: isDelivered(pullRequest)
+        ? deliveredText(`the lesson "${proposal.title}"`, pullRequest.delivered)
+        : `Opened PR #${pullRequest.number} on ${order.targetRepo} with the lesson "${proposal.title}".`,
       from: approval.from,
     });
     return pullRequest;

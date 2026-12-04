@@ -23,6 +23,7 @@ import type {
   EvidenceStore,
   FileChange,
   ForemanPorts,
+  DeliveredBranch,
   LocalRepoResolution,
   LocalRepos,
   MergeOutcome,
@@ -62,6 +63,7 @@ import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
+import { isLocalRepo } from "../target-repos.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
@@ -401,6 +403,13 @@ export class InMemoryRepo implements Repo {
       .sort((a, b) => Number.parseInt(a.sha, 16) - Number.parseInt(b.sha, 16));
   }
 
+  /** What `branch` changed since it forked from the default branch: each path's latest content. None for a branch it doesn't have. */
+  changesOn(targetRepo: string, branch: string): Readonly<Record<string, string>> | undefined {
+    const tip = this.#repo(targetRepo).branches.get(branch);
+    if (tip === undefined) return undefined;
+    return this.#changes(targetRepo, tip, this.#tip(targetRepo, this.defaultBranch));
+  }
+
   /** What `tip` changed since it forked from `other`: each path's latest content. */
   #changes(targetRepo: string, tip: string, other: string): Record<string, string> {
     const changes: Record<string, string> = {};
@@ -456,9 +465,11 @@ export class InMemoryBrainStore implements BrainStore {
 /** A pull request as the in-memory host keeps it. */
 export interface FakePullRequest extends RepoPullRequest {
   readonly targetRepo: string;
-  readonly branch: string;
+  /** The branch in the factory's clone; a Delivered branch keeps the latest one pushed to it. */
+  branch: string;
   readonly title: string;
   body: string;
+  delivered?: DeliveredBranch;
   state: "open" | "merged" | "closed";
   /** Why it was closed, if it was. */
   closingComment?: string;
@@ -492,14 +503,62 @@ export class InMemoryRepoHost implements RepoHost {
   #lookupFailure: string | undefined;
   /** Every repo the Foreman created, in order. */
   readonly createdRepos: NewRepo[] = [];
+  /** Branches the owner has checked out in a Local repo's folder, as `repo#branch`. */
+  readonly #checkedOut = new Set<string>();
+  readonly #localRepos: LocalRepos | undefined;
 
   /**
    * With `repo`, the factory's clone of each Target Repo: merging a pull
    * request lands its branch on that repo's default branch, as merging on
    * GitHub moves main.
    */
-  constructor(options: { readonly repo?: InMemoryRepo } = {}) {
+  constructor(options: { readonly repo?: InMemoryRepo; readonly localRepos?: LocalRepos } = {}) {
     this.#repo = options.repo;
+    this.#localRepos = options.localRepos;
+  }
+
+  /** The owner checks out `branch` in the Local repo's folder, so the factory won't push to it or delete it. */
+  checkOut(targetRepo: string, branch: string): void {
+    this.#checkedOut.add(`${targetRepo}#${branch}`);
+  }
+  #refuseCheckedOut(targetRepo: string, branch: string, doing: string): void {
+    if (this.#checkedOut.has(`${targetRepo}#${branch}`)) {
+      throw new Error(`${branch} is checked out in your folder, so the factory won't ${doing} it: it never changes a branch checked out in your repo.`);
+    }
+  }
+  /** The owner merges the Delivered branch into their default branch, as `git merge` in their folder would. */
+  ownerMerges(targetRepo: string, number: string): void {
+    const pr = this.#require(targetRepo, number);
+    pr.state = "merged";
+    this.#repo?.landOnDefault(targetRepo, pr.branch);
+  }
+  /** A Local repo's "pull request": the branch pushed into the owner's folder as `factory/<name>`, with its diff. */
+  async #deliver(input: ProposedBranch): Promise<RepoPullRequest> {
+    const name = input.deliverAs ?? `factory/${input.branch.replace(/^factory\//, "").replaceAll("/", "-")}`;
+    if (!/^factory\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error(`Not a Delivered branch: ${JSON.stringify(name)}.`);
+    this.#refuseCheckedOut(input.targetRepo, name, "push to");
+    const resolved = await this.#localRepos?.resolveName(input.targetRepo);
+    const folder = resolved?.ok ? resolved.folder : `/${input.targetRepo}`;
+    const changes = this.#repo?.changesOn(input.targetRepo, input.branch) ?? {};
+    const paths = Object.keys(changes).sort();
+    const lines = (content: string) => content.split("\n").filter((line, index, all) => line !== "" || index < all.length - 1);
+    const stat = paths.map((path) => ` ${path} | ${lines(changes[path]!).length} +`).join("\n");
+    const patch = paths
+      .map((path) => [`diff --git a/${path} b/${path}`, "--- /dev/null", `+++ b/${path}`, ...lines(changes[path]!).map((line) => `+${line}`)].join("\n"))
+      .join("\n");
+    const delivered = { branch: name, folder, defaultBranch: "main", mergeCommand: `git merge ${name}`, stat, patch, patchTruncated: false };
+    const url = `file://${folder}`;
+    const open = this.pullRequests.find((pr) => pr.targetRepo === input.targetRepo && pr.number === name && pr.state === "open");
+    if (open) {
+      open.pushes += 1;
+      open.body = input.body;
+      open.branch = input.branch;
+      open.delivered = delivered;
+      return { number: name, url, delivered };
+    }
+    const others = this.pullRequests.filter((pr) => !(pr.targetRepo === input.targetRepo && pr.number === name));
+    this.pullRequests.splice(0, this.pullRequests.length, ...others, { ...input, number: name, url, delivered, state: "open", pushes: 1 });
+    return { number: name, url, delivered };
   }
 
   /**
@@ -587,6 +646,7 @@ export class InMemoryRepoHost implements RepoHost {
     return paths.every((path) => files.has(path));
   }
   async proposeBranch(input: ProposedBranch): Promise<RepoPullRequest> {
+    if (isLocalRepo(input.targetRepo)) return this.#deliver(input);
     const open = this.pullRequests.find(
       (pr) => pr.targetRepo === input.targetRepo && pr.branch === input.branch && pr.state === "open",
     );
@@ -605,6 +665,7 @@ export class InMemoryRepoHost implements RepoHost {
   }
   async mergePullRequest(targetRepo: string, number: string): Promise<void> {
     const pr = this.#require(targetRepo, number);
+    if (pr.delivered) throw new Error(`The factory never merges into ${targetRepo}: the owner merges Delivered branches themselves (${number}).`);
     if (pr.state === "merged") return;
     if (pr.state === "closed") throw new Error(`Pull request #${number} is closed`);
     const refusal = this.#unmergeable.get(number);
@@ -612,8 +673,16 @@ export class InMemoryRepoHost implements RepoHost {
     pr.state = "merged";
     this.#repo?.landOnDefault(targetRepo, pr.branch);
   }
+  async isMerged(targetRepo: string, number: string): Promise<boolean> {
+    return this.#require(targetRepo, number).state === "merged";
+  }
   async closePullRequest(targetRepo: string, number: string, comment: string): Promise<void> {
     const pr = this.#require(targetRepo, number);
+    if (pr.delivered) {
+      // Closing a Delivered branch deletes it from the owner's folder; one already gone stays gone.
+      if (pr.state !== "open") return;
+      this.#refuseCheckedOut(targetRepo, pr.delivered.branch, "delete");
+    }
     if (pr.state !== "open") throw new Error(`Pull request #${number} is ${pr.state}`);
     pr.state = "closed";
     pr.closingComment = comment;
@@ -1535,6 +1604,7 @@ export function createFakePorts(
   } = {},
 ): FakePorts {
   const repo = options.repo ?? new InMemoryRepo();
+  const localRepos = new InMemoryLocalRepos({ root: options.localReposRoot });
   return {
     agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
     tracker: new InMemoryTracker(),
@@ -1543,8 +1613,8 @@ export function createFakePorts(
     repoDocs: new InMemoryRepoDocs(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
-    repoHost: new InMemoryRepoHost({ repo }),
-    localRepos: new InMemoryLocalRepos({ root: options.localReposRoot }),
+    repoHost: new InMemoryRepoHost({ repo, localRepos }),
+    localRepos,
     assistant: options.assistant ?? new ScriptedAssistant(),
     secretStore: new InMemorySecretStore(),
     evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),

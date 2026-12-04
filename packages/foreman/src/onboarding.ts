@@ -1,7 +1,9 @@
 import type { ForemanContext } from "./context.ts";
 import { FINISH_CHECK_HOOK, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS, FINISH_CHECK_SETTINGS_PATH } from "./finish-check-hook.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
-import type { OnboardingItem, OwnerResolution } from "./inbox.ts";
+import { deliveredText, isDelivered, ONBOARDING_DELIVERED_BRANCH } from "./delivered-branches.ts";
+import type { InboxResolution, OnboardingItem } from "./inbox.ts";
+import { isLocalRepo } from "./target-repos.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { BrainPage, ForemanPorts, RepoPullRequest, RunEvent } from "./ports/index.ts";
 import { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
@@ -121,7 +123,9 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     skillPrompt("setup-matt-pocock-skills", targetRepo),
     "",
     `You are onboarding ${targetRepo} as a Target Repo of the Software Factory. The owner reviews everything you write as one pull request, so don't stop to confirm drafts. Take these answers as given:`,
-    "- Issue tracker: GitHub, this repo's GitHub Issues.",
+    isLocalRepo(targetRepo)
+      ? "- Issue tracker: local Markdown files. The factory keeps this repo's issues itself, outside the repo, so write no issue files."
+      : "- Issue tracker: GitHub, this repo's GitHub Issues.",
     "- Triage labels: keep the five defaults. Don't create labels on GitHub; the factory creates them when it first uses them.",
     "- Domain docs: single-context (GLOSSARY.md and docs/adr/ at the repo root).",
     "- If neither CLAUDE.md nor AGENTS.md exists, create CLAUDE.md.",
@@ -164,30 +168,38 @@ export function recordsOnboarding(page: string): boolean {
 /** How an Onboarding ended, as the repo's Brain page records it. */
 export interface OnboardingRecord {
   readonly targetRepo: string;
-  readonly approval: OwnerResolution;
-  /** The merged Onboarding PR; none when the repo already had everything. */
+  /** The owner's approval on a Surface; none when the factory saw them merge the Delivered branch themselves. */
+  readonly approval: InboxResolution;
+  /** The merged Onboarding PR or Delivered branch; none when the repo already had everything. */
   readonly pullRequest?: RepoPullRequest;
 }
 
 /**
  * The Target Repo's Brain page with its Onboarding recorded. The section links
- * to the files in the repo rather than copying them, and sits above the
- * Dossiers, which are appended at the end of the page. A repeat Onboarding
- * replaces the section.
+ * to the files in the repo rather than copying them (a Local repo's are named,
+ * as they live only in the owner's folder), and sits above the Dossiers, which
+ * are appended at the end of the page. A repeat Onboarding replaces the section.
  */
 export function recordOnboarding(existing: string | undefined, record: OnboardingRecord): BrainPage {
   const { targetRepo, approval, pullRequest } = record;
-  const blob = (path: string) => `https://github.com/${targetRepo}/blob/HEAD/${path}`;
-  const how = pullRequest ? `through [PR #${pullRequest.number}](${pullRequest.url})` : "as it already was";
+  const local = isLocalRepo(targetRepo);
+  const file = (label: string, path: string, kind = "blob") =>
+    local ? `\`${path}\`` : `[${label}](https://github.com/${targetRepo}/${kind}/HEAD/${path})`;
+  const how = !pullRequest
+    ? "as it already was"
+    : isDelivered(pullRequest)
+      ? `through branch ${pullRequest.delivered.branch}`
+      : `through [PR #${pullRequest.number}](${pullRequest.url})`;
+  const by = approval.from === undefined ? "merged by the owner" : `approved via ${SURFACE_NAMES[approval.from]}`;
   const section = [
     ONBOARDING_HEADING,
     "",
-    `Onboarded ${approval.at.slice(0, 10)} ${how}, approved via ${SURFACE_NAMES[approval.from]}.`,
+    `Onboarded ${approval.at.slice(0, 10)} ${how}, ${by}.`,
     "",
-    `- Skills config: [docs/agents/](https://github.com/${targetRepo}/tree/HEAD/docs/agents)`,
-    `- Sandbox image definition: [${ONBOARDING_FILES.sandboxImage}](${blob(ONBOARDING_FILES.sandboxImage)})`,
-    `- Agent map: [${ONBOARDING_FILES.agentMap}](${blob(ONBOARDING_FILES.agentMap)})`,
-    `- Run Recipe: [${ONBOARDING_FILES.runRecipe}](${blob(ONBOARDING_FILES.runRecipe)})`,
+    `- Skills config: ${file("docs/agents/", "docs/agents", "tree")}`,
+    `- Sandbox image definition: ${file(ONBOARDING_FILES.sandboxImage, ONBOARDING_FILES.sandboxImage)}`,
+    `- Agent map: ${file(ONBOARDING_FILES.agentMap, ONBOARDING_FILES.agentMap)}`,
+    `- Run Recipe: ${file(ONBOARDING_FILES.runRecipe, ONBOARDING_FILES.runRecipe)}`,
     "",
   ];
   const lines = (existing ?? `${repoPageHeader(targetRepo)}## Dossiers\n\n`).split("\n");
@@ -250,7 +262,11 @@ export interface Onboarding {
   /** An Onboarding Run finished: its branch becomes the Onboarding PR, waiting in the Inbox. */
   runFinished(order: OrderView, event: Extract<RunEvent, { type: "RunFinished" }>): Promise<void>;
   /** The owner's decision on an Onboarding Inbox item. */
-  resolve(item: OnboardingItem, decision: { approve: boolean; from: Surface; comment: string }): Promise<{ error?: string }>;
+  /**
+   * The owner's decision on an Onboarding Inbox item. Without a Surface, the
+   * factory saw the owner merge the Delivered branch themselves.
+   */
+  resolve(item: OnboardingItem, decision: { approve: boolean; from?: Surface; comment: string }): Promise<{ error?: string }>;
   /** The Order's Onboarding Run was cut off (by the plan's usage limit): a fresh one starts once the Order may start Runs. */
   restart(order: OrderView): Promise<void>;
   /** The Order was abandoned: its PR closes, and another Order waiting on the repo takes the Onboarding over. */
@@ -369,28 +385,31 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
             branch: event.branch,
             title: `Onboard ${order.targetRepo} to the Software Factory`,
             body: pullRequestBody(order.targetRepo, summary),
+            deliverAs: ONBOARDING_DELIVERED_BRANCH,
           });
         } catch (error) {
-          await context.post(order, {
-            author: "Factory",
-            text: `Couldn't open the Onboarding PR for ${order.targetRepo}: ${errorText(error)}`,
-          });
+          const what = isLocalRepo(order.targetRepo) ? "deliver the Onboarding of" : "open the Onboarding PR for";
+          await context.post(order, { author: "Factory", text: `Couldn't ${what} ${order.targetRepo}: ${errorText(error)}` });
           return;
         }
         pullRequests.set(order.id, pullRequest);
       }
       const posted = await context.post(order, {
         author: "Factory",
-        text: pullRequest
-          ? `Onboarding PR for ${order.targetRepo}: ${pullRequest.url}`
-          : `The Onboarding Run found nothing to change in ${order.targetRepo}.`,
+        text: !pullRequest
+          ? `The Onboarding Run found nothing to change in ${order.targetRepo}.`
+          : isDelivered(pullRequest)
+            ? deliveredText(`the Onboarding of ${order.targetRepo}`, pullRequest.delivered)
+            : `Onboarding PR for ${order.targetRepo}: ${pullRequest.url}`,
       });
       await context.openInboxItem({
         kind: "Onboarding",
         orderId: posted.id,
-        title: pullRequest
-          ? `Approve onboarding ${order.targetRepo} (merges PR #${pullRequest.number})`
-          : `Confirm ${order.targetRepo} is onboarded as it is`,
+        title: !pullRequest
+          ? `Confirm ${order.targetRepo} is onboarded as it is`
+          : isDelivered(pullRequest)
+            ? `Merge the Onboarding of ${order.targetRepo} (branch ${pullRequest.delivered.branch}) into ${pullRequest.delivered.defaultBranch}`
+            : `Approve onboarding ${order.targetRepo} (merges PR #${pullRequest.number})`,
         targetRepo: order.targetRepo,
         summary,
         ...(pullRequest && { pullRequest }),
@@ -400,29 +419,30 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     async resolve(item, { approve, from, comment }) {
       const order = context.order(item.orderId)!;
       if (!approve) {
-        await context.closeInboxItem(item, { outcome: "Rejected", from, comment });
+        await context.closeInboxItem(item, { outcome: "Rejected", ...(from && { from }), comment });
         if (item.pullRequest) {
           pullRequests.delete(order.id);
           try {
             await ports.repoHost.closePullRequest(item.targetRepo, item.pullRequest.number, `Rejected in the factory's Inbox: ${comment}`);
           } catch (error) {
-            console.error(`Foreman could not close the rejected Onboarding PR #${item.pullRequest.number}`, error);
+            console.error(`Foreman could not close the rejected Onboarding PR ${item.pullRequest.number}`, error);
           }
         }
-        const commented = await context.post(order, { author: "Owner", text: comment, from });
+        const commented = await context.post(order, { author: "Owner", text: comment, ...(from && { from }) });
         await startOnboardingRunWhenAllowed(commented, { comment, ...(item.pullRequest && { pullRequest: item.pullRequest }) });
         return {};
       }
 
-      if (item.pullRequest) {
+      // A Delivered branch is the owner's to merge: approving it (Done, or the merge seen) only closes the item.
+      if (item.pullRequest && !isDelivered(item.pullRequest)) {
         try {
           await ports.repoHost.mergePullRequest(item.targetRepo, item.pullRequest.number);
         } catch (error) {
           return { error: `Couldn't merge the Onboarding PR #${item.pullRequest.number}: ${errorText(error)}` };
         }
-        pullRequests.delete(order.id);
       }
-      const approval = await context.closeInboxItem(item, { outcome: "Approved", from });
+      pullRequests.delete(order.id);
+      const approval = await context.closeInboxItem(item, { outcome: "Approved", ...(from && { from }) });
       try {
         const page = recordOnboarding(await ports.brainStore.read(repoPagePath(item.targetRepo)), {
           targetRepo: item.targetRepo,
@@ -443,7 +463,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         const posted = await context.post(context.order(id)!, {
           author: "Factory",
           text: `${item.targetRepo} is onboarded.`,
-          from,
+          ...(from && { from }),
         });
         await context.startGrilling(posted);
       }

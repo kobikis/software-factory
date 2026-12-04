@@ -41,6 +41,7 @@ import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
 import { createRetro } from "./retro.ts";
 import { createOnboarding } from "./onboarding.ts";
+import { createMergeDetection } from "./delivered-branches.ts";
 import { createPauses } from "./pauses.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -1591,9 +1592,25 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       serially(async () => {
         armReconcileTick();
         await reconcile();
+        await mergeDetection.detect();
       }),
     );
   }
+
+  /** On the same timer: a Delivered branch the owner merged closes its Inbox item as approved. */
+  const mergeDetection = createMergeDetection({
+    repoHost: ports.repoHost,
+    inbox: () => [...inbox.values()],
+    targetRepoOf: (orderId) => orders.get(orderId)!.targetRepo,
+    async merged(item) {
+      if (item.kind === "MergeGate") {
+        await mergeGate.approved(item);
+        return;
+      }
+      const { error } = await onboarding.resolve(item, { approve: true, comment: "" });
+      if (error !== undefined) console.error(`Foreman could not close the merged Onboarding of ${item.targetRepo}: ${error}`);
+    },
+  });
 
   async function startOrder(command: StartOrder): Promise<CommandResult> {
     if (typeof command.request !== "string" || typeof command.targetRepo !== "string") {

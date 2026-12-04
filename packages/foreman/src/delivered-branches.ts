@@ -1,0 +1,84 @@
+import type { InboxItem, MergeGateItem, OnboardingItem } from "./inbox.ts";
+import type { DeliveredBranch, RepoHost, RepoPullRequest } from "./ports/index.ts";
+
+/**
+ * Delivered branches (ADR-0011): on a Local repo, everything that is a pull
+ * request on GitHub is a branch the Foreman pushes into the owner's folder as
+ * `factory/<name>`, which the owner merges themselves. The Foreman notices the
+ * merge, or the owner presses Done.
+ */
+
+/** A pull request that is a Delivered branch. */
+export type DeliveredPullRequest = RepoPullRequest & { readonly delivered: DeliveredBranch };
+
+export function isDelivered(pullRequest: RepoPullRequest | undefined): pullRequest is DeliveredPullRequest {
+  return pullRequest?.delivered !== undefined;
+}
+
+/** The Delivered branch a Local repo's Onboarding is pushed as. */
+export const ONBOARDING_DELIVERED_BRANCH = "factory/onboarding";
+
+/** The Delivered branch an Order's Integration Branch is pushed as at its merge Gate. */
+export function orderDeliveredBranch(orderId: string): string {
+  return `factory/order-${orderId.slice(0, 8)}`;
+}
+
+/** The Delivered branch an approved repo lesson (a Brain change) is pushed as. */
+export function lessonDeliveredBranch(itemId: string): string {
+  return `factory/lesson-${itemId.slice(0, 8)}`;
+}
+
+/** How a message names it: "PR #12", or "branch factory/order-1a2b3c4d". */
+export function pullRequestName(pullRequest: RepoPullRequest): string {
+  return isDelivered(pullRequest) ? `branch ${pullRequest.delivered.branch}` : `PR #${pullRequest.number}`;
+}
+
+/** What the conversation says once `what` is delivered: where the branch is, and how to merge it. */
+export function deliveredText(what: string, delivered: DeliveredBranch): string {
+  return `Delivered ${what} as branch ${delivered.branch} in ${delivered.folder}. Merge it yourself with \`${delivered.mergeCommand}\`.`;
+}
+
+/** The open Inbox items whose Delivered branch the Foreman watches for the owner's merge. */
+export type WatchedItem = (OnboardingItem | MergeGateItem) & { readonly pullRequest: DeliveredPullRequest };
+
+function isWatched(item: InboxItem): item is WatchedItem {
+  return (item.kind === "Onboarding" || item.kind === "MergeGate") && isDelivered(item.pullRequest);
+}
+
+/** The Target Repo a watched item's branch was delivered into. */
+function targetRepoOf(item: WatchedItem, orderTargetRepo: (orderId: string) => string): string {
+  return item.kind === "Onboarding" ? item.targetRepo : orderTargetRepo(item.orderId);
+}
+
+export interface MergeDetectionDeps {
+  readonly repoHost: RepoHost;
+  /** The open Inbox items. */
+  inbox(): readonly InboxItem[];
+  /** The Target Repo of the Order. */
+  targetRepoOf(orderId: string): string;
+  /** The owner merged the item's branch: it closes as approved, and what follows a merge runs. */
+  merged(item: WatchedItem): Promise<void>;
+}
+
+/**
+ * Merge detection, run on the Foreman's timer: every open Onboarding or merge
+ * Gate item whose Delivered branch's head is now reachable from the owner's
+ * default branch closes as approved. It reads refs only.
+ */
+export function createMergeDetection(deps: MergeDetectionDeps) {
+  return {
+    async detect(): Promise<void> {
+      for (const item of deps.inbox().filter(isWatched)) {
+        let merged: boolean;
+        try {
+          merged = await deps.repoHost.isMerged(targetRepoOf(item, deps.targetRepoOf), item.pullRequest.number);
+        } catch (error) {
+          console.error(`Foreman could not tell whether ${item.pullRequest.delivered.branch} is merged`, error);
+          continue;
+        }
+        // Still open: the owner may have pressed Done while the check ran.
+        if (merged && deps.inbox().some((open) => open.id === item.id)) await deps.merged(item);
+      }
+    },
+  };
+}

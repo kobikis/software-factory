@@ -1,7 +1,7 @@
 import type { ForemanContext } from "./context.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
-import { LOCAL_DELIVERY_UNSUPPORTED } from "./local-repos.ts";
+import { isDelivered, orderDeliveredBranch, pullRequestName } from "./delivered-branches.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import { MERGE_GATE_RETURNS, type MergeGateItem } from "./inbox.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
@@ -25,7 +25,7 @@ export interface MergeGateDeps extends Pick<ForemanContext, "now" | "save" | "em
   regrill(order: OrderView, comment: string): Promise<void>;
   /** The Order's code reached main, so its Target Repo has room for a waiting Order. */
   repoFreed(targetRepo: string): Promise<void>;
-  /** The Order's PR merged into main: its Retro starts. */
+  /** The Order's PR merged into main (or the owner merged its Delivered branch): its Retro starts. */
   merged(orderId: string): Promise<void>;
 }
 
@@ -74,6 +74,18 @@ function pullRequestBody(order: OrderView): string {
     "",
     "Opened by the Software Factory at the Order's merge Gate. Only the owner merges it.",
   ].join("\n");
+}
+
+/** What the conversation says once the Integration Branch is pushed to the Order's PR, or delivered into a Local repo. */
+function deliveryLead(order: OrderView, pullRequest: RepoPullRequest, brought: number): string {
+  const merged = brought > 0 ? `Merged ${plural(brought, "commit")} from main into the Integration Branch and ` : "";
+  if (isDelivered(pullRequest)) {
+    const { branch, folder } = pullRequest.delivered;
+    return brought > 0 ? `${merged}delivered it as branch ${branch} in ${folder}.` : `Delivered the Integration Branch as branch ${branch} in ${folder}.`;
+  }
+  if (brought > 0) return `${merged}pushed it to PR #${pullRequest.number}. Waiting for its Checks.`;
+  const reopened = order.mergeGate?.pullRequest.number === pullRequest.number;
+  return `${reopened ? "Pushed the Integration Branch to" : "Opened"} PR #${pullRequest.number} from the Integration Branch to main. Waiting for its Checks.`;
 }
 
 function checksSummary(checks: readonly Check[]): string {
@@ -129,10 +141,6 @@ export function createMergeGate(deps: MergeGateDeps) {
       await deps.post(order, { author: "Factory", text: `Couldn't merge main into the Integration Branch: ${errorText(error)}` });
       return;
     }
-    if (isLocalRepo(order.targetRepo)) {
-      await deps.post(deps.current(orderId), { author: "Factory", text: LOCAL_DELIVERY_UNSUPPORTED });
-      return;
-    }
     let pullRequest: RepoPullRequest;
     try {
       pullRequest = await ports.repoHost.proposeBranch({
@@ -140,18 +148,15 @@ export function createMergeGate(deps: MergeGateDeps) {
         branch,
         title: titleOf(order),
         body: pullRequestBody(deps.current(orderId)),
+        deliverAs: orderDeliveredBranch(orderId),
       });
     } catch (error) {
-      await deps.post(deps.current(orderId), { author: "Factory", text: `Couldn't open the merge PR: ${errorText(error)}` });
+      const what = isLocalRepo(order.targetRepo) ? "deliver the Integration Branch" : "open the merge PR";
+      await deps.post(deps.current(orderId), { author: "Factory", text: `Couldn't ${what}: ${errorText(error)}` });
       return;
     }
-    const reopened = order.mergeGate?.pullRequest.number === pullRequest.number;
-    const lead =
-      brought > 0
-        ? `Merged ${plural(brought, "commit")} from main into the Integration Branch and pushed it to PR #${pullRequest.number}`
-        : `${reopened ? "Pushed the Integration Branch to" : "Opened"} PR #${pullRequest.number} from the Integration Branch to main`;
     const pushed = withGate(deps.current(orderId), { pullRequest, checks: [], checking: true });
-    await deps.post(pushed, { author: "Factory", text: `${lead}. Waiting for its Checks.` });
+    await deps.post(pushed, { author: "Factory", text: deliveryLead(order, pullRequest, brought) });
     startedChecking.set(orderId, ports.clock.now().getTime());
     await readChecks(orderId, generation);
   }
@@ -181,9 +186,12 @@ export function createMergeGate(deps: MergeGateDeps) {
   /** The Gate opens in the Inbox with everything the owner decides on. */
   async function open(order: OrderView): Promise<void> {
     const { pullRequest, checks } = order.mergeGate!;
+    const how = isDelivered(pullRequest)
+      ? ` Merge it yourself with \`${pullRequest.delivered.mergeCommand}\`, then press Done (or let the factory notice).`
+      : "";
     const told = await deps.post(order, {
       author: "Factory",
-      text: `The merge Gate is open: PR #${pullRequest.number} has ${checksSummary(checks)}.`,
+      text: `The merge Gate is open: ${pullRequestName(pullRequest)} has ${checksSummary(checks)}.${how}`,
     });
     await deps.openInboxItem({
       kind: "MergeGate",
@@ -230,27 +238,14 @@ export function createMergeGate(deps: MergeGateDeps) {
   }
 
   /**
-   * The owner decided. Approve merges the PR into main; the Order moves on to
-   * Retro and every other Order waiting at a Gate on the repo takes in the new
-   * main. Reject goes back to Building or to Grilling, as the owner chose.
+   * The owner decided. Approve merges the PR into main (a Delivered branch the
+   * owner merged themselves, so Done only closes the item); the Order moves on
+   * to Retro and every other Order waiting at a Gate on the repo takes in the
+   * new main. Reject goes back to Building or to Grilling, as the owner chose.
    */
   async function resolve(item: MergeGateItem, command: ResolveInboxItem): Promise<CommandResult> {
     const order = deps.current(item.orderId);
-    if (command.decision === "approve") {
-      try {
-        await ports.repoHost.mergePullRequest(order.targetRepo, item.pullRequest.number);
-      } catch (error) {
-        return { ok: false, error: `Couldn't merge PR #${item.pullRequest.number}: ${errorText(error)}` };
-      }
-      await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
-      const merged = deps.save({ ...deps.current(order.id), phase: "Retro" });
-      await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: merged });
-      await deps.post(merged, { author: "Factory", text: `Merged PR #${item.pullRequest.number} into main.`, from: command.from });
-      await mainMoved(merged, command.from);
-      await deps.repoFreed(merged.targetRepo);
-      await deps.merged(merged.id);
-      return { ok: true, orderId: order.id };
-    }
+    if (command.decision === "approve") return approved(item, command.from);
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (comment === "") return { ok: false, error: "Rejecting needs a comment saying what to change." };
     const backTo = MERGE_GATE_RETURNS.find((choice) => choice === command.backTo);
@@ -258,14 +253,49 @@ export function createMergeGate(deps: MergeGateDeps) {
       return { ok: false, error: "Rejecting the merge Gate needs a choice: back to Building or back to Grilling." };
     }
     await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from, comment, backTo });
+    // A rejected Delivered branch is deleted from the owner's folder; the reworked Integration Branch is delivered afresh.
+    if (isDelivered(item.pullRequest)) {
+      try {
+        await ports.repoHost.closePullRequest(order.targetRepo, item.pullRequest.number, `Rejected in the factory's Inbox: ${comment}`);
+      } catch (error) {
+        await deps.post(order, { author: "Factory", text: `Couldn't delete ${pullRequestName(item.pullRequest)}: ${errorText(error)}` });
+      }
+    }
     const commented = await deps.post(order, { author: "Owner", text: comment, from: command.from });
     if (backTo === "Building") await deps.ticketFeedback(commented, comment);
     else await deps.regrill(commented, comment);
     return { ok: true, orderId: order.id };
   }
 
+  /**
+   * The Order's work reached main: by merging its PR, or because the owner
+   * merged its Delivered branch (pressing Done on a Surface, or seen by the
+   * factory, with no Surface).
+   */
+  async function approved(item: MergeGateItem, from?: Surface): Promise<CommandResult> {
+    const order = deps.current(item.orderId);
+    const delivered = isDelivered(item.pullRequest);
+    if (!delivered) {
+      try {
+        await ports.repoHost.mergePullRequest(order.targetRepo, item.pullRequest.number);
+      } catch (error) {
+        return { ok: false, error: `Couldn't merge PR #${item.pullRequest.number}: ${errorText(error)}` };
+      }
+    }
+    const surface = from === undefined ? {} : { from };
+    await deps.closeInboxItem(item, { outcome: "Approved", ...surface });
+    const merged = deps.save({ ...deps.current(order.id), phase: "Retro" });
+    await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: merged });
+    const text = delivered ? `Branch ${item.pullRequest.delivered.branch} is merged into main.` : `Merged PR #${item.pullRequest.number} into main.`;
+    await deps.post(merged, { author: "Factory", text, ...surface });
+    await mainMoved(merged, from);
+    await deps.repoFreed(merged.targetRepo);
+    await deps.merged(merged.id);
+    return { ok: true, orderId: order.id };
+  }
+
   /** Main moved: every other Order on the repo at its merge Gate merges it in and runs its Checks again. */
-  async function mainMoved(merged: OrderView, from: Surface): Promise<void> {
+  async function mainMoved(merged: OrderView, from?: Surface): Promise<void> {
     const waiting = deps
       .orders()
       .filter((other) => other.id !== merged.id && other.targetRepo === merged.targetRepo && other.phase === "MergeGate");
@@ -273,7 +303,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       for (const item of deps.inbox().filter((candidate) => candidate.kind === "MergeGate" && candidate.orderId === other.id)) {
         await deps.closeInboxItem(item, {
           outcome: "Withdrawn",
-          from,
+          ...(from && { from }),
           comment: "Main moved: the Order takes it in and runs its Checks again first.",
         });
       }
@@ -316,6 +346,7 @@ export function createMergeGate(deps: MergeGateDeps) {
   return {
     prepare,
     resolve,
+    approved,
     abandoned,
     recover,
     /** What to keep across a restart: when each Order started waiting for its Checks. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, ONBOARDING_FILES, type ForemanEvent } from "./index.ts";
-import { cannedCost, cannedVerdict, createFakePorts, InMemoryTracker } from "./fakes/index.ts";
+import { createForeman, DEFAULT_RECONCILE_EVERY_MS, ONBOARDING_FILES, type ForemanEvent } from "./index.ts";
+import { cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryTracker } from "./fakes/index.ts";
 
 /** The owner's repos folder, as FACTORY_LOCAL_REPOS_ROOT would name it. */
 const ROOT = "/Users/owner/PycharmProjects";
@@ -109,15 +109,103 @@ describe("starting an Order on a Local repo", () => {
     expect(context.events).toEqual([]);
   });
 
-  it("refuses a Local repo that isn't onboarded yet, since Onboarding isn't supported for local repos yet", async () => {
+});
+
+describe("Onboarding a brand-new Local repo through a Delivered branch", () => {
+  /** An Order on a Local repo with nothing onboarded, whose Onboarding Run has finished with one commit. */
+  async function delivered(context: Factory) {
+    const { ports, foreman } = context;
+    ports.repoHost.setFiles(REPO, ["README.md"]);
+    const orderId = await start(context, REPO);
+    const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+    expect(order().phase).toBe("Onboarding");
+    const run = lastRunOf(context, orderId);
+    const branch = `factory/order-${orderId.slice(0, 8)}/devops-1`;
+    const sha = await ports.repo.commit(REPO, branch, "Onboard", { [ONBOARDING_FILES.runRecipe]: "# Run Recipe\n" });
+    await ports.agentRunner.finish(run.runId, "Wrote the Run Recipe.", { branch, commits: [sha] });
+    const item = () => foreman.inbox().find((candidate) => candidate.kind === "Onboarding" && candidate.orderId === orderId);
+    return { orderId, order, item };
+  }
+
+  it("pushes the Onboarding into the owner's folder as factory/onboarding, and the item shows its diff and the merge command", async () => {
     const context = factory();
-    context.ports.repoHost.setFiles(REPO, [ONBOARDING_FILES.skillsConfig]);
 
-    const result = await context.foreman.execute({ type: "StartOrder", request: "Add a toggle", targetRepo: REPO });
+    const { order, item } = await delivered(context);
 
-    expect(result).toEqual({ ok: false, error: expect.stringMatching(/isn't onboarded.*not yet supported for local repos/) });
-    expect(result.ok || result.error).toContain(ONBOARDING_FILES.runRecipe);
-    expect(context.events).toEqual([]);
+    expect(item()).toMatchObject({
+      kind: "Onboarding",
+      title: `Merge the Onboarding of ${REPO} (branch factory/onboarding) into main`,
+      pullRequest: {
+        number: "factory/onboarding",
+        delivered: {
+          branch: "factory/onboarding",
+          folder: `${ROOT}/tools/offline`,
+          defaultBranch: "main",
+          mergeCommand: "git merge factory/onboarding",
+          stat: ` ${ONBOARDING_FILES.runRecipe} | 1 +`,
+          patch: expect.stringContaining("+# Run Recipe"),
+        },
+      },
+    });
+    expect(order().conversation.at(-1)?.text).toBe(
+      `Delivered the Onboarding of ${REPO} as branch factory/onboarding in ${ROOT}/tools/offline. Merge it yourself with \`git merge factory/onboarding\`.`,
+    );
+  });
+
+  it("closes the item as approved once the owner merges the branch, seen on the Foreman's timer, and the Order goes on to grilling", async () => {
+    const context = factory();
+    const { ports, events } = context;
+    const { order, item } = await delivered(context);
+
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+    expect(item()).toBeDefined();
+    ports.repoHost.ownerMerges(REPO, "factory/onboarding");
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+
+    expect(item()).toBeUndefined();
+    const resolved = events.find((event) => event.type === "InboxItemResolved" && event.item.kind === "Onboarding");
+    expect(resolved?.type === "InboxItemResolved" && resolved.item.resolution).toEqual({ outcome: "Approved", at: expect.any(String) });
+    expect(order().phase).toBe("Grilling");
+    expect(order().conversation.map((message) => message.text)).toContain(`${REPO} is onboarded.`);
+    const page = await ports.brainStore.read("repos/local/tools/offline.md");
+    expect(page).toContain("through branch factory/onboarding, merged by the owner");
+    expect(page).not.toContain("github.com");
+  });
+
+  it("closes it by hand with Done, without the factory merging anything", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { order, item } = await delivered(context);
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item()!.id, decision: "approve", from: "slack" });
+
+    expect(result).toEqual({ ok: true, orderId: order().id });
+    expect(order().phase).toBe("Grilling");
+    expect(ports.repoHost.pullRequests[0]).toMatchObject({ number: "factory/onboarding", state: "open" });
+    expect(await ports.brainStore.read("repos/local/tools/offline.md")).toContain("approved via Slack");
+  });
+
+  it("deletes the branch on Reject, and onboards again with the owner's comment", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { orderId, order, item } = await delivered(context);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item()!.id, decision: "reject", comment: "Use pnpm.", from: "ui" });
+
+    expect(ports.repoHost.pullRequests[0]).toMatchObject({ number: "factory/onboarding", state: "closed" });
+    expect(order().phase).toBe("Onboarding");
+    expect(lastRunOf(context, orderId).request.prompt).toContain("Use pnpm.");
+  });
+
+  it("says why when the owner has factory/onboarding checked out, and pushes nothing", async () => {
+    const context = factory();
+    context.ports.repoHost.checkOut(REPO, "factory/onboarding");
+
+    const { order, item } = await delivered(context);
+
+    expect(item()).toBeUndefined();
+    expect(order().conversation.at(-1)?.text).toMatch(/Couldn't deliver the Onboarding .*factory\/onboarding is checked out/);
+    expect(context.ports.repoHost.pullRequests).toEqual([]);
   });
 });
 
@@ -155,15 +243,104 @@ describe("an Order on a hand-onboarded Local repo", () => {
     expect(order().tickets).toEqual([expect.objectContaining({ title: "Header toggle", state: "Done" })]);
   });
 
-  it("reaches the merge Gate and stops there: delivering it isn't supported for local repos yet", async () => {
+  it("delivers the Integration Branch as factory/order-<id> at the merge Gate, whose item shows its diff and the merge command", async () => {
     const context = factory();
 
     const order = await toMergeGate(context);
 
+    const branch = `factory/order-${order().id.slice(0, 8)}`;
     expect(order().phase).toBe("MergeGate");
-    expect(order().conversation.at(-1)?.text).toMatch(/not yet supported for local repos/);
-    expect(context.foreman.inbox().filter((item) => item.kind === "MergeGate")).toEqual([]);
-    expect(context.ports.repoHost.pullRequests).toEqual([]);
+    const gate = context.foreman.inbox().find((item) => item.kind === "MergeGate");
+    expect(gate).toMatchObject({
+      orderId: order().id,
+      pullRequest: {
+        number: branch,
+        delivered: { branch, mergeCommand: `git merge ${branch}`, stat: expect.stringContaining("src/ticket-") },
+      },
+      checks: [],
+    });
+    expect(order().mergeGate?.pullRequest.number).toBe(branch);
+    expect(order().conversation.map((message) => message.text)).toEqual(
+      expect.arrayContaining([
+        `Delivered the Integration Branch as branch ${branch} in ${ROOT}/tools/offline.`,
+        `The merge Gate is open: branch ${branch} has no Checks. Merge it yourself with \`git merge ${branch}\`, then press Done (or let the factory notice).`,
+      ]),
+    );
+    expect(context.ports.repoHost.pullRequests).toEqual([expect.objectContaining({ number: branch, branch: order().integrationBranch })]);
+  });
+
+  it("moves on to the Retro once the owner merges the branch, seen on the Foreman's timer", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const order = await toMergeGate(context);
+    const branch = `factory/order-${order().id.slice(0, 8)}`;
+
+    ports.repoHost.ownerMerges(REPO, branch);
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+
+    expect(foreman.inbox().filter((item) => item.kind === "MergeGate")).toEqual([]);
+    expect(order().phase).toBe("Retro");
+    expect(order().conversation.map((message) => message.text)).toContain(`Branch ${branch} is merged into main.`);
+    expect(lastRunOf(context, order().id).request.role).toBe("retro");
+  });
+
+  it("moves on to the Retro when the owner presses Done", async () => {
+    const context = factory();
+    const { foreman } = context;
+    const order = await toMergeGate(context);
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId: order().id });
+
+    expect(order().phase).toBe("Retro");
+  });
+
+  it("deletes the branch on Reject, going back to Building with the comment", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const order = await toMergeGate(context);
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "reject", comment: "Add a test.", backTo: "Building", from: "ui" });
+
+    expect(ports.repoHost.pullRequests[0]).toMatchObject({ state: "closed" });
+    expect(order().phase).toBe("Ticketing");
+  });
+
+  it("delivers an approved repo lesson, the Retro's Test section among them, as a branch of its own", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const order = await toMergeGate(context);
+    // The Run Recipe on main has no Test section, so the Retro asks for one.
+    ports.repoHost.writeFile(REPO, ONBOARDING_FILES.runRecipe, "# Run Recipe\n\n## Boot\n\n`npm run dev`\n");
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    const retro = lastRunOf(context, order().id);
+    await ports.agentRunner.finish(retro.runId, "## Retro\n\nFine.\n\n<test-command>npm ci && npm test</test-command>");
+    const proposal = foreman.inbox().find((item) => item.kind === "BrainChange")!;
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: proposal.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId: order().id });
+
+    const branch = `factory/lesson-${proposal.id.slice(0, 8)}`;
+    const lesson = ports.repoHost.pullRequests.find((pr) => pr.number === branch);
+    expect(lesson).toMatchObject({ state: "open", delivered: { mergeCommand: `git merge ${branch}`, stat: expect.stringContaining(ONBOARDING_FILES.runRecipe) } });
+    expect(ports.repo.fileAt(REPO, lesson!.branch, ONBOARDING_FILES.runRecipe)).toContain("## Test\n\n```sh\nnpm ci && npm test\n```");
+    expect(order().conversation.at(-1)?.text).toBe(
+      `Delivered the lesson "Add a Test section to the Run Recipe" as branch ${branch} in ${ROOT}/tools/offline. Merge it yourself with \`git merge ${branch}\`.`,
+    );
+  });
+
+  it("posts nothing again at an open merge Gate when the factory restarts", async () => {
+    const context = factory();
+    const order = await toMergeGate(context);
+    const said = order().conversation.length;
+
+    const again = createForeman({ ...context.ports, clock: new FakeClock(context.ports.clock.now()), trackerFor: () => context.localTracker });
+    await again.ready();
+
+    const after = again.orders().find((candidate) => candidate.id === order().id)!;
+    expect(after.conversation).toHaveLength(said);
+    expect(again.inbox().filter((item) => item.kind === "MergeGate")).toHaveLength(1);
   });
 
   it("gets its own Brain page, at its full local/… name", async () => {
