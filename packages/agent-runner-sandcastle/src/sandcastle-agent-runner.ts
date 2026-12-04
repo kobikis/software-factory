@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AgentRunner, Cost, RunEvent, RunHandle, RunRequest } from "@software-factory/foreman";
+import { SKILLS_PLUGIN, type AgentRunner, type Cost, type RunEvent, type RunHandle, type RunRequest } from "@software-factory/foreman";
 import { interpretReply, REPLY_PROTOCOL } from "./reply.ts";
 import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
@@ -126,6 +126,15 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (result) run.commits = [...run.commits, ...result.commits.filter((sha) => !run.commits.includes(sha))];
     this.#account(run, transcript);
 
+    if (prompt.startsWith(`/${SKILLS_PLUGIN}:`) && transcript.plugins && !transcript.plugins.some(isSkillsPlugin)) {
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `Claude Code in the sandbox didn't load the ${SKILLS_PLUGIN} plugin, so the Run's skill prompt can't run. Rebuild the sandbox image from a Dockerfile that installs it (see the factory's sandbox/Dockerfile).`,
+      });
+      return;
+    }
+
     if (failure !== undefined || transcript.result?.isError) {
       const errorText = failure === undefined ? "" : messageOf(failure);
       const planLimit = transcript.planLimit(errorText);
@@ -229,6 +238,11 @@ function branchFor(request: RunRequest, runId: string): string {
   return request.ticketId !== undefined
     ? `${order}/ticket-${request.ticketId}`
     : `${order}/${request.role}-${runId.slice(0, 8)}`;
+}
+
+/** The plugin's name as Claude Code lists it, with or without its marketplace. */
+function isSkillsPlugin(name: string): boolean {
+  return name === SKILLS_PLUGIN || name.startsWith(`${SKILLS_PLUGIN}@`);
 }
 
 function messageOf(error: unknown): string {

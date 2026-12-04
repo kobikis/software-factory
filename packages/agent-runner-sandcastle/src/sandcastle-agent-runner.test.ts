@@ -254,6 +254,34 @@ describe("SandcastleAgentRunner", () => {
       expect((await reported("RunFailed")).reason).toMatch(/without finishing or asking/);
     });
 
+    it("fails a skill Run whose sandbox image lacks Matt Pocock's skills plugin, saying how to fix it", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next())
+        .stream(
+          { ...line.init("s"), plugins: [{ name: "other-plugin", path: "/home/agent/.claude/plugins/other" }] },
+          line.result({ text: "Unknown slash command: mattpocock-skills:grill-with-docs" }),
+        )
+        .exit();
+
+      expect((await reported("RunFailed")).reason).toMatch(/mattpocock-skills plugin.*sandbox image/);
+    });
+
+    it("runs a skill Run whose sandbox image has the skills plugin", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next())
+        .stream(
+          { ...line.init("s"), plugins: [{ name: "mattpocock-skills", path: "/home/agent/.claude/plugins/mattpocock-skills" }] },
+          line.result({ text: "Done.\n<promise>COMPLETE</promise>" }),
+        )
+        .exit();
+
+      await reported("RunFinished");
+    });
+
     it("refuses a Run without a Target Repo", async () => {
       const { runner, onEvent } = harness();
       const { targetRepo: _, ...withoutRepo } = PM_REQUEST;

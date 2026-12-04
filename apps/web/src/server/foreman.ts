@@ -6,18 +6,27 @@ import {
   type AgentRunner,
   type BrainStore,
   type Foreman,
+  type RepoHost,
 } from "@software-factory/foreman";
-import { CannedGrillingAgentRunner, createFakePorts, InMemoryBrainStore } from "@software-factory/foreman/fakes";
-import { sandcastleAgentRunnerFromEnv } from "@software-factory/agent-runner-sandcastle";
+import {
+  CannedGrillingAgentRunner,
+  createFakePorts,
+  InMemoryBrainStore,
+  InMemoryRepoHost,
+} from "@software-factory/foreman/fakes";
+import { localClones, sandcastleAgentRunnerFromEnv, sandcastleConfigFromEnv } from "@software-factory/agent-runner-sandcastle";
+import { GitHubRepoHost } from "@software-factory/tracker-github";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
-// Every port except the clock, the agent runner and the Brain is still an in-memory fake.
+// Every port except the clock, the agent runner, the repo host and the Brain is still an in-memory fake.
 // The agent runner is canned unless FACTORY_AGENT_RUNNER=sandcastle selects the
 // real one (Claude Code in Docker): the canned PM asks two grilling rounds,
 // writes a canned spec and cuts canned Tickets, and each canned Ticket Run
 // finishes after a second. The Brain is a git repo at FACTORY_BRAIN_PATH, or in
-// memory if that isn't set.
+// memory if that isn't set. Real Runs push their branches and open pull requests
+// on GitHub (the repo host), so the real runner comes with the real repo host;
+// with fakes, every repo counts as onboarded unless FACTORY_FAKE_NEW_REPOS lists it.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
@@ -36,11 +45,24 @@ function agentRunner(): AgentRunner {
     : new CannedGrillingAgentRunner();
 }
 
+function repoHost(): RepoHost {
+  if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
+    return new GitHubRepoHost({ repoDir: localClones(sandcastleConfigFromEnv(process.env).reposDir) });
+  }
+  const host = new InMemoryRepoHost();
+  // Comma-separated owner/name repos the fake world treats as never onboarded, so Onboarding can be tried without GitHub.
+  for (const repo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
+    if (repo !== "") host.setFiles(repo, []);
+  }
+  return host;
+}
+
 export function getForeman(): Foreman {
   holder.__softwareFactoryForeman ??= createForeman(
     {
       ...createFakePorts(),
       agentRunner: agentRunner(),
+      repoHost: repoHost(),
       brainStore: getBrainStore(),
       clock: systemClock,
     },

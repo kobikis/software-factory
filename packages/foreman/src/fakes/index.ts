@@ -345,6 +345,10 @@ export const CANNED_TICKETS = [
 /** What the canned PM's Ticketing Run ends with. */
 export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
 
+/** What the canned Onboarding Run says it did. */
+export const CANNED_ONBOARDING_SUMMARY =
+  "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
+
 export interface CannedAgentRunnerOptions {
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
@@ -356,7 +360,8 @@ export interface CannedAgentRunnerOptions {
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. Every Ticket Run finishes after `ticketRunMs`.
+ * canned Tickets. An Onboarding Run finishes with one commit on its own
+ * branch. Every Ticket Run finishes after `ticketRunMs`.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
@@ -373,6 +378,9 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     const { runId } = handle;
     if (request.ticketId !== undefined) {
       this.#later(runId, () => this.finish(runId, `Canned work on Ticket #${request.ticketId}.`), this.#ticketRunMs);
+    } else if (request.prompt.startsWith("/mattpocock-skills:setup-matt-pocock-skills")) {
+      const work = { branch: `factory/order-${request.orderId.slice(0, 8)}/${request.role}-${runId}`, commits: [`canned-${runId}`] };
+      this.#later(runId, () => this.finish(runId, CANNED_ONBOARDING_SUMMARY, work));
     } else if (request.role !== "pm") {
       return handle;
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {

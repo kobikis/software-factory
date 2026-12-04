@@ -23,7 +23,11 @@ export default defineConfig({
   // The UI runs a real Foreman wired to in-memory fakes, with the Slack Surface
   // on a fake Slack and the Brain in a real git repo in a temp folder.
   webServer: {
-    env: { FACTORY_FAKE_SLACK: "1", FACTORY_BRAIN_PATH: process.env.SF_E2E_BRAIN_PATH },
+    env: {
+      FACTORY_FAKE_SLACK: "1",
+      FACTORY_BRAIN_PATH: process.env.SF_E2E_BRAIN_PATH,
+      FACTORY_FAKE_NEW_REPOS: "kobikis/onboarding-e2e",
+    },
     command: `npm run build --workspace @software-factory/web && npm run start --workspace @software-factory/web -- --port ${PORT}`,
     url: `http://127.0.0.1:${PORT}`,
     reuseExistingServer: false,
