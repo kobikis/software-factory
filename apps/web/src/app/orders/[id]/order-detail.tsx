@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
+import { TicketGraph } from "./ticket-graph";
 
 const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
 
@@ -49,6 +50,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
           </details>
         </>
       )}
+      {order.tickets.length > 0 && <TicketGraph tickets={order.tickets} />}
       {order.phase === "SpecGate" && (
         <p data-testid="gate-notice">
           The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.
@@ -62,6 +64,8 @@ export function OrderDetail({ orderId }: { orderId: string }) {
 }
 
 function working(order: OrderView): string {
+  const ticketRuns = order.runs.filter((run) => run.ticketId !== undefined && run.status === "Running").length;
+  if (ticketRuns > 0) return `${ticketRuns} Ticket ${ticketRuns === 1 ? "Run is" : "Runs are"} working…`;
   return order.runs.some((run) => run.status === "Running") ? "The PM is working…" : "Nothing is waiting on you.";
 }
 

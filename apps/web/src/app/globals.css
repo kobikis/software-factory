@@ -6,6 +6,7 @@
   --border: #e2e2dc;
   --accent: #2f5bd3;
   --danger: #b42318;
+  --success: #067647;
   color-scheme: light dark;
 }
 
@@ -18,6 +19,7 @@
     --border: #33332f;
     --accent: #7c9cf5;
     --danger: #f97066;
+    --success: #47cd89;
   }
 }
 
@@ -222,4 +224,94 @@ button.danger {
 .decision {
   display: grid;
   gap: 8px;
+}
+
+.ticket-graph {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.ticket-wave {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  flex: 0 0 220px;
+}
+
+.ticket {
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.ticket-head {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+}
+
+.ticket-state {
+  font-weight: 600;
+}
+
+.ticket-title {
+  font-size: 14px;
+}
+
+.ticket-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.role {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+}
+
+.ticket-blockers {
+  color: var(--muted);
+}
+
+.ticket-ready {
+  border-left-color: var(--accent);
+}
+
+.ticket-running {
+  border-left-color: var(--accent);
+}
+
+.ticket-running .ticket-state,
+.ticket-ready .ticket-state {
+  color: var(--accent);
+}
+
+.ticket-done {
+  border-left-color: var(--success);
+}
+
+.ticket-done .ticket-state {
+  color: var(--success);
+}
+
+.ticket-failed,
+.ticket-stopped {
+  border-left-color: var(--danger);
+}
+
+.ticket-failed .ticket-state,
+.ticket-stopped .ticket-state {
+  color: var(--danger);
 }

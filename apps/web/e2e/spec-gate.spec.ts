@@ -106,11 +106,11 @@ test("the spec Gate approved in the UI Inbox is resolved in the Slack thread too
   await inboxCard(page, request).getByRole("button", { name: "Approve" }).click();
   await expect(inboxCard(page, request)).toHaveCount(0);
 
-  // Both Surfaces show it resolved, and the Order moved on to Ticketing.
+  // Both Surfaces show it resolved, and the Order moved on past the Gate (Ticketing, then building its Tickets).
   await expect.poll(async () => (await currentGateMessage(api, gate.ts))?.text).toContain("*Approved* via UI.");
   expect(buttons(await currentGateMessage(api, gate.ts))).toEqual([]);
   await page.goto("/");
-  await expect(page.getByRole("listitem").filter({ hasText: request })).toContainText("Ticketing");
+  await expect(page.getByRole("listitem").filter({ hasText: request })).toContainText(/Ticketing|Building|Verifying/);
 });
 
 test("rejecting the spec Gate in Slack with a comment resolves it in the UI and resumes grilling", async ({
