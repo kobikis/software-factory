@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { inboxRows, openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's fake repo host treats FACTORY_FAKE_NEW_REPOS (set in
 // playwright.config.ts) as never onboarded. The canned Onboarding Run finishes
@@ -12,10 +13,7 @@ const NEW_REPO = "kobikis/onboarding-e2e";
 test("an Order on a new repo waits for its Onboarding PR, which approving in the Inbox merges", async ({ page }) => {
   const request = `Add a dark mode toggle ${randomUUID()}`;
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill(NEW_REPO);
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request, NEW_REPO);
   await expect(page.getByTestId("order-phase")).toHaveText("Onboarding");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("Onboarding PR for kobikis/onboarding-e2e");
   const orderUrl = page.url();

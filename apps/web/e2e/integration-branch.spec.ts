@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned and its repo is in memory: each canned Ticket
 // Run commits "Canned work on Ticket #<n>" on its own branch, which the Foreman
@@ -9,10 +10,7 @@ import { openInboxItem } from "./inbox";
 test("the Order detail lists the commits each Ticket landed on the Integration Branch", async ({ page, context }) => {
   const request = `Add a dark mode toggle ${randomUUID()}`;
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
   await page.getByRole("button", { name: "Send answer" }).click();
   await expect(page.getByLabel("Your answer")).toHaveValue("");

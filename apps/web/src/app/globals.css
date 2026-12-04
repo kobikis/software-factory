@@ -189,17 +189,6 @@ button.danger {
   overflow-x: auto;
 }
 
-.inbox-item form {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.decision {
-  display: grid;
-  gap: 8px;
-}
-
 .ticket-graph {
   display: flex;
   gap: 12px;
@@ -306,15 +295,6 @@ button.danger {
   color: var(--failed);
 }
 
-.hold-badge {
-  font-weight: 600;
-  color: var(--failed);
-}
-
-.cost-totals {
-  margin-bottom: 24px;
-}
-
 table {
   border-collapse: collapse;
   width: 100%;
@@ -403,14 +383,6 @@ legend {
 
 .run-group .runs,
 .run-activity,
-.attempts {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 6px;
-}
-
 .run-group .run {
   padding: 8px 12px;
   background: var(--card);
@@ -568,8 +540,4 @@ legend {
   image-rendering: pixelated;
 }
 
-.choice-text {
-  margin: 0;
-  color: var(--muted-foreground);
-}
 }

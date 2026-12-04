@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { inboxRows, openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned: after grilling, the canned spec and four
 // canned Tickets, the Implementer of "Saved settings" asks the owner a Question
@@ -40,10 +41,7 @@ function ticket(page: Page, title: string) {
 /** Starts an Order in the UI, grills it, approves its spec and waits until the canned Question pauses it. */
 async function orderPausedOnQuestion(page: Page, request: string): Promise<string> {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
   const orderUrl = page.url();
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");

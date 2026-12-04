@@ -112,7 +112,6 @@ export {
   changeSize,
   checksSummary,
   holdoutSummary,
-  inboxAge,
   inboxItemSubject,
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
@@ -121,3 +120,5 @@ export {
   resolutionSummary,
 } from "./inbox-view.ts";
 export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.ts";
+export { boardColumns, groupOrders, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
+export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";

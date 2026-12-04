@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { inboxRows, openInboxItem } from "./inbox";
+import { fillNewOrder, startOrderFromDialog } from "./new-order";
 
 // The server's fake repo host treats every kobikis/missing-e2e-* repo as not
 // on GitHub until the owner says Create (FACTORY_FAKE_MISSING_REPOS in
@@ -12,10 +13,7 @@ async function startOnMissingRepo(page: Page) {
   const request = `Build a demo landing page ${id}`;
   await page.goto("/");
   await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill(repo);
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request, repo);
   await expect(page.getByTestId("order-phase")).toHaveText("Intake");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText(`${repo} doesn't exist on GitHub`);
   const orderUrl = page.url();
@@ -59,12 +57,11 @@ test("a repo name GitHub wouldn't take is refused at the start, with the reason"
   // GitHub repo names are at most 100 characters.
   const tooLong = `kobikis/missing-e2e-${"a".repeat(100)}`;
   await page.goto("/");
-  await page.getByLabel("Request").fill("Something useful");
-  await page.getByLabel("Target Repo").fill(tooLong);
+  const dialog = await fillNewOrder(page, { request: "Something useful", targetRepo: tooLong });
 
-  await page.getByRole("button", { name: "Start Order" }).click();
+  await dialog.getByRole("button", { name: "Start Order" }).click();
 
-  await expect(page.getByRole("form", { name: "Start an Order" }).getByRole("alert")).toContainText(
+  await expect(dialog.getByRole("alert")).toContainText(
     `${tooLong} isn't a valid GitHub repo name.`,
   );
 });

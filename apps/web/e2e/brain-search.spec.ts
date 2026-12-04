@@ -1,16 +1,14 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { inboxRows, openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // Agents search the Brain through its MCP server at /api/mcp. The canned PM
 // grills two rounds and writes the canned spec; approving it writes the Dossier.
 
 async function orderWithDossier(page: Page, request: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   const conversation = page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
   await expect(conversation.first()).toContainText("Grilling round 1");
   await page.getByLabel("Your answer").fill("1 yes, 2 no");

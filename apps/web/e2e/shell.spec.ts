@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { openInboxItem } from "./inbox";
+import { fillNewOrder, startOrderFromDialog } from "./new-order";
 
 // The app shell (spec #48): the sidebar on every page but the login, its live
 // Inbox count, Cost card and connection dot, the themes, the phone-width menu,
@@ -39,10 +40,7 @@ test("every page sits in the shell, whose links all work and mark the page you'r
 test("an Order's page is in the shell, under Orders", async ({ page }) => {
   const request = `Add a changelog page ${randomUUID()}`;
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
 
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
   await expect(sidebarNav(page).getByRole("link", { name: "Orders" })).toHaveAttribute("aria-current", "page");
@@ -203,9 +201,7 @@ test("a toast says when a command from the UI worked, and when a new Inbox item 
   await page.goto("/");
   await expect(connection(page)).toHaveText("Live");
   const id = randomUUID().slice(0, 8);
-  await page.getByLabel("Request").fill(`Toast me ${id}`);
-  await page.getByLabel("Target Repo").fill(`kobikis/missing-e2e-${id}`);
-  await page.getByRole("button", { name: "Start Order" }).click();
+  await startOrderFromDialog(page, `Toast me ${id}`, `kobikis/missing-e2e-${id}`);
 
   await expect(page.getByText("Order started").first()).toBeVisible();
   await expect(page.getByText("New in the Inbox: New repo").first()).toBeVisible();
@@ -214,9 +210,8 @@ test("a toast says when a command from the UI worked, and when a new Inbox item 
 test("a toast says why a command from the UI failed", async ({ page }) => {
   await page.goto("/");
   await expect(connection(page)).toHaveText("Live");
-  await page.getByLabel("Request").fill("Something useful");
-  await page.getByLabel("Target Repo").fill("not-a-repo");
-  await page.getByRole("button", { name: "Start Order" }).click();
+  const dialog = await fillNewOrder(page, { request: "Something useful", targetRepo: "not-a-repo" });
+  await dialog.getByRole("button", { name: "Start Order" }).click();
 
   await expect(page.getByText("Couldn't start the Order")).toBeVisible();
 });

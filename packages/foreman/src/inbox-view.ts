@@ -14,20 +14,11 @@ import { plural } from "./text.ts";
 
 /**
  * Summaries a Surface shows for Inbox items at a glance (the web UI's
- * two-pane Inbox): how old an item is, what it is about, a merge Gate's
+ * two-pane Inbox): what an item is about, a merge Gate's
  * Checks, Holdout and change size, and how a resolved item ended. Plain
  * values only, so browser code can import them from
  * `@software-factory/foreman/client`.
  */
-
-/** "now", "12m", "3h", "3d": how long the item has waited. */
-export function inboxAge(openedAt: string, now: Date): string {
-  const minutes = Math.max(0, Math.floor((now.getTime() - Date.parse(openedAt)) / 60_000));
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
-}
 
 /** The items, newest first, as the Inbox lists them. */
 export function newestFirst<Item extends InboxItem>(items: readonly Item[]): Item[] {

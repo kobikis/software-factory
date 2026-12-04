@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned: the PM grills for two rounds, writes a canned
 // spec and cuts four canned Tickets (a diamond: one, then two, then one), and
@@ -9,10 +10,7 @@ import { openInboxItem } from "./inbox";
 
 async function startOrderInUi(page: Page, request: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
 }
 

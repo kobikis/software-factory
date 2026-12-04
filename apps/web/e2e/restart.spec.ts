@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inboxRows, openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // Restarts the factory mid-Order. This test runs a second UI server of its own
 // (the build the main one made), on fakes saved in a temp FACTORY_DATA_DIR,
@@ -105,10 +106,7 @@ test("a crash at the spec Gate and again mid-Building loses nothing: the Order g
   test.setTimeout(240_000);
   const request = `Add a dark mode toggle ${randomUUID()}`;
   await page.goto(factory.url);
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
   const orderUrl = page.url();
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");

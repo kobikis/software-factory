@@ -1,7 +1,7 @@
 "use client";
 
 import type { InboxItem, OrderView } from "@software-factory/foreman";
-import { inboxAge, inboxItemSubject, INBOX_KIND_LABELS, isDeliveredItem } from "@software-factory/foreman/client";
+import { inboxItemSubject, INBOX_KIND_LABELS, isDeliveredItem, orderAge } from "@software-factory/foreman/client";
 import type { MouseEvent } from "react";
 import { cn } from "@/lib/utils";
 import { kindStyle, TONE_CLASSES } from "./kind-style";
@@ -35,7 +35,7 @@ export function InboxList({
           key={item.id}
           item={item}
           subject={inboxItemSubject(item, orders)}
-          age={inboxAge(item.openedAt, now)}
+          age={orderAge(item.openedAt, now)}
           selected={item.id === selectedId}
           onSelect={onSelect}
         />

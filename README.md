@@ -17,12 +17,12 @@ make dev            # the UI at http://127.0.0.1:3000
 
 Then, in the UI:
 
-1. Start an Order. Write a request and a Target Repo such as `repo:you/demo`. The repo doesn't have to exist.
+1. Start an Order: New Order on the Orders page (or press **N**). Write a request and a Target Repo such as `you/demo`. The repo doesn't have to exist.
 2. Answer the PM's grilling rounds on the Order's page.
 3. Open `/inbox` and approve the spec Gate. Tickets appear on the Order's page, with Implementers and Reviewers moving them along live.
 4. Answer the agent's Question when it shows up in `/inbox`.
 5. Watch Verifying collect evidence, then approve the merge Gate in `/inbox`. The Order goes through Retro to Closed.
-6. Look around `/settings` (caps, models per Role, Coding Hours), `/brain` (Dossiers and decisions), `/assistant`, and the Cost totals on the board.
+6. Look around `/settings` (caps, models per Role, Coding Hours), `/brain` (Dossiers and decisions), `/assistant`, and the Cost totals on the Orders page.
 
 `make demo-onboarding` does the same, but with one fake repo that hasn't been onboarded, so you also see the Onboarding step. Nothing leaves your Mac and nothing is spent. With canned agents on `127.0.0.1` there is no login, unless you set `FACTORY_OWNER_TOKEN` (see "Owner login").
 
@@ -127,6 +127,12 @@ At phone width the sidebar is a menu button that opens it as a sheet. Toasts say
 
 The look comes from Tailwind CSS and shadcn/ui components (`apps/web/src/components/ui`, copied into the repo), with every colour, font size, radius and spacing a token in `apps/web/src/app/theme.css`. It is dark first. The light set follows the system's `prefers-color-scheme`, and Settings → Appearance overrides it (System, Dark or Light), remembered in the browser. Inter and JetBrains Mono are served by the factory itself (`next/font/local`, files in `apps/web/src/app/fonts`), so the UI makes no request to Google. The end-to-end tests run axe on every main page in both themes and fail on any serious or critical violation (`apps/web/e2e/axe.ts`).
 
+### The Orders page
+
+The Orders page (`/`) lists every Order, live, in three groups: **Needs you** (it has an open Inbox item, or a grilling round waits on your answer), **Working**, and **Done** (merged, or abandoned and marked so). Filter chips (All, Needs you, Working, Done) show their counts. Each row shows a status icon, the request, a one-line "what's happening" (such as "Merge Gate · 3 of 3 Checks passed", "Ticket #4 · backend Implementer, attempt 1" or "Waiting on your answer to round 2"), the phase, the Target Repo as it resolved (the folder path you typed shows on hover), Ticket progress, Cost (the cap on hover) and age, and the whole row opens the Order. The Board view has a column per phase (Grilling, Spec Gate, Building, Verifying, Merge Gate, plus Intake and Onboarding while an Order is in them); Done Orders aren't on it. The List or Board choice is remembered in the browser. Each group or column draws 100 Orders, then a "Show more" button. The factory's Cost totals are under the list. The grouping and the "what's happening" line come from `summarizeOrder` / `groupOrders` / `boardColumns` in the Foreman package (`order-summary.ts`), so Slack can reuse them.
+
+**New Order** opens a dialog from the page's button or the **N** key (from any page, never while typing in a field): the request, the Target Repo with its live preview ("→ owner/name", "→ local/…", or why it would be refused), and an optional cost cap for the Order (empty keeps the default cap from Settings; it is set with `SetOrderCap` right after `StartOrder`). ⌘↵ (Ctrl+↵) starts it, and the dialog goes to the new Order's page. A refusal shows in the dialog.
+
 ### Brain
 
 Set `FACTORY_BRAIN_PATH` to the folder that holds the Brain, for example `FACTORY_BRAIN_PATH=$HOME/factory-brain`. On first use the UI server creates it as a git repo with the starting pages. An existing Brain repo is used as it is. A folder that has files but isn't a git repo is refused. Without the variable the Brain lives in memory, saved with the factory's checkpoint (see "Restarts"). The end-to-end tests always use a fresh temp folder of their own, never this one. To keep a copy elsewhere, add a remote to the Brain repo and push it yourself.
@@ -195,7 +201,7 @@ SF_VERIFIER_E2E=1 FACTORY_SANDBOX_IMAGE=sandcastle:factory CLAUDE_CODE_OAUTH_TOK
 
 ### Local repos
 
-You can type a folder path as the Target Repo instead of `owner/name`: in the UI's Start an Order form, in Slack (`repo:~/PycharmProjects/turncall`), or in the Target Repo field of an Assistant Order suggestion. Set the one folder such paths may point into in the env file (`make env-file` writes a commented example):
+You can type a folder path as the Target Repo instead of `owner/name`: in the UI's New Order dialog, in Slack (`repo:~/PycharmProjects/turncall`), or in the Target Repo field of an Assistant Order suggestion. Set the one folder such paths may point into in the env file (`make env-file` writes a commented example):
 
 ```sh
 FACTORY_LOCAL_REPOS_ROOT=~/PycharmProjects
@@ -208,7 +214,7 @@ The Foreman resolves the path when the Order starts, the same way for every Surf
 - The folder's `origin` remote names the repo. `git@github.com:owner/name.git`, `https://github.com/owner/name` and `https://github.com/owner/name.git` all resolve to `owner/name`, and from then on the Order is an ordinary GitHub Order on that repo, with pull requests, CI checks and Issues. The UI's board and Order page and the Order's Slack thread show the path and what it resolved to, e.g. `~/PycharmProjects/turncall → kobikis/turncall`.
 - A folder whose `origin` isn't on GitHub, or that has no `origin`, is a **Local repo**, named `local/<path under the root>` (e.g. `local/turncall`, or `local/clients/acme` for a nested folder). You can start later Orders on it by typing either its path or that name.
 
-Each case is refused with its own reason. In the UI, the Start an Order form shows what the Target Repo you type resolves to ("→ kobikis/turncall" or "→ local/turncall"), or why it would be refused, once you pause typing, before you start anything. It asks the Foreman's read-only `previewTargetRepo` query, through `GET /api/target-repo?input=…` (behind the owner's login like every `/api/*` route), which runs the same checks as starting an Order but clones, refreshes and creates nothing. Slack has no step before starting, so there the Order's thread says it. While `FACTORY_LOCAL_REPOS_ROOT` is unset, every path (and every `local/…` name) is refused with a reason that names the setting. The Foreman only reads the folder and never changes it, apart from the Delivered branches below. Every repo-host operation on a Local repo (reading its files, delivering, checking for a merge, deleting a branch) resolves its `local/…` name to the folder afresh, the same way, and refuses once the folder no longer resolves to that same Local repo: it was moved or deleted, swapped for a link to another repo, or given a GitHub `origin`. A known gap: the folder could still be swapped between that check and the git command that follows it (a time-of-check to time-of-use window on the folder's real path), which the factory accepts for now. For a GitHub repo, work happens in the factory's own clone of `owner/name` under `FACTORY_REPOS_DIR`.
+Each case is refused with its own reason. In the UI, the New Order dialog shows what the Target Repo you type resolves to ("→ kobikis/turncall" or "→ local/turncall"), or why it would be refused, once you pause typing, before you start anything. It asks the Foreman's read-only `previewTargetRepo` query, through `GET /api/target-repo?input=…` (behind the owner's login like every `/api/*` route), which runs the same checks as starting an Order but clones, refreshes and creates nothing. Slack has no step before starting, so there the Order's thread says it. While `FACTORY_LOCAL_REPOS_ROOT` is unset, every path (and every `local/…` name) is refused with a reason that names the setting. The Foreman only reads the folder and never changes it, apart from the Delivered branches below. Every repo-host operation on a Local repo (reading its files, delivering, checking for a merge, deleting a branch) resolves its `local/…` name to the folder afresh, the same way, and refuses once the folder no longer resolves to that same Local repo: it was moved or deleted, swapped for a link to another repo, or given a GitHub `origin`. A known gap: the folder could still be swapped between that check and the git command that follows it (a time-of-check to time-of-use window on the folder's real path), which the factory accepts for now. For a GitHub repo, work happens in the factory's own clone of `owner/name` under `FACTORY_REPOS_DIR`.
 
 A Local repo works offline:
 

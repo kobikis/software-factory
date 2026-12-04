@@ -5,7 +5,6 @@ import {
   changeSize,
   checksSummary,
   holdoutSummary,
-  inboxAge,
   inboxItemSubject,
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
@@ -13,21 +12,6 @@ import {
   rejectionPrompt,
   resolutionSummary,
 } from "./inbox-view.ts";
-
-const NOW = new Date("2026-12-04T12:00:00Z");
-
-describe("an Inbox item's age", () => {
-  it("is 'now' under a minute, then minutes, hours and days", () => {
-    expect(inboxAge("2026-12-04T11:59:30Z", NOW)).toBe("now");
-    expect(inboxAge("2026-12-04T11:48:00Z", NOW)).toBe("12m");
-    expect(inboxAge("2026-12-04T09:00:00Z", NOW)).toBe("3h");
-    expect(inboxAge("2026-12-01T11:00:00Z", NOW)).toBe("3d");
-  });
-
-  it("never goes negative when the item's clock is ahead", () => {
-    expect(inboxAge("2026-12-04T12:00:05Z", NOW)).toBe("now");
-  });
-});
 
 const item = (fields: Partial<InboxItem> & Pick<InboxItem, "id">): InboxItem =>
   ({ kind: "PlanLimit", title: "t", openedAt: "2026-12-04T10:00:00Z", resetsAt: "", resetKnown: true, message: "", orderIds: [], ...fields }) as InboxItem;
