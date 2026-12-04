@@ -84,7 +84,7 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   await expect(attempt.getByRole("list", { name: "Attempt 1 activity" })).toContainText(/Working on Ticket #\d+\./);
   // The canned Supervisor found it drifting once, so it was steered back on course, once, and finished.
   await expect(attempt.getByTestId("supervisor-intervention")).toHaveCount(1);
-  await expect(attempt.getByTestId("supervisor-intervention")).toContainText(/Supervisor: Steered\. work_off_track 0\.86/);
+  await expect(attempt.getByTestId("supervisor-intervention")).toContainText(/Supervisor: Steered\. First time over threshold: work_off_track 0\.86/);
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("The Supervisor steered");
   // Its Reviewers' Runs are listed with it, each with its verdict.
   await expect(skeletonRuns.getByRole("listitem", { name: /^Attempt 1, \w+ review$/ }).first().getByTestId("run-verdict")).toHaveText(
