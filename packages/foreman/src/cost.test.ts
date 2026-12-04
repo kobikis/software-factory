@@ -116,3 +116,39 @@ describe("Cost rollup", () => {
     expect(order().cost).toEqual({ total: NONE, byRole: [] });
   });
 });
+
+describe("the per-Run budget", () => {
+  it("is given to every Run, so a real runner can stop the agent there itself", async () => {
+    const { latestRun } = await building({ settings: { runBudgetUsd: 4 } });
+
+    expect(latestRun().request).toMatchObject({ ticketId: expect.any(String), budgetUsd: 4 });
+  });
+
+  it("stops a Run whose Cost reaches it, and fails the Run and its Ticket", async () => {
+    const { ports, order, events } = await building({ settings: { runBudgetUsd: 4 } });
+
+    await ports.agentRunner.reportCost("run-4", usd(3.99));
+    expect(ports.agentRunner.state("run-4")).toBe("Running");
+    await ports.agentRunner.reportCost("run-4", usd(4.02));
+
+    expect(ports.agentRunner.state("run-4")).toBe("Stopped");
+    expect(order().runs.find((run) => run.id === "run-4")).toMatchObject({ status: "Failed", cost: usd(4.02) });
+    expect(order().tickets[0]).toMatchObject({ title: "Theme tokens", state: "Failed" });
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "RunFailed", runId: "run-4", reason: "It reached its per-Run budget of $4.00." }),
+    );
+    expect(order().conversation.map((message) => message.text)).toContain(
+      "The FRONTEND Run failed: It reached its per-Run budget of $4.00.",
+    );
+  });
+
+  it("stops a PM Run the same way", async () => {
+    const { ports, startOrder } = await factory({ settings: { runBudgetUsd: 1 } });
+    const { order } = await startOrder();
+
+    await ports.agentRunner.reportCost("run-1", usd(1));
+
+    expect(ports.agentRunner.state("run-1")).toBe("Stopped");
+    expect(order().runs[0]).toMatchObject({ status: "Failed" });
+  });
+});

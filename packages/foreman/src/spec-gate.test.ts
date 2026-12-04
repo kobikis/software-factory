@@ -46,6 +46,8 @@ describe("writing the spec", () => {
         orderId,
         targetRepo: "kobikis/example-app",
         prompt: expect.stringMatching(/^\/mattpocock-skills:to-spec /),
+        model: "claude-opus-5-5",
+        budgetUsd: 5,
       },
     });
     const prompt = ports.agentRunner.runs[1]!.request.prompt;

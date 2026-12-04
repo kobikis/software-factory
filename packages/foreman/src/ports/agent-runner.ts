@@ -23,6 +23,14 @@ export interface RunRequest {
   readonly ticketId?: string;
   /** The Order's Target Repo, as `owner/name`. A real runner works in a clone of it. */
   readonly targetRepo?: string;
+  /** The model to run the agent on, from Settings. A runner without one picks its own default. */
+  readonly model?: string;
+  /**
+   * The Run's budget in estimated dollars, over all its turns. The Foreman
+   * stops the Run once its reported Cost reaches it; a real runner should also
+   * stop the agent there itself, since Cost is often only reported per turn.
+   */
+  readonly budgetUsd?: number;
 }
 
 export interface RunHandle {

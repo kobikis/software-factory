@@ -28,6 +28,8 @@ describe("skills", () => {
       orderId,
       targetRepo: "kobikis/example-app",
       prompt: "/mattpocock-skills:grill-with-docs Add a dark mode toggle",
+      model: "claude-opus-5-5",
+      budgetUsd: 5,
     });
   });
 

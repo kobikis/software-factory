@@ -10,7 +10,7 @@ import type {
 } from "./commands.ts";
 import { CostLedger, costSince, NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import type { ForemanEvent } from "./events.ts";
-import { applySettings, DEFAULT_SETTINGS, type SettingsChange } from "./settings.ts";
+import { applySettings, DEFAULT_SETTINGS, type ModelRole, type SettingsChange } from "./settings.ts";
 import type { InboxItem, InboxResolution } from "./inbox.ts";
 import {
   ORDER_PHASES,
@@ -125,6 +125,11 @@ function specTitle(body: string, order: OrderView): string {
   return /^#\s+(.+?)\s*$/m.exec(body)?.[1] ?? `Spec: ${order.request}`;
 }
 
+/** "$4.00" */
+function dollars(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -213,7 +218,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo },
+        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo, ...runLimits("pm") },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -368,15 +373,31 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
+  /** What the Settings say a new Run of this kind runs on, and may spend. */
+  function runLimits(kind: ModelRole): { model: string; budgetUsd: number } {
+    return { model: settings.models[kind], budgetUsd: settings.runBudgetUsd };
+  }
+
   function costReport(): CostReport {
     return ledger.report(ports.clock.now(), false);
   }
 
-  /** A Run reported its Cost so far: what it added counts toward its Ticket, its Order and the factory's totals. */
+  /**
+   * A Run reported its Cost so far: what it added counts toward its Ticket,
+   * its Order and the factory's totals. A Run that reached its budget stops.
+   */
   async function onRunCost(order: OrderView, run: RunView, cost: Cost): Promise<void> {
     ledger.record(ports.clock.now(), "factory", costSince(run.cost ?? NO_COST, cost));
     const updated = save(withRun(order, run.id, { cost }));
     await emit({ type: "CostUpdated", at: now(), report: costReport(), order: updated, runId: run.id });
+    if (cost.estimatedUsd >= settings.runBudgetUsd) {
+      try {
+        await ports.agentRunner.stopRun(run.id);
+      } catch (error) {
+        console.error(`Foreman could not stop Run ${run.id} at its budget`, error);
+      }
+      await failRun(run.id, `It reached its per-Run budget of ${dollars(settings.runBudgetUsd)}.`);
+    }
   }
 
   /** Marks a Run failed and tells the owner in the Order's conversation. A failed Ticket Run fails its Ticket. */
@@ -503,7 +524,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role, prompt: implementerPrompt(published), orderId: order.id, ticketId: ticket.id, targetRepo: order.targetRepo },
+        {
+          role,
+          prompt: implementerPrompt(published),
+          orderId: order.id,
+          ticketId: ticket.id,
+          targetRepo: order.targetRepo,
+          ...runLimits("implementer"),
+        },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
