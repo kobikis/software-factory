@@ -8,6 +8,7 @@ import {
   mergeGateDeliveredText,
   decisionLabels,
   INBOX_OUTCOME_WORDS,
+  MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
   isAnswerItem,
   isDeliveredItem,
@@ -490,8 +491,8 @@ export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): S
                 type: "radio_buttons" as const,
                 action_id: REJECT_BACK_TO,
                 options: [
-                  option("Building", "Back to Building: your comment becomes Tickets"),
-                  option("Grilling", "Back to Grilling: the spec was wrong"),
+                  option("Building", MERGE_GATE_RETURN_LABELS.Building),
+                  option("Grilling", MERGE_GATE_RETURN_LABELS.Grilling),
                 ],
               },
             },

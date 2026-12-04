@@ -33,6 +33,8 @@ export {
   inboxAge,
   inboxItemSubject,
   INBOX_OUTCOME_WORDS,
+  MERGE_GATE_RETURN_LABELS,
   newestFirst,
+  rejectionPrompt,
   resolutionSummary,
 } from "./inbox-view.ts";

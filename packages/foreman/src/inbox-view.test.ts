@@ -8,7 +8,9 @@ import {
   inboxAge,
   inboxItemSubject,
   INBOX_OUTCOME_WORDS,
+  MERGE_GATE_RETURN_LABELS,
   newestFirst,
+  rejectionPrompt,
   resolutionSummary,
 } from "./inbox-view.ts";
 
@@ -125,20 +127,20 @@ describe("how a resolved item ended", () => {
 
   it("keeps the owner's comment, an answer and where a merge Gate went back to", () => {
     expect(
-      resolutionSummary({ ...capItem, kind: "SpecGate", resolution: { outcome: "Rejected", at: "", from: "slack", comment: "Smaller." } } as InboxItem),
+      resolutionSummary({ ...capItem, kind: "SpecGate", resolution: { outcome: "Rejected", at: "", from: "slack", comment: "Smaller." } } as unknown as InboxItem),
     ).toEqual({ where: "Resolved in Slack", outcome: "Rejected", comment: "Smaller." });
-    expect(resolutionSummary({ ...capItem, kind: "Question", resolution: { outcome: "Answered", at: "", from: "ui", comment: "Yes." } } as InboxItem)).toEqual({
+    expect(resolutionSummary({ ...capItem, kind: "Question", resolution: { outcome: "Answered", at: "", from: "ui", comment: "Yes." } } as unknown as InboxItem)).toEqual({
       where: "Resolved in the UI",
       outcome: "Answered",
       comment: "Yes.",
     });
     expect(
-      resolutionSummary({ ...capItem, kind: "MergeGate", resolution: { outcome: "Rejected", at: "", from: "ui", comment: "No.", backTo: "Grilling" } } as InboxItem),
+      resolutionSummary({ ...capItem, kind: "MergeGate", resolution: { outcome: "Rejected", at: "", from: "ui", comment: "No.", backTo: "Grilling" } } as unknown as InboxItem),
     ).toEqual({ where: "Resolved in the UI", outcome: "Rejected, back to Grilling", comment: "No." });
   });
 
   it("says the factory resolved it, or that it was withdrawn", () => {
-    expect(resolutionSummary({ ...capItem, kind: "PlanLimit", resolution: { outcome: "Approved", at: "" } } as InboxItem)).toEqual({
+    expect(resolutionSummary({ ...capItem, kind: "PlanLimit", resolution: { outcome: "Approved", at: "" } } as unknown as InboxItem)).toEqual({
       where: "Resolved by the factory",
       outcome: "Resumed now",
     });
@@ -159,5 +161,21 @@ describe("how a resolved item ended", () => {
 
   it("is none for an open item", () => {
     expect(resolutionSummary(capItem)).toBeUndefined();
+  });
+});
+
+describe("what a rejection asks the owner", () => {
+  it("asks what should change on a Gate, for a note when taking over a Ticket, and why otherwise", () => {
+    expect(rejectionPrompt("SpecGate")).toBe("What should change?");
+    expect(rejectionPrompt("MergeGate")).toBe("What should change?");
+    expect(rejectionPrompt("FailedTicket")).toBe("A note for the Ticket");
+    expect(rejectionPrompt("OrderCap")).toBe("Why?");
+  });
+
+  it("names where a rejected merge Gate can send the Order", () => {
+    expect(MERGE_GATE_RETURN_LABELS).toEqual({
+      Building: "Back to Building: your comment becomes Tickets",
+      Grilling: "Back to Grilling: the spec was wrong",
+    });
   });
 });

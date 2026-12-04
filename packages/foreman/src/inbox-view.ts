@@ -1,5 +1,13 @@
 import { BRAIN_PATHS } from "./brain.ts";
-import { isDeliveredItem, type ApprovableBrainProposal, type DecisionItemKind, type InboxItem, type MergeGateItem } from "./inbox.ts";
+import {
+  isDeliveredItem,
+  rejectionNeedsComment,
+  type ApprovableBrainProposal,
+  type DecisionItemKind,
+  type InboxItem,
+  type MergeGateItem,
+  type MergeGateReturn,
+} from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { Check } from "./ports/index.ts";
 import { plural } from "./text.ts";
@@ -86,6 +94,22 @@ export function brainChangeDestination(proposal: ApprovableBrainProposal): strin
       return `${proposal.path ?? "CLAUDE.md or AGENTS.md"} in the Target Repo`;
   }
 }
+
+/**
+ * What a Surface asks for when the owner rejects an item: every rejection
+ * takes the owner's words. A Gate asks what should change, taking over a
+ * failed Ticket asks for a note for the Ticket, and any other choice asks why.
+ */
+export function rejectionPrompt(kind: DecisionItemKind): string {
+  if (rejectionNeedsComment(kind)) return "What should change?";
+  return kind === "FailedTicket" ? "A note for the Ticket" : "Why?";
+}
+
+/** Where a rejected merge Gate can send the Order, in the words every Surface shows. */
+export const MERGE_GATE_RETURN_LABELS: Readonly<Record<MergeGateReturn, string>> = {
+  Building: "Back to Building: your comment becomes Tickets",
+  Grilling: "Back to Grilling: the spec was wrong",
+};
 
 /** How each kind of item reads once the owner chose: "Approved", "Continued", … Every Surface uses the same words. */
 export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: string; readonly Rejected: string }>> = {
