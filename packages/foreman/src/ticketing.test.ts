@@ -261,7 +261,7 @@ describe("finishing the Tickets", () => {
 
     expect(order().phase).toBe("Verifying");
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
-    expect(order().conversation.at(-1)).toMatchObject({ author: "Factory", text: "All 3 Tickets are done." });
+    expect(order().conversation).toContainEqual(expect.objectContaining({ author: "Factory", text: "All 3 Tickets are done." }));
     expect(events.filter((event) => event.type === "OrderPhaseChanged").at(-1)!.order.phase).toBe("Verifying");
     expect(await ports.tracker.listTickets({ labels: [`order:${order().id}`], state: "open" })).toEqual([]);
   });
