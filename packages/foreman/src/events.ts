@@ -15,6 +15,7 @@ export type ForemanEvent =
   | RunStarted
   | RunFinished
   | RunFailed
+  | RunProgressed
   | MessagePosted
   | InboxItemOpened
   | InboxItemResolved
@@ -96,6 +97,12 @@ export interface RunFailed extends OrderEvent {
   readonly type: "RunFailed";
   readonly runId: string;
   readonly reason: string;
+}
+
+/** A working Run did something; its view's `activity` ends with it. */
+export interface RunProgressed extends OrderEvent {
+  readonly type: "RunProgressed";
+  readonly runId: string;
 }
 
 /** One of the Order's Tickets moved to a new state, e.g. Ready when its blockers are done. */

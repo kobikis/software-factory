@@ -73,4 +73,11 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 15_000 });
   await expect(page.getByTestId("order-phase")).toHaveText("Verifying");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("All 4 Tickets are done.");
+
+  // The Run drill-down lists each Ticket's attempts with their outcome and activity.
+  const skeletonRuns = page.getByRole("list", { name: /^Runs for Ticket #\d+: Walking skeleton$/ });
+  const attempt = skeletonRuns.getByRole("listitem", { name: "Attempt 1" });
+  await expect(attempt.getByTestId("run-status")).toHaveText("Finished");
+  await attempt.getByText(/^Activity \(1/).click();
+  await expect(attempt.getByRole("list", { name: "Attempt 1 activity" })).toContainText(/Working on Ticket #\d+\./);
 });

@@ -189,7 +189,7 @@ describe("dispatching the Frontier", () => {
     expect(states()).toEqual(["Running", "Done", "Running", "Running", "Ready"]);
 
     await ports.agentRunner.fail("run-4", "Out of ideas.");
-    expect(states()).toEqual(["Failed", "Done", "Running", "Running", "Running"]);
+    expect(states()).toEqual(["Retrying", "Done", "Running", "Running", "Running"]);
   });
 
   it("takes the limit from the Foreman's options", async () => {
@@ -227,7 +227,7 @@ describe("dispatching the Frontier", () => {
 });
 
 describe("one Implementer per Ticket", () => {
-  it("never starts a second Run for a Ticket, whether its Run is working, failed or done", async () => {
+  it("never starts a second Run for a Ticket while its Run is working or done, nor a failed one's retry before its backoff", async () => {
     const { ports, order } = await orderBuilding(independent(3));
 
     await ports.agentRunner.fail("run-4", "Broke the build.");
@@ -235,10 +235,10 @@ describe("one Implementer per Ticket", () => {
 
     const ticketRuns = ports.agentRunner.runs.filter((run) => run.request.ticketId !== undefined);
     expect(ticketRuns.map((run) => run.request.ticketId)).toEqual(order().tickets.map((ticket) => ticket.id));
-    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Failed", "Done", "Running"]);
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Retrying", "Done", "Running"]);
     expect(order().conversation.at(-1)).toMatchObject({
       author: "Factory",
-      text: "The BACKEND Run failed: Broke the build.",
+      text: `The BACKEND Run failed: Broke the build. Retrying Ticket #${order().tickets[0]!.id} in 1 minute (attempt 2 of 3).`,
     });
   });
 

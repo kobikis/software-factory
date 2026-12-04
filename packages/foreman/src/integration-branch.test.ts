@@ -118,7 +118,8 @@ describe("the Order's Integration Branch", () => {
     const reason = `Its branch ${persist.branch} conflicts with the Integration Branch ${order().integrationBranch} in src/theme.ts.`;
     expect(events.find((event) => event.type === "RunFailed" && event.runId === persist.runId)).toMatchObject({ reason });
     expect(order().runs.find((run) => run.id === persist.runId)?.status).toBe("Failed");
-    expect(ticket("Persist the choice")).toMatchObject({ state: "Failed" });
+    // A failed attempt like any other: the Ticket is retried from the Integration Branch as it now stands.
+    expect(ticket("Persist the choice")).toMatchObject({ state: "Retrying" });
     expect(ticket("Persist the choice").commits).toBeUndefined();
     expect(order().conversation.at(-1)?.text).toContain(reason);
     expect(await ports.repo.log(TARGET_REPO, order().integrationBranch!)).toEqual(before);
@@ -132,7 +133,7 @@ describe("the Order's Integration Branch", () => {
 
     await ports.agentRunner.finish(runId, "", { branch: "factory/gone", commits: ["abc"] });
 
-    expect(ticket("Theme tokens").state).toBe("Failed");
+    expect(ticket("Theme tokens").state).toBe("Retrying");
     expect(order().conversation.at(-1)?.text).toMatch(/Couldn't merge factory\/gone into the Integration Branch: .*factory\/gone/);
   });
 

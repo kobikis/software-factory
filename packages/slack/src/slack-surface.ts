@@ -150,6 +150,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "RunStarted":
       case "RunFinished":
       case "RunFailed":
+      case "RunProgressed":
       case "TicketStateChanged":
       case "CostUpdated":
       case "OrderCapChanged":
@@ -284,12 +285,13 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       };
       if (click.actionId === REJECT_ACTION) {
         const item = foreman.inbox().find((candidate) => candidate.id === click.value);
-        // A rejected spec, Onboarding or Brain change asks for a comment; Stop on a cap pause acts straight away.
-        if (item && !rejectionNeedsComment(item.kind)) {
+        // A rejected spec, Onboarding or Brain change asks for a comment, and taking over a failed Ticket for an
+        // optional note; Stop on a cap pause acts straight away.
+        if (item && item.kind !== "FailedTicket" && !rejectionNeedsComment(item.kind)) {
           await decide("reject", click.value, click);
           return;
         }
-        await slack.openModal({ triggerId: click.triggerId, view: rejectModal(context) });
+        await slack.openModal({ triggerId: click.triggerId, view: rejectModal(context, item?.kind) });
       }
       if (click.actionId === ANSWER_ACTION) {
         await slack.openModal({ triggerId: click.triggerId, view: answerModal(context) });
