@@ -67,7 +67,7 @@ To reach the UI from your phone, use `tailscale serve --bg 3000` (tailnet only).
 ### Before you rely on it
 
 - **Untested against real services.** The default tests use fakes. Real Docker, Claude Code and GitHub have only opt-in contract tests (listed under "Development" and "Real agent runner"). Expect rough edges on the first real Orders.
-- **Settings for testing and Slack.** `make check` runs everything a change must pass. `make e2e E2E_PORT=3300` picks another port if 3100 is taken. `make real` and the service both read `~/.config/software-factory/env`. `make dev` ignores it and always uses canned agents.
+- **Tests and the env file.** `make check` runs everything a change must pass. `make e2e E2E_PORT=3300` picks another port if 3100 is taken. `make real` and the service both read `~/.config/software-factory/env`. `make dev` ignores it and uses canned agents (unless your shell exports `FACTORY_AGENT_RUNNER`).
 
 ## Development
 
