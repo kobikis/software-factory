@@ -9,6 +9,9 @@ import {
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
+  ASSISTANT_WORKING,
+  renderAssistantRefusal,
+  renderAssistantTaskEnded,
   ANSWER_ACTION,
   answerModal,
   type AnswerContext,
@@ -100,6 +103,8 @@ const MENTION = /<@[A-Z0-9]+>/g;
 const TARGET_REPO = /(?:^|\s)repo:(\S+)/i;
 const STATUS = /^\s*status\??\s*$/i;
 const ABANDON = /^\s*abandon\s*$/i;
+/** A mention that starts with `ask` is an Assistant Task. */
+const ASK = /^\s*ask\b\s*/i;
 
 export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurfaceOptions): SlackSurface {
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
@@ -146,6 +151,16 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "MessagePosted":
         await postToThread(event.order, event.message);
         return;
+      case "AssistantTaskStarted":
+      case "AssistantTaskFinished":
+      case "AssistantTaskFailed": {
+        // Only Tasks asked in Slack are answered there; the UI's Assistant chat shows them all.
+        const { task } = event;
+        if (!task.slackThread) return;
+        const text = event.type === "AssistantTaskStarted" ? ASSISTANT_WORKING : renderAssistantTaskEnded(task);
+        await slack.postMessage({ ...task.slackThread, text });
+        return;
+      }
       case "OrderPhaseChanged":
       case "RunStarted":
       case "RunFinished":
@@ -220,6 +235,16 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       const text = unescapeMrkdwn(event.text.replace(MENTION, " "));
       if (STATUS.test(text)) {
         await slack.postMessage({ channel: event.channel, threadTs, text: renderStatus(foreman.status()) });
+        return;
+      }
+      if (ASK.test(text)) {
+        const result = await foreman.execute({
+          type: "StartAssistantTask",
+          text: text.replace(ASK, "").trim(),
+          from: "slack",
+          slackThread: { channel: event.channel, threadTs },
+        });
+        if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderAssistantRefusal(result.error) });
         return;
       }
       if (ABANDON.test(text)) {

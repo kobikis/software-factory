@@ -1,4 +1,5 @@
 import {
+  type AssistantTaskView,
   INBOX_DECISION_LABELS,
   rejectionNeedsComment,
   type ConversationMessage,
@@ -53,6 +54,19 @@ export function renderAnswerRefusal(error: string): string {
 
 export function renderAbandonRefusal(error: string): string {
   return `Couldn't abandon: ${escapeMrkdwn(error)}`;
+}
+
+export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
+
+export function renderAssistantRefusal(error: string): string {
+  return `Couldn't ask the Assistant: ${escapeMrkdwn(error)}\nMention me with \`ask\` and what you want to know.`;
+}
+
+/** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
+export function renderAssistantTaskEnded(task: AssistantTaskView): string {
+  if (task.status === "Failed") return `The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`;
+  const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
+  return task.cost ? `${answer}\n_Cost: $${task.cost.estimatedUsd.toFixed(2)}_` : answer;
 }
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";
