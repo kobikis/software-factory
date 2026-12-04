@@ -13,10 +13,12 @@ import {
   type RunHandle,
   type RunRequest,
   type StateStore,
+  type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
 import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
+import { WorkLog } from "./work-log.ts";
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
 export const DEFAULT_MODELS: Readonly<Record<string, string>> = {
@@ -80,6 +82,10 @@ interface Run {
   controller?: AbortController;
   /** Events reach the Foreman one at a time, in order. */
   reports: Promise<void>;
+  /** Set while the Supervisor interrupts the Run's turn: what happens once it has ended. */
+  interruption?: { readonly kind: "steer"; readonly guidance: string } | { readonly kind: "hold" };
+  /** What it said and saw lately, for the Supervisor. Not kept across a restart. */
+  work?: WorkLog;
 }
 
 /**
@@ -218,6 +224,47 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (waiting) this.#save();
   }
 
+  /**
+   * The Supervisor's steer: the turn at work is aborted, as stopping would,
+   * and once it has ended the same session is resumed with `guidance`, as an
+   * owner's reply would be. The interrupted turn reports its Cost, never an
+   * outcome.
+   */
+  async steerRun(runId: string, guidance: string): Promise<void> {
+    this.#interrupt(runId, { kind: "steer", guidance });
+  }
+
+  /** The Supervisor's Question: the turn at work is aborted and the Run's session waits for the owner's answer. */
+  async holdRun(runId: string): Promise<void> {
+    this.#interrupt(runId, { kind: "hold" });
+  }
+
+  #interrupt(runId: string, interruption: NonNullable<Run["interruption"]>): void {
+    const run = this.#require(runId);
+    if (run.state !== "Running") throw new Error(`Run ${runId} is ${run.state}, not working`);
+    if (run.interruption !== undefined) throw new Error(`Run ${runId} is already being interrupted`);
+    run.interruption = interruption;
+    run.controller?.abort(new Error(`Run ${runId} was interrupted by the Supervisor`));
+  }
+
+  async workInProgress(runId: string): Promise<WorkInProgress> {
+    const run = this.#require(runId);
+    let branch = {};
+    try {
+      branch =
+        (await this.#sandbox.inspect?.({
+          targetRepo: run.request.targetRepo,
+          branch: run.branch,
+          ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
+        })) ?? {};
+    } catch (error) {
+      console.error(`The agent runner could not read Run ${runId}'s work so far`, error);
+    }
+    const tail = run.work?.tail;
+    const testOutput = run.work?.testOutput;
+    return { ...branch, ...(tail !== undefined && { outputTail: tail }), ...(testOutput !== undefined && { testOutput }) };
+  }
+
   /** Starts one agent turn in the background; the Run reports how it went. */
   #turn(run: Run, prompt: string, resumeSession?: string, turnSecrets?: Readonly<Record<string, string>>): void {
     const env = { ...run.request.secrets, ...turnSecrets };
@@ -272,6 +319,13 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (sessionId !== undefined) run.sessionId = sessionId;
     if (result) run.commits = [...run.commits, ...result.commits.filter((sha) => !run.commits.includes(sha))];
     this.#account(run, transcript);
+
+    const interruption = run.interruption;
+    if (interruption !== undefined) {
+      delete run.interruption;
+      this.#afterInterruption(run, interruption);
+      return;
+    }
 
     if (prompt.startsWith(`/${SKILLS_PLUGIN}:`) && transcript.plugins && !transcript.plugins.some(isSkillsPlugin)) {
       this.#end(run, "Failed", {
@@ -372,9 +426,30 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
   }
 
+  /** The Supervisor's interruption ended the turn: the same session goes on with its guidance, or waits for the owner. */
+  #afterInterruption(run: Run, interruption: NonNullable<Run["interruption"]>): void {
+    if (run.sessionId === undefined) {
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: "The Supervisor interrupted the agent's turn, but its session was not captured, so it could not be resumed.",
+      });
+      return;
+    }
+    if (interruption.kind === "steer") {
+      this.#turn(run, interruption.guidance, run.sessionId);
+      return;
+    }
+    // The Foreman already holds the Supervisor's Question for it; there is nothing to report.
+    run.state = "WaitingOnOwner";
+    delete run.controller;
+    this.#save();
+  }
+
   #onStreamEvent(run: Run, transcript: Transcript, event: AgentStreamEvent): void {
     if (event.type === "raw") {
       transcript.read(event.line);
+      (run.work ??= new WorkLog()).read(event.line);
       return;
     }
     if (run.state !== "Running") return;

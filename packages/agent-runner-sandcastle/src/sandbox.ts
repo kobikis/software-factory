@@ -6,6 +6,18 @@
 export interface Sandbox {
   /** Resolves when the agent process exits; rejects when Sandcastle fails the invocation. */
   invoke(invocation: SandboxInvocation): Promise<SandboxResult>;
+  /**
+   * What a Run's branch has changed so far against `baseBranch`, committed or
+   * not, for the Supervisor: read on the host, changing nothing. Without it,
+   * the runner reports no changed files or diff.
+   */
+  inspect?(work: { readonly targetRepo: string; readonly branch: string; readonly baseBranch?: string }): Promise<BranchWork>;
+}
+
+/** A Run's branch's changes so far. */
+export interface BranchWork {
+  readonly changedFiles?: readonly string[];
+  readonly diff?: string;
 }
 
 export interface SandboxInvocation {

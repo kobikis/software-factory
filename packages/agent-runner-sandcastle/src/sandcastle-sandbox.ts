@@ -13,7 +13,7 @@ import {
 } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { EVIDENCE_DIR_VAR } from "@software-factory/foreman";
-import type { Sandbox, SandboxInvocation } from "./sandbox.ts";
+import type { BranchWork, Sandbox, SandboxInvocation } from "./sandbox.ts";
 
 export interface SandcastleSandboxOptions {
   /** The host clone of a Target Repo (`owner/name`). Sandcastle makes each Run's worktree from it. */
@@ -38,6 +38,43 @@ export interface SandcastleSandboxOptions {
   readonly docker?: (options: DockerOptions) => SandboxProvider;
   /** The files these commits changed in the host clone at `cwd`. Default: `git diff-tree` per commit. */
   readonly changedFiles?: (cwd: string, commits: readonly string[]) => Promise<readonly string[]>;
+  /** Runs read-only git in a host folder and returns its stdout; tests stand in a scripted one. */
+  readonly git?: (cwd: string, args: readonly string[]) => Promise<string>;
+}
+
+/** The most of a Run's diff the Supervisor is ever handed; its own budget trims it further. */
+export const MAX_INSPECTED_DIFF = 200_000;
+
+async function hostGit(cwd: string, args: readonly string[]): Promise<string> {
+  const { stdout } = await promisify(execFile)("git", [...args], { cwd, maxBuffer: 8 * MAX_INSPECTED_DIFF });
+  return stdout;
+}
+
+/**
+ * A Run's branch's changes against its base, committed or not: read in the
+ * branch's Sandcastle worktree if it has one, else from the branch itself.
+ */
+export async function inspectBranch(
+  git: (cwd: string, args: readonly string[]) => Promise<string>,
+  cwd: string,
+  work: { readonly branch: string; readonly baseBranch?: string },
+): Promise<BranchWork> {
+  if (work.baseBranch === undefined) return {};
+  const worktrees = await git(cwd, ["worktree", "list", "--porcelain"]);
+  const worktree = worktrees
+    .split("\n\n")
+    .map((block) => ({ path: /^worktree (.+)$/m.exec(block)?.[1], branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] }))
+    .find((candidate) => candidate.branch === work.branch)?.path;
+  // In the worktree, the diff against the base covers uncommitted work too; without one, only the branch's commits.
+  const range = worktree === undefined ? [`${work.baseBranch}...${work.branch}`] : [work.baseBranch];
+  const where = worktree ?? cwd;
+  const [names, untracked, diff] = await Promise.all([
+    git(where, ["diff", "--name-only", ...range]),
+    worktree === undefined ? Promise.resolve("") : git(where, ["ls-files", "--others", "--exclude-standard"]),
+    git(where, ["diff", ...range]),
+  ]);
+  const changedFiles = [...new Set([...names.split("\n"), ...untracked.split("\n")].filter((path) => path !== ""))];
+  return { changedFiles, diff: diff.length > MAX_INSPECTED_DIFF ? diff.slice(0, MAX_INSPECTED_DIFF) : diff };
 }
 
 /** Every file the commits changed, by asking git in the host clone. */
@@ -106,6 +143,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         // Nothing of the turn's secrets stays on disk, production credentials least of all.
         if (secretsFolder !== undefined) await rm(secretsFolder, { recursive: true, force: true });
       }
+    },
+    async inspect(work) {
+      return inspectBranch(options.git ?? hostGit, await options.repoDir(work.targetRepo), work);
     },
   };
 
