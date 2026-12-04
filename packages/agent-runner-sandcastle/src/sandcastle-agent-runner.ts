@@ -279,7 +279,7 @@ export class SandcastleAgentRunner implements AgentRunner {
    * lands on the branch under test.
    */
   async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
-    const play = async (): Promise<TestRunResult> => {
+    const runInSandbox = async (): Promise<TestRunResult> => {
       if (this.#sandbox.runCommand === undefined) return { outcome: "failed", error: "This sandbox can't run tests." };
       try {
         const ran = await this.#sandbox.runCommand({
@@ -297,7 +297,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         return error instanceof SandboxSetupFailed ? { ...failed, setup: true } : failed;
       }
     };
-    play()
+    runInSandbox()
       .then(onResult)
       .catch((error: unknown) => console.error(`The tests of ${request.targetRepo} could not report`, error));
   }

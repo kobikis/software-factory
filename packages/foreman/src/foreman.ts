@@ -49,7 +49,9 @@ import { createPauses } from "./pauses.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import {
+  latestAttempt,
   ORDER_PHASES,
+  withRun,
   type ConversationMessage,
   type FactoryStatus,
   type OrderView,
@@ -400,10 +402,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return rolledUp;
   }
 
-  function withRun(order: OrderView, runId: string, change: Partial<RunView>): OrderView {
-    return { ...order, runs: order.runs.map((run) => (run.id === runId ? { ...run, ...change } : run)) };
-  }
-
   /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
   async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
     const started = await startPhaseRun(order, "pm", prompt);
@@ -549,7 +547,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     async startRun(order, request, view) {
       // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
       // Ticket's current attempt.
-      const attempt = request.ticketId === undefined ? undefined : attemptOf(order, request.ticketId);
+      const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
       // Another Implementer pass gets the dev secrets and the finish check like the first; a read-only Reviewer neither.
       const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
       const finishCheck = request.readOnly === true ? undefined : await finishChecks.plan(order);
@@ -1013,12 +1011,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * MAX_ATTEMPTS attempts; then the Ticket fails, is labelled
    * ready-for-human and goes to the Inbox. `retry: false` hands a failed
    * Ticket straight to the owner, for a failure a retry can't fix, such as the
-   * owner denying the Run real credentials.
+   * owner denying the Run real credentials, saying why in `options.reason`.
    */
   async function failRun(
     runId: string,
     reason: string,
-    options: { readonly retry?: boolean; readonly why?: string } = {},
+    options: { readonly retry?: boolean; readonly reason?: string } = {},
   ): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
@@ -1038,7 +1036,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await endReview(order.id, ticket.id);
     const failures = (ticket.failures ?? 0) + 1;
     if (options.retry === false) {
-      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} ${options.why ?? "isn't retried"}, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} ${options.reason ?? "isn't retried"}, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
       const posted = await post(orders.get(order.id)!, { author: "Factory", text });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
     } else if (failures < MAX_ATTEMPTS) {
@@ -1312,7 +1310,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const role = ticket.roles[0] ?? "implementer";
     const secrets = await runSecrets.devValues(order);
     const finishCheck = await finishChecks.plan(order);
-    const attempt = nextAttempt(orders.get(order.id)!, ticket.id, attemptOf(orders.get(order.id)!, ticket.id));
+    const attempt = nextAttempt(orders.get(order.id)!, ticket.id);
     const { editablePaths } = implementerPermissions(ticket.roles);
     const started = await launchRun(
       orders.get(order.id)!,
@@ -1334,15 +1332,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await changeTicket(started, ticket.id, { state: "Running", runId });
     await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
     return true;
-  }
-
-  /**
-   * The Ticket's latest attempt, 0 before its first. An attempt is a fresh
-   * Implementer Run with every Reviewer Run and later Implementer pass of its
-   * review rounds; they all carry its number.
-   */
-  function attemptOf(order: OrderView, ticketId: string): number {
-    return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
   }
 
   /** The Order's Integration Branch, created before its first Ticket Run. Undefined if it can't be created. */

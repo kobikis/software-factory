@@ -1,5 +1,5 @@
 import type { ForemanContext } from "./context.ts";
-import type { OrderView, RunView, TicketView } from "./orders.ts";
+import { latestAttempt, withRun, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { duration } from "./retries.ts";
 import type { Clock } from "./ports/index.ts";
 
@@ -30,8 +30,8 @@ export const MAX_SETUP_FAILURES = 3;
 export interface SetupFailuresDeps extends Pick<ForemanContext, "now" | "order" | "save" | "serially" | "emit" | "post"> {
   readonly clock: Clock;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
-  /** Fails the Run as any failure would, or hands its Ticket straight to the owner with `retry: false`, saying `why`. */
-  readonly failRun: (runId: string, reason: string, options?: { readonly retry?: false; readonly why?: string }) => Promise<void>;
+  /** Fails the Run as any failure would, or hands its Ticket straight to the owner with `retry: false`, saying why it isn't retried in `options.reason`. */
+  readonly failRun: (runId: string, reason: string, options?: { readonly retry?: false; readonly reason?: string }) => Promise<void>;
   /** The Ticket's attempt is over: its review is forgotten. */
   readonly endReview: (orderId: string, ticketId: string) => Promise<void>;
   /** A Retrying Ticket's backoff is over: it is Ready again. */
@@ -47,9 +47,10 @@ export interface SetupFailuresDeps extends Pick<ForemanContext, "now" | "order" 
  * The attempt a Ticket's next Implementer Run is: the same as its latest
  * Implementer Run's if that one failed during setup, else the next one.
  */
-export function nextAttempt(order: OrderView, ticketId: string, latestAttempt: number): number {
+export function nextAttempt(order: OrderView, ticketId: string): number {
   const latest = order.runs.filter((run) => run.ticketId === ticketId && run.reviewer !== true).at(-1);
-  return latest?.status === "SetupFailed" ? latestAttempt : latestAttempt + 1;
+  const attempt = latestAttempt(order, ticketId);
+  return latest?.status === "SetupFailed" ? attempt : attempt + 1;
 }
 
 /** Whether `candidate` takes turns in the same Run slot as `run`: its Ticket's Implementer Runs, or the Ticket's Reviewers of its Role. */
@@ -78,16 +79,11 @@ export function createSetupFailures(deps: SetupFailuresDeps) {
       const ticket = order.tickets.find((candidate) => candidate.id === run.ticketId);
       const setupFailures = setupFailuresBefore(order, run) + 1;
       if (setupFailures >= MAX_SETUP_FAILURES) {
-        if (ticket) await deps.failRun(run.id, reason, { retry: false, why: `failed sandbox setup ${setupFailures} times in a row` });
+        if (ticket) await deps.failRun(run.id, reason, { retry: false, reason: `failed sandbox setup ${setupFailures} times in a row` });
         else await deps.failRun(run.id, reason);
         return;
       }
-      const failed = deps.save({
-        ...order,
-        runs: order.runs.map((candidate) =>
-          candidate.id === run.id ? { ...candidate, status: "SetupFailed", failure: reason } : candidate,
-        ),
-      });
+      const failed = deps.save(withRun(order, run.id, { status: "SetupFailed", failure: reason }));
       await deps.emit({
         type: "RunFailed",
         at: deps.now(),

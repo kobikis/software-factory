@@ -473,7 +473,8 @@ export function createMergeGate(deps: MergeGateDeps) {
       .orders()
       .filter((other) => other.id !== merged.id && other.targetRepo === merged.targetRepo && other.phase === "MergeGate");
     for (const other of waiting) {
-      for (const item of deps.inbox().filter((candidate) => candidate.kind === "MergeGate" && candidate.orderId === other.id)) {
+      const item = openItemOf(other.id);
+      if (item) {
         await deps.closeInboxItem(item, {
           outcome: "Withdrawn",
           ...(from && { from }),

@@ -375,3 +375,17 @@ export interface SlackThread {
   readonly channel: string;
   readonly threadTs: string;
 }
+
+/** The Order with one of its Runs changed. */
+export function withRun(order: OrderView, runId: string, change: Partial<RunView>): OrderView {
+  return { ...order, runs: order.runs.map((run) => (run.id === runId ? { ...run, ...change } : run)) };
+}
+
+/**
+ * The Ticket's latest attempt, 0 before its first. An attempt is a fresh
+ * Implementer Run with every Reviewer Run and later Implementer pass of its
+ * review rounds; they all carry its number.
+ */
+export function latestAttempt(order: OrderView, ticketId: string): number {
+  return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
+}

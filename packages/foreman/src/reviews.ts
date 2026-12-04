@@ -148,27 +148,22 @@ export function createReviews(deps: ReviewsDeps) {
     if (reviewing.get(key(orderId, ticketId)) !== implementerRunId) return;
     const order = deps.order(orderId);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const review: Review = { round, implementerRunId, branch, summary, reviewerRunIds: [] };
     const reviewerRunIds: string[] = [];
     for (const role of ticket.roles) {
-      const runId = await startReviewer(orderId, role, tracked, implementerRunId, branch, summary);
+      const runId = await startReviewer(orderId, role, tracked, review);
       if (runId === undefined) {
         await failAttempt(deps.order(order.id), ticketId, implementerRunId, `Couldn't start the ${role} Reviewer of Ticket #${ticketId}.`);
         return;
       }
       reviewerRunIds.push(runId);
     }
-    reviews.set(key(order.id, ticketId), { round, implementerRunId, branch, summary, reviewerRunIds });
+    reviews.set(key(order.id, ticketId), { ...review, reviewerRunIds });
   }
 
-  /** One Role's Reviewer of the Implementer's work starts. Returns its Run's id, or undefined if it couldn't start. */
-  function startReviewer(
-    orderId: string,
-    role: string,
-    tracked: Ticket,
-    implementerRunId: string,
-    branch: string | undefined,
-    summary: string,
-  ): Promise<string | undefined> {
+  /** One Role's Reviewer of the review's work starts. Returns its Run's id, or undefined if it couldn't start. */
+  function startReviewer(orderId: string, role: string, tracked: Ticket, review: Review): Promise<string | undefined> {
+    const { implementerRunId, branch, summary } = review;
     const order = deps.order(orderId);
     return deps.startRun(
       order,
@@ -291,7 +286,7 @@ export function createReviews(deps: ReviewsDeps) {
         const role = deps.order(orderId).runs.find((run) => run.id === failedRunId)!.role;
         const tracked = await published(deps.order(orderId), ticketId);
         const runId =
-          tracked && (await startReviewer(orderId, role, tracked, review.implementerRunId, review.branch, review.summary));
+          tracked && (await startReviewer(orderId, role, tracked, review));
         if (!runId) {
           await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${role} Reviewer of Ticket #${ticketId} again.`);
           return;
