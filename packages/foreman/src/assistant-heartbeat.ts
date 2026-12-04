@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ForemanEvent } from "./events.ts";
 import type { AssistantHeartbeatReport, AssistantPort, Clock, Timer } from "./ports/index.ts";
+import { errorText } from "./text.ts";
 
 /**
  * When the Assistant checks in: every `everyMinutes`, and for the digest at
@@ -63,10 +64,6 @@ export interface AssistantHeartbeatHost {
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
   serially(task: () => Promise<void>): Promise<void>;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**

@@ -5,8 +5,9 @@ import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./h
 import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
-import type { BrainStore, Cost, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
+import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
 import { skillPrompt } from "./skills.ts";
+import { errorText, plural, usd } from "./text.ts";
 
 /** The Role a Retro Run applies. It runs on the PM's model. */
 export const RETRO_ROLE = "retro";
@@ -27,25 +28,13 @@ export interface RetroDeps extends Pick<ForemanContext, "now" | "save" | "emit" 
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function usd(cost: Cost | undefined): string {
-  return `$${(cost?.estimatedUsd ?? 0).toFixed(2)}`;
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 /** The Run as one line of the record: who, on what, how it ended, and what it cost. */
 function runLine(run: RunView): string {
   const who = `${run.role.toUpperCase()}${run.reviewer ? " Reviewer" : ""}`;
   const on = run.ticketId === undefined ? "" : ` on #${run.ticketId}${run.attempt !== undefined ? ` (attempt ${run.attempt})` : ""}`;
   const verdict = run.verdict === undefined ? "" : `, ${run.verdict === "Passed" ? "passed" : "requested changes"}`;
   const failure = run.failure === undefined ? "" : `: ${run.failure}`;
-  return `- ${run.id} ${who}${on}: ${run.status}${verdict}${failure} (${usd(run.cost)})`;
+  return `- ${run.id} ${who}${on}: ${run.status}${verdict}${failure} (${usd(run.cost?.estimatedUsd ?? 0)})`;
 }
 
 /** The Order's Tickets, one line each. */
@@ -58,7 +47,7 @@ function ticketLines(order: OrderView): string[] {
       plural(attempts, "Implementer Run"),
       plural(ticket.commits?.length ?? 0, "commit"),
       ...(ticket.fixesVerifyingRound !== undefined ? [`fixes Verifying round ${ticket.fixesVerifyingRound}`] : []),
-      usd(ticket.cost),
+      usd(ticket.cost?.estimatedUsd ?? 0),
     ];
     return `- #${ticket.id} ${ticket.title} (${ticket.roles.join(", ")}): ${parts.join(", ")}`;
   });
@@ -67,8 +56,8 @@ function ticketLines(order: OrderView): string[] {
 function costLines(order: OrderView): string[] {
   const { total, byRole } = order.cost;
   return [
-    `- Total: ${usd(total)} estimated (${total.inputTokens} input tokens, ${total.outputTokens} output tokens)`,
-    ...byRole.map(({ role, cost }) => `- ${role.toUpperCase()}: ${usd(cost)}`),
+    `- Total: ${usd(total.estimatedUsd)} estimated (${total.inputTokens} input tokens, ${total.outputTokens} output tokens)`,
+    ...byRole.map(({ role, cost }) => `- ${role.toUpperCase()}: ${usd(cost?.estimatedUsd ?? 0)}`),
   ];
 }
 

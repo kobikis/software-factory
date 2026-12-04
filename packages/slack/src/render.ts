@@ -176,10 +176,6 @@ function section(text: string): SlackBlock {
   return { type: "section", text: { type: "mrkdwn", text } };
 }
 
-/** "$4.00" */
-function dollars(amount: number): string {
-  return `$${amount.toFixed(2)}`;
-}
 
 /** The headline every Slack message about an Inbox item starts with. */
 function inboxHeadline(item: InboxItem): string {
@@ -226,9 +222,9 @@ function inboxDetail(item: InboxItem): string {
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
     case "OrderCap":
-      return `Spent ${dollars(item.spentUsd)} of its ${dollars(item.capUsd)} cap.`;
+      return `Spent ${usd(item.spentUsd)} of its ${usd(item.capUsd)} cap.`;
     case "MonthlyCeiling":
-      return `Spent ${dollars(item.spentUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
+      return `Spent ${usd(item.spentUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
     case "PlanLimit":
       return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.`;
     case "Question":
@@ -311,7 +307,7 @@ function mergeGateDetail(item: MergeGateItem): string {
         `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}${evidenceCount(result.files)}`,
     ),
     ...(hasEvidenceFiles(holdout) ? ["Evidence files open from the merge Gate in the factory's Inbox."] : []),
-    `*Cost:* ${dollars(cost.estimatedUsd)} estimated.`,
+    `*Cost:* ${usd(cost.estimatedUsd)} estimated.`,
   ].join("\n");
 }
 

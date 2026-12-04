@@ -29,7 +29,7 @@ export { MAX_ATTEMPTS, READY_FOR_HUMAN, STALL_TIMEOUT_MS } from "./retries.ts";
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
-export { tokenBreakdown, tokenCount, usd } from "./text.ts";
+export { errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 export { eventRecord } from "./ports/event-log.ts";
 export {

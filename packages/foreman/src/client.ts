@@ -14,4 +14,4 @@ export {
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
-export { tokenBreakdown, tokenCount, usd } from "./text.ts";
+export { errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";

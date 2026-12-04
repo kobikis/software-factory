@@ -5,6 +5,7 @@ import { MERGE_GATE_RETURNS, type MergeGateItem } from "./inbox.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
 import type { Check, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
+import { errorText, plural, usd } from "./text.ts";
 
 /** What the merge Gate needs from the Foreman it runs in. */
 export interface MergeGateDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
@@ -33,14 +34,6 @@ export const CHECKS_TIMEOUT_MS = 60 * 60_000;
 
 /** The title of the Ticket filed when main conflicts with the Integration Branch. */
 export const MERGE_MAIN_TITLE = "Merge main into the Integration Branch";
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
 
 /** What the Order merges as: its spec's title, or else its request. */
 function titleOf(order: OrderView): string {
@@ -75,7 +68,7 @@ function pullRequestBody(order: OrderView): string {
     `${passed} of ${scenarioCount} Holdout Scenarios pass.`,
     "",
     "## Cost",
-    `$${order.cost.total.estimatedUsd.toFixed(2)} estimated.`,
+    `${usd(order.cost.total.estimatedUsd)} estimated.`,
     "",
     "Opened by the Software Factory at the Order's merge Gate. Only the owner merges it.",
   ].join("\n");

@@ -4,6 +4,7 @@ import type { OwnerResolution, SpecGateItem } from "./inbox.ts";
 import type { OrderView, SpecView } from "./orders.ts";
 import { READY_FOR_AGENT } from "./foreman.ts";
 import type { Tracker } from "./ports/index.ts";
+import { errorText } from "./text.ts";
 
 export interface SpecGateDeps extends ForemanContext {
   order(orderId: string): OrderView;
@@ -27,10 +28,6 @@ export interface SpecGate {
 /** A spec's title is its first heading, or else the Order's request. */
 export function specTitle(body: string, order: OrderView): string {
   return /^#\s+(.+?)\s*$/m.exec(body)?.[1] ?? `Spec: ${order.request}`;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** The spec Gate: the spec waits on the tracker, labelled ready-for-agent, for the owner's approval. */

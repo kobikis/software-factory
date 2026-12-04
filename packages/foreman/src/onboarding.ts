@@ -4,6 +4,7 @@ import type { OnboardingItem, OwnerResolution } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { BrainPage, ForemanPorts, RepoPullRequest, RunEvent } from "./ports/index.ts";
 import { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
+import { errorText } from "./text.ts";
 
 /** The Role an Onboarding Run applies: the sandbox image and the Run Recipe are devops work. */
 export const ONBOARDING_ROLE = "devops";
@@ -191,10 +192,6 @@ function pullRequestBody(targetRepo: string, summary: string): string {
     `- Run Recipe: \`${ONBOARDING_FILES.runRecipe}\``,
     ...(summary === "" ? [] : ["", "## What the Onboarding Run says", "", summary]),
   ].join("\n");
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** What the Onboarding needs from the Foreman. Everything it changes goes through these. */

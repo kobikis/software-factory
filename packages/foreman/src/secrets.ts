@@ -3,6 +3,7 @@ import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { ConversationMessage, OrderView, RunView, Surface } from "./orders.ts";
 import type { ForemanPorts, RunEvent } from "./ports/index.ts";
 import { requiredSecrets } from "./run-recipe.ts";
+import { errorText } from "./text.ts";
 
 /** The one Role whose Runs may ask for real credentials (ADR-0007). */
 export const CREDENTIALS_ROLE = "devops";
@@ -39,10 +40,6 @@ export interface RunSecrets {
   requested(order: OrderView, run: RunView, event: Extract<RunEvent, { type: "RunRequestedCredentials" }>): Promise<void>;
   /** The owner's decision on a credential request. */
   resolve(item: CredentialRequestItem, decision: { approve: boolean; from: Surface; comment: string }): Promise<{ error?: string }>;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function listed(names: readonly string[]): string {

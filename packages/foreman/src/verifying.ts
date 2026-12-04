@@ -24,6 +24,7 @@ import { evidenceByScenario } from "./evidence.ts";
 import type { EvidenceFile, ForemanPorts, RunRequest } from "./ports/index.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
+import { errorText, plural } from "./text.ts";
 
 /** What the Verifying loop needs from the Foreman it runs in. */
 export interface VerifyingDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem"> {
@@ -50,20 +51,12 @@ export interface VerifyingDeps extends Pick<ForemanContext, "now" | "save" | "em
 /** After this many failed Verifying rounds in a row, the Order waits for the owner instead of building again. */
 export const MAX_VERIFYING_ROUNDS = 3;
 
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 /** A failed boot verdict, with a fix title saying what is wrong if the Verifier gave none. */
 function withBootFixTitle(boot: ScenarioVerdict): ScenarioVerdict {
   return {
     ...boot,
     fix: { roles: [], ...boot.fix, title: boot.fix?.title ?? "Make the app boot from its Run Recipe and pass its health check" },
   };
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**

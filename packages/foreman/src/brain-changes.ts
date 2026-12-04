@@ -2,6 +2,7 @@ import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
 import type { ApprovableBrainProposal, BrainChangeItem, NewInboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, RunView, Surface } from "./orders.ts";
 import type { BrainChange, BrainPage, BrainProposal, BrainStore } from "./ports/index.ts";
+import { errorText } from "./text.ts";
 
 /**
  * How agents' Brain proposals become Brain commits (ADR-0003). Agents never
@@ -315,6 +316,3 @@ function relative(from: string, to: string): string {
   return `${"../".repeat(from.split("/").length - 1)}${to}`;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}

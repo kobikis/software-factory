@@ -4,6 +4,7 @@ import type { CommandResult, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
+import { errorText } from "./text.ts";
 
 export type AssistantTaskStatus = "Working" | "Done" | "Failed";
 
@@ -39,10 +40,6 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
   serially(task: () => Promise<void>): Promise<void>;
   /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function isSlackThread(value: unknown): value is SlackThread {

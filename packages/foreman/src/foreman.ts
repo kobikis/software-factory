@@ -75,6 +75,7 @@ import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./sea
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
+import { errorText } from "./text.ts";
 
 export type Unsubscribe = () => void;
 
@@ -186,10 +187,6 @@ function transcript(order: OrderView): string {
       return lines.join("\n");
     })
     .join("\n");
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**

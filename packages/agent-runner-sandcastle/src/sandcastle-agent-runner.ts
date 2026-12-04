@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   CREDENTIALS_ROLE,
   pathMatchesAny,
+  usd,
   SKILLS_PLUGIN,
   type AgentRunner,
   type BrainProposal,
@@ -235,7 +236,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     const controller = new AbortController();
     run.controller = controller;
     const { budgetUsd } = run.request;
-    const budgetReason = `It reached its per-Run budget of $${(budgetUsd ?? 0).toFixed(2)}.`;
+    const budgetReason = `It reached its per-Run budget of ${usd(budgetUsd ?? 0)}.`;
     // Claude Code's budget is per invocation, so each turn gets what the Run has left.
     const maxBudgetUsd = budgetUsd === undefined ? undefined : budgetUsd - run.cost.estimatedUsd;
     if (maxBudgetUsd !== undefined && maxBudgetUsd <= 0) {

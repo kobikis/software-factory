@@ -11,6 +11,7 @@ import type {
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
 import { applySettings, isPositiveAmount, mergeSettingsChanges, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
+import { usd } from "./text.ts";
 
 /** What the budget needs from the Foreman that hosts it. */
 export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
@@ -28,10 +29,6 @@ export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit"
   settingsChanged(): void;
 }
 
-/** "$4.00" */
-export function dollars(amount: number): string {
-  return `$${amount.toFixed(2)}`;
-}
 
 function isOpen(order: OrderView): boolean {
   return order.phase !== "Closed" && order.phase !== "Abandoned";
@@ -96,7 +93,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     asked = { month, ceilingUsd: settings.monthlyCeilingUsd };
     await host.openInboxItem({
       kind: "MonthlyCeiling",
-      title: `New Runs are paused at the ${dollars(settings.monthlyCeilingUsd)} monthly ceiling. Continue this month?`,
+      title: `New Runs are paused at the ${usd(settings.monthlyCeilingUsd)} monthly ceiling. Continue this month?`,
       month,
       spentUsd: ledger.monthUsd(now),
       ceilingUsd: settings.monthlyCeilingUsd,
@@ -124,7 +121,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     await host.openInboxItem({
       kind: "OrderCap",
       orderId,
-      title: `Continue past the ${dollars(order.costCapUsd)} cap? ${order.request}`,
+      title: `Continue past the ${usd(order.costCapUsd)} cap? ${order.request}`,
       spentUsd,
       capUsd: order.costCapUsd,
     });
@@ -152,11 +149,11 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
   function heldNotice(order: OrderView): string {
     if (order.hold?.reason === "OrderCap") {
-      return `The Order is on hold at its ${dollars(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
+      return `The Order is on hold at its ${usd(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
     }
     const wait = host.newRunsWait();
     if (wait !== undefined) return wait;
-    return `New Runs are paused at the ${dollars(settings.monthlyCeilingUsd)} monthly ceiling, so the Order's next Run waits.`;
+    return `New Runs are paused at the ${usd(settings.monthlyCeilingUsd)} monthly ceiling, so the Order's next Run waits.`;
   }
 
   return {
@@ -231,7 +228,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
         } catch (error) {
           console.error(`Foreman could not stop Run ${run.id} at its budget`, error);
         }
-        await host.failRun(run.id, `It reached its per-Run budget of ${dollars(settings.runBudgetUsd)}.`);
+        await host.failRun(run.id, `It reached its per-Run budget of ${usd(settings.runBudgetUsd)}.`);
       }
       await checkOrderCap(order.id);
       await checkCeiling();

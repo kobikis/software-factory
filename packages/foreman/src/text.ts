@@ -1,8 +1,8 @@
 import type { Cost } from "./ports/agent-runner.ts";
 
 /**
- * Text helpers every Surface and the Foreman share, so a Cost or an error
- * reads the same everywhere. Plain values only: browser code imports them
+ * Text helpers every Surface and the Foreman share, so a Cost, a count or an
+ * error reads the same everywhere. Plain values only: browser code imports them
  * from `@software-factory/foreman/client`.
  */
 
@@ -26,4 +26,14 @@ export function tokenBreakdown(cost: Cost): string {
     `cache write ${cost.cacheCreationInputTokens}`,
     `cache read ${cost.cacheReadInputTokens}`,
   ].join(", ");
+}
+
+/** What went wrong, for a message: an Error's message, or the thrown value itself. */
+export function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** "1 Ticket", "3 Tickets". */
+export function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

@@ -9,6 +9,7 @@ import type {
   AssistantOutboundAction,
   AssistantPort,
 } from "./ports/index.ts";
+import { errorText } from "./text.ts";
 
 /** Waiting for the owner; Approved and then Done or Failed for an action; Approved or Rejected for a suggestion. */
 export type AssistantApprovalStatus = "Waiting" | "Approved" | "Rejected" | "Done" | "Failed";
@@ -80,10 +81,6 @@ function checkSuggestion(value: unknown): AssistantOrderSuggestion | undefined {
   const targetRepo = typeof fields.targetRepo === "string" && TARGET_REPO.test(fields.targetRepo.trim()) ? fields.targetRepo.trim() : undefined;
   const reason = typeof fields.reason === "string" ? clip(fields.reason.trim(), LIMITS.text) : "";
   return { request, ...(targetRepo && { targetRepo }), reason };
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
