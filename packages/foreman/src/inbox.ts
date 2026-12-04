@@ -1,14 +1,14 @@
-import type { SpecView, Surface } from "./orders.ts";
-import type { AgentQuestion, BrainProposal, RepoPullRequest } from "./ports/index.ts";
+import type { ScenarioResult, SpecView, Surface } from "./orders.ts";
+import type { AgentQuestion, BrainProposal, Check, Cost, RepoPullRequest } from "./ports/index.ts";
 
 /**
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
  * So far: the spec Gate, agent Questions, a Target Repo's Onboarding, Brain
- * changes, cap pauses, Tickets that failed every attempt and Verifying
- * escalations. Assistant actions, plan-limit pauses and the merge Gate join
- * as further members of the union.
+ * changes, cap pauses, Tickets that failed every attempt, Verifying
+ * escalations and the merge Gate. Assistant actions and plan-limit pauses
+ * join as further members of the union.
  */
 export type InboxItem =
   | SpecGateItem
@@ -18,7 +18,8 @@ export type InboxItem =
   | OrderCapItem
   | MonthlyCeilingItem
   | FailedTicketItem
-  | VerifyingEscalationItem;
+  | VerifyingEscalationItem
+  | MergeGateItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -78,6 +79,34 @@ export interface VerifyingEscalationItem extends InboxItemBase {
   readonly passed: number;
   readonly scenarioCount: number;
 }
+
+/**
+ * Every Holdout Scenario passed and the Order's one PR, from its Integration
+ * Branch to main, waits for the owner. Approving merges it: the owner is the
+ * only one who ever merges to main. Rejecting needs a comment and a choice:
+ * back to Building (the comment is cut into Tickets) or back to Grilling (the
+ * spec was wrong, so the spec Gate runs again).
+ */
+export interface MergeGateItem extends InboxItemBase {
+  readonly kind: "MergeGate";
+  readonly orderId: string;
+  readonly pullRequest: RepoPullRequest;
+  /** The Checks on the PR's latest push when the Gate opened. */
+  readonly checks: readonly Check[];
+  /** The last Verifying round: how many scenarios passed, and each one's evidence. */
+  readonly holdout: {
+    readonly passed: number;
+    readonly scenarioCount: number;
+    readonly results: readonly ScenarioResult[];
+  };
+  /** What the Order's Runs spent in all. */
+  readonly cost: Cost;
+}
+
+/** Where a rejected merge Gate sends the Order. */
+export type MergeGateReturn = "Building" | "Grilling";
+
+export const MERGE_GATE_RETURNS: readonly MergeGateReturn[] = ["Building", "Grilling"];
 
 /**
  * A Ticket failed every attempt and is labelled ready-for-human. Approving
@@ -157,6 +186,8 @@ export interface InboxResolution {
   readonly from: Surface;
   /** The owner's reason on a rejection, their answer on a Question, or why the item was withdrawn. */
   readonly comment?: string;
+  /** Where a rejected merge Gate sent the Order. */
+  readonly backTo?: MergeGateReturn;
 }
 
 /** What the owner decides about an Inbox item. */
@@ -171,16 +202,17 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
   VerifyingEscalation: { approve: "Try again", reject: "Stop" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
+  MergeGate: { approve: "Merge", reject: "Reject" },
 };
 
 /**
  * Whether a Surface asks for the owner's comment when they reject this kind of
- * item. A rejected spec or Onboarding needs one: it says what to change, and
+ * item. A rejected spec, Onboarding or merge Gate needs one: it says what to change, and
  * the Run starts again with it. A rejected Brain change is asked for its
  * reason too, though the Foreman accepts it without one. Stopping or staying
  * paused on a cap pause acts straight away, and taking over a failed Ticket
  * takes an optional note.
  */
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {
-  return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange";
+  return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange" || kind === "MergeGate";
 }

@@ -19,6 +19,7 @@ interface Draft {
   orderCapUsd: string;
   monthlyCeilingUsd: string;
   maxConcurrentRuns: string;
+  maxOpenOrdersPerRepo: string;
   models: Record<ModelRole, string>;
 }
 
@@ -28,11 +29,12 @@ function draftOf(settings: Settings): Draft {
     orderCapUsd: String(settings.orderCapUsd),
     monthlyCeilingUsd: String(settings.monthlyCeilingUsd),
     maxConcurrentRuns: String(settings.maxConcurrentRuns),
+    maxOpenOrdersPerRepo: String(settings.maxOpenOrdersPerRepo),
     models: { ...settings.models },
   };
 }
 
-/** Edits the caps, the Run limit and the model per Role, starting from the Foreman's current Settings. */
+/** Edits the caps, the Run limit, the open-Order limit per Target Repo and the model per Role, starting from the Foreman's current Settings. */
 export function SettingsForm() {
   const { settings, status } = useForemanOrders();
   const [draft, setDraft] = useState<Draft | undefined>(undefined);
@@ -70,6 +72,7 @@ export function SettingsForm() {
         orderCapUsd: Number(draft.orderCapUsd),
         monthlyCeilingUsd: Number(draft.monthlyCeilingUsd),
         maxConcurrentRuns: Number(draft.maxConcurrentRuns),
+        maxOpenOrdersPerRepo: Number(draft.maxOpenOrdersPerRepo),
         models: draft.models,
       },
       from: "ui",
@@ -110,6 +113,15 @@ export function SettingsForm() {
             step="1"
             value={draft.maxConcurrentRuns}
             onChange={(e) => field("maxConcurrentRuns", e.target.value)}
+          />
+        </label>
+        <label>
+          Open Orders per Target Repo
+          <input
+            type="number"
+            step="1"
+            value={draft.maxOpenOrdersPerRepo}
+            onChange={(e) => field("maxOpenOrdersPerRepo", e.target.value)}
           />
         </label>
       </fieldset>

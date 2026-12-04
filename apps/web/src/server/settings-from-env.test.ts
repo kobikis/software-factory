@@ -6,13 +6,14 @@ describe("the Settings the factory starts with, from its env file", () => {
     expect(settingsFromEnv({})).toEqual({});
   });
 
-  it("reads the caps, the Run limit and the model per Role", () => {
+  it("reads the caps, the Run limit, the open-Order limit per Target Repo and the model per Role", () => {
     expect(
       settingsFromEnv({
         FACTORY_RUN_BUDGET_USD: "7.5",
         FACTORY_ORDER_CAP_USD: "30",
         FACTORY_MONTHLY_CEILING_USD: "250",
         FACTORY_MAX_CONCURRENT_RUNS: "2",
+        FACTORY_MAX_OPEN_ORDERS_PER_REPO: "3",
         FACTORY_MODEL_PM: "claude-opus-6",
         FACTORY_MODEL_IMPLEMENTER: "claude-sonnet-6",
         FACTORY_MODEL_BACKEND: "ignored: not a model Role",
@@ -22,6 +23,7 @@ describe("the Settings the factory starts with, from its env file", () => {
       orderCapUsd: 30,
       monthlyCeilingUsd: 250,
       maxConcurrentRuns: 2,
+      maxOpenOrdersPerRepo: 3,
       models: { pm: "claude-opus-6", implementer: "claude-sonnet-6" },
     });
   });

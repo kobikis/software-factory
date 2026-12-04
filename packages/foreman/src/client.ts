@@ -3,5 +3,5 @@
  * reaches Node built-ins, so a client bundle can import it. Types come from
  * the package root.
  */
-export { INBOX_DECISION_LABELS, rejectionNeedsComment } from "./inbox.ts";
+export { INBOX_DECISION_LABELS, MERGE_GATE_RETURNS, rejectionNeedsComment } from "./inbox.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";

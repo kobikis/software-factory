@@ -348,10 +348,12 @@ export interface FakePullRequest extends RepoPullRequest {
   readonly targetRepo: string;
   readonly branch: string;
   readonly title: string;
-  readonly body: string;
+  body: string;
   state: "open" | "merged" | "closed";
   /** Why it was closed, if it was. */
   closingComment?: string;
+  /** How many times its branch was pushed: 1 when it was opened, then once per update. */
+  pushes: number;
 }
 
 /**
@@ -365,6 +367,7 @@ export class InMemoryRepoHost implements RepoHost {
   readonly #files = new Map<string, Set<string>>();
   readonly #unmergeable = new Map<string, string>();
   readonly #checks = new Map<string, readonly Check[]>();
+  readonly #ci = new Map<string, readonly Check[]>();
   readonly #repo: InMemoryRepo | undefined;
   readonly pullRequests: FakePullRequest[] = [];
 
@@ -385,7 +388,14 @@ export class InMemoryRepoHost implements RepoHost {
   refuseMerge(number: string, reason: string): void {
     this.#unmergeable.set(number, reason);
   }
-  /** Sets the Checks the host reports on the pull request's latest push. A pull request starts with none, like a repo without CI. */
+  /**
+   * Gives the repo CI: every push to a pull request starts its Checks over as
+   * `checks` (typically pending). A repo without CI reports none.
+   */
+  setCi(targetRepo: string, checks: readonly Check[]): void {
+    this.#ci.set(targetRepo, checks);
+  }
+  /** Sets the Checks the host reports on the pull request's latest push, e.g. once CI has finished. */
   setChecks(targetRepo: string, number: string, checks: readonly Check[]): void {
     this.#require(targetRepo, number);
     this.#checks.set(`${targetRepo}#${number}`, checks);
@@ -402,10 +412,17 @@ export class InMemoryRepoHost implements RepoHost {
     const open = this.pullRequests.find(
       (pr) => pr.targetRepo === input.targetRepo && pr.branch === input.branch && pr.state === "open",
     );
-    if (open) return { number: open.number, url: open.url };
+    const ci = this.#ci.get(input.targetRepo) ?? [];
+    if (open) {
+      open.pushes += 1;
+      open.body = input.body;
+      this.#checks.set(`${input.targetRepo}#${open.number}`, ci);
+      return { number: open.number, url: open.url };
+    }
     const number = String(this.pullRequests.length + 1);
     const url = `memory://${input.targetRepo}/pull/${number}`;
-    this.pullRequests.push({ ...input, number, url, state: "open" });
+    this.pullRequests.push({ ...input, number, url, state: "open", pushes: 1 });
+    this.#checks.set(`${input.targetRepo}#${number}`, ci);
     return { number, url };
   }
   async mergePullRequest(targetRepo: string, number: string): Promise<void> {

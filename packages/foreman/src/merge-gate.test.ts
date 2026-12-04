@@ -1,0 +1,326 @@
+import { describe, expect, it } from "vitest";
+import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
+import { cannedCost, cannedVerdict, createFakePorts, type FakePorts } from "./fakes/index.ts";
+
+const REPO = "kobikis/example-app";
+const SCENARIOS = [
+  "A visitor who switches to dark mode still sees it after reloading the page.",
+  "A visitor whose system prefers dark colours sees the dark theme on their first visit.",
+  "Switching themes never loses text typed into an open form.",
+];
+const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
+const TICKETS = [{ key: "T1", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: [] }];
+
+type MergeGateItem = Extract<InboxItem, { kind: "MergeGate" }>;
+
+function factory(options: ForemanOptions = {}) {
+  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  const foreman = createForeman(ports, options);
+  const events: ForemanEvent[] = [];
+  foreman.subscribe((event) => events.push(event));
+  return { ports, foreman, events };
+}
+
+type Factory = ReturnType<typeof factory>;
+
+/** The latest Run started for the Order. */
+function lastRunOf({ ports }: Factory, orderId: string) {
+  return ports.agentRunner.runs.filter((run) => run.request.orderId === orderId).at(-1)!;
+}
+
+/** Starts an Order and takes it through grilling and the spec Gate, to its Tickets. */
+async function ticketedOrder(context: Factory, request = "Add a dark mode toggle", tickets = TICKETS) {
+  const { ports, foreman } = context;
+  const started = await foreman.execute({ type: "StartOrder", request, targetRepo: REPO });
+  if (!started.ok) throw new Error(started.error);
+  const { orderId } = started;
+  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, SPEC);
+  const specGate = foreman.inbox().find((item) => item.orderId === orderId && item.kind === "SpecGate")!;
+  await foreman.execute({ type: "ResolveInboxItem", itemId: specGate.id, decision: "approve", from: "ui" });
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, "```json\n" + JSON.stringify(tickets) + "\n```");
+  return { orderId, order };
+}
+
+/** Builds every Ticket that is Running, each committing one file on its own branch. */
+async function buildRunningTickets(context: Factory, orderId: string, files?: Readonly<Record<string, string>>) {
+  const { ports, foreman } = context;
+  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+  for (const ticket of order().tickets.filter((candidate) => candidate.state === "Running")) {
+    const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticket.id}`;
+    const sha = await ports.repo.commit(REPO, branch, `Work on ${ticket.title}`, files ?? { [`src/ticket-${ticket.id}.ts`]: "done\n" }, order().integrationBranch);
+    await ports.agentRunner.reportCost(ticket.runId!, cannedCost(0.5));
+    await ports.agentRunner.finish(ticket.runId!, `Built ${ticket.title}.`, { branch, commits: [sha] });
+  }
+}
+
+/** The Verifier passes every Holdout Scenario. */
+async function passVerifying(context: Factory, orderId: string) {
+  const run = lastRunOf(context, orderId);
+  expect(run.request.role).toBe("verifier");
+  await context.ports.agentRunner.finish(run.runId, cannedVerdict(run.request.prompt));
+}
+
+/** An Order taken all the way to its merge Gate. */
+async function atMergeGate(context: Factory, request = "Add a dark mode toggle", files?: Readonly<Record<string, string>>) {
+  const order = await ticketedOrder(context, request);
+  await buildRunningTickets(context, order.orderId, files);
+  await passVerifying(context, order.orderId);
+  return order;
+}
+
+function gateOf({ foreman }: Factory, orderId: string): MergeGateItem | undefined {
+  return foreman.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate" && item.orderId === orderId);
+}
+
+describe("The merge Gate", () => {
+  it("opens one PR from the Integration Branch to main, and shows it with its Checks, Holdout evidence and Cost", async () => {
+    const context = factory();
+    const { ports } = context;
+    const { orderId, order } = await atMergeGate(context);
+
+    const branch = `factory/order-${orderId.slice(0, 8)}/integration`;
+    expect(order().phase).toBe("MergeGate");
+    expect(ports.repoHost.pullRequests).toEqual([
+      expect.objectContaining({ targetRepo: REPO, branch, state: "open", title: "Dark mode toggle" }),
+    ]);
+    const pr = ports.repoHost.pullRequests[0]!;
+    expect(pr.body).toContain(order().spec!.url);
+    expect(pr.body).toContain("3 of 3 Holdout Scenarios pass");
+    expect(order().mergeGate).toEqual({ pullRequest: { number: pr.number, url: pr.url }, checks: [], checking: false });
+
+    const gate = gateOf(context, orderId)!;
+    expect(gate).toMatchObject({
+      kind: "MergeGate",
+      title: "Merge Dark mode toggle into main",
+      pullRequest: { number: pr.number, url: pr.url },
+      checks: [],
+      holdout: { passed: 3, scenarioCount: 3 },
+      cost: order().cost.total,
+    });
+    expect(gate.holdout.results.map((result) => result.scenarioId)).toEqual(["H1", "H2", "H3"]);
+    expect(gate.cost.estimatedUsd).toBeGreaterThan(0);
+    // Nothing reached main: only the owner's approval merges.
+    expect(pr.state).toBe("open");
+  });
+
+  it("waits for the PR's pending Checks before it opens", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.setCi(REPO, [{ name: "test", state: "pending" }]);
+    const { orderId, order } = await atMergeGate(context);
+
+    expect(gateOf(context, orderId)).toBeUndefined();
+    expect(order().mergeGate).toMatchObject({ checks: [{ name: "test", state: "pending" }], checking: true });
+    await ports.clock.advance(30_000);
+    expect(gateOf(context, orderId)).toBeUndefined();
+
+    ports.repoHost.setChecks(REPO, "1", [{ name: "test", state: "failed", url: "https://ci/1" }]);
+    await ports.clock.advance(30_000);
+
+    expect(order().mergeGate).toMatchObject({ checks: [{ name: "test", state: "failed" }], checking: false });
+    expect(gateOf(context, orderId)?.checks).toEqual([{ name: "test", state: "failed", url: "https://ci/1" }]);
+    expect(order().conversation.at(-1)!.text).toBe("The merge Gate is open: PR #1 has 0 of 1 Checks pass, 1 failed.");
+  });
+
+  it("merges the PR into main when the owner approves, and the Order moves on to Retro", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { orderId, order } = await atMergeGate(context);
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, orderId)!.id, decision: "approve", from: "slack" });
+
+    expect(result).toEqual({ ok: true, orderId });
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("merged");
+    expect(order().phase).toBe("Retro");
+    expect(foreman.inbox()).toEqual([]);
+    expect(order().conversation.at(-1)).toMatchObject({ text: "Merged PR #1 into main.", from: "slack" });
+    // The Order's work is on main now: its Integration Branch has nothing main lacks.
+    expect(await ports.repo.log(REPO, order().integrationBranch!)).toEqual([]);
+  });
+
+  it("stays open, and says why, when the host won't merge the PR", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { orderId, order } = await atMergeGate(context);
+    ports.repoHost.refuseMerge("1", "Required status check \"test\" is failing.");
+    const gate = gateOf(context, orderId)!;
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+
+    expect(result).toEqual({ ok: false, error: 'Couldn\'t merge PR #1: Required status check "test" is failing.' });
+    expect(order().phase).toBe("MergeGate");
+    expect(gateOf(context, orderId)?.id).toBe(gate.id);
+  });
+
+  it("needs a comment and a choice of Building or Grilling to reject", async () => {
+    const context = factory();
+    const { foreman } = context;
+    const { orderId } = await atMergeGate(context);
+    const itemId = gateOf(context, orderId)!.id;
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "reject", backTo: "Building", from: "ui" })).toEqual({
+      ok: false,
+      error: "Rejecting needs a comment saying what to change.",
+    });
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "reject", comment: "Not yet.", from: "ui" })).toEqual({
+      ok: false,
+      error: "Rejecting the merge Gate needs a choice: back to Building or back to Grilling.",
+    });
+    expect(gateOf(context, orderId)?.id).toBe(itemId);
+  });
+
+  it("goes back to Building when rejected that way: the comment becomes Tickets, and the same PR comes back to the Gate", async () => {
+    const context = factory();
+    const { ports, foreman, events } = context;
+    const { orderId, order } = await atMergeGate(context);
+    const comment = "The toggle needs a keyboard shortcut.";
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, orderId)!.id, decision: "reject", comment, backTo: "Building", from: "ui" });
+
+    expect(events.findLast((event) => event.type === "InboxItemResolved")).toMatchObject({
+      item: { kind: "MergeGate", resolution: { outcome: "Rejected", comment, backTo: "Building", from: "ui" } },
+    });
+    expect(order().phase).toBe("Ticketing");
+    expect(order().conversation.at(-1)).toMatchObject({ author: "Owner", text: comment, from: "ui" });
+    const ticketing = lastRunOf(context, orderId);
+    expect(ticketing.request.role).toBe("pm");
+    expect(ticketing.request.prompt).toMatch(/^\/mattpocock-skills:to-tickets /);
+    expect(ticketing.request.prompt).toContain(comment);
+
+    const shortcut = [{ key: "T1", title: "Keyboard shortcut", body: "Toggle with Ctrl+D.", roles: ["frontend"], blockedBy: [] }];
+    await ports.agentRunner.finish(ticketing.runId, "```json\n" + JSON.stringify(shortcut) + "\n```");
+
+    expect(order().phase).toBe("Building");
+    expect(order().tickets.map((ticket) => [ticket.title, ticket.state])).toEqual([
+      ["Header toggle", "Done"],
+      ["Keyboard shortcut", "Running"],
+    ]);
+    await buildRunningTickets(context, orderId);
+    await passVerifying(context, orderId);
+
+    expect(order().phase).toBe("MergeGate");
+    expect(ports.repoHost.pullRequests).toHaveLength(1);
+    expect(ports.repoHost.pullRequests[0]).toMatchObject({ state: "open", pushes: 2 });
+    expect(gateOf(context, orderId)?.pullRequest.number).toBe("1");
+  });
+
+  it("goes back to Grilling when rejected that way, so the spec Gate runs again", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { orderId, order } = await atMergeGate(context);
+    const comment = "This should have been a per-page setting, not a global one.";
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, orderId)!.id, decision: "reject", comment, backTo: "Grilling", from: "slack" });
+
+    expect(order().phase).toBe("Grilling");
+    const grilling = lastRunOf(context, orderId);
+    expect(grilling.request.prompt).toMatch(/^\/mattpocock-skills:grill-with-docs /);
+    expect(grilling.request.prompt).toContain(comment);
+    await ports.agentRunner.finish(grilling.runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, "# Per-page dark mode\n\nEach page remembers its theme.");
+
+    expect(order().phase).toBe("SpecGate");
+    expect(foreman.inbox().map((item) => item.kind)).toEqual(["SpecGate"]);
+  });
+
+  it("closes the PR, unmerged, when the Order is abandoned at the Gate", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { orderId } = await atMergeGate(context);
+
+    await foreman.execute({ type: "AbandonOrder", orderId, from: "ui" });
+
+    expect(ports.repoHost.pullRequests[0]).toMatchObject({ state: "closed", closingComment: "The Order was abandoned from the UI." });
+    expect(foreman.inbox()).toEqual([]);
+  });
+});
+
+describe("Open Orders per Target Repo", () => {
+  it("lets a third Order on the same repo wait in Intake until one of the first two merges", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const first = await ticketedOrder(context, "Add a dark mode toggle");
+    const second = await ticketedOrder(context, "Add a footer");
+    const runsBefore = ports.agentRunner.runs.length;
+
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a search box", targetRepo: REPO });
+    const elsewhere = await foreman.execute({ type: "StartOrder", request: "Fix the docs", targetRepo: "kobikis/other-app" });
+    if (!started.ok || !elsewhere.ok) throw new Error("not started");
+    const third = () => foreman.orders().find((order) => order.id === started.orderId)!;
+
+    expect(third()).toMatchObject({ phase: "Intake", queued: { since: "2026-12-04T10:00:00.000Z" } });
+    expect(third().conversation.at(-1)!.text).toBe(
+      `Waiting: ${REPO} already has 2 open Orders. This one starts when one of them merges or is abandoned.`,
+    );
+    // The Order on another repo started grilling; the third one started nothing.
+    expect(ports.agentRunner.runs.slice(runsBefore).map((run) => run.request.orderId)).toEqual([elsewhere.orderId]);
+
+    await buildRunningTickets(context, first.orderId);
+    await passVerifying(context, first.orderId);
+    expect(third().phase).toBe("Intake");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, first.orderId)!.id, decision: "approve", from: "ui" });
+
+    expect(third().queued).toBeUndefined();
+    expect(third().phase).toBe("Grilling");
+    expect(second.order().phase).toBe("Building");
+  });
+
+  it("starts a waiting Order when the owner raises the limit", async () => {
+    const context = factory({ settings: { maxOpenOrdersPerRepo: 1 } });
+    const { foreman } = context;
+    await ticketedOrder(context, "Add a dark mode toggle");
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a footer", targetRepo: REPO });
+    if (!started.ok) throw new Error(started.error);
+    expect(foreman.orders().find((order) => order.id === started.orderId)!.phase).toBe("Intake");
+
+    await foreman.execute({ type: "UpdateSettings", settings: { maxOpenOrdersPerRepo: 2 }, from: "ui" });
+
+    expect(foreman.orders().find((order) => order.id === started.orderId)!.phase).toBe("Grilling");
+  });
+
+  it("has the second Order merge main in and re-run its Checks before its Gate when the first merges", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const first = await atMergeGate(context, "Add a dark mode toggle", { "src/theme.ts": "dark\n" });
+    const second = await atMergeGate(context, "Add a footer", { "src/footer.ts": "footer\n" });
+    const secondGate = gateOf(context, second.orderId)!;
+    ports.repoHost.setCi(REPO, [{ name: "test", state: "pending" }]);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, first.orderId)!.id, decision: "approve", from: "ui" });
+
+    // The second Gate was decided on an old main, so it is withdrawn until main is in and Checks pass again.
+    expect(foreman.inbox().find((item) => item.id === secondGate.id)).toBeUndefined();
+    expect(gateOf(context, second.orderId)).toBeUndefined();
+    expect(second.order().conversation.map((message) => message.text)).toContain(
+      "Merged 1 commit from main into the Integration Branch and pushed it to PR #2. Waiting for its Checks.",
+    );
+    expect(second.order().mergeGate).toMatchObject({ checking: true, checks: [{ name: "test", state: "pending" }] });
+    expect(ports.repoHost.pullRequests[1]).toMatchObject({ pushes: 2, state: "open" });
+
+    ports.repoHost.setChecks(REPO, "2", [{ name: "test", state: "passed" }]);
+    await ports.clock.advance(30_000);
+
+    expect(gateOf(context, second.orderId)?.checks).toEqual([{ name: "test", state: "passed" }]);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, second.orderId)!.id, decision: "approve", from: "ui" });
+    expect(ports.repoHost.pullRequests.map((pr) => pr.state)).toEqual(["merged", "merged"]);
+  });
+
+  it("sends the Order back to Building with a Ticket to merge main in when main conflicts with its Integration Branch", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const first = await atMergeGate(context, "Add a dark mode toggle", { "src/theme.ts": "dark\n" });
+    const second = await atMergeGate(context, "Make the theme blue", { "src/theme.ts": "blue\n" });
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, first.orderId)!.id, decision: "approve", from: "ui" });
+
+    expect(second.order().phase).toBe("Building");
+    const ticket = second.order().tickets.at(-1)!;
+    expect(ticket).toMatchObject({ title: "Merge main into the Integration Branch", state: "Running", roles: ["frontend"] });
+    expect((await ports.tracker.getTicket(ticket.id))?.body).toContain("src/theme.ts");
+    expect(second.order().conversation.map((message) => message.text)).toContain(
+      `Main conflicts with the Integration Branch in src/theme.ts. Filed Ticket #${ticket.id} to merge it in and went back to Building.`,
+    );
+  });
+});
