@@ -33,4 +33,23 @@ describe("the Settings the factory starts with, from its env file", () => {
     expect(error).toHaveBeenCalledTimes(2);
     error.mockRestore();
   });
+
+  it("reads Coding Hours as days and times, or off", () => {
+    expect(settingsFromEnv({ FACTORY_CODING_HOURS: "mon-thu 08:30-17:00" })).toEqual({
+      codingHours: { days: ["mon", "tue", "wed", "thu"], start: "08:30", end: "17:00" },
+    });
+    expect(settingsFromEnv({ FACTORY_CODING_HOURS: "sat,mon,wed-thu 10:00-12:00" })).toEqual({
+      codingHours: { days: ["mon", "wed", "thu", "sat"], start: "10:00", end: "12:00" },
+    });
+    expect(settingsFromEnv({ FACTORY_CODING_HOURS: "off" })).toEqual({ codingHours: { days: [] } });
+  });
+
+  it("ignores Coding Hours it can't read, and says so", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(settingsFromEnv({ FACTORY_CODING_HOURS: "weekdays nine to five" })).toEqual({});
+    expect(settingsFromEnv({ FACTORY_CODING_HOURS: "mon-fri 19:00-09:00" })).toEqual({});
+    expect(error).toHaveBeenCalledTimes(2);
+    error.mockRestore();
+  });
 });

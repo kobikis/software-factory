@@ -5,3 +5,4 @@
  */
 export { INBOX_DECISION_LABELS, rejectionNeedsComment } from "./inbox.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
+export { WEEKDAYS } from "./coding-hours.ts";

@@ -28,6 +28,8 @@ export default defineConfig({
       FACTORY_FAKE_SLACK: "1",
       FACTORY_BRAIN_PATH: process.env.SF_E2E_BRAIN_PATH,
       FACTORY_FAKE_NEW_REPOS: "kobikis/onboarding-e2e",
+      // End-to-end tests need Runs to start whatever the time of day.
+      FACTORY_CODING_HOURS: "off",
     },
     command: `npm run build --workspace @software-factory/web && npm run start --workspace @software-factory/web -- --port ${PORT}`,
     url: `http://127.0.0.1:${PORT}`,

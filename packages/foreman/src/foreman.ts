@@ -25,10 +25,12 @@ import {
   type InboxItem,
   type InboxResolution,
   type NewInboxItem,
+  type OwnerResolution,
   type QuestionItem,
 } from "./inbox.ts";
 import { integrationBranchOf, landTicketRun } from "./integration.ts";
 import { createOnboarding } from "./onboarding.ts";
+import { createPauses } from "./pauses.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import {
   ORDER_PHASES,
@@ -41,7 +43,7 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { CommitSummary, ForemanPorts, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, PlanLimit, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { createRunSecrets } from "./secrets.ts";
 import {
@@ -100,6 +102,17 @@ function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: S
     rejection.spec.body,
     "",
     "The grilling so far:",
+    transcript(order),
+  ].join("\n");
+}
+
+/** The prompt that carries on a grilling whose Run was cut off, e.g. by the plan's usage limit. */
+function resumedGrillingPrompt(order: OrderView): string {
+  if (order.conversation.length === 0) return grillingPrompt(order);
+  return [
+    grillingPrompt(order),
+    "",
+    "The grilling was cut off before it finished. Carry on from where it stopped; the grilling so far:",
     transcript(order),
   ].join("\n");
 }
@@ -218,9 +231,24 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       failRun,
       abandon,
       reconcile,
+      newRunsWait: () => pauses.newRunsWait(),
+      settingsChanged: () => pauses.settingsChanged(),
     },
     initial.settings,
   );
+  /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
+  const pauses = createPauses({
+    now: () => ports.clock.now(),
+    setTimer: (delayMs, task) => ports.clock.setTimer(delayMs, () => serially(task)),
+    settings: () => budget.settings(),
+    orders: () => [...orders.values()],
+    save,
+    emit,
+    openInboxItem,
+    closeInboxItem,
+    inbox: () => [...inbox.values()],
+    resume: () => budget.releaseHeld(),
+  });
 
   /**
    * Commands and Run events change state one at a time, in arrival order, so
@@ -373,11 +401,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
   }
 
-  async function closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution> {
+  async function closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }> {
     const at = now();
     inbox.delete(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
-    const resolution: InboxResolution = { ...fields, at };
+    const resolution = { ...fields, at };
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     return resolution;
   }
@@ -445,7 +473,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * (ADR-0003). If the Brain can't be written the Order still moves on, and the
    * owner is told.
    */
-  async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
+  async function writeDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): Promise<void> {
     const dossier = startDossier(order, spec, approval);
     try {
       const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
@@ -581,7 +609,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         await runSecrets.requested(order, run, event);
         return;
       case "RunFailed":
-        await failRun(run.id, event.reason);
+        if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
+        else await failRun(run.id, event.reason);
         return;
       case "RunCostUpdated":
         watchdog.touch(run.id);
@@ -596,6 +625,42 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         const progressed = save(withRun(order, run.id, withActivity(run, event.activity, now())));
         await emit({ type: "RunProgressed", at: now(), order: progressed, runId: run.id });
         return;
+      }
+    }
+  }
+
+  /**
+   * A Run hit the plan's usage limit. That isn't the Run's fault, so it isn't
+   * a failed attempt: the Orders pause until the reset, and then the Run's
+   * work starts again. A Ticket's attempt (Implementer or Reviewer) starts
+   * over from Ready, for the reconcile loop; a PM, Onboarding or Verifying
+   * step starts afresh.
+   */
+  async function pauseAtPlanLimit(order: OrderView, run: RunView, reason: string, limit: PlanLimit): Promise<void> {
+    const failed = save(withRun({ ...order, awaitingAnswer: false }, run.id, { status: "Failed", failure: reason }));
+    await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
+    await post(failed, {
+      author: "Factory",
+      text: `The ${run.role.toUpperCase()} Run stopped at Claude's plan limit (${reason}). Its work starts again after the reset.`,
+    });
+    await pauses.planLimitHit(limit);
+    const current = orders.get(order.id)!;
+    if (run.ticketId !== undefined) {
+      await endReview(order.id, run.ticketId);
+      await changeTicket(orders.get(order.id)!, run.ticketId, { state: "Ready" });
+      await reconcile();
+    } else if (holdout.verifies(current, run.id)) {
+      holdout.dropRound(order.id, run.id);
+      await budget.startWhenAllowed(orders.get(order.id)!, () => holdout.startRound(order.id));
+    } else if (onboarding.owns(run.id)) {
+      await onboarding.restart(current);
+    } else {
+      const step = pmSteps.get(run.id);
+      if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(order.id)!, resumedGrillingPrompt(current)));
+      if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(order.id)!));
+      if (step === "tickets" && current.spec) {
+        const spec = current.spec;
+        await budget.startWhenAllowed(current, () => startTicketing(orders.get(order.id)!, spec));
       }
     }
   }
@@ -1085,6 +1150,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (item.kind === "FailedTicket") return resolveFailedTicket(item, command.decision, comment, command.from);
     if (command.decision === "reject" && comment === "" && rejectionNeedsComment(item.kind)) {
       return { ok: false, error: "Rejecting needs a comment saying what to change." };
+    }
+    if (item.kind === "PlanLimit") {
+      await pauses.resolve(item, command.decision, command.from);
+      return { ok: true };
     }
     if (item.kind === "OrderCap" || item.kind === "MonthlyCeiling") {
       await budget.resolve(item, command.decision, command.from);

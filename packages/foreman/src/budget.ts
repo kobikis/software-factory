@@ -28,6 +28,10 @@ export interface BudgetHost {
   abandon(order: OrderView, from: Surface): Promise<void>;
   /** Dispatches every Order's Frontier that may start Runs. */
   reconcile(): Promise<void>;
+  /** Why no new Run may start anywhere now (Coding Hours, the plan limit), or undefined when they may. */
+  newRunsWait(): string | undefined;
+  /** The Settings changed. */
+  settingsChanged(): void;
 }
 
 /** "$4.00" */
@@ -72,7 +76,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   function mayStartRuns(orderId: string): boolean {
-    return !newRunsPaused() && !host.order(orderId)?.hold;
+    return !newRunsPaused() && !host.order(orderId)?.hold && host.newRunsWait() === undefined;
   }
 
   function openCeilingItem(): MonthlyCeilingItem | undefined {
@@ -115,10 +119,11 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   /** Puts the Order on hold if its Cost has reached its cap, and asks the owner whether to continue. */
   async function checkOrderCap(orderId: string): Promise<void> {
     const order = host.order(orderId);
-    if (!order || order.hold || !isOpen(order)) return;
+    // A plan-limit hold gives way to the cap, which only the owner can lift.
+    if (!order || order.hold?.reason === "OrderCap" || !isOpen(order)) return;
     const spentUsd = order.cost.total.estimatedUsd;
     if (spentUsd < order.costCapUsd) return;
-    const held = host.save({ ...order, hold: { reason: "OrderCap", since: at() } });
+    const held = host.save({ ...order, hold: { reason: "OrderCap", since: order.hold?.since ?? at() } });
     await host.emit({ type: "OrderHeld", at: at(), order: held });
     await host.openInboxItem({
       kind: "OrderCap",
@@ -150,9 +155,11 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   function heldNotice(order: OrderView): string {
-    if (order.hold) {
+    if (order.hold?.reason === "OrderCap") {
       return `The Order is on hold at its ${dollars(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
     }
+    const wait = host.newRunsWait();
+    if (wait !== undefined) return wait;
     return `New Runs are paused at the ${dollars(settings.monthlyCeilingUsd)} monthly ceiling, so the Order's next Run waits.`;
   }
 
@@ -168,6 +175,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
     report,
     mayStartRuns,
+    releaseHeld,
 
     /** Starts a Run for the Order now, or holds it until the Order may start Runs again, and tells the owner. */
     async startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void> {
@@ -230,6 +238,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       if ("error" in applied) return { ok: false, error: applied.error };
       const wasPaused = newRunsPaused();
       settings = applied.settings;
+      host.settingsChanged();
       await host.emit({ type: "SettingsChanged", at: at(), settings });
       await reportPauseChange(wasPaused);
       await checkCeiling(command.from);

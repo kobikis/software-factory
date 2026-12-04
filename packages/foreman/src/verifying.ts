@@ -127,6 +127,12 @@ export function createVerifying(deps: VerifyingDeps) {
     });
   }
 
+  /** The round's Verifier Run was cut off (by the plan's usage limit): the round is gone, to start again from scratch. */
+  function dropRound(orderId: string, runId: string): void {
+    const order = deps.current(orderId);
+    withHoldout(order, { rounds: order.holdout!.rounds.filter((round) => round.runId !== runId) });
+  }
+
   /** True if the Run is a Verifier Run of the Order. */
   function verifies(order: OrderView, runId: string): boolean {
     return order.holdout?.rounds.some((round) => round.runId === runId) ?? false;
@@ -234,7 +240,7 @@ export function createVerifying(deps: VerifyingDeps) {
     return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
   }
 
-  return { keepScenarios, startRound, verifies, finishRound, resolveEscalation };
+  return { keepScenarios, startRound, dropRound, verifies, finishRound, resolveEscalation };
 }
 
 export type Verifying = ReturnType<typeof createVerifying>;

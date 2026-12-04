@@ -98,10 +98,16 @@ export interface ScenarioResult {
 
 /** Why an Order is on hold, and since when. */
 export interface OrderHold {
-  /** OrderCap: the Order's Cost reached its cap. */
-  readonly reason: "OrderCap";
+  /**
+   * OrderCap: the Order's Cost reached its cap, until the owner continues it.
+   * PlanLimit: Claude's plan hit its usage limit, until it resets. A cap
+   * outranks a plan limit, since only the owner can lift it.
+   */
+  readonly reason: "OrderCap" | "PlanLimit";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly since: string;
+  /** ISO-8601, when a plan-limit hold lifts on its own. */
+  readonly until?: string;
 }
 
 /**

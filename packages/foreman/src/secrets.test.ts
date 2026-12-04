@@ -309,6 +309,18 @@ describe("a devops Run's request for real credentials", () => {
     expect(productionReads()).toEqual([]);
   });
 
+  it("doesn't refuse or hand over a devops Run that hit the plan limit: its Ticket starts over after the reset", async () => {
+    const { ports, foreman, order, orderId, productionReads } = await devopsRunning();
+
+    await ports.agentRunner.fail("run-4", "You've hit your session limit", { message: "You've hit your session limit" });
+
+    expect(foreman.inbox().map((item) => item.kind)).toEqual(["PlanLimit"]);
+    const ticket = order(orderId).tickets[0]!;
+    expect(ticket.state).toBe("Ready");
+    expect(ticket.failures).toBeUndefined();
+    expect(productionReads()).toEqual([]);
+  });
+
   it("is withdrawn when its Order is abandoned", async () => {
     const { ports, foreman, credentialRequests, orderId, events } = await devopsRunning();
     await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
