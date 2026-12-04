@@ -368,19 +368,30 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
   };
 }
 
+/**
+ * `text` as a Slack code block of at most `limit` characters inside its
+ * fences, keeping its start or its end. Backticks in it never close the
+ * block early: a zero-width space goes between any two in a row, and at
+ * either end next to the fence.
+ */
+export function codeBlock(text: string, limit: number, keep: "start" | "end" = "start"): string {
+  const ZWSP = "​";
+  let inner = escapeMrkdwn(text).replace(/`(?=`)/g, `\`${ZWSP}`);
+  if (inner.length > limit) inner = keep === "start" ? `${inner.slice(0, limit - 1)}…` : `…${inner.slice(-(limit - 1))}`;
+  return `\`\`\`${inner.startsWith("`") ? ZWSP : ""}${inner}${inner.endsWith("`") ? ZWSP : ""}\`\`\``;
+}
+
 /** The end of each Check's output, for a Check the factory ran itself (a Local repo's local tests). */
 function checkOutputBlocks(checks: MergeGateItem["checks"]): SlackBlock[] {
   return checks.flatMap((check) => {
     if (!check.output) return [];
-    const limit = SECTION_LIMIT - 60;
-    const tail = check.output.length > limit ? `…${check.output.slice(-limit)}` : check.output;
-    return [section(`*${escapeMrkdwn(check.name)} output:*\n\`\`\`${tail}\`\`\``)];
+    return [section(`*${escapeMrkdwn(check.name)} output:*\n${codeBlock(check.output, SECTION_LIMIT - 60, "end")}`)];
   });
 }
 
 /** A Delivered branch as the owner merges it: where it is, the exact command, then its diff stat and as much of the patch as fits. */
 function deliveredBlocks(delivered: DeliveredBranch): SlackBlock[] {
-  const code = (text: string, limit: number) => `\`\`\`${truncate(text, limit)}\`\`\``;
+  const code = (text: string, limit: number) => codeBlock(text, limit);
   const where = [
     `Branch \`${escapeMrkdwn(delivered.branch)}\` is in ${escapeMrkdwn(delivered.folder)}. Merge it there, on ${escapeMrkdwn(delivered.defaultBranch)}:`,
     code(delivered.mergeCommand, 200),

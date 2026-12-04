@@ -145,6 +145,23 @@ describe("a Local repo's merge Gate in Slack", () => {
     expect(blocks).toContain("FAIL src/toggle.test.ts");
   });
 
+  it("keeps test output inside its code block, even output with triple backticks of its own", async () => {
+    const { ports, gateMessage } = await atLocalMergeGate();
+    const output = "Expected:\n```\n<dark>\n```\nReceived:\n``light``\n1 failed `";
+
+    await ports.agentRunner.finishTests({ outcome: "failed", output });
+
+    await vi.waitFor(() => expect(JSON.stringify(gateMessage()!.blocks)).toContain("local tests: failed"));
+    const block = (gateMessage()!.blocks ?? []).map((candidate) => JSON.stringify(candidate)).find((text) => text.includes("local tests output"))!;
+    const text = (JSON.parse(block) as { text: { text: string } }).text.text;
+    const fenced = text.slice(text.indexOf("```"));
+    expect(fenced.startsWith("```")).toBe(true);
+    expect(fenced.endsWith("```")).toBe(true);
+    expect(fenced.slice(3, -3)).not.toMatch(/``/);
+    expect(fenced).toContain("&lt;dark&gt;");
+    expect(fenced.replaceAll("​", "")).toContain("1 failed `");
+  });
+
   it("refuses Done while the local tests fail, saying why in the thread", async () => {
     const { ports, foreman, slack, item, gateMessage } = await atLocalMergeGate();
     await ports.agentRunner.finishTests({ outcome: "failed", output: "1 failed" });
