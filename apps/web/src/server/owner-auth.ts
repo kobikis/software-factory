@@ -21,6 +21,11 @@ export type OwnerAuthPolicy =
  * which the service launcher sets; `npm run dev` and `start` listen on 127.0.0.1.
  */
 export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>>): OwnerAuthPolicy {
+  const host = env.FACTORY_LISTEN_HOST?.trim() || "127.0.0.1";
+  if (env.FACTORY_FAKE_GOOGLE_LOGIN === "1" && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopback(host))) {
+    // The fake signs anyone in as any address: it is for the end-to-end tests only.
+    return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_LOGIN is a test-only fake Google: never use it with real agents or beyond loopback." };
+  }
   const token = env.FACTORY_OWNER_TOKEN?.trim() ?? "";
   if (token !== "") {
     if (token.length < MIN_TOKEN_LENGTH) {
@@ -31,7 +36,6 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
   if (env.FACTORY_AGENT_RUNNER === "sandcastle") {
     return { mode: "refuse", reason: "FACTORY_OWNER_TOKEN is not set: real agents can reach this server, so it needs the owner's login." };
   }
-  const host = env.FACTORY_LISTEN_HOST?.trim() || "127.0.0.1";
   if (!isLoopback(host)) {
     return { mode: "refuse", reason: `FACTORY_OWNER_TOKEN is not set and the UI listens on ${host}, beyond loopback.` };
   }
@@ -48,6 +52,26 @@ function isLoopback(host: string): boolean {
 /** The session cookie's value: an HMAC keyed by the token, so the cookie never holds the token itself. */
 export function ownerSessionValue(token: string): string {
   return createHmac("sha256", token).update("software-factory owner session v1").digest("hex");
+}
+
+/** Whether the browser reached this server over https (directly, or through `tailscale serve`). */
+export function isHttps(request: Request): boolean {
+  return new URL(request.url).protocol === "https:" || request.headers.get("x-forwarded-proto") === "https";
+}
+
+interface CookieJar {
+  set(name: string, value: string, options: { httpOnly: boolean; sameSite: "strict" | "lax"; secure: boolean; path: string; maxAge: number }): unknown;
+}
+
+/** Sets the owner's session cookie, the same for every way of logging in (owner token or Google). */
+export function setOwnerSession(response: { readonly cookies: CookieJar }, request: Request, token: string): void {
+  response.cookies.set(OWNER_SESSION_COOKIE, ownerSessionValue(token), {
+    httpOnly: true,
+    sameSite: "strict",
+    secure: isHttps(request),
+    path: "/",
+    maxAge: 60 * 60 * 24 * 90,
+  });
 }
 
 export function isOwnerSession(cookie: string | undefined, token: string): boolean {
@@ -69,6 +93,25 @@ export function onRequestedHost(path: string, request: Request): URL {
   const url = new URL(request.url);
   const host = request.headers.get("host");
   return new URL(path, host ? `${url.protocol}//${host}` : url);
+}
+
+const RETURN_PATH_BASE = "http://factory.invalid";
+
+/**
+ * Where a login may send the owner afterwards: only a path on this server.
+ * Anything else, including what a browser would read as another host
+ * (`//host`, backslashes, tabs or newlines the URL parser drops), is `/`.
+ */
+export function returnPath(next: unknown): string {
+  // Control characters and backslashes have no place in a path, and URL parsers drop or rewrite them.
+  if (typeof next !== "string" || !next.startsWith("/") || /[\u0000-\u001f\u007f\\]/.test(next)) return "/";
+  let url: URL;
+  try {
+    url = new URL(next, RETURN_PATH_BASE);
+  } catch {
+    return "/";
+  }
+  return url.origin === RETURN_PATH_BASE ? `${url.pathname}${url.search}${url.hash}` : "/";
 }
 
 /** Compares two secrets in constant time. */

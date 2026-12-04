@@ -5,15 +5,20 @@ import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy 
  * The owner's login in front of every page and `/api/*` route (README
  * "Owner login"). Agents reach this server from their sandboxes for the
  * Brain's MCP server, so nothing else may answer them: `/api/mcp` checks its
- * own bearer token instead, and only the login page and route are open.
+ * own bearer token instead, and only the login page and routes are open
+ * (with the test-only fake Google's consent page when it is on).
  */
+const OPEN_PATHS = new Set(["/api/mcp", "/login", "/api/login", "/api/auth/google/start", "/api/auth/google/callback"]);
+
 export function proxy(request: NextRequest): NextResponse {
   const path = request.nextUrl.pathname;
-  if (path === "/api/mcp" || path === "/login" || path === "/api/login") return NextResponse.next();
+  if (OPEN_PATHS.has(path)) return NextResponse.next();
 
   const policy = ownerAuthPolicy(process.env);
   if (policy.mode === "open") return NextResponse.next();
   if (policy.mode === "refuse") return new NextResponse(`The factory refuses to serve: ${policy.reason}`, { status: 503 });
+  // ownerAuthPolicy refuses the fake Google with real agents or beyond loopback.
+  if (path === "/api/fake-google/authorize" && process.env.FACTORY_FAKE_GOOGLE_LOGIN === "1") return NextResponse.next();
   if (isOwnerSession(request.cookies.get(OWNER_SESSION_COOKIE)?.value, policy.token)) return NextResponse.next();
 
   if (path.startsWith("/api/")) return NextResponse.json({ ok: false, error: "Log in as the owner first." }, { status: 401 });
