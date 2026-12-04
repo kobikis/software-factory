@@ -67,6 +67,13 @@ export interface RunRequest {
    */
   readonly editablePaths?: readonly string[];
   /**
+   * An Implementer Run's finish check: the Target Repo's test command, from
+   * the Run Recipe on its default branch, which the sandbox's Stop hook runs
+   * before the agent may finish. Other Runs, and repos without a Test
+   * section, have none.
+   */
+  readonly finishCheck?: FinishCheckRequest;
+  /**
    * Environment variables for this Run's agent process only, by name: the dev
    * and test values of the Run Recipe's Required secrets. A runner passes them
    * to the sandbox at run time and never logs, persists or bakes them into an

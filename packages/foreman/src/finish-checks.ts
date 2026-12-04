@@ -1,0 +1,94 @@
+import type { ForemanContext } from "./context.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
+import type { OrderView, RunView } from "./orders.ts";
+import type { FinishCheck, FinishCheckRequest, ForemanPorts, Tracker } from "./ports/index.ts";
+import { withActivity } from "./retries.ts";
+import { testCommand } from "./run-recipe.ts";
+import { errorText, plural } from "./text.ts";
+
+/** What the finish checks need from the Foreman. */
+export interface FinishChecksContext extends Pick<ForemanContext, "now" | "save" | "emit"> {
+  readonly ports: ForemanPorts;
+  readonly trackerOf: (order: OrderView) => Tracker;
+}
+
+/** An Implementer Run's finish check, before it starts: the test command to run, or why there is none. */
+export type FinishCheckPlan =
+  | { readonly request: FinishCheckRequest; readonly skipped?: undefined }
+  | { readonly request?: undefined; readonly skipped: FinishCheck };
+
+const NO_TEST_SECTION = `The Run Recipe (${ONBOARDING_FILES.runRecipe}) on the default branch has no Test section, so nothing checks the tests before the Implementer finishes. Add one (see the README's "Finish check").`;
+
+function timeLimit(seconds: number | undefined): string {
+  if (seconds === undefined) return "";
+  return ` of ${seconds % 60 === 0 ? plural(seconds / 60, "minute") : plural(seconds, "second")}`;
+}
+
+/** One line on how a finish check went, for a Ticket comment or a Reviewer's prompt. */
+export function describeFinishCheck(check: FinishCheck): string {
+  switch (check.outcome) {
+    case "passed":
+      return `Finish check passed: the repo's tests (\`${check.command ?? "the test command"}\`) pass.`;
+    case "skipped":
+      return `Finish check skipped: ${check.reason ?? "no test command."}`;
+    case "failed": {
+      const how = check.timedOut === true ? `run past their time limit${timeLimit(check.timeLimitSeconds)}` : "fail";
+      const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n\`\`\`\n${check.output}\n\`\`\``;
+      return `Finish check failed: the repo's tests (\`${check.command ?? "the test command"}\`) still ${how}.${output}`;
+    }
+  }
+}
+
+/**
+ * The finish check (the sandbox's side is finish-check-hook.ts): an
+ * Implementer Run gets its Target Repo's test command from the Run Recipe's
+ * Test section, read on the default branch so a Ticket's own changes can
+ * never alter or disable it. The runner reports each check as Run activity;
+ * the turn's last one is kept on the Run, commented on the Ticket and shown
+ * to the Reviewers.
+ */
+export function createFinishChecks(context: FinishChecksContext) {
+  async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
+    try {
+      await context.trackerOf(order).comment(ticketId, body);
+    } catch (error) {
+      console.error(`Foreman could not comment the finish check on Ticket ${ticketId}`, error);
+    }
+  }
+
+  return {
+    /** The finish check for an Implementer Run of the Order's Target Repo. */
+    async plan(order: OrderView): Promise<FinishCheckPlan> {
+      let recipe: string | undefined;
+      try {
+        recipe = await context.ports.repoHost.readFile(order.targetRepo, ONBOARDING_FILES.runRecipe);
+      } catch (error) {
+        return { skipped: { outcome: "skipped", reason: `The Run Recipe couldn't be read: ${errorText(error)}` } };
+      }
+      const request = recipe === undefined ? undefined : testCommand(recipe);
+      return request ? { request } : { skipped: { outcome: "skipped", reason: NO_TEST_SECTION } };
+    },
+
+    /** An Implementer Run started without a finish check: its activity and its Ticket say why. */
+    async started(order: OrderView, runId: string, plan: FinishCheckPlan): Promise<void> {
+      if (plan.skipped === undefined) return;
+      await this.reported(order, order.runs.find((run) => run.id === runId)!, plan.skipped);
+    },
+
+    /** A finish check of the Run: kept as its activity and its latest check; the turn's last goes on the Ticket. */
+    async reported(order: OrderView, run: RunView, check: FinishCheck): Promise<OrderView> {
+      const at = context.now();
+      const updated = context.save({
+        ...order,
+        runs: order.runs.map((candidate) =>
+          candidate.id === run.id ? { ...candidate, ...withActivity(candidate, { kind: "finishCheck", check }, at), finishCheck: check } : candidate,
+        ),
+      });
+      await context.emit({ type: "RunProgressed", at, order: updated, runId: run.id });
+      if (run.ticketId !== undefined && check.continuation === undefined) await comment(updated, run.ticketId, describeFinishCheck(check));
+      return updated;
+    },
+  };
+}
+
+export type FinishChecks = ReturnType<typeof createFinishChecks>;

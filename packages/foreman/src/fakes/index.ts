@@ -950,6 +950,12 @@ export const CANNED_RUN_RECIPE = [
   "",
   "None.",
   "",
+  "## Test",
+  "",
+  "```sh",
+  "npm ci && npm test",
+  "```",
+  "",
 ].join("\n");
 
 /** What the canned Onboarding Run says it did. */
@@ -1062,7 +1068,13 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     } else if (request.ticketId !== undefined) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_TICKET_RUN_USD)));
       const ticketId = request.ticketId;
-      const finish = async () => this.finish(runId, `Canned work on Ticket #${ticketId}.`, await this.#work(request, ticketId));
+      const finish = async () => {
+        const work = await this.#work(request, ticketId);
+        // The sandbox's finish check runs the repo's tests as the Implementer says it's done; canned tests pass.
+        const { finishCheck } = request;
+        if (finishCheck !== undefined) await this.progress(runId, { kind: "finishCheck", check: { outcome: "passed", command: finishCheck.command } });
+        await this.finish(runId, `Canned work on Ticket #${ticketId}.`, work);
+      };
       this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${ticketId}.` }));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
       if (title === undefined) {

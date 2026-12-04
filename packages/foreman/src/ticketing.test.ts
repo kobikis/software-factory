@@ -138,6 +138,8 @@ describe("dispatching the Frontier", () => {
           prompt: expect.stringContaining("Add light and dark tokens."),
           model: "claude-sonnet-5-5",
           budgetUsd: 5,
+          // The fake repo host's Run Recipe has a Test section.
+          finishCheck: { command: "npm ci && npm test", timeoutSeconds: 600 },
         },
       },
     ]);

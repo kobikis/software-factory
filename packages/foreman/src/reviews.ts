@@ -1,6 +1,7 @@
 import type { ForemanContext } from "./context.ts";
+import { describeFinishCheck } from "./finish-checks.ts";
 import type { OrderView, ReviewVerdict, RunView, TicketView } from "./orders.ts";
-import type { RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
+import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { implementerPermissions, implementerPrompt, REVIEWER_PERMISSIONS, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
 
@@ -24,8 +25,11 @@ export function parseReview(summary: string): { readonly verdict: ReviewVerdict;
   };
 }
 
-/** The prompt for one Role's Reviewer of a Ticket: Matt Pocock's code-review of the work since the Integration Branch. */
-export function reviewerPrompt(role: string, ticket: Ticket, integrationBranch: string, summary: string): string {
+/**
+ * The prompt for one Role's Reviewer of a Ticket: Matt Pocock's code-review of
+ * the work since the Integration Branch, with how the Implementer's finish check went.
+ */
+export function reviewerPrompt(role: string, ticket: Ticket, integrationBranch: string, summary: string, finishCheck?: FinishCheck): string {
   return [
     skillPrompt(
       REVIEWER_SKILL,
@@ -38,6 +42,7 @@ export function reviewerPrompt(role: string, ticket: Ticket, integrationBranch: 
     "The Ticket, which is the spec for this review:",
     ticket.body,
     ...(summary === "" ? [] : ["", "The Implementer's summary of its work:", summary]),
+    ...(finishCheck === undefined ? [] : ["", "The Implementer's finish check, when it said it was done:", describeFinishCheck(finishCheck)]),
     "",
     `End your final message with your verdict: ${PASS_VERDICT} if the work can land as it is, or ${CHANGES_VERDICT} with a numbered list of findings above it that the Implementer can act on. Request changes only for real problems, not for taste.`,
   ].join("\n");
@@ -153,7 +158,7 @@ export function createReviews(deps: ReviewsDeps) {
           role,
           ticketId,
           readOnly: REVIEWER_PERMISSIONS.readOnly,
-          prompt: reviewerPrompt(role, tracked, since, summary),
+          prompt: reviewerPrompt(role, tracked, since, summary, order.runs.find((run) => run.id === implementerRunId)?.finishCheck),
           ...(branch !== undefined && { baseBranch: branch }),
         },
         { role, ticketId, reviewer: true },

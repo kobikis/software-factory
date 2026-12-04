@@ -1,5 +1,5 @@
 import type { OrderCost } from "./costs.ts";
-import type { Cost, RunActivity } from "./ports/agent-runner.ts";
+import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
@@ -292,6 +292,8 @@ export interface RunView {
   readonly lastActivityAt?: string;
   /** What the agent did lately, oldest first; only the latest few are kept. */
   readonly activity?: readonly RunActivityEntry[];
+  /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
+  readonly finishCheck?: FinishCheck;
 }
 
 /** Something a Run's agent did, and when. */
