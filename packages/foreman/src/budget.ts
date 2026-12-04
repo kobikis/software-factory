@@ -1,3 +1,4 @@
+import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, SetOrderCap, UpdateSettings } from "./commands.ts";
 import { CostLedger, costSince, monthOf, NO_COST, type CostReport } from "./costs.ts";
 import type { ForemanEvent } from "./events.ts";
@@ -206,6 +207,13 @@ export function createBudget(host: BudgetHost, initial: Settings) {
         await host.failRun(run.id, `It reached its per-Run budget of ${dollars(settings.runBudgetUsd)}.`);
       }
       await checkOrderCap(order.id);
+      await checkCeiling();
+    },
+
+    /** An Assistant Task reported its Cost so far: what it added counts toward the Assistant's totals. */
+    async onAssistantCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void> {
+      ledger.record(host.now(), "assistant", costSince(before ?? NO_COST, task.cost));
+      await host.emit({ type: "CostUpdated", at: at(), report: report(), assistantTask: task });
       await checkCeiling();
     },
 

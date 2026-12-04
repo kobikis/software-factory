@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
 import type {
   AbandonOrder,
@@ -9,6 +10,7 @@ import type {
   LinkSlackThread,
   ResolveInboxItem,
   SetOrderCap,
+  StartAssistantTask,
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
@@ -166,6 +168,8 @@ export interface Foreman {
   costs(): CostReport;
   /** The caps, the Run limit and the model per Role, as the owner last set them. */
   settings(): Settings;
+  /** The owner's Assistant Tasks, oldest first, with their answers. */
+  assistantTasks(): readonly AssistantTaskView[];
 }
 
 export interface ForemanOptions {
@@ -359,6 +363,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     return resolution;
   }
+
+  const assistantTasks = createAssistantTasks({
+    assistant: ports.assistant,
+    now,
+    emit,
+    serially,
+    onCost: (task, before) => budget.onAssistantCost(task, before),
+  });
 
   const onboarding = createOnboarding({
     ports,
@@ -987,6 +999,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
               return { ok: false, error: "Settings must say which Surface they came from." };
             }
             return budget.updateSettings(command as UpdateSettings);
+          case "StartAssistantTask":
+            return assistantTasks.start(command as StartAssistantTask);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -1018,6 +1032,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     settings() {
       return budget.settings();
+    },
+    assistantTasks() {
+      return assistantTasks.tasks();
     },
   };
 }

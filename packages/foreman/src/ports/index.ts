@@ -1,4 +1,5 @@
 import type { AgentRunner } from "./agent-runner.ts";
+import type { AssistantPort } from "./assistant.ts";
 import type { BrainStore } from "./brain-store.ts";
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
@@ -8,6 +9,7 @@ import type { RepoHost } from "./repo-host.ts";
 import type { Tracker } from "./tracker.ts";
 
 export type * from "./agent-runner.ts";
+export type * from "./assistant.ts";
 export type * from "./brain-store.ts";
 export type * from "./clock.ts";
 export type * from "./event-log.ts";
@@ -27,4 +29,6 @@ export interface ForemanPorts {
   readonly clock: Clock;
   readonly eventLog: EventLog;
   readonly repoHost: RepoHost;
+  /** The Assistant, in its own process and trust zone (ADR-0004). */
+  readonly assistant: AssistantPort;
 }
