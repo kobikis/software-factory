@@ -8,7 +8,8 @@ const FACTORY_CHANNEL = "CFACTORY";
 
 /** A real Foreman on fakes, wrapped so the test can see every command the Slack Surface sends it. */
 function setup() {
-  const foreman = createForeman(createFakePorts({ now: new Date("2026-12-04T10:00:00Z") }));
+  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  const foreman = createForeman(ports);
   const commands: ForemanCommand[] = [];
   const recording: Foreman = {
     ...foreman,
@@ -18,7 +19,7 @@ function setup() {
     },
   };
   const slack = createFakeSlack({ foreman: recording, factoryChannel: FACTORY_CHANNEL });
-  return { foreman: recording, commands, slack };
+  return { foreman: recording, commands, slack, ports };
 }
 
 let nextTs = 1_700_000_000;
@@ -111,7 +112,7 @@ describe("asking for status", () => {
 
   const expectedSummary = [
     "*Open Orders*",
-    "*Intake* (2)",
+    "*Grilling* (2)",
     "• Add a dark mode toggle (`kobikis/app`)",
     "• Fix &lt;the&gt; login &amp; redirect (`kobikis/api`)",
     "*Inbox:* 0 items waiting on you",
@@ -222,5 +223,161 @@ describe("Foreman event to Slack message", () => {
       slackThread: { channel: FACTORY_CHANNEL, threadTs: root?.ts },
     });
     expect(slack.messages()).toHaveLength(1);
+  });
+});
+
+describe("the Order's conversation in its Slack thread", () => {
+  /** An Order started from a Slack mention, with the PM Run waiting on its first round. */
+  async function grillingFromSlack() {
+    const context = setup();
+    const payload = mention(context.slack.botUserId, "Add a dark mode toggle repo:kobikis/example-app");
+    await context.slack.receive(payload);
+    const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
+    await context.ports.agentRunner.ask(
+      "run-1",
+      [
+        { question: "Who is this for?", recommendedAnswer: "Every signed-in user." },
+        { question: "Behind a <flag>?", recommendedAnswer: "No." },
+      ],
+      "A few questions first.",
+    );
+    const orderId = context.foreman.orders()[0]!.id;
+    return { ...context, thread, orderId };
+  }
+
+  function threadReply(thread: { channel: string; threadTs: string }, text: string) {
+    return channelMessage(text, { channel: thread.channel, thread_ts: thread.threadTs });
+  }
+
+  const roundOne = [
+    "*Grilling round 1*",
+    "A few questions first.",
+    "*1.* Who is this for?",
+    "      _Recommended:_ Every signed-in user.",
+    "*2.* Behind a &lt;flag&gt;?",
+    "      _Recommended:_ No.",
+    "_Reply in this thread to answer, e.g. “1 yes, 2 no”._",
+  ].join("\n");
+
+  it("posts each grilling round in the Order's thread", async () => {
+    const { slack, thread } = await grillingFromSlack();
+
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toEqual({ ...thread, ts: expect.any(String), text: roundOne }),
+    );
+  });
+
+  it("turns the owner's reply in the Order's thread into an answer from Slack", async () => {
+    const { commands, slack, thread, orderId, ports } = await grillingFromSlack();
+
+    await slack.receive(threadReply(thread, "1 yes, 2 &lt;no&gt;"));
+
+    expect(commands.at(-1)).toEqual({ type: "Answer", orderId, text: "1 yes, 2 <no>", from: "slack" });
+    expect(ports.agentRunner.replies).toEqual([{ runId: "run-1", reply: "1 yes, 2 <no>" }]);
+  });
+
+  it("doesn't repeat the owner's own Slack answer back into the thread", async () => {
+    const { slack, thread, foreman } = await grillingFromSlack();
+    await vi.waitFor(() => expect(slack.messages().at(-1)?.text).toBe(roundOne));
+    const before = slack.messages().length;
+
+    await slack.receive(threadReply(thread, "1 yes"));
+    await vi.waitFor(() => expect(foreman.orders()[0]?.conversation).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(slack.messages()).toHaveLength(before);
+  });
+
+  it("mirrors an answer given in the UI into the Order's thread", async () => {
+    const { foreman, slack, thread, orderId } = await grillingFromSlack();
+
+    await foreman.execute({ type: "Answer", orderId, text: "1 yes, 2 <no>", from: "ui" });
+
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toEqual({
+        ...thread,
+        ts: expect.any(String),
+        text: "*Owner (via UI):* 1 yes, 2 &lt;no&gt;",
+      }),
+    );
+  });
+
+  it("says why in the thread when the Foreman refuses an answer", async () => {
+    const { slack, thread } = await grillingFromSlack();
+    await slack.receive(threadReply(thread, "1 yes"));
+
+    await slack.receive(threadReply(thread, "and one more thing"));
+
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toEqual({
+        ...thread,
+        ts: expect.any(String),
+        text: expect.stringMatching(/^Couldn't take that answer: .*not waiting/),
+      }),
+    );
+  });
+
+  it("ignores replies in threads that aren't an Order's", async () => {
+    const { commands, slack } = await grillingFromSlack();
+    const before = commands.length;
+
+    await slack.receive(threadReply({ channel: "CWORK", threadTs: "1600000000.000100" }, "1 yes"));
+
+    expect(commands).toHaveLength(before);
+  });
+
+  it("posts the PM's last words in the thread", async () => {
+    const { foreman, slack, thread, orderId, ports } = await grillingFromSlack();
+    await foreman.execute({ type: "Answer", orderId, text: "1 yes", from: "ui" });
+
+    await ports.agentRunner.finish("run-1", "That's everything I need.");
+
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toEqual({ ...thread, ts: expect.any(String), text: "*PM:* That's everything I need." }),
+    );
+  });
+
+  it("abandons the Order when the owner mentions the factory with abandon in its thread", async () => {
+    const { commands, foreman, slack, thread, orderId, ports } = await grillingFromSlack();
+
+    await slack.receive(mention(slack.botUserId, "abandon", { channel: thread.channel, thread_ts: thread.threadTs }));
+
+    expect(commands.at(-1)).toEqual({ type: "AbandonOrder", orderId, from: "slack" });
+    expect(foreman.orders()[0]?.phase).toBe("Abandoned");
+    expect(ports.agentRunner.state("run-1")).toBe("Stopped");
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toEqual({ ...thread, ts: expect.any(String), text: "Order abandoned." }),
+    );
+  });
+
+  it("refuses to abandon outside an Order's thread", async () => {
+    const { commands, slack } = setup();
+
+    const payload = mention(slack.botUserId, "abandon");
+    await slack.receive(payload);
+
+    expect(commands).toEqual([]);
+    expect(slack.messages()).toEqual([
+      expect.objectContaining({ threadTs: payload.event.ts, text: expect.stringContaining("Order's thread") }),
+    ]);
+  });
+
+  it("posts an Order started on another Surface's conversation into its new thread, in order", async () => {
+    const { foreman, ports, slack } = setup();
+    await foreman.execute({ type: "StartOrder", request: "Fix the login redirect", targetRepo: "kobikis/app" });
+    // The PM speaks before the Slack Surface has opened the Order's thread.
+    await ports.agentRunner.ask("run-1", [{ question: "Which browsers?", recommendedAnswer: "All." }]);
+    const orderId = foreman.orders()[0]!.id;
+    await vi.waitFor(() => expect(foreman.orders()[0]?.slackThread).toBeDefined());
+    await foreman.execute({ type: "Answer", orderId, text: "Just Chrome", from: "ui" });
+
+    const threadTs = foreman.orders()[0]!.slackThread!.threadTs;
+    await vi.waitFor(() =>
+      expect(slack.messages().map((message) => ({ threadTs: message.threadTs, text: message.text.split("\n")[0] }))).toEqual([
+        { threadTs: undefined, text: expect.stringContaining("Order started") },
+        { threadTs, text: "*Grilling round 1*" },
+        { threadTs, text: "*Owner (via UI):* Just Chrome" },
+      ]),
+    );
   });
 });

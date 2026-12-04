@@ -1,5 +1,14 @@
-import type { Foreman, ForemanEvent } from "@software-factory/foreman";
-import { renderOrderStarted, renderRefusal, renderStatus, unescapeMrkdwn } from "./render.ts";
+import type { ConversationMessage, Foreman, ForemanEvent, OrderView } from "@software-factory/foreman";
+import {
+  ABANDON_OUTSIDE_THREAD,
+  renderAbandonRefusal,
+  renderAnswerRefusal,
+  renderMessage,
+  renderOrderStarted,
+  renderRefusal,
+  renderStatus,
+  unescapeMrkdwn,
+} from "./render.ts";
 import type { SlackApi } from "./slack-api.ts";
 
 export interface SlackSurfaceOptions {
@@ -43,6 +52,7 @@ export interface SlackSurface {
 const MENTION = /<@[A-Z0-9]+>/g;
 const TARGET_REPO = /(?:^|\s)repo:(\S+)/i;
 const STATUS = /^\s*status\??\s*$/i;
+const ABANDON = /^\s*abandon\s*$/i;
 
 export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurfaceOptions): SlackSurface {
   async function render(event: ForemanEvent): Promise<void> {
@@ -64,13 +74,40 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         return;
       }
       case "SlackThreadLinked":
+        // Whatever was said before the thread existed goes in first.
+        for (const message of event.order.conversation) await postToThread(event.order, message);
+        return;
+      case "MessagePosted":
+        await postToThread(event.order, event.message);
+        return;
+      case "OrderPhaseChanged":
+      case "RunStarted":
+      case "RunFinished":
+      case "RunFailed":
         return;
     }
   }
 
+  async function postToThread(order: OrderView, message: ConversationMessage): Promise<void> {
+    // The owner's Slack messages are already in the thread.
+    if (!order.slackThread || (message.author === "Owner" && message.from === "slack")) return;
+    await slack.postMessage({ ...order.slackThread, text: renderMessage(message) });
+  }
+
+  function orderInThread(channel: string, threadTs: string | undefined): OrderView | undefined {
+    if (threadTs === undefined) return undefined;
+    return foreman
+      .orders()
+      .find((order) => order.slackThread?.channel === channel && order.slackThread.threadTs === threadTs);
+  }
+
+  // Events render one at a time, in the order the Foreman emitted them, so the thread reads in order.
+  let rendering: Promise<void> = Promise.resolve();
   const unsubscribe = foreman.subscribe((event) => {
-    // The Foreman doesn't wait for Surfaces; a failed post must not reach it.
-    render(event).catch((error: unknown) => console.error("Slack Surface failed to render an event", error));
+    rendering = rendering
+      .then(() => render(event))
+      // The Foreman doesn't wait for Surfaces; a failed post must not reach it.
+      .catch((error: unknown) => console.error("Slack Surface failed to render an event", error));
   });
 
   return {
@@ -79,6 +116,16 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       const text = unescapeMrkdwn(event.text.replace(MENTION, " "));
       if (STATUS.test(text)) {
         await slack.postMessage({ channel: event.channel, threadTs, text: renderStatus(foreman.status()) });
+        return;
+      }
+      if (ABANDON.test(text)) {
+        const order = orderInThread(event.channel, event.thread_ts);
+        if (!order) {
+          await slack.postMessage({ channel: event.channel, threadTs, text: ABANDON_OUTSIDE_THREAD });
+          return;
+        }
+        const result = await foreman.execute({ type: "AbandonOrder", orderId: order.id, from: "slack" });
+        if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderAbandonRefusal(result.error) });
         return;
       }
       const targetRepo = TARGET_REPO.exec(text)?.[1] ?? "";
@@ -94,7 +141,25 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
     async onMessage(event, botUserId) {
       if (event.subtype !== undefined || event.bot_id !== undefined || event.text === undefined) return;
       if (botUserId !== undefined && event.text.includes(`<@${botUserId}>`)) return;
-      if (!STATUS.test(event.text)) return;
+      if (!STATUS.test(event.text)) {
+        // Anything else the owner says in an Order's thread answers its grilling.
+        const order = orderInThread(event.channel, event.thread_ts);
+        if (!order || event.thread_ts === undefined) return;
+        const result = await foreman.execute({
+          type: "Answer",
+          orderId: order.id,
+          text: unescapeMrkdwn(event.text),
+          from: "slack",
+        });
+        if (!result.ok) {
+          await slack.postMessage({
+            channel: event.channel,
+            threadTs: event.thread_ts,
+            text: renderAnswerRefusal(result.error),
+          });
+        }
+        return;
+      }
       // Thread the answer on the question, except in a DM where a plain reply reads better.
       const threadTs = event.thread_ts ?? (event.channel_type === "im" ? undefined : event.ts);
       await slack.postMessage({
