@@ -24,7 +24,7 @@ You can't write the Brain. To propose a change, put one block per change in your
 <brain-proposal>
 {"kind": "decision", "title": "…", "text": "markdown"}
 </brain-proposal>
-Kinds: "decision" (a new cross-repo decision; add "corrects": "<Brain path>" when it corrects an earlier page), "preference" ("text" only: how the owner likes to work), "lesson" ("title" and "text"), and "dossier" ("heading" and "text": a section for this Order's Dossier). A Dossier section is recorded at once; everything else waits for the owner's approval. A closed Dossier never changes: propose a decision that corrects it instead.`;
+Kinds: "decision" (a new cross-repo decision; add "corrects": "<Brain path>" when it corrects an earlier page), "preference" ("text" only: how the owner likes to work), "lesson" ("title" and "text"; add "scope": "repo" for a lesson about this Target Repo alone, which becomes a pull request against its agent instructions or the markdown file named in "path", else it is kept in the Brain), and "dossier" ("heading" and "text": a section for this Order's Dossier). A Dossier section is recorded at once; everything else waits for the owner's approval. A closed Dossier never changes: propose a decision that corrects it instead.`;
 
 /**
  * Appended after REPLY_PROTOCOL for devops Runs only: the one Role that may ask

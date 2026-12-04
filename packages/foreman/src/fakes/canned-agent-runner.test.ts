@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "../index.ts";
-import { CANNED_HOLDOUT_SCENARIOS, CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts, InMemoryRepo } from "./index.ts";
+import { CANNED_HOLDOUT_SCENARIOS, CANNED_RETRO_LESSONS, CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts, InMemoryRepo } from "./index.ts";
 
 describe("the canned agent runner", () => {
   it("takes an Order from grilling through Ticketing, every Ticket and Verifying to the merge Gate on its own", async () => {
@@ -57,6 +57,14 @@ describe("the canned agent runner", () => {
     // Every canned Run reports a small Cost, so the UI has spend to show.
     expect(order().runs.every((run) => (run.cost?.estimatedUsd ?? 0) > 0)).toBe(true);
     expect(foreman.costs().today.factory.estimatedUsd).toBeCloseTo(order().cost.total.estimatedUsd);
+
+    // Merged, the canned Retro proposes its lessons and the Order closes.
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(order().phase).toBe("Closed"));
+    expect(foreman.inbox().map((item) => item.title)).toEqual(
+      CANNED_RETRO_LESSONS.map((lesson) => `Approve a lesson${lesson.kind === "lesson" && lesson.scope === "repo" ? " for kobikis/app" : ""}: ${lesson.kind === "lesson" ? lesson.title : ""}`),
+    );
   });
 
   it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {

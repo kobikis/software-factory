@@ -163,7 +163,11 @@ function inboxDetail(item: InboxItem): string {
     }
     case "BrainChange": {
       const { proposal, proposedBy } = item;
-      const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for the Brain._`];
+      const repoLesson = proposal.kind === "lesson" && proposal.scope === "repo";
+      const destination = repoLesson
+        ? `the Target Repo: approving opens a pull request adding it to ${proposal.path ? `\`${escapeMrkdwn(proposal.path)}\`` : "its agent instructions"}`
+        : "the Brain";
+      const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
       if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
       lines.push("", escapeMrkdwn(proposal.text));
       return truncate(lines.join("\n"), SECTION_LIMIT);

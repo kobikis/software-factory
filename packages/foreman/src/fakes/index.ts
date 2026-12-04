@@ -673,9 +673,28 @@ export const CANNED_GRILLING_END = [
   "</holdout-scenarios>",
 ].join("\n");
 
-/** The canned Verifier's verdict: every scenario named in its prompt ("H1: …") passes. */
+/** The lessons the canned Retro Run proposes: one about the Target Repo, one about the factory. */
+export const CANNED_RETRO_LESSONS: readonly BrainProposal[] = [
+  {
+    kind: "lesson",
+    scope: "repo",
+    title: "Point agents at the agent map",
+    text: "Implementers searched for the test command; docs/agents/agent-map.md has it.",
+  },
+  { kind: "lesson", title: "Ask where settings are saved while grilling", text: "An Implementer had to ask it as a Question." },
+];
+
+/** What the canned Retro Run ends with. */
+export const CANNED_RETRO = [
+  "## Retro",
+  "",
+  "1. **Navigation**: Implementers searched for the test command. A pointer to the agent map would save them the search.",
+  "2. **Information access**: where settings are saved was only settled by a Question mid-build.",
+].join("\n");
+
+/** The canned Verifier's verdict: every scenario named in its prompt ("H1: …", or "S1: …" from the Holdout Suite) passes. */
 export function cannedVerdict(prompt: string): string {
-  const ids = [...prompt.matchAll(/^(H\d+): /gm)].map((match) => match[1]!);
+  const ids = [...prompt.matchAll(/^([HS]\d+): /gm)].map((match) => match[1]!);
   const verdicts = ids.map((scenario) => ({
     scenario,
     passed: true,
@@ -745,6 +764,8 @@ export interface CannedAgentRunnerOptions {
   readonly reviewRunMs?: number;
   /** How long a Verifier Run works before it gives its verdict. Defaults to `ticketRunMs`. */
   readonly verifierRunMs?: number;
+  /** How long a Retro Run works before it ends with its retro. Defaults to `ticketRunMs`. */
+  readonly retroRunMs?: number;
   /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
   readonly repo?: InMemoryRepo;
   /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
@@ -762,7 +783,9 @@ export interface CannedAgentRunnerOptions {
  * on its own branch; every Implementer Run commits one change on its own
  * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
  * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
- * A Verifier Run passes every scenario `verifierRunMs` after it starts. Like a
+ * A Verifier Run passes every scenario `verifierRunMs` after it starts. A
+ * Retro Run proposes CANNED_RETRO_LESSONS at once and finishes with
+ * CANNED_RETRO `retroRunMs` after it starts. Like a
  * real agent, each Run reports its Cost before it speaks: every PM turn adds
  * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
  * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
@@ -772,6 +795,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #ticketRunMs: number;
   readonly #reviewRunMs: number;
   readonly #verifierRunMs: number;
+  readonly #retroRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
@@ -784,6 +808,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     ticketRunMs = 1000,
     reviewRunMs = 500,
     verifierRunMs = ticketRunMs,
+    retroRunMs = ticketRunMs,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
   }: CannedAgentRunnerOptions = {}) {
@@ -792,13 +817,18 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     this.#ticketRunMs = ticketRunMs;
     this.#reviewRunMs = reviewRunMs;
     this.#verifierRunMs = verifierRunMs;
+    this.#retroRunMs = retroRunMs;
     this.#ticketQuestions = ticketQuestions;
     this.#repo = repo;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
-    if (request.readOnly === true) {
+    if (request.prompt.startsWith("/mattpocock-skills:retro")) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_PM_TURN_USD)));
+      for (const lesson of CANNED_RETRO_LESSONS) this.#later(runId, () => this.propose(runId, lesson));
+      this.#later(runId, () => this.finish(runId, CANNED_RETRO), this.#retroRunMs);
+    } else if (request.readOnly === true) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_REVIEW_RUN_USD)));
       this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);
     } else if (request.ticketId !== undefined) {

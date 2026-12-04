@@ -211,6 +211,12 @@ function Detail({ item }: { item: InboxItem }) {
               Corrects <Link href={`/brain/${proposal.corrects}`}>{proposal.corrects}</Link>
             </p>
           )}
+          {proposal.kind === "lesson" && proposal.scope === "repo" && (
+            <p data-testid="lesson-destination">
+              Approving opens a pull request adding it to the Target Repo&apos;s{" "}
+              {proposal.path ? <code>{proposal.path}</code> : "agent instructions (CLAUDE.md or AGENTS.md)"}.
+            </p>
+          )}
           <pre className="spec">{proposal.text}</pre>
         </details>
       );
