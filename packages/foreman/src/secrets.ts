@@ -15,8 +15,8 @@ export interface RunSecretsContext {
   post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
   openInboxItem(fields: Omit<CredentialRequestItem, "id" | "openedAt">): Promise<void>;
   closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
-  /** Marks the Run failed, tells the owner why, and fails its Ticket. */
-  failRun(runId: string, reason: string): Promise<void>;
+  /** Marks the Run failed and tells the owner why. `retry: false` hands its Ticket to the owner rather than retrying it. */
+  failRun(runId: string, reason: string, options?: { readonly retry?: boolean }): Promise<void>;
 }
 
 /**
@@ -58,14 +58,17 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
     return recipe === undefined ? [] : requiredSecrets(recipe);
   }
 
-  /** Ends a Run the owner won't be asked about, or said no to: the runner stops it, and it fails. */
+  /**
+   * Ends a Run the owner won't be asked about, or said no to: the runner stops
+   * it, and it fails. A retry would only ask again, so its Ticket goes to the owner.
+   */
   async function refuse(runId: string, reason: string): Promise<void> {
     try {
       await ports.agentRunner.stopRun(runId);
     } catch (error) {
       console.error(`Foreman could not stop Run ${runId}`, error);
     }
-    await context.failRun(runId, reason);
+    await context.failRun(runId, reason, { retry: false });
   }
 
   return {

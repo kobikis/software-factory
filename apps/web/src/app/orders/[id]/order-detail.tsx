@@ -7,6 +7,7 @@ import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
 import { usd } from "../../cost-format";
 import { OrderCost } from "./order-cost";
+import { RunDrillDown } from "./run-drill-down";
 import { TicketCommits } from "./ticket-commits";
 import { TicketGraph } from "./ticket-graph";
 
@@ -57,6 +58,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       {order.integrationBranch !== undefined && (
         <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />
       )}
+      <RunDrillDown order={order} />
       {order.dossier && (
         <p>
           The Order&apos;s record in the Brain: <Link href={`/brain/${order.dossier}`}>Dossier</Link>

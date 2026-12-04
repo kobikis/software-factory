@@ -169,6 +169,21 @@ describe("a devops Run's request for real credentials", () => {
     expect(ports.agentRunner.turnSecrets).toHaveLength(1);
   });
 
+  it("on denial hands the Ticket to the owner instead of retrying it, since the owner already said no", async () => {
+    const { ports, foreman, credentialRequests, order, orderId } = await devopsRunning();
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: credentialRequests()[0]!.id, decision: "reject", from: "slack" });
+    await ports.clock.advance(60 * 60_000);
+
+    expect(order(orderId).tickets[0]).toMatchObject({ state: "Failed" });
+    expect(ports.agentRunner.runs).toHaveLength(4);
+    expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "FailedTicket", ticketId: "2" })]);
+    expect(order(orderId).conversation.map((message) => message.text)).toContainEqual(
+      expect.stringMatching(/The owner denied real credentials \(STRIPE_API_KEY\)\..*isn't retried/),
+    );
+  });
+
   it("on denial fails the Run cleanly: it stops, its Ticket fails, and the owner's reason is recorded", async () => {
     const { ports, foreman, credentialRequests, run, order, orderId, productionReads } = await devopsRunning();
     await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
@@ -227,7 +242,7 @@ describe("a devops Run's request for real credentials", () => {
 
     await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY", "AWS_ROOT_KEY"], REASON);
 
-    expect(foreman.inbox()).toEqual([]);
+    expect(foreman.inbox().map((item) => item.kind)).toEqual(["FailedTicket"]);
     expect(run().status).toBe("Failed");
     expect(ports.agentRunner.state("run-4")).toBe("Stopped");
     expect(order(orderId).conversation.at(-1)?.text).toMatch(/AWS_ROOT_KEY.*not.*Required secrets/);
@@ -240,7 +255,7 @@ describe("a devops Run's request for real credentials", () => {
 
     await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
 
-    expect(foreman.inbox()).toEqual([]);
+    expect(foreman.inbox().map((item) => item.kind)).toEqual(["FailedTicket"]);
     expect(order(orderId).runs.find((candidate) => candidate.id === "run-4")?.status).toBe("Failed");
     expect(ports.agentRunner.state("run-4")).toBe("Stopped");
     expect(order(orderId).conversation.at(-1)?.text).toMatch(/only a devops Run may ask for real credentials/i);

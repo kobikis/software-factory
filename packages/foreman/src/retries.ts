@@ -1,0 +1,120 @@
+import type { FailedTicketItem } from "./inbox.ts";
+import type { RunView, TicketView } from "./orders.ts";
+import type { Clock, RunActivity, Timer } from "./ports/index.ts";
+
+/**
+ * Retries and stalled Runs. A Ticket gets this many attempts (Implementer
+ * Runs) before it is handed to the owner; each retry waits longer than the last.
+ */
+export const MAX_ATTEMPTS = 3;
+
+/** The wait before the first retry. Each later retry waits twice as long as the one before. */
+export const FIRST_RETRY_BACKOFF_MS = 60_000;
+
+/** A working Run that reports nothing for this long is stalled: it is stopped and counted as a failed attempt. */
+export const STALL_TIMEOUT_MS = 20 * 60_000;
+
+/** How many of a Run's latest activities its view keeps, for the Run drill-down. */
+export const ACTIVITY_KEPT = 20;
+
+/** The triage label (docs/agents/triage-labels.md) on a Ticket that failed every attempt and needs a human. */
+export const READY_FOR_HUMAN = "ready-for-human";
+
+/** The wait before the next attempt, after `failures` failed attempts in a row: 1 minute, then 2, then 4, … */
+export function retryBackoffMs(failures: number): number {
+  return FIRST_RETRY_BACKOFF_MS * 2 ** Math.max(0, failures - 1);
+}
+
+/** Why a stalled Run failed. */
+export const STALLED_REASON = `No activity for ${STALL_TIMEOUT_MS / 60_000} minutes, so the Run was stopped.`;
+
+/** What the owner is told in the Order's conversation when a Ticket's Run failed. */
+export function failureMessage(run: RunView, reason: string, ticket: TicketView, retryInMs?: number): string {
+  const failed = `The ${run.role.toUpperCase()} Run failed: ${reason}`;
+  if (retryInMs === undefined) {
+    return `${failed} Ticket #${ticket.id} failed ${MAX_ATTEMPTS} times, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+  }
+  return `${failed} Retrying Ticket #${ticket.id} in ${duration(retryInMs)} (attempt ${(run.attempt ?? 1) + 1} of ${MAX_ATTEMPTS}).`;
+}
+
+function duration(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes >= 1) return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+  const seconds = Math.round(ms / 1000);
+  return seconds === 1 ? "1 second" : `${seconds} seconds`;
+}
+
+/** The Inbox headline for a Ticket that failed every attempt. */
+export function failedTicketTitle(ticket: TicketView): string {
+  return `Retry or take over Ticket #${ticket.id}: ${ticket.title} (failed ${MAX_ATTEMPTS} times)`;
+}
+
+/** Each failed attempt of the latest round, oldest first, as the Inbox item lists them. */
+export function failedAttempts(runs: readonly RunView[], ticketId: string): FailedTicketItem["attempts"] {
+  return runs
+    .filter((run) => run.ticketId === ticketId && run.status === "Failed")
+    .slice(-MAX_ATTEMPTS)
+    .map((run) => ({ runId: run.id, attempt: run.attempt ?? 1, reason: run.failure ?? "Unknown" }));
+}
+
+/** The tracker comment that hands a Ticket to the owner. */
+export function gaveUpComment(attempts: FailedTicketItem["attempts"]): string {
+  return [
+    `**The factory gave up on this Ticket after ${attempts.length} failed attempts:**`,
+    "",
+    ...attempts.map(({ attempt, reason }) => `${attempt}. ${reason}`),
+    "",
+    `It is labelled ${READY_FOR_HUMAN} until the owner retries it.`,
+  ].join("\n");
+}
+
+/** The Run's view after it reported `activity`: its latest activities, newest last, and when it last did something. */
+export function withActivity(run: RunView, activity: RunActivity, at: string): Partial<RunView> {
+  return { lastActivityAt: at, activity: [...(run.activity ?? []), { ...activity, at }].slice(-ACTIVITY_KEPT) };
+}
+
+/**
+ * Notices stalled Runs. Every working Run has a timer that fires
+ * `STALL_TIMEOUT_MS` after it started, was resumed, or last reported
+ * anything; a Run that stops working (waits on the owner, finishes, fails or
+ * is stopped) loses its timer.
+ */
+export class RunWatchdog {
+  readonly #timers = new Map<string, Timer>();
+  readonly #clock: Clock;
+  readonly #onStalled: (runId: string) => unknown;
+
+  constructor(clock: Clock, onStalled: (runId: string) => unknown) {
+    this.#clock = clock;
+    this.#onStalled = onStalled;
+  }
+
+  /** Brings the timers in line with which Runs are working now. */
+  sync(runs: readonly RunView[]): void {
+    for (const run of runs) {
+      const watched = this.#timers.has(run.id);
+      if (run.status === "Running" && !watched) this.#arm(run.id);
+      if (run.status !== "Running" && watched) {
+        this.#timers.get(run.id)!.cancel();
+        this.#timers.delete(run.id);
+      }
+    }
+  }
+
+  /** The Run did something: its stall timer starts over. */
+  touch(runId: string): void {
+    if (!this.#timers.has(runId)) return;
+    this.#timers.get(runId)!.cancel();
+    this.#arm(runId);
+  }
+
+  #arm(runId: string): void {
+    this.#timers.set(
+      runId,
+      this.#clock.setTimer(STALL_TIMEOUT_MS, () => {
+        this.#timers.delete(runId);
+        return this.#onStalled(runId);
+      }),
+    );
+  }
+}
