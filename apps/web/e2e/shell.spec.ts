@@ -61,7 +61,8 @@ test("the login page has no shell", async ({ browser, baseURL }) => {
 async function inboxCounts(page: Page): Promise<{ sidebar: number; listed: number }> {
   const name = (await sidebarNav(page).getByRole("link", { name: /^Inbox/ }).textContent()) ?? "";
   const listed = await page.getByRole("list", { name: "Inbox items" }).locator(":scope > li").count();
-  return { sidebar: Number(/\d+/.exec(name)?.[0] ?? 0), listed };
+  // The link reads "Inbox", the badge's number, then "<n> open items" for screen readers: "Inbox1212 open items".
+  return { sidebar: Number(/^Inbox(\d+)\1 open items?$/.exec(name)?.[1] ?? 0), listed };
 }
 
 test("the sidebar's Inbox count follows items opening and resolving, without a reload", async ({ page }) => {

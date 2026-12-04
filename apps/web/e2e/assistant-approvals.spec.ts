@@ -103,7 +103,9 @@ test("an Assistant action rejected in Slack leaves the UI Inbox too", async ({ p
   expect(clicked.ok()).toBe(true);
 
   await expect(row).toHaveCount(0);
-  await expect(item.getByRole("status")).toContainText("Resolved in Slack: Rejected.");
+  // The UI says so in a toast and moves on from it.
+  await expect(page.getByText("Resolved in Slack: Rejected")).toBeVisible();
+  await expect(item).not.toContainText(id);
   await expect.poll(async () => (await slackMessages(api)).find((message) => message.ts === posted.ts)?.text).toContain("*Rejected* via Slack.");
 });
 
