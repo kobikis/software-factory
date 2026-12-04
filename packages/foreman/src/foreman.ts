@@ -106,6 +106,7 @@ function implementerPrompt(ticket: Ticket): string {
     ticket.body,
     "",
     "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
+    "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
   ].join("\n");
 }
 
@@ -476,13 +477,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await reconcile();
   }
 
-  /** Ticket Runs working now, or waiting on the owner, across every Order. */
+  /**
+   * Ticket Runs working now, across every Order. A Run waiting on the owner's
+   * answer isn't working (its agent session is saved, not running), so it
+   * leaves its place to the next Frontier Ticket. An answered Run resumes at
+   * once, even if that briefly puts one more Run over the limit.
+   */
   function activeTicketRuns(): number {
     let active = 0;
     for (const order of orders.values()) {
-      active += order.runs.filter(
-        (run) => run.ticketId !== undefined && (run.status === "Running" || run.status === "WaitingOnOwner"),
-      ).length;
+      active += order.runs.filter((run) => run.ticketId !== undefined && run.status === "Running").length;
     }
     return active;
   }

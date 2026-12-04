@@ -42,6 +42,14 @@ async function middleRunning() {
 const QUESTION = { question: "Should the toggle follow the OS setting?", recommendedAnswer: "Yes, until the owner picks one." };
 
 describe("an Implementer's question", () => {
+  it("is what the Implementer is told to do when it's genuinely stuck, rather than guess", async () => {
+    const { ports, runOf } = await orderBuilding();
+
+    const prompt = ports.agentRunner.runs.find((run) => run.runId === runOf("Theme tokens"))!.request.prompt;
+
+    expect(prompt).toMatch(/genuinely stuck.*ask the owner.*rather than guess/i);
+  });
+
   it("labels its Ticket needs-info, comments the question on it, and opens a Question in the Inbox", async () => {
     const { ports, foreman, events, orderId, ticket, runOf, order } = await middleRunning();
     const toggle = ticket("Header toggle");

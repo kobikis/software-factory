@@ -18,6 +18,12 @@ describe("the canned agent runner", () => {
     await vi.waitFor(() => expect(foreman.inbox()).toHaveLength(1));
     await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
 
+    // The canned Implementer of "Saved settings" asks one Question, and the Order pauses behind it.
+    await vi.waitFor(() => expect(order().phase).toBe("Paused"));
+    const [question] = foreman.inbox();
+    expect(question).toMatchObject({ kind: "Question", ticketId: order().tickets.find((ticket) => ticket.title === "Saved settings")!.id });
+    await foreman.execute({ type: "AnswerQuestion", itemId: question!.id, text: "Local storage.", from: "ui" });
+
     await vi.waitFor(() => expect(order().phase).toBe("Verifying"));
     expect(order().tickets.map((ticket) => ticket.title)).toEqual(CANNED_TICKETS.map((ticket) => ticket.title));
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
