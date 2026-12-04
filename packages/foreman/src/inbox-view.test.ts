@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest";
+import type { Check, InboxItem, OrderView } from "./index.ts";
+import {
+  brainChangeDestination,
+  changeSize,
+  checksSummary,
+  holdoutSummary,
+  inboxAge,
+  inboxItemSubject,
+  INBOX_OUTCOME_WORDS,
+  newestFirst,
+  resolutionSummary,
+} from "./inbox-view.ts";
+
+const NOW = new Date("2026-12-04T12:00:00Z");
+
+describe("an Inbox item's age", () => {
+  it("is 'now' under a minute, then minutes, hours and days", () => {
+    expect(inboxAge("2026-12-04T11:59:30Z", NOW)).toBe("now");
+    expect(inboxAge("2026-12-04T11:48:00Z", NOW)).toBe("12m");
+    expect(inboxAge("2026-12-04T09:00:00Z", NOW)).toBe("3h");
+    expect(inboxAge("2026-12-01T11:00:00Z", NOW)).toBe("3d");
+  });
+
+  it("never goes negative when the item's clock is ahead", () => {
+    expect(inboxAge("2026-12-04T12:00:05Z", NOW)).toBe("now");
+  });
+});
+
+const item = (fields: Partial<InboxItem> & Pick<InboxItem, "id">): InboxItem =>
+  ({ kind: "PlanLimit", title: "t", openedAt: "2026-12-04T10:00:00Z", resetsAt: "", resetKnown: true, message: "", orderIds: [], ...fields }) as InboxItem;
+
+describe("the Inbox list's order", () => {
+  it("puts the newest item first", () => {
+    const items = [item({ id: "a", openedAt: "2026-12-04T09:00:00Z" }), item({ id: "b", openedAt: "2026-12-04T11:00:00Z" }), item({ id: "c", openedAt: "2026-12-04T10:00:00Z" })];
+
+    expect(newestFirst(items).map(({ id }) => id)).toEqual(["b", "c", "a"]);
+  });
+});
+
+describe("what an Inbox item is about", () => {
+  const orders = [{ id: "o1", request: "Add a dark mode toggle", targetRepo: "kobikis/turncall" } as OrderView];
+
+  it("is its Order's request", () => {
+    expect(inboxItemSubject({ ...item({ id: "x" }), kind: "CreateRepo", orderId: "o1", targetRepo: "kobikis/turncall" } as InboxItem, orders)).toBe(
+      "Add a dark mode toggle",
+    );
+  });
+
+  it("names the factory, the Assistant or the paused Orders for items without an Order", () => {
+    expect(inboxItemSubject({ ...item({ id: "x" }), orderIds: ["o1", "o2"] } as InboxItem, orders)).toBe("2 Orders paused");
+    expect(inboxItemSubject({ id: "x", kind: "MonthlyCeiling", title: "t", openedAt: "", month: "2026-12", costUsd: 1, ceilingUsd: 1 }, orders)).toBe(
+      "Every Order",
+    );
+    expect(
+      inboxItemSubject(
+        { id: "x", kind: "AssistantAction", title: "t", openedAt: "", taskId: "t1", actionId: "a1", action: { kind: "send", target: "a", summary: "s", body: "" } },
+        orders,
+      ),
+    ).toBe("The Assistant");
+  });
+
+  it("falls back to the Order's id while the Order isn't known yet", () => {
+    expect(inboxItemSubject({ ...item({ id: "x" }), kind: "CreateRepo", orderId: "o9", targetRepo: "a/b" } as InboxItem, orders)).toBe("Order o9");
+  });
+});
+
+const check = (name: string, state: Check["state"]): Check => ({ name, state });
+
+describe("a merge Gate's Checks at a glance", () => {
+  it("counts the passed Checks, and says failed if any failed", () => {
+    expect(checksSummary([check("a", "passed"), check("b", "passed"), check("c", "passed")])).toEqual({ text: "3 / 3 passed", state: "passed" });
+    expect(checksSummary([check("a", "passed"), check("b", "failed")])).toEqual({ text: "1 / 2 passed", state: "failed" });
+    expect(checksSummary([check("a", "passed"), check("b", "pending")])).toEqual({ text: "1 / 2 passed", state: "pending" });
+  });
+
+  it("says when the repo has none", () => {
+    expect(checksSummary([])).toEqual({ text: "None", state: "none" });
+  });
+});
+
+describe("a merge Gate's Holdout Scenarios at a glance", () => {
+  it("counts the passing scenarios", () => {
+    expect(holdoutSummary({ passed: 6, scenarioCount: 6 })).toEqual({ text: "6 / 6 passed", state: "passed" });
+    expect(holdoutSummary({ passed: 2, scenarioCount: 3 })).toEqual({ text: "2 / 3 passed", state: "failed" });
+  });
+});
+
+describe("the size of a change", () => {
+  it("reads the lines added and removed from git's diff stat", () => {
+    const stat = " src/a.ts | 10 +++++-----\n src/b.ts | 3 +++\n 2 files changed, 412 insertions(+), 37 deletions(-)";
+
+    expect(changeSize(stat)).toEqual({ files: 2, insertions: 412, deletions: 37 });
+  });
+
+  it("reads a stat with only insertions or only deletions", () => {
+    expect(changeSize(" a | 1 +\n 1 file changed, 1 insertion(+)")).toEqual({ files: 1, insertions: 1, deletions: 0 });
+    expect(changeSize(" a | 2 --\n 1 file changed, 2 deletions(-)")).toEqual({ files: 1, insertions: 0, deletions: 2 });
+  });
+
+  it("is none for an empty or unknown stat", () => {
+    expect(changeSize("")).toBeUndefined();
+    expect(changeSize("something else")).toBeUndefined();
+  });
+});
+
+describe("where an approved Brain change goes", () => {
+  it("names the Brain folder or page, or the Target Repo's file for a repo lesson", () => {
+    expect(brainChangeDestination({ kind: "decision", title: "t", text: "x" })).toBe("decisions/");
+    expect(brainChangeDestination({ kind: "preference", text: "x" })).toBe("preferences.md");
+    expect(brainChangeDestination({ kind: "lesson", title: "t", text: "x" })).toBe("lessons/");
+    expect(brainChangeDestination({ kind: "lesson", title: "t", text: "x", scope: "repo", path: "CODING.md" })).toBe("CODING.md in the Target Repo");
+    expect(brainChangeDestination({ kind: "lesson", title: "t", text: "x", scope: "repo" })).toBe("CLAUDE.md or AGENTS.md in the Target Repo");
+  });
+});
+
+describe("how a resolved item ended", () => {
+  const capItem = { id: "x", kind: "OrderCap", title: "t", openedAt: "", orderId: "o1", costUsd: 2, capUsd: 1 } as const;
+
+  it("says where it was resolved and the kind's own word for the outcome", () => {
+    expect(resolutionSummary({ ...capItem, resolution: { outcome: "Rejected", at: "", from: "slack" } })).toEqual({ where: "Resolved in Slack", outcome: "Stopped" });
+    expect(resolutionSummary({ ...capItem, resolution: { outcome: "Approved", at: "", from: "ui" } })).toEqual({ where: "Resolved in the UI", outcome: "Continued" });
+    expect(INBOX_OUTCOME_WORDS.MergeGate).toEqual({ Approved: "Merged", Rejected: "Rejected" });
+  });
+
+  it("keeps the owner's comment, an answer and where a merge Gate went back to", () => {
+    expect(
+      resolutionSummary({ ...capItem, kind: "SpecGate", resolution: { outcome: "Rejected", at: "", from: "slack", comment: "Smaller." } } as InboxItem),
+    ).toEqual({ where: "Resolved in Slack", outcome: "Rejected", comment: "Smaller." });
+    expect(resolutionSummary({ ...capItem, kind: "Question", resolution: { outcome: "Answered", at: "", from: "ui", comment: "Yes." } } as InboxItem)).toEqual({
+      where: "Resolved in the UI",
+      outcome: "Answered",
+      comment: "Yes.",
+    });
+    expect(
+      resolutionSummary({ ...capItem, kind: "MergeGate", resolution: { outcome: "Rejected", at: "", from: "ui", comment: "No.", backTo: "Grilling" } } as InboxItem),
+    ).toEqual({ where: "Resolved in the UI", outcome: "Rejected, back to Grilling", comment: "No." });
+  });
+
+  it("says the factory resolved it, or that it was withdrawn", () => {
+    expect(resolutionSummary({ ...capItem, kind: "PlanLimit", resolution: { outcome: "Approved", at: "" } } as InboxItem)).toEqual({
+      where: "Resolved by the factory",
+      outcome: "Resumed now",
+    });
+    expect(resolutionSummary({ ...capItem, resolution: { outcome: "Withdrawn", at: "", comment: "The cap was raised." } })).toEqual({
+      where: "Withdrawn",
+      outcome: "Withdrawn",
+      comment: "The cap was raised.",
+    });
+  });
+
+  it("calls a Delivered branch's approval Done, or Merged by you when the factory saw the merge", () => {
+    const delivered = { branch: "b", folder: "f", defaultBranch: "main", mergeCommand: "git merge b", stat: "", patch: "", patchTruncated: false };
+    const gate = { ...capItem, kind: "MergeGate", pullRequest: { number: "b", url: "", delivered } } as unknown as InboxItem;
+
+    expect(resolutionSummary({ ...gate, resolution: { outcome: "Approved", at: "", from: "ui" } })).toEqual({ where: "Resolved in the UI", outcome: "Done" });
+    expect(resolutionSummary({ ...gate, resolution: { outcome: "Approved", at: "" } })).toEqual({ where: "Resolved by the factory", outcome: "Merged by you" });
+  });
+
+  it("is none for an open item", () => {
+    expect(resolutionSummary(capItem)).toBeUndefined();
+  });
+});

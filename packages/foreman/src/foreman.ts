@@ -212,6 +212,12 @@ export interface Foreman {
   status(): FactoryStatus;
   /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
   inbox(): readonly InboxItem[];
+  /**
+   * The latest resolved Inbox items, newest first, each with its resolution,
+   * so a Surface can show what was decided and where. Held in memory only: a
+   * restart starts it empty.
+   */
+  resolvedInbox(): readonly InboxItem[];
   /** Full-text search over the Brain and every Target Repo's glossary and ADRs, best hits first. It changes nothing. */
   search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
   /** The factory's Cost today, this month and all time, and whether new Runs are paused. */
@@ -253,6 +259,9 @@ export interface ForemanOptions {
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
 
+/** How many resolved Inbox items `resolvedInbox()` keeps. */
+const RECENTLY_RESOLVED_ITEMS = 20;
+
 /** How often the reconcile loop runs on its own, besides after every event. */
 export const DEFAULT_RECONCILE_EVERY_MS = 60_000;
 
@@ -272,6 +281,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const feedback = new Map<string, string>();
   /** Open Inbox items, oldest first. */
   const inbox = new Map<string, InboxItem>();
+  /** The latest resolved Inbox items, newest first. */
+  let resolvedInbox: readonly InboxItem[] = [];
   let queue: Promise<unknown> = Promise.resolve();
   /** Every working Run is watched for stalls; one that stalls is stopped and fails like any other. */
   /** What every module of the Foreman shares (ForemanContext); each adds its own deps. */
@@ -491,6 +502,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox.delete(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     const resolution = { ...fields, at };
+    resolvedInbox = [{ ...item, resolution }, ...resolvedInbox].slice(0, RECENTLY_RESOLVED_ITEMS);
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     if (fields.outcome === "Approved" && isDeliveredItem(item)) await forgetDelivered(item);
     return resolution;
@@ -1991,6 +2003,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     inbox() {
       return [...inbox.values()];
+    },
+    resolvedInbox() {
+      return resolvedInbox;
     },
     search,
     costs() {
