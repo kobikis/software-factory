@@ -402,6 +402,8 @@ export interface CannedAgentRunnerOptions {
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
   readonly ticketRunMs?: number;
+  /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
+  readonly repo?: InMemoryRepo;
 }
 
 /**
@@ -409,23 +411,27 @@ export interface CannedAgentRunnerOptions {
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. Every Ticket Run finishes after `ticketRunMs`.
+ * canned Tickets. Every Ticket Run commits one change on its own branch, cut
+ * from its base branch, and finishes after `ticketRunMs`.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
   readonly #ticketRunMs: number;
+  readonly #repo: InMemoryRepo | undefined;
   readonly #asked = new Map<string, number>();
 
-  constructor({ rounds = CANNED_GRILLING, ticketRunMs = 1000 }: CannedAgentRunnerOptions = {}) {
+  constructor({ rounds = CANNED_GRILLING, ticketRunMs = 1000, repo }: CannedAgentRunnerOptions = {}) {
     super();
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
+    this.#repo = repo;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
     if (request.ticketId !== undefined) {
-      this.#later(runId, () => this.finish(runId, `Canned work on Ticket #${request.ticketId}.`), this.#ticketRunMs);
+      const ticketId = request.ticketId;
+      this.#later(runId, async () => this.finish(runId, `Canned work on Ticket #${ticketId}.`, await this.#work(request, ticketId)), this.#ticketRunMs);
     } else if (request.role !== "pm") {
       return handle;
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
@@ -440,6 +446,19 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   override async resumeRun(runId: string, reply: string): Promise<void> {
     await super.resumeRun(runId, reply);
     if (this.#asked.has(runId)) this.#next(runId);
+  }
+  /** Commits the Ticket's canned change on its branch, named as the real runner names it. */
+  async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
+    if (!this.#repo || request.targetRepo === undefined) return {};
+    const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
+    const sha = await this.#repo.commit(
+      request.targetRepo,
+      branch,
+      `Canned work on Ticket #${ticketId}`,
+      { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` },
+      request.baseBranch,
+    );
+    return { branch, commits: [sha] };
   }
   /** Speaks after the call that prompted it returns, as a real agent would. */
   #next(runId: string): void {
