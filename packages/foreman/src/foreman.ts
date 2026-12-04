@@ -330,6 +330,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     now,
     post,
     startRun: startOrderRun,
+    reconcile: () => reconcile(),
   });
 
   /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's. */
@@ -395,6 +396,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             ...(event.commits !== undefined && { commits: [...event.commits] }),
           }),
         );
+        if (holdout.verifies(finished, run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await holdout.finishRound(order.id, run.id, summary);
+          return;
+        }
         if (pmSteps.get(run.id) === "spec") {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           if (summary === "") await post(finished, { author: "Factory", text: "The PM finished without writing a spec." });

@@ -113,3 +113,111 @@ describe("Verifying", () => {
     expect(order().conversation.at(-1)!.text).toMatch(/no Holdout Scenarios/);
   });
 });
+
+/** What a Verifier Run ends with: its verdict on each scenario, as a JSON block. */
+function verdict(entries: unknown[]): string {
+  return ["I checked every scenario.", "", "```json", JSON.stringify(entries, null, 2), "```"].join("\n");
+}
+
+const PASSED = (scenario: string) => ({ scenario, passed: true, evidence: `Tried ${scenario} in a browser; it behaved.` });
+
+/** The Verifier fails H1, quoting the scenario in its evidence and, despite being told not to, in its fix. */
+const H1_FAILED = {
+  scenario: "H1",
+  passed: false,
+  evidence: `I tried "${SCENARIOS[0]}" and after reloading the page was light again.`,
+  fix: {
+    title: "The theme choice is forgotten on reload",
+    body: `Reloading resets the theme to light. Expected: ${SCENARIOS[0]}`,
+    roles: ["frontend"],
+  },
+};
+
+describe("the Verifier's verdict", () => {
+  it("records each scenario's pass and evidence, and a clean pass moves the Order to the merge Gate", async () => {
+    const { ports, order, verifierRun, events } = await builtOrder();
+    const runId = verifierRun();
+
+    await ports.agentRunner.finish(runId, verdict([PASSED("H1"), PASSED("H2"), PASSED("H3")]));
+
+    expect(order().holdout!.rounds).toEqual([
+      {
+        number: 1,
+        runId,
+        results: [
+          { scenarioId: "H1", passed: true, evidence: "Tried H1 in a browser; it behaved." },
+          { scenarioId: "H2", passed: true, evidence: "Tried H2 in a browser; it behaved." },
+          { scenarioId: "H3", passed: true, evidence: "Tried H3 in a browser; it behaved." },
+        ],
+      },
+    ]);
+    expect(order().runs.at(-1)).toMatchObject({ id: runId, status: "Finished" });
+    expect(order().phase).toBe("MergeGate");
+    expect(events.filter((event) => event.type === "OrderPhaseChanged").at(-1)!.order.phase).toBe("MergeGate");
+    expect(order().conversation.map((message) => message.text)).toContain("Verifying round 1: all 3 Holdout Scenarios pass.");
+  });
+
+  it("fails a scenario the Verifier gave no verdict on", async () => {
+    const { ports, order, verifierRun } = await builtOrder();
+
+    await ports.agentRunner.finish(verifierRun(), verdict([PASSED("H1"), PASSED("H3")]));
+
+    expect(order().holdout!.rounds[0]!.results![1]).toMatchObject({
+      scenarioId: "H2",
+      passed: false,
+      evidence: "The Verifier gave no verdict on this scenario.",
+    });
+    expect(order().phase).toBe("Building");
+  });
+
+  it("files a fix Ticket for each failure, never quoting a scenario, and sends the Order back to Building", async () => {
+    const { ports, order, orderId, verifierRun } = await builtOrder();
+
+    await ports.agentRunner.finish(verifierRun(), verdict([H1_FAILED, PASSED("H2"), PASSED("H3")]));
+
+    const fixes = (await ports.tracker.listTickets({ labels: [`order:${orderId}`] })).filter((ticket) =>
+      ticket.labels.includes("holdout-fix"),
+    );
+    expect(fixes).toEqual([
+      expect.objectContaining({
+        title: "The theme choice is forgotten on reload",
+        labels: ["ready-for-agent", `order:${orderId}`, "role:frontend", "holdout-fix"],
+        state: "open",
+      }),
+    ]);
+    const [fix] = fixes;
+    expect(fix!.body).toContain("Reloading resets the theme to light.");
+    expect(fix!.body).not.toContain(SCENARIOS[0]);
+    expect(fix!.body).not.toMatch(/switches to dark mode on the settings page/i);
+    expect(order().holdout!.rounds[0]!.results![0]).toEqual({
+      scenarioId: "H1",
+      passed: false,
+      evidence: H1_FAILED.evidence,
+      fixTicketId: fix!.id,
+    });
+    expect(order().phase).toBe("Building");
+    expect(order().tickets.at(-1)).toMatchObject({
+      id: fix!.id,
+      title: "The theme choice is forgotten on reload",
+      roles: ["frontend"],
+      fixesVerifyingRound: 1,
+      state: "Running",
+    });
+    expect(order().conversation.map((message) => message.text)).toContain(
+      "Verifying round 1: 2 of 3 Holdout Scenarios pass. Filed 1 fix Ticket and went back to Building.",
+    );
+  });
+
+  it("verifies again once the fix Tickets are done", async () => {
+    const { ports, order, verifierRun } = await builtOrder();
+    await ports.agentRunner.finish(verifierRun(), verdict([H1_FAILED, PASSED("H2"), PASSED("H3")]));
+
+    await ports.agentRunner.finish(order().tickets.at(-1)!.runId!, "Saved the theme.");
+
+    expect(order().phase).toBe("Verifying");
+    expect(order().holdout!.rounds).toHaveLength(2);
+    expect(ports.agentRunner.runs.at(-1)!.request.role).toBe("verifier");
+    await ports.agentRunner.finish(verifierRun(), verdict([PASSED("H1"), PASSED("H2"), PASSED("H3")]));
+    expect(order().phase).toBe("MergeGate");
+  });
+});

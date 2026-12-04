@@ -2,7 +2,7 @@ import { BRAIN_PATHS } from "./brain.ts";
 import { dossierPath } from "./dossier.ts";
 import type { OrderView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
-import { TICKET_ROLES } from "./tickets.ts";
+import { isTicketRole, TICKET_ROLES, type TicketRole } from "./tickets.ts";
 
 /**
  * Holdout Scenarios (ADR-0006): plain-language acceptance scenarios the
@@ -118,4 +118,132 @@ export function readHoldoutPage(content: string): readonly HoldoutScenario[] {
     scenarios.push({ id: parts[index]!, text: parts[index + 1]!.trim() });
   }
   return scenarios;
+}
+
+/** The Verifier's verdict on one scenario, as the Foreman reads it from the Verifier Run. */
+export interface ScenarioVerdict {
+  readonly scenarioId: string;
+  readonly passed: boolean;
+  readonly evidence: string;
+  /** The Verifier's description of the failed behaviour, for a fix Ticket. */
+  readonly fix?: { readonly title?: string; readonly body?: string; readonly roles: readonly TicketRole[] };
+}
+
+/** Evidence for a scenario the Verifier skipped. */
+export const NO_VERDICT = "The Verifier gave no verdict on this scenario.";
+
+/**
+ * Reads the verdict a Verifier Run ended with: a JSON array, in a ```json
+ * block or on its own, with an entry per scenario. Every scenario gets a
+ * verdict, in scenario order; one the Verifier skipped fails.
+ */
+export function parseVerdict(
+  text: string,
+  scenarios: readonly HoldoutScenario[],
+): { readonly verdicts: readonly ScenarioVerdict[] } | { readonly error: string } {
+  const blocks = [...text.matchAll(/```json\s*\n([\s\S]*?)```/g)].map((match) => match[1]!);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(blocks.at(-1) ?? text);
+  } catch {
+    return { error: "it didn't end with a JSON array of verdicts." };
+  }
+  if (!Array.isArray(parsed)) return { error: "it didn't end with a JSON array of verdicts." };
+  const given = new Map<string, ScenarioVerdict>();
+  for (const entry of parsed) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { scenario, passed, evidence, fix } = entry as Record<string, unknown>;
+    if (typeof scenario !== "string" || typeof passed !== "boolean" || given.has(scenario)) continue;
+    given.set(scenario, {
+      scenarioId: scenario,
+      passed,
+      evidence: typeof evidence === "string" && evidence.trim() !== "" ? evidence.trim() : "The Verifier gave no evidence.",
+      ...(!passed && typeof fix === "object" && fix !== null && { fix: readFix(fix as Record<string, unknown>) }),
+    });
+  }
+  return {
+    verdicts: scenarios.map(
+      (scenario) => given.get(scenario.id) ?? { scenarioId: scenario.id, passed: false, evidence: NO_VERDICT },
+    ),
+  };
+}
+
+function readFix({ title, body, roles }: Record<string, unknown>): NonNullable<ScenarioVerdict["fix"]> {
+  return {
+    ...(typeof title === "string" && title.trim() !== "" && { title: title.trim() }),
+    ...(typeof body === "string" && body.trim() !== "" && { body: body.trim() }),
+    roles: Array.isArray(roles) ? [...new Set(roles.filter(isTicketRole))] : [],
+  };
+}
+
+/**
+ * How many consecutive words of a scenario make a quote. Any run this long
+ * that also appears in a scenario is withheld from what Implementers read.
+ */
+const QUOTE_WORDS = 5;
+
+function wordsOf(text: string): { word: string; start: number; end: number }[] {
+  return [...text.matchAll(/[\p{L}\p{N}']+/gu)].map((match) => ({
+    word: match[0].toLowerCase(),
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}
+
+/**
+ * The text with every quote of a Holdout Scenario replaced by "[withheld]":
+ * any run of QUOTE_WORDS words (or a whole shorter scenario) that the
+ * scenario also has, ignoring case and punctuation.
+ */
+export function withholdScenarioText(text: string, scenarios: readonly HoldoutScenario[]): string {
+  const words = wordsOf(text);
+  const hidden = words.map(() => false);
+  for (const scenario of scenarios) {
+    const own = wordsOf(scenario.text).map(({ word }) => word);
+    const size = Math.min(QUOTE_WORDS, own.length);
+    if (size === 0) continue;
+    const quotes = new Set<string>();
+    for (let index = 0; index + size <= own.length; index++) quotes.add(own.slice(index, index + size).join(" "));
+    for (let index = 0; index + size <= words.length; index++) {
+      const run = words.slice(index, index + size).map(({ word }) => word).join(" ");
+      if (quotes.has(run)) hidden.fill(true, index, index + size);
+    }
+  }
+  let result = "";
+  let cursor = 0;
+  for (let index = 0; index < words.length; index++) {
+    if (!hidden[index]) continue;
+    let last = index;
+    while (last + 1 < words.length && hidden[last + 1]) last++;
+    result += `${text.slice(cursor, words[index]!.start)}[withheld]`;
+    cursor = words[last]!.end;
+    index = last;
+  }
+  return result + text.slice(cursor);
+}
+
+/** The label on every fix Ticket, so the tracker shows which Tickets Verifying filed. */
+export const HOLDOUT_FIX = "holdout-fix";
+
+/**
+ * A fix Ticket for a failed scenario: the Verifier's description of the failed
+ * behaviour, with any quote of a scenario withheld, so the scenarios stay hidden.
+ */
+export function fixTicket(
+  verdict: ScenarioVerdict,
+  round: number,
+  scenarios: readonly HoldoutScenario[],
+): { readonly title: string; readonly body: string; readonly roles: readonly TicketRole[] } {
+  const title = withholdScenarioText(verdict.fix?.title ?? `Fix behaviour that failed Verifying round ${round}`, scenarios);
+  const description = verdict.fix?.body ?? verdict.evidence;
+  return {
+    title,
+    body: [
+      withholdScenarioText(description, scenarios),
+      "",
+      "---",
+      `Filed by the Verifier in Verifying round ${round}. The check that found this is hidden on purpose: fix the behaviour described above.`,
+    ].join("\n"),
+    roles: verdict.fix?.roles.length ? verdict.fix.roles : [TICKET_ROLES[0]],
+  };
 }

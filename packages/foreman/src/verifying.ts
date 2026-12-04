@@ -1,7 +1,18 @@
 import type { ForemanEvent } from "./events.ts";
-import { holdoutPage, readHoldoutPage, takeHoldoutScenarios, verifierPrompt, type HoldoutScenario } from "./holdout.ts";
-import type { ConversationMessage, HoldoutView, OrderView } from "./orders.ts";
+import { READY_FOR_AGENT } from "./foreman.ts";
+import {
+  fixTicket,
+  HOLDOUT_FIX,
+  holdoutPage,
+  parseVerdict,
+  readHoldoutPage,
+  takeHoldoutScenarios,
+  verifierPrompt,
+  type HoldoutScenario,
+} from "./holdout.ts";
+import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView } from "./orders.ts";
 import type { ForemanPorts, RunRequest } from "./ports/index.ts";
+import { orderLabel, roleLabel } from "./tickets.ts";
 
 /** What the Verifying loop needs from the Foreman it runs in. */
 export interface VerifyingDeps {
@@ -14,6 +25,12 @@ export interface VerifyingDeps {
   post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
   startRun(order: OrderView, request: Pick<RunRequest, "role" | "prompt" | "baseBranch">): Promise<string | undefined>;
+  /** Dispatches Ready Tickets across every building Order. */
+  reconcile(): Promise<void>;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 function errorText(error: unknown): string {
@@ -96,11 +113,81 @@ export function createVerifying(deps: VerifyingDeps) {
     });
   }
 
+  /** True if the Run is a Verifier Run of the Order. */
+  function verifies(order: OrderView, runId: string): boolean {
+    return order.holdout?.rounds.some((round) => round.runId === runId) ?? false;
+  }
+
+  /**
+   * The Verifier finished: each scenario's verdict is recorded. If all pass,
+   * the Order moves to the merge Gate. Otherwise each failure becomes a fix
+   * Ticket and the Order goes back to Building.
+   */
+  async function finishRound(orderId: string, runId: string, summary: string): Promise<void> {
+    const order = deps.current(orderId);
+    const round = order.holdout!.rounds.find((candidate) => candidate.runId === runId)!;
+    const scenarios = await scenariosOf(order);
+    const verdict = parseVerdict(summary, scenarios);
+    if ("error" in verdict) {
+      await deps.post(order, { author: "Factory", text: `Couldn't read the Verifier's verdict: ${verdict.error}` });
+      return;
+    }
+    const failed = verdict.verdicts.filter((candidate) => !candidate.passed);
+    const fixes = new Map<string, TicketView>();
+    try {
+      for (const failure of failed) {
+        const { title, body, roles } = fixTicket(failure, round.number, scenarios);
+        const ticket = await ports.tracker.createTicket({
+          title,
+          body,
+          labels: [READY_FOR_AGENT, orderLabel(order.id), ...roles.map(roleLabel), HOLDOUT_FIX],
+        });
+        fixes.set(failure.scenarioId, {
+          id: ticket.id,
+          title,
+          roles,
+          blockedBy: [],
+          state: "Blocked",
+          fixesVerifyingRound: round.number,
+        });
+      }
+    } catch (error) {
+      await deps.post(order, { author: "Factory", text: `Couldn't file the fix Tickets: ${errorText(error)}` });
+      return;
+    }
+    const results = verdict.verdicts.map(({ scenarioId, passed, evidence }): ScenarioResult => {
+      const fix = fixes.get(scenarioId);
+      return { scenarioId, passed, evidence, ...(fix && { fixTicketId: fix.id }) };
+    });
+    const latest = deps.current(orderId);
+    const judged = withHoldout(
+      { ...latest, tickets: [...latest.tickets, ...fixes.values()] },
+      { rounds: latest.holdout!.rounds.map((candidate) => (candidate.runId === runId ? { ...candidate, results } : candidate)) },
+    );
+    const passed = results.length - failed.length;
+    if (failed.length === 0) {
+      const atGate = deps.save({ ...judged, phase: "MergeGate" });
+      await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: atGate });
+      await deps.post(atGate, {
+        author: "Factory",
+        text: `Verifying round ${round.number}: all ${results.length} Holdout Scenarios pass.`,
+      });
+      return;
+    }
+    const building = deps.save({ ...judged, phase: "Building" });
+    await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: building });
+    await deps.post(building, {
+      author: "Factory",
+      text: `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")} and went back to Building.`,
+    });
+    await deps.reconcile();
+  }
+
   function withHoldout(order: OrderView, change: Partial<HoldoutView>): OrderView {
     return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
   }
 
-  return { keepScenarios, startRound };
+  return { keepScenarios, startRound, verifies, finishRound };
 }
 
 export type Verifying = ReturnType<typeof createVerifying>;
