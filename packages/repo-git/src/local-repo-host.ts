@@ -99,6 +99,41 @@ async function refuseCheckedOut(folder: string, branch: string, doing: string): 
   }
 }
 
+/** The commit `ref` points at in `dir`, or undefined when there is none. Reads only. */
+async function tipOf(dir: string, ref: string): Promise<string | undefined> {
+  return (await read(dir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))?.trim() || undefined;
+}
+
+/** Why the factory won't `doing` a Delivered branch that isn't at the commit it delivered. */
+function movedError(branch: string, doing: string): Error {
+  return new Error(
+    `${branch} has moved since the factory delivered it (or the factory never delivered it), so the factory won't ${doing} it: it never overwrites work on a branch in your repo. Rename or delete that branch yourself to have it delivered again.`,
+  );
+}
+
+/**
+ * Settings for git run in the owner's folder: none of their hooks run, and
+ * no automatic gc or maintenance starts there.
+ */
+const IN_OWNERS_FOLDER = ["-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
+/**
+ * Brings `sha` from the factory's clone into the owner's folder as `branch`,
+ * by a fetch run there: git refuses to fetch into a branch checked out in any
+ * of the folder's worktrees, whatever `receive.denyCurrentBranch` says, so the
+ * check and the update are one step, and the working tree is never touched.
+ * Only a fast-forward, unless `replaces`: the branch is still at the commit
+ * the factory delivered last, checked again right before.
+ */
+async function deliver(folder: string, clone: string, sha: string, branch: string, replaces: boolean): Promise<void> {
+  const fetch = [...IN_OWNERS_FOLDER, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", clone];
+  const result = await run(folder, [...fetch, `${replaces ? "+" : ""}${sha}:refs/heads/${branch}`]);
+  if (result.code === 0) return;
+  if (/checked out/i.test(result.stderr)) await refuseCheckedOut(folder, branch, "deliver to");
+  if (/non-fast-forward|rejected/i.test(result.stderr)) throw movedError(branch, "overwrite");
+  throw new Error(`git fetch failed (exit ${result.code}): ${result.stderr.trim()}`);
+}
+
 /** The patch, cut at a line end before DELIVERED_PATCH_LIMIT characters when it is longer. */
 function bounded(patch: string): { patch: string; patchTruncated: boolean } {
   if (patch.length <= DELIVERED_PATCH_LIMIT) return { patch, patchTruncated: false };
@@ -112,11 +147,13 @@ function bounded(patch: string): { patch: string; patchTruncated: boolean } {
  * the factory's own clone, as last refreshed from the owner's folder. A
  * Local repo exists while its folder does, and none is ever created.
  *
- * A pull request here is a Delivered branch (ADR-0011): the branch is pushed
- * from the clone into the owner's folder as `factory/<name>`, never to a
- * branch checked out there, and the owner merges it themselves. Its number
- * is its name. Closing it deletes it. The owner's working tree, index and
- * checked-out branch are never touched, and merge detection reads refs only.
+ * A pull request here is a Delivered branch (ADR-0011): the branch's commit
+ * is fetched from the clone into the owner's folder as `factory/<name>`
+ * (see `deliver`), never into a branch checked out there and never over
+ * work the factory didn't deliver, and the owner merges it themselves. Its
+ * number is its name. Closing it deletes it, unless the owner moved it. The
+ * owner's working tree, index and checked-out branch are never touched, none
+ * of their hooks run, and merge detection reads refs only.
  */
 export class LocalRepoHost implements RepoHost {
   readonly #repoDir: (targetRepo: string) => Promise<string>;
@@ -155,10 +192,13 @@ export class LocalRepoHost implements RepoHost {
     const name = deliveredName(input);
     const folder = await this.#folder(input.targetRepo);
     const clone = await this.#repoDir(input.targetRepo);
-    const sha = (await read(clone, ["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}^{commit}`]))?.trim();
+    const sha = await tipOf(clone, `refs/heads/${input.branch}`);
     if (!sha) throw new Error(`There is no branch ${input.branch} in the factory's clone of ${input.targetRepo}.`);
-    await refuseCheckedOut(folder, name, "push to");
-    await must(clone, ["push", "--quiet", "--no-verify", folder, `+${sha}:refs/heads/${name}`]);
+    await refuseCheckedOut(folder, name, "deliver to");
+    // Only the commit the factory delivered last may be replaced by one that doesn't build on it.
+    const lastDelivered = await tipOf(clone, `${DELIVERED_REFS}/${name}`);
+    const replaces = lastDelivered !== undefined && (await tipOf(folder, `refs/heads/${name}`)) === lastDelivered;
+    await deliver(folder, clone, sha, name, replaces);
     await must(clone, ["update-ref", `${DELIVERED_REFS}/${name}`, sha]);
     const defaultBranch = await this.#defaultBranch(clone);
     const diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", `refs/heads/${defaultBranch}...${sha}`];
@@ -200,11 +240,14 @@ export class LocalRepoHost implements RepoHost {
     const name = checkDeliveredName(number);
     const folder = await this.#folder(targetRepo);
     const clone = await this.#repoDir(targetRepo);
-    if ((await read(folder, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`])) !== undefined) {
-      await refuseCheckedOut(folder, name, "delete");
-      await must(clone, ["push", "--quiet", "--no-verify", folder, `:refs/heads/${name}`]);
-    }
+    const delivered = await tipOf(clone, `${DELIVERED_REFS}/${name}`);
+    // The item is closed either way: the factory no longer watches the branch.
     await run(clone, ["update-ref", "-d", `${DELIVERED_REFS}/${name}`]);
+    const tip = await tipOf(folder, `refs/heads/${name}`);
+    if (tip === undefined) return;
+    if (tip !== delivered) throw movedError(name, "delete");
+    await refuseCheckedOut(folder, name, "delete");
+    await must(folder, [...IN_OWNERS_FOLDER, "branch", "--quiet", "-D", name]);
   }
 
   /** The owner's folder behind a Local repo's name. */

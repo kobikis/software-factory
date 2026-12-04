@@ -223,6 +223,81 @@ describe("LocalRepoHost delivering branches", () => {
     await expect(host().closePullRequest(REPO, number, "Rejected")).rejects.toThrow(/factory\/order-11 is checked out in/);
     expect(await ownerRef("refs/heads/factory/order-11")).toBeDefined();
   });
+
+  /** The owner commits on `branch` without checking it out, as they might from another clone. Returns the new tip. */
+  async function ownerCommitsOn(branch: string): Promise<string> {
+    const tip = (await git(folder, [...IDENTITY, "commit-tree", "-p", branch, "-m", "The owner's own work", `${branch}^{tree}`])).trim();
+    await git(folder, ["update-ref", `refs/heads/${branch}`, tip]);
+    return tip;
+  }
+
+  it("never overwrites a Delivered branch the owner committed on: delivering again is refused, saying why", async () => {
+    await work("factory/order-12/devops-1", { "src/twelve.ts": "12\n" });
+    await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-12/devops-1", title: "T", body: "B", deliverAs: "factory/order-12" });
+    const owners = await ownerCommitsOn("factory/order-12");
+    await work("factory/order-12/devops-2", { "src/twelve.ts": "twelve\n" });
+
+    await expect(
+      host().proposeBranch({ targetRepo: REPO, branch: "factory/order-12/devops-2", title: "T", body: "B", deliverAs: "factory/order-12" }),
+    ).rejects.toThrow(/factory\/order-12 has moved since the factory delivered it/);
+    expect(await ownerRef("refs/heads/factory/order-12")).toBe(owners);
+  });
+
+  it("never overwrites a factory/… branch it didn't deliver", async () => {
+    await work("factory/order-13/integration", { "src/thirteen.ts": "13\n" });
+    await git(folder, ["branch", "factory/order-13", "main"]);
+    const owners = await ownerCommitsOn("factory/order-13");
+
+    await expect(
+      host().proposeBranch({ targetRepo: REPO, branch: "factory/order-13/integration", title: "T", body: "B", deliverAs: "factory/order-13" }),
+    ).rejects.toThrow(/factory\/order-13 has moved since the factory delivered it/);
+    expect(await ownerRef("refs/heads/factory/order-13")).toBe(owners);
+  });
+
+  it("never deletes a Delivered branch the owner committed on when it is closed, saying why", async () => {
+    await work("factory/order-14/integration", { "src/fourteen.ts": "14\n" });
+    const { number } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-14/integration", title: "T", body: "B", deliverAs: "factory/order-14" });
+    const owners = await ownerCommitsOn("factory/order-14");
+
+    await expect(host().closePullRequest(REPO, number, "Rejected")).rejects.toThrow(/factory\/order-14 has moved since the factory delivered it/);
+    expect(await ownerRef("refs/heads/factory/order-14")).toBe(owners);
+  });
+
+  it("refuses a checked-out branch even when the owner's repo would update a checked-out branch on push (updateInstead)", async () => {
+    const eager = join(base, "code", "eager");
+    await mkdir(eager, { recursive: true });
+    await git(eager, ["init", "--quiet", "--initial-branch=main"]);
+    await commitAll(eager, { "README.md": "eager\n" }, "Start");
+    await git(eager, ["config", "receive.denyCurrentBranch", "updateInstead"]);
+    await localRepos.refresh("local/eager");
+    await git(eager, ["checkout", "--quiet", "-b", "factory/order-15"]);
+    const repo = new GitRepo({ repoDir: (targetRepo) => localRepos.clone(targetRepo) });
+    await repo.commitFiles("local/eager", { branch: "factory/order-15/integration", message: "Work", files: { "x.md": "x\n" } });
+
+    await expect(
+      host().proposeBranch({ targetRepo: "local/eager", branch: "factory/order-15/integration", title: "T", body: "B", deliverAs: "factory/order-15" }),
+    ).rejects.toThrow(/factory\/order-15 is checked out in/);
+    expect(await readFile(join(eager, "README.md"), "utf8")).toBe("eager\n");
+    await expect(readFile(join(eager, "x.md"), "utf8")).rejects.toThrow();
+  });
+
+  it("never runs the owner's git hooks when it delivers or deletes a branch", async () => {
+    const hooks = join(folder, ".git", "hooks");
+    const ran = join(base, "hooks-ran");
+    for (const hook of ["reference-transaction", "pre-receive", "update", "post-receive", "post-update", "post-checkout"]) {
+      await writeFile(join(hooks, hook), `#!/bin/sh\necho ${hook} >> "${ran}"\n`, { mode: 0o755 });
+    }
+    try {
+      await work("factory/order-16/integration", { "src/sixteen.ts": "16\n" });
+      const { number } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-16/integration", title: "T", body: "B", deliverAs: "factory/order-16" });
+      await host().closePullRequest(REPO, number, "Rejected");
+
+      await expect(readFile(ran, "utf8")).rejects.toThrow();
+      expect(await ownerRef("refs/heads/factory/order-16")).toBeUndefined();
+    } finally {
+      for (const hook of ["reference-transaction", "pre-receive", "update", "post-receive", "post-update", "post-checkout"]) await rm(join(hooks, hook));
+    }
+  });
 });
 
 describe("LocalRepoDocs", () => {
