@@ -1,5 +1,5 @@
 import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
-import type { OrderView, RunView } from "./orders.ts";
+import type { OrderView, RunView, TicketView } from "./orders.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
 
 /**
@@ -389,4 +389,39 @@ export function orderCostByRole(order: Pick<OrderView, "runs" | "cost">): RoleCo
     cost,
     share: total > 0 ? cost.estimatedUsd / total : 0,
   }));
+}
+
+/** A spec's first paragraph of prose (Markdown), on one line: past its headings, lists, quotes and code. Empty when it has none. */
+export function specSummary(body: string): string {
+  const paragraph: string[] = [];
+  for (const line of body.split("\n").map((text) => text.trim())) {
+    const prose = line !== "" && !/^(#|[-*+] |\d+\. |>|```|\|)/.test(line);
+    if (prose) paragraph.push(line);
+    else if (paragraph.length > 0) break;
+  }
+  return paragraph.join(" ");
+}
+
+/**
+ * The Order's Tickets as waves for its Ticket graph: a Ticket sits one wave
+ * right of its last blocker, in the order the Tickets were cut. Blockers
+ * outside the Order are ignored, and a cycle is cut where it closes.
+ */
+export function ticketWaves<T extends Pick<TicketView, "id" | "blockedBy">>(tickets: readonly T[]): T[][] {
+  const byId = new Map(tickets.map((ticket) => [ticket.id, ticket]));
+  const depths = new Map<string, number>();
+  const depth = (ticket: T, seen: ReadonlySet<string>): number => {
+    const known = depths.get(ticket.id);
+    if (known !== undefined) return known;
+    const blockers = ticket.blockedBy.flatMap((id) => {
+      const blocker = byId.get(id);
+      return blocker && !seen.has(id) ? [blocker] : [];
+    });
+    const value = Math.max(-1, ...blockers.map((blocker) => depth(blocker, new Set([...seen, ticket.id])))) + 1;
+    depths.set(ticket.id, value);
+    return value;
+  };
+  const waves: T[][] = [];
+  for (const ticket of tickets) (waves[depth(ticket, new Set([ticket.id]))] ??= []).push(ticket);
+  return waves.filter((wave) => wave !== undefined);
 }

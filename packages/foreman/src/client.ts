@@ -35,5 +35,7 @@ export {
   orderRuns,
   orderWaitingOn,
   runLog,
+  specSummary,
   ticketAttempts,
+  ticketWaves,
 } from "./order-summary.ts";

@@ -1,0 +1,122 @@
+"use client";
+
+import type { OrderView, TicketView } from "@software-factory/foreman";
+import { plural, ticketAttempts, ticketWaves, tokenBreakdown, tokenCount, usd } from "@software-factory/foreman/client";
+import { cn } from "@/lib/utils";
+import { Card, clockTime, Eyebrow, TICKET_TONES } from "./parts";
+
+/**
+ * The Ticket graph in waves, left to right: a Ticket sits one wave right of
+ * its last blocker, and names its blockers. Then the commits each Ticket
+ * landed on the Integration Branch.
+ */
+export function TicketsTab({ order }: { order: OrderView }) {
+  if (order.tickets.length === 0) {
+    return (
+      <Card className="px-4 py-3.5 leading-normal text-muted-foreground">
+        No Tickets yet. The PM cuts them from the spec once you approve it at the Spec Gate; they appear here in waves, with their state live.
+      </Card>
+    );
+  }
+  const waves = ticketWaves(order.tickets);
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3.5">
+        {waves.map((wave, index) => (
+          <div key={index} className="flex flex-col gap-2.5">
+            <Eyebrow id={`wave-${index + 1}`}>Wave {index + 1}</Eyebrow>
+            <ol aria-label={`Wave ${index + 1}`} className="m-0 flex list-none flex-col gap-2.5 p-0">
+              {wave.map((ticket) => (
+                <TicketCard key={ticket.id} order={order} ticket={ticket} />
+              ))}
+            </ol>
+          </div>
+        ))}
+      </div>
+      {order.integrationBranch !== undefined && <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />}
+    </div>
+  );
+}
+
+function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView }) {
+  const tone = TICKET_TONES[ticket.state];
+  const { attempts, sandboxRetries } = ticketAttempts(order, ticket.id);
+  const commits = ticket.commits?.length ?? 0;
+  return (
+    <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", tone.border)}>
+      <span className="flex justify-between gap-2 text-xs text-muted-foreground">
+        <span className="font-mono">#{ticket.id}</span>
+        <span data-testid="ticket-state" className={cn("font-medium", tone.text)}>
+          {ticket.state}
+        </span>
+      </span>
+      <strong className="leading-snug font-medium">{ticket.title}</strong>
+      <span className="flex flex-wrap gap-1.5">
+        {ticket.roles.map((role) => (
+          <span key={role} className="flex h-5 items-center rounded-[5px] bg-secondary px-[7px] text-[11.5px] text-foreground/80">
+            {role}
+          </span>
+        ))}
+      </span>
+      <span className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+        {attempts > 0 && <span>Attempt {attempts}</span>}
+        {sandboxRetries > 0 && <span>{sandboxRetries} sandbox {sandboxRetries === 1 ? "retry" : "retries"}</span>}
+        {ticket.cost && (
+          <span title={tokenBreakdown(ticket.cost)}>
+            {usd(ticket.cost.estimatedUsd)} · {tokenCount(ticket.cost)}
+          </span>
+        )}
+        {commits > 0 && (
+          <a href={`#commits-${ticket.id}`} className="text-link">
+            {plural(commits, "commit")}
+          </a>
+        )}
+      </span>
+      {ticket.state === "Retrying" && ticket.retryAt && (
+        <span className="text-xs text-needs-you">
+          Next attempt at <time dateTime={ticket.retryAt}>{clockTime(ticket.retryAt)}</time>
+        </span>
+      )}
+      {ticket.blockedBy.length > 0 && (
+        <span className="text-xs text-muted-foreground">Blocked by {ticket.blockedBy.map((id) => `#${id}`).join(", ")}</span>
+      )}
+    </li>
+  );
+}
+
+/** What each Ticket landed on the Order's Integration Branch, Ticket by Ticket. */
+function TicketCommits({ integrationBranch, tickets }: { integrationBranch: string; tickets: readonly TicketView[] }) {
+  return (
+    <Card className="px-[18px] py-4">
+      <section aria-labelledby="commits-heading" className="flex flex-col gap-3">
+        <h2 id="commits-heading" className="m-0 text-sm font-semibold text-muted-foreground">
+          Commits
+        </h2>
+        <p className="m-0 text-[12.5px] text-muted-foreground">
+          Integration Branch: <code className="font-mono text-xs text-foreground">{integrationBranch}</code>
+        </p>
+        {tickets.map((ticket) => (
+          <div key={ticket.id} id={`commits-${ticket.id}`} data-testid="ticket-commits" className="flex scroll-mt-4 flex-col gap-1">
+            <h3 className="m-0 text-[12.5px] font-medium">
+              <span className="font-mono text-muted-foreground">#{ticket.id}</span> {ticket.title}
+            </h3>
+            {ticket.commits && ticket.commits.length > 0 ? (
+              <ol aria-label={`Commits of Ticket #${ticket.id}`} className="m-0 flex list-none flex-col gap-0.5 p-0 text-[12.5px]">
+                {ticket.commits.map((commit) => (
+                  <li key={commit.sha}>
+                    <code title={commit.sha} className="font-mono text-xs text-muted-foreground">
+                      {commit.sha.slice(0, 7)}
+                    </code>{" "}
+                    {commit.subject}
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="m-0 text-[12.5px] text-muted-foreground">{ticket.state === "Done" ? "Landed no commits." : "Nothing landed yet."}</p>
+            )}
+          </div>
+        ))}
+      </section>
+    </Card>
+  );
+}

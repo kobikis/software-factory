@@ -1,7 +1,42 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type InboxItem, type OrderView, type RunView } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
-import { durationText, orderCostByRole, orderOrigin, orderPhaseSteps, orderRuns, orderWaitingOn, runLog, ticketAttempts } from "./order-summary.ts";
+import {
+  durationText,
+  orderCostByRole,
+  orderOrigin,
+  orderPhaseSteps,
+  orderRuns,
+  orderWaitingOn,
+  runLog,
+  specSummary,
+  ticketAttempts,
+  ticketWaves,
+} from "./order-summary.ts";
+
+describe("an Order's Tickets in waves", () => {
+  const ticket = (id: string, blockedBy: string[] = []) => ({ id, title: `Ticket ${id}`, roles: ["backend"], blockedBy, state: "Blocked" as const });
+
+  it("puts each Ticket one wave right of its last blocker, ignoring blockers outside the Order", () => {
+    const waves = ticketWaves([ticket("1"), ticket("2", ["1"]), ticket("3", ["1", "99"]), ticket("4", ["2", "3"]), ticket("5", ["1", "4"])]);
+    expect(waves.map((wave) => wave.map((each) => each.id))).toEqual([["1"], ["2", "3"], ["4"], ["5"]]);
+  });
+
+  it("survives a cycle", () => {
+    expect(ticketWaves([ticket("1", ["2"]), ticket("2", ["1"])]).flat()).toHaveLength(2);
+  });
+});
+
+describe("a spec's summary", () => {
+  it("is its first paragraph of prose, joined onto one line, past its headings and lists", () => {
+    const body = ["# Dark mode", "", "## Problem Statement", "- not this", "The owner works at night", "and the UI is bright.", "", "More."].join("\n");
+    expect(specSummary(body)).toBe("The owner works at night and the UI is bright.");
+  });
+
+  it("is empty for a spec with no prose", () => {
+    expect(specSummary("# Title\n\n- [ ] a criterion")).toBe("");
+  });
+});
 
 describe("an Order's Runs", () => {
   const NOW = new Date("2026-12-04T10:30:00.000Z");

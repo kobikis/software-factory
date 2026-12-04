@@ -3,8 +3,10 @@
  * (spec #48): they apply only inside an element with the `legacy-page` class,
  * which the app shell puts around every page body. theme.css imports them into
  * the base layer, under Tailwind's utilities. Colours come from its tokens.
+ * A page that has moved puts the `pro-page` class on its `<main>`, which turns
+ * them all off for it.
  */
-.legacy-page {
+.legacy-page:not(:has(.pro-page)) {
 main {
   max-width: 1040px;
   padding: 24px var(--spacing-gutter, 28px);
