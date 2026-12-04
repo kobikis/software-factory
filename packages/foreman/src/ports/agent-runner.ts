@@ -113,7 +113,38 @@ export interface Cost {
 /** Something a working agent did, for a Run's activity stream. */
 export type RunActivity =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "toolCall"; readonly name: string; readonly args: string };
+  | { readonly kind: "toolCall"; readonly name: string; readonly args: string }
+  | { readonly kind: "finishCheck"; readonly check: FinishCheck };
+
+/**
+ * One finish check of an Implementer's turn: the Target Repo's tests, run in
+ * the sandbox when the agent says it's done. Or why there was none.
+ */
+export interface FinishCheck {
+  readonly outcome: "passed" | "failed" | "skipped";
+  /** The test command that ran. */
+  readonly command?: string;
+  /** The bounded tail of a failing run's output. */
+  readonly output?: string;
+  /** The tests ran past their time limit (in seconds), which counts as failing. */
+  readonly timedOut?: boolean;
+  readonly timeLimitSeconds?: number;
+  /**
+   * Set when the failing check blocked the agent from finishing: it keeps
+   * working, on this continuation (1 or 2). A check without one is the turn's last.
+   */
+  readonly continuation?: number;
+  /** Why a check was skipped. */
+  readonly reason?: string;
+}
+
+/** How an Implementer Run's finish check runs its Target Repo's tests, from the Run Recipe's Test section. */
+export interface FinishCheckRequest {
+  /** A shell command, run from the repo's root inside the sandbox. */
+  readonly command: string;
+  /** Past this, the tests count as failing. */
+  readonly timeoutSeconds: number;
+}
 
 /** The owner's Claude plan refused more work until it resets. */
 export interface PlanLimit {

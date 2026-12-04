@@ -1,4 +1,5 @@
 import type { ForemanContext } from "./context.ts";
+import { FINISH_CHECK_HOOK, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS, FINISH_CHECK_SETTINGS_PATH } from "./finish-check-hook.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
 import type { OnboardingItem, OwnerResolution } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
@@ -26,9 +27,10 @@ export const ONBOARDING_FILES = {
  * the factory runs Onboarding in before a repo has its own. It is Sandcastle's
  * Claude Code template plus Matt Pocock's skills plugin, installed for the
  * `agent` user at build time, so `/mattpocock-skills:*` prompts expand inside
- * every Run. Keep it in step with packages/agent-runner-sandcastle/sandbox/Dockerfile.
+ * every Run, and the finish-check Stop hook (finish-check-hook.ts). Keep it in step with packages/agent-runner-sandcastle/sandbox/Dockerfile.
  */
-export const SANDBOX_DOCKERFILE = `FROM node:22-bookworm
+export const SANDBOX_DOCKERFILE = `# syntax=docker/dockerfile:1
+FROM node:22-bookworm
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \\
@@ -52,6 +54,13 @@ RUN npm install -g playwright@1.65.2 \\
   && playwright install --with-deps chromium \\
   && chmod -R a+rX /ms-playwright \\
   && rm -rf /var/lib/apt/lists/*
+
+# The factory's finish check: a Claude Code Stop hook that won't let an Implementer finish while the
+# repo's tests fail. Root-owned managed settings, which a repo's own .claude/settings.json can't disable.
+COPY <<'FINISH_CHECK_HOOK' ${FINISH_CHECK_HOOK_PATH}
+${FINISH_CHECK_HOOK}FINISH_CHECK_HOOK
+COPY <<'FINISH_CHECK_SETTINGS' ${FINISH_CHECK_SETTINGS_PATH}
+${FINISH_CHECK_SETTINGS}FINISH_CHECK_SETTINGS
 
 # This repo's own toolchain (language runtimes, system packages) goes here.
 
