@@ -235,25 +235,54 @@ export const CANNED_SPEC = [
   "- [ ] An end-to-end test covers the main path",
 ].join("\n");
 
+/** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
+export const CANNED_TICKETS = [
+  { key: "T1", title: "Walking skeleton", body: "The thinnest end-to-end path.", roles: ["backend"], blockedBy: [] },
+  { key: "T2", title: "Main screen", body: "The screen the owner asked for.", roles: ["frontend"], blockedBy: ["T1"] },
+  { key: "T3", title: "Saved settings", body: "Remember the owner's choice.", roles: ["backend", "data"], blockedBy: ["T1"] },
+  { key: "T4", title: "End-to-end test", body: "Cover the main path.", roles: ["frontend"], blockedBy: ["T2", "T3"] },
+] as const;
+
+/** What the canned PM's Ticketing Run ends with. */
+export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
+
+export interface CannedAgentRunnerOptions {
+  readonly rounds?: readonly CannedRound[];
+  /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
+  readonly ticketRunMs?: number;
+}
+
 /**
- * A fake PM that grills on its own, for running the UI without a real agent:
+ * A fake PM and fake Implementers, for running the UI without a real agent:
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
- * finishes with the canned spec. Other Roles' Runs are left to the script.
+ * finishes with the canned spec, and one started with to-tickets with the
+ * canned Tickets. Every Ticket Run finishes after `ticketRunMs`.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
+  readonly #ticketRunMs: number;
   readonly #asked = new Map<string, number>();
 
-  constructor(rounds: readonly CannedRound[] = CANNED_GRILLING) {
+  constructor({ rounds = CANNED_GRILLING, ticketRunMs = 1000 }: CannedAgentRunnerOptions = {}) {
     super();
     this.#rounds = rounds;
+    this.#ticketRunMs = ticketRunMs;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
-    if (request.role !== "pm") return handle;
-    if (request.prompt.startsWith("/mattpocock-skills:to-spec")) this.#later(handle.runId, () => this.finish(handle.runId, CANNED_SPEC));
-    else this.#next(handle.runId);
+    const { runId } = handle;
+    if (request.ticketId !== undefined) {
+      this.#later(runId, () => this.finish(runId, `Canned work on Ticket #${request.ticketId}.`), this.#ticketRunMs);
+    } else if (request.role !== "pm") {
+      return handle;
+    } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
+      this.#later(runId, () => this.finish(runId, CANNED_SPEC));
+    } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
+      this.#later(runId, () => this.finish(runId, CANNED_TICKETS_MESSAGE));
+    } else {
+      this.#next(runId);
+    }
     return handle;
   }
   override async resumeRun(runId: string, reply: string): Promise<void> {
@@ -271,11 +300,11 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
         : this.finish(runId, "That's everything I need to write the spec."),
     );
   }
-  #later(runId: string, speak: () => Promise<void>): void {
+  #later(runId: string, speak: () => Promise<void>, ms = 0): void {
     setTimeout(() => {
       if (this.state(runId) !== "Running") return;
-      speak().catch((error: unknown) => console.error("Canned PM failed to speak", error));
-    }, 0);
+      speak().catch((error: unknown) => console.error("Canned agent failed to speak", error));
+    }, ms);
   }
 }
 
