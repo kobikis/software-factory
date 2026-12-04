@@ -149,6 +149,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "RunStarted":
       case "RunFinished":
       case "RunFailed":
+      case "RunProgressed":
       case "TicketStateChanged":
         return;
     }
@@ -276,7 +277,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         ...(click.threadTs !== undefined && { threadTs: click.threadTs }),
       };
       if (click.actionId === REJECT_ACTION) {
-        await slack.openModal({ triggerId: click.triggerId, view: rejectModal(context) });
+        const kind = foreman.inbox().find((item) => item.id === click.value)?.kind;
+        await slack.openModal({ triggerId: click.triggerId, view: rejectModal(context, kind) });
       }
       if (click.actionId === ANSWER_ACTION) {
         await slack.openModal({ triggerId: click.triggerId, view: answerModal(context) });
