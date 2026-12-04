@@ -1,9 +1,10 @@
 "use client";
 
-import type { InboxItem, OrderView } from "@software-factory/foreman";
-import { INBOX_DECISION_LABELS, rejectionNeedsComment } from "@software-factory/foreman/client";
+import type { InboxItem, MergeGateReturn, OrderView } from "@software-factory/foreman";
+import { INBOX_DECISION_LABELS, MERGE_GATE_RETURNS, rejectionNeedsComment } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
+import { ChecksList } from "../checks-list";
 import { usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
@@ -18,8 +19,15 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   OrderCap: "Order cap",
   MonthlyCeiling: "Monthly ceiling",
   FailedTicket: "Failed Ticket",
+  PlanLimit: "Plan limit",
+  MergeGate: "Merge Gate",
   AssistantAction: "Assistant action",
   OrderSuggestion: "Order suggestion",
+};
+
+const RETURN_LABELS: Record<MergeGateReturn, string> = {
+  Building: "Back to Building: your comment becomes Tickets",
+  Grilling: "Back to Grilling: the spec was wrong",
 };
 
 const PROPOSAL_LABELS = { decision: "New decision", preference: "Preference change", lesson: "Lesson" } as const;
@@ -67,6 +75,7 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
 /** What the owner can do about the item: answer a Question, decide with a comment on rejection, or simply choose. */
 function Action({ item }: { item: InboxItem }) {
   if (item.kind === "Question") return <QuestionAnswer itemId={item.id} />;
+  if (item.kind === "MergeGate") return <Decision itemId={item.id} approveLabel="Merge" returns />;
   if (item.kind === "OrderSuggestion") return <SuggestionDecision item={item} />;
   return rejectionNeedsComment(item.kind) ? <Decision itemId={item.id} /> : <Choice item={item} />;
 }
@@ -109,12 +118,47 @@ function Detail({ item }: { item: InboxItem }) {
           </ol>
         </div>
       );
+    case "PlanLimit":
+      return (
+        <p>
+          <em>{item.message}</em> The paused Orders resume on their own at{" "}
+          <time dateTime={item.resetsAt} data-testid="plan-limit-reset">
+            {new Date(item.resetsAt).toLocaleString()}
+          </time>
+          {item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at
+          once; Keep waiting leaves them until then.
+        </p>
+      );
     case "VerifyingEscalation":
       return (
         <p>
           {item.passed} of {item.scenarioCount} Holdout Scenarios passed in the last round. Its fix Tickets are filed but
           not built. Try again builds them and verifies once more; Stop abandons the Order.
         </p>
+      );
+    case "MergeGate":
+      return (
+        <div className="merge-gate">
+          <p>
+            <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
+              PR #{item.pullRequest.number}
+            </a>{" "}
+            from the Integration Branch to main. Merging it is yours alone.
+          </p>
+          <ChecksList checks={item.checks} />
+          <p data-testid="gate-holdout">
+            {item.holdout.passed} of {item.holdout.scenarioCount} Holdout Scenarios pass
+          </p>
+          <ul className="holdout-results" aria-label="Holdout evidence">
+            {item.holdout.results.map((result) => (
+              <li key={result.scenarioId} className={result.passed ? "holdout-pass" : "holdout-fail"}>
+                <strong>{result.scenarioId}</strong> {result.passed ? "Pass" : "Fail"}
+                <p>{result.evidence}</p>
+              </li>
+            ))}
+          </ul>
+          <p data-testid="gate-cost">Cost: {usd(item.cost.estimatedUsd)} estimated</p>
+        </div>
       );
     case "FailedTicket":
       return (
@@ -309,10 +353,15 @@ function QuestionAnswer({ itemId }: { itemId: string }) {
   );
 }
 
-/** Approve, or reject with a comment. The item leaves the list when the Foreman says it is resolved. */
-function Decision({ itemId }: { itemId: string }) {
+/**
+ * Approve, or reject with a comment; a merge Gate's rejection also says
+ * whether the Order goes back to Building or to Grilling. The item leaves the
+ * list when the Foreman says it is resolved.
+ */
+function Decision({ itemId, approveLabel = "Approve", returns = false }: { itemId: string; approveLabel?: string; returns?: boolean }) {
   const [rejecting, setRejecting] = useState(false);
   const [comment, setComment] = useState("");
+  const [backTo, setBackTo] = useState<MergeGateReturn | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
@@ -324,6 +373,7 @@ function Decision({ itemId }: { itemId: string }) {
       itemId,
       decision,
       ...(decision === "reject" && { comment }),
+      ...(decision === "reject" && backTo !== undefined && { backTo }),
       from: "ui",
     });
     if (!result.ok) setError(result.error);
@@ -343,6 +393,24 @@ function Decision({ itemId }: { itemId: string }) {
             What should change?
             <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={3} required />
           </label>
+          {returns && (
+            <fieldset>
+              <legend>Where should the Order go?</legend>
+              {MERGE_GATE_RETURNS.map((choice) => (
+                <label key={choice}>
+                  <input
+                    type="radio"
+                    name={`back-to-${itemId}`}
+                    value={choice}
+                    checked={backTo === choice}
+                    onChange={() => setBackTo(choice)}
+                    required
+                  />
+                  {RETURN_LABELS[choice]}
+                </label>
+              ))}
+            </fieldset>
+          )}
           <div className="abandon">
             <button type="submit" className="danger" disabled={sending}>
               Reject
@@ -355,7 +423,7 @@ function Decision({ itemId }: { itemId: string }) {
       ) : (
         <div className="abandon">
           <button type="button" onClick={() => decide("approve")} disabled={sending}>
-            Approve
+            {approveLabel}
           </button>
           <button type="button" className="danger" onClick={() => setRejecting(true)}>
             Reject…

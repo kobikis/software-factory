@@ -6,6 +6,7 @@ import {
   ANSWER_MODAL,
   APPROVE_ACTION,
   REJECT_ACTION,
+  REJECT_BACK_TO,
   REJECT_COMMENT,
   REJECT_MODAL,
   REWRITE_ACTION,
@@ -41,9 +42,11 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
   );
   app.view(REJECT_MODAL, async ({ ack, view }) => {
     await ack();
+    const backTo = view.state.values[REJECT_BACK_TO]?.[REJECT_BACK_TO]?.selected_option?.value;
     await surface.onRejectSubmitted({
       privateMetadata: view.private_metadata,
       comment: view.state.values[REJECT_COMMENT]?.[REJECT_COMMENT]?.value ?? "",
+      ...(backTo && { backTo }),
     });
   });
   app.view(ANSWER_MODAL, async ({ ack, view }) => {

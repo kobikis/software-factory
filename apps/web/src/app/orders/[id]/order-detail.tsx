@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
 import { usd } from "../../cost-format";
+import { ChecksList } from "../../checks-list";
 import { OrderCost } from "./order-cost";
 import { HoldoutResults } from "./holdout-results";
 import { RunDrillDown } from "./run-drill-down";
@@ -60,6 +61,19 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />
       )}
       {order.holdout && <HoldoutResults holdout={order.holdout} />}
+      {order.mergeGate && (
+        <section aria-labelledby="merge-pr-heading">
+          <h2 id="merge-pr-heading">Merge PR</h2>
+          <p>
+            <a href={order.mergeGate.pullRequest.url} target="_blank" rel="noreferrer" data-testid="merge-pr">
+              PR #{order.mergeGate.pullRequest.number}
+            </a>{" "}
+            from {order.integrationBranch} to main
+            {order.mergeGate.checking && " · waiting for its Checks…"}
+          </p>
+          <ChecksList checks={order.mergeGate.checks} />
+        </section>
+      )}
       <RunDrillDown order={order} />
       {order.dossier && (
         <p>
@@ -67,10 +81,22 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         </p>
       )}
       <OrderCost order={order} />
-      {open && order.hold && (
+      {open && order.hold?.reason === "OrderCap" && (
         <p className="on-hold" data-testid="order-hold">
           On hold: it reached its {usd(order.costCapUsd)} cap. It starts no new Runs until you continue or stop it in the{" "}
           <Link href="/inbox">Inbox</Link>, or raise its cap.
+        </p>
+      )}
+      {open && order.hold?.reason === "PlanLimit" && (
+        <p className="on-hold" data-testid="order-hold">
+          On hold: Claude&apos;s plan limit was reached. It starts no new Runs until the limit resets
+          {order.hold.until !== undefined && (
+            <>
+              {" "}
+              at <time dateTime={order.hold.until}>{new Date(order.hold.until).toLocaleString()}</time>
+            </>
+          )}
+          , then resumes on its own.
         </p>
       )}
       {order.phase === "SpecGate" && (
@@ -78,9 +104,22 @@ export function OrderDetail({ orderId }: { orderId: string }) {
           The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.
         </p>
       )}
+      {order.phase === "MergeGate" && order.mergeGate && !order.mergeGate.checking && (
+        <p data-testid="gate-notice">
+          The PR is waiting for you to merge it in the <Link href="/inbox">Inbox</Link>.
+        </p>
+      )}
+      {open && order.queued && (
+        <p data-testid="queued-notice">
+          Waiting: {order.targetRepo} already has as many open Orders as <Link href="/settings">Settings</Link> allow. It
+          starts when one of them merges or is abandoned.
+        </p>
+      )}
       {open && <QuestionsNotice order={order} />}
       {open && order.awaitingAnswer && <AnswerForm orderId={order.id} />}
-      {open && !order.awaitingAnswer && order.phase !== "SpecGate" && <p className="status">{working(order)}</p>}
+      {open && !order.awaitingAnswer && order.phase !== "SpecGate" && order.phase !== "MergeGate" && (
+        <p className="status">{working(order)}</p>
+      )}
       {open && <AbandonButton orderId={order.id} />}
     </article>
   );

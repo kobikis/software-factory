@@ -518,6 +518,18 @@ legend {
   margin: 24px 0 8px;
 }
 
+fieldset .days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+fieldset .days label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .assistant-result {
   white-space: pre-wrap;
 }

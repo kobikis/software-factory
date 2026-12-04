@@ -1,4 +1,4 @@
-import type { InboxDecision } from "./inbox.ts";
+import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { SettingsChange } from "./settings.ts";
 
@@ -48,6 +48,8 @@ export interface ResolveInboxItem {
   readonly decision: InboxDecision;
   /** The owner's reason. Required to reject. */
   readonly comment?: string;
+  /** Required to reject the merge Gate: back to Building (the comment becomes Tickets) or to Grilling. */
+  readonly backTo?: MergeGateReturn;
   /** Approving an Order suggestion only: the owner's rewrite of its request, used instead of the Assistant's. */
   readonly request?: string;
   /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */

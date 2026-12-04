@@ -426,12 +426,14 @@ describe("Settings", () => {
       orderCapUsd: 20,
       monthlyCeilingUsd: 300,
       maxConcurrentRuns: 3,
+      maxOpenOrdersPerRepo: 2,
       models: {
         pm: "claude-opus-5-5",
         implementer: "claude-sonnet-5-5",
         reviewer: "claude-sonnet-5-5",
         verifier: "claude-opus-5-5",
       },
+      codingHours: { days: [], start: "09:00", end: "19:00", timeZone: "UTC" },
     });
   });
 

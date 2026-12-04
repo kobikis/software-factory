@@ -38,6 +38,8 @@ export interface VerifyingDeps {
   closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Stops the Order for good, with its Runs. */
   abandon(order: OrderView, from: Surface): Promise<void>;
+  /** Every Holdout Scenario passed and the Order is at its merge Gate: its PR is opened next. */
+  reachedMergeGate(orderId: string): Promise<void>;
 }
 
 /** After this many failed Verifying rounds in a row, the Order waits for the owner instead of building again. */
@@ -127,6 +129,12 @@ export function createVerifying(deps: VerifyingDeps) {
     });
   }
 
+  /** The round's Verifier Run was cut off (by the plan's usage limit): the round is gone, to start again from scratch. */
+  function dropRound(orderId: string, runId: string): void {
+    const order = deps.current(orderId);
+    withHoldout(order, { rounds: order.holdout!.rounds.filter((round) => round.runId !== runId) });
+  }
+
   /** True if the Run is a Verifier Run of the Order. */
   function verifies(order: OrderView, runId: string): boolean {
     return order.holdout?.rounds.some((round) => round.runId === runId) ?? false;
@@ -186,6 +194,7 @@ export function createVerifying(deps: VerifyingDeps) {
         author: "Factory",
         text: `Verifying round ${round.number}: all ${results.length} Holdout Scenarios pass.`,
       });
+      await deps.reachedMergeGate(orderId);
       return;
     }
     const outcome = `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")}`;
@@ -234,7 +243,7 @@ export function createVerifying(deps: VerifyingDeps) {
     return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
   }
 
-  return { keepScenarios, startRound, verifies, finishRound, resolveEscalation };
+  return { keepScenarios, startRound, dropRound, verifies, finishRound, resolveEscalation };
 }
 
 export type Verifying = ReturnType<typeof createVerifying>;

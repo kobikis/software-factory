@@ -1,3 +1,5 @@
+import { applyCodingHours, NO_CODING_HOURS, type CodingHours } from "./coding-hours.ts";
+
 /**
  * The kinds of Run that get their own model. Every Ticket Role (backend,
  * frontend, …) runs its Implementer on the implementer model.
@@ -16,8 +18,15 @@ export interface Settings {
   readonly monthlyCeilingUsd: number;
   /** The most Ticket Runs working at once, across every Order. */
   readonly maxConcurrentRuns: number;
+  /**
+   * The most open Orders on one Target Repo, so Integration Branches don't
+   * drift far apart. A further Order waits in Intake until one merges.
+   */
+  readonly maxOpenOrdersPerRepo: number;
   /** The model each kind of Run uses. */
   readonly models: Readonly<Record<ModelRole, string>>;
+  /** When no new Run starts, so the owner's own work keeps its share of the plan. */
+  readonly codingHours: CodingHours;
 }
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
@@ -26,17 +35,22 @@ export const DEFAULT_SETTINGS: Settings = {
   orderCapUsd: 20,
   monthlyCeilingUsd: 300,
   maxConcurrentRuns: 3,
+  maxOpenOrdersPerRepo: 2,
   models: {
     pm: "claude-opus-5-5",
     implementer: "claude-sonnet-5-5",
     reviewer: "claude-sonnet-5-5",
     verifier: "claude-opus-5-5",
   },
+  // The Foreman on its own keeps none; the factory's server starts with weekdays 09:00–19:00 (`defaultCodingHours()`).
+  codingHours: NO_CODING_HOURS,
 };
 
 /** A change to some Settings. Models not named keep their current value. */
-export type SettingsChange = Partial<Omit<Settings, "models">> & {
+export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours">> & {
   readonly models?: Partial<Record<ModelRole, string>>;
+  /** Fields not named keep their current value. */
+  readonly codingHours?: Partial<CodingHours>;
 };
 
 /**
@@ -45,7 +59,11 @@ export type SettingsChange = Partial<Omit<Settings, "models">> & {
  */
 export function applySettings(current: Settings, change: unknown): { settings: Settings } | { error: string } {
   if (typeof change !== "object" || change === null) return { error: "Settings must be an object." };
-  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, models } = change as Record<string, unknown>;
+  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours } =
+    change as Record<
+    string,
+    unknown
+  >;
   for (const [name, value] of [
     ["The per-Run budget", runBudgetUsd],
     ["The default Order cap", orderCapUsd],
@@ -55,6 +73,9 @@ export function applySettings(current: Settings, change: unknown): { settings: S
   }
   if (maxConcurrentRuns !== undefined && !(Number.isInteger(maxConcurrentRuns) && (maxConcurrentRuns as number) > 0)) {
     return { error: "The Run limit must be a positive whole number." };
+  }
+  if (maxOpenOrdersPerRepo !== undefined && !(Number.isInteger(maxOpenOrdersPerRepo) && (maxOpenOrdersPerRepo as number) > 0)) {
+    return { error: "The open-Order limit per Target Repo must be a positive whole number." };
   }
   const nextModels: Record<ModelRole, string> = { ...current.models };
   if (models !== undefined) {
@@ -67,13 +88,21 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       nextModels[role as ModelRole] = model.trim();
     }
   }
+  let nextCodingHours = current.codingHours;
+  if (codingHours !== undefined) {
+    const applied = applyCodingHours(current.codingHours, codingHours);
+    if ("error" in applied) return { error: applied.error };
+    nextCodingHours = applied.codingHours;
+  }
   return {
     settings: {
       runBudgetUsd: (runBudgetUsd as number | undefined) ?? current.runBudgetUsd,
       orderCapUsd: (orderCapUsd as number | undefined) ?? current.orderCapUsd,
       monthlyCeilingUsd: (monthlyCeilingUsd as number | undefined) ?? current.monthlyCeilingUsd,
       maxConcurrentRuns: (maxConcurrentRuns as number | undefined) ?? current.maxConcurrentRuns,
+      maxOpenOrdersPerRepo: (maxOpenOrdersPerRepo as number | undefined) ?? current.maxOpenOrdersPerRepo,
       models: nextModels,
+      codingHours: nextCodingHours,
     },
   };
 }

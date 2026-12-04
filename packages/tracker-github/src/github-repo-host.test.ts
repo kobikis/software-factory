@@ -91,6 +91,37 @@ describe("GitHubRepoHost", () => {
     await expect(host.mergePullRequest(REPO, "1")).rejects.toThrow(/merge conflicts/);
   });
 
+  it("reads a PR's Checks from its status rollup, both check runs and commit statuses", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    github.setStatusCheckRollup(1, [
+      { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://ci/test" },
+      { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SKIPPED", detailsUrl: "" },
+      { __typename: "CheckRun", name: "e2e", status: "IN_PROGRESS", conclusion: "", detailsUrl: "https://ci/e2e" },
+      { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci/build" },
+      { __typename: "StatusContext", context: "deploy/preview", state: "PENDING", targetUrl: "https://preview" },
+      { __typename: "StatusContext", context: "license", state: "SUCCESS", targetUrl: "" },
+      { __typename: "StatusContext", context: "security", state: "ERROR", targetUrl: "" },
+    ]);
+
+    expect(await host.checks(REPO, "1")).toEqual([
+      { name: "test", state: "passed", url: "https://ci/test" },
+      { name: "lint", state: "passed" },
+      { name: "e2e", state: "pending", url: "https://ci/e2e" },
+      { name: "build", state: "failed", url: "https://ci/build" },
+      { name: "deploy/preview", state: "pending", url: "https://preview" },
+      { name: "license", state: "passed" },
+      { name: "security", state: "failed" },
+    ]);
+  });
+
+  it("reads no Checks for a repo without CI", async () => {
+    const { host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+
+    expect(await host.checks(REPO, "1")).toEqual([]);
+  });
+
   it("closes a PR with a comment saying why", async () => {
     const { github, host } = setup();
     await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
