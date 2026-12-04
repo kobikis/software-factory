@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
+import { usd } from "../../cost-format";
+import { OrderCost } from "./order-cost";
 import { HoldoutResults } from "./holdout-results";
 import { TicketCommits } from "./ticket-commits";
 import { TicketGraph } from "./ticket-graph";
@@ -60,6 +62,13 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       {order.dossier && (
         <p>
           The Order&apos;s record in the Brain: <Link href={`/brain/${order.dossier}`}>Dossier</Link>
+        </p>
+      )}
+      <OrderCost order={order} />
+      {open && order.hold && (
+        <p className="on-hold" data-testid="order-hold">
+          On hold: it reached its {usd(order.costCapUsd)} cap. It starts no new Runs until you continue or stop it in the{" "}
+          <Link href="/inbox">Inbox</Link>, or raise its cap.
         </p>
       )}
       {order.phase === "SpecGate" && (

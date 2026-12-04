@@ -28,6 +28,8 @@ describe("skills", () => {
       orderId,
       targetRepo: "kobikis/example-app",
       prompt: expect.stringMatching(/^\/mattpocock-skills:grill-with-docs Add a dark mode toggle\n/),
+      model: "claude-opus-5-5",
+      budgetUsd: 5,
     });
   });
 
@@ -41,14 +43,13 @@ describe("skills", () => {
 });
 
 describe("what a Run reports", () => {
-  it("keeps the Run's latest Cost on its view, which the next event carries", async () => {
+  it("keeps the Run's latest Cost on its view and tells every Surface, and later events carry it", async () => {
     const { ports, order, events } = await grillingOrder();
-    const before = events.length;
 
     await ports.agentRunner.reportCost("run-1", COST);
 
     expect(order().runs[0]).toEqual({ id: "run-1", role: "pm", status: "Running", cost: COST });
-    expect(events).toHaveLength(before);
+    expect(events.at(-1)).toMatchObject({ type: "CostUpdated", runId: "run-1", order: { runs: [{ cost: COST }] } });
     await ports.agentRunner.ask("run-1", [{ question: "Who is this for?" }]);
     expect(events.at(-1)).toMatchObject({
       type: "MessagePosted",

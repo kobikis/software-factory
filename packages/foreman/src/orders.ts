@@ -1,3 +1,4 @@
+import type { OrderCost } from "./costs.ts";
 import type { Cost } from "./ports/agent-runner.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 
@@ -48,6 +49,16 @@ export interface OrderView {
   readonly integrationBranch?: string;
   /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
   readonly dossier?: string;
+  /** What the Order's Runs have spent so far, in total and by Role. */
+  readonly cost: OrderCost;
+  /** The Order's cap in estimated dollars. Reaching it puts the Order on hold until the owner says to continue. */
+  readonly costCapUsd: number;
+  /**
+   * Set while the Order is on hold: it starts no new Runs, in whatever phase
+   * it is in, and its working Runs finish. Unlike the Paused phase (every
+   * remaining Ticket waits on a Question), a hold keeps the Order's phase.
+   */
+  readonly hold?: OrderHold;
   /** The Order's Holdout Scenarios and how each Verifying round judged them, once grilling wrote them. */
   readonly holdout?: HoldoutView;
 }
@@ -85,6 +96,14 @@ export interface ScenarioResult {
   readonly fixTicketId?: string;
 }
 
+/** Why an Order is on hold, and since when. */
+export interface OrderHold {
+  /** OrderCap: the Order's Cost reached its cap. */
+  readonly reason: "OrderCap";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly since: string;
+}
+
 /**
  * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
  * the Frontier, waiting for a free Run. Running: its Implementer Run is working.
@@ -110,6 +129,8 @@ export interface TicketView {
   readonly commits?: readonly CommitSummary[];
   /** Set on a fix Ticket: the Verifying round whose failure it fixes. */
   readonly fixesVerifyingRound?: number;
+  /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
+  readonly cost?: Cost;
 }
 
 /** A spec as published to the tracker. */

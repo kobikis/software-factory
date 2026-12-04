@@ -51,6 +51,11 @@ describe("starting an Order", () => {
         awaitingAnswer: false,
         runs: [],
         tickets: [],
+        cost: {
+          total: { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0 },
+          byRole: [],
+        },
+        costCapUsd: 20,
       },
     });
   });

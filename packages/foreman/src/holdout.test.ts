@@ -108,6 +108,8 @@ describe("Verifying", () => {
       targetRepo: "kobikis/example-app",
       baseBranch: `factory/order-${orderId.slice(0, 8)}/integration`,
       prompt: expect.any(String),
+      model: "claude-opus-5-5",
+      budgetUsd: 5,
     });
     SCENARIOS.forEach((scenario, index) => expect(run.request.prompt).toContain(`H${index + 1}: ${scenario}`));
     expect(order().holdout!.rounds).toEqual([{ number: 1, runId: run.runId }]);
@@ -356,20 +358,18 @@ describe("escalating Verifying", () => {
     expect(foreman.inbox()).toEqual([]);
   });
 
-  it("can't be rejected: the owner retries it or abandons the Order", async () => {
+  it("abandons the Order when the owner chooses Stop, which needs no comment", async () => {
     const context = await builtOrder();
     await failRounds(context, 3);
     const [item] = context.foreman.inbox();
 
-    const result = await context.foreman.execute({
-      type: "ResolveInboxItem",
-      itemId: item!.id,
-      decision: "reject",
-      comment: "Stop",
-      from: "ui",
-    });
+    const result = await context.foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "reject", from: "ui" });
 
-    expect(result).toEqual({ ok: false, error: "Verifying can only be tried again. To stop, abandon the Order." });
-    expect(context.foreman.inbox()).toHaveLength(1);
+    expect(result).toEqual({ ok: true, orderId: context.orderId });
+    expect(context.foreman.inbox()).toEqual([]);
+    expect(context.order().phase).toBe("Abandoned");
+    expect(context.events.filter((event) => event.type === "InboxItemResolved").at(-1)).toMatchObject({
+      item: { kind: "VerifyingEscalation", resolution: { outcome: "Rejected", from: "ui" } },
+    });
   });
 });

@@ -1,7 +1,6 @@
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
-  DEFAULT_MAX_CONCURRENT_RUNS,
   systemClock,
   type AgentRunner,
   type BrainStore,
@@ -23,6 +22,7 @@ import {
 } from "@software-factory/agent-runner-sandcastle";
 import { GitRepo } from "@software-factory/repo-git";
 import { GitHubRepoDocs, GitHubRepoHost } from "@software-factory/tracker-github";
+import { settingsFromEnv } from "./settings-from-env";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
@@ -37,6 +37,7 @@ import { GitHubRepoDocs, GitHubRepoHost } from "@software-factory/tracker-github
 // FACTORY_FAKE_NEW_REPOS lists it. The Brain is a git repo at FACTORY_BRAIN_PATH,
 // or in memory if that isn't set. With real agents, search reads each Target
 // Repo's glossary and ADRs from GitHub through gh; with canned agents there are none.
+// The Settings start from the env file; the owner edits them on the Settings screen.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
@@ -82,16 +83,7 @@ export function getForeman(): Foreman {
       brainStore: getBrainStore(),
       clock: systemClock,
     },
-    { maxConcurrentRuns: maxConcurrentRuns(process.env.FACTORY_MAX_CONCURRENT_RUNS) },
+    { settings: settingsFromEnv(process.env) },
   );
   return holder.__softwareFactoryForeman;
-}
-
-/** FACTORY_MAX_CONCURRENT_RUNS: a positive whole number, or the default when unset or invalid. */
-function maxConcurrentRuns(value: string | undefined): number {
-  if (value === undefined || value.trim() === "") return DEFAULT_MAX_CONCURRENT_RUNS;
-  const parsed = Number(value);
-  if (Number.isInteger(parsed) && parsed > 0) return parsed;
-  console.error(`Ignoring FACTORY_MAX_CONCURRENT_RUNS=${value}: it must be a positive whole number.`);
-  return DEFAULT_MAX_CONCURRENT_RUNS;
 }

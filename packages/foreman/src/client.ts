@@ -1,0 +1,7 @@
+/**
+ * The Foreman's plain values a Surface can use in the browser: nothing here
+ * reaches Node built-ins, so a client bundle can import it. Types come from
+ * the package root.
+ */
+export { INBOX_DECISION_LABELS, rejectionNeedsComment } from "./inbox.ts";
+export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";

@@ -12,8 +12,10 @@ import {
 } from "./holdout.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { InboxItem, InboxResolution, VerifyingEscalationItem } from "./inbox.ts";
+import type { Surface } from "./orders.ts";
 import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView } from "./orders.ts";
 import type { ForemanPorts, RunRequest } from "./ports/index.ts";
+import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 
 /** What the Verifying loop needs from the Foreman it runs in. */
@@ -26,11 +28,16 @@ export interface VerifyingDeps {
   now(): string;
   post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
-  startRun(order: OrderView, request: Pick<RunRequest, "role" | "prompt" | "baseBranch">): Promise<string | undefined>;
+  startRun(
+    order: OrderView,
+    request: Pick<RunRequest, "prompt" | "baseBranch"> & { readonly role: ModelRole },
+  ): Promise<string | undefined>;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
   openInboxItem(fields: Omit<VerifyingEscalationItem, "id" | "openedAt">): Promise<void>;
   closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
+  /** Stops the Order for good, with its Runs. */
+  abandon(order: OrderView, from: Surface): Promise<void>;
 }
 
 /** After this many failed Verifying rounds in a row, the Order waits for the owner instead of building again. */
@@ -208,10 +215,15 @@ export function createVerifying(deps: VerifyingDeps) {
     await deps.reconcile();
   }
 
-  /** The owner decided on an escalation: approving builds the last round's fix Tickets and verifies again. */
+  /**
+   * The owner decided on an escalation: Try again builds the last round's fix
+   * Tickets and verifies again; Stop abandons the Order.
+   */
   async function resolveEscalation(item: VerifyingEscalationItem, command: ResolveInboxItem): Promise<CommandResult> {
-    if (command.decision !== "approve") {
-      return { ok: false, error: "Verifying can only be tried again. To stop, abandon the Order." };
+    if (command.decision === "reject") {
+      await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from });
+      await deps.abandon(deps.current(item.orderId), command.from);
+      return { ok: true, orderId: item.orderId };
     }
     await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
     await buildFixes(item.orderId, "Trying again: building the fix Tickets, then verifying again.");

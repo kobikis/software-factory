@@ -80,15 +80,29 @@ describe("Verifying in the Order's Slack thread", () => {
     for (const scenario of SCENARIOS) expect(JSON.stringify(slack.messages())).not.toContain(scenario);
   });
 
-  it("posts the escalation with how the last round went and a Try again button", async () => {
+  it("posts the escalation with how the last round went, and Try again and Stop buttons", async () => {
     const { escalation, item } = await escalated();
 
     expect(escalation()).toMatchObject({ ...THREAD, text: expect.stringMatching(/^\*Inbox:\* Verifying failed 3 rounds in a row: Add a dark mode toggle/) });
     expect(JSON.stringify(escalation()!.blocks)).toContain("2 of 3 Holdout Scenarios passed in the last round");
     expect(escalation()!.blocks!.find((block) => block.type === "actions")).toMatchObject({
       block_id: `inbox:${item.id}`,
-      elements: [{ action_id: "inbox_approve", value: item.id, text: { text: "Try again" }, style: "primary" }],
+      elements: [
+        { action_id: "inbox_approve", value: item.id, text: { text: "Try again" }, style: "primary" },
+        { action_id: "inbox_reject", value: item.id, text: { text: "Stop" }, style: "danger" },
+      ],
     });
+  });
+
+  it("abandons the Order when the owner clicks Stop, without asking for a comment", async () => {
+    const { slack, commands, item, escalation, order } = await escalated();
+
+    await slack.receive({ ...tryAgainClick(item.id, escalation()!.ts), actions: [{ type: "button", action_id: "inbox_reject", block_id: `inbox:${item.id}`, value: item.id, action_ts: "1" }] });
+
+    expect(slack.modals()).toEqual([]);
+    expect(commands.at(-1)).toEqual({ type: "ResolveInboxItem", itemId: item.id, decision: "reject", from: "slack" });
+    expect(order().phase).toBe("Abandoned");
+    await vi.waitFor(() => expect(escalation()?.text).toContain("*Stopped* via Slack"));
   });
 
   it("tries again when the owner clicks Try again, and replaces the button with the outcome", async () => {
@@ -98,7 +112,7 @@ describe("Verifying in the Order's Slack thread", () => {
 
     expect(commands.at(-1)).toEqual({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "slack" });
     expect(order().phase).toBe("Building");
-    await vi.waitFor(() => expect(escalation()?.text).toContain("*Approved* via Slack"));
+    await vi.waitFor(() => expect(escalation()?.text).toContain("*Tried again* via Slack"));
     expect(escalation()?.blocks?.some((block) => block.type === "actions")).toBe(false);
   });
 });

@@ -41,6 +41,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       const result = await run({
         agent: claudeCode(invocation.model, {
           ...(options.agentEnv && { env: { ...options.agentEnv } }),
+          ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),
           // Deny rules hold even with skipped permission prompts. Only the Foreman lands work, on the host.
           config: { permissions: { deny: [...FORBIDDEN_TO_AGENTS] } },
           extraArgs: [

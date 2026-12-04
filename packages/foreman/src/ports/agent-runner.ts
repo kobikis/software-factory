@@ -28,6 +28,14 @@ export interface RunRequest {
    * Order's Integration Branch for a Ticket Run. Otherwise the default branch.
    */
   readonly baseBranch?: string;
+  /** The model to run the agent on, from Settings. A runner without one picks its own default. */
+  readonly model?: string;
+  /**
+   * The Run's budget in estimated dollars, over all its turns. The Foreman
+   * stops the Run once its reported Cost reaches it; a real runner should also
+   * stop the agent there itself, since Cost is often only reported per turn.
+   */
+  readonly budgetUsd?: number;
 }
 
 export interface RunHandle {
