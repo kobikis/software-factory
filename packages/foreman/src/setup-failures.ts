@@ -4,20 +4,23 @@ import { duration } from "./retries.ts";
 import type { Clock } from "./ports/index.ts";
 
 /**
- * Setup failures: a Ticket Run that failed before its agent started, while
- * its worktree was made or its sandbox started (`RunFailed.setup`). That is
+ * Setup failures: a Run that failed before its agent started, while its
+ * worktree was made or its sandbox started (`RunFailed.setup`). That is
  * never the agent's doing, e.g. parallel Runs on one clone tripping over each
  * other's worktrees, so, like a Run cut off by the plan limit or a restart,
- * it isn't a failed attempt. The Run shows as SetupFailed and starts again
- * after a short backoff: an Implementer's as the same attempt at its Ticket,
- * a Reviewer's alone, while the other Reviewers go on.
+ * it isn't a failed attempt (nor a Verifier's attempt at its round). The Run
+ * shows as SetupFailed and starts again after a short backoff: an
+ * Implementer's as the same attempt at its Ticket, a Reviewer's alone, while
+ * the other Reviewers go on, and a PM, Onboarding, Verifier or Retro Run's
+ * step afresh.
  *
- * Failures are counted per Run slot: a Ticket's Implementer, and each of its
- * Reviewer Roles. Runs that fail together in parallel slots (Docker down)
- * never add up. A slot's count is its setup failures in a row, so it starts
- * again once one of its Runs gets its agent going. After MAX_SETUP_FAILURES
- * in a row in one slot the Ticket fails and goes to the Inbox, with the setup
- * error as the reason.
+ * Failures are counted per Run slot: a Ticket's Implementer, each of its
+ * Reviewer Roles, and each Role of the Order's own Runs. Runs that fail
+ * together in parallel slots (Docker down) never add up. A slot's count is
+ * its setup failures in a row, so it starts again once one of its Runs gets
+ * its agent going. After MAX_SETUP_FAILURES in a row in one slot the Run
+ * fails as any failed Run would, with the setup error as the reason; a
+ * Ticket's goes straight to the Inbox as a Failed Ticket.
  */
 export const SETUP_RETRY_BACKOFF_MS = 30_000;
 
@@ -38,6 +41,8 @@ export interface SetupFailuresDeps extends Pick<ForemanContext, "now" | "save" |
   /** Starts the Reviewer whose Run failed again, for the same review round. */
   readonly retryReviewer: (orderId: string, ticketId: string, failedRunId: string) => Promise<void>;
   readonly reconcile: () => Promise<void>;
+  /** Starts the work of a Run of no Ticket (a PM, Onboarding, Verifier or Retro Run) again, unless its Order moved on. */
+  readonly startAgain: (orderId: string, run: RunView) => Promise<void>;
 }
 
 /**
@@ -70,19 +75,13 @@ function setupFailuresBefore(order: OrderView, run: RunView): number {
 
 export function createSetupFailures(deps: SetupFailuresDeps) {
   return {
-    /** A Run failed during setup. A Run of no Ticket fails as any Run would. */
+    /** A Run failed during setup. */
     async failed(order: OrderView, run: RunView, reason: string): Promise<void> {
       const ticket = order.tickets.find((candidate) => candidate.id === run.ticketId);
-      if (!ticket) {
-        await deps.failRun(run.id, reason);
-        return;
-      }
       const setupFailures = setupFailuresBefore(order, run) + 1;
       if (setupFailures >= MAX_SETUP_FAILURES) {
-        await deps.failRun(run.id, reason, {
-          retry: false,
-          why: `failed sandbox setup ${setupFailures} times in a row`,
-        });
+        if (ticket) await deps.failRun(run.id, reason, { retry: false, why: `failed sandbox setup ${setupFailures} times in a row` });
+        else await deps.failRun(run.id, reason);
         return;
       }
       const failed = deps.save({
@@ -98,6 +97,14 @@ export function createSetupFailures(deps: SetupFailuresDeps) {
         runId: run.id,
         reason,
       });
+      if (!ticket) {
+        await deps.post(failed, {
+          author: "Factory",
+          text: `The ${run.role.toUpperCase()} Run failed during sandbox setup, which is not a failed attempt: ${reason} It starts again in ${duration(SETUP_RETRY_BACKOFF_MS)}.`,
+        });
+        deps.clock.setTimer(SETUP_RETRY_BACKOFF_MS, () => deps.serially(() => deps.startAgain(order.id, run)));
+        return;
+      }
       // The Ticket moved on meanwhile, e.g. its Order was abandoned.
       if (ticket.state !== "Running" && ticket.state !== "InReview") return;
       await deps.post(failed, {

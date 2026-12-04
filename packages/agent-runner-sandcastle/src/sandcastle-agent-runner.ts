@@ -291,7 +291,8 @@ export class SandcastleAgentRunner implements AgentRunner {
         if (ran.timedOut === true) return { outcome: "failed", ...output, timedOut: true };
         return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output };
       } catch (error) {
-        return { outcome: "failed", error: error instanceof Error ? error.message : String(error) };
+        const failed = { outcome: "failed", error: error instanceof Error ? error.message : String(error) } as const;
+        return error instanceof SandboxSetupFailed ? { ...failed, setup: true } : failed;
       }
     };
     play()

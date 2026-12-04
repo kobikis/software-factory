@@ -560,6 +560,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     retryTicket,
     retryReviewer: (orderId, ticketId, failedRunId) => reviews.retryReviewer(orderId, ticketId, failedRunId),
     reconcile,
+    async startAgain(orderId, run) {
+      const order = orders.get(orderId);
+      if (!order || order.phase === "Abandoned" || order.phase === "Closed") return;
+      if (onboarding.owns(run.id) && order.phase !== "Onboarding") return;
+      await startWorkAgain(orderId, run);
+    },
   });
 
   const onboarding = createOnboarding({

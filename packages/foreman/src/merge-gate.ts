@@ -5,7 +5,9 @@ import { isDelivered, orderDeliveredBranch, pullRequestName } from "./delivered-
 import { isLocalRepo } from "./target-repos.ts";
 import { readTestCommand } from "./finish-checks.ts";
 import { MERGE_GATE_RETURNS, type InboxItem, type MergeGateItem } from "./inbox.ts";
-import { localTestsBlock, localTestsCheck, localTestsPhrase, localTestsText, PENDING_LOCAL_TESTS, unrunnableLocalTests } from "./local-tests.ts";
+import { LOCAL_TESTS, localTestsBlock, localTestsCheck, localTestsPhrase, localTestsText, PENDING_LOCAL_TESTS, unrunnableLocalTests } from "./local-tests.ts";
+import { duration } from "./retries.ts";
+import { MAX_SETUP_FAILURES, SETUP_RETRY_BACKOFF_MS } from "./setup-failures.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
 import type { Check, FinishCheckRequest, ForemanPorts, RepoPullRequest, TestRunResult } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
@@ -115,6 +117,8 @@ export function createMergeGate(deps: MergeGateDeps) {
   /** Bumped whenever an Order's Gate is prepared afresh, so stale Check polls stop. */
   const generations = new Map<string, number>();
   const startedChecking = new Map<string, number>();
+  /** Each Order's local tests' sandbox failures in a row, while they run again. */
+  const testSetupFailures = new Map<string, number>();
 
   /**
    * Why the Gate couldn't be prepared. It is tried again after a restart, and
@@ -137,6 +141,7 @@ export function createMergeGate(deps: MergeGateDeps) {
   async function prepare(orderId: string): Promise<void> {
     const generation = (generations.get(orderId) ?? 0) + 1;
     generations.set(orderId, generation);
+    testSetupFailures.delete(orderId);
     const order = deps.current(orderId);
     if (order.phase !== "MergeGate") return;
     const branch = order.integrationBranch;
@@ -211,21 +216,44 @@ export function createMergeGate(deps: MergeGateDeps) {
     }
   }
 
-  /** The local tests ended: the Order's Gate and its open item show how, with the end of their output. */
+  /**
+   * The local tests ended: the Order's Gate and its open item show how, with
+   * the end of their output. A sandbox that failed to start isn't the tests'
+   * doing: they stay pending and run again after a backoff, up to
+   * MAX_SETUP_FAILURES times in a row.
+   */
   async function localTestsEnded(orderId: string, generation: number, test: FinishCheckRequest, result: TestRunResult): Promise<void> {
+    const current = () => generations.get(orderId) === generation && deps.current(orderId).phase === "MergeGate" && !!deps.current(orderId).mergeGate;
+    if (!current()) return;
+    const failures = result.setup === true ? (testSetupFailures.get(orderId) ?? 0) + 1 : 0;
+    testSetupFailures.set(orderId, failures);
+    if (failures > 0 && failures < MAX_SETUP_FAILURES) {
+      const reason = `The sandbox failed to start, retrying in ${duration(SETUP_RETRY_BACKOFF_MS)}: ${result.error ?? "no reason given."}`;
+      await showLocalTests(orderId, { name: LOCAL_TESTS, state: "pending", reason });
+      await sayOnce(orderId, `The local tests' sandbox failed to start, which isn't the tests' doing: they run again in ${duration(SETUP_RETRY_BACKOFF_MS)}.`);
+      deps.later(SETUP_RETRY_BACKOFF_MS, async () => {
+        if (current()) await runLocalTests(orderId, generation, test);
+      });
+      return;
+    }
+    const check = localTestsCheck(test, result, failures);
+    await deps.post(await showLocalTests(orderId, check), { author: "Factory", text: localTestsText(test, check) });
+  }
+
+  /** The Order's Gate and its open item show the local tests as `check`. */
+  async function showLocalTests(orderId: string, check: Check): Promise<OrderView> {
     const order = deps.current(orderId);
-    if (generations.get(orderId) !== generation || order.phase !== "MergeGate" || !order.mergeGate) return;
-    const check = localTestsCheck(test, result);
-    const updated = withGate(order, { ...order.mergeGate, checks: [check] });
+    const updated = withGate(order, { ...order.mergeGate!, checks: [check] });
     const item = openItemOf(orderId);
     if (item) await deps.updateInboxItem({ ...item, checks: [check] });
-    await deps.post(updated, { author: "Factory", text: localTestsText(test, check) });
+    return updated;
   }
 
   /** After a restart, local tests that were running died with the runner: they run again. */
   async function rerunLocalTests(orderId: string, item: MergeGateItem): Promise<void> {
     const generation = (generations.get(orderId) ?? 0) + 1;
     generations.set(orderId, generation);
+    testSetupFailures.delete(orderId);
     const test = await readTestCommand(ports.repoHost, deps.current(orderId).targetRepo);
     if (test.request) {
       await runLocalTests(orderId, generation, test.request);

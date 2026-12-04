@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TestRunRequest, TestRunResult } from "@software-factory/foreman";
 import { SandcastleAgentRunner } from "./index.ts";
+import { SandboxSetupFailed } from "./sandbox.ts";
 import { ScriptedSandbox } from "./scripted-sandbox.ts";
 
 const REQUEST: TestRunRequest = {
@@ -71,5 +72,15 @@ describe("the runner's test runs", () => {
     (await sandbox.nextCommand()).crash(new Error("docker: image sandcastle:offline not found"));
 
     expect(await ended()).toEqual({ outcome: "failed", error: "docker: image sandcastle:offline not found" });
+  });
+
+  it("says so when the sandbox failed to start, so the Foreman runs the tests again", async () => {
+    const { sandbox, runner, onResult, ended } = harness();
+    await runner.runTests(REQUEST, onResult);
+    const reason = "The command failed during sandbox setup: Cannot connect to the Docker daemon.";
+
+    (await sandbox.nextCommand()).crash(new SandboxSetupFailed(reason));
+
+    expect(await ended()).toEqual({ outcome: "failed", error: reason, setup: true });
   });
 });

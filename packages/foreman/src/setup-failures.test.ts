@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, MAX_SETUP_FAILURES, SETUP_RETRY_BACKOFF_MS } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { cannedVerdict, createFakePorts } from "./fakes/index.ts";
 
 const TARGET_REPO = "kobikis/demo-factory";
 const PASS = "No findings.\n\n<verdict>pass</verdict>";
@@ -192,5 +192,123 @@ describe("a Reviewer Run that fails during sandbox setup", () => {
 
     expect(ticket().state).toBe("Failed");
     expect(foreman.inbox().find((item) => item.kind === "FailedTicket")).toMatchObject({ ticketId: ticket().id });
+  });
+});
+
+/** A Foreman in the fake world, with what the tests below read of it. */
+function factory() {
+  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  const foreman = createForeman(ports);
+  const latest = (role?: string) => ports.agentRunner.runs.filter((started) => role === undefined || started.request.role === role).at(-1)!;
+  const order = () => foreman.orders()[0]!;
+  const run = (runId: string) => order().runs.find((candidate) => candidate.id === runId)!;
+  async function start() {
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: TARGET_REPO });
+    if (!started.ok) throw new Error(started.error);
+  }
+  /** Grilling, the spec Gate and Ticketing, then one Ticket built and reviewed: its first Verifier Run is working. */
+  async function verifying() {
+    await start();
+    const scenarios = [
+      "A visitor who switches to dark mode still sees it after reloading the page.",
+      "A visitor whose system prefers dark colours sees the dark theme on their first visit.",
+      "Switching themes never loses text typed into an open form.",
+    ];
+    await ports.agentRunner.finish(latest().runId, `Done.\n<holdout-scenarios>${JSON.stringify(scenarios)}</holdout-scenarios>`);
+    await ports.agentRunner.finish(latest().runId, "# Dark mode\n\nA toggle.");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    const tickets = [{ key: "T1", title: "Toggle", body: "A toggle.", roles: ["frontend"], blockedBy: [] }];
+    await ports.agentRunner.finish(latest().runId, "```json\n" + JSON.stringify(tickets) + "\n```");
+    await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Added the toggle.");
+    expect(latest("verifier")).toBeDefined();
+  }
+  return { ports, foreman, latest, order, run, start, verifying };
+}
+
+describe("a Run of no Ticket that fails during sandbox setup", () => {
+  it(`is a grilling PM Run that starts again after the backoff, and fails as any Run would only after ${MAX_SETUP_FAILURES} in a row`, async () => {
+    const { ports, latest, order, run, start } = factory();
+    await start();
+
+    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
+      const failed = latest().runId;
+      await ports.agentRunner.failSetup(failed, SETUP);
+      expect(run(failed)).toMatchObject({ status: "SetupFailed", failure: SETUP });
+      expect(order().conversation.at(-1)?.text).toContain("not a failed attempt");
+      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS - SECOND);
+      expect(latest().runId).toBe(failed);
+      await ports.clock.advance(SECOND);
+      expect(latest()).toMatchObject({ request: { role: "pm" } });
+      expect(ports.agentRunner.state(latest().runId)).toBe("Running");
+    }
+    const last = latest().runId;
+
+    await ports.agentRunner.failSetup(last, SETUP);
+    await ports.clock.advance(60 * 60 * SECOND);
+
+    expect(run(last)).toMatchObject({ status: "Failed", failure: SETUP });
+    expect(latest().runId).toBe(last);
+    expect(order().phase).toBe("Grilling");
+  });
+
+  it("is a Verifier Run that starts again for the same round without using up one of its attempts", async () => {
+    const { ports, latest, order, verifying } = factory();
+    await verifying();
+    const first = latest("verifier").runId;
+
+    await ports.agentRunner.failSetup(first, SETUP);
+    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+
+    const again = latest("verifier").runId;
+    expect(again).not.toBe(first);
+    expect(latest("verifier").request.role).toBe("verifier");
+    expect(order().holdout!.rounds).toEqual([{ number: 1, runId: again }]);
+    await ports.agentRunner.finish(again, cannedVerdict(latest("verifier").request.prompt));
+    expect(order().phase).toBe("MergeGate");
+  });
+
+  it("is an Onboarding Run that starts again after the backoff", async () => {
+    const { ports, latest, order, start } = factory();
+    ports.repoHost.setFiles(TARGET_REPO, []);
+    await start();
+    const first = latest().runId;
+    expect(order().phase).toBe("Onboarding");
+
+    await ports.agentRunner.failSetup(first, SETUP);
+    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+
+    expect(latest().runId).not.toBe(first);
+    expect(latest().request.role).toBe("devops");
+    expect(order().phase).toBe("Onboarding");
+  });
+
+  it("is a Retro Run that starts again after the backoff, rather than closing the Order without a retro", async () => {
+    const { ports, foreman, latest, order, verifying } = factory();
+    await verifying();
+    await ports.agentRunner.finish(latest("verifier").runId, cannedVerdict(latest("verifier").request.prompt));
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    const first = latest("retro").runId;
+    expect(latest("retro").request.role).toBe("retro");
+
+    await ports.agentRunner.failSetup(first, SETUP);
+    expect(order().phase).toBe("Retro");
+    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+
+    expect(latest("retro").runId).not.toBe(first);
+    expect(latest("retro").request.role).toBe("retro");
+    expect(order().phase).toBe("Retro");
+  });
+
+  it("isn't started again once its Order was abandoned meanwhile", async () => {
+    const { ports, foreman, latest, order, start } = factory();
+    await start();
+    const failed = latest().runId;
+
+    await ports.agentRunner.failSetup(failed, SETUP);
+    await foreman.execute({ type: "AbandonOrder", orderId: order().id, from: "ui" });
+    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+
+    expect(latest().runId).toBe(failed);
   });
 });

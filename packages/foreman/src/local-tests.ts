@@ -25,10 +25,14 @@ export function unrunnableLocalTests(test: TestCommand): Check {
   return { name: LOCAL_TESTS, state: "failed", reason };
 }
 
-/** The check once the tests ran, keeping the end of their output. */
-export function localTestsCheck(test: FinishCheckRequest, result: TestRunResult): Check {
+/** The check once the tests ran, keeping the end of their output; or once their sandbox failed to start `setupFailures` times in a row. */
+export function localTestsCheck(test: FinishCheckRequest, result: TestRunResult, setupFailures = 0): Check {
   const output = result.output === undefined || result.output === "" ? {} : { output: result.output.slice(-MAX_CHECK_OUTPUT) };
   const tests = `The local tests (\`${test.command}\`)`;
+  if (result.setup === true) {
+    const times = setupFailures > 1 ? ` ${setupFailures} times in a row` : "";
+    return { name: LOCAL_TESTS, state: "failed", reason: `The sandbox failed to start${times}, so the local tests (\`${test.command}\`) couldn't run: ${result.error ?? "no reason given."}`, ...output };
+  }
   if (result.error !== undefined) {
     return { name: LOCAL_TESTS, state: "failed", reason: `The sandbox couldn't run the local tests (\`${test.command}\`): ${result.error}`, ...output };
   }

@@ -83,6 +83,11 @@ export interface TestRunResult {
   readonly timedOut?: boolean;
   /** Set when the sandbox couldn't run the command at all, saying why. */
   readonly error?: string;
+  /**
+   * Set with `error` when the sandbox failed to start, before the command
+   * ran: not the tests' doing, so the Foreman runs them again after a backoff.
+   */
+  readonly setup?: true;
 }
 
 /** A working Run's work so far, as the Supervisor sees it. Every field may be missing: missing means unknown. */
