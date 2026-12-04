@@ -21,6 +21,13 @@ export interface SandcastleSandboxOptions {
 }
 
 /**
+ * What no agent may do: push anywhere (so no Run can push to main) or merge a
+ * pull request. A Run's commits stay on its branch in the host clone, and the
+ * Foreman lands them on the Order's Integration Branch.
+ */
+export const FORBIDDEN_TO_AGENTS = ["Bash(git push:*)", "Bash(gh pr merge:*)"] as const;
+
+/**
  * The real Sandbox: each invocation is one Sandcastle `run()` of Claude Code
  * in Docker, with one iteration, on the Run's named branch (never `head`, which
  * would write to the owner's working copy). Sessions are captured to the host
@@ -34,6 +41,8 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       const result = await run({
         agent: claudeCode(invocation.model, {
           ...(options.agentEnv && { env: { ...options.agentEnv } }),
+          // Deny rules hold even with skipped permission prompts. Only the Foreman lands work, on the host.
+          config: { permissions: { deny: [...FORBIDDEN_TO_AGENTS] } },
           extraArgs: [
             "--append-system-prompt",
             invocation.appendSystemPrompt,
@@ -45,7 +54,11 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         cwd,
         prompt: invocation.prompt,
         maxIterations: 1,
-        branchStrategy: { type: "branch", branch: invocation.branch },
+        branchStrategy: {
+          type: "branch",
+          branch: invocation.branch,
+          ...(invocation.baseBranch !== undefined && { baseBranch: invocation.baseBranch }),
+        },
         ...(invocation.resumeSession !== undefined && { resumeSession: invocation.resumeSession }),
         idleTimeoutSeconds: options.idleTimeoutSeconds ?? 20 * 60,
         signal: invocation.signal,

@@ -6,6 +6,7 @@ const config: NextConfig = {
     "@software-factory/foreman",
     "@software-factory/slack",
     "@software-factory/agent-runner-sandcastle",
+    "@software-factory/repo-git",
     "@software-factory/brain-git",
     "@software-factory/brain-mcp",
     "@software-factory/tracker-github",

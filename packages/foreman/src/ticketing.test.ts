@@ -127,6 +127,7 @@ describe("dispatching the Frontier", () => {
           orderId,
           targetRepo: "kobikis/example-app",
           ticketId: ticketId("Theme tokens"),
+          baseBranch: `factory/order-${orderId.slice(0, 8)}/integration`,
           prompt: expect.stringContaining("Add light and dark tokens."),
         },
       },

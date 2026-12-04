@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "../index.ts";
-import { CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts } from "./index.ts";
+import { CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts, InMemoryRepo } from "./index.ts";
 
 describe("the canned agent runner", () => {
   it("takes an Order from grilling through Ticketing and every Ticket to Verifying on its own", async () => {
-    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0 });
-    const ports = createFakePorts({ agentRunner });
+    const repo = new InMemoryRepo();
+    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0, repo });
+    const ports = createFakePorts({ agentRunner, repo });
     const foreman = createForeman(ports);
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
     if (!started.ok) throw new Error(started.error);
@@ -29,5 +30,10 @@ describe("the canned agent runner", () => {
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
     const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined);
     expect(ticketRuns).toHaveLength(CANNED_TICKETS.length);
+    // Each canned Implementer commits on its Ticket's branch, which lands on the Integration Branch.
+    for (const ticket of order().tickets) {
+      expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);
+    }
+    expect(await repo.log("kobikis/app", order().integrationBranch!)).toHaveLength(CANNED_TICKETS.length);
   });
 });
