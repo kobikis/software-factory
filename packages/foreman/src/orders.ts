@@ -32,7 +32,10 @@ export type OrderPhase = (typeof ORDER_PHASES)[number];
 export interface OrderView {
   readonly id: string;
   readonly request: string;
+  /** The repo the Order works on: `owner/name`. When the owner typed a folder path, what that path resolved to. */
   readonly targetRepo: string;
+  /** The folder path the owner typed as the Target Repo (trailing slashes dropped), when they gave one. */
+  readonly localPath?: string;
   readonly phase: OrderPhase;
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly createdAt: string;

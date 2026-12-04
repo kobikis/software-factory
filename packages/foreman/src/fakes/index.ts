@@ -23,6 +23,8 @@ import type {
   EvidenceStore,
   FileChange,
   ForemanPorts,
+  LocalRepoResolution,
+  LocalRepos,
   MergeOutcome,
   MergeRequest,
   NewPullRequest,
@@ -626,6 +628,62 @@ export class InMemoryRepoDocs implements RepoDocs {
     if (failure) throw failure;
     return this.#docs.get(targetRepo) ?? [];
   }
+}
+
+/**
+ * The owner's repo folders in memory, under one root, with the real
+ * resolver's rules: `~` and `..` expand, trailing slashes don't matter, and
+ * a path outside the root, or a folder that wasn't added, is refused.
+ * Symlinks don't exist here.
+ */
+export class InMemoryLocalRepos implements LocalRepos {
+  readonly #root: string | undefined;
+  readonly #home: string;
+  /** Each folder's absolute path → the Target Repo it resolves to (`owner/name` or `local/…`). */
+  readonly #folders = new Map<string, string>();
+
+  constructor(options: { readonly root?: string | undefined; readonly home?: string } = {}) {
+    this.#root = options.root === undefined ? undefined : normalPath(options.root);
+    this.#home = options.home ?? "/Users/owner";
+  }
+
+  /** Makes the folder at `path` a git repo that resolves to `targetRepo`. */
+  add(path: string, targetRepo: string): void {
+    this.#folders.set(normalPath(path), targetRepo);
+  }
+
+  async resolve(path: string): Promise<LocalRepoResolution> {
+    const typed = path.trim();
+    if (this.#root === undefined) {
+      return {
+        ok: false,
+        error: `${typed} is a local path, and FACTORY_LOCAL_REPOS_ROOT isn't set. Set it in the env file to the folder your repos are in.`,
+      };
+    }
+    const expanded = typed === "~" ? this.#home : typed.startsWith("~/") ? `${this.#home}/${typed.slice(2)}` : typed;
+    if (!expanded.startsWith("/")) return { ok: false, error: `${typed} isn't a path: give one that starts with / or ~.` };
+    const folder = normalPath(expanded);
+    if (!folder.startsWith(`${this.#root}/`)) {
+      if (expanded.split("/").includes("..")) {
+        return { ok: false, error: `${typed} escapes FACTORY_LOCAL_REPOS_ROOT (${this.#root}) through \`..\`.` };
+      }
+      return { ok: false, error: `${typed} is outside FACTORY_LOCAL_REPOS_ROOT (${this.#root}).` };
+    }
+    const targetRepo = this.#folders.get(folder);
+    if (targetRepo === undefined) return { ok: false, error: `${typed} isn't a git repo: give the top folder of one.` };
+    return { ok: true, kind: targetRepo.startsWith("local/") ? "local" : "github", targetRepo, folder };
+  }
+}
+
+/** An absolute path with `.`, `..` and repeated or trailing slashes resolved. */
+function normalPath(path: string): string {
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return `/${parts.join("/")}`;
 }
 
 /** "Lost": the Run was working when the runner's process restarted, so it is gone. */
@@ -1255,6 +1313,7 @@ export interface FakePorts extends ForemanPorts {
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
+  readonly localRepos: InMemoryLocalRepos;
   readonly assistant: ScriptedAssistant;
   readonly secretStore: InMemorySecretStore;
   readonly stateStore: InMemoryStateStore;
@@ -1398,6 +1457,7 @@ export function createFakePorts(
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost({ repo }),
+    localRepos: new InMemoryLocalRepos(),
     assistant: options.assistant ?? new ScriptedAssistant(),
     secretStore: new InMemorySecretStore(),
     evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),

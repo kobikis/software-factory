@@ -75,6 +75,7 @@ import { implementerPermissions, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
+import { chooseTargetRepo } from "./target-repos.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
@@ -82,8 +83,6 @@ import { createSupervision, type Hidden, type SupervisorOptions } from "./superv
 import { errorText } from "./text.ts";
 
 export type Unsubscribe = () => void;
-
-const TARGET_REPO = /^[\w.-]+\/[\w.-]+$/;
 
 function isSlackThread(value: unknown): value is SlackThread {
   if (typeof value !== "object" || value === null) return false;
@@ -1580,20 +1579,19 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return { ok: false, error: "StartOrder needs a request and a Target Repo." };
     }
     const request = command.request.trim();
-    const targetRepo = command.targetRepo.trim();
     if (request === "") return { ok: false, error: "An Order needs a request." };
-    if (!TARGET_REPO.test(targetRepo)) {
-      return { ok: false, error: "The Target Repo must look like owner/name." };
-    }
     if (command.slackThread !== undefined && !isSlackThread(command.slackThread)) {
       return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
     }
+    const chosen = await chooseTargetRepo(ports.localRepos, command.targetRepo);
+    if (!chosen.ok) return chosen;
 
     const at = now();
     const order = save({
       id: randomUUID(),
       request,
-      targetRepo,
+      targetRepo: chosen.targetRepo,
+      ...(chosen.localPath !== undefined && { localPath: chosen.localPath }),
       phase: "Intake",
       createdAt: at,
       ...(command.slackThread && {

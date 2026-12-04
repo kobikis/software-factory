@@ -9,6 +9,7 @@ import type {
   AssistantOutboundAction,
   AssistantPort,
 } from "./ports/index.ts";
+import { isLocalPath } from "./target-repos.ts";
 import { errorText } from "./text.ts";
 
 /** Waiting for the owner; Approved and then Done or Failed for an action; Approved or Rejected for a suggestion. */
@@ -73,12 +74,24 @@ function checkAction(value: unknown): AssistantOutboundAction | undefined {
   return { kind, target, summary, body: typeof fields.body === "string" ? clip(fields.body, LIMITS.text) : "" };
 }
 
+/**
+ * An `owner/name`, or a folder path on one line. A path is only kept here:
+ * approving the suggestion resolves it with every check StartOrder has.
+ */
+function checkTargetRepo(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const typed = value.trim();
+  if (TARGET_REPO.test(typed)) return typed;
+  if (isLocalPath(typed) && typed.length <= LIMITS.line && !/[\u0000-\u001f\u007f]/.test(typed)) return typed;
+  return undefined;
+}
+
 function checkSuggestion(value: unknown): AssistantOrderSuggestion | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const fields = value as Record<string, unknown>;
   const request = typeof fields.request === "string" && fields.request.trim() !== "" ? clip(fields.request.trim(), LIMITS.request) : undefined;
   if (!request) return undefined;
-  const targetRepo = typeof fields.targetRepo === "string" && TARGET_REPO.test(fields.targetRepo.trim()) ? fields.targetRepo.trim() : undefined;
+  const targetRepo = checkTargetRepo(fields.targetRepo);
   const reason = typeof fields.reason === "string" ? clip(fields.reason.trim(), LIMITS.text) : "";
   return { request, ...(targetRepo && { targetRepo }), reason };
 }
