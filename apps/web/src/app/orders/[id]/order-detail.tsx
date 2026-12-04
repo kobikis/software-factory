@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
+import { HoldoutResults } from "./holdout-results";
 import { TicketCommits } from "./ticket-commits";
 import { TicketGraph } from "./ticket-graph";
 
@@ -55,6 +56,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       {order.integrationBranch !== undefined && (
         <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />
       )}
+      {order.holdout && <HoldoutResults holdout={order.holdout} />}
       {order.dossier && (
         <p>
           The Order&apos;s record in the Brain: <Link href={`/brain/${order.dossier}`}>Dossier</Link>
@@ -89,6 +91,7 @@ function QuestionsNotice({ order }: { order: OrderView }) {
 function working(order: OrderView): string {
   const ticketRuns = order.runs.filter((run) => run.ticketId !== undefined && run.status === "Running").length;
   if (ticketRuns > 0) return `${ticketRuns} Ticket ${ticketRuns === 1 ? "Run is" : "Runs are"} working…`;
+  if (order.runs.some((run) => run.role === "verifier" && run.status === "Running")) return "The Verifier is working…";
   if (order.runs.some((run) => run.status === "Running")) return "The PM is working…";
   return order.tickets.some((ticket) => ticket.state === "NeedsInfo") ? "Waiting on your answers." : "Nothing is waiting on you.";
 }

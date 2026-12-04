@@ -6,7 +6,11 @@ import { useState, type FormEvent } from "react";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
 
-const KIND_LABELS: Record<InboxItem["kind"], string> = { SpecGate: "Spec Gate", Question: "Question" };
+const KIND_LABELS: Record<InboxItem["kind"], string> = {
+  SpecGate: "Spec Gate",
+  Question: "Question",
+  VerifyingEscalation: "Verifying",
+};
 
 /** Everything waiting on the owner, oldest first, each with what they can do about it. */
 export function InboxList() {
@@ -43,7 +47,7 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
       </span>
       <strong>{item.title}</strong>
       <Detail item={item} />
-      {item.kind === "Question" ? <QuestionAnswer itemId={item.id} /> : <Decision itemId={item.id} />}
+      <Action item={item} />
     </li>
   );
 }
@@ -73,7 +77,50 @@ function Detail({ item }: { item: InboxItem }) {
           </ol>
         </div>
       );
+    case "VerifyingEscalation":
+      return (
+        <p>
+          {item.passed} of {item.scenarioCount} Holdout Scenarios passed in the last round. Its fix Tickets are filed but
+          not built. Try again to build them and verify once more, or abandon the Order from its page.
+        </p>
+      );
   }
+}
+
+function Action({ item }: { item: InboxItem }) {
+  switch (item.kind) {
+    case "SpecGate":
+      return <Decision itemId={item.id} />;
+    case "Question":
+      return <QuestionAnswer itemId={item.id} />;
+    case "VerifyingEscalation":
+      return <TryAgain itemId={item.id} />;
+  }
+}
+
+/** Builds the last round's fix Tickets and verifies once more. To stop instead, the owner abandons the Order. */
+function TryAgain({ itemId }: { itemId: string }) {
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function tryAgain() {
+    setSending(true);
+    setError(null);
+    const result = await sendCommand({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
+    if (!result.ok) setError(result.error);
+    setSending(false);
+  }
+
+  return (
+    <div className="decision">
+      <div className="abandon">
+        <button type="button" onClick={tryAgain} disabled={sending}>
+          Try again
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
 }
 
 /** Answers an agent's Question, which resumes its Run. The item leaves the list when the Foreman says it is answered. */
