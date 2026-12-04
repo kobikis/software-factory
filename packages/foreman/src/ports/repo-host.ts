@@ -23,6 +23,23 @@ export interface RepoHost {
   checks(targetRepo: string, number: string): Promise<readonly Check[]>;
   /** Closes an open pull request without merging it, saying why. */
   closePullRequest(targetRepo: string, number: string, comment: string): Promise<void>;
+  /** True when the repo exists and the factory's login can see it. Rejects when the host can't say. */
+  repoExists(targetRepo: string): Promise<boolean>;
+  /** True when the factory's login may create a repo under `owner`, an account or an organisation. */
+  canCreateRepoIn(owner: string): Promise<boolean>;
+  /**
+   * Creates the repo, private, with a README as its first commit on a `main`
+   * default branch, so it can be cloned. Only the Foreman calls this, after
+   * the owner said Create; agents never create repos.
+   */
+  createRepo(input: NewRepo): Promise<void>;
+}
+
+export interface NewRepo {
+  /** As `owner/name`. */
+  readonly targetRepo: string;
+  /** One line shown on the host, e.g. the Order's request. */
+  readonly description: string;
 }
 
 export interface ProposedBranch {

@@ -202,6 +202,7 @@ function inboxHeadline(item: InboxItem): string {
     case "PlanLimit":
     case "AssistantAction":
     case "OrderSuggestion":
+    case "CreateRepo":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -279,6 +280,8 @@ function inboxDetail(item: InboxItem): string {
         SECTION_LIMIT,
       );
     }
+    case "CreateRepo":
+      return `Create makes \`${escapeMrkdwn(item.targetRepo)}\` a private repo on GitHub, with a README on \`main\` and the request as its description, and the Order goes on to Onboarding. Cancel abandons the Order. Nothing runs until you choose.`;
   }
 }
 
@@ -373,6 +376,7 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   MergeGate: { Approved: "Merged", Rejected: "Rejected" },
   AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
+  CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
 };
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {

@@ -17,7 +17,8 @@ import type {
  * So far: the spec Gate, agent Questions, to-spec's seam check, a Target Repo's Onboarding, Brain
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
- * pauses, the merge Gate, and the Assistant's actions and Order suggestions.
+ * pauses, the merge Gate, the Assistant's actions and Order suggestions, and a
+ * GitHub Target Repo that doesn't exist yet.
  */
 export type InboxItem =
   | SpecGateItem
@@ -34,7 +35,8 @@ export type InboxItem =
   | PlanLimitItem
   | MergeGateItem
   | AssistantActionItem
-  | OrderSuggestionItem;
+  | OrderSuggestionItem
+  | CreateRepoItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -307,6 +309,19 @@ export interface OrderSuggestionItem extends InboxItemBase {
   readonly suggestion: AssistantOrderSuggestion;
 }
 
+/**
+ * A new Order's GitHub Target Repo doesn't exist. The factory asks before
+ * creating it, so a typo doesn't make a stray repo. Approving (Create) makes
+ * it private, with a README on main and the request as its description, and
+ * the Order goes on to Onboarding; rejecting (Cancel) abandons the Order.
+ */
+export interface CreateRepoItem extends InboxItemBase {
+  readonly kind: "CreateRepo";
+  readonly orderId: string;
+  /** As `owner/name`. */
+  readonly targetRepo: string;
+}
+
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
   readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
@@ -341,6 +356,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
   AssistantAction: { approve: "Approve", reject: "Reject" },
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
+  CreateRepo: { approve: "Create", reject: "Cancel" },
 };
 
 /**
@@ -376,6 +392,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   MergeGate: "mergeGate",
   AssistantAction: "choose",
   OrderSuggestion: "suggestion",
+  CreateRepo: "choose",
 };
 
 /** What each choice on an item does, in the words every Surface shows next to its controls. */
@@ -395,6 +412,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
   AssistantAction: "Approve it, or reject it.",
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
+  CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
 };
 
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {

@@ -1,6 +1,7 @@
-import { describe, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
 import { trackerContract } from "@software-factory/foreman/testing";
-import { GhError, GitHubTracker, runGh } from "./index.ts";
+import { GhError, GitHubRepoHost, GitHubTracker, runGh } from "./index.ts";
 
 /**
  * Opt-in: runs the Tracker contract against real GitHub, using your `gh` auth.
@@ -29,6 +30,19 @@ if (!repo) {
     () => ({ tracker: new GitHubTracker({ repo }), prepareBranch: (name) => pushBranch(repo, name) }),
     { timeout: 120_000 },
   );
+
+  // Read-only: the throwaway repo exists, a random name beside it doesn't, and
+  // its owner (your account) is one the login may create repos in. Creating a
+  // repo for real is left to the owner's own check; no test creates one.
+  describe(`GitHubRepoHost's repo lookups against ${repo}`, () => {
+    const host = new GitHubRepoHost({ repoDir: async () => process.cwd() });
+    const owner = repo.split("/")[0]!;
+    it("finds the repo, misses a name that was never made, and may create repos in its owner", { timeout: 60_000 }, async () => {
+      expect(await host.repoExists(repo)).toBe(true);
+      expect(await host.repoExists(`${owner}/sf-missing-${randomUUID().slice(0, 8)}`)).toBe(false);
+      expect(await host.canCreateRepoIn(owner)).toBe(true);
+    });
+  });
 }
 
 /** Creates `name` off the default branch with one new commit on it. */

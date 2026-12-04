@@ -61,6 +61,7 @@ export default defineConfig({
       FACTORY_BRAIN_PATH: process.env.SF_E2E_BRAIN_PATH,
       FACTORY_LOCAL_REPOS_ROOT: process.env.SF_E2E_LOCAL_REPOS_ROOT,
       FACTORY_FAKE_NEW_REPOS: "kobikis/onboarding-e2e",
+      FACTORY_FAKE_MISSING_REPOS: "kobikis/missing-e2e-*",
       // End-to-end tests need Runs to start whatever the time of day.
       FACTORY_CODING_HOURS: "off",
       // The Assistant runs in its own process, canned: no model calls.
