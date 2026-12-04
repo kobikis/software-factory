@@ -3,13 +3,14 @@ import {
   CREDENTIALS_ROLE,
   SKILLS_PLUGIN,
   type AgentRunner,
+  type BrainProposal,
   type Cost,
   type ResumedTurn,
   type RunEvent,
   type RunHandle,
   type RunRequest,
 } from "@software-factory/foreman";
-import { CREDENTIALS_PROTOCOL, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
+import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
 import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 
@@ -51,7 +52,8 @@ interface Run {
  * or with the completion signal (see REPLY_PROTOCOL). Questions leave the Run
  * waiting; the owner's reply resumes the same captured Claude Code session.
  * Each turn's tokens and cost estimate are read from Claude Code's `result`
- * line and reported as the Run's Cost.
+ * line and reported as the Run's Cost. Brain proposal blocks in a turn's last
+ * words are reported to the Foreman, unchecked, before the turn's outcome.
  */
 export class SandcastleAgentRunner implements AgentRunner {
   readonly #sandbox: Sandbox;
@@ -75,7 +77,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       id,
       request: { ...request, targetRepo },
       branch: branchFor(request, id),
-      model: this.#models[request.role] ?? this.#defaultModel,
+      model: request.model ?? this.#models[request.role] ?? this.#defaultModel,
       onEvent,
       state: "Running",
       cost: NO_COST,
@@ -119,6 +121,14 @@ export class SandcastleAgentRunner implements AgentRunner {
     const transcript = new Transcript();
     const controller = new AbortController();
     run.controller = controller;
+    const { budgetUsd } = run.request;
+    const budgetReason = `It reached its per-Run budget of $${(budgetUsd ?? 0).toFixed(2)}.`;
+    // Claude Code's budget is per invocation, so each turn gets what the Run has left.
+    const maxBudgetUsd = budgetUsd === undefined ? undefined : budgetUsd - run.cost.estimatedUsd;
+    if (maxBudgetUsd !== undefined && maxBudgetUsd <= 0) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
+      return;
+    }
     let result: SandboxResult | undefined;
     let failure: unknown;
     try {
@@ -131,6 +141,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         appendSystemPrompt:
           run.request.role === CREDENTIALS_ROLE ? `${REPLY_PROTOCOL}\n\n${CREDENTIALS_PROTOCOL}` : REPLY_PROTOCOL,
         ...(env !== undefined && { env }),
+        ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
         signal: controller.signal,
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
@@ -153,6 +164,10 @@ export class SandcastleAgentRunner implements AgentRunner {
       });
       return;
     }
+    if (transcript.result?.budgetReached) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
+      return;
+    }
 
     if (failure !== undefined || transcript.result?.isError) {
       const errorText = failure === undefined ? "" : messageOf(failure);
@@ -162,7 +177,12 @@ export class SandcastleAgentRunner implements AgentRunner {
       return;
     }
 
-    const reply = interpretReply(transcript.finalText);
+    // Agents never write the Brain; their proposals go to the Foreman, which checks and commits them.
+    const { proposals, rest } = extractBrainProposals(transcript.finalText);
+    for (const proposal of proposals) {
+      this.#report(run, { type: "RunProposedBrainChange", runId: run.id, proposal: proposal as BrainProposal });
+    }
+    const reply = interpretReply(rest);
     switch (reply.kind) {
       case "asked":
         if (run.sessionId === undefined) {

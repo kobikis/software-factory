@@ -1,3 +1,5 @@
+import type { CostReport } from "./costs.ts";
+import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView } from "./orders.ts";
 
@@ -16,7 +18,49 @@ export type ForemanEvent =
   | MessagePosted
   | InboxItemOpened
   | InboxItemResolved
-  | TicketStateChanged;
+  | TicketStateChanged
+  | CostUpdated
+  | OrderCapChanged
+  | OrderHeld
+  | OrderReleased
+  | SettingsChanged;
+
+/**
+ * Spend changed, or whether new Runs may start did. When a Run reported its
+ * Cost, `order` and `runId` say which; `report` is always the factory's totals.
+ */
+export interface CostUpdated {
+  readonly type: "CostUpdated";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly report: CostReport;
+  readonly order?: OrderView;
+  readonly runId?: string;
+}
+
+/** The Order has a new cap, `order.costCapUsd`. */
+export interface OrderCapChanged extends OrderEvent {
+  readonly type: "OrderCapChanged";
+}
+
+/** The Order is on hold: it starts no new Runs, and `order.hold` says why. */
+export interface OrderHeld extends OrderEvent {
+  readonly type: "OrderHeld";
+}
+
+/** The Order is off hold and may start Runs again. */
+export interface OrderReleased extends OrderEvent {
+  readonly type: "OrderReleased";
+}
+
+/** The owner changed the factory's Settings. */
+export interface SettingsChanged {
+  readonly type: "SettingsChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly settings: Settings;
+  readonly order?: undefined;
+}
 
 interface OrderEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */

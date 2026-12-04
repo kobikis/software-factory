@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, repoPagePath, type ForemanEvent } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { createForeman, DEFAULT_SETTINGS, repoPagePath, type ForemanEvent, type ForemanOptions } from "./index.ts";
+import { cannedCost, createFakePorts } from "./fakes/index.ts";
 
 const NEW_REPO = "kobikis/new-app";
 
 /** A Foreman whose fake world has one repo that was never onboarded. */
-function factory() {
+function factory(options: ForemanOptions = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   ports.repoHost.setFiles(NEW_REPO, []);
-  const foreman = createForeman(ports);
+  const foreman = createForeman(ports, options);
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
   async function start(request = "Add a dark mode toggle", targetRepo = NEW_REPO) {
@@ -34,6 +34,9 @@ describe("Onboarding a Target Repo", () => {
           orderId,
           targetRepo: NEW_REPO,
           prompt: expect.stringMatching(/^\/mattpocock-skills:setup-matt-pocock-skills /),
+          // Onboarding builds, so it runs on the implementer model, within the per-Run budget.
+          model: DEFAULT_SETTINGS.models.implementer,
+          budgetUsd: DEFAULT_SETTINGS.runBudgetUsd,
         },
       },
     ]);
@@ -269,5 +272,29 @@ describe("Orders waiting on one Onboarding", () => {
 
     expect(ports.agentRunner.runs[1]!.request).toMatchObject({ role: "devops", orderId: next });
     expect(order(next).phase).toBe("Onboarding");
+  });
+});
+
+describe("Onboarding and the budget", () => {
+  it("holds a new Order's Onboarding Run while new Runs are paused at the monthly ceiling, and starts it on Continue", async () => {
+    const { ports, foreman, start, order } = factory({ settings: { monthlyCeilingUsd: 1 } });
+    await start();
+    await ports.agentRunner.reportCost("run-1", cannedCost(1));
+    const other = "kobikis/other-app";
+    ports.repoHost.setFiles(other, []);
+
+    const held = await start("Add a settings page", other);
+
+    expect(ports.agentRunner.runs).toHaveLength(1);
+    expect(order(held)).toMatchObject({ phase: "Onboarding", runs: [] });
+    expect(order(held).conversation.at(-1)?.text).toBe(
+      "New Runs are paused at the $1.00 monthly ceiling, so the Order's next Run waits.",
+    );
+
+    const ceiling = foreman.inbox().find((item) => item.kind === "MonthlyCeiling")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: ceiling.id, decision: "approve", from: "ui" });
+
+    expect(ports.agentRunner.runs[1]!.request).toMatchObject({ role: "devops", orderId: held, targetRepo: other });
+    expect(order(held)).toMatchObject({ phase: "Onboarding", runs: [{ role: "devops", status: "Running" }] });
   });
 });

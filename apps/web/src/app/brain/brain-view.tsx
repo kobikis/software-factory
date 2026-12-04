@@ -10,6 +10,7 @@ const SECTIONS = [
   { label: "Decisions", href: "/brain/decisions" },
   { label: "Target Repos", href: "/brain/repos" },
   { label: "Dossiers", href: "/brain/dossiers" },
+  { label: "Lessons", href: "/brain/lessons" },
   { label: "Preferences", href: "/brain/preferences.md" },
 ] as const;
 

@@ -139,8 +139,9 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
 
     async resolve(item, { approve, from, comment }) {
       if (!approve) {
-        await context.closeInboxItem(item, { outcome: "Rejected", from, comment });
-        await refuse(item.runId, `The owner denied real credentials (${listed(item.secrets)}): ${comment}`);
+        await context.closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
+        const denied = `The owner denied real credentials (${listed(item.secrets)})`;
+        await refuse(item.runId, comment === "" ? `${denied}.` : `${denied}: ${comment}`);
         return {};
       }
 

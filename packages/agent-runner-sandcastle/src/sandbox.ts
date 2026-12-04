@@ -25,6 +25,8 @@ export interface SandboxInvocation {
    * Passed at run time only; never written to the repo or baked into an image.
    */
   readonly env?: Readonly<Record<string, string>>;
+  /** Claude Code stops the turn once its estimate reaches this many dollars (`--max-budget-usd`). */
+  readonly maxBudgetUsd?: number;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */

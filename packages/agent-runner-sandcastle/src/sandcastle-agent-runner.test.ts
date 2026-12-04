@@ -193,6 +193,42 @@ describe("SandcastleAgentRunner", () => {
     });
   });
 
+  describe("the Run's budget", () => {
+    const opus = (usd: number) => ({ "claude-opus-5-5": { input: 1000, output: 100, usd } });
+
+    it("gives each turn what is left of the Run's budget, so Claude Code stops there itself", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      const { runId } = await runner.startRun({ ...PM_REQUEST, budgetUsd: 2 }, onEvent);
+
+      const first = await sandbox.next();
+      expect(first.invocation.maxBudgetUsd).toBe(2);
+      first.stream(line.init("s"), line.result({ text: "Q1?", models: opus(0.75) })).exit();
+      await reported("RunAsked");
+      await runner.resumeRun(runId, "A1");
+
+      expect((await sandbox.next()).invocation.maxBudgetUsd).toBe(1.25);
+    });
+
+    it("sets no limit on a Run without a budget", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      expect((await sandbox.next()).invocation.maxBudgetUsd).toBeUndefined();
+    });
+
+    it("fails the Run, saying so, when Claude Code stops at the budget", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun({ ...PM_REQUEST, budgetUsd: 2 }, onEvent);
+
+      (await sandbox.next())
+        .stream(line.init("s"), line.result({ text: "", isError: true, subtype: "error_max_budget_usd", models: opus(2.1) }))
+        .exit();
+
+      expect(await reported("RunFailed")).toMatchObject({ reason: "It reached its per-Run budget of $2.00." });
+      expect((await reported("RunCostUpdated")).cost.estimatedUsd).toBe(2.1);
+    });
+  });
+
   describe("failures", () => {
     it("fails the Run with Sandcastle's error when the sandbox fails", async () => {
       const { sandbox, runner, onEvent, reported } = harness();
@@ -340,6 +376,14 @@ describe("SandcastleAgentRunner", () => {
       expect(backend.runId).not.toBe(pm.runId);
     });
 
+    it("runs the model the Foreman's Settings chose for the Run, over the runner's own default", async () => {
+      const { sandbox, runner, onEvent } = harness();
+
+      await runner.startRun({ ...PM_REQUEST, model: "claude-opus-6" }, onEvent);
+
+      expect((await sandbox.next()).invocation.model).toBe("claude-opus-6");
+    });
+
     it("starts a Ticket Run's branch from the Integration Branch it is given", async () => {
       const sandbox = new ScriptedSandbox();
       const runner = new SandcastleAgentRunner({ sandbox });
@@ -360,6 +404,64 @@ describe("SandcastleAgentRunner", () => {
       const { appendSystemPrompt } = (await sandbox.next()).invocation;
       expect(appendSystemPrompt).toContain("<questions>");
       expect(appendSystemPrompt).toContain("<promise>COMPLETE</promise>");
+    });
+
+    it("tells the agent it can't write the Brain, only propose changes, and can search it", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      const { appendSystemPrompt } = (await sandbox.next()).invocation;
+      expect(appendSystemPrompt).toContain("<brain-proposal>");
+      expect(appendSystemPrompt).toContain("search_brain");
+    });
+  });
+
+  describe("Brain proposals", () => {
+    const decision = { kind: "decision", title: "Use CSS variables", text: "Every colour is a variable." };
+    const lesson = { kind: "lesson", title: "Grill harder", text: "Ask about flags." };
+
+    it("reports each proposal block in the agent's last words before the Run finishes, and leaves them out of the summary", async () => {
+      const { sandbox, runner, onEvent, events, reported } = harness();
+      const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+      const reply = [
+        "Done.",
+        `<brain-proposal>${JSON.stringify(decision)}</brain-proposal>`,
+        "<brain-proposal>",
+        JSON.stringify(lesson),
+        "</brain-proposal>",
+        "<promise>COMPLETE</promise>",
+      ].join("\n");
+
+      (await sandbox.next()).stream(line.init("s1"), line.result({ text: reply })).exit();
+
+      expect((await reported("RunFinished")).summary).toBe("Done.");
+      expect(events.filter((event) => event.type !== "RunCostUpdated")).toEqual([
+        { type: "RunProposedBrainChange", runId, proposal: decision },
+        { type: "RunProposedBrainChange", runId, proposal: lesson },
+        expect.objectContaining({ type: "RunFinished" }),
+      ]);
+    });
+
+    it("reports proposals from a turn that asks the owner, too", async () => {
+      const { sandbox, runner, onEvent, events, reported } = harness();
+      const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+      const reply = `<brain-proposal>${JSON.stringify(lesson)}</brain-proposal>\nWho is this for?`;
+
+      (await sandbox.next()).stream(line.init("s1"), line.result({ text: reply, sessionId: "s1" })).exit();
+
+      expect(await reported("RunAsked")).toMatchObject({ questions: [{ question: "Who is this for?" }] });
+      expect(events).toContainEqual({ type: "RunProposedBrainChange", runId, proposal: lesson });
+    });
+
+    it("drops a block that isn't a JSON object, and keeps going", async () => {
+      const { sandbox, runner, onEvent, events, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+      const reply = "<brain-proposal>not json</brain-proposal>\nAll done.\n<promise>COMPLETE</promise>";
+
+      (await sandbox.next()).stream(line.init("s1"), line.result({ text: reply })).exit();
+
+      expect((await reported("RunFinished")).summary).toBe("All done.");
+      expect(events.some((event) => event.type === "RunProposedBrainChange")).toBe(false);
     });
   });
 

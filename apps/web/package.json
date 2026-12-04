@@ -11,6 +11,7 @@
   "dependencies": {
     "@software-factory/agent-runner-sandcastle": "*",
     "@software-factory/brain-git": "*",
+    "@software-factory/brain-mcp": "*",
     "@software-factory/foreman": "*",
     "@software-factory/repo-git": "*",
     "@software-factory/secret-store-keychain": "*",

@@ -1,4 +1,5 @@
 import type { TicketView } from "@software-factory/foreman";
+import { tokenBreakdown, tokens, usd } from "../../cost-format";
 
 /**
  * The Order's Tickets as a graph: one column per wave, where a Ticket sits one
@@ -34,6 +35,11 @@ export function TicketGraph({ tickets }: { tickets: readonly TicketView[] }) {
                     </span>
                   ))}
                 </span>
+                {ticket.cost && (
+                  <span className="ticket-cost" title={tokenBreakdown(ticket.cost)}>
+                    {usd(ticket.cost.estimatedUsd)} · {tokens(ticket.cost)}
+                  </span>
+                )}
                 {ticket.blockedBy.length > 0 && (
                   <span className="ticket-blockers">Blocked by {ticket.blockedBy.map((id) => `#${id}`).join(", ")}</span>
                 )}

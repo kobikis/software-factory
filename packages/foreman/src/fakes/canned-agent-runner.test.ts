@@ -35,6 +35,9 @@ describe("the canned agent runner", () => {
       expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);
     }
     expect(await repo.log("kobikis/app", order().integrationBranch!)).toHaveLength(CANNED_TICKETS.length);
+    // Every canned Run reports a small Cost, so the UI has spend to show.
+    expect(order().runs.every((run) => (run.cost?.estimatedUsd ?? 0) > 0)).toBe(true);
+    expect(foreman.costs().today.factory.estimatedUsd).toBeCloseTo(order().cost.total.estimatedUsd);
   });
 
   it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {

@@ -1,6 +1,7 @@
 import type {
   AgentRunner,
   BrainChange,
+  BrainProposal,
   BrainStore,
   Clock,
   CommitSummary,
@@ -14,6 +15,8 @@ import type {
   PlanLimit,
   ProposedBranch,
   PullRequest,
+  RepoDoc,
+  RepoDocs,
   Repo,
   RepoHost,
   RepoPullRequest,
@@ -376,6 +379,32 @@ export class InMemoryRepoHost implements RepoHost {
   }
 }
 
+/** Target Repos' glossaries and ADRs in memory. Records every read, so a test can see what was fetched. */
+export class InMemoryRepoDocs implements RepoDocs {
+  readonly #docs = new Map<string, readonly RepoDoc[]>();
+  readonly #failures = new Map<string, Error>();
+  /** Every Target Repo read, in order. */
+  readonly reads: string[] = [];
+  /** Gives the Target Repo these docs, replacing any it had. */
+  set(targetRepo: string, docs: readonly { readonly path: string; readonly content: string }[]): void {
+    this.#docs.set(
+      targetRepo,
+      docs.map((doc) => ({ ...doc, url: `memory://${targetRepo}/${doc.path}` })),
+    );
+  }
+  /** Makes reading the Target Repo fail, as an unreachable repo would. */
+  fail(targetRepo: string, error: Error): void {
+    this.#failures.set(targetRepo, error);
+  }
+  async read(targetRepo: string): Promise<readonly RepoDoc[]> {
+    this.reads.push(targetRepo);
+    const failure = this.#failures.get(targetRepo);
+    if (failure) throw failure;
+    return this.#docs.get(targetRepo) ?? [];
+  }
+}
+
+export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
 /**
  * The host secret store in memory. It starts empty; tests put values in with
  * `set`. It records which secrets were read (never their values), so a test
@@ -398,7 +427,6 @@ function secretKey({ targetRepo, name, tier }: SecretRef): string {
   return JSON.stringify([targetRepo, tier, name]);
 }
 
-export type FakeRunState ="Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
 
 /**
  * Records every Run it is asked to start, resume or stop; a test then scripts
@@ -461,6 +489,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   /** The working Run reports its Cost so far; it keeps working. */
   reportCost(runId: string, cost: Cost): Promise<void> {
     return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");
+  }
+  /** The working Run proposes a Brain change; it keeps working. */
+  propose(runId: string, proposal: BrainProposal): Promise<void> {
+    return this.#emit({ type: "RunProposedBrainChange", runId, proposal }, "Running");
   }
   /** The working Run reports something it did; it keeps working. */
   progress(runId: string, activity: RunActivity): Promise<void> {
@@ -535,6 +567,22 @@ export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", J
 export const CANNED_ONBOARDING_SUMMARY =
   "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
 
+/** What each canned PM turn adds to its Run's Cost, and what each canned Ticket Run spends. */
+export const CANNED_PM_TURN_USD = 0.02;
+export const CANNED_TICKET_RUN_USD = 0.25;
+
+/** A canned Cost: `usd` dollars, with tokens in a plausible proportion. */
+export function cannedCost(usd: number): Cost {
+  const tokens = Math.round(usd * 100_000);
+  return {
+    inputTokens: tokens,
+    outputTokens: Math.round(tokens / 5),
+    cacheCreationInputTokens: 0,
+    cacheReadInputTokens: tokens * 4,
+    estimatedUsd: usd,
+  };
+}
+
 export interface CannedAgentRunnerOptions {
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
@@ -553,7 +601,9 @@ export interface CannedAgentRunnerOptions {
  * canned Tickets. A Ticket Run whose Ticket has a canned Question asks it at
  * once; an Onboarding Run finishes with one commit on its own branch; every
  * Ticket Run commits one change on its own branch, cut from its
- * base branch, and finishes `ticketRunMs` after it starts or is resumed.
+ * base branch, and finishes `ticketRunMs` after it starts or is resumed. Like
+ * a real agent, each Run reports its Cost before it speaks: every PM turn adds
+ * CANNED_PM_TURN_USD, and a Ticket Run spends CANNED_TICKET_RUN_USD as it starts.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
@@ -561,6 +611,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #repo: InMemoryRepo | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
+  readonly #pmTurns = new Map<string, number>();
   /** Ticket Runs that asked their Question; each finishes once resumed. */
   readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
 
@@ -580,6 +631,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
     if (request.ticketId !== undefined) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_TICKET_RUN_USD)));
       const ticketId = request.ticketId;
       const finish = async () => this.finish(runId, `Canned work on Ticket #${ticketId}.`, await this.#work(request, ticketId));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
@@ -596,9 +648,9 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     } else if (request.role !== "pm") {
       return handle;
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
-      this.#later(runId, () => this.finish(runId, CANNED_SPEC));
+      this.#laterPmTurn(runId, () => this.finish(runId, CANNED_SPEC));
     } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
-      this.#later(runId, () => this.finish(runId, CANNED_TICKETS_MESSAGE));
+      this.#laterPmTurn(runId, () => this.finish(runId, CANNED_TICKETS_MESSAGE));
     } else {
       this.#next(runId);
     }
@@ -628,11 +680,20 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     const asked = this.#asked.get(runId) ?? 0;
     this.#asked.set(runId, asked + 1);
     const round = this.#rounds[asked];
-    this.#later(runId, () =>
+    this.#laterPmTurn(runId, () =>
       round
         ? this.ask(runId, round.questions, round.preamble)
         : this.finish(runId, "That's everything I need to write the spec."),
     );
+  }
+  /** Ends a PM turn: the Run reports its Cost so far, then speaks unless that stopped it. */
+  #laterPmTurn(runId: string, speak: () => Promise<void>): void {
+    const turns = (this.#pmTurns.get(runId) ?? 0) + 1;
+    this.#pmTurns.set(runId, turns);
+    this.#later(runId, async () => {
+      await this.reportCost(runId, cannedCost(Math.round(turns * CANNED_PM_TURN_USD * 100) / 100));
+      if (this.state(runId) === "Running") await speak();
+    });
   }
   #later(runId: string, speak: () => Promise<void>, ms = 0): void {
     setTimeout(() => {
@@ -647,6 +708,7 @@ export interface FakePorts extends ForemanPorts {
   readonly tracker: InMemoryTracker;
   readonly repo: InMemoryRepo;
   readonly brainStore: InMemoryBrainStore;
+  readonly repoDocs: InMemoryRepoDocs;
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
@@ -662,6 +724,7 @@ export function createFakePorts(
     tracker: new InMemoryTracker(),
     repo: options.repo ?? new InMemoryRepo(),
     brainStore: new InMemoryBrainStore(),
+    repoDocs: new InMemoryRepoDocs(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost(),

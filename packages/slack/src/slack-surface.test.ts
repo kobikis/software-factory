@@ -382,6 +382,21 @@ describe("the Order's conversation in its Slack thread", () => {
   });
 });
 
+/** The `block_actions` payload Slack sends when the owner clicks a button on a message in a thread. */
+function buttonClick(actionId: string, itemId: string, thread: { channel: string; threadTs?: string }, messageTs: string) {
+  return {
+    type: "block_actions",
+    team: { id: "T1" },
+    user: { id: "UOWNER" },
+    api_app_id: "A1",
+    trigger_id: "trigger-1",
+    container: { type: "message", message_ts: messageTs, channel_id: thread.channel, is_ephemeral: false },
+    channel: { id: thread.channel },
+    message: { type: "message", ts: messageTs, ...(thread.threadTs !== undefined && { thread_ts: thread.threadTs }), text: "" },
+    actions: [{ type: "button", action_id: actionId, block_id: `inbox:${itemId}`, value: itemId, action_ts: "1" }],
+  };
+}
+
 describe("the spec Gate in the Order's Slack thread", () => {
   const SPEC = "# Dark mode toggle\n\nA toggle in the header.";
 
@@ -397,21 +412,6 @@ describe("the spec Gate in the Order's Slack thread", () => {
     const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
     await vi.waitFor(() => expect(gateMessage()).toBeDefined());
     return { ...context, thread, item, gateMessage };
-  }
-
-  /** The `block_actions` payload Slack sends when the owner clicks a button on a message in a thread. */
-  function buttonClick(actionId: string, itemId: string, thread: { channel: string; threadTs: string }, messageTs: string) {
-    return {
-      type: "block_actions",
-      team: { id: "T1" },
-      user: { id: "UOWNER" },
-      api_app_id: "A1",
-      trigger_id: "trigger-1",
-      container: { type: "message", message_ts: messageTs, channel_id: thread.channel, is_ephemeral: false },
-      channel: { id: thread.channel },
-      message: { type: "message", ts: messageTs, thread_ts: thread.threadTs, text: "" },
-      actions: [{ type: "button", action_id: actionId, block_id: `inbox:${itemId}`, value: itemId, action_ts: "1" }],
-    };
   }
 
   /** The `view_submission` payload Slack sends when the owner submits a modal. */
@@ -519,6 +519,32 @@ describe("the spec Gate in the Order's Slack thread", () => {
 
     await vi.waitFor(() => expect(slack.messages().at(-1)?.text).toContain("*Inbox:* 1 item waiting on you"));
   });
+
+  it("posts an agent's Brain change in the Order's thread, and approving it from Slack commits it", async () => {
+    const { foreman, ports, slack, thread, item: specGate, gateMessage } = await atSpecGate();
+    await slack.receive(buttonClick("inbox_approve", specGate.id, thread, gateMessage()!.ts));
+
+    await ports.agentRunner.propose("run-3", {
+      kind: "decision",
+      title: "Use CSS variables for theming",
+      text: "Every colour comes from a <variable>.",
+      corrects: "preferences.md",
+    });
+
+    const brainChange = foreman.inbox().find((candidate) => candidate.kind === "BrainChange")!;
+    const message = () => slack.messages().find((candidate) => candidate.text.includes("Use CSS variables"));
+    await vi.waitFor(() => expect(message()).toBeDefined());
+    expect(message()).toMatchObject({ ...thread, text: expect.stringMatching(/^\*Inbox:\* Approve a new decision: Use CSS variables for theming/) });
+    const detail = JSON.stringify(message()!.blocks);
+    expect(detail).toContain("Every colour comes from a &lt;variable&gt;.");
+    expect(detail).toContain("Corrects `preferences.md`");
+    expect(detail).toContain("Proposed by the PM Run");
+
+    await slack.receive(buttonClick("inbox_approve", brainChange.id, thread, message()!.ts));
+
+    expect(await ports.brainStore.read("decisions/0001-use-css-variables-for-theming.md")).toContain("via Slack");
+    await vi.waitFor(() => expect(message()?.text).toContain("*Approved* via Slack"));
+  });
 });
 
 describe("Onboarding in the Order's Slack thread", () => {
@@ -607,6 +633,96 @@ describe("a devops Run's request for real credentials in the Order's Slack threa
 
     await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Approved* via UI"));
     expect(JSON.stringify(slack.messages())).not.toContain("sk_live_SLACK_LEAK_CHECK");
+  });
+
+  it("denies straight from the Deny button, without asking for a reason, and fails the Run", async () => {
+    const { foreman, item, itemMessage, slack, thread } = await awaitingCredentials();
+    const deny = itemMessage()!.blocks!.find((block) => block.type === "actions") as { elements: { action_id: string; text: { text: string } }[] };
+    expect(deny.elements.map((element) => element.text.text)).toEqual(["Approve", "Deny"]);
+
+    await slack.receive({
+      type: "block_actions",
+      team: { id: "T1" },
+      user: { id: "UOWNER" },
+      api_app_id: "A1",
+      trigger_id: "trigger-1",
+      container: { type: "message", message_ts: itemMessage()!.ts, channel_id: thread.channel, is_ephemeral: false },
+      channel: { id: thread.channel },
+      message: { type: "message", ts: itemMessage()!.ts, thread_ts: thread.threadTs, text: "" },
+      actions: [{ type: "button", action_id: "inbox_reject", block_id: `inbox:${item.id}`, value: item.id, action_ts: "1" }],
+    });
+
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Denied* via Slack"));
+    expect(foreman.orders()[0]?.runs.find((run) => run.id === "run-4")?.status).toBe("Failed");
+  });
+});
+
+describe("cap pauses in Slack", () => {
+  const cost = (estimatedUsd: number) => ({
+    inputTokens: 1000,
+    outputTokens: 100,
+    cacheCreationInputTokens: 0,
+    cacheReadInputTokens: 0,
+    estimatedUsd,
+  });
+
+  /** An Order started from Slack whose grilling Run just spent `usd`. */
+  async function spent(usd: number, settings: { orderCapUsd?: number; monthlyCeilingUsd?: number }) {
+    const context = setup();
+    await context.foreman.execute({ type: "UpdateSettings", settings: { runBudgetUsd: 1000, ...settings }, from: "ui" });
+    const payload = mention(context.slack.botUserId, "Add a dark mode toggle repo:kobikis/example-app");
+    await context.slack.receive(payload);
+    const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
+    await context.ports.agentRunner.reportCost("run-1", cost(usd));
+    const itemMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    await vi.waitFor(() => expect(itemMessage()).toBeDefined());
+    return { ...context, thread, item: context.foreman.inbox()[0]!, itemMessage };
+  }
+
+  it("posts the Order cap in the Order's thread with Continue and Stop buttons", async () => {
+    const { thread, item, itemMessage } = await spent(21, { orderCapUsd: 20 });
+
+    expect(itemMessage()).toMatchObject({
+      ...thread,
+      text: expect.stringMatching(/^\*Inbox:\* Continue past the \$20\.00 cap\? Add a dark mode toggle/),
+    });
+    expect(itemMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({
+      elements: [
+        { action_id: "inbox_approve", value: item.id, text: { text: "Continue" } },
+        { action_id: "inbox_reject", value: item.id, text: { text: "Stop" } },
+      ],
+    });
+    expect(itemMessage()!.text).toContain("Spent $21.00 of its $20.00 cap.");
+  });
+
+  it("stops the Order straight away when the owner clicks Stop: no comment is needed", async () => {
+    const { commands, foreman, slack, thread, item, itemMessage } = await spent(21, { orderCapUsd: 20 });
+
+    await slack.receive(buttonClick("inbox_reject", item.id, thread, itemMessage()!.ts));
+
+    expect(slack.modals()).toEqual([]);
+    expect(commands.at(-1)).toEqual({ type: "ResolveInboxItem", itemId: item.id, decision: "reject", from: "slack" });
+    expect(foreman.orders()[0]?.phase).toBe("Abandoned");
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Stopped* via Slack."));
+  });
+
+  it("continues the Order when the owner clicks Continue", async () => {
+    const { foreman, slack, thread, item, itemMessage } = await spent(21, { orderCapUsd: 20 });
+
+    await slack.receive(buttonClick("inbox_approve", item.id, thread, itemMessage()!.ts));
+
+    expect(foreman.orders()[0]?.hold).toBeUndefined();
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Continued* via Slack."));
+  });
+
+  it("posts the monthly ceiling in the factory channel", async () => {
+    const { itemMessage } = await spent(12, { monthlyCeilingUsd: 10 });
+
+    expect(itemMessage()).toMatchObject({
+      channel: FACTORY_CHANNEL,
+      text: expect.stringMatching(/^\*Inbox:\* New Runs are paused at the \$10\.00 monthly ceiling\. Continue this month\?/),
+    });
+    expect(itemMessage()!.text).toContain("Spent $12.00 this month (2026-12).");
   });
 });
 

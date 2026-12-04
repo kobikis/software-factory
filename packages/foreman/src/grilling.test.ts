@@ -31,6 +31,8 @@ describe("grilling", () => {
           orderId,
           targetRepo: "kobikis/example-app",
           prompt: expect.stringContaining("Add a dark mode toggle"),
+          model: "claude-opus-5-5",
+          budgetUsd: 5,
         },
       },
     ]);

@@ -1,19 +1,31 @@
 import type { SpecView, Surface } from "./orders.ts";
-import type { RepoPullRequest } from "./ports/index.ts";
-import type { AgentQuestion } from "./ports/agent-runner.ts";
+import type { AgentQuestion, BrainProposal, RepoPullRequest } from "./ports/index.ts";
 
 /**
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
- * So far: the spec Gate, agent Questions, a Target Repo's Onboarding and a
- * devops Run's request for real credentials.
- * Brain changes, Assistant actions, cap pauses and the merge Gate join as
- * further members of the union.
+ * So far: the spec Gate, agent Questions, a Target Repo's Onboarding, Brain
+ * changes, cap pauses and a devops Run's request for real credentials.
+ * Assistant actions, plan-limit pauses and the merge Gate join as further
+ * members of the union.
  */
-export type InboxItem = SpecGateItem | QuestionItem | OnboardingItem | CredentialRequestItem;
+export type InboxItem =
+  | SpecGateItem
+  | QuestionItem
+  | OnboardingItem
+  | BrainChangeItem
+  | OrderCapItem
+  | MonthlyCeilingItem
+  | CredentialRequestItem;
 
 export type InboxItemKind = InboxItem["kind"];
+
+/** The kinds of item the owner decides on (approve or reject), rather than answers. */
+export type DecisionItemKind = Exclude<InboxItemKind, "Question">;
+
+/** An Inbox item's own fields, before the Foreman gives it an id and an opening time. */
+export type NewInboxItem = InboxItem extends infer Item ? (Item extends InboxItem ? Omit<Item, "id" | "openedAt"> : never) : never;
 
 interface InboxItemBase {
   readonly id: string;
@@ -88,16 +100,76 @@ export interface CredentialRequestItem extends InboxItemBase {
   readonly reason: string;
 }
 
+/**
+ * An agent proposed a new decision, a preference change or a lesson. Nothing
+ * reaches the Brain until the owner approves it (ADR-0003); the Foreman then
+ * commits it.
+ */
+export interface BrainChangeItem extends InboxItemBase {
+  readonly kind: "BrainChange";
+  /** The Order whose Run proposed the change. */
+  readonly orderId: string;
+  readonly proposal: ApprovableBrainProposal;
+  /** The Run that proposed it, and its Role. */
+  readonly proposedBy: { readonly runId: string; readonly role: string };
+}
+
+/** The Brain proposals that wait for the owner. A Dossier section never does. */
+export type ApprovableBrainProposal = Exclude<BrainProposal, { readonly kind: "dossier" }>;
+
+/** The Order's Cost reached its cap, so it is paused. Approve continues it with a higher cap; reject stops it. */
+export interface OrderCapItem extends InboxItemBase {
+  readonly kind: "OrderCap";
+  readonly orderId: string;
+  /** What the Order had spent when it paused, in estimated dollars. */
+  readonly spentUsd: number;
+  readonly capUsd: number;
+}
+
+/**
+ * The month's Cost reached the monthly ceiling, so no new Run starts. Approve
+ * lets new Runs start for the rest of the month; reject keeps them paused
+ * until the month ends or the ceiling is raised.
+ */
+export interface MonthlyCeilingItem extends InboxItemBase {
+  readonly kind: "MonthlyCeiling";
+  /** The month, as "2026-12" (UTC). */
+  readonly month: string;
+  readonly spentUsd: number;
+  readonly ceilingUsd: number;
+}
+
 export interface InboxResolution {
-  /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned. */
+  /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
   readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
   /** The Surface the owner acted on. */
   readonly from: Surface;
-  /** The owner's reason, on a rejection, or their answer, on a Question. */
+  /** The owner's reason on a rejection, their answer on a Question, or why the item was withdrawn. */
   readonly comment?: string;
 }
 
 /** What the owner decides about an Inbox item. */
 export type InboxDecision = "approve" | "reject";
+
+/** What the owner's two choices on an item are called, by kind: a Gate is approved, a pause continued. */
+export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<Record<InboxDecision, string>>>> = {
+  SpecGate: { approve: "Approve", reject: "Reject" },
+  Onboarding: { approve: "Approve", reject: "Reject" },
+  BrainChange: { approve: "Approve", reject: "Reject" },
+  OrderCap: { approve: "Continue", reject: "Stop" },
+  MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
+  CredentialRequest: { approve: "Approve", reject: "Deny" },
+};
+
+/**
+ * Whether a Surface asks for the owner's comment when they reject this kind of
+ * item. A rejected spec or Onboarding needs one: it says what to change, and
+ * the Run starts again with it. A rejected Brain change is asked for its
+ * reason too, though the Foreman accepts it without one. Stopping or staying
+ * paused on a cap pause, and denying real credentials, act straight away.
+ */
+export function rejectionNeedsComment(kind: InboxItemKind): boolean {
+  return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange";
+}

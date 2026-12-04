@@ -95,12 +95,14 @@ export const line = {
     sessionId?: string;
     totalCostUsd?: number;
     isError?: boolean;
+    /** Claude Code's result subtype, e.g. "error_max_budget_usd". Defaults to "success". */
+    subtype?: string;
     models?: Record<string, { input: number; output: number; cacheRead?: number; cacheCreation?: number; usd: number }>;
   }) {
     const models = options.models ?? {};
     return {
       type: "result",
-      subtype: "success",
+      subtype: options.subtype ?? "success",
       is_error: options.isError ?? false,
       session_id: options.sessionId ?? "session-1",
       result: options.text,
