@@ -8,15 +8,11 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from 
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ForemanProvider } from "@/hooks/use-foreman";
-import { cn } from "@/lib/utils";
 import { NewOrderDialog } from "../new-order-dialog";
 import { FactoryName, Sidebar } from "./sidebar";
 
 /** Pages drawn without the shell: the login, which comes before the owner's session. */
 const BARE_PAGES = ["/login"];
-
-/** Pages redesigned on the design system, which the older rules in globals.css (`.legacy-page`) no longer touch. */
-const REDESIGNED_PAGES = ["/"];
 
 /**
  * The frame around every page but the login: the sidebar (a Sheet behind a
@@ -28,7 +24,7 @@ const REDESIGNED_PAGES = ["/"];
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   if (BARE_PAGES.includes(pathname)) {
-    return <div className="legacy-page">{children}</div>;
+    return children;
   }
   return (
     <ForemanProvider>
@@ -41,7 +37,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Sidebar />
           </aside>
           <MobileBar />
-          <div className={cn("min-w-0 flex-1", !REDESIGNED_PAGES.includes(pathname) && "legacy-page")}>{children}</div>
+          <div className="legacy-page min-w-0 flex-1">{children}</div>
         </div>
         <NewOrderDialog />
         <Toaster position="bottom-right" />

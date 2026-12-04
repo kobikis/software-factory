@@ -96,7 +96,7 @@ export function OrdersBoard() {
           </Button>
         </>
       }
-      className="flex flex-col gap-6 pt-3.5"
+      className="redesigned flex flex-col gap-6 pt-3.5"
     >
       <div role="group" aria-label="Filter Orders" className="flex flex-wrap gap-2">
         <Chip pressed={filter === "All"} onClick={() => setFilter("All")} count={orders.length}>

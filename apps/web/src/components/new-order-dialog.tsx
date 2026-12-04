@@ -7,6 +7,9 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { sendCommand } from "@/app/send-command";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { isNewOrderKey, onNewOrderRequested, parseCostCap } from "@/lib/new-order";
@@ -129,9 +132,6 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
     }
   }
 
-  const fieldClass =
-    "rounded-lg border border-input bg-background px-3 text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none";
-
   return (
     <DialogContent className="top-[120px] translate-y-0 gap-0 overflow-hidden rounded-[14px] border-border bg-popover p-0 sm:max-w-[560px]">
       <form ref={form} onSubmit={submit} onKeyDown={onKeyDown} noValidate>
@@ -140,28 +140,22 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
           <DialogDescription className="sr-only">Say what to build and where; the PM grills you on it before anything is built.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3.5 p-[18px]">
-          <label className="flex flex-col gap-1.5 text-[12.5px] text-muted-foreground">
+          <Label className="text-[12.5px]">
             What should the factory build?
-            <textarea
-              rows={4}
-              value={request}
-              onChange={(e) => setRequest(e.target.value)}
-              className={cn(fieldClass, "resize-y py-2.5 text-base")}
-              autoFocus
-            />
-          </label>
-          <label className="flex flex-col gap-1.5 text-[12.5px] text-muted-foreground">
+            <Textarea rows={4} value={request} onChange={(e) => setRequest(e.target.value)} className="resize-y" autoFocus />
+          </Label>
+          <Label className="text-[12.5px]">
             Target Repo
-            <input
+            <Input
               value={targetRepo}
               onChange={(e) => setTargetRepo(e.target.value)}
               placeholder="owner/name or ~/path/to/repo"
               autoComplete="off"
               spellCheck={false}
               aria-describedby="target-repo-preview"
-              className={cn(fieldClass, "h-9 font-mono text-sm")}
+              className="h-9 font-mono"
             />
-          </label>
+          </Label>
           <p
             id="target-repo-preview"
             data-testid="target-repo-preview"
@@ -171,17 +165,17 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
             {preview !== undefined && (preview.ok ? <Check aria-hidden className="size-3.5" /> : <CircleAlert aria-hidden className="size-3.5" />)}
             {preview === undefined ? "" : preview.ok ? `→ ${preview.targetRepo}` : preview.error}
           </p>
-          <label className="flex items-center justify-between gap-3 text-[12.5px] text-muted-foreground">
+          <Label className="flex-row items-center justify-between gap-3 text-[12.5px]">
             Cost cap for this Order
-            <input
+            <Input
               value={costCap}
               onChange={(e) => setCostCap(e.target.value)}
               inputMode="decimal"
               autoComplete="off"
               placeholder={settings ? usd(settings.orderCapUsd) : "$20.00"}
-              className={cn(fieldClass, "h-8 w-[100px] text-right text-sm")}
+              className="h-8 w-[100px] text-right"
             />
-          </label>
+          </Label>
           {error && (
             <p role="alert" className="m-0 text-[12.5px] text-failed">
               {error}

@@ -87,7 +87,8 @@ test("after the merge, the Retro's lessons wait in the Inbox, the Order closes i
   await expect(page.getByRole("heading", { level: 1, name: `Dossier: ${request}` })).toBeVisible();
   const dossier = page.getByTestId("brain-page");
   for (const section of ["Grilling transcript", "Tickets", "Decisions", "Run outcomes", "Verifying rounds", "Cost", "Retro", "Closed"]) {
-    await expect(dossier).toContainText(`## ${section}\n`);
+    // The retro's own words may repeat a heading, so the first is the section's.
+    await expect(dossier.getByRole("heading", { level: 2, name: section, exact: true }).first()).toBeVisible();
   }
   await expect(dossier).toContainText("Implementers searched for the test command.");
 });
