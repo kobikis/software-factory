@@ -259,24 +259,24 @@ test("J and K move a visible selection through the List's rows, and Enter opens 
   await startOrderElsewhere(page, `Second of two ${randomUUID()}`);
   await page.goto("/");
   await expect(connection(page)).toHaveText("Live");
-  const rows = page.getByRole("main").getByRole("listitem").getByRole("link");
   const selected = page.getByRole("main").locator("a[aria-current='true']");
   await expect(selected).toHaveCount(0);
 
+  // Other tests' Orders join the shared list all the time, so rows are compared by the Order they open, not by position.
   await page.keyboard.press("j");
   await expect(selected).toHaveCount(1);
-  const first = await rows.first().getAttribute("href");
-  await expect(selected).toHaveAttribute("href", first!);
   await expect(selected).toBeFocused();
+  const first = (await selected.getAttribute("href"))!;
 
   await page.keyboard.press("j");
-  const second = await rows.nth(1).getAttribute("href");
-  await expect(selected).toHaveAttribute("href", second!);
+  await expect(selected).not.toHaveAttribute("href", first);
+  const second = (await selected.getAttribute("href"))!;
   await page.keyboard.press("k");
-  await expect(selected).toHaveAttribute("href", first!);
+  await expect(selected).not.toHaveAttribute("href", second);
+  const chosen = (await selected.getAttribute("href"))!;
 
   // Enter opens it, wherever focus is on the page.
   await page.getByRole("heading", { level: 1, name: "Orders" }).click();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`${first!}$`));
+  await expect(page).toHaveURL(new RegExp(`${chosen}$`));
 });

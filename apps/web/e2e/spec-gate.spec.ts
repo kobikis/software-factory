@@ -158,10 +158,11 @@ test("rejecting the spec Gate in Slack with a comment resolves it in the UI and 
     },
   });
 
-  // UI: the item leaves the Inbox, and its open detail says Slack rejected it. The Order is back in Grilling with the comment.
+  // UI: the item leaves the Inbox, a toast says Slack rejected it, and the selection moves on. The Order is back in
+  // Grilling with the comment.
   await expect(inboxRows(page, request)).toHaveCount(0);
-  await expect(selectedItem(page).getByRole("status")).toContainText("Resolved in Slack: Rejected:");
-  await expect(selectedItem(page).getByRole("status")).toContainText("Keep the old URL working.");
+  await expect(page.getByText("Resolved in Slack: Rejected")).toBeVisible();
+  await expect(selectedItem(page)).not.toContainText("Keep the old URL working.");
   await page.goto(orderUrl);
   await expect(page.getByTestId("order-phase")).toHaveText("Grilling");
   await expect(conversation(page).nth(5)).toContainText("Keep the old URL working.");

@@ -21,11 +21,11 @@ export interface ToneClasses {
 }
 
 export const TONE_CLASSES: Readonly<Record<Tone, ToneClasses>> = {
-  needsYou: { text: "text-needs-you", tint: "bg-needs-you/12", fill: "bg-needs-you", border: "border-needs-you/45" },
-  grilling: { text: "text-grilling", tint: "bg-grilling/12", fill: "bg-grilling", border: "border-grilling/45" },
-  working: { text: "text-working", tint: "bg-working/12", fill: "bg-working", border: "border-working/45" },
-  done: { text: "text-done", tint: "bg-done/12", fill: "bg-done", border: "border-done/45" },
-  failed: { text: "text-failed", tint: "bg-failed/12", fill: "bg-failed", border: "border-failed/45" },
+  needsYou: { text: "text-needs-you", tint: "bg-needs-you/8", fill: "bg-needs-you", border: "border-needs-you/45" },
+  grilling: { text: "text-grilling", tint: "bg-grilling/8", fill: "bg-grilling", border: "border-grilling/45" },
+  working: { text: "text-working", tint: "bg-working/8", fill: "bg-working", border: "border-working/45" },
+  done: { text: "text-done", tint: "bg-done/8", fill: "bg-done", border: "border-done/45" },
+  failed: { text: "text-failed", tint: "bg-failed/8", fill: "bg-failed", border: "border-failed/45" },
   muted: { text: "text-muted-foreground", tint: "bg-muted", fill: "bg-muted-foreground", border: "border-border-subtle" },
   plain: { text: "text-foreground", tint: "bg-muted", fill: "bg-foreground", border: "border-border-subtle" },
 };
