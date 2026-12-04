@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
+import type { Check, CheckState, ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -88,6 +88,27 @@ export class GitHubRepoHost implements RepoHost {
     await this.#run(["pr", "merge", prNumber(number), "--repo", repo, "--merge"]);
   }
 
+  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+    const repo = checkRepo(targetRepo);
+    const { statusCheckRollup } = await this.#json<{ statusCheckRollup: RollupEntry[] | null }>([
+      "pr",
+      "view",
+      prNumber(number),
+      "--repo",
+      repo,
+      "--json",
+      "statusCheckRollup",
+    ]);
+    return (statusCheckRollup ?? []).map((entry) => {
+      const url = entry.__typename === "StatusContext" ? entry.targetUrl : entry.detailsUrl;
+      return {
+        name: (entry.__typename === "StatusContext" ? entry.context : entry.name) ?? "Check",
+        state: checkState(entry),
+        ...(url && { url }),
+      };
+    });
+  }
+
   async closePullRequest(targetRepo: string, number: string, comment: string): Promise<void> {
     await this.#run(["pr", "close", prNumber(number), "--repo", checkRepo(targetRepo), "--comment", comment]);
   }
@@ -101,6 +122,28 @@ export class GitHubRepoHost implements RepoHost {
   async #json<T>(args: string[]): Promise<T> {
     return JSON.parse(await this.#run(args)) as T;
   }
+}
+
+/** One entry of `gh pr view --json statusCheckRollup`: a check run or a legacy commit status. */
+type RollupEntry =
+  | { readonly __typename: "StatusContext"; readonly context?: string; readonly state?: string; readonly targetUrl?: string }
+  | {
+      readonly __typename?: "CheckRun";
+      readonly name?: string;
+      readonly status?: string;
+      readonly conclusion?: string;
+      readonly detailsUrl?: string;
+    };
+
+const PASSING_CONCLUSIONS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+
+function checkState(entry: RollupEntry): CheckState {
+  if (entry.__typename === "StatusContext") {
+    if (entry.state === "PENDING" || entry.state === "EXPECTED") return "pending";
+    return entry.state === "SUCCESS" ? "passed" : "failed";
+  }
+  if (entry.status !== "COMPLETED") return "pending";
+  return PASSING_CONCLUSIONS.has(entry.conclusion ?? "") ? "passed" : "failed";
 }
 
 function checkRepo(targetRepo: string): string {

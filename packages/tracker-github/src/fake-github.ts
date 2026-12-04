@@ -30,6 +30,8 @@ interface FakePull {
   readonly base: string;
   state: "open" | "closed" | "merged";
   comments: string[];
+  /** As `gh pr view --json statusCheckRollup` gives it: check runs and commit statuses mixed. */
+  statusCheckRollup: Record<string, unknown>[];
 }
 
 const LOGIN = "factory-bot";
@@ -58,6 +60,13 @@ export class FakeGitHub {
   /** Makes GitHub refuse to merge the pull request, e.g. for a conflict. */
   refuseMerge(number: number, reason: string): void {
     this.#unmergeable.set(number, reason);
+  }
+
+  /** Sets the Checks GitHub reports on the pull request's head commit. */
+  setStatusCheckRollup(number: number, rollup: Record<string, unknown>[]): void {
+    const pull = this.#pulls.get(number);
+    if (!pull) throw new Error(`No pull request #${number}`);
+    pull.statusCheckRollup = rollup;
   }
 
   /** The stored pull request, for assertions about what reached GitHub. */
@@ -216,7 +225,7 @@ export class FakeGitHub {
       if ([...this.#pulls.values()].some((pull) => pull.state === "open" && pull.head === head && pull.base === base)) {
         return fail(`gh: Validation Failed: A pull request already exists for ${head}. (HTTP 422)`);
       }
-      const pull: FakePull = { number: this.#nextNumber++, title: String(input.title), head, base, state: "open", comments: [] };
+      const pull: FakePull = { number: this.#nextNumber++, title: String(input.title), head, base, state: "open", comments: [], statusCheckRollup: [] };
       this.#pulls.set(pull.number, pull);
       return ok({
         number: pull.number,
@@ -324,6 +333,7 @@ export class FakeGitHub {
       headRefName: pull.head,
       baseRefName: pull.base,
       state: pull.state.toUpperCase(),
+      statusCheckRollup: pull.statusCheckRollup,
     };
   }
 

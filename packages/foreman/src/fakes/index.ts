@@ -4,6 +4,7 @@ import type {
   BrainProposal,
   BrainStore,
   Clock,
+  Check,
   CommitSummary,
   Cost,
   EventLog,
@@ -363,7 +364,18 @@ export interface FakePullRequest extends RepoPullRequest {
 export class InMemoryRepoHost implements RepoHost {
   readonly #files = new Map<string, Set<string>>();
   readonly #unmergeable = new Map<string, string>();
+  readonly #checks = new Map<string, readonly Check[]>();
+  readonly #repo: InMemoryRepo | undefined;
   readonly pullRequests: FakePullRequest[] = [];
+
+  /**
+   * With `repo`, the factory's clone of each Target Repo: merging a pull
+   * request lands its branch on that repo's default branch, as merging on
+   * GitHub moves main.
+   */
+  constructor(options: { readonly repo?: InMemoryRepo } = {}) {
+    this.#repo = options.repo;
+  }
 
   /** Sets the files on the repo's default branch. */
   setFiles(targetRepo: string, paths: readonly string[]): void {
@@ -372,6 +384,15 @@ export class InMemoryRepoHost implements RepoHost {
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
     this.#unmergeable.set(number, reason);
+  }
+  /** Sets the Checks the host reports on the pull request's latest push. A pull request starts with none, like a repo without CI. */
+  setChecks(targetRepo: string, number: string, checks: readonly Check[]): void {
+    this.#require(targetRepo, number);
+    this.#checks.set(`${targetRepo}#${number}`, checks);
+  }
+  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+    this.#require(targetRepo, number);
+    return this.#checks.get(`${targetRepo}#${number}`) ?? [];
   }
   async hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean> {
     const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));
@@ -394,6 +415,7 @@ export class InMemoryRepoHost implements RepoHost {
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) throw new Error(refusal);
     pr.state = "merged";
+    this.#repo?.landOnDefault(targetRepo, pr.branch);
   }
   async closePullRequest(targetRepo: string, number: string, comment: string): Promise<void> {
     const pr = this.#require(targetRepo, number);
@@ -759,14 +781,15 @@ export interface FakePorts extends ForemanPorts {
 export function createFakePorts(
   options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo } = {},
 ): FakePorts {
+  const repo = options.repo ?? new InMemoryRepo();
   return {
     agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
     tracker: new InMemoryTracker(),
-    repo: options.repo ?? new InMemoryRepo(),
+    repo,
     brainStore: new InMemoryBrainStore(),
     repoDocs: new InMemoryRepoDocs(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
-    repoHost: new InMemoryRepoHost(),
+    repoHost: new InMemoryRepoHost({ repo }),
   };
 }

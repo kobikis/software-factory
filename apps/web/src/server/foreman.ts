@@ -50,25 +50,25 @@ export function getBrainStore(): BrainStore {
   return holder.__softwareFactoryBrain;
 }
 
-function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo } {
+function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost: RepoHost } {
   if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
+    const repoDir = localClones(sandcastleConfigFromEnv(process.env).reposDir);
     return {
       agentRunner: sandcastleAgentRunnerFromEnv(process.env),
-      repo: new GitRepo({ repoDir: localClones(sandcastleConfigFromEnv(process.env).reposDir) }),
+      repo: new GitRepo({ repoDir }),
+      repoHost: new GitHubRepoHost({ repoDir }),
     };
   }
   const repo = new InMemoryRepo();
-  return { agentRunner: new CannedGrillingAgentRunner({ repo }), repo };
+  return { agentRunner: new CannedGrillingAgentRunner({ repo }), repo, repoHost: fakeRepoHost(repo) };
 }
 
-function repoHost(): RepoHost {
-  if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
-    return new GitHubRepoHost({ repoDir: localClones(sandcastleConfigFromEnv(process.env).reposDir) });
-  }
-  const host = new InMemoryRepoHost();
+/** Merging a pull request on the fake host moves the fake repo's main, as GitHub would. */
+function fakeRepoHost(repo: InMemoryRepo): RepoHost {
+  const host = new InMemoryRepoHost({ repo });
   // Comma-separated owner/name repos the fake world treats as never onboarded, so Onboarding can be tried without GitHub.
-  for (const repo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
-    if (repo !== "") host.setFiles(repo, []);
+  for (const newRepo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
+    if (newRepo !== "") host.setFiles(newRepo, []);
   }
   return host;
 }
@@ -78,7 +78,6 @@ export function getForeman(): Foreman {
     {
       ...createFakePorts(),
       ...agentRunnerAndRepo(),
-      repoHost: repoHost(),
       ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
       brainStore: getBrainStore(),
       clock: systemClock,
