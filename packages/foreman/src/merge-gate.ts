@@ -1,24 +1,17 @@
+import type { ForemanContext } from "./context.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
-import type { ForemanEvent } from "./events.ts";
 import { READY_FOR_AGENT } from "./foreman.ts";
-import { MERGE_GATE_RETURNS, type InboxItem, type InboxResolution, type MergeGateItem } from "./inbox.ts";
-import type { ConversationMessage, MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
+import { MERGE_GATE_RETURNS, type MergeGateItem } from "./inbox.ts";
+import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
 import type { Check, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 
 /** What the merge Gate needs from the Foreman it runs in. */
-export interface MergeGateDeps {
+export interface MergeGateDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
   readonly ports: ForemanPorts;
   /** The Order as it is now. */
   current(orderId: string): OrderView;
   orders(): readonly OrderView[];
-  inbox(): readonly InboxItem[];
-  save(order: OrderView): OrderView;
-  emit(event: ForemanEvent): Promise<void>;
-  now(): string;
-  post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
-  openInboxItem(fields: Omit<MergeGateItem, "id" | "openedAt">): Promise<void>;
-  closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
   /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */

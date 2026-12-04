@@ -1,10 +1,10 @@
+import type { ForemanContext } from "./context.ts";
 import { BRAIN_PATHS } from "./brain.ts";
 import type { BrainChanges } from "./brain-changes.ts";
-import type { ForemanEvent } from "./events.ts";
 import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
 import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
-import type { BrainChangeItem, InboxItem } from "./inbox.ts";
-import type { ConversationMessage, OrderView, RunView, Surface } from "./orders.ts";
+import type { BrainChangeItem } from "./inbox.ts";
+import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { BrainStore, Cost, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
 import { skillPrompt } from "./skills.ts";
 
@@ -15,18 +15,13 @@ export const RETRO_ROLE = "retro";
 export const AGENT_INSTRUCTIONS = ["CLAUDE.md", "AGENTS.md"] as const;
 
 /** What the Retro needs from the Foreman it runs in. */
-export interface RetroDeps {
+export interface RetroDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "inbox"> {
   readonly ports: ForemanPorts;
   /** The Brain as the Foreman writes it, with closed Dossiers guarded. */
   readonly brain: BrainStore;
   readonly brainChanges: BrainChanges;
   /** The Order as it is now. */
   current(orderId: string): OrderView;
-  save(order: OrderView): OrderView;
-  emit(event: ForemanEvent): Promise<void>;
-  now(): string;
-  post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
-  inbox(): readonly InboxItem[];
   /** Starts the Retro Run when the Order may start Runs (caps, plan limits, Coding Hours). Undefined if it couldn't start. */
   startRun(order: OrderView, request: { readonly role: string; readonly prompt: string; readonly readOnly: true }): Promise<string | undefined>;
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;

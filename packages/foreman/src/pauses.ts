@@ -1,6 +1,6 @@
+import type { ForemanContext } from "./context.ts";
 import { codingHoursEnd } from "./coding-hours.ts";
-import type { ForemanEvent } from "./events.ts";
-import type { InboxDecision, InboxItem, InboxResolution, NewInboxItem, PlanLimitItem } from "./inbox.ts";
+import type { InboxDecision, InboxResolution, PlanLimitItem } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { PlanLimit, Timer } from "./ports/index.ts";
 import type { Settings } from "./settings.ts";
@@ -9,17 +9,13 @@ import type { Settings } from "./settings.ts";
 export const PLAN_LIMIT_FALLBACK_MS = 60 * 60_000;
 
 /** What the pauses need from the Foreman that hosts them. */
-export interface PausesHost {
-  now(): Date;
+export interface PausesHost extends Pick<ForemanContext, "now" | "save" | "emit" | "openInboxItem" | "closeInboxItem" | "inbox"> {
+  /** The Foreman\'s clock, as a Date. */
+  clock(): Date;
   /** A timer whose task runs in turn with the Foreman's commands and Run events. */
   setTimer(delayMs: number, task: () => Promise<void>): Timer;
   settings(): Settings;
   orders(): readonly OrderView[];
-  save(order: OrderView): OrderView;
-  emit(event: ForemanEvent): Promise<void>;
-  openInboxItem(fields: NewInboxItem): Promise<void>;
-  closeInboxItem(item: InboxItem, resolution: Omit<InboxResolution, "at">): Promise<unknown>;
-  inbox(): readonly InboxItem[];
   /** New Runs may start again: start the Runs that waited, and dispatch every Frontier. */
   resume(): Promise<void>;
 }
@@ -59,7 +55,7 @@ export function createPauses(host: PausesHost) {
   let codingHoursTimer: { readonly endsAt: number; readonly timer: Timer } | undefined;
 
   function at(): string {
-    return host.now().toISOString();
+    return host.now();
   }
 
   function openItem(): PlanLimitItem | undefined {
@@ -68,10 +64,10 @@ export function createPauses(host: PausesHost) {
 
   /** When the Coding Hours we are in end, if we are in them; whatever waits starts then. */
   function codingHoursEndNow(): Date | undefined {
-    const endsAt = codingHoursEnd(host.settings().codingHours, host.now());
+    const endsAt = codingHoursEnd(host.settings().codingHours, host.clock());
     if (endsAt && codingHoursTimer?.endsAt !== endsAt.getTime()) {
       codingHoursTimer?.timer.cancel();
-      const timer = host.setTimer(endsAt.getTime() - host.now().getTime(), async () => {
+      const timer = host.setTimer(endsAt.getTime() - host.clock().getTime(), async () => {
         codingHoursTimer = undefined;
         await host.resume();
       });
@@ -136,7 +132,7 @@ export function createPauses(host: PausesHost) {
      * until the reset, which a later report may push back.
      */
     async planLimitHit(limit: PlanLimit): Promise<void> {
-      const now = host.now();
+      const now = host.clock();
       const reported = limit.resetsAt === undefined ? undefined : new Date(limit.resetsAt);
       const resetKnown = reported !== undefined && reported.getTime() > now.getTime();
       const resetsAt = resetKnown ? reported : new Date(now.getTime() + PLAN_LIMIT_FALLBACK_MS);
@@ -181,7 +177,7 @@ export function createPauses(host: PausesHost) {
       if (state.planLimitResetsAt === undefined) return;
       const resetsAt = new Date(state.planLimitResetsAt);
       const lifted = { outcome: "Withdrawn", comment: "Claude's plan limit reset, so the paused Orders resumed." } as const;
-      const wait = resetsAt.getTime() - host.now().getTime();
+      const wait = resetsAt.getTime() - host.clock().getTime();
       if (wait <= 0) {
         planLimit = { resetsAt, timer: { cancel: () => {} } };
         await lift(lifted);

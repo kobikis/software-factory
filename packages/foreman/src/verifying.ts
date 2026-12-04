@@ -1,4 +1,4 @@
-import type { ForemanEvent } from "./events.ts";
+import type { ForemanContext } from "./context.ts";
 import { READY_FOR_AGENT } from "./foreman.ts";
 import {
   BOOT_ENTRY,
@@ -14,9 +14,9 @@ import {
 } from "./holdout.ts";
 import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
-import type { InboxItem, InboxResolution, VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
+import type { VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
 import type { Surface } from "./orders.ts";
-import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
+import type { HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
 import { bootSteps } from "./run-recipe.ts";
@@ -26,14 +26,10 @@ import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 
 /** What the Verifying loop needs from the Foreman it runs in. */
-export interface VerifyingDeps {
+export interface VerifyingDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem"> {
   readonly ports: ForemanPorts;
   /** The Order as it is now. */
   current(orderId: string): OrderView;
-  save(order: OrderView): OrderView;
-  emit(event: ForemanEvent): Promise<void>;
-  now(): string;
-  post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
   startRun(
     order: OrderView,
@@ -41,12 +37,10 @@ export interface VerifyingDeps {
   ): Promise<string | undefined>;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
-  openInboxItem(fields: Omit<VerifyingEscalationItem, "id" | "openedAt"> | Omit<VerifierFailedItem, "id" | "openedAt">): Promise<void>;
   /** Runs the task once the Order may start Runs (not while it is held). */
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
   /** Runs the task after every command and Run event before it, like them, one at a time. */
   serially(task: () => Promise<void>): Promise<void>;
-  closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Stops the Order for good, with its Runs. */
   abandon(order: OrderView, from: Surface): Promise<void>;
   /** Every Holdout Scenario passed and the Order is at its merge Gate: its PR is opened next. */

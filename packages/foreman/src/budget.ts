@@ -1,29 +1,22 @@
+import type { ForemanContext } from "./context.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, SetOrderCap, UpdateSettings } from "./commands.ts";
 import { CostLedger, costSince, monthOf, NO_COST, type CostReport, type SpendEntry } from "./costs.ts";
-import type { ForemanEvent } from "./events.ts";
 import type {
   InboxDecision,
-  InboxItem,
   InboxResolution,
   MonthlyCeilingItem,
-  NewInboxItem,
   OrderCapItem,
 } from "./inbox.ts";
-import type { ConversationMessage, OrderView, RunView, Surface } from "./orders.ts";
+import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
 import { applySettings, isPositiveAmount, mergeSettingsChanges, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 
 /** What the budget needs from the Foreman that hosts it. */
-export interface BudgetHost {
-  now(): Date;
+export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
+  /** The Foreman\'s clock, as a Date. */
+  clock(): Date;
   order(orderId: string): OrderView | undefined;
-  save(order: OrderView): OrderView;
-  emit(event: ForemanEvent): Promise<void>;
-  post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
-  openInboxItem(fields: NewInboxItem): Promise<void>;
-  closeInboxItem(item: InboxItem, resolution: Omit<InboxResolution, "at">): Promise<unknown>;
-  inbox(): readonly InboxItem[];
   stopRun(runId: string): Promise<void>;
   failRun(runId: string, reason: string): Promise<void>;
   abandon(order: OrderView, from: Surface): Promise<void>;
@@ -60,7 +53,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   const held = new Map<string, (() => Promise<void>)[]>();
 
   function at(): string {
-    return host.now().toISOString();
+    return host.now();
   }
 
   /** The month the owner chose to continue past the monthly ceiling, if they did. */
@@ -69,12 +62,12 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   let asked: { readonly month: string; readonly ceilingUsd: number } | undefined;
 
   function report(): CostReport {
-    return ledger.report(host.now(), newRunsPaused());
+    return ledger.report(host.clock(), newRunsPaused());
   }
 
   /** True while the month's Cost is at the monthly ceiling and the owner hasn't continued past it this month. */
   function newRunsPaused(): boolean {
-    const now = host.now();
+    const now = host.clock();
     return ledger.monthUsd(now) >= settings.monthlyCeilingUsd && continuedMonth !== monthOf(now);
   }
 
@@ -92,7 +85,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
    * question is withdrawn.
    */
   async function checkCeiling(from?: Surface): Promise<void> {
-    const now = host.now();
+    const now = host.clock();
     const month = monthOf(now);
     const open = openCeilingItem();
     if (!newRunsPaused()) {
@@ -226,7 +219,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
      * and an Order that reached its cap goes on hold.
      */
     async onRunCost(order: OrderView, run: RunView, cost: Cost): Promise<void> {
-      ledger.record(host.now(), "factory", costSince(run.cost ?? NO_COST, cost));
+      ledger.record(host.clock(), "factory", costSince(run.cost ?? NO_COST, cost));
       const updated = host.save({
         ...order,
         runs: order.runs.map((candidate) => (candidate.id === run.id ? { ...candidate, cost } : candidate)),
@@ -246,7 +239,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
     /** An Assistant Task reported its Cost so far: what it added counts toward the Assistant's totals. */
     async onAssistantCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void> {
-      ledger.record(host.now(), "assistant", costSince(before ?? NO_COST, task.cost));
+      ledger.record(host.clock(), "assistant", costSince(before ?? NO_COST, task.cost));
       await host.emit({ type: "CostUpdated", at: at(), report: report(), assistantTask: task });
       await checkCeiling();
     },

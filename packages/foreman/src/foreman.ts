@@ -70,6 +70,7 @@ import {
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { implementerPermissions, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
+import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
@@ -257,18 +258,24 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const inbox = new Map<string, InboxItem>();
   let queue: Promise<unknown> = Promise.resolve();
   /** Every working Run is watched for stalls; one that stalls is stopped and fails like any other. */
+  /** What every module of the Foreman shares (ForemanContext); each adds its own deps. */
+  const context: ForemanContext = {
+    now: () => now(),
+    save: (order) => save(order),
+    emit: (event) => emit(event),
+    post: (order, message) => post(order, message),
+    openInboxItem: (fields) => openInboxItemReturning(fields),
+    closeInboxItem: (item, fields) => closeInboxItem(item, fields),
+    inbox: () => [...inbox.values()],
+  };
+
   const watchdog = new RunWatchdog(ports.clock, (runId) => serially(() => stallRun(runId)));
 
   const budget = createBudget(
     {
-      now: () => ports.clock.now(),
+      ...context,
+      clock: () => ports.clock.now(),
       order: (orderId) => orders.get(orderId),
-      save,
-      emit,
-      post,
-      openInboxItem,
-      closeInboxItem,
-      inbox: () => [...inbox.values()],
       stopRun: (runId) => ports.agentRunner.stopRun(runId),
       failRun,
       abandon,
@@ -280,15 +287,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   );
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
   const pauses = createPauses({
-    now: () => ports.clock.now(),
+    ...context,
+    clock: () => ports.clock.now(),
     setTimer: (delayMs, task) => ports.clock.setTimer(delayMs, () => serially(task)),
     settings: () => budget.settings(),
     orders: () => [...orders.values()],
-    save,
-    emit,
-    openInboxItem,
-    closeInboxItem,
-    inbox: () => [...inbox.values()],
     resume: () => budget.releaseHeld(),
   });
 
@@ -448,13 +451,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const specGate = createSpecGate({
-    now,
-    save,
-    emit,
-    post: (order, message) => post(order, message),
-    openInboxItem: openInboxItemReturning,
-    closeInboxItem,
-    inbox: () => [...inbox.values()],
+    ...context,
     order: (orderId) => orders.get(orderId)!,
     trackerOf: (order) => trackerOf(order),
     writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
@@ -504,12 +501,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   assistantHeartbeat?.start();
 
   const reviews = createReviews({
+    ...context,
     trackerOf,
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     order: (id) => orders.get(id)!,
-    save,
-    now,
-    emit,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     async startRun(order, request, view) {
       // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
@@ -534,18 +529,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   });
 
   const onboarding = createOnboarding({
+    ...context,
     ports,
     order: (id) => orders.get(id),
     orders: () => [...orders.values()],
-    inbox: () => [...inbox.values()],
-    save,
-    emit,
-    now,
-    post,
     startRun: startPhaseRun,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    openInboxItem,
-    closeInboxItem,
     startGrilling: (order) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order))),
   });
 
@@ -591,16 +580,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const holdout = createVerifying({
+    ...context,
     ports,
     current: (orderId) => orders.get(orderId)!,
-    save,
-    emit,
-    now,
-    post,
     startRun: startOrderRun,
     reconcile: () => reconcile(),
-    openInboxItem,
-    closeInboxItem,
     abandon: (order, from) => abandon(order, from),
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     serially,
@@ -608,16 +592,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   });
 
   const mergeGate = createMergeGate({
+    ...context,
     ports,
     current: (orderId) => orders.get(orderId)!,
     orders: () => [...orders.values()],
-    inbox: () => [...inbox.values()],
-    save,
-    emit,
-    now,
-    post,
-    openInboxItem,
-    closeInboxItem,
     reconcile: () => reconcile(),
     later: (delayMs, task) => {
       ports.clock.setTimer(delayMs, () => serially(task));
@@ -631,15 +609,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** After the merge: the Retro Run, then the Order closes into its frozen Dossier and grows its repo's Holdout Suite. */
   const retro = createRetro({
+    ...context,
     ports,
     brain,
     brainChanges,
     current: (orderId) => orders.get(orderId)!,
-    save,
-    emit,
-    now,
-    post,
-    inbox: () => [...inbox.values()],
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     async startRun(order, request) {
       const started = await launchRun(orders.get(order.id)!, request, {}, "pm");

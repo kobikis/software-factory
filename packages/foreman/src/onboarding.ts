@@ -1,7 +1,7 @@
+import type { ForemanContext } from "./context.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
-import type { ForemanEvent } from "./events.ts";
-import type { InboxItem, InboxResolution, OnboardingItem, OwnerResolution } from "./inbox.ts";
-import type { ConversationMessage, OrderView, Surface } from "./orders.ts";
+import type { OnboardingItem, OwnerResolution } from "./inbox.ts";
+import type { OrderView, Surface } from "./orders.ts";
 import type { BrainPage, ForemanPorts, RepoPullRequest, RunEvent } from "./ports/index.ts";
 import { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 
@@ -198,21 +198,15 @@ function errorText(error: unknown): string {
 }
 
 /** What the Onboarding needs from the Foreman. Everything it changes goes through these. */
-export interface OnboardingContext {
+export interface OnboardingContext
+  extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
   readonly ports: ForemanPorts;
   order(id: string): OrderView | undefined;
   orders(): readonly OrderView[];
-  inbox(): readonly InboxItem[];
-  save(order: OrderView): OrderView;
-  emit(event: ForemanEvent): Promise<void>;
-  now(): string;
-  post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
   /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
   startRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined>;
   /** Starts a Run for the Order now, or holds it while the Order may not start Runs (its cap, the monthly ceiling). */
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
-  openInboxItem(fields: Omit<OnboardingItem, "id" | "openedAt">): Promise<void>;
-  closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }>;
   /** Onboarding is over for this Order: on to grilling. */
   startGrilling(order: OrderView): Promise<void>;
 }

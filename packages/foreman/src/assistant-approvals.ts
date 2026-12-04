@@ -1,7 +1,7 @@
+import type { ForemanContext } from "./context.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, ResolveInboxItem, StartOrder } from "./commands.ts";
-import type { ForemanEvent } from "./events.ts";
-import type { AssistantActionItem, InboxItem, InboxResolution, NewInboxItem, OrderSuggestionItem } from "./inbox.ts";
+import type { AssistantActionItem, OrderSuggestionItem } from "./inbox.ts";
 import type {
   AssistantActionProposal,
   AssistantOrderSuggestion,
@@ -30,13 +30,9 @@ export interface AssistantApprovalView {
 export type AssistantApprovalItem = AssistantActionItem | OrderSuggestionItem;
 
 /** What the Assistant's proposals need from the Foreman that hosts them. */
-export interface AssistantApprovalsHost {
+export interface AssistantApprovalsHost extends Pick<ForemanContext, "now" | "emit" | "openInboxItem" | "closeInboxItem"> {
   readonly assistant: AssistantPort;
-  now(): string;
-  emit(event: ForemanEvent): Promise<void>;
   serially(task: () => Promise<void>): Promise<void>;
-  openInboxItem(fields: NewInboxItem): Promise<InboxItem>;
-  closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Starts an Order as the owner would, with every check StartOrder has. */
   startOrder(command: StartOrder): Promise<CommandResult>;
   task(taskId: string): AssistantTaskView | undefined;
