@@ -18,8 +18,8 @@ export interface AssistantApprovalView {
   /** The Inbox item the owner decides on. */
   readonly itemId: string;
   readonly kind: AssistantApprovalItem["kind"];
-  /** The Inbox item's title. */
-  readonly title: string;
+  /** One line: the action's summary, or the start of the suggested request. */
+  readonly summary: string;
   readonly status: AssistantApprovalStatus;
   /** What came of an approved action, in the Assistant's words. */
   readonly detail?: string;
@@ -111,13 +111,13 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
     await host.emit({ type: "AssistantApprovalChanged", at: host.now(), task: saved, itemId });
   }
 
-  async function open(task: AssistantTaskView, key: string, fields: NewApprovalItem): Promise<void> {
+  async function open(task: AssistantTaskView, key: string, summary: string, fields: NewApprovalItem): Promise<void> {
     const seen = proposed.get(task.id) ?? new Set<string>();
     if (seen.has(key) || seen.size >= MAX_PROPOSALS_PER_TASK) return;
     seen.add(key);
     proposed.set(task.id, seen);
     const item = await host.openInboxItem(fields);
-    const view: AssistantApprovalView = { itemId: item.id, kind: fields.kind, title: fields.title, status: "Waiting" };
+    const view: AssistantApprovalView = { itemId: item.id, kind: fields.kind, summary, status: "Waiting" };
     const latest = host.task(task.id) ?? task;
     const saved = { ...latest, approvals: [...(latest.approvals ?? []), view] };
     host.saveTask(saved);
@@ -176,7 +176,7 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
         const actionId = id(report.actionId);
         const action = checkAction(report.action);
         if (!actionId || !action) return;
-        await open(task, `action:${actionId}`, {
+        await open(task, `action:${actionId}`, action.summary, {
           kind: "AssistantAction",
           title: `Approve the Assistant's action: ${action.summary}`,
           taskId: task.id,
@@ -188,9 +188,10 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
       const suggestionId = id(report.suggestionId);
       const suggestion = checkSuggestion(report.suggestion);
       if (!suggestionId || !suggestion) return;
-      await open(task, `suggestion:${suggestionId}`, {
+      const summary = line(suggestion.request, 100)!;
+      await open(task, `suggestion:${suggestionId}`, summary, {
         kind: "OrderSuggestion",
-        title: `The Assistant suggests an Order: ${line(suggestion.request, 100)}`,
+        title: `The Assistant suggests an Order: ${summary}`,
         taskId: task.id,
         suggestionId,
         suggestion,

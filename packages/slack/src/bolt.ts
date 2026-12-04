@@ -8,6 +8,10 @@ import {
   REJECT_ACTION,
   REJECT_COMMENT,
   REJECT_MODAL,
+  REWRITE_ACTION,
+  REWRITE_MODAL,
+  REWRITE_REQUEST,
+  REWRITE_TARGET_REPO,
 } from "./render.ts";
 import { webClientSlackApi } from "./slack-api.ts";
 import { createSlackSurface, type MessageEvent, type SlackSurface } from "./slack-surface.ts";
@@ -22,7 +26,7 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
     await surface.onMessage(message as MessageEvent, context.botUserId);
   });
   app.action<BlockAction<ButtonAction>>(
-    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION})$`) },
+    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION}|${REWRITE_ACTION})$`) },
     async ({ ack, action, body }) => {
       // Slack wants an ack within 3 s; the Foreman's answer arrives as an event.
       await ack();
@@ -47,6 +51,14 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
     await surface.onAnswerSubmitted({
       privateMetadata: view.private_metadata,
       answer: view.state.values[ANSWER_INPUT]?.[ANSWER_INPUT]?.value ?? "",
+    });
+  });
+  app.view(REWRITE_MODAL, async ({ ack, view }) => {
+    await ack();
+    await surface.onRewriteSubmitted({
+      privateMetadata: view.private_metadata,
+      request: view.state.values[REWRITE_REQUEST]?.[REWRITE_REQUEST]?.value ?? "",
+      targetRepo: view.state.values[REWRITE_TARGET_REPO]?.[REWRITE_TARGET_REPO]?.value ?? "",
     });
   });
 }
