@@ -351,6 +351,52 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
  * paused on a cap pause, and denying real credentials, act straight away,
  * and taking over a failed Ticket takes an optional note.
  */
+/**
+ * How the owner resolves each kind of item, so every Surface shows the same
+ * controls: an answer in words (a Question, or the seam check), one of two
+ * choices, approve or reject with a comment, the merge Gate's merge or reject
+ * back to Building or Grilling, or an Order suggestion's start, rewrite or
+ * dismiss.
+ */
+export type InboxControl = "answer" | "seamCheck" | "choose" | "decideWithComment" | "mergeGate" | "suggestion";
+
+export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
+  SpecGate: "decideWithComment",
+  Question: "answer",
+  SeamCheck: "seamCheck",
+  Onboarding: "decideWithComment",
+  BrainChange: "decideWithComment",
+  OrderCap: "choose",
+  MonthlyCeiling: "choose",
+  FailedTicket: "choose",
+  VerifyingEscalation: "choose",
+  VerifierFailed: "choose",
+  CredentialRequest: "choose",
+  PlanLimit: "choose",
+  MergeGate: "mergeGate",
+  AssistantAction: "choose",
+  OrderSuggestion: "suggestion",
+};
+
+/** What each choice on an item does, in the words every Surface shows next to its controls. */
+export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
+  SpecGate: "Approve it, or reject it with a comment.",
+  Question: "Answer it to resume the Run.",
+  SeamCheck: "Answer it to resume writing the spec.",
+  Onboarding: "Approve it, or reject it with a comment.",
+  BrainChange: "Approve it, or reject it with a comment.",
+  OrderCap: "Continue raises the cap; Stop abandons the Order.",
+  MonthlyCeiling: "Continue lets new Runs start again this month; Stay paused waits for the month to end or the ceiling to be raised.",
+  FailedTicket: "Retry it with fresh attempts, or take it over yourself.",
+  VerifyingEscalation: "Try again builds the last round's fix Tickets and verifies once more; Stop abandons the Order.",
+  VerifierFailed: "Retry starts the round again; Stop abandons the Order.",
+  CredentialRequest: "Approve gives the production values to the Run's next turn only; Deny stops and fails the Run.",
+  PlanLimit: "Resume now starts the paused Orders again at once; Keep waiting leaves them until the reset.",
+  MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
+  AssistantAction: "Approve it, or reject it.",
+  OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
+};
+
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {
   return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange" || kind === "MergeGate";
 }

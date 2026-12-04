@@ -1,7 +1,7 @@
 "use client";
 
 import type { InboxItem, MergeGateReturn, OrderView } from "@software-factory/foreman";
-import { INBOX_DECISION_LABELS, isAnswerItem, MERGE_GATE_RETURNS, rejectionNeedsComment } from "@software-factory/foreman/client";
+import { INBOX_CHOICE_TEXT, INBOX_DECISION_LABELS, INBOX_RESOLUTION, MERGE_GATE_RETURNS } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ChecksList } from "../checks-list";
@@ -77,10 +77,25 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
 
 /** What the owner can do about the item: answer a Question, decide with a comment on rejection, or simply choose. */
 function Action({ item }: { item: InboxItem }) {
-  if (isAnswerItem(item)) return <QuestionAnswer itemId={item.id} />;
-  if (item.kind === "MergeGate") return <Decision itemId={item.id} approveLabel="Merge" returns />;
+  return (
+    <>
+      <p className="choice-text">{INBOX_CHOICE_TEXT[item.kind]}</p>
+      <Control item={item} />
+    </>
+  );
+}
+
+function Control({ item }: { item: InboxItem }) {
+  if (item.kind === "Question" || item.kind === "SeamCheck") return <QuestionAnswer itemId={item.id} />;
   if (item.kind === "OrderSuggestion") return <SuggestionDecision item={item} />;
-  return rejectionNeedsComment(item.kind) ? <Decision itemId={item.id} /> : <Choice item={item} />;
+  switch (INBOX_RESOLUTION[item.kind]) {
+    case "mergeGate":
+      return <Decision itemId={item.id} labels={INBOX_DECISION_LABELS.MergeGate} returns />;
+    case "decideWithComment":
+      return <Decision itemId={item.id} />;
+    default:
+      return <Choice item={item} />;
+  }
 }
 
 function Detail({ item }: { item: InboxItem }) {
@@ -95,7 +110,7 @@ function Detail({ item }: { item: InboxItem }) {
     case "OrderCap":
       return (
         <p>
-          Spent {usd(item.spentUsd)} of its {usd(item.capUsd)} cap. Continue raises the cap; Stop abandons the Order.
+          Spent {usd(item.spentUsd)} of its {usd(item.capUsd)} cap.
         </p>
       );
     case "MonthlyCeiling":
@@ -129,22 +144,20 @@ function Detail({ item }: { item: InboxItem }) {
           <time dateTime={item.resetsAt} data-testid="plan-limit-reset">
             {new Date(item.resetsAt).toLocaleString()}
           </time>
-          {item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at
-          once; Keep waiting leaves them until then.
+          {item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.
         </p>
       );
     case "VerifyingEscalation":
       return (
         <p>
           {item.passed} of {item.scenarioCount} Holdout Scenarios passed in the last round. Its fix Tickets are filed but
-          not built. Try again builds them and verifies once more; Stop abandons the Order.
+          not built.
         </p>
       );
     case "VerifierFailed":
       return (
         <p>
-          The Verifier couldn&apos;t judge Verifying round {item.round} ({item.attempts} failed attempts): {item.reason}{" "}
-          Retry starts the round again; Stop abandons the Order.
+          The Verifier couldn&apos;t judge Verifying round {item.round} ({item.attempts} failed attempts): {item.reason}
         </p>
       );
     case "MergeGate":
@@ -383,7 +396,15 @@ function QuestionAnswer({ itemId }: { itemId: string }) {
  * whether the Order goes back to Building or to Grilling. The item leaves the
  * list when the Foreman says it is resolved.
  */
-function Decision({ itemId, approveLabel = "Approve", returns = false }: { itemId: string; approveLabel?: string; returns?: boolean }) {
+function Decision({
+  itemId,
+  labels = { approve: "Approve", reject: "Reject" },
+  returns = false,
+}: {
+  itemId: string;
+  labels?: Readonly<Record<"approve" | "reject", string>>;
+  returns?: boolean;
+}) {
   const [rejecting, setRejecting] = useState(false);
   const [comment, setComment] = useState("");
   const [backTo, setBackTo] = useState<MergeGateReturn | undefined>(undefined);
@@ -448,10 +469,10 @@ function Decision({ itemId, approveLabel = "Approve", returns = false }: { itemI
       ) : (
         <div className="abandon">
           <button type="button" onClick={() => decide("approve")} disabled={sending}>
-            {approveLabel}
+            {labels.approve}
           </button>
           <button type="button" className="danger" onClick={() => setRejecting(true)}>
-            Reject…
+            {labels.reject}…
           </button>
         </div>
       )}

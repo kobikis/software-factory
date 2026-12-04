@@ -2,7 +2,9 @@ import {
   type AssistantNotice,
   type AssistantApprovalView,
   type AssistantTaskView,
+  INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
+  INBOX_RESOLUTION,
   isAnswerItem,
   rejectionNeedsComment,
   tokenCount,
@@ -224,11 +226,11 @@ function inboxDetail(item: InboxItem): string {
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
     case "OrderCap":
-      return `Spent ${dollars(item.spentUsd)} of its ${dollars(item.capUsd)} cap. Continue raises the cap; Stop abandons the Order.`;
+      return `Spent ${dollars(item.spentUsd)} of its ${dollars(item.capUsd)} cap.`;
     case "MonthlyCeiling":
       return `Spent ${dollars(item.spentUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
     case "PlanLimit":
-      return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at once; Keep waiting leaves them until then.`;
+      return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.`;
     case "Question":
     case "SeamCheck": {
       const lines = [
@@ -241,10 +243,10 @@ function inboxDetail(item: InboxItem): string {
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
     case "VerifyingEscalation":
-      return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. The last round's fix Tickets are filed but not built.`;
+      return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. Its fix Tickets are filed but not built.`;
     case "VerifierFailed":
       return truncate(
-        `The Verifier couldn't judge Verifying round ${item.round} (${item.attempts} failed attempts): ${escapeMrkdwn(item.reason)} Retry starts the round again; Stop abandons the Order.`,
+        `The Verifier couldn't judge Verifying round ${item.round} (${item.attempts} failed attempts): ${escapeMrkdwn(item.reason)}`,
         SECTION_LIMIT,
       );
     case "CredentialRequest": {
@@ -318,13 +320,12 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   const button = (action_id: string, text: string, style?: "primary" | "danger") =>
     ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text } }) as const;
   const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
-  if (isAnswerItem(item)) {
-    return { prompt: "Answer it to resume the Run.", buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
-  }
+  const prompt = INBOX_CHOICE_TEXT[item.kind];
+  if (isAnswerItem(item)) return { prompt, buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
   const labels = INBOX_DECISION_LABELS[item.kind];
-  if (item.kind === "OrderSuggestion") {
+  if (INBOX_RESOLUTION[item.kind] === "suggestion") {
     return {
-      prompt: "Start the Order as suggested, rewrite it first, or dismiss it.",
+      prompt,
       buttons: actions(
         button(APPROVE_ACTION, labels.approve, "primary"),
         button(REWRITE_ACTION, "Rewrite…"),
@@ -333,15 +334,7 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
     };
   }
   return {
-    // A cap pause's detail already says what each choice does.
-    prompt:
-      item.kind === "FailedTicket"
-        ? "Retry it with fresh attempts, or take it over yourself."
-        : item.kind === "MergeGate"
-          ? "Merge it into main, or reject it back to Building or Grilling with a comment."
-          : rejectionNeedsComment(item.kind)
-          ? "Approve it, or reject it with a comment."
-          : inboxDetail(item),
+    prompt,
     buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject, "danger")),
   };
 }
@@ -352,7 +345,7 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
   const { prompt, buttons } = inboxActions(item);
   return {
     text: `${headline}\n${prompt}`,
-    blocks: [section(headline), section(inboxDetail(item)), buttons],
+    blocks: [section(headline), section(inboxDetail(item)), section(`_${prompt}_`), buttons],
   };
 }
 

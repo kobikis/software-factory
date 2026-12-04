@@ -12,7 +12,14 @@ export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./c
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";
 export type * from "./inbox.ts";
-export { INBOX_DECISION_LABELS, isAnswerItem, MERGE_GATE_RETURNS, rejectionNeedsComment } from "./inbox.ts";
+export {
+  INBOX_CHOICE_TEXT,
+  INBOX_DECISION_LABELS,
+  INBOX_RESOLUTION,
+  isAnswerItem,
+  MERGE_GATE_RETURNS,
+  rejectionNeedsComment,
+} from "./inbox.ts";
 export { ORDER_PHASES } from "./orders.ts";
 export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export type * from "./orders.ts";

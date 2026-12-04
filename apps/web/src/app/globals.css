@@ -610,3 +610,8 @@ fieldset .days label {
   border-radius: 4px;
   image-rendering: pixelated;
 }
+
+.choice-text {
+  margin: 0;
+  color: var(--muted);
+}
