@@ -133,3 +133,7 @@ _Avoid_: Quiet hours, office hours
 **Inbox**:
 Everything currently waiting on the human: open Gates, agent questions, and Assistant actions awaiting approval.
 _Avoid_: Notifications, queue
+
+**Connection**:
+An outside service the owner links to the factory from the Connections page: Slack, Google for the Assistant, or the Assistant's model. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
+_Avoid_: Integration, credential (a credential is one of its secrets)
