@@ -122,9 +122,11 @@ function Detail({ item }: { item: InboxItem }) {
   }
 }
 
-function Action({ item }: { item: InboxItem }) {
+function Action({ item }: { item: InboxItem }): React.ReactNode {
   switch (item.kind) {
     case "SpecGate":
+    case "Onboarding":
+    case "BrainChange":
       return <Decision itemId={item.id} />;
     case "Question":
       return <QuestionAnswer itemId={item.id} />;
