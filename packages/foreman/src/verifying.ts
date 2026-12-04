@@ -10,6 +10,7 @@ import {
   verifierPrompt,
   type HoldoutScenario,
 } from "./holdout.ts";
+import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { InboxItem, InboxResolution, VerifyingEscalationItem } from "./inbox.ts";
 import type { Surface } from "./orders.ts";
@@ -100,10 +101,31 @@ export function createVerifying(deps: VerifyingDeps) {
     }
   }
 
-  /** Every Ticket is done: a Verifier Run checks every Holdout Scenario against the Integration Branch. */
+  /** The Target Repo's Holdout Suite: earlier closed Orders' scenarios, which every later Order is verified against too. */
+  async function suiteOf(order: OrderView): Promise<readonly HoldoutScenario[]> {
+    try {
+      return readHoldoutSuite(await ports.brainStore.read(holdoutSuitePath(order.targetRepo)));
+    } catch (error) {
+      console.error(`Foreman could not read the Holdout Suite of ${order.targetRepo}`, error);
+      return [];
+    }
+  }
+
+  /** What a round checks: the Order's own scenarios, then the first `suiteCount` of its repo's Holdout Suite. */
+  async function roundScenarios(
+    order: OrderView,
+    suiteCount?: number,
+  ): Promise<{ readonly scenarios: readonly HoldoutScenario[]; readonly fromSuite: number }> {
+    const own = await scenariosOf(order);
+    if (own.length === 0) return { scenarios: own, fromSuite: 0 };
+    const suite = (await suiteOf(order)).slice(0, suiteCount);
+    return { scenarios: [...own, ...suite], fromSuite: suite.length };
+  }
+
+  /** Every Ticket is done: a Verifier Run checks every Holdout Scenario, and the repo's Holdout Suite, against the Integration Branch. */
   async function startRound(orderId: string): Promise<void> {
     const order = deps.current(orderId);
-    const scenarios = await scenariosOf(order);
+    const { scenarios, fromSuite: suiteScenarios } = await roundScenarios(order);
     if (scenarios.length === 0) {
       await deps.post(order, {
         author: "Factory",
@@ -122,7 +144,10 @@ export function createVerifying(deps: VerifyingDeps) {
       await deps.post(deps.current(orderId), { author: "Factory", text: "Couldn't start the Verifier." });
       return;
     }
-    const started = withHoldout(deps.current(orderId), { rounds: [...holdout.rounds, { number, runId }] });
+    // The suite may grow while the Verifier works; its verdict is read against the suite as it started.
+    const started = withHoldout(deps.current(orderId), {
+      rounds: [...holdout.rounds, { number, runId, ...(suiteScenarios > 0 && { suiteScenarios }) }],
+    });
     await deps.post(started, {
       author: "Factory",
       text: `Verifying round ${number}: the Verifier checks ${scenarios.length} Holdout Scenarios.`,
@@ -148,7 +173,7 @@ export function createVerifying(deps: VerifyingDeps) {
   async function finishRound(orderId: string, runId: string, summary: string): Promise<void> {
     const order = deps.current(orderId);
     const round = order.holdout!.rounds.find((candidate) => candidate.runId === runId)!;
-    const scenarios = await scenariosOf(order);
+    const { scenarios } = await roundScenarios(order, round.suiteScenarios ?? 0);
     const verdict = parseVerdict(summary, scenarios);
     if ("error" in verdict) {
       await deps.post(order, { author: "Factory", text: `Couldn't read the Verifier's verdict: ${verdict.error}` });

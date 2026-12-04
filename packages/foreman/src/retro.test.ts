@@ -1,0 +1,319 @@
+import { describe, expect, it } from "vitest";
+import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
+import { cannedCost, cannedVerdict, createFakePorts, type FakePorts } from "./fakes/index.ts";
+
+const REPO = "kobikis/example-app";
+const SCENARIOS = [
+  "A visitor who switches to dark mode still sees it after reloading the page.",
+  "A visitor whose system prefers dark colours sees the dark theme on their first visit.",
+  "Switching themes never loses text typed into an open form.",
+];
+const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
+const TICKETS = [{ key: "T1", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: [] }];
+const RETRO = "## Retro\n\nThe Order went smoothly. The Implementer spent long finding the theme tokens.";
+
+type MergeGateItem = Extract<InboxItem, { kind: "MergeGate" }>;
+type BrainChangeItem = Extract<InboxItem, { kind: "BrainChange" }>;
+
+function factory(options: ForemanOptions = {}, ports: FakePorts = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") })) {
+  const foreman = createForeman(ports, options);
+  const events: ForemanEvent[] = [];
+  foreman.subscribe((event) => events.push(event));
+  return { ports, foreman, events };
+}
+
+type Factory = ReturnType<typeof factory>;
+
+function lastRunOf({ ports }: Factory, orderId: string) {
+  return ports.agentRunner.runs.filter((run) => run.request.orderId === orderId).at(-1)!;
+}
+
+/** Starts an Order and takes it through grilling and the spec Gate, to its Tickets. */
+async function ticketedOrder(context: Factory, request = "Add a dark mode toggle", scenarios = SCENARIOS) {
+  const { ports, foreman } = context;
+  const started = await foreman.execute({ type: "StartOrder", request, targetRepo: REPO });
+  if (!started.ok) throw new Error(started.error);
+  const { orderId } = started;
+  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `Done.\n<holdout-scenarios>${JSON.stringify(scenarios)}</holdout-scenarios>`);
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, SPEC);
+  const specGate = foreman.inbox().find((item) => item.orderId === orderId && item.kind === "SpecGate")!;
+  await foreman.execute({ type: "ResolveInboxItem", itemId: specGate.id, decision: "approve", from: "ui" });
+  await ports.agentRunner.finish(lastRunOf(context, orderId).runId, "```json\n" + JSON.stringify(TICKETS) + "\n```");
+  return { orderId, order };
+}
+
+async function buildRunningTickets(context: Factory, orderId: string) {
+  const { ports, foreman } = context;
+  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+  for (const ticket of order().tickets.filter((candidate) => candidate.state === "Running")) {
+    const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticket.id}`;
+    const sha = await ports.repo.commit(REPO, branch, `Work on ${ticket.title}`, { [`src/${orderId}-${ticket.id}.ts`]: "done\n" }, order().integrationBranch);
+    await ports.agentRunner.reportCost(ticket.runId!, cannedCost(0.5));
+    await ports.agentRunner.finishReviewed(ticket.runId!, `Built ${ticket.title}.`, { branch, commits: [sha] });
+  }
+}
+
+/** The Verifier passes every scenario its prompt names. */
+async function passVerifying(context: Factory, orderId: string) {
+  const run = lastRunOf(context, orderId);
+  expect(run.request.role).toBe("verifier");
+  await context.ports.agentRunner.finish(run.runId, cannedVerdict(run.request.prompt));
+}
+
+/** An Order taken through its merge Gate: the owner merged it, and it is in Retro. */
+async function mergedOrder(context: Factory, request = "Add a dark mode toggle", scenarios = SCENARIOS) {
+  const order = await ticketedOrder(context, request, scenarios);
+  await buildRunningTickets(context, order.orderId);
+  await passVerifying(context, order.orderId);
+  const gate = context.foreman
+    .inbox()
+    .find((item): item is MergeGateItem => item.kind === "MergeGate" && item.orderId === order.orderId)!;
+  await context.foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "slack" });
+  return order;
+}
+
+function brainChanges({ foreman }: Factory, orderId: string): BrainChangeItem[] {
+  return foreman.inbox().filter((item): item is BrainChangeItem => item.kind === "BrainChange" && item.orderId === orderId);
+}
+
+describe("Retro", () => {
+  it("starts a read-only Retro Run on the retro skill as soon as the merge Gate merges, with the Order's record but no Holdout Scenario", async () => {
+    const context = factory();
+    const { orderId, order } = await mergedOrder(context);
+
+    expect(order().phase).toBe("Retro");
+    const retro = lastRunOf(context, orderId);
+    expect(retro.request.role).toBe("retro");
+    expect(retro.request.readOnly).toBe(true);
+    expect(retro.request.prompt).toMatch(/^\/mattpocock-skills:retro /);
+    expect(retro.request.prompt).toContain("Add a dark mode toggle");
+    expect(retro.request.prompt).toContain("Header toggle");
+    expect(retro.request.prompt).toContain(order().dossier!);
+    expect(retro.request.prompt).toContain("<brain-proposal>");
+    for (const scenario of SCENARIOS) expect(retro.request.prompt).not.toContain(scenario);
+    expect(order().runs.at(-1)).toMatchObject({ id: retro.runId, role: "retro", status: "Running" });
+  });
+
+  it("puts the lessons the Retro Run proposes in the Inbox for the owner", async () => {
+    const context = factory();
+    const { ports } = context;
+    const { orderId } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Point agents at the theme tokens", text: "Add a navigation pointer.", scope: "repo" });
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Reviewers miss flaky tests", text: "Run the suite twice." });
+
+    expect(brainChanges(context, orderId).map((item) => item.title)).toEqual([
+      `Approve a lesson for ${REPO}: Point agents at the theme tokens`,
+      "Approve a lesson: Reviewers miss flaky tests",
+    ]);
+    expect(brainChanges(context, orderId)[0]!.proposedBy).toEqual({ runId: retro.runId, role: "retro" });
+  });
+
+  it("approves a factory lesson into the Brain, and a repo lesson as a PR against the repo's agent instructions", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, "CLAUDE.md", "# Example app\n\nRead docs/agents/agent-map.md first.\n");
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Point agents at the theme tokens", text: "Theme tokens live in src/theme.ts.", scope: "repo" });
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Run flaky suites twice", text: "Reviewers should rerun flaky suites." });
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Name the standards", text: "No default exports.", scope: "repo", path: "CODING_STANDARDS.md" });
+    await ports.agentRunner.finish(retro.runId, RETRO);
+    const [repoLesson, factoryLesson, standardsLesson] = brainChanges(context, orderId);
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: repoLesson!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: factoryLesson!.id, decision: "approve", from: "slack" })).toEqual({ ok: true, orderId });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: standardsLesson!.id, decision: "approve", from: "ui" });
+
+    const lessonPrs = ports.repoHost.pullRequests.filter((pr) => pr.title.startsWith("Lesson: "));
+    expect(lessonPrs).toEqual([
+      expect.objectContaining({ targetRepo: REPO, title: "Lesson: Point agents at the theme tokens", state: "open" }),
+      expect.objectContaining({ targetRepo: REPO, title: "Lesson: Name the standards", state: "open" }),
+    ]);
+    expect(ports.repo.fileAt(REPO, lessonPrs[0]!.branch, "CLAUDE.md")).toBe(
+      "# Example app\n\nRead docs/agents/agent-map.md first.\n\n## Lesson: Point agents at the theme tokens\n\nTheme tokens live in src/theme.ts.\n",
+    );
+    expect(ports.repo.fileAt(REPO, lessonPrs[1]!.branch, "CODING_STANDARDS.md")).toBe("## Lesson: Name the standards\n\nNo default exports.\n");
+    // Nothing reached main: the owner merges a lesson PR like any other.
+    expect(await ports.repo.log(REPO, lessonPrs[0]!.branch)).toHaveLength(1);
+    expect(order().conversation.map((message) => message.text)).toContain(
+      `Opened PR #${lessonPrs[0]!.number} on ${REPO} with the lesson "Point agents at the theme tokens".`,
+    );
+    // The repo lesson stays out of the Brain; the factory one is a Brain page.
+    expect(await ports.brainStore.read("lessons/2026-12-04-run-flaky-suites-twice.md")).toContain("Reviewers should rerun flaky suites.");
+    expect((await ports.brainStore.list("lessons")).filter((path) => path.includes("theme-tokens"))).toEqual([]);
+  });
+
+  it("refuses a lesson with a scope it doesn't know, or a repo path outside the repo's markdown", async () => {
+    const context = factory();
+    const { ports } = context;
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Odd", text: "x", scope: "team" } as never);
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Sneaky", text: "x", scope: "repo", path: "../secrets.md" });
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Code", text: "x", scope: "repo", path: "src/app.ts" });
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+    expect(order().conversation.filter((message) => message.text.startsWith("Ignored a Brain change from the RETRO Run"))).toHaveLength(3);
+  });
+
+  it("closes the Order when the Retro Run ends: the Dossier gets its final sections and is frozen", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+    await ports.agentRunner.propose(retro.runId, { kind: "decision", title: "Themes live in CSS variables", text: "Across repos." });
+    const decision = brainChanges(context, orderId)[0]!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: decision.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Grill about themes", text: "Ask early." });
+    await ports.agentRunner.reportCost(retro.runId, cannedCost(0.3));
+
+    await ports.agentRunner.finish(retro.runId, RETRO);
+
+    expect(order().phase).toBe("Closed");
+    expect(foreman.status().openOrdersByPhase).toEqual([]);
+    expect(order().conversation.at(-1)!.text).toBe(
+      `Order closed. Its Dossier is final and frozen. 3 Holdout Scenarios joined the Holdout Suite of ${REPO}.`,
+    );
+    const dossier = (await ports.brainStore.read(order().dossier!))!;
+    const headings = [...dossier.matchAll(/^## (.+)$/gm)].map((match) => match[1]);
+    expect(headings).toEqual([
+      "Grilling transcript",
+      "Tickets",
+      "Decisions",
+      "Run outcomes",
+      "Verifying rounds",
+      "Cost",
+      "Retro",
+      "Retro",
+      "Closed",
+    ]);
+    const ticket = order().tickets[0]!;
+    expect(dossier).toContain(`- #${ticket.id} Header toggle (frontend): Done, 1 Implementer Run, 1 commit, $0.50`);
+    expect(dossier).toContain("- [0001. Themes live in CSS variables](../decisions/0001-themes-live-in-css-variables.md)");
+    expect(dossier).toContain("- Waiting for the owner: Approve a lesson: Grill about themes");
+    expect(dossier).toContain(`- ${retro.runId} RETRO: Finished ($0.30)`);
+    expect(dossier).toContain("### Round 1: 3 of 3 Holdout Scenarios passed");
+    expect(dossier).toContain("- H1: passed. Canned check: exercised H1 against the Integration Branch and it behaved as described.");
+    expect(dossier).toContain(`- Total: $${order().cost.total.estimatedUsd.toFixed(2)} estimated`);
+    expect(dossier).toContain("The Implementer spent long finding the theme tokens.");
+    expect(dossier).toContain("Merged into main with PR #1 (memory://kobikis/example-app/pull/1); closed 2026-12-04");
+    for (const scenario of SCENARIOS) expect(dossier).not.toContain(scenario);
+
+    // Frozen: a later Dossier section becomes a correction for the owner, and the page never changes.
+    const later = await foreman.execute({ type: "StartOrder", request: "Unrelated", targetRepo: "kobikis/other-app" });
+    if (!later.ok) throw new Error(later.error);
+    await ports.agentRunner.propose(lastRunOf(context, later.orderId).runId, { kind: "dossier", heading: "Afterthought", text: "More.", dossier: order().dossier! });
+    expect(await ports.brainStore.read(order().dossier!)).toBe(dossier);
+    expect(foreman.inbox().at(-1)!.title).toContain("Correction to the Dossier");
+  });
+
+  it("closes the Order without a retro when the Retro Run fails", async () => {
+    const context = factory();
+    const { ports } = context;
+    const { orderId, order } = await mergedOrder(context);
+
+    await ports.agentRunner.fail(lastRunOf(context, orderId).runId, "The agent crashed.");
+
+    expect(order().phase).toBe("Closed");
+    expect(await ports.brainStore.read(order().dossier!)).toContain("## Retro\n\nThe Retro Run failed: The agent crashed.");
+  });
+});
+
+describe("The Holdout Suite", () => {
+  it("holds a closed Order's passing scenarios where only the Verifier reads them", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { orderId, order } = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, RETRO);
+
+    const suite = (await ports.brainStore.read("holdout/repos/kobikis/example-app.md"))!;
+    expect([...suite.matchAll(/^## (S\d+.*)$/gm)].map((match) => match[1])).toEqual([
+      `S1 (from Order ${orderId.slice(0, 8)}, H1)`,
+      `S2 (from Order ${orderId.slice(0, 8)}, H2)`,
+      `S3 (from Order ${orderId.slice(0, 8)}, H3)`,
+    ]);
+    for (const scenario of SCENARIOS) expect(suite).toContain(scenario);
+    expect(order().phase).toBe("Closed");
+    // Hidden from agents like every Holdout Scenario.
+    expect((await foreman.search("visitor dark mode reloading")).map((hit) => hit.path).filter((path) => path.startsWith("holdout/"))).toEqual([]);
+  });
+
+  it("verifies a later Order on the repo against the suite too, and files a fix Ticket for a suite scenario it breaks", async () => {
+    const context = factory();
+    const { ports } = context;
+    const first = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, first.orderId).runId, RETRO);
+    const ownScenarios = ["A visitor sees the footer on every page.", "The footer links to the privacy policy.", "The footer shows the year."];
+
+    const second = await ticketedOrder(context, "Add a footer", ownScenarios);
+    await buildRunningTickets(context, second.orderId);
+    const verifier = lastRunOf(context, second.orderId);
+
+    expect(verifier.request.role).toBe("verifier");
+    for (const [index, scenario] of ownScenarios.entries()) expect(verifier.request.prompt).toContain(`H${index + 1}: ${scenario}`);
+    for (const [index, scenario] of SCENARIOS.entries()) expect(verifier.request.prompt).toContain(`S${index + 1}: ${scenario}`);
+    // Only the Verifier sees the suite: no other Run of the second Order did.
+    for (const run of ports.agentRunner.runs.filter((candidate) => candidate.request.orderId === second.orderId && candidate.request.role !== "verifier")) {
+      for (const scenario of SCENARIOS) expect(run.request.prompt).not.toContain(scenario);
+    }
+
+    const verdict = [
+      ...["H1", "H2", "H3", "S1", "S3"].map((scenario) => ({ scenario, passed: true, evidence: `${scenario} works.` })),
+      { scenario: "S2", passed: false, evidence: "The first visit shows the light theme.", fix: { title: "Respect the system theme", body: "Use prefers-color-scheme.", roles: ["frontend"] } },
+    ];
+    await ports.agentRunner.finish(verifier.runId, "```json\n" + JSON.stringify(verdict) + "\n```");
+
+    expect(second.order().phase).toBe("Building");
+    expect(second.order().holdout!.rounds[0]!.results!.map((result) => [result.scenarioId, result.passed])).toEqual([
+      ["H1", true],
+      ["H2", true],
+      ["H3", true],
+      ["S1", true],
+      ["S2", false],
+      ["S3", true],
+    ]);
+    expect(second.order().tickets.at(-1)).toMatchObject({ title: "Respect the system theme", fixesVerifyingRound: 1 });
+  });
+
+  it("keeps another repo's suite out of an Order's Verifier", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const first = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, first.orderId).runId, RETRO);
+
+    const started = await foreman.execute({ type: "StartOrder", request: "Fix the docs", targetRepo: "kobikis/other-app" });
+    if (!started.ok) throw new Error(started.error);
+    await ports.agentRunner.finish(lastRunOf(context, started.orderId).runId, `Done.\n<holdout-scenarios>${JSON.stringify(["Docs render.", "Links work.", "Search finds pages."])}</holdout-scenarios>`);
+    await ports.agentRunner.finish(lastRunOf(context, started.orderId).runId, SPEC);
+    const specGate = foreman.inbox().find((item) => item.orderId === started.orderId && item.kind === "SpecGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: specGate.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish(lastRunOf(context, started.orderId).runId, "```json\n" + JSON.stringify(TICKETS) + "\n```");
+    const ticket = foreman.orders().find((order) => order.id === started.orderId)!.tickets[0]!;
+    await ports.agentRunner.finishReviewed(ticket.runId!, "Built.");
+
+    const verifier = lastRunOf(context, started.orderId);
+    expect(verifier.request.role).toBe("verifier");
+    expect(verifier.request.prompt).not.toContain("S1: ");
+  });
+
+  it("checks a round against the suite as it was when the round started, even if the suite grew meanwhile", async () => {
+    const context = factory({ settings: { maxOpenOrdersPerRepo: 5 } });
+    const { ports } = context;
+    const second = await ticketedOrder(context, "Add a footer", ["Footer one.", "Footer two.", "Footer three."]);
+    const first = await mergedOrder(context);
+    await buildRunningTickets(context, second.orderId);
+    const verifier = lastRunOf(context, second.orderId);
+    expect(verifier.request.prompt).not.toContain("S1: ");
+
+    // The first Order closes while the second's Verifier works: the suite grows under it.
+    await ports.agentRunner.finish(lastRunOf(context, first.orderId).runId, RETRO);
+    await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+
+    expect(second.order().holdout!.rounds[0]!.results!.map((result) => result.scenarioId)).toEqual(["H1", "H2", "H3"]);
+    expect(second.order().phase).toBe("MergeGate");
+  });
+});

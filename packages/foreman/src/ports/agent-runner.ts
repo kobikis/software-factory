@@ -184,8 +184,18 @@ export type BrainProposal =
       readonly text: string;
     }
   | {
-      /** A lesson learned, e.g. in a retro. */
+      /**
+       * A lesson learned, e.g. in a retro. A "factory" lesson (the default) is
+       * committed to the Brain; a "repo" lesson is about the Order's Target
+       * Repo alone and becomes a pull request against its agent instructions,
+       * or against the repo's markdown file at `path`.
+       */
       readonly kind: "lesson";
       readonly title: string;
       readonly text: string;
+      readonly scope?: LessonScope;
+      readonly path?: string;
     };
+
+/** Where a lesson belongs: the factory's Brain, or the Order's Target Repo. */
+export type LessonScope = "factory" | "repo";

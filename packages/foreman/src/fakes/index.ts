@@ -11,6 +11,7 @@ import type {
   CommitSummary,
   Cost,
   EventLog,
+  FileChange,
   ForemanPorts,
   MergeOutcome,
   MergeRequest,
@@ -252,6 +253,24 @@ export class InMemoryRepo implements Repo {
     return this.#only(targetRepo, tip, branches.get(this.defaultBranch)!)
       .filter((commit) => commit.parents.length < 2)
       .map(({ sha, subject }) => ({ sha, subject }));
+  }
+
+  async commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary> {
+    this.#refuseDefault(change.branch);
+    await this.createBranch(targetRepo, change.branch);
+    const sha = await this.commit(targetRepo, change.branch, change.message, change.files);
+    return { sha, subject: change.message.split("\n")[0]! };
+  }
+
+  /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
+  fileAt(targetRepo: string, branch: string, path: string): string | undefined {
+    const repo = this.#repo(targetRepo);
+    const tip = repo.branches.get(branch);
+    if (tip === undefined) return undefined;
+    const commits = [...this.#ancestors(targetRepo, tip)]
+      .map((sha) => repo.commits.get(sha)!)
+      .sort((a, b) => Number.parseInt(b.sha, 16) - Number.parseInt(a.sha, 16));
+    return commits.find((commit) => path in commit.changes)?.changes[path];
   }
 
   /** Commits `files` on `branch`, first creating it from `base` if it doesn't exist. Returns the sha. */

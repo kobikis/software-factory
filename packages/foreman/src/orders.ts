@@ -103,6 +103,11 @@ export interface VerifyingRound {
   /** 1 for the Order's first round, then 2, 3, … */
   readonly number: number;
   readonly runId: string;
+  /**
+   * How many of the Target Repo's Holdout Suite scenarios (S1, S2, …) the
+   * round checked after the Order's own, as the suite stood when it started.
+   */
+  readonly suiteScenarios?: number;
   /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
   readonly results?: readonly ScenarioResult[];
 }

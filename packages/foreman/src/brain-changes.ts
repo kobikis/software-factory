@@ -93,7 +93,17 @@ export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainP
     case "lesson": {
       const title = line("title");
       if (!title) return { ok: false, error: "a lesson needs a title" };
-      return { ok: true, proposal: { kind: "lesson", title, text } };
+      const scope = fields.scope ?? "factory";
+      if (scope !== "factory" && scope !== "repo") return { ok: false, error: 'a lesson\'s scope must be "factory" or "repo"' };
+      if (scope === "factory") {
+        if (fields.path !== undefined) return { ok: false, error: "only a repo lesson names a file in the repo" };
+        return { ok: true, proposal: { kind: "lesson", title, text } };
+      }
+      if (fields.path !== undefined && !isRepoMarkdownPath(fields.path)) {
+        return { ok: false, error: "a repo lesson's path must be a markdown file in the repo, like CODING_STANDARDS.md" };
+      }
+      const repoPath = fields.path as string | undefined;
+      return { ok: true, proposal: { kind: "lesson", title, text, scope, ...(repoPath !== undefined && { path: repoPath }) } };
     }
     default:
       return { ok: false, error: `there is no kind of Brain change called ${JSON.stringify(fields.kind)}` };
@@ -129,7 +139,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
     await deps.openInboxItem({
       kind: "BrainChange",
       orderId: order.id,
-      title: itemTitle(proposal),
+      title: itemTitle(proposal, order),
       proposal,
       proposedBy: { runId: run.id, role: run.role },
     });
@@ -250,15 +260,30 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
   };
 }
 
+/** A relative path to a markdown file inside a repo, outside its .git folder. */
+export function isRepoMarkdownPath(path: unknown): path is string {
+  if (typeof path !== "string" || !path.endsWith(".md") || path.length > 200) return false;
+  return path
+    .split("/")
+    .every((segment) => /^[\w.-]+$/.test(segment) && segment !== "." && segment !== ".." && segment !== ".git");
+}
+
+/** True for a lesson about the Order's Target Repo alone: it lands as a pull request there, not in the Brain. */
+export function isRepoLesson(
+  proposal: ApprovableBrainProposal,
+): proposal is Extract<ApprovableBrainProposal, { kind: "lesson" }> {
+  return proposal.kind === "lesson" && proposal.scope === "repo";
+}
+
 /** One line saying what the owner is asked to approve. */
-function itemTitle(proposal: ApprovableBrainProposal): string {
+function itemTitle(proposal: ApprovableBrainProposal, order: OrderView): string {
   switch (proposal.kind) {
     case "decision":
       return truncate(`Approve a new decision: ${proposal.title}`, TITLE_LIMIT);
     case "preference":
       return truncate(`Approve a preference change: ${proposal.text}`, TITLE_LIMIT);
     case "lesson":
-      return truncate(`Approve a lesson: ${proposal.title}`, TITLE_LIMIT);
+      return truncate(`Approve a lesson${proposal.scope === "repo" ? ` for ${order.targetRepo}` : ""}: ${proposal.title}`, TITLE_LIMIT);
   }
 }
 
