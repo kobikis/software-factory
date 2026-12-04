@@ -50,6 +50,13 @@ export { clockTime, errorText, plural, tokenBreakdown, tokenCount, usd } from ".
 export { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 export { eventRecord } from "./ports/event-log.ts";
 export {
+  assertConnectionSecretName,
+  assertConnectionSecretValue,
+  CONNECTION_SECRET_NAMES,
+  connectionSecretValueProblem,
+  isConnectionSecretName,
+} from "./ports/connection-secrets.ts";
+export {
   assertBrainChange,
   assertBrainPagePath,
   BRAIN_PATHS,

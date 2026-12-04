@@ -24,6 +24,7 @@ export type * from "./repo-docs.ts";
 export type * from "./repo.ts";
 export type * from "./repo-host.ts";
 export type * from "./secret-store.ts";
+export type * from "./connection-secrets.ts";
 export type * from "./state-store.ts";
 export type * from "./supervisor.ts";
 export type * from "./tracker.ts";

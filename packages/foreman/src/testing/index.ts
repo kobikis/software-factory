@@ -10,3 +10,5 @@ export { evidenceStoreContract } from "./evidence-store-contract.ts";
 export type { EvidenceStoreContractSubject } from "./evidence-store-contract.ts";
 export { stateStoreContract } from "./state-store-contract.ts";
 export type { StateStoreContractSubject } from "./state-store-contract.ts";
+export { connectionSecretsContract } from "./connection-secrets-contract.ts";
+export type { ConnectionSecretsContractOptions, ConnectionSecretsContractSubject } from "./connection-secrets-contract.ts";

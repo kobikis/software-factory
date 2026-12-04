@@ -64,6 +64,7 @@ import type {
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
+import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
@@ -891,6 +892,36 @@ export class InMemorySecretStore implements SecretStore {
   async read(ref: SecretRef): Promise<string | undefined> {
     this.reads.push({ targetRepo: ref.targetRepo, name: ref.name, tier: ref.tier });
     return this.#values.get(secretKey(ref));
+  }
+}
+
+/**
+ * Connection secrets in memory: the end-to-end server's store, and the tests'.
+ * It checks names and values as the Keychain adapter does.
+ */
+export class InMemoryConnectionSecrets implements ConnectionSecrets {
+  readonly #values = new Map<ConnectionSecretName, string>();
+
+  constructor(initial: Partial<Record<ConnectionSecretName, string>> = {}) {
+    for (const [name, value] of Object.entries(initial)) {
+      assertConnectionSecretName(name);
+      assertConnectionSecretValue(value);
+      this.#values.set(name, value);
+    }
+  }
+
+  async read(name: ConnectionSecretName): Promise<string | undefined> {
+    assertConnectionSecretName(name);
+    return this.#values.get(name);
+  }
+  async write(name: ConnectionSecretName, value: string): Promise<void> {
+    assertConnectionSecretName(name);
+    assertConnectionSecretValue(value);
+    this.#values.set(name, value);
+  }
+  async delete(name: ConnectionSecretName): Promise<void> {
+    assertConnectionSecretName(name);
+    this.#values.delete(name);
   }
 }
 
