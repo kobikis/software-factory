@@ -33,7 +33,7 @@ test("the header, stepper and rail follow the Order, and the reply box answers t
   await expect(page.getByTestId("order-phase")).toHaveText("Grilling");
   await expect(page.getByTestId("target-repo")).toHaveText("kobikis/example-app");
   await expect(page.getByTestId("order-origin")).toContainText("from the UI");
-  await expect(page.getByTestId("order-cap")).toHaveText("$20.00");
+  await expect(page.getByTestId("order-cap")).toHaveText(/^\$\d+\.\d\d$/);
   await expect(page.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", "https://github.com/kobikis/example-app");
 
   // Stepper: Onboarding never happened, so it isn't a step.

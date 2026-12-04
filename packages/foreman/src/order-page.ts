@@ -296,7 +296,10 @@ export interface OrderWaitingOn {
 export function orderWaitingOn(order: OrderView, inbox: readonly InboxItem[]): OrderWaitingOn {
   if (order.phase === "Closed") return nobody("Nothing: the Order is closed", "Its work is merged and its Dossier is final.");
   if (order.phase === "Abandoned") return nobody("Nothing: the Order was abandoned", "Its Runs are stopped.");
-  if (order.awaitingAnswer) {
+  const items = orderInboxItems(order, inbox);
+  // A held Order's grilling can't go on until the item that lifts the hold is settled.
+  const holdItem = items.find((item) => item.kind === "OrderCap" || item.kind === "PlanLimit");
+  if (order.awaitingAnswer && !(order.hold && holdItem)) {
     const round = order.conversation.findLast((message) => message.round !== undefined)?.round;
     return {
       on: "owner",
@@ -306,8 +309,7 @@ export function orderWaitingOn(order: OrderView, inbox: readonly InboxItem[]): O
       answerHere: true,
     };
   }
-  const items = orderInboxItems(order, inbox);
-  const [item] = items;
+  const item = order.hold && holdItem ? holdItem : items[0];
   if (item) {
     return {
       on: "owner",

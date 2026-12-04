@@ -40,17 +40,17 @@ export function Meter({ label, share, valueText, tone = "bg-primary" }: { label:
 
 /** Each phase's state colour: amber when it waits on the owner, purple while grilling, blue while working, green when done. */
 const PHASE_TONES: Readonly<Record<OrderPhase, string>> = {
-  Intake: "text-working bg-working/12",
-  Onboarding: "text-working bg-working/12",
-  Grilling: "text-grilling bg-grilling/12",
-  SpecGate: "text-needs-you bg-needs-you/12",
-  Ticketing: "text-working bg-working/12",
-  Building: "text-working bg-working/12",
-  Paused: "text-needs-you bg-needs-you/12",
-  Verifying: "text-working bg-working/12",
-  MergeGate: "text-needs-you bg-needs-you/12",
-  Retro: "text-done bg-done/12",
-  Closed: "text-done bg-done/12",
+  Intake: "text-working bg-working/8",
+  Onboarding: "text-working bg-working/8",
+  Grilling: "text-grilling bg-grilling/8",
+  SpecGate: "text-needs-you bg-needs-you/8",
+  Ticketing: "text-working bg-working/8",
+  Building: "text-working bg-working/8",
+  Paused: "text-needs-you bg-needs-you/8",
+  Verifying: "text-working bg-working/8",
+  MergeGate: "text-needs-you bg-needs-you/8",
+  Retro: "text-done bg-done/8",
+  Closed: "text-done bg-done/8",
   Abandoned: "text-muted-foreground bg-muted",
 };
 

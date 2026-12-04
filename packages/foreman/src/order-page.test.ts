@@ -390,6 +390,20 @@ describe("what an Order waits on", () => {
     });
   });
 
+  it("is the item that lifts a hold before the PM's grilling round, which can't go on while the Order is held", () => {
+    const capItem: InboxItem = {
+      kind: "OrderCap",
+      id: "item-cap",
+      orderId: "order-1",
+      openedAt: "2026-12-04T10:05:00.000Z",
+      title: "Continue past the $0.01 cap?",
+      capUsd: 0.01,
+      costUsd: 0.02,
+    };
+    const held = order({ phase: "Grilling", awaitingAnswer: true, hold: { reason: "OrderCap", since: "2026-12-04T10:05:00.000Z" } });
+    expect(orderWaitingOn(held, [capItem])).toMatchObject({ on: "owner", title: "Continue past the $0.01 cap?", item: capItem, answerHere: false });
+  });
+
   it("is nothing from the owner while Runs work, saying what works and what the next decision is", () => {
     const building = order({ runs: [run({ ticketId: "3", role: "backend" }), run({ ticketId: "4", role: "frontend" }), run({ status: "Finished" })] });
     expect(orderWaitingOn(building, [])).toEqual({
