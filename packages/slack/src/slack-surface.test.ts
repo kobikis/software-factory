@@ -381,3 +381,158 @@ describe("the Order's conversation in its Slack thread", () => {
     );
   });
 });
+
+describe("the spec Gate in the Order's Slack thread", () => {
+  const SPEC = "# Dark mode toggle\n\nA toggle in the header.";
+
+  /** An Order started from a Slack mention whose spec waits at the spec Gate. */
+  async function atSpecGate() {
+    const context = setup();
+    const payload = mention(context.slack.botUserId, "Add a dark mode toggle repo:kobikis/example-app");
+    await context.slack.receive(payload);
+    const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
+    await context.ports.agentRunner.finish("run-1");
+    await context.ports.agentRunner.finish("run-2", SPEC);
+    const item = context.foreman.inbox()[0]!;
+    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    await vi.waitFor(() => expect(gateMessage()).toBeDefined());
+    return { ...context, thread, item, gateMessage };
+  }
+
+  /** The `block_actions` payload Slack sends when the owner clicks a button on a message in a thread. */
+  function buttonClick(actionId: string, itemId: string, thread: { channel: string; threadTs: string }, messageTs: string) {
+    return {
+      type: "block_actions",
+      team: { id: "T1" },
+      user: { id: "UOWNER" },
+      api_app_id: "A1",
+      trigger_id: "trigger-1",
+      container: { type: "message", message_ts: messageTs, channel_id: thread.channel, is_ephemeral: false },
+      channel: { id: thread.channel },
+      message: { type: "message", ts: messageTs, thread_ts: thread.threadTs, text: "" },
+      actions: [{ type: "button", action_id: actionId, block_id: `inbox:${itemId}`, value: itemId, action_ts: "1" }],
+    };
+  }
+
+  /** The `view_submission` payload Slack sends when the owner submits a modal. */
+  function viewSubmission(view: { callback_id: string; private_metadata: string }, comment: string) {
+    return {
+      type: "view_submission",
+      team: { id: "T1" },
+      user: { id: "UOWNER" },
+      api_app_id: "A1",
+      view: {
+        id: "V1",
+        type: "modal",
+        ...view,
+        state: { values: { comment: { comment: { type: "plain_text_input", value: comment } } } },
+      },
+    };
+  }
+
+  it("posts the spec Gate in the Order's thread with Approve and Reject buttons", async () => {
+    const { gateMessage, thread, item } = await atSpecGate();
+
+    expect(gateMessage()).toMatchObject({
+      ...thread,
+      text: expect.stringMatching(/^\*Inbox:\* Approve the spec: Dark mode toggle \(Ticket #1\)/),
+    });
+    const actions = gateMessage()!.blocks!.find((block) => block.type === "actions");
+    expect(actions).toMatchObject({
+      block_id: `inbox:${item.id}`,
+      elements: [
+        { action_id: "inbox_approve", value: item.id, text: { text: "Approve" }, style: "primary" },
+        { action_id: "inbox_reject", value: item.id, text: { text: "Reject" }, style: "danger" },
+      ],
+    });
+  });
+
+  it("approves the spec when the owner clicks Approve, and replaces the buttons with the outcome", async () => {
+    const { commands, foreman, slack, thread, item, gateMessage } = await atSpecGate();
+
+    await slack.receive(buttonClick("inbox_approve", item.id, thread, gateMessage()!.ts));
+
+    expect(commands.at(-1)).toEqual({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "slack" });
+    expect(foreman.orders()[0]?.phase).toBe("Ticketing");
+    await vi.waitFor(() => expect(gateMessage()?.text).toContain("*Approved* via Slack"));
+    expect(gateMessage()?.blocks?.some((block) => block.type === "actions")).toBe(false);
+  });
+
+  it("resolves the Slack message when the spec is approved in the UI", async () => {
+    const { foreman, item, gateMessage } = await atSpecGate();
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(gateMessage()?.text).toContain("*Approved* via UI"));
+    expect(gateMessage()?.blocks?.some((block) => block.type === "actions")).toBe(false);
+  });
+
+  it("asks for a comment in a modal when the owner clicks Reject, then rejects with it", async () => {
+    const { commands, foreman, slack, thread, item, gateMessage } = await atSpecGate();
+
+    await slack.receive(buttonClick("inbox_reject", item.id, thread, gateMessage()!.ts));
+
+    expect(commands.some((command) => command.type === "ResolveInboxItem")).toBe(false);
+    const [modal] = slack.modals();
+    expect(modal).toMatchObject({ triggerId: "trigger-1", view: { type: "modal", callback_id: "inbox_reject" } });
+
+    await slack.receive(viewSubmission(modal!.view as never, "Follow the OS setting too."));
+
+    expect(commands.at(-1)).toEqual({
+      type: "ResolveInboxItem",
+      itemId: item.id,
+      decision: "reject",
+      comment: "Follow the OS setting too.",
+      from: "slack",
+    });
+    expect(foreman.orders()[0]?.phase).toBe("Grilling");
+    await vi.waitFor(() => expect(gateMessage()?.text).toContain("*Rejected* via Slack: Follow the OS setting too."));
+  });
+
+  it("resolves the Slack message when the spec is rejected in the UI", async () => {
+    const { foreman, item, gateMessage } = await atSpecGate();
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "reject", comment: "Too <vague>", from: "ui" });
+
+    await vi.waitFor(() => expect(gateMessage()?.text).toContain("*Rejected* via UI: Too &lt;vague&gt;"));
+  });
+
+  it("says why in the thread when the item was already resolved elsewhere", async () => {
+    const { foreman, slack, thread, item, gateMessage } = await atSpecGate();
+    const ts = gateMessage()!.ts;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    await slack.receive(buttonClick("inbox_approve", item.id, thread, ts));
+
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toMatchObject({
+        ...thread,
+        text: expect.stringMatching(/^Couldn't approve: .*already resolved/),
+      }),
+    );
+  });
+
+  it("counts the spec Gate in the status summary", async () => {
+    const { slack, thread } = await atSpecGate();
+
+    await slack.receive(mention(slack.botUserId, "status?", { channel: thread.channel, thread_ts: thread.threadTs }));
+
+    await vi.waitFor(() => expect(slack.messages().at(-1)?.text).toContain("*Inbox:* 1 item waiting on you"));
+  });
+});
+
+describe("the real Slack Web API for Inbox items", () => {
+  it("updates messages through chat.update and opens modals through views.open", async () => {
+    const update = vi.fn().mockResolvedValue({ ok: true });
+    const open = vi.fn().mockResolvedValue({ ok: true });
+    const api = webClientSlackApi({ chat: { update }, views: { open } } as never);
+    const blocks = [{ type: "section" as const, text: { type: "mrkdwn" as const, text: "done" } }];
+    const view = { type: "modal" as const, title: { type: "plain_text" as const, text: "Reject" }, blocks: [] };
+
+    await api.updateMessage({ channel: "C1", ts: "1.0", text: "done", blocks });
+    await api.openModal({ triggerId: "trigger-1", view });
+
+    expect(update.mock.calls).toEqual([[{ channel: "C1", ts: "1.0", text: "done", blocks }]]);
+    expect(open.mock.calls).toEqual([[{ trigger_id: "trigger-1", view }]]);
+  });
+});

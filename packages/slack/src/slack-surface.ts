@@ -1,6 +1,20 @@
-import type { ConversationMessage, Foreman, ForemanEvent, OrderView } from "@software-factory/foreman";
+import type {
+  ConversationMessage,
+  Foreman,
+  ForemanEvent,
+  InboxDecision,
+  InboxItem,
+  OrderView,
+} from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
+  APPROVE_ACTION,
+  REJECT_ACTION,
+  rejectModal,
+  renderDecisionRefusal,
+  renderInboxItem,
+  renderResolvedInboxItem,
+  type RejectContext,
   renderAbandonRefusal,
   renderAnswerRefusal,
   renderMessage,
@@ -37,6 +51,24 @@ export interface MessageEvent {
   readonly thread_ts?: string | undefined;
 }
 
+/** A click on a button the Slack Surface posted. */
+export interface ButtonClick {
+  readonly actionId: string;
+  readonly value: string;
+  /** Lets the Surface open a modal in answer, within 3 s. */
+  readonly triggerId: string;
+  /** Where the clicked message is. */
+  readonly channel?: string | undefined;
+  readonly threadTs?: string | undefined;
+}
+
+/** The owner submitted the reject modal. */
+export interface RejectSubmission {
+  /** The modal's `private_metadata`, as the Surface set it. */
+  readonly privateMetadata: string;
+  readonly comment: string;
+}
+
 /**
  * The Slack Surface: translates Slack events into Foreman commands and
  * Foreman events into Slack messages. It holds no rules of its own (ADR-0005).
@@ -45,6 +77,9 @@ export interface SlackSurface {
   onAppMention(event: MentionEvent): Promise<void>;
   /** `botUserId` is the factory bot's own user id, so mentions (handled by `onAppMention`) aren't answered twice. */
   onMessage(event: MessageEvent, botUserId: string | undefined): Promise<void>;
+  /** Approve resolves an Inbox item; Reject first asks for a comment in a modal. */
+  onButtonClick(click: ButtonClick): Promise<void>;
+  onRejectSubmitted(submission: RejectSubmission): Promise<void>;
   /** Stops listening to the Foreman. */
   stop(): void;
 }
@@ -55,6 +90,9 @@ const STATUS = /^\s*status\??\s*$/i;
 const ABANDON = /^\s*abandon\s*$/i;
 
 export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurfaceOptions): SlackSurface {
+  /** Where each Inbox item's message was posted, so it can be resolved in place. */
+  const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
+
   async function render(event: ForemanEvent): Promise<void> {
     switch (event.type) {
       case "OrderCreated": {
@@ -73,10 +111,26 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         if (!linked.ok) console.error("Slack Surface could not link a thread", linked.error);
         return;
       }
-      case "SlackThreadLinked":
-        // Whatever was said before the thread existed goes in first.
-        for (const message of event.order.conversation) await postToThread(event.order, message);
+      case "SlackThreadLinked": {
+        // Whatever was said, and whatever waits on the owner, before the thread existed goes in first.
+        const { order } = event;
+        for (const message of order.conversation) await postToThread(order, message);
+        for (const item of foreman.inbox().filter((candidate) => candidate.orderId === order.id)) {
+          await postInboxItem(item, order);
+        }
         return;
+      }
+      case "InboxItemOpened":
+        await postInboxItem(event.item, event.order);
+        return;
+      case "InboxItemResolved": {
+        const { item } = event;
+        const posted = inboxMessages.get(item.id);
+        if (!posted || !item.resolution) return;
+        inboxMessages.delete(item.id);
+        await slack.updateMessage({ ...posted, ...renderResolvedInboxItem({ ...item, resolution: item.resolution }) });
+        return;
+      }
       case "MessagePosted":
         await postToThread(event.order, event.message);
         return;
@@ -86,6 +140,37 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "RunFailed":
         return;
     }
+  }
+
+  /** Posts an open item in its Order's thread, or in the factory channel when it has no Order. */
+  async function postInboxItem(item: InboxItem, order: OrderView | undefined): Promise<void> {
+    if (inboxMessages.has(item.id)) return;
+    // An Order without a thread yet gets the item when its thread is linked.
+    if (order && !order.slackThread) return;
+    const where = order?.slackThread ?? { channel: factoryChannel };
+    const { ts } = await slack.postMessage({ ...where, ...renderInboxItem(item) });
+    inboxMessages.set(item.id, { channel: where.channel, ts });
+  }
+
+  async function decide(
+    decision: InboxDecision,
+    itemId: string,
+    where: { channel?: string | undefined; threadTs?: string | undefined },
+    comment?: string,
+  ): Promise<void> {
+    const result = await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId,
+      decision,
+      ...(comment !== undefined && { comment }),
+      from: "slack",
+    });
+    if (result.ok || where.channel === undefined) return;
+    await slack.postMessage({
+      channel: where.channel,
+      ...(where.threadTs !== undefined && { threadTs: where.threadTs }),
+      text: renderDecisionRefusal(decision, result.error),
+    });
   }
 
   async function postToThread(order: OrderView, message: ConversationMessage): Promise<void> {
@@ -167,6 +252,30 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         ...(threadTs !== undefined && { threadTs }),
         text: renderStatus(foreman.status()),
       });
+    },
+    async onButtonClick(click) {
+      if (click.actionId === APPROVE_ACTION) {
+        await decide("approve", click.value, click);
+        return;
+      }
+      if (click.actionId === REJECT_ACTION) {
+        const context: RejectContext = {
+          itemId: click.value,
+          ...(click.channel !== undefined && { channel: click.channel }),
+          ...(click.threadTs !== undefined && { threadTs: click.threadTs }),
+        };
+        await slack.openModal({ triggerId: click.triggerId, view: rejectModal(context) });
+      }
+    },
+    async onRejectSubmitted({ privateMetadata, comment }) {
+      let context: RejectContext;
+      try {
+        context = JSON.parse(privateMetadata) as RejectContext;
+      } catch {
+        console.error("Slack Surface got a reject modal it didn't open");
+        return;
+      }
+      await decide("reject", context.itemId, context, comment);
     },
     stop: unsubscribe,
   };
