@@ -40,13 +40,14 @@ import {
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
-import { GitRepo } from "@software-factory/repo-git";
+import { GitLocalRepos, GitRepo } from "@software-factory/repo-git";
 import { agentSdkSupervisorFromEnv } from "@software-factory/supervisor-agent-sdk";
 import { GitHubRepoDocs, GitHubRepoHost, GitHubTracker } from "@software-factory/tracker-github";
 import { settingsFromEnv } from "./settings-from-env";
 import { brainMcpToken } from "./brain-mcp-token";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 // Composition root: the one Foreman for this process, shared by every route.
@@ -261,6 +262,8 @@ export function getForeman(): Foreman {
       ...(trackerFor !== undefined && { trackerFor }),
       repo,
       repoHost,
+      // A Target Repo typed as a folder path: only inside FACTORY_LOCAL_REPOS_ROOT; unset refuses every path.
+      localRepos: new GitLocalRepos({ root: process.env.FACTORY_LOCAL_REPOS_ROOT, home: homedir() }),
       secretStore: secretStore(),
       ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
       brainStore,

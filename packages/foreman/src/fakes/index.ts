@@ -1445,6 +1445,8 @@ export function createFakePorts(
     assistant?: ScriptedAssistant;
     evidenceStore?: InMemoryEvidenceStore;
     supervisor?: ScriptedSupervisor;
+    /** FACTORY_LOCAL_REPOS_ROOT for the fake folders; unset refuses every path. */
+    localReposRoot?: string;
   } = {},
 ): FakePorts {
   const repo = options.repo ?? new InMemoryRepo();
@@ -1457,7 +1459,7 @@ export function createFakePorts(
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost({ repo }),
-    localRepos: new InMemoryLocalRepos(),
+    localRepos: new InMemoryLocalRepos({ root: options.localReposRoot }),
     assistant: options.assistant ?? new ScriptedAssistant(),
     secretStore: new InMemorySecretStore(),
     evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),

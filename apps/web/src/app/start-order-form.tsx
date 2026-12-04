@@ -39,7 +39,7 @@ export function StartOrderForm() {
         <input
           value={targetRepo}
           onChange={(e) => setTargetRepo(e.target.value)}
-          placeholder="owner/name"
+          placeholder="owner/name or ~/path/to/repo"
           autoComplete="off"
         />
       </label>

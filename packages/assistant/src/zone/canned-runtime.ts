@@ -10,7 +10,7 @@ export const CANNED_TASK_COST: TaskCost = {
   estimatedUsd: 0.01,
 };
 
-/** "suggest an Order: <request> repo:<owner/name>" makes the canned Assistant suggest that Order. */
+/** "suggest an Order: <request> repo:<owner/name or folder path>" makes the canned Assistant suggest that Order. */
 const SUGGEST = /^\s*suggest an order:\s*/i;
 /** "send <who>: <text>" makes the canned Assistant propose sending it. */
 const SEND = /^\s*send\s+([^:]+):\s*([\s\S]*)$/i;

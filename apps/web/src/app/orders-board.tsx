@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usd } from "./cost-format";
 import { CostTotals } from "./cost-totals";
+import { TargetRepo } from "./target-repo";
 import { useForemanOrders } from "./use-foreman-orders";
 
 /** Renders the Orders the Foreman reports, newest first, each linking to its detail, with the Cost totals. */
@@ -35,7 +36,7 @@ export function OrdersBoard() {
                 <span className="order-meta">
                   <span className="phase">{order.phase}</span>
                   {order.hold && <span className="hold-badge">On hold</span>}
-                  <span>{order.targetRepo}</span>
+                  <TargetRepo order={order} />
                   <span title={`Cap ${usd(order.costCapUsd)}`}>{usd(order.cost.total.estimatedUsd)}</span>
                   <time dateTime={order.createdAt}>{new Date(order.createdAt).toLocaleString()}</time>
                 </span>

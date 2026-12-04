@@ -49,7 +49,7 @@ gh repo create <you>/sf-playground --private --add-readme
 make real                                       # checks the token and the image, then starts the UI
 ```
 
-Start an Order on `repo:<you>/sf-playground`. The first Order on a repo goes through Onboarding: approve its PR in `/inbox`. Every outbound step waits for you in `/inbox` (or Slack): the spec Gate, real credentials, Brain changes, and the merge Gate. Only your approval merges to main.
+Start an Order on `repo:<you>/sf-playground`, or on the path of its clone once `FACTORY_LOCAL_REPOS_ROOT` is set (see "Local repos"). The first Order on a repo goes through Onboarding: approve its PR in `/inbox`. Every outbound step waits for you in `/inbox` (or Slack): the spec Gate, real credentials, Brain changes, and the merge Gate. Only your approval merges to main.
 
 ### 3. Keep it running (optional)
 
@@ -165,6 +165,23 @@ The real Verifier's end-to-end test is off by default too (`SF_VERIFIER_E2E=1`).
 SF_VERIFIER_E2E=1 FACTORY_SANDBOX_IMAGE=sandcastle:factory CLAUDE_CODE_OAUTH_TOKEN=… \
   npx vitest run packages/agent-runner-sandcastle/src/verifier.e2e.test.ts
 ```
+
+### Local repos
+
+You can type a folder path as the Target Repo instead of `owner/name`: in the UI's Start an Order form, in Slack (`repo:~/PycharmProjects/turncall`), or in the Target Repo field of an Assistant Order suggestion. Set the one folder such paths may point into in the env file (`make env-file` writes a commented example):
+
+```sh
+FACTORY_LOCAL_REPOS_ROOT=~/PycharmProjects
+```
+
+The Foreman resolves the path when the Order starts, the same way for every Surface:
+
+- `~` means your home folder, and trailing slashes don't matter.
+- After `..` and symlinks are resolved, the folder must be inside `FACTORY_LOCAL_REPOS_ROOT` (not the root itself), and it must be the top folder of a git repo. A path that escapes the root through `..` or a symlink is refused.
+- The folder's `origin` remote names the repo. `git@github.com:owner/name.git`, `https://github.com/owner/name` and `https://github.com/owner/name.git` all resolve to `owner/name`, and from then on the Order is an ordinary GitHub Order on that repo, with pull requests, CI checks and Issues. The UI's board and Order page and the Order's Slack thread show the path and what it resolved to, e.g. `~/PycharmProjects/turncall → kobikis/turncall`.
+- A folder whose `origin` isn't on GitHub, or that has no `origin`, is refused for now: local-only repos aren't supported yet.
+
+Each case is refused with its own reason. While `FACTORY_LOCAL_REPOS_ROOT` is unset, every path is refused with a reason that names the setting. The Foreman only reads the folder (`git rev-parse` and `git remote get-url origin`) and never changes it. Work still happens in the factory's own clone of `owner/name` under `FACTORY_REPOS_DIR`.
 
 ### Onboarding
 
@@ -319,7 +336,7 @@ The UI server connects to Slack over Socket Mode (no public URL) when all three 
 - `SLACK_APP_TOKEN`: an app-level token (`xapp-…`) with `connections:write`.
 - `SLACK_FACTORY_CHANNEL`: the channel id where Orders started in the UI get their thread. Invite the bot to it.
 
-Subscribe the app to the `app_mention`, `message.channels`, `message.groups` and `message.im` bot events, and turn on Interactivity (Socket Mode delivers button clicks and modal submissions, so no request URL is needed). Then mention the bot with a request and `repo:owner/name` to start an Order, or say `status?`. In an Order's thread, reply without mentioning the bot to answer a grilling round, mention it with `cap $40` to set the Order's cap, or with `abandon` to abandon the Order. Mention the bot with `settings` to see the current Settings and a link to change them in the UI (`FACTORY_UI_URL`, e.g. `http://localhost:3000`, makes it a link). Editing Settings and the Brain browser are UI-only (ADR-0005). Approve or Reject the spec Gate with the buttons on its message. Mention the bot with `ask` and a question to give the Assistant a Task; it answers in that thread. Tasks asked in the UI stay out of Slack.
+Subscribe the app to the `app_mention`, `message.channels`, `message.groups` and `message.im` bot events, and turn on Interactivity (Socket Mode delivers button clicks and modal submissions, so no request URL is needed). Then mention the bot with a request and `repo:owner/name` (or a folder path such as `repo:~/PycharmProjects/turncall`, see "Local repos") to start an Order, or say `status?`. In an Order's thread, reply without mentioning the bot to answer a grilling round, mention it with `cap $40` to set the Order's cap, or with `abandon` to abandon the Order. Mention the bot with `settings` to see the current Settings and a link to change them in the UI (`FACTORY_UI_URL`, e.g. `http://localhost:3000`, makes it a link). Editing Settings and the Brain browser are UI-only (ADR-0005). Approve or Reject the spec Gate with the buttons on its message. Mention the bot with `ask` and a question to give the Assistant a Task; it answers in that thread. Tasks asked in the UI stay out of Slack.
 
 Which Slack message shows each open Inbox item is kept in `slack.json` beside the checkpoint in `FACTORY_DATA_DIR` (`canned-slack.json` with canned agents), so after a restart an item resolved on either Surface still updates its Slack message in place.
 

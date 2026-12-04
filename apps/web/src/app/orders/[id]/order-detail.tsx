@@ -7,6 +7,7 @@ import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
 import { usd } from "../../cost-format";
 import { ChecksList } from "../../checks-list";
+import { TargetRepo } from "../../target-repo";
 import { OrderCost } from "./order-cost";
 import { HoldoutResults } from "./holdout-results";
 import { RunDrillDown } from "./run-drill-down";
@@ -32,7 +33,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         <span className="phase" data-testid="order-phase">
           {order.phase}
         </span>
-        <span>{order.targetRepo}</span>
+        <TargetRepo order={order} />
         <span className="status">{status}</span>
       </p>
       <h2 id="conversation-heading">Conversation</h2>

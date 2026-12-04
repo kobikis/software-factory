@@ -62,6 +62,26 @@ test("an Order started by mentioning the factory in Slack appears on the UI boar
     .toEqual([expect.objectContaining({ channel: "CWORK", threadTs: ts, text: expect.stringContaining("Intake") })]);
 });
 
+test("an Order started in Slack from a local folder path shows what the path resolved to, in Slack and the UI", async ({
+  page,
+  request: api,
+}) => {
+  const request = `Add a dark mode toggle ${randomUUID()}`;
+  // FACTORY_LOCAL_REPOS_ROOT's `turncall` repo, whose origin is kobikis/turncall-e2e (playwright.config.ts).
+  const path = `${process.env.SF_E2E_LOCAL_REPOS_ROOT}/turncall`;
+  const { botUserId } = await fakeSlack(api);
+  await page.goto("/");
+  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  const ts = newTs();
+
+  await slackSends(api, { type: "app_mention", user: "UOWNER", text: `<@${botUserId}> ${request} repo:${path}`, channel: "CWORK", ts, event_ts: ts });
+
+  await expect(orderCard(page, request).getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
+  await expect
+    .poll(async () => (await fakeSlack(api)).messages.filter((message) => message.text.includes(request)))
+    .toEqual([expect.objectContaining({ threadTs: ts, text: expect.stringContaining(`\`${path}\` → \`kobikis/turncall-e2e\``) })]);
+});
+
 test("the same Order is started in the UI and followed from its Slack thread", async ({ page, request: api }) => {
   const request = `Fix the login redirect ${randomUUID()}`;
   await page.goto("/");

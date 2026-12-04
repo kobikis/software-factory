@@ -72,7 +72,7 @@ export interface OutboundAction {
 export interface OrderSuggestion {
   /** The request the Order would start with. */
   readonly request: string;
-  /** The Target Repo, as `owner/name`, when the Assistant can tell. */
+  /** The Target Repo, as `owner/name` or a local folder path, when the Assistant can tell. The Foreman resolves a path on approval. */
   readonly targetRepo?: string;
   /** Why the Assistant suggests it, such as the email it read. */
   readonly reason: string;

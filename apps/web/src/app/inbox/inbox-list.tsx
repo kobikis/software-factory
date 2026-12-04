@@ -347,7 +347,7 @@ function SuggestionDecision({ item }: { item: Extract<InboxItem, { kind: "OrderS
       </label>
       <label>
         Target Repo
-        <input value={targetRepo} onChange={(e) => setTargetRepo(e.target.value)} placeholder="owner/name" required />
+        <input value={targetRepo} onChange={(e) => setTargetRepo(e.target.value)} placeholder="owner/name or ~/path/to/repo" required />
       </label>
       <div className="abandon">
         <button type="submit" disabled={sending}>

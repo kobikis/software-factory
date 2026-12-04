@@ -35,8 +35,14 @@ export function unescapeMrkdwn(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
+/** The Order's Target Repo; when the owner typed a folder path, the path and what it resolved to. */
+function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "localPath">): string {
+  const repo = `\`${escapeMrkdwn(order.targetRepo)}\``;
+  return order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+}
+
 export function renderOrderStarted(order: OrderView): string {
-  return `Order started: *${escapeMrkdwn(order.request)}* on \`${escapeMrkdwn(order.targetRepo)}\`. Phase: ${order.phase}.`;
+  return `Order started: *${escapeMrkdwn(order.request)}* on ${targetRepoLabel(order)}. Phase: ${order.phase}.`;
 }
 
 export function renderStatus(status: FactoryStatus): string {
@@ -44,7 +50,7 @@ export function renderStatus(status: FactoryStatus): string {
   if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
   const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
     `*${phaseLabel(phase)}* (${orders.length})`,
-    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (\`${escapeMrkdwn(order.targetRepo)}\`)`),
+    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (${targetRepoLabel(order)})`),
   ]);
   return ["*Open Orders*", ...phases, inbox].join("\n");
 }
@@ -55,7 +61,7 @@ function phaseLabel(phase: OrderPhase): string {
 }
 
 export function renderRefusal(error: string): string {
-  return `Couldn't start that Order: ${escapeMrkdwn(error)}\nMention me with a request and \`repo:owner/name\`.`;
+  return `Couldn't start that Order: ${escapeMrkdwn(error)}\nMention me with a request and \`repo:owner/name\`, or a folder under FACTORY_LOCAL_REPOS_ROOT such as \`repo:~/path/to/repo\`.`;
 }
 
 export function renderAnswerRefusal(error: string): string {
@@ -463,7 +469,7 @@ export function rewriteModal(context: RejectContext, suggestion: { readonly requ
     close: { type: "plain_text", text: "Cancel" },
     blocks: [
       field(REWRITE_REQUEST, "Request", suggestion.request, true),
-      field(REWRITE_TARGET_REPO, "Target Repo (owner/name)", suggestion.targetRepo, false),
+      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo)", suggestion.targetRepo, false),
     ],
   };
 }

@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +18,16 @@ process.env.SF_E2E_BRAIN_PATH ??= join(mkdtempSync(join(tmpdir(), "sf-e2e-")), "
 process.env.SF_E2E_OWNER_TOKEN ??= randomBytes(32).toString("hex");
 process.env.SF_E2E_MCP_TOKEN ??= randomBytes(32).toString("hex");
 process.env.SF_E2E_STORAGE_STATE ??= join(mkdtempSync(join(tmpdir(), "sf-e2e-auth-")), "owner.json");
+// FACTORY_LOCAL_REPOS_ROOT: a temp folder with one git repo whose origin is on
+// GitHub (never fetched), so an Order can be started from a folder path.
+if (!process.env.SF_E2E_LOCAL_REPOS_ROOT) {
+  const root = join(mkdtempSync(join(tmpdir(), "sf-e2e-local-repos-")), "code");
+  const repo = join(root, "turncall");
+  mkdirSync(repo, { recursive: true });
+  execFileSync("git", ["init", "--quiet", repo]);
+  execFileSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:kobikis/turncall-e2e.git"]);
+  process.env.SF_E2E_LOCAL_REPOS_ROOT = root;
+}
 // Likewise the Assistant's private data, never the owner's.
 const ASSISTANT_DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-e2e-assistant-")), "assistant");
 // And the factory's checkpoint: each e2e run starts from nothing.
@@ -48,6 +59,7 @@ export default defineConfig({
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
       FACTORY_MCP_TOKEN: process.env.SF_E2E_MCP_TOKEN,
       FACTORY_BRAIN_PATH: process.env.SF_E2E_BRAIN_PATH,
+      FACTORY_LOCAL_REPOS_ROOT: process.env.SF_E2E_LOCAL_REPOS_ROOT,
       FACTORY_FAKE_NEW_REPOS: "kobikis/onboarding-e2e",
       // End-to-end tests need Runs to start whatever the time of day.
       FACTORY_CODING_HOURS: "off",
