@@ -34,6 +34,17 @@ export interface OrderView {
   readonly awaitingAnswer: boolean;
   /** Every Run started for this Order, oldest first. */
   readonly runs: readonly RunView[];
+  /** The spec the PM published to the tracker, once there is one. A rewritten spec replaces it. */
+  readonly spec?: SpecView;
+}
+
+/** A spec as published to the tracker. */
+export interface SpecView {
+  /** The tracker Ticket that holds the spec. */
+  readonly ticketId: string;
+  readonly title: string;
+  /** Markdown. */
+  readonly body: string;
 }
 
 /** A place where the owner talks to the factory. */

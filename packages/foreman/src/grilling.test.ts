@@ -165,9 +165,9 @@ describe("grilling", () => {
       phase: "Grilling",
       awaitingAnswer: false,
       conversation: [{ author: "PM", text: "That's everything I need." }],
-      runs: [{ id: "run-1", status: "Finished" }],
+      runs: [{ id: "run-1", status: "Finished" }, { id: "run-2" }],
     });
-    expect(events.slice(-2).map((event) => event.type)).toEqual(["MessagePosted", "RunFinished"]);
+    expect(events.slice(-3).map((event) => event.type)).toEqual(["MessagePosted", "RunFinished", "RunStarted"]);
   });
 
   it("tells the owner in the conversation when the PM Run fails", async () => {

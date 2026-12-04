@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type { AbandonOrder, Answer, CommandResult, ForemanCommand, LinkSlackThread, StartOrder } from "./commands.ts";
+import type {
+  AbandonOrder,
+  Answer,
+  CommandResult,
+  ForemanCommand,
+  LinkSlackThread,
+  ResolveInboxItem,
+  StartOrder,
+} from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
+import type { InboxItem, InboxResolution } from "./inbox.ts";
 import {
   ORDER_PHASES,
   type ConversationMessage,
@@ -8,6 +17,7 @@ import {
   type OrderView,
   type RunView,
   type SlackThread,
+  type SpecView,
   type Surface,
 } from "./orders.ts";
 import type { ForemanPorts, RunEvent } from "./ports/index.ts";
@@ -26,9 +36,66 @@ function isSurface(value: unknown): value is Surface {
   return value === "slack" || value === "ui";
 }
 
-/** The prompt that starts an Order's PM Run: grill-with-docs is user-invocable only, so it's sent as a slash command. */
-function grillingPrompt(order: OrderView): string {
-  return `/grill-with-docs ${order.request}`;
+/** The label that tells agents a published spec or Ticket is ready to work on. */
+export const READY_FOR_AGENT = "ready-for-agent";
+
+/**
+ * What a PM Run is for. Grilling and writing the spec are separate Runs, each
+ * started with its skill's slash command, since both skills are user-invocable only.
+ */
+type PmStep = "grilling" | "spec";
+
+/** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
+function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
+  const prompt = `/mattpocock-skills:grill-with-docs ${order.request}`;
+  if (!rejection) return prompt;
+  return [
+    prompt,
+    "",
+    "The owner rejected the spec written after the last grilling, saying:",
+    rejection.comment,
+    "",
+    "Keep grilling until the spec can be fixed. The rejected spec:",
+    rejection.spec.body,
+    "",
+    "The grilling so far:",
+    transcript(order),
+  ].join("\n");
+}
+
+/** The prompt that turns a finished grilling into a spec. The Foreman, not the agent, publishes it. */
+function specPrompt(order: OrderView): string {
+  return [
+    `/mattpocock-skills:to-spec ${order.request}`,
+    "",
+    "The grilling transcript:",
+    transcript(order),
+    "",
+    "Don't publish the spec yourself. End with the full spec in markdown as your final message, starting with a `# Title` line.",
+  ].join("\n");
+}
+
+/** The Order's conversation as plain text, oldest first. */
+function transcript(order: OrderView): string {
+  return order.conversation
+    .map((message) => {
+      const lines = [`${message.author}: ${message.text}`.trimEnd()];
+      for (const question of message.round?.questions ?? []) {
+        const recommended = question.recommendedAnswer === undefined ? "" : ` (recommended: ${question.recommendedAnswer})`;
+        lines.push(`  ${question.number}. ${question.question}${recommended}`);
+      }
+      return lines.join("\n");
+    })
+    .join("\n");
+}
+
+/** A spec's title is its first heading, or else the Order's request. */
+function specTitle(body: string, order: OrderView): string {
+  return /^#\s+(.+?)\s*$/m.exec(body)?.[1] ?? `Spec: ${order.request}`;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -42,6 +109,8 @@ export interface Foreman {
   orders(): readonly OrderView[];
   /** Open Orders by phase and the Inbox count, as the "status?" summary shows them. */
   status(): FactoryStatus;
+  /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
+  inbox(): readonly InboxItem[];
 }
 
 export function createForeman(ports: ForemanPorts): Foreman {
@@ -49,6 +118,10 @@ export function createForeman(ports: ForemanPorts): Foreman {
   const orders = new Map<string, OrderView>();
   /** Which Order each Run works for. */
   const runOrders = new Map<string, string>();
+  /** What each PM Run is for. */
+  const pmSteps = new Map<string, PmStep>();
+  /** Open Inbox items, oldest first. */
+  const inbox = new Map<string, InboxItem>();
   let queue: Promise<unknown> = Promise.resolve();
 
   /**
@@ -84,28 +157,83 @@ export function createForeman(ports: ForemanPorts): Foreman {
     return { ...order, runs: order.runs.map((run) => (run.id === runId ? { ...run, ...change } : run)) };
   }
 
-  async function startGrilling(created: OrderView): Promise<void> {
+  /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
+  async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt: grillingPrompt(created), orderId: created.id },
+        { role: "pm", prompt, orderId: order.id },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
-      // The Order stays in Intake; retry policy comes with the reconcile loop.
-      console.error("Foreman could not start the PM Run", error);
+      // Retry policy comes with the reconcile loop.
+      console.error("Foreman could not start a PM Run", error);
+      return undefined;
+    }
+    runOrders.set(runId, order.id);
+    pmSteps.set(runId, step);
+    const current = orders.get(order.id)!;
+    return save({ ...current, runs: [...current.runs, { id: runId, role: "pm", status: "Running" }] });
+  }
+
+  /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
+  async function startGrilling(order: OrderView, prompt: string): Promise<void> {
+    const started = await startPmRun(order, "grilling", prompt);
+    if (!started) return;
+    const grilling = save({ ...started, phase: "Grilling" });
+    const at = now();
+    await emit({ type: "OrderPhaseChanged", at, order: grilling });
+    await emit({ type: "RunStarted", at, order: grilling, runId: grilling.runs.at(-1)!.id });
+  }
+
+  /** Grilling is over: a PM Run writes the spec from its transcript. */
+  async function startSpec(order: OrderView): Promise<void> {
+    const started = await startPmRun(order, "spec", specPrompt(order));
+    if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
+  }
+
+  /** Publishes the spec to the tracker and stops the Order at the spec Gate. */
+  async function publishSpec(order: OrderView, body: string): Promise<void> {
+    const title = specTitle(body, order);
+    let ticketId: string;
+    try {
+      ({ id: ticketId } = await ports.tracker.createTicket({ title, body, labels: [READY_FOR_AGENT] }));
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't publish the spec to the tracker: ${errorText(error)}` });
       return;
     }
-    runOrders.set(runId, created.id);
-    const current = orders.get(created.id)!;
-    const order = save({
-      ...current,
-      phase: "Grilling",
-      runs: [...current.runs, { id: runId, role: "pm", status: "Running" }],
-    });
+    if (order.spec) await supersede(order.spec.ticketId, ticketId);
+
+    const spec: SpecView = { ticketId, title, body };
+    const atGate = save({ ...orders.get(order.id)!, phase: "SpecGate", spec });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: atGate });
+    await openInboxItem({ kind: "SpecGate", orderId: atGate.id, title: `Approve the spec: ${title}`, spec });
+  }
+
+  /** A rewritten spec replaces the rejected one on the tracker. */
+  async function supersede(oldTicketId: string, newTicketId: string): Promise<void> {
+    try {
+      await ports.tracker.comment(oldTicketId, `Superseded by #${newTicketId}.`);
+      await ports.tracker.closeTicket(oldTicketId);
+    } catch (error) {
+      console.error(`Foreman could not close the superseded spec ${oldTicketId}`, error);
+    }
+  }
+
+  async function openInboxItem(fields: Omit<InboxItem, "id" | "openedAt">): Promise<void> {
     const at = now();
-    await emit({ type: "OrderPhaseChanged", at, order });
-    await emit({ type: "RunStarted", at, order, runId });
+    const item: InboxItem = { id: randomUUID(), openedAt: at, ...fields };
+    inbox.set(item.id, item);
+    const order = orders.get(item.orderId);
+    await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
+  }
+
+  async function closeInboxItem(item: InboxItem, resolution: Omit<InboxResolution, "at">): Promise<void> {
+    const at = now();
+    inbox.delete(item.id);
+    const order = orders.get(item.orderId);
+    const resolved: InboxItem = { ...item, resolution: { ...resolution, at } };
+    await emit({ type: "InboxItemResolved", at, item: resolved, ...(order && { order }) });
   }
 
   /** Adds a message to the Order's conversation and tells every Surface. */
@@ -142,9 +270,17 @@ export function createForeman(ports: ForemanPorts): Foreman {
         return;
       }
       case "RunFinished": {
+        const summary = event.summary?.trim() ?? "";
         let finished = save(withRun(order, run.id, { status: "Finished" }));
-        if (event.summary?.trim()) finished = await post(finished, { author: "PM", text: event.summary.trim() });
+        if (pmSteps.get(run.id) === "spec") {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          if (summary === "") await post(finished, { author: "Factory", text: "The PM finished without writing a spec." });
+          else await publishSpec(finished, summary);
+          return;
+        }
+        if (summary !== "") finished = await post(finished, { author: "PM", text: summary });
         await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+        if (pmSteps.get(run.id) === "grilling") await startSpec(finished);
         return;
       }
       case "RunFailed":
@@ -195,7 +331,7 @@ export function createForeman(ports: ForemanPorts): Foreman {
       runs: [],
     });
     await emit({ type: "OrderCreated", at, order });
-    await startGrilling(order);
+    await startGrilling(order, grillingPrompt(order));
     return { ok: true, orderId: order.id };
   }
 
@@ -247,7 +383,42 @@ export function createForeman(ports: ForemanPorts): Foreman {
       runs: order.runs.map((run) => (active.includes(run) ? { ...run, status: "Stopped" } : run)),
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
+    for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
+      await closeInboxItem(item, { outcome: "Withdrawn", from: command.from });
+    }
     await post(abandoned, { author: "Factory", text: "Order abandoned.", from: command.from });
+    return { ok: true, orderId: order.id };
+  }
+
+  async function resolveInboxItem(command: ResolveInboxItem): Promise<CommandResult> {
+    if (!isSurface(command.from)) return { ok: false, error: "A decision must say which Surface it came from." };
+    if (command.decision !== "approve" && command.decision !== "reject") {
+      return { ok: false, error: "The decision must be approve or reject." };
+    }
+    const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
+    if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    if (command.decision === "reject" && comment === "") {
+      return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
+    }
+    const order = orders.get(item.orderId)!;
+
+    if (command.decision === "approve") {
+      await closeInboxItem(item, { outcome: "Approved", from: command.from });
+      const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
+      await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
+      return { ok: true, orderId: order.id };
+    }
+
+    await closeInboxItem(item, { outcome: "Rejected", from: command.from, comment });
+    try {
+      await ports.tracker.removeLabels(item.spec.ticketId, [READY_FOR_AGENT]);
+      await ports.tracker.comment(item.spec.ticketId, `Rejected at the spec Gate: ${comment}`);
+    } catch (error) {
+      console.error(`Foreman could not mark the spec ${item.spec.ticketId} rejected`, error);
+    }
+    const commented = await post(order, { author: "Owner", text: comment, from: command.from });
+    await startGrilling(commented, grillingPrompt(commented, { comment, spec: item.spec }));
     return { ok: true, orderId: order.id };
   }
 
@@ -281,6 +452,8 @@ export function createForeman(ports: ForemanPorts): Foreman {
             return answer(command as Answer);
           case "AbandonOrder":
             return abandonOrder(command as AbandonOrder);
+          case "ResolveInboxItem":
+            return resolveInboxItem(command as ResolveInboxItem);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -300,9 +473,11 @@ export function createForeman(ports: ForemanPorts): Foreman {
           phase,
           orders: open.filter((order) => order.phase === phase),
         })).filter((group) => group.orders.length > 0),
-        // The Inbox does not exist yet; nothing can be waiting on the owner.
-        inboxCount: 0,
+        inboxCount: inbox.size,
       };
+    },
+    inbox() {
+      return [...inbox.values()];
     },
   };
 }

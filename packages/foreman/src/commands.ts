@@ -1,10 +1,25 @@
+import type { InboxDecision } from "./inbox.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 
 /**
  * Commands are the only way a Surface asks the Foreman to do something.
  * Every Surface sends the same commands (ADR-0005).
  */
-export type ForemanCommand = StartOrder | LinkSlackThread | Answer | AbandonOrder;
+export type ForemanCommand = StartOrder | LinkSlackThread | Answer | AbandonOrder | ResolveInboxItem;
+
+/**
+ * The owner's decision on an open Inbox item. Approving the spec Gate moves the
+ * Order to Ticketing; rejecting it needs a comment and resumes grilling with it.
+ */
+export interface ResolveInboxItem {
+  readonly type: "ResolveInboxItem";
+  readonly itemId: string;
+  readonly decision: InboxDecision;
+  /** The owner's reason. Required to reject. */
+  readonly comment?: string;
+  /** The Surface the owner acted on. */
+  readonly from: Surface;
+}
 
 /** The owner's reply to the grilling round the Order is waiting on. It resumes the PM Run. */
 export interface Answer {

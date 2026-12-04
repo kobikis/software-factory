@@ -224,10 +224,22 @@ export const CANNED_GRILLING: readonly CannedRound[] = [
   },
 ];
 
+/** The spec the canned PM writes when a Run is started with to-spec. */
+export const CANNED_SPEC = [
+  "# Canned spec",
+  "",
+  "## What to build",
+  "What the owner asked for, as agreed during grilling.",
+  "",
+  "## Acceptance criteria",
+  "- [ ] An end-to-end test covers the main path",
+].join("\n");
+
 /**
  * A fake PM that grills on its own, for running the UI without a real agent:
- * each PM Run asks the canned rounds one by one, moving on whenever it is
- * resumed with a reply, then finishes. Other Roles' Runs are left to the script.
+ * each grilling PM Run asks the canned rounds one by one, moving on whenever it
+ * is resumed with a reply, then finishes; a PM Run started with to-spec
+ * finishes with the canned spec. Other Roles' Runs are left to the script.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
@@ -239,7 +251,9 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
-    if (request.role === "pm") this.#next(handle.runId);
+    if (request.role !== "pm") return handle;
+    if (request.prompt.startsWith("/mattpocock-skills:to-spec")) this.#later(handle.runId, () => this.finish(handle.runId, CANNED_SPEC));
+    else this.#next(handle.runId);
     return handle;
   }
   override async resumeRun(runId: string, reply: string): Promise<void> {
@@ -251,12 +265,16 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     const asked = this.#asked.get(runId) ?? 0;
     this.#asked.set(runId, asked + 1);
     const round = this.#rounds[asked];
+    this.#later(runId, () =>
+      round
+        ? this.ask(runId, round.questions, round.preamble)
+        : this.finish(runId, "That's everything I need to write the spec."),
+    );
+  }
+  #later(runId: string, speak: () => Promise<void>): void {
     setTimeout(() => {
       if (this.state(runId) !== "Running") return;
-      const spoken = round
-        ? this.ask(runId, round.questions, round.preamble)
-        : this.finish(runId, "That's everything I need to write the spec.");
-      spoken.catch((error: unknown) => console.error("Canned PM failed to speak", error));
+      speak().catch((error: unknown) => console.error("Canned PM failed to speak", error));
     }, 0);
   }
 }
