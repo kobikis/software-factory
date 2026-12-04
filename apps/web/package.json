@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@software-factory/agent-runner-sandcastle": "*",
+    "@software-factory/brain-git": "*",
     "@software-factory/foreman": "*",
     "@software-factory/repo-git": "*",
     "@software-factory/slack": "*",

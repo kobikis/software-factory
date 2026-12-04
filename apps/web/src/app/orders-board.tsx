@@ -14,6 +14,7 @@ export function OrdersBoard() {
         <Link href="/inbox" data-testid="inbox-link">
           Inbox ({inbox.length})
         </Link>
+        <Link href="/brain">Brain</Link>
         <span className="status" data-testid="board-status">
           {status}
         </span>

@@ -55,6 +55,11 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       {order.integrationBranch !== undefined && (
         <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />
       )}
+      {order.dossier && (
+        <p>
+          The Order&apos;s record in the Brain: <Link href={`/brain/${order.dossier}`}>Dossier</Link>
+        </p>
+      )}
       {order.phase === "SpecGate" && (
         <p data-testid="gate-notice">
           The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.

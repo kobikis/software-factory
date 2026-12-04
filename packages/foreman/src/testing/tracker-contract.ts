@@ -46,6 +46,7 @@ export function trackerContract(
         body: "As a user I want dark mode.",
         state: "open",
         blockedBy: [],
+        url: expect.stringMatching(/^[a-z]+:\/\/\S+$/),
       });
       expect([...created.labels].sort()).toEqual([scope, "frontend"].sort());
       expect(await tracker.getTicket(created.id)).toEqual(created);

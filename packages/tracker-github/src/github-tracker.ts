@@ -216,6 +216,7 @@ export class GitHubTracker implements Tracker {
         labels: issue.labels.map((label) => label.name),
         blockedBy,
         state: toState(issue.state),
+        url: issue.url,
       },
       blockerStates,
     };
