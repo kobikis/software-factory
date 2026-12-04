@@ -419,6 +419,7 @@ describe("Settings", () => {
         reviewer: "claude-sonnet-5-5",
         verifier: "claude-opus-5-5",
       },
+      codingHours: { days: [], start: "09:00", end: "19:00", timeZone: "UTC" },
     });
   });
 

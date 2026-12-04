@@ -1,12 +1,14 @@
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  defaultCodingHours,
   systemClock,
   type AgentRunner,
   type BrainStore,
   type Foreman,
   type Repo,
   type RepoHost,
+  type SettingsChange,
 } from "@software-factory/foreman";
 import {
   CannedGrillingAgentRunner,
@@ -73,6 +75,12 @@ function repoHost(): RepoHost {
   return host;
 }
 
+/** The env file's Settings, over Coding Hours of weekdays 09:00–19:00 in the host's time zone. */
+function startingSettings(): SettingsChange {
+  const fromEnv = settingsFromEnv(process.env);
+  return { ...fromEnv, codingHours: { ...defaultCodingHours(), ...fromEnv.codingHours } };
+}
+
 export function getForeman(): Foreman {
   holder.__softwareFactoryForeman ??= createForeman(
     {
@@ -83,7 +91,7 @@ export function getForeman(): Foreman {
       brainStore: getBrainStore(),
       clock: systemClock,
     },
-    { settings: settingsFromEnv(process.env) },
+    { settings: startingSettings() },
   );
   return holder.__softwareFactoryForeman;
 }

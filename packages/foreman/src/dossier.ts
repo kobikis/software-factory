@@ -1,5 +1,5 @@
 import { BRAIN_PATHS } from "./brain.ts";
-import type { InboxResolution } from "./inbox.ts";
+import type { OwnerResolution } from "./inbox.ts";
 import type { ConversationMessage, OrderView, SpecView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
 
@@ -26,7 +26,7 @@ export function repoPagePath(targetRepo: string): string {
  * The start of an Order's Dossier, written when its spec is approved: what was
  * asked, a link to the approved spec, and the grilling transcript verbatim.
  */
-export function startDossier(order: OrderView, spec: SpecView, approval: InboxResolution): BrainPage {
+export function startDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): BrainPage {
   const path = dossierPath(order);
   return {
     path,

@@ -6,8 +6,8 @@ import type { AgentQuestion, BrainProposal, RepoPullRequest } from "./ports/inde
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
  * So far: the spec Gate, agent Questions, a Target Repo's Onboarding, Brain
- * changes, cap pauses and Tickets that failed every attempt. Assistant
- * actions, plan-limit pauses and the merge Gate join as further members of the union.
+ * changes, cap pauses, Tickets that failed every attempt and plan-limit
+ * pauses. Assistant actions and the merge Gate join as further members of the union.
  */
 export type InboxItem =
   | SpecGateItem
@@ -16,7 +16,8 @@ export type InboxItem =
   | BrainChangeItem
   | OrderCapItem
   | MonthlyCeilingItem
-  | FailedTicketItem;
+  | FailedTicketItem
+  | PlanLimitItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -130,16 +131,37 @@ export interface MonthlyCeilingItem extends InboxItemBase {
   readonly ceilingUsd: number;
 }
 
+/**
+ * Claude's plan hit its usage limit, so the open Orders are paused until it
+ * resets, and then resume on their own. It belongs to no one Order. Approve
+ * resumes them now (say, after a plan upgrade); reject leaves them to wait for
+ * the reset and closes the item.
+ */
+export interface PlanLimitItem extends InboxItemBase {
+  readonly kind: "PlanLimit";
+  /** ISO-8601, when the paused Orders resume. */
+  readonly resetsAt: string;
+  /** False when the agent didn't say when the limit resets, so `resetsAt` is the factory's guess. */
+  readonly resetKnown: boolean;
+  /** What the agent reported, e.g. "You've hit your session limit · resets 3:45pm". */
+  readonly message: string;
+  /** The Orders the limit paused. */
+  readonly orderIds: readonly string[];
+}
+
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
   readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
-  /** The Surface the owner acted on. */
-  readonly from: Surface;
+  /** The Surface the owner acted on. None when the factory resolved the item itself, e.g. a plan limit that reset. */
+  readonly from?: Surface;
   /** The owner's reason on a rejection, their answer on a Question, or why the item was withdrawn. */
   readonly comment?: string;
 }
+
+/** A resolution the owner made on a Surface, such as a Gate approval. */
+export type OwnerResolution = InboxResolution & { readonly from: Surface };
 
 /** What the owner decides about an Inbox item. */
 export type InboxDecision = "approve" | "reject";
@@ -152,6 +174,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   OrderCap: { approve: "Continue", reject: "Stop" },
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
+  PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
 };
 
 /**

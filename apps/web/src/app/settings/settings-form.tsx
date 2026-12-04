@@ -1,7 +1,7 @@
 "use client";
 
-import type { ModelRole, Settings } from "@software-factory/foreman";
-import { MODEL_ROLES } from "@software-factory/foreman/client";
+import type { CodingHours, ModelRole, Settings, Weekday } from "@software-factory/foreman";
+import { MODEL_ROLES, WEEKDAYS } from "@software-factory/foreman/client";
 import { useEffect, useState, type FormEvent } from "react";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
@@ -13,6 +13,16 @@ const MODEL_LABELS: Record<ModelRole, string> = {
   verifier: "Verifier model",
 };
 
+const DAY_LABELS: Record<Weekday, string> = {
+  mon: "Mon",
+  tue: "Tue",
+  wed: "Wed",
+  thu: "Thu",
+  fri: "Fri",
+  sat: "Sat",
+  sun: "Sun",
+};
+
 /** What the form holds: every field as typed, so the Foreman, not the form, judges what is valid. */
 interface Draft {
   runBudgetUsd: string;
@@ -20,6 +30,7 @@ interface Draft {
   monthlyCeilingUsd: string;
   maxConcurrentRuns: string;
   models: Record<ModelRole, string>;
+  codingHours: { days: Weekday[]; start: string; end: string; timeZone: string };
 }
 
 function draftOf(settings: Settings): Draft {
@@ -29,25 +40,50 @@ function draftOf(settings: Settings): Draft {
     monthlyCeilingUsd: String(settings.monthlyCeilingUsd),
     maxConcurrentRuns: String(settings.maxConcurrentRuns),
     models: { ...settings.models },
+    codingHours: { ...settings.codingHours, days: [...settings.codingHours.days] },
   };
 }
 
-/** Edits the caps, the Run limit and the model per Role, starting from the Foreman's current Settings. */
+const AMOUNTS = ["runBudgetUsd", "orderCapUsd", "monthlyCeilingUsd", "maxConcurrentRuns"] as const;
+
+/**
+ * Only what the owner edited since the form was filled or last saved, so
+ * saving never undoes a change made meanwhile on another screen.
+ */
+function edits(base: Draft, draft: Draft): Record<string, unknown> {
+  const change: Record<string, unknown> = {};
+  for (const name of AMOUNTS) if (draft[name] !== base[name]) change[name] = Number(draft[name]);
+  const models = Object.fromEntries(MODEL_ROLES.filter((role) => draft.models[role] !== base.models[role]).map((role) => [role, draft.models[role]]));
+  if (Object.keys(models).length > 0) change.models = models;
+  const hours: Record<string, unknown> = {};
+  if (draft.codingHours.days.join() !== base.codingHours.days.join()) hours.days = draft.codingHours.days;
+  for (const name of ["start", "end", "timeZone"] as const) {
+    if (draft.codingHours[name] !== base.codingHours[name]) hours[name] = draft.codingHours[name];
+  }
+  if (Object.keys(hours).length > 0) change.codingHours = hours;
+  return change;
+}
+
+/** Edits the caps, the Run limit, the model per Role and Coding Hours, starting from the Foreman's current Settings. */
 export function SettingsForm() {
   const { settings, status } = useForemanOrders();
   const [draft, setDraft] = useState<Draft | undefined>(undefined);
+  const [base, setBase] = useState<Draft | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [sending, setSending] = useState(false);
 
   // The first Settings to arrive fill the form; later changes don't overwrite the owner's typing.
   useEffect(() => {
-    if (settings && !draft) setDraft(draftOf(settings));
+    if (settings && !draft) {
+      setDraft(draftOf(settings));
+      setBase(draftOf(settings));
+    }
   }, [settings, draft]);
 
   if (!draft) return <p className="status">{status === "Live" ? "No Settings." : "Loading…"}</p>;
 
-  function field(name: Exclude<keyof Draft, "models">, value: string) {
+  function field(name: Exclude<keyof Draft, "models" | "codingHours">, value: string) {
     setDraft((current) => current && { ...current, [name]: value });
     setSaved(false);
   }
@@ -57,25 +93,27 @@ export function SettingsForm() {
     setSaved(false);
   }
 
+  function hours(change: Partial<CodingHours>) {
+    setDraft((current) => current && { ...current, codingHours: { ...current.codingHours, ...change } as Draft["codingHours"] });
+    setSaved(false);
+  }
+
+  function day(weekday: Weekday, on: boolean) {
+    const days = draft!.codingHours.days.filter((candidate) => candidate !== weekday);
+    hours({ days: on ? WEEKDAYS.filter((candidate) => candidate === weekday || days.includes(candidate)) : days });
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft) return;
+    if (!draft || !base) return;
     setSending(true);
     setError(null);
     setSaved(false);
-    const result = await sendCommand({
-      type: "UpdateSettings",
-      settings: {
-        runBudgetUsd: Number(draft.runBudgetUsd),
-        orderCapUsd: Number(draft.orderCapUsd),
-        monthlyCeilingUsd: Number(draft.monthlyCeilingUsd),
-        maxConcurrentRuns: Number(draft.maxConcurrentRuns),
-        models: draft.models,
-      },
-      from: "ui",
-    });
-    if (result.ok) setSaved(true);
-    else setError(result.error);
+    const result = await sendCommand({ type: "UpdateSettings", settings: edits(base, draft), from: "ui" });
+    if (result.ok) {
+      setSaved(true);
+      setBase(draft);
+    } else setError(result.error);
     setSending(false);
   }
 
@@ -121,6 +159,34 @@ export function SettingsForm() {
             <input value={draft.models[role]} onChange={(e) => model(role, e.target.value)} autoComplete="off" />
           </label>
         ))}
+      </fieldset>
+      <fieldset>
+        <legend>Coding Hours</legend>
+        <p className="status">No new Run starts during Coding Hours; Runs already working finish.</p>
+        <div className="days" role="group" aria-label="Coding Hours days">
+          {WEEKDAYS.map((weekday) => (
+            <label key={weekday}>
+              <input
+                type="checkbox"
+                checked={draft.codingHours.days.includes(weekday)}
+                onChange={(e) => day(weekday, e.target.checked)}
+              />
+              {DAY_LABELS[weekday]}
+            </label>
+          ))}
+        </div>
+        <label>
+          From
+          <input type="time" value={draft.codingHours.start} onChange={(e) => hours({ start: e.target.value })} />
+        </label>
+        <label>
+          Until
+          <input type="time" value={draft.codingHours.end} onChange={(e) => hours({ end: e.target.value })} />
+        </label>
+        <label>
+          Time zone
+          <input value={draft.codingHours.timeZone} onChange={(e) => hours({ timeZone: e.target.value })} autoComplete="off" />
+        </label>
       </fieldset>
       {error && <p role="alert">{error}</p>}
       {saved && <p role="status">Settings saved.</p>}

@@ -65,10 +65,22 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         </p>
       )}
       <OrderCost order={order} />
-      {open && order.hold && (
+      {open && order.hold?.reason === "OrderCap" && (
         <p className="on-hold" data-testid="order-hold">
           On hold: it reached its {usd(order.costCapUsd)} cap. It starts no new Runs until you continue or stop it in the{" "}
           <Link href="/inbox">Inbox</Link>, or raise its cap.
+        </p>
+      )}
+      {open && order.hold?.reason === "PlanLimit" && (
+        <p className="on-hold" data-testid="order-hold">
+          On hold: Claude&apos;s plan limit was reached. It starts no new Runs until the limit resets
+          {order.hold.until !== undefined && (
+            <>
+              {" "}
+              at <time dateTime={order.hold.until}>{new Date(order.hold.until).toLocaleString()}</time>
+            </>
+          )}
+          , then resumes on its own.
         </p>
       )}
       {order.phase === "SpecGate" && (

@@ -16,6 +16,7 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   OrderCap: "Order cap",
   MonthlyCeiling: "Monthly ceiling",
   FailedTicket: "Failed Ticket",
+  PlanLimit: "Plan limit",
 };
 
 const PROPOSAL_LABELS = { decision: "New decision", preference: "Preference change", lesson: "Lesson" } as const;
@@ -103,6 +104,17 @@ function Detail({ item }: { item: InboxItem }) {
             ))}
           </ol>
         </div>
+      );
+    case "PlanLimit":
+      return (
+        <p>
+          <em>{item.message}</em> The paused Orders resume on their own at{" "}
+          <time dateTime={item.resetsAt} data-testid="plan-limit-reset">
+            {new Date(item.resetsAt).toLocaleString()}
+          </time>
+          {item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at
+          once; Keep waiting leaves them until then.
+        </p>
       );
     case "FailedTicket":
       return (

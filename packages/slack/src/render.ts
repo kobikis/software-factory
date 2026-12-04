@@ -125,6 +125,7 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderCap":
     case "MonthlyCeiling":
     case "FailedTicket":
+    case "PlanLimit":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -150,6 +151,8 @@ function inboxDetail(item: InboxItem): string {
       return `Spent ${dollars(item.spentUsd)} of its ${dollars(item.capUsd)} cap. Continue raises the cap; Stop abandons the Order.`;
     case "MonthlyCeiling":
       return `Spent ${dollars(item.spentUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
+    case "PlanLimit":
+      return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at once; Keep waiting leaves them until then.`;
     case "Question": {
       const lines = [
         ...(item.preamble === undefined ? [] : [escapeMrkdwn(item.preamble)]),
@@ -213,10 +216,11 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   OrderCap: { Approved: "Continued", Rejected: "Stopped" },
   MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
+  PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
 };
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment }: InboxResolution): string {
-  const via = `via ${SURFACE_LABELS[from]}`;
+  const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;
   switch (outcome) {
     case "Approved":
       return `*${kind === "Question" ? "Approved" : OUTCOME_WORDS[kind].Approved}* ${via}.`;
