@@ -4,6 +4,7 @@ import type { CreateRepoItem } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { RepoHost } from "./ports/index.ts";
 import { isLocalRepo } from "./target-repos.ts";
+import { errorText } from "./text.ts";
 
 /** What creating missing Target Repos needs from the Foreman it runs in. */
 export interface CreateRepoHost extends Pick<ForemanContext, "now" | "post" | "openInboxItem" | "closeInboxItem"> {
@@ -49,7 +50,7 @@ export function createRepoCreation(host: CreateRepoHost) {
           };
         }
       } catch (error) {
-        return { ok: false, error: `Couldn't check ${targetRepo} on GitHub: ${error instanceof Error ? error.message : String(error)}` };
+        return { ok: false, error: `Couldn't check ${targetRepo} on GitHub: ${errorText(error)}` };
       }
       return { ok: true, missing: true };
     },
@@ -84,7 +85,7 @@ export function createRepoCreation(host: CreateRepoHost) {
         await host.repoHost.createRepo({ targetRepo: item.targetRepo, description: oneLine(order.request) });
       } catch (error) {
         // The item stays open: the owner can try again, or cancel.
-        return { ok: false, error: `Couldn't create ${item.targetRepo}: ${error instanceof Error ? error.message : String(error)}` };
+        return { ok: false, error: `Couldn't create ${item.targetRepo}: ${errorText(error)}` };
       }
       await host.closeInboxItem(item, { outcome: "Approved", from: command.from });
       const created = await host.post(order, {

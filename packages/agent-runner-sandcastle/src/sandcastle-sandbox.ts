@@ -15,7 +15,7 @@ import {
   type SandboxProvider,
 } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
-import { EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR } from "@software-factory/foreman";
+import { errorText, EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR } from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import {
   SandboxRefused,
@@ -217,7 +217,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
           cwd,
         });
       } catch (error) {
-        throw new SandboxSetupFailed(`The command failed during sandbox setup: ${messageOf(error)}`, { cause: error });
+        throw new SandboxSetupFailed(`The command failed during sandbox setup: ${errorText(error)}`, { cause: error });
       }
       try {
         const limit = Math.max(1, Math.round(command.timeoutSeconds));
@@ -312,7 +312,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       });
     } catch (error) {
       if (agentStarted || invocation.signal.aborted) throw error;
-      throw new SandboxSetupFailed(`The Run failed during sandbox setup, before its agent started: ${messageOf(error)}`, { cause: error });
+      throw new SandboxSetupFailed(`The Run failed during sandbox setup, before its agent started: ${errorText(error)}`, { cause: error });
     } finally {
       lock.release();
     }
@@ -450,11 +450,6 @@ function startingAgent(agent: AgentProvider, started: () => void): AgentProvider
   };
 }
 
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "object" && error !== null && "message" in error) return String(error.message);
-  return String(error);
-}
 
 /** Claude Code's `--mcp-config` for the Brain's read-only MCP server, over HTTP. */
 function brainMcpConfig(url: string, token: string | undefined): string {

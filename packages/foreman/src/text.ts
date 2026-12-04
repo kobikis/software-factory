@@ -28,9 +28,11 @@ export function tokenBreakdown(cost: Cost): string {
   ].join(", ");
 }
 
-/** What went wrong, for a message: an Error's message, or the thrown value itself. */
+/** What went wrong, for a message: an Error's (or an error-like object's) message, or the thrown value itself. */
 export function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null && "message" in error) return String(error.message);
+  return String(error);
 }
 
 /** "1 Ticket", "3 Tickets". */

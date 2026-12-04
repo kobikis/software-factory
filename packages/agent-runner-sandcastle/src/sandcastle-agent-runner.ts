@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   CREDENTIALS_ROLE,
+  errorText,
   MAX_FINISH_CHECK_CONTINUATIONS,
   plural,
   pathMatchesAny,
@@ -291,7 +292,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         if (ran.timedOut === true) return { outcome: "failed", ...output, timedOut: true };
         return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output };
       } catch (error) {
-        const failed = { outcome: "failed", error: error instanceof Error ? error.message : String(error) } as const;
+        const failed = { outcome: "failed", error: errorText(error) } as const;
         return error instanceof SandboxSetupFailed ? { ...failed, setup: true } : failed;
       }
     };
@@ -406,9 +407,9 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
 
     if (failure !== undefined || transcript.result?.isError) {
-      const errorText = failure === undefined ? "" : messageOf(failure);
-      const planLimit = transcript.planLimit(errorText);
-      const reason = planLimit?.message ?? (errorText || transcript.finalText.trim() || "Claude Code reported an error.");
+      const failureText = failure === undefined ? "" : errorText(failure);
+      const planLimit = transcript.planLimit(failureText);
+      const reason = planLimit?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }) });
       return;
     }
@@ -575,12 +576,6 @@ function branchFor(request: RunRequest, runId: string): string {
 /** The plugin's name as Claude Code lists it, with or without its marketplace. */
 function isSkillsPlugin(name: string): boolean {
   return name === SKILLS_PLUGIN || name.startsWith(`${SKILLS_PLUGIN}@`);
-}
-
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "object" && error !== null && "message" in error) return String(error.message);
-  return String(error);
 }
 
 /** Why an Implementer's attempt fails when its turn ends with the finish check still failing. */
