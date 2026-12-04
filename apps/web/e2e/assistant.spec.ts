@@ -29,7 +29,7 @@ test("the owner gives the Assistant a Task in the UI chat and reads its answer a
   const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
   await expect(task).toContainText("via UI");
   await expect(task).toContainText(`Canned research on "${request}"`);
-  await expect(task).toContainText("$0.01");
+  await expect(task).toContainText("$0.01 · 1.2k tokens");
   await expect(page.getByLabel("Ask the Assistant")).toHaveValue("");
 
   // Its Cost counts in the Assistant's totals, apart from the factory's.
@@ -61,5 +61,5 @@ test("an Assistant Task asked in Slack is answered in its thread and shows in th
   await expect(task).toContainText(`Canned research on "${request}"`);
   await expect
     .poll(async () => (await fakeSlack(api)).messages.filter((message) => message.threadTs === ts).map((message) => message.text))
-    .toEqual(["Asked the Assistant. It's working on it.", `*Assistant:* Canned research on "${request}": the canned Assistant looks nothing up. Set ASSISTANT_RUNTIME=agent-sdk for real research.\n_Cost: $0.01_`]);
+    .toEqual(["Asked the Assistant. It's working on it.", `*Assistant:* Canned research on "${request}": the canned Assistant looks nothing up. Set ASSISTANT_RUNTIME=agent-sdk for real research.\n_Cost: $0.01 · 1.2k tokens_`]);
 });

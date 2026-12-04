@@ -4,6 +4,8 @@ import {
   type AssistantTaskView,
   INBOX_DECISION_LABELS,
   rejectionNeedsComment,
+  tokenCount,
+  usd,
   type ConversationMessage,
   type FactoryStatus,
   type DecisionItemKind,
@@ -70,7 +72,7 @@ export function renderAssistantRefusal(error: string): string {
 export function renderAssistantTaskEnded(task: AssistantTaskView): string {
   if (task.status === "Failed") return `The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`;
   const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
-  return task.cost ? `${answer}\n_Cost: $${task.cost.estimatedUsd.toFixed(2)}_` : answer;
+  return task.cost ? `${answer}\n_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_` : answer;
 }
 
 /** The Assistant's digest or urgent news, as it reads in the factory channel. */

@@ -74,7 +74,7 @@ describe("Assistant Tasks in Slack", () => {
         expect.objectContaining({
           channel: "CWORK",
           threadTs: payload.event.ts,
-          text: "*Assistant:* Node 26 ships &lt;Temporal&gt;.\n_Cost: $0.12_",
+          text: "*Assistant:* Node 26 ships &lt;Temporal&gt;.\n_Cost: $0.12 · 1.5k tokens_",
         }),
       ]),
     );

@@ -3,7 +3,7 @@
 import type { AssistantApprovalView, AssistantTaskView, Surface } from "@software-factory/foreman";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
-import { usd } from "../cost-format";
+import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
 
@@ -68,7 +68,12 @@ function AssistantTask({ task }: { task: AssistantTaskView }) {
       <span className="message-meta">
         <strong>Assistant</strong>
         {task.status === "Working" && <span> · working…</span>}
-        {task.cost && <span title="Estimated Cost"> · {usd(task.cost.estimatedUsd)}</span>}
+        {task.cost && (
+          <span title={`Estimated Cost; ${tokenBreakdown(task.cost)}`}>
+            {" "}
+            · {usd(task.cost.estimatedUsd)} · {tokens(task.cost)}
+          </span>
+        )}
       </span>
       {task.result !== undefined && <p className="assistant-result">{task.result}</p>}
       {task.failure !== undefined && <p role="status">Couldn&apos;t do that: {task.failure}</p>}
