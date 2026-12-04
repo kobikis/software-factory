@@ -67,9 +67,8 @@ function MenuContent({ close, confirm }: { close: () => void; confirm: (toggle: 
     pathname: window.location.pathname,
     item: new URLSearchParams(window.location.search).get("item"),
   }));
-  const [now] = useState(() => new Date());
   const { current, next } = menuInboxItems(inbox, at);
-  const toggle = settings && newRunsToggle(settings, now);
+  const toggle = settings && newRunsToggle(settings);
 
   // Once a row has run, focus is the row's to place (a dialog it opened, a decision it focused), not the menu's to give back.
   const ran = useRef(false);
@@ -138,7 +137,7 @@ function MenuContent({ close, confirm }: { close: () => void; confirm: (toggle: 
                 value={toggle.label}
                 icon={toggle.action === "pause" ? Pause : Play}
                 hint={toggle.hint}
-                keywords={["Coding Hours"]}
+                keywords={["pause", "resume", "stop"]}
                 onSelect={run(() => confirm(toggle))}
               >
                 {toggle.label}
@@ -283,7 +282,7 @@ function Row({
   );
 }
 
-/** Asks before pausing or resuming new Runs, saying how Coding Hours change; only then sends UpdateSettings. */
+/** Asks before pausing or resuming new Runs, saying what that does; only then sends UpdateSettings. */
 function ConfirmNewRuns({ toggle, onClose }: { toggle: NewRunsToggle | undefined; onClose: () => void }) {
   const [sending, setSending] = useState(false);
   async function confirm() {
@@ -291,7 +290,7 @@ function ConfirmNewRuns({ toggle, onClose }: { toggle: NewRunsToggle | undefined
     setSending(true);
     const result = await sendCommand({
       type: "UpdateSettings",
-      settings: { codingHours: toggle.codingHours },
+      settings: toggle.change,
       from: "ui",
     });
     setSending(false);

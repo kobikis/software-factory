@@ -136,7 +136,7 @@ test("the menu goes to the next Inbox item", async ({ page }) => {
   await expect(selectedItem(page).getByRole("heading", { level: 2 })).toBeVisible();
 });
 
-test("pausing new Runs asks first, and sends Coding Hours through UpdateSettings only once confirmed", async ({ page }) => {
+test("pausing new Runs asks first, and sends the pause through UpdateSettings only once confirmed, leaving Coding Hours alone", async ({ page }) => {
   const sent: unknown[] = [];
   // The e2e Foreman is shared: the confirmed command is caught here, never sent.
   await page.route("/api/commands", async (route) => {
@@ -154,7 +154,7 @@ test("pausing new Runs asks first, and sends Coding Hours through UpdateSettings
   };
 
   let confirm = await openPause();
-  await expect(confirm).toContainText("No new Run starts until you resume them");
+  await expect(confirm).toContainText("No new Run starts until you resume them, whatever the Coding Hours");
   await confirm.getByRole("button", { name: "Not now" }).click();
   await expect(confirm).toHaveCount(0);
   expect(sent).toEqual([]);
@@ -162,20 +162,7 @@ test("pausing new Runs asks first, and sends Coding Hours through UpdateSettings
   confirm = await openPause();
   await confirm.getByRole("button", { name: "Pause new Runs" }).click();
   await expect(confirm).toHaveCount(0);
-  expect(sent).toEqual([
-    {
-      type: "UpdateSettings",
-      settings: {
-        codingHours: {
-          days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
-          start: "00:00",
-          end: "23:59",
-          timeZone: expect.any(String),
-        },
-      },
-      from: "ui",
-    },
-  ]);
+  expect(sent).toEqual([{ type: "UpdateSettings", settings: { newRunsPaused: true }, from: "ui" }]);
 });
 
 test("the menu switches the theme", async ({ page }) => {

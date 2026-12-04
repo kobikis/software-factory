@@ -29,6 +29,11 @@ export interface Settings {
   readonly models: Readonly<Record<ModelRole, string>>;
   /** When no new Run starts, so the owner's own work keeps its share of the plan. */
   readonly codingHours: CodingHours;
+  /**
+   * The owner paused new Runs (the command menu's Pause, or Slack): none starts,
+   * whatever the Coding Hours, until they resume them. Runs already working finish.
+   */
+  readonly newRunsPaused: boolean;
   /** Whether the Supervisor watches working Runs, and when it acts. */
   readonly supervisor: SupervisorSettings;
 }
@@ -50,6 +55,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   // The Foreman on its own keeps none; the factory's server starts with weekdays 09:00–19:00 (`defaultCodingHours()`).
   codingHours: NO_CODING_HOURS,
+  newRunsPaused: false,
   supervisor: DEFAULT_SUPERVISOR_SETTINGS,
 };
 
@@ -75,7 +81,7 @@ export interface SupervisorSettingsChange {
  */
 export function applySettings(current: Settings, change: unknown): { settings: Settings } | { error: string } {
   if (typeof change !== "object" || change === null) return { error: "Settings must be an object." };
-  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours, supervisor } =
+  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours, newRunsPaused, supervisor } =
     change as Record<
     string,
     unknown
@@ -93,6 +99,7 @@ export function applySettings(current: Settings, change: unknown): { settings: S
   if (maxOpenOrdersPerRepo !== undefined && !(Number.isInteger(maxOpenOrdersPerRepo) && (maxOpenOrdersPerRepo as number) > 0)) {
     return { error: "The open-Order limit per Target Repo must be a positive whole number." };
   }
+  if (newRunsPaused !== undefined && typeof newRunsPaused !== "boolean") return { error: "New Runs are either paused or not." };
   const nextModels: Record<ModelRole, string> = { ...current.models };
   if (models !== undefined) {
     if (typeof models !== "object" || models === null) return { error: "Models must map Roles to model ids." };
@@ -121,6 +128,7 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       maxOpenOrdersPerRepo: (maxOpenOrdersPerRepo as number | undefined) ?? current.maxOpenOrdersPerRepo,
       models: nextModels,
       codingHours: nextCodingHours,
+      newRunsPaused: (newRunsPaused as boolean | undefined) ?? current.newRunsPaused,
       supervisor: nextSupervisor.supervisor,
     },
   };

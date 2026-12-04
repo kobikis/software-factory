@@ -4,6 +4,7 @@ import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
+import type { NewRunsStatus } from "./factory-summary.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -384,6 +385,8 @@ export interface FactoryStatus {
   readonly openOrdersByPhase: readonly { readonly phase: OrderPhase; readonly orders: readonly OrderView[] }[];
   /** How many items are in the Inbox. */
   readonly inboxCount: number;
+  /** Whether new Runs may start factory-wide, and what holds them if not: newRunsStatus. */
+  readonly newRuns: NewRunsStatus;
 }
 
 /** A Slack thread: the channel and the `ts` of the thread's first message. */

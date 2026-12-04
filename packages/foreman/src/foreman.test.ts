@@ -141,7 +141,7 @@ describe("the factory's status", () => {
   it("is empty before any Order starts", () => {
     const { foreman } = startedForeman();
 
-    expect(foreman.status()).toEqual({ openOrdersByPhase: [], inboxCount: 0 });
+    expect(foreman.status()).toEqual({ openOrdersByPhase: [], inboxCount: 0, newRuns: { state: "Open", text: "Runs may start" } });
   });
 
   it("groups open Orders by phase, oldest first, with the Inbox count", async () => {
@@ -161,6 +161,7 @@ describe("the factory's status", () => {
         },
       ],
       inboxCount: 0,
+      newRuns: { state: "Open", text: "Runs may start" },
     });
   });
 });

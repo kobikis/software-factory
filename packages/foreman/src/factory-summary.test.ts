@@ -94,7 +94,18 @@ describe("whether new Runs may start", () => {
     expect(newRunsStatus({ settings: settings(), orders: [capped], costs: costs(1), now: FRIDAY_NIGHT_UTC }).state).toBe("Open");
   });
 
-  it("says new Runs are paused at the monthly ceiling, before anything else", () => {
+  it("says new Runs are paused when the owner paused them, before anything else", () => {
+    const held = order({ hold: { reason: "PlanLimit", since: "2026-12-04T11:00:00.000Z", until: "2026-12-04T15:45:00.000Z" } });
+    const status = newRunsStatus({
+      settings: settings({ newRunsPaused: true, codingHours: defaultCodingHours("UTC") }),
+      orders: [held],
+      costs: costs(400, 0, true),
+      now: FRIDAY_NOON_UTC,
+    });
+    expect(status).toEqual({ state: "Paused", text: "Paused until you resume" });
+  });
+
+  it("says new Runs are paused at the monthly ceiling, before a plan limit or Coding Hours", () => {
     const held = order({ hold: { reason: "PlanLimit", since: "2026-12-04T11:00:00.000Z", until: "2026-12-04T15:45:00.000Z" } });
     const status = newRunsStatus({ settings: settings(), orders: [held], costs: costs(400, 0, true), now: FRIDAY_NOON_UTC });
     expect(status).toEqual({ state: "Ceiling", text: "Paused at the monthly ceiling" });
@@ -119,36 +130,26 @@ describe("the Target Repos", () => {
   });
 });
 
-describe("pausing and resuming new Runs, through Coding Hours", () => {
-  it("offers a pause outside Coding Hours: Coding Hours every day, all day, replacing the owner's", () => {
-    const toggle = newRunsToggle(settings({ codingHours: defaultCodingHours("Asia/Jerusalem") }), FRIDAY_NIGHT_UTC);
+describe("pausing and resuming new Runs", () => {
+  it("offers a pause while new Runs aren't paused, which sets newRunsPaused and leaves Coding Hours alone", () => {
+    const toggle = newRunsToggle(settings({ codingHours: defaultCodingHours("UTC") }));
     expect(toggle).toEqual({
       action: "pause",
       label: "Pause new Runs",
       hint: "until you resume them",
-      confirmation:
-        "No new Run starts until you resume them; Runs already working finish. This sets Coding Hours to every day, 00:00–23:59, replacing Mon, Tue, Wed, Thu, Fri 09:00–19:00.",
-      codingHours: { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], start: "00:00", end: "23:59", timeZone: "Asia/Jerusalem" },
+      confirmation: "No new Run starts until you resume them, whatever the Coding Hours; Runs already working finish.",
+      change: { newRunsPaused: true },
     });
   });
 
-  it("says when there were no Coding Hours to replace", () => {
-    const toggle = newRunsToggle(settings({ codingHours: NO_CODING_HOURS }), FRIDAY_NOON_UTC);
-    expect(toggle.action).toBe("pause");
-    expect(toggle.confirmation).toBe(
-      "No new Run starts until you resume them; Runs already working finish. This sets Coding Hours to every day, 00:00–23:59; there are none now.",
-    );
-    expect(toggle.codingHours.timeZone).toBe("UTC");
-  });
-
-  it("offers a resume inside Coding Hours: Coding Hours off, keeping their times", () => {
-    const toggle = newRunsToggle(settings({ codingHours: defaultCodingHours("UTC") }), FRIDAY_NOON_UTC);
+  it("offers a resume while they are paused, which clears it", () => {
+    const toggle = newRunsToggle(settings({ newRunsPaused: true }));
     expect(toggle).toEqual({
       action: "resume",
       label: "Resume new Runs",
-      hint: "Coding Hours until 19:00",
-      confirmation: "New Runs may start again now. This turns Coding Hours off (they were Mon, Tue, Wed, Thu, Fri 09:00–19:00); set them again in Settings.",
-      codingHours: { days: [], start: "09:00", end: "19:00", timeZone: "UTC" },
+      hint: "paused by you",
+      confirmation: "New Runs may start again, as the monthly ceiling, plan limit and Coding Hours allow.",
+      change: { newRunsPaused: false },
     });
   });
 });

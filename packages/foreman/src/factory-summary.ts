@@ -1,4 +1,4 @@
-import { codingHoursEnd, WEEKDAYS, type CodingHours } from "./coding-hours.ts";
+import { codingHoursEnd } from "./coding-hours.ts";
 import type { CostReport } from "./costs.ts";
 import { isOpenOrder } from "./order-summary.ts";
 import type { OrderView } from "./orders.ts";
@@ -40,11 +40,11 @@ export function workingRunCount(orders: readonly OrderView[]): number {
 
 /**
  * Whether new Runs may start factory-wide, and if not, what holds them, most
- * pressing first: the monthly ceiling (only the owner lifts it), a plan limit,
- * then Coding Hours. An Order's own cap holds only that Order, so it isn't here.
+ * pressing first: the owner's own pause, the monthly ceiling (only the owner
+ * lifts either), a plan limit, then Coding Hours. An Order's own cap holds only that Order, so it isn't here.
  */
 export interface NewRunsStatus {
-  readonly state: "Open" | "Ceiling" | "PlanLimit" | "CodingHours";
+  readonly state: "Open" | "Paused" | "Ceiling" | "PlanLimit" | "CodingHours";
   /** "Coding Hours until 19:00" */
   readonly text: string;
 }
@@ -61,6 +61,7 @@ export function newRunsStatus({
   readonly now: Date;
 }): NewRunsStatus {
   const timeZone = settings.codingHours.timeZone;
+  if (settings.newRunsPaused) return { state: "Paused", text: "Paused until you resume" };
   if (costs.newRunsPaused) return { state: "Ceiling", text: "Paused at the monthly ceiling" };
   // Any Order a plan limit holds, a Retro's too: only an Order that still runs things is ever held.
   const planLimit = orders.find((order) => order.hold?.reason === "PlanLimit" && order.hold.until)?.hold?.until;
@@ -71,11 +72,10 @@ export function newRunsStatus({
 }
 
 /**
- * The command menu's one switch for new Runs, which works through Coding
- * Hours (the factory's only owner-set hold on new Runs): outside them it
- * offers a pause, which sets Coding Hours to every day, all day; inside them
- * it offers a resume, which turns them off. Either replaces the owner's Coding
- * Hours, so the confirmation says what they were.
+ * The one switch for new Runs (the command menu's Pause and Resume): it sets
+ * the owner's pause, Settings' newRunsPaused, through UpdateSettings, and
+ * never touches Coding Hours. Pausing holds every new Run until the owner
+ * resumes; resuming lets them start as the other holds allow.
  */
 export interface NewRunsToggle {
   readonly action: "pause" | "resume";
@@ -84,37 +84,27 @@ export interface NewRunsToggle {
   readonly hint: string;
   /** What the owner confirms, before anything changes. */
   readonly confirmation: string;
-  /** The Coding Hours to send with UpdateSettings. */
-  readonly codingHours: CodingHours;
+  /** The Settings change to send with UpdateSettings. */
+  readonly change: { readonly newRunsPaused: boolean };
 }
 
-const ALL_DAY = { start: "00:00", end: "23:59" } as const;
-
-export function newRunsToggle(settings: Settings, now: Date): NewRunsToggle {
-  const current = settings.codingHours;
-  if (codingHoursEnd(current, now)) {
+export function newRunsToggle(settings: Settings): NewRunsToggle {
+  if (settings.newRunsPaused) {
     return {
       action: "resume",
       label: "Resume new Runs",
-      hint: `Coding Hours until ${current.end}`,
-      confirmation: `New Runs may start again now. This turns Coding Hours off (they were ${describeCodingHours(current)}); set them again in Settings.`,
-      codingHours: { ...current, days: [] },
+      hint: "paused by you",
+      confirmation: "New Runs may start again, as the monthly ceiling, plan limit and Coding Hours allow.",
+      change: { newRunsPaused: false },
     };
   }
-  const replacing = current.days.length === 0 ? "; there are none now" : `, replacing ${describeCodingHours(current)}`;
   return {
     action: "pause",
     label: "Pause new Runs",
     hint: "until you resume them",
-    confirmation: `No new Run starts until you resume them; Runs already working finish. This sets Coding Hours to every day, ${ALL_DAY.start}–${ALL_DAY.end}${replacing}.`,
-    codingHours: { days: [...WEEKDAYS], ...ALL_DAY, timeZone: current.timeZone },
+    confirmation: "No new Run starts until you resume them, whatever the Coding Hours; Runs already working finish.",
+    change: { newRunsPaused: true },
   };
-}
-
-/** "Mon, Tue 09:00–19:00" */
-function describeCodingHours(hours: CodingHours): string {
-  const days = hours.days.map((day) => day[0]!.toUpperCase() + day.slice(1)).join(", ");
-  return `${days} ${hours.start}–${hours.end}`;
 }
 
 export interface TargetRepoSummary {

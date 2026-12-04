@@ -435,6 +435,7 @@ describe("Settings", () => {
         supervisor: "claude-haiku-5-5",
       },
       codingHours: { days: [], start: "09:00", end: "19:00", timeZone: "UTC" },
+      newRunsPaused: false,
       supervisor: {
         enabled: true,
         thresholds: { needs_human: 0.8, worker_stuck: 0.8, work_off_track: 0.8, instructions_drift: 0.8 },

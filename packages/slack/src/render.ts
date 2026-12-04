@@ -56,7 +56,9 @@ export function renderOrderStarted(order: OrderView): string {
 }
 
 export function renderStatus(status: FactoryStatus): string {
-  const inbox = `*Inbox:* ${status.inboxCount} ${status.inboxCount === 1 ? "item" : "items"} waiting on you`;
+  const waiting = `*Inbox:* ${status.inboxCount} ${status.inboxCount === 1 ? "item" : "items"} waiting on you`;
+  // What holds new Runs, as the UI's sidebar says it; nothing when they may start.
+  const inbox = status.newRuns.state === "Open" ? waiting : `${waiting}\n*New Runs:* ${status.newRuns.text}`;
   if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
   const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
     `*${phaseLabel(phase)}* (${orders.length})`,

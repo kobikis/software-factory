@@ -46,6 +46,7 @@ import { createRepoQueue } from "./repo-queue.ts";
 import { createRetro } from "./retro.ts";
 import { createOnboarding } from "./onboarding.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
+import { newRunsStatus } from "./factory-summary.ts";
 import { createPauses } from "./pauses.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -2000,6 +2001,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           orders: open.filter((order) => order.phase === phase),
         })).filter((group) => group.orders.length > 0),
         inboxCount: inbox.size,
+        newRuns: newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now() }),
       };
     },
     inbox() {

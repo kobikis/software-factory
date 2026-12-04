@@ -154,6 +154,15 @@ describe("asking for status", () => {
     ]);
   });
 
+  it("says when new Runs are paused, as the UI's sidebar does", async () => {
+    const { slack, foreman } = setup();
+    await foreman.execute({ type: "UpdateSettings", settings: { newRunsPaused: true }, from: "ui" });
+
+    await slack.receive(channelMessage("status?"));
+
+    expect(slack.messages().at(-1)?.text).toBe("No open Orders.\n*Inbox:* 0 items waiting on you\n*New Runs:* Paused until you resume");
+  });
+
   it.each([
     ["chatter", channelMessage("what's the status of lunch?")],
     ["a message that also arrives as a mention", channelMessage("<@UFACTORY> status?")],
