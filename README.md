@@ -2,6 +2,73 @@
 
 A personal system that turns a request into merged code. See `GLOSSARY.md` for the domain language and `docs/adr/` for the decisions behind it.
 
+## Quick start
+
+Everything below goes through the `Makefile`. Run `make` to list every target.
+
+### 1. Try it with canned agents (no tokens, no GitHub, no Slack)
+
+You need Node 26 and npm 11.
+
+```sh
+make install        # npm install + the Playwright browser
+make dev            # the UI at http://127.0.0.1:3000
+```
+
+Then, in the UI:
+
+1. Start an Order. Write a request and a Target Repo such as `repo:you/demo`. The repo doesn't have to exist.
+2. Answer the PM's grilling rounds on the Order's page.
+3. Open `/inbox` and approve the spec Gate. Tickets appear on the Order's page, with Implementers and Reviewers moving them along live.
+4. Answer the agent's Question when it shows up in `/inbox`.
+5. Watch Verifying collect evidence, then approve the merge Gate in `/inbox`. The Order goes through Retro to Closed.
+6. Look around `/settings` (caps, models per Role, Coding Hours), `/brain` (Dossiers and decisions), `/assistant`, and the Cost totals on the board.
+
+`make demo-onboarding` does the same, but with one fake repo that hasn't been onboarded, so you also see the Onboarding step. Nothing leaves your Mac and nothing is spent.
+
+### 2. Run real agents
+
+Real agents spend tokens from your Claude subscription. The $20 Order cap and $300 monthly ceiling apply, and you can lower them in `/settings` first. Start with a throwaway Target Repo, never one that matters.
+
+You need Docker Desktop running, `gh auth login` done, and the `claude` CLI installed.
+
+```sh
+claude setup-token                              # prints a subscription token for the agents
+make env-file                                   # creates ~/.config/software-factory/env (mode 600, never overwritten)
+```
+
+Edit `~/.config/software-factory/env` and set:
+
+- `CLAUDE_CODE_OAUTH_TOKEN` to the token from `claude setup-token`.
+- `FACTORY_BRAIN_PATH` to a folder for the Brain (the template suggests `~/factory-brain`). Without it, the Brain lives in memory.
+- Optionally, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` and `SLACK_FACTORY_CHANNEL` to use Slack as well as the UI (see "Slack" below for the app setup).
+
+```sh
+make image                                      # builds the sandbox image (Claude Code, gh, Matt Pocock's skills, Playwright)
+gh repo create <you>/sf-playground --private --add-readme
+make real                                       # checks the token and the image, then starts the UI
+```
+
+Start an Order on `repo:<you>/sf-playground`. The first Order on a repo goes through Onboarding: approve its PR in `/inbox`. Every outbound step waits for you in `/inbox` (or Slack): the spec Gate, real credentials, Brain changes, and the merge Gate. Only your approval merges to main.
+
+### 3. Keep it running (optional)
+
+```sh
+make service-preview    # shows what would be installed; changes nothing
+make service-install    # a LaunchAgent: starts at login, restarts if it exits; reads the same env file
+make service-status     # is it running, and where does it listen
+make logs               # follow the service log
+make service-restart    # after editing the env file
+make service-uninstall  # stop and remove it (keeps the env file and logs)
+```
+
+To reach the UI from your phone, use `tailscale serve --bg 3000` (tailnet only). See "Always-on service" below.
+
+### Before you rely on it
+
+- **Untested against real services.** The default tests use fakes. Real Docker, Claude Code and GitHub have only opt-in contract tests (listed under "Development" and "Real agent runner"). Expect rough edges on the first real Orders.
+- **Settings for testing and Slack.** `make check` runs everything a change must pass. `make e2e E2E_PORT=3300` picks another port if 3100 is taken. `make real` and the service both read `~/.config/software-factory/env`. `make dev` ignores it and always uses canned agents.
+
 ## Development
 
 Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
