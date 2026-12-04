@@ -198,6 +198,28 @@ export class InMemoryRepo implements Repo {
   }
 
   async merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
+    return this.#merge(targetRepo, request);
+  }
+
+  async mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome> {
+    return this.#merge(targetRepo, { from: this.defaultBranch, into, message });
+  }
+
+  /**
+   * Lands `branch` on the default branch, as the host does when a pull request
+   * from it is merged. A branch this repo doesn't have (e.g. an Onboarding
+   * Run's, which the fake never committed) changes nothing.
+   */
+  landOnDefault(targetRepo: string, branch: string): void {
+    const repo = this.#repo(targetRepo);
+    const from = repo.branches.get(branch);
+    if (from === undefined) return;
+    const main = this.#tip(targetRepo, this.defaultBranch);
+    if (this.#ancestors(targetRepo, main).has(from)) return;
+    repo.branches.set(this.defaultBranch, this.#add(targetRepo, `Merge ${branch}`, [main, from], {}));
+  }
+
+  async #merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
     this.#refuseDefault(request.into);
     const repo = this.#repo(targetRepo);
     const into = this.#tip(targetRepo, request.into);
