@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
 import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
@@ -82,15 +83,17 @@ export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undef
   return new DirectoryEvidenceStore({ root: sandcastleConfigFromEnv(env).evidenceDir });
 }
 
-/** The real agent runner, configured from the environment. Its Verifier Runs keep evidence in `evidence`. */
+/** The real agent runner, configured from the environment. Its Verifier Runs keep evidence in `evidence`; it keeps Runs waiting on the owner in `store`. */
 export function sandcastleAgentRunnerFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
   evidence: DirectoryEvidenceStore = evidenceStoreFromEnv(env),
+  store?: StateStore,
 ): SandcastleAgentRunner {
   const config = sandcastleConfigFromEnv(env);
   return new SandcastleAgentRunner({
     models: config.models,
     evidenceFolder: (runId) => evidence.folderFor(runId),
+    ...(store !== undefined && { store }),
     sandbox: sandcastleSandbox({
       repoDir: localClones(config.reposDir),
       ...(config.imageName !== undefined && { imageName: config.imageName }),

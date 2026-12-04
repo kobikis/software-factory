@@ -5,10 +5,12 @@ import {
   type AgentRunner,
   type BrainProposal,
   type Cost,
+  type ReattachedRun,
   type ResumedTurn,
   type RunEvent,
   type RunHandle,
   type RunRequest,
+  type StateStore,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
 import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
@@ -33,16 +35,40 @@ export interface SandcastleAgentRunnerOptions {
    * Without it, such a Run gets no evidence folder.
    */
   readonly evidenceFolder?: (runId: string) => Promise<string>;
+  /**
+   * Where the runner keeps each Run waiting on the owner (its captured
+   * session, branch and Cost; never its secrets), so the runner after a
+   * restart of the factory can resume it. Without one, a restart loses them.
+   */
+  readonly store?: StateStore;
+}
+
+/** A Run waiting on the owner, as the runner keeps it across a restart. */
+interface SavedRun {
+  readonly id: string;
+  readonly request: Omit<RunRequest, "secrets"> & { readonly targetRepo: string };
+  readonly branch: string;
+  readonly model: string;
+  readonly sessionId?: string;
+  readonly cost: Cost;
+  readonly commits: readonly string[];
+  readonly evidenceDir?: string;
+}
+
+interface SavedRuns {
+  readonly version: 1;
+  readonly runs: readonly SavedRun[];
+  readonly sessions: readonly (readonly [string, SessionTotals])[];
 }
 
 type RunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
 
 interface Run {
   readonly id: string;
-  readonly request: RunRequest & { readonly targetRepo: string };
+  request: RunRequest & { readonly targetRepo: string };
   readonly branch: string;
   readonly model: string;
-  readonly onEvent: (event: RunEvent) => Promise<void>;
+  onEvent: (event: RunEvent) => Promise<void>;
   state: RunState;
   sessionId?: string;
   cost: Cost;
@@ -72,11 +98,79 @@ export class SandcastleAgentRunner implements AgentRunner {
   /** Each Claude Code session's totals at the end of its last turn, so a resumed turn's Cost is a difference. */
   readonly #sessions = new Map<string, SessionTotals>();
 
+  readonly #store: StateStore | undefined;
+  /** The waiting Runs kept before a restart, read once, before anything is saved over them. */
+  readonly #loaded: Promise<void>;
+  /** Saves reach the store one at a time, in order. */
+  #saving: Promise<void> = Promise.resolve();
+
   constructor(options: SandcastleAgentRunnerOptions) {
     this.#sandbox = options.sandbox;
     this.#models = { ...DEFAULT_MODELS, ...options.models };
     this.#defaultModel = options.defaultModel ?? DEFAULT_MODEL;
     this.#evidenceFolder = options.evidenceFolder;
+    this.#store = options.store;
+    this.#loaded = this.#load().catch((error: unknown) => console.error("The agent runner could not read its saved Runs", error));
+  }
+
+  /**
+   * After a restart of the factory: a Run this runner still has goes on
+   * reporting to `onEvent`. A Run that was waiting on the owner is resumed
+   * from its saved session, with `turn.secrets` (its dev values) in its
+   * environment again. A Run that was working died with the factory's
+   * process, as its agent did: it is lost.
+   */
+  async reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn: ResumedTurn = {}): Promise<ReattachedRun> {
+    await this.#loaded;
+    const run = this.#runs.get(runId);
+    if (!run || (run.state !== "Running" && run.state !== "WaitingOnOwner")) return "lost";
+    run.onEvent = onEvent;
+    if (turn.secrets !== undefined) run.request = { ...run.request, secrets: turn.secrets };
+    return run.state === "Running" ? "working" : "waiting";
+  }
+
+  async #load(): Promise<void> {
+    const saved = (await this.#store?.load()) as SavedRuns | undefined;
+    if (saved?.version !== 1) return;
+    for (const [key, totals] of saved.sessions) this.#sessions.set(key, totals);
+    for (const kept of saved.runs) {
+      this.#runs.set(kept.id, {
+        ...kept,
+        commits: [...kept.commits],
+        state: "WaitingOnOwner",
+        // Until the Foreman re-attaches it, nobody listens.
+        onEvent: async () => {},
+        reports: Promise.resolve(),
+      });
+    }
+  }
+
+  /** Keeps every Run waiting on the owner, without its secrets, for the runner after a restart. */
+  #save(): void {
+    const store = this.#store;
+    if (!store) return;
+    this.#saving = this.#saving
+      .then(() => this.#loaded)
+      .then(() => {
+        const runs = [...this.#runs.values()]
+          .filter((run) => run.state === "WaitingOnOwner")
+          .map((run): SavedRun => {
+            const { secrets: _, ...request } = run.request;
+            return {
+              id: run.id,
+              request,
+              branch: run.branch,
+              model: run.model,
+              ...(run.sessionId !== undefined && { sessionId: run.sessionId }),
+              cost: run.cost,
+              commits: run.commits,
+              ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
+            };
+          });
+        const saved: SavedRuns = { version: 1, runs, sessions: [...this.#sessions] };
+        return store.save(saved);
+      })
+      .catch((error: unknown) => console.error("The agent runner could not save its waiting Runs", error));
   }
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
@@ -107,6 +201,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     const run = this.#require(runId);
     if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
     run.state = "Running";
+    this.#save();
     // Approved credentials join this one turn's environment and are kept nowhere (ADR-0007).
     this.#turn(run, reply, run.sessionId, turn.secrets);
   }
@@ -114,8 +209,10 @@ export class SandcastleAgentRunner implements AgentRunner {
   async stopRun(runId: string): Promise<void> {
     const run = this.#require(runId);
     if (run.state !== "Running" && run.state !== "WaitingOnOwner") return;
+    const waiting = run.state === "WaitingOnOwner";
     run.state = "Stopped";
     run.controller?.abort(new Error(`Run ${runId} was stopped`));
+    if (waiting) this.#save();
   }
 
   /** Starts one agent turn in the background; the Run reports how it went. */
@@ -291,6 +388,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#report(run, event);
     run.state = state;
     delete run.controller;
+    this.#save();
   }
 
   /** Queues an event from a working Run. It is dropped if the Run is stopped before it's delivered. */
