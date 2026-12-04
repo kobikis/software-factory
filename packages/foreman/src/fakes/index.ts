@@ -363,7 +363,10 @@ export class InMemoryRepoHost implements RepoHost {
   }
   async readFile(targetRepo: string, path: string): Promise<string | undefined> {
     if (!(await this.hasFiles(targetRepo, [path]))) return undefined;
-    return this.#contents.get(targetRepo)?.get(path) ?? "";
+    const content = this.#contents.get(targetRepo)?.get(path);
+    if (content !== undefined) return content;
+    // An onboarded repo's Run Recipe says how to boot its app, as Onboarding asks.
+    return path === ONBOARDING_FILES.runRecipe ? CANNED_RUN_RECIPE : "";
   }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
@@ -630,6 +633,32 @@ export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
 
 /** What the canned PM's Ticketing Run ends with. */
 export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
+
+/** The Run Recipe every onboarded repo in InMemoryRepoHost has, unless a test writes another. */
+export const CANNED_RUN_RECIPE = [
+  "# Run Recipe",
+  "",
+  "## Boot",
+  "",
+  "```sh",
+  "npm ci && PORT=3000 npm start",
+  "```",
+  "",
+  "The app listens on port 3000.",
+  "",
+  "## Seed",
+  "",
+  "None.",
+  "",
+  "## Health check",
+  "",
+  "`curl -fsS http://127.0.0.1:3000/` succeeds within 60 seconds.",
+  "",
+  "## Required secrets",
+  "",
+  "None.",
+  "",
+].join("\n");
 
 /** What the canned Onboarding Run says it did. */
 export const CANNED_ONBOARDING_SUMMARY =

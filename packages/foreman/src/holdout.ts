@@ -2,6 +2,8 @@ import { BRAIN_PATHS } from "./brain.ts";
 import { dossierPath } from "./dossier.ts";
 import type { OrderView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
+import type { BootSteps } from "./run-recipe.ts";
 import { isTicketRole, TICKET_ROLES, type TicketRole } from "./tickets.ts";
 
 /**
@@ -87,24 +89,60 @@ export function holdoutPage(order: OrderView, scenarios: readonly string[]): Bra
   };
 }
 
+/** The environment variable that names the Verifier Run's evidence folder inside its sandbox. */
+export const EVIDENCE_DIR_VAR = "EVIDENCE_DIR";
+
+/** The verdict entry in which the Verifier says whether the app booted, beside one per scenario. */
+export const BOOT_ENTRY = "boot";
+
 /**
  * The Verifier's prompt: the only prompt that ever carries Holdout Scenarios.
- * It works read-only on a branch cut from the Order's Integration Branch.
+ * It works on a throwaway branch cut from the Order's Integration Branch: it
+ * boots the app from the Target Repo's Run Recipe, waits for its health check,
+ * then exercises each scenario with throwaway scripts, saving what it saw as
+ * evidence files.
  */
-export function verifierPrompt(order: OrderView, scenarios: readonly HoldoutScenario[], round: number): string {
+export function verifierPrompt(
+  order: OrderView,
+  scenarios: readonly HoldoutScenario[],
+  round: number,
+  recipe: BootSteps,
+): string {
   return [
     `You are the Verifier for the Order "${order.request}" on ${order.targetRepo}, Verifying round ${round}.`,
     `Your checkout holds the Order's finished work from its Integration Branch${order.integrationBranch ? ` (${order.integrationBranch})` : ""}.`,
-    "You are read-only: don't change, commit or push anything.",
+    "You judge the work; you don't fix it. Don't change the app's code, and don't commit or push anything.",
     "",
-    "Check every Holdout Scenario below against the work, as a person would: run the app or its tests and judge what you observe.",
+    "1. Boot the app inside this sandbox as the Target Repo's Run Recipe says: start Boot in the background, run Seed, then wait until the health check passes, no longer than the recipe allows.",
+    `   If the checkout's ${ONBOARDING_FILES.runRecipe} differs from the recipe below, the Order changed it on purpose: follow the checkout's.`,
+    "",
+    "## Boot",
+    "",
+    recipe.boot,
+    "",
+    "## Seed",
+    "",
+    recipe.seed ?? "None.",
+    "",
+    "## Health check",
+    "",
+    recipe.healthCheck,
+    "",
+    "2. Exercise every Holdout Scenario below against the running app, as a person would, with throwaway Playwright or API scripts (Playwright with Chromium is installed). Judge what you observe, not what the code says.",
     "",
     "Holdout Scenarios:",
     ...scenarios.map((scenario) => `${scenario.id}: ${scenario.text}`),
     "",
-    "End with your verdict as your final message: a JSON array in a ```json block with one entry per scenario, like",
-    '{"scenario": "H1", "passed": true, "evidence": "what you did and what you saw"}.',
-    `For a failed scenario add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"]}, with Roles from ${TICKET_ROLES.join(", ")}.`,
+    `3. Keep real evidence as files in the folder named by the ${EVIDENCE_DIR_VAR} environment variable, never in the checkout:`,
+    `   ${BOOT_ENTRY}/ for the Boot, Seed and health-check output and the app's log;`,
+    `   one folder per scenario, named by its id (${scenarios[0]?.id ?? "H1"}/, …), with the script you ran, its output, and the screenshots (.png) or HTTP responses (.json, .txt) it captured.`,
+    "",
+    "End with your verdict as your final message: a JSON array in a ```json block. First an entry for booting,",
+    `{"scenario": "${BOOT_ENTRY}", "passed": true, "evidence": "how you booted it and when the health check passed"},`,
+    "then one entry per scenario, like",
+    '{"scenario": "H1", "passed": true, "evidence": "what you did and what you saw, naming the evidence files"}.',
+    `If the health check never passes, give the ${BOOT_ENTRY} entry "passed": false with a "fix", and don't check the scenarios.`,
+    `For a failed entry add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"]}, with Roles from ${TICKET_ROLES.join(", ")}.`,
     "The fix becomes a Ticket for Implementers, who must never see the scenarios: describe the failed behaviour in your own words and never quote a scenario.",
   ].join("\n");
 }

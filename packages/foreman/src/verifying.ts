@@ -14,7 +14,9 @@ import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { InboxItem, InboxResolution, VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
 import type { Surface } from "./orders.ts";
 import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
 import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
+import { bootSteps } from "./run-recipe.ts";
 import type { ForemanPorts, RunRequest } from "./ports/index.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
@@ -124,9 +126,26 @@ export function createVerifying(deps: VerifyingDeps) {
     const order = deps.current(orderId);
     const scenarios = await scenariosOf(order);
     const round = roundOf(order, number);
+    let recipe: string | undefined;
+    try {
+      recipe = await ports.repoHost.readFile(order.targetRepo, ONBOARDING_FILES.runRecipe);
+    } catch (error) {
+      await attemptFailed(orderId, number, `Couldn't read the Run Recipe: ${errorText(error)}`, { retry: true });
+      return;
+    }
+    const steps = recipe === undefined ? undefined : bootSteps(recipe);
+    if (steps === undefined) {
+      await attemptFailed(
+        orderId,
+        number,
+        `The Run Recipe (${ONBOARDING_FILES.runRecipe}) has no Boot or Health check section, so the Verifier can't boot the app.`,
+        { retry: false },
+      );
+      return;
+    }
     const runId = await deps.startRun(order, {
       role: "verifier",
-      prompt: verifierPrompt(order, scenarios, number),
+      prompt: verifierPrompt(order, scenarios, number, steps),
       ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
     });
     if (runId === undefined) {

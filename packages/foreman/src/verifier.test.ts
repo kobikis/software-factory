@@ -17,8 +17,9 @@ const TWO_TICKETS = [
 ];
 
 /** An Order whose two Tickets are built, so its first Verifier Run has just started. */
-async function verifyingOrder() {
+async function verifyingOrder({ recipe }: { recipe?: string } = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  if (recipe !== undefined) ports.repoHost.writeFile("kobikis/example-app", "docs/agents/run-recipe.md", recipe);
   const foreman = createForeman(ports);
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
@@ -174,5 +175,57 @@ describe("a Verifier Run that fails", () => {
 
     expect(order().phase).toBe("Abandoned");
     expect(verifierRuns()).toHaveLength(1);
+  });
+});
+
+const RECIPE = [
+  "# Run Recipe",
+  "",
+  "## Boot",
+  "",
+  "```sh",
+  "npm ci && PORT=3000 npm start",
+  "```",
+  "",
+  "Listens on port 3000.",
+  "",
+  "## Seed",
+  "",
+  "```sh",
+  "npm run seed",
+  "```",
+  "",
+  "## Health check",
+  "",
+  "`curl -fsS http://127.0.0.1:3000/health` answers 200 within 60 seconds.",
+  "",
+  "## Required secrets",
+  "",
+  "- `STRIPE_KEY`: test-mode key.",
+  "",
+].join("\n");
+
+describe("the Verifier's instructions", () => {
+  it("boot the app from the Target Repo's Run Recipe, wait for its health check, then check each scenario with throwaway scripts", async () => {
+    const { verifierRuns } = await verifyingOrder({ recipe: RECIPE });
+
+    const { prompt } = verifierRuns()[0]!.request;
+    expect(prompt).toContain("## Boot\n\n```sh\nnpm ci && PORT=3000 npm start\n```\n\nListens on port 3000.");
+    expect(prompt).toContain("## Seed\n\n```sh\nnpm run seed\n```");
+    expect(prompt).toContain("## Health check\n\n`curl -fsS http://127.0.0.1:3000/health` answers 200 within 60 seconds.");
+    expect(prompt).not.toContain("STRIPE_KEY");
+    expect(prompt).toMatch(/wait.*health check/i);
+    expect(prompt).toMatch(/throwaway Playwright or API scripts/);
+  });
+
+  it("aren't sent when the Run Recipe doesn't say how to boot the app or check its health: the owner decides in the Inbox", async () => {
+    const { foreman, order, verifierRuns } = await verifyingOrder({ recipe: "# Run Recipe\n\n## Seed\n\nNone.\n" });
+
+    expect(verifierRuns()).toHaveLength(0);
+    expect(order().phase).toBe("Verifying");
+    const reason =
+      "The Run Recipe (docs/agents/run-recipe.md) has no Boot or Health check section, so the Verifier can't boot the app.";
+    expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "VerifierFailed", round: 1, attempts: 1, reason })]);
+    expect(order().conversation.at(-1)!.text).toBe(`${reason} The Order waits for you in the Inbox.`);
   });
 });
