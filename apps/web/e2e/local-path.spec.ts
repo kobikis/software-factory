@@ -23,8 +23,10 @@ test("an Order started from a local folder path runs on the repo its GitHub orig
 
   await expect(orderCard(page, request).getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
   await orderCard(page, request).getByRole("link", { name: request }).click();
-  await expect(page.getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
-  await expect(page.getByTestId("order-phase")).toHaveText("Grilling");
+  await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
+  const detail = page.getByRole("article");
+  await expect(detail.getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
+  await expect(detail.getByTestId("order-phase")).toHaveText("Grilling");
 });
 
 test("a path outside FACTORY_LOCAL_REPOS_ROOT is refused with the reason", async ({ page }) => {

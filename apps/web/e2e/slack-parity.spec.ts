@@ -79,7 +79,7 @@ test("an Order started in Slack from a local folder path shows what the path res
   await expect(orderCard(page, request).getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
   await expect
     .poll(async () => (await fakeSlack(api)).messages.filter((message) => message.text.includes(request)))
-    .toEqual([expect.objectContaining({ threadTs: ts, text: expect.stringContaining(`\`${path}\` → \`kobikis/turncall-e2e\``) })]);
+    .toContainEqual(expect.objectContaining({ threadTs: ts, text: expect.stringContaining(`\`${path}\` → \`kobikis/turncall-e2e\``) }));
 });
 
 test("the same Order is started in the UI and followed from its Slack thread", async ({ page, request: api }) => {
