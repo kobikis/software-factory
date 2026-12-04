@@ -2,7 +2,7 @@ import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import type { OwnerResolution, SpecGateItem } from "./inbox.ts";
 import type { OrderView, SpecView } from "./orders.ts";
-import { READY_FOR_AGENT } from "./foreman.ts";
+import { READY_FOR_AGENT } from "./labels.ts";
 import type { Tracker } from "./ports/index.ts";
 import { errorText } from "./text.ts";
 

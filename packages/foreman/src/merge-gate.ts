@@ -1,6 +1,6 @@
 import type { ForemanContext } from "./context.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
-import { READY_FOR_AGENT } from "./foreman.ts";
+import { READY_FOR_AGENT } from "./labels.ts";
 import { MERGE_GATE_RETURNS, type MergeGateItem } from "./inbox.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
 import type { Check, ForemanPorts, RepoPullRequest } from "./ports/index.ts";

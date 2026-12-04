@@ -54,7 +54,8 @@ import {
   type TicketView,
 } from "./orders.ts";
 import type { CommitSummary, ForemanPorts, PlanLimit, ReattachedRun, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
-import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
+import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { createRunSecrets } from "./secrets.ts";
 import {
   failedAttempts,
@@ -62,7 +63,6 @@ import {
   failureMessage,
   gaveUpComment,
   MAX_ATTEMPTS,
-  READY_FOR_HUMAN,
   retryBackoffMs,
   RunWatchdog,
   STALLED_REASON,
@@ -92,8 +92,6 @@ function isSurface(value: unknown): value is Surface {
   return value === "slack" || value === "ui";
 }
 
-/** The label that tells agents a published spec or Ticket is ready to work on. */
-export const READY_FOR_AGENT = "ready-for-agent";
 
 /**
  * What a PM Run is for. Grilling and writing the spec are separate Runs, each

@@ -1,5 +1,5 @@
 import type { ForemanContext } from "./context.ts";
-import { READY_FOR_AGENT } from "./foreman.ts";
+import { READY_FOR_AGENT } from "./labels.ts";
 import {
   BOOT_ENTRY,
   fixTicket,

@@ -2,12 +2,6 @@ import type { QuestionItem } from "./inbox.ts";
 import type { OrderView, Surface, TicketView } from "./orders.ts";
 import type { AgentQuestion } from "./ports/agent-runner.ts";
 
-/**
- * The tracker label on a Ticket whose Run waits on the owner's answer. It
- * follows the triage labels (docs/agents/triage-labels.md) and Sandcastle's
- * proposed ask-a-human pattern, so other tools read it the same way.
- */
-export const NEEDS_INFO = "needs-info";
 
 const SURFACE_NAMES: Record<Surface, string> = { slack: "Slack", ui: "the UI" };
 

@@ -1,3 +1,4 @@
+import { READY_FOR_HUMAN } from "./labels.ts";
 import type { FailedTicketItem } from "./inbox.ts";
 import type { RunView, TicketView } from "./orders.ts";
 import type { Clock, RunActivity, Timer } from "./ports/index.ts";
@@ -17,8 +18,6 @@ export const STALL_TIMEOUT_MS = 20 * 60_000;
 /** How many of a Run's latest activities its view keeps, for the Run drill-down. */
 export const ACTIVITY_KEPT = 20;
 
-/** The triage label (docs/agents/triage-labels.md) on a Ticket that failed every attempt and needs a human. */
-export const READY_FOR_HUMAN = "ready-for-human";
 
 /** The wait before the next attempt, after `failures` failed attempts in a row: 1 minute, then 2, then 4, … */
 export function retryBackoffMs(failures: number): number {
