@@ -2,7 +2,9 @@ import type { Cost } from "./ports/agent-runner.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
- * owned by the Foreman. Abandoned is a side state, reachable from any open phase.
+ * owned by the Foreman. Paused and Abandoned are side states: Building pauses
+ * when every remaining Ticket waits on the owner's answer to a Question, and
+ * resumes when one is answered. Abandoned is reachable from any open phase.
  */
 export const ORDER_PHASES = [
   "Onboarding",
@@ -15,6 +17,7 @@ export const ORDER_PHASES = [
   "MergeGate",
   "Retro",
   "Closed",
+  "Paused",
   "Abandoned",
 ] as const;
 
@@ -44,11 +47,12 @@ export interface OrderView {
 
 /**
  * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
- * the Frontier, waiting for a free Run. Running: its Implementer Run is working
- * (or waiting on the owner). Done: its Run finished and the Ticket is closed.
- * Failed: its Run failed. Stopped: its Run was stopped with the Order.
+ * the Frontier, waiting for a free Run. Running: its Implementer Run is working.
+ * NeedsInfo: its Run asked the owner a Question and waits for the answer.
+ * Done: its Run finished and the Ticket is closed. Failed: its Run failed.
+ * Stopped: its Run was stopped with the Order.
  */
-export type TicketProgress = "Blocked" | "Ready" | "Running" | "Done" | "Failed" | "Stopped";
+export type TicketProgress = "Blocked" | "Ready" | "Running" | "NeedsInfo" | "Done" | "Failed" | "Stopped";
 
 /** What every Surface sees of a Ticket: enough to draw the Order's Ticket graph. */
 export interface TicketView {

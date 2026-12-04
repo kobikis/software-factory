@@ -191,7 +191,7 @@ describe("dispatching the Frontier", () => {
 
     await ports.agentRunner.ask("run-4", [{ question: "Which database?" }]);
 
-    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Running", "Running", "Ready"]);
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["NeedsInfo", "Running", "Running", "Ready"]);
   });
 
   it("shares the limit across Orders, oldest Order first", async () => {
