@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import type { AgentStreamEvent, RunOptions, RunResult } from "@ai-hero/sandcastle";
+import { sandcastleSandbox } from "./index.ts";
+import type { AgentStreamEvent as RunnerStreamEvent, SandboxInvocation } from "./sandbox.ts";
+
+/** Sandcastle's `run()`, recorded instead of starting Docker. */
+function fakeRun(result: Partial<RunResult> = {}, stream: AgentStreamEvent[] = []) {
+  const calls: RunOptions[] = [];
+  const run = async (options: RunOptions): Promise<RunResult> => {
+    calls.push(options);
+    if (options.logging?.type === "file") for (const event of stream) options.logging.onAgentStreamEvent?.(event);
+    return { iterations: [{ sessionId: "session-1" }], stdout: "", commits: [{ sha: "abc" }], branch: "b", ...result };
+  };
+  return { run, calls };
+}
+
+function invocation(overrides: Partial<SandboxInvocation> = {}): SandboxInvocation & { seen: RunnerStreamEvent[] } {
+  const seen: RunnerStreamEvent[] = [];
+  return {
+    targetRepo: "kobikis/example-app",
+    branch: "factory/order-1/pm-2",
+    model: "claude-opus-5-5",
+    prompt: "/mattpocock-skills:grill-with-docs Add dark mode",
+    appendSystemPrompt: "End with <questions>.",
+    signal: new AbortController().signal,
+    onStreamEvent: (event) => seen.push(event),
+    seen,
+    ...overrides,
+  };
+}
+
+describe("sandcastleSandbox", () => {
+  it("runs one Claude Code turn in Docker on the Run's named branch of the Target Repo's clone", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async (repo) => `/repos/${repo}`, run });
+    const signal = new AbortController().signal;
+
+    await sandbox.invoke(invocation({ signal }));
+
+    expect(calls[0]).toMatchObject({
+      cwd: "/repos/kobikis/example-app",
+      prompt: "/mattpocock-skills:grill-with-docs Add dark mode",
+      branchStrategy: { type: "branch", branch: "factory/order-1/pm-2" },
+      maxIterations: 1,
+      signal,
+    });
+    expect(calls[0]!.sandbox.name).toBe("docker");
+    expect(calls[0]!.resumeSession).toBeUndefined();
+  });
+
+  it("builds a Claude Code command with the model, the reply protocol and the prompt on stdin", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ resumeSession: "session-1" }));
+
+    expect(calls[0]!.resumeSession).toBe("session-1");
+    const command = calls[0]!.agent.buildPrintCommand({
+      prompt: "/mattpocock-skills:grill-with-docs Add dark mode",
+      dangerouslySkipPermissions: true,
+      resumeSession: "session-1",
+    });
+    expect(command.command).toContain("--model 'claude-opus-5-5'");
+    expect(command.command).toContain("--output-format stream-json");
+    expect(command.command).toContain("--resume 'session-1'");
+    expect(command.command).toContain("'--append-system-prompt' 'End with <questions>.'");
+    expect(command.stdin).toBe("/mattpocock-skills:grill-with-docs Add dark mode");
+  });
+
+  it("forwards every stream event and returns the captured session and commits", async () => {
+    const at = { iteration: 1, timestamp: new Date() };
+    const { run } = fakeRun({ commits: [{ sha: "a1" }, { sha: "b2" }], branch: "factory/order-1/pm-2" }, [
+      { type: "text", message: "hi", ...at },
+      { type: "toolCall", name: "Read", formattedArgs: "GLOSSARY.md", ...at },
+      { type: "raw", line: '{"type":"result"}', ...at },
+    ]);
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+    const call = invocation();
+
+    const result = await sandbox.invoke(call);
+
+    expect(result).toEqual({ sessionId: "session-1", commits: ["a1", "b2"], branch: "factory/order-1/pm-2" });
+    expect(call.seen).toEqual([
+      { type: "text", message: "hi" },
+      { type: "toolCall", name: "Read", formattedArgs: "GLOSSARY.md" },
+      { type: "raw", line: '{"type":"result"}' },
+    ]);
+  });
+});

@@ -1,0 +1,41 @@
+/**
+ * One `claude --print` invocation inside a sandbox: the boundary between the
+ * runner and Sandcastle. The real one is `sandcastleSandbox`; tests stand in a
+ * scripted one, so default tests need no Docker and spend no tokens.
+ */
+export interface Sandbox {
+  /** Resolves when the agent process exits; rejects when Sandcastle fails the invocation. */
+  invoke(invocation: SandboxInvocation): Promise<SandboxResult>;
+}
+
+export interface SandboxInvocation {
+  /** The Target Repo, as `owner/name`, whose clone the sandbox works in. */
+  readonly targetRepo: string;
+  /** The named branch the agent's commits land on. */
+  readonly branch: string;
+  readonly model: string;
+  /** Sent to Claude Code verbatim, so a leading slash command is expanded as a skill. */
+  readonly prompt: string;
+  /** Appended to Claude Code's system prompt: how to ask the owner and how to say it's done. */
+  readonly appendSystemPrompt: string;
+  /** Continue this captured Claude Code session instead of starting a new one. */
+  readonly resumeSession?: string;
+  /** Aborting kills the agent process. */
+  readonly signal: AbortSignal;
+  /** Every stream event, as Sandcastle's `onAgentStreamEvent` delivers them. */
+  readonly onStreamEvent: (event: AgentStreamEvent) => void;
+}
+
+/** The subset of Sandcastle's `AgentStreamEvent` the runner reads. */
+export type AgentStreamEvent =
+  | { readonly type: "text"; readonly message: string }
+  | { readonly type: "toolCall"; readonly name: string; readonly formattedArgs: string }
+  | { readonly type: "raw"; readonly line: string };
+
+export interface SandboxResult {
+  readonly branch: string;
+  /** Commits the invocation made, oldest first, by sha. */
+  readonly commits: readonly string[];
+  /** The captured Claude Code session, if Sandcastle reported it. */
+  readonly sessionId?: string;
+}

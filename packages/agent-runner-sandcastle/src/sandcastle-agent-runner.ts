@@ -1,0 +1,238 @@
+import { randomUUID } from "node:crypto";
+import type { AgentRunner, Cost, RunEvent, RunHandle, RunRequest } from "@software-factory/foreman";
+import { interpretReply, REPLY_PROTOCOL } from "./reply.ts";
+import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
+import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
+
+/** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
+export const DEFAULT_MODELS: Readonly<Record<string, string>> = {
+  pm: "claude-opus-5-5",
+  verifier: "claude-opus-5-5",
+};
+export const DEFAULT_MODEL = "claude-sonnet-5-5";
+
+export interface SandcastleAgentRunnerOptions {
+  /** Where each agent invocation runs: `sandcastleSandbox()` for real, a scripted one in tests. */
+  readonly sandbox: Sandbox;
+  /** Model per Role; Roles not listed use `defaultModel`. */
+  readonly models?: Readonly<Record<string, string>>;
+  readonly defaultModel?: string;
+}
+
+type RunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+
+interface Run {
+  readonly id: string;
+  readonly request: RunRequest & { readonly targetRepo: string };
+  readonly branch: string;
+  readonly model: string;
+  readonly onEvent: (event: RunEvent) => Promise<void>;
+  state: RunState;
+  sessionId?: string;
+  cost: Cost;
+  commits: string[];
+  controller?: AbortController;
+  /** Events reach the Foreman one at a time, in order. */
+  reports: Promise<void>;
+}
+
+/**
+ * The real agent runner: each Run is Claude Code in a Sandcastle sandbox, on
+ * its own named branch of the Target Repo. A Run's turn ends with questions
+ * or with the completion signal (see REPLY_PROTOCOL). Questions leave the Run
+ * waiting; the owner's reply resumes the same captured Claude Code session.
+ * Each turn's tokens and cost estimate are read from Claude Code's `result`
+ * line and reported as the Run's Cost.
+ */
+export class SandcastleAgentRunner implements AgentRunner {
+  readonly #sandbox: Sandbox;
+  readonly #models: Readonly<Record<string, string>>;
+  readonly #defaultModel: string;
+  readonly #runs = new Map<string, Run>();
+  /** Each Claude Code session's totals at the end of its last turn, so a resumed turn's Cost is a difference. */
+  readonly #sessions = new Map<string, SessionTotals>();
+
+  constructor(options: SandcastleAgentRunnerOptions) {
+    this.#sandbox = options.sandbox;
+    this.#models = { ...DEFAULT_MODELS, ...options.models };
+    this.#defaultModel = options.defaultModel ?? DEFAULT_MODEL;
+  }
+
+  async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
+    const { targetRepo } = request;
+    if (!targetRepo) throw new Error("A real Run needs the Order's Target Repo.");
+    const id = randomUUID();
+    const run: Run = {
+      id,
+      request: { ...request, targetRepo },
+      branch: branchFor(request, id),
+      model: this.#models[request.role] ?? this.#defaultModel,
+      onEvent,
+      state: "Running",
+      cost: NO_COST,
+      commits: [],
+      reports: Promise.resolve(),
+    };
+    this.#runs.set(id, run);
+    this.#turn(run, request.prompt);
+    return { runId: id };
+  }
+
+  async resumeRun(runId: string, reply: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
+    run.state = "Running";
+    this.#turn(run, reply, run.sessionId);
+  }
+
+  async stopRun(runId: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Running" && run.state !== "WaitingOnOwner") return;
+    run.state = "Stopped";
+    run.controller?.abort(new Error(`Run ${runId} was stopped`));
+  }
+
+  /** Starts one agent turn in the background; the Run reports how it went. */
+  #turn(run: Run, prompt: string, resumeSession?: string): void {
+    this.#play(run, prompt, resumeSession).catch((error: unknown) => {
+      console.error(`Run ${run.id} could not report its turn`, error);
+    });
+  }
+
+  async #play(run: Run, prompt: string, resumeSession: string | undefined): Promise<void> {
+    const transcript = new Transcript();
+    const controller = new AbortController();
+    run.controller = controller;
+    let result: SandboxResult | undefined;
+    let failure: unknown;
+    try {
+      result = await this.#sandbox.invoke({
+        targetRepo: run.request.targetRepo,
+        branch: run.branch,
+        model: run.model,
+        prompt,
+        appendSystemPrompt: REPLY_PROTOCOL,
+        ...(resumeSession !== undefined && { resumeSession }),
+        signal: controller.signal,
+        onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
+      });
+    } catch (error) {
+      failure = error;
+    }
+    if (run.state !== "Running") return;
+
+    const sessionId = transcript.sessionId ?? result?.sessionId ?? run.sessionId;
+    if (sessionId !== undefined) run.sessionId = sessionId;
+    if (result) run.commits = [...run.commits, ...result.commits.filter((sha) => !run.commits.includes(sha))];
+    this.#account(run, transcript);
+
+    if (failure !== undefined || transcript.result?.isError) {
+      const errorText = failure === undefined ? "" : messageOf(failure);
+      const planLimit = transcript.planLimit(errorText);
+      const reason = planLimit?.message ?? (errorText || transcript.finalText.trim() || "Claude Code reported an error.");
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }) });
+      return;
+    }
+
+    const reply = interpretReply(transcript.finalText);
+    switch (reply.kind) {
+      case "asked":
+        if (run.sessionId === undefined) {
+          this.#end(run, "Failed", {
+            type: "RunFailed",
+            runId: run.id,
+            reason: "The agent asked a question, but its session was not captured, so it could not be resumed.",
+          });
+          return;
+        }
+        this.#end(run, "WaitingOnOwner", {
+          type: "RunAsked",
+          runId: run.id,
+          questions: reply.questions,
+          ...(reply.preamble !== undefined && { preamble: reply.preamble }),
+        });
+        return;
+      case "finished":
+        this.#end(run, "Finished", {
+          type: "RunFinished",
+          runId: run.id,
+          ...(reply.summary !== undefined && { summary: reply.summary }),
+          branch: result?.branch ?? run.branch,
+          commits: run.commits,
+        });
+        return;
+      case "silent":
+        this.#end(run, "Failed", {
+          type: "RunFailed",
+          runId: run.id,
+          reason: "The agent stopped without finishing or asking anything.",
+        });
+    }
+  }
+
+  #onStreamEvent(run: Run, transcript: Transcript, event: AgentStreamEvent): void {
+    if (event.type === "raw") {
+      transcript.read(event.line);
+      return;
+    }
+    if (run.state !== "Running") return;
+    this.#report(run, {
+      type: "RunProgressed",
+      runId: run.id,
+      activity:
+        event.type === "text"
+          ? { kind: "text", text: event.message }
+          : { kind: "toolCall", name: event.name, args: event.formattedArgs },
+    });
+  }
+
+  /** Adds what this turn spent to the Run's Cost and reports the new total. */
+  #account(run: Run, transcript: Transcript): void {
+    if (!transcript.result) return;
+    const totals = transcript.result.totals;
+    const key = run.sessionId;
+    const before = (key && this.#sessions.get(key)) || NO_COST;
+    run.cost = addCost(run.cost, costSince(before, totals));
+    if (key) this.#sessions.set(key, maxTotals(before, totals));
+    this.#report(run, { type: "RunCostUpdated", runId: run.id, cost: run.cost });
+  }
+
+  #end(run: Run, state: RunState, event: RunEvent): void {
+    this.#report(run, event);
+    run.state = state;
+    delete run.controller;
+  }
+
+  /** Queues an event from a working Run. It is dropped if the Run is stopped before it's delivered. */
+  #report(run: Run, event: RunEvent): void {
+    if (run.state !== "Running") return;
+    run.reports = run.reports.then(async () => {
+      if (run.state === "Stopped") return;
+      try {
+        await run.onEvent(event);
+      } catch (error) {
+        console.error(`Run ${run.id} could not report ${event.type}`, error);
+      }
+    });
+  }
+
+  #require(runId: string): Run {
+    const run = this.#runs.get(runId);
+    if (!run) throw new Error(`No Run ${runId}`);
+    return run;
+  }
+}
+
+/** One named branch per Run; a Ticket's Runs share the Ticket's branch so a retry continues its work. */
+function branchFor(request: RunRequest, runId: string): string {
+  const order = `factory/order-${request.orderId.slice(0, 8)}`;
+  return request.ticketId !== undefined
+    ? `${order}/ticket-${request.ticketId}`
+    : `${order}/${request.role}-${runId.slice(0, 8)}`;
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null && "message" in error) return String(error.message);
+  return String(error);
+}

@@ -21,6 +21,8 @@ export interface RunRequest {
   readonly prompt: string;
   readonly orderId: string;
   readonly ticketId?: string;
+  /** The Order's Target Repo, as `owner/name`. A real runner works in a clone of it. */
+  readonly targetRepo?: string;
 }
 
 export interface RunHandle {
@@ -31,6 +33,31 @@ export interface RunHandle {
 export interface AgentQuestion {
   readonly question: string;
   readonly recommendedAnswer?: string;
+}
+
+/**
+ * The tokens a Run consumed and Claude Code's API-equivalent dollar estimate
+ * for them. Runs bill to the subscription, so this is a measure, not a charge.
+ */
+export interface Cost {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheCreationInputTokens: number;
+  readonly cacheReadInputTokens: number;
+  readonly estimatedUsd: number;
+}
+
+/** Something a working agent did, for a Run's activity stream. */
+export type RunActivity =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "toolCall"; readonly name: string; readonly args: string };
+
+/** The owner's Claude plan refused more work until it resets. */
+export interface PlanLimit {
+  /** ISO-8601, when the plan's limit resets, if the agent said. */
+  readonly resetsAt?: string;
+  /** What the agent reported, e.g. "You've hit your session limit · resets 3:45pm". */
+  readonly message: string;
 }
 
 export type RunEvent =
@@ -47,5 +74,27 @@ export type RunEvent =
       readonly runId: string;
       /** The agent's last words, if it has any for the owner. */
       readonly summary?: string;
+      /** The branch the Run's commits landed on, if it worked in one. */
+      readonly branch?: string;
+      /** The Run's commits, oldest first, by sha. */
+      readonly commits?: readonly string[];
     }
-  | { readonly type: "RunFailed"; readonly runId: string; readonly reason: string };
+  | {
+      readonly type: "RunFailed";
+      readonly runId: string;
+      readonly reason: string;
+      /** Set when the Run failed because the owner's plan hit its usage limit. */
+      readonly planLimit?: PlanLimit;
+    }
+  | {
+      /** The agent did something. It changes nothing about the Run; it feeds the Run's activity stream. */
+      readonly type: "RunProgressed";
+      readonly runId: string;
+      readonly activity: RunActivity;
+    }
+  | {
+      /** The Run's Cost so far, over all its turns. Reported before the Run asks, finishes or fails. */
+      readonly type: "RunCostUpdated";
+      readonly runId: string;
+      readonly cost: Cost;
+    };

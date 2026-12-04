@@ -1,17 +1,33 @@
-import { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, systemClock, type Foreman } from "@software-factory/foreman";
+import {
+  createForeman,
+  DEFAULT_MAX_CONCURRENT_RUNS,
+  systemClock,
+  type AgentRunner,
+  type Foreman,
+} from "@software-factory/foreman";
 import { CannedGrillingAgentRunner, createFakePorts } from "@software-factory/foreman/fakes";
+import { sandcastleAgentRunnerFromEnv } from "@software-factory/agent-runner-sandcastle";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
-// Until real adapters land, every port except the clock is an in-memory fake,
-// and the agents are canned: the PM asks two grilling rounds, writes a canned
-// spec and cuts canned Tickets, and each Ticket Run finishes after a second.
+// Every port except the clock and the agent runner is still an in-memory fake.
+// The agent runner is canned unless FACTORY_AGENT_RUNNER=sandcastle selects the
+// real one (Claude Code in Docker): the canned PM asks two grilling rounds,
+// writes a canned spec and cuts canned Tickets, and each canned Ticket Run
+// finishes after a second.
 const holder = globalThis as typeof globalThis & { __softwareFactoryForeman?: Foreman };
+
+function agentRunner(): AgentRunner {
+  return process.env.FACTORY_AGENT_RUNNER === "sandcastle"
+    ? sandcastleAgentRunnerFromEnv(process.env)
+    : new CannedGrillingAgentRunner();
+}
 
 export function getForeman(): Foreman {
   holder.__softwareFactoryForeman ??= createForeman(
     {
-      ...createFakePorts({ agentRunner: new CannedGrillingAgentRunner() }),
+      ...createFakePorts(),
+      agentRunner: agentRunner(),
       clock: systemClock,
     },
     { maxConcurrentRuns: maxConcurrentRuns(process.env.FACTORY_MAX_CONCURRENT_RUNS) },

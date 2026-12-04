@@ -21,8 +21,9 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import { skillPrompt } from "./skills.ts";
+import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
 export type Unsubscribe = () => void;
 
@@ -49,7 +50,7 @@ type PmStep = "grilling" | "spec" | "tickets";
 
 /** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
-  const prompt = `/mattpocock-skills:grill-with-docs ${order.request}`;
+  const prompt = skillPrompt("grill-with-docs", order.request);
   if (!rejection) return prompt;
   return [
     prompt,
@@ -68,7 +69,7 @@ function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: S
 /** The prompt that turns a finished grilling into a spec. The Foreman, not the agent, publishes it. */
 function specPrompt(order: OrderView): string {
   return [
-    `/mattpocock-skills:to-spec ${order.request}`,
+    skillPrompt("to-spec", order.request),
     "",
     "The grilling transcript:",
     transcript(order),
@@ -80,7 +81,7 @@ function specPrompt(order: OrderView): string {
 /** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
 function ticketingPrompt(order: OrderView, spec: SpecView): string {
   return [
-    `/mattpocock-skills:to-tickets the approved spec, Ticket #${spec.ticketId}: ${spec.title}`,
+    skillPrompt("to-tickets", `the approved spec, Ticket #${spec.ticketId}: ${spec.title}`),
     "",
     "The approved spec:",
     spec.body,
@@ -95,7 +96,7 @@ function ticketingPrompt(order: OrderView, spec: SpecView): string {
 /** The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds it. */
 function implementerPrompt(ticket: Ticket): string {
   return [
-    `/mattpocock-skills:tdd Implement Ticket #${ticket.id}: ${ticket.title}`,
+    skillPrompt("tdd", `Implement Ticket #${ticket.id}: ${ticket.title}`),
     "",
     ticket.body,
     "",
@@ -198,7 +199,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt, orderId: order.id },
+        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -313,7 +314,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       case "RunFinished": {
         const summary = event.summary?.trim() ?? "";
-        let finished = save(withRun(order, run.id, { status: "Finished" }));
+        let finished = save(
+          withRun(order, run.id, {
+            status: "Finished",
+            ...(event.branch !== undefined && { branch: event.branch }),
+            ...(event.commits !== undefined && { commits: [...event.commits] }),
+          }),
+        );
         if (run.ticketId !== undefined) {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           await completeTicket(finished, run.ticketId, summary);
@@ -337,6 +344,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       case "RunFailed":
         await failRun(run.id, event.reason);
+        return;
+      case "RunCostUpdated":
+        // Kept on the Run's view; the next event carries it. Rollups and caps come with Cost tracking.
+        save(withRun(order, run.id, { cost: event.cost }));
+        return;
+      case "RunProgressed":
+        // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
         return;
     }
   }
@@ -465,7 +479,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role, prompt: implementerPrompt(published), orderId: order.id, ticketId: ticket.id },
+        { role, prompt: implementerPrompt(published), orderId: order.id, ticketId: ticket.id, targetRepo: order.targetRepo },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {

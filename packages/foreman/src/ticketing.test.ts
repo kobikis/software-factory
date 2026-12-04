@@ -43,7 +43,7 @@ describe("the Ticketing Run", () => {
 
     expect(ports.agentRunner.runs[2]).toEqual({
       runId: "run-3",
-      request: { role: "pm", orderId, prompt: expect.stringMatching(/^\/mattpocock-skills:to-tickets /) },
+      request: { role: "pm", orderId, targetRepo: "kobikis/example-app", prompt: expect.stringMatching(/^\/mattpocock-skills:to-tickets /) },
     });
     const prompt = ports.agentRunner.runs[2]!.request.prompt;
     expect(prompt).toContain(SPEC);
@@ -123,6 +123,7 @@ describe("dispatching the Frontier", () => {
         request: {
           role: "frontend",
           orderId,
+          targetRepo: "kobikis/example-app",
           ticketId: ticketId("Theme tokens"),
           prompt: expect.stringContaining("Add light and dark tokens."),
         },
