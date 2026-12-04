@@ -353,10 +353,53 @@ describe("an Order on a hand-onboarded Local repo", () => {
     expect(refusals()).toHaveLength(1);
 
     ports.repoHost.switchAway(REPO, branch);
-    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+    // The second try was refused too, so the third comes 2 minutes after it.
+    await ports.clock.advance(2 * 60_000);
 
     expect(foreman.inbox().filter((item) => item.kind === "MergeGate")).toHaveLength(1);
     expect(refusals()).toHaveLength(1);
+  });
+
+  it("tries a refused delivery again after 1, 2, 5, then every 15 minutes, its Inbox item saying why and when", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const started = await start(context, REPO);
+    const branch = `factory/order-${started.slice(0, 8)}`;
+    ports.repoHost.checkOut(REPO, branch);
+    const MINUTE = 60_000;
+    const tries = () => ports.repoHost.deliveryAttempts.filter((attempt) => attempt === branch).length;
+    const refused = () => foreman.inbox().find((item) => item.kind === "DeliveryRefused");
+
+    await toMergeGateFrom(context, started);
+
+    expect(tries()).toBe(1);
+    expect(refused()).toMatchObject({
+      kind: "DeliveryRefused",
+      orderId: started,
+      branch,
+      reason: expect.stringContaining(`${branch} is checked out`),
+      nextTryAt: new Date(ports.clock.now().getTime() + MINUTE).toISOString(),
+    });
+    for (const [wait, after] of [
+      [1, 2],
+      [2, 3],
+      [5, 4],
+      [15, 5],
+      [15, 6],
+    ] as const) {
+      await ports.clock.advance(wait * MINUTE - 1);
+      expect(tries()).toBe(after - 1);
+      await ports.clock.advance(1);
+      expect(tries()).toBe(after);
+      expect(refused()).toMatchObject({ tries: after });
+    }
+    expect(refused()).toBeDefined();
+
+    ports.repoHost.switchAway(REPO, branch);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: refused()!.id, decision: "approve", from: "ui" });
+
+    expect(refused()).toBeUndefined();
+    expect(foreman.inbox().filter((item) => item.kind === "MergeGate")).toHaveLength(1);
   });
 
   it("posts nothing again at an open merge Gate when the factory restarts", async () => {

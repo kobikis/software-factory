@@ -205,6 +205,7 @@ function inboxHeadline(item: InboxItem): string {
     case "AssistantAction":
     case "OrderSuggestion":
     case "CreateRepo":
+    case "DeliveryRefused":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -286,6 +287,11 @@ function inboxDetail(item: InboxItem): string {
     }
     case "CreateRepo":
       return `Create makes \`${escapeMrkdwn(item.targetRepo)}\` a private repo on GitHub, with a README on \`main\` and the request as its description, and the Order goes on to Onboarding. Cancel abandons the Order. Nothing runs until you choose.`;
+    case "DeliveryRefused":
+      return truncate(
+        `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
+        SECTION_LIMIT,
+      );
   }
 }
 
@@ -425,6 +431,7 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
+  DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
 };
 
 /** How a Delivered branch's item ended: the owner pressed Done, the factory saw the merge, or it was rejected or withdrawn. */

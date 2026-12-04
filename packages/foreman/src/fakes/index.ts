@@ -543,10 +543,13 @@ export class InMemoryRepoHost implements RepoHost {
     this.#repo?.landOnDefault(targetRepo, pr.branch);
   }
   /** A Local repo's "pull request": the branch pushed into the owner's folder as `factory/<name>`, with its diff. */
+  /** Every Delivered branch the factory tried to deliver, by name, in order, refused or not. */
+  readonly deliveryAttempts: string[] = [];
   async #deliver(input: ProposedBranch): Promise<RepoPullRequest> {
     const name = input.deliverAs ?? `factory/${input.branch.replace(/^factory\//, "").replaceAll("/", "-")}`;
     if (!/^factory\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error(`Not a Delivered branch: ${JSON.stringify(name)}.`);
-    this.#refuseCheckedOut(input.targetRepo, name, "push to");
+    this.deliveryAttempts.push(name);
+    this.#refuseCheckedOut(input.targetRepo, name, "deliver to");
     const resolved = await this.#localRepos?.resolveName(input.targetRepo);
     const folder = resolved?.ok ? resolved.folder : `/${input.targetRepo}`;
     const changes = this.#repo?.changesOn(input.targetRepo, input.branch) ?? {};

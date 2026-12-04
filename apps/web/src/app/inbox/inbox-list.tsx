@@ -27,6 +27,7 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   AssistantAction: "Assistant action",
   OrderSuggestion: "Order suggestion",
   CreateRepo: "New repo",
+  DeliveryRefused: "Delivery refused",
 };
 
 const RETURN_LABELS: Record<MergeGateReturn, string> = {
@@ -295,6 +296,17 @@ function Detail({ item }: { item: InboxItem }) {
         <p>
           Create makes <code>{item.targetRepo}</code> a private repo on GitHub, with a README on <code>main</code> and the
           request as its description. Nothing runs until you choose.
+        </p>
+      );
+    case "DeliveryRefused":
+      return (
+        <p data-testid="delivery-refused">
+          Couldn&apos;t deliver branch <code>{item.branch}</code> into your folder ({item.tries} {item.tries === 1 ? "try" : "tries"}):{" "}
+          {item.reason} The factory tries again at{" "}
+          <time dateTime={item.nextTryAt} data-testid="delivery-next-try">
+            {new Date(item.nextTryAt).toLocaleString()}
+          </time>
+          .
         </p>
       );
   }

@@ -4,7 +4,7 @@ import { READY_FOR_AGENT } from "./labels.ts";
 import { isDelivered, orderDeliveredBranch, pullRequestName } from "./delivered-branches.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import { readTestCommand } from "./finish-checks.ts";
-import { MERGE_GATE_RETURNS, type InboxItem, type MergeGateItem } from "./inbox.ts";
+import { MERGE_GATE_RETURNS, type DeliveryRefusedItem, type InboxItem, type MergeGateItem } from "./inbox.ts";
 import { LOCAL_TESTS, localTestsBlock, localTestsCheck, localTestsPhrase, localTestsText, PENDING_LOCAL_TESTS, unrunnableLocalTests } from "./local-tests.ts";
 import { duration } from "./retries.ts";
 import { MAX_SETUP_FAILURES, SETUP_RETRY_BACKOFF_MS } from "./setup-failures.ts";
@@ -35,12 +35,22 @@ export interface MergeGateDeps extends Pick<ForemanContext, "now" | "save" | "em
   repoFreed(targetRepo: string): Promise<void>;
   /** The Order's PR merged into main (or the owner merged its Delivered branch): its Retro starts. */
   merged(orderId: string): Promise<void>;
+  /** Abandons the Order, as the owner chose on a Surface. */
+  abandon(order: OrderView, from: Surface): Promise<void>;
 }
 
 /** How often the Foreman reads a PR's pending Checks. */
 export const CHECKS_POLL_MS = 30_000;
 /** After this long the Gate opens anyway, showing the Checks still pending. */
 export const CHECKS_TIMEOUT_MS = 60 * 60_000;
+
+/** How long a refused delivery waits before each next try: 1, 2 and 5 minutes, then every 15. */
+export const DELIVERY_RETRY_MINUTES: readonly number[] = [1, 2, 5, 15];
+
+/** The wait after the `tries`th refused delivery in a row. */
+export function deliveryRetryBackoffMs(tries: number): number {
+  return DELIVERY_RETRY_MINUTES[Math.min(tries, DELIVERY_RETRY_MINUTES.length) - 1]! * 60_000;
+}
 
 /** The title of the Ticket filed when main conflicts with the Integration Branch. */
 export const MERGE_MAIN_TITLE = "Merge main into the Integration Branch";
@@ -171,8 +181,11 @@ export function createMergeGate(deps: MergeGateDeps) {
         deliverAs: orderDeliveredBranch(orderId),
       });
     } catch (error) {
-      const what = isLocalRepo(order.targetRepo) ? "deliver the Integration Branch" : "open the merge PR";
-      await sayOnce(orderId, `Couldn't ${what}: ${errorText(error)}`);
+      if (isLocalRepo(order.targetRepo)) {
+        await deliveryRefused(orderId, errorText(error));
+        return;
+      }
+      await sayOnce(orderId, `Couldn't open the merge PR: ${errorText(error)}`);
       return;
     }
     if (isDelivered(pullRequest)) {
@@ -190,6 +203,8 @@ export function createMergeGate(deps: MergeGateDeps) {
    * its one Check, the local tests, pending while the agent runner runs them.
    */
   async function delivered(orderId: string, generation: number, pullRequest: RepoPullRequest, brought: number): Promise<void> {
+    const refused = refusedItemOf(orderId);
+    if (refused) await deps.closeInboxItem(refused, { outcome: "Withdrawn", comment: `Delivered ${refused.branch}.` });
     const order = deps.current(orderId);
     const test = await readTestCommand(ports.repoHost, order.targetRepo);
     const checks = [test.request ? PENDING_LOCAL_TESTS : unrunnableLocalTests(test)];
@@ -267,6 +282,56 @@ export function createMergeGate(deps: MergeGateDeps) {
 
   function openItemOf(orderId: string): MergeGateItem | undefined {
     return deps.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate" && item.orderId === orderId);
+  }
+
+  function refusedItemOf(orderId: string): DeliveryRefusedItem | undefined {
+    return deps.inbox().find((item): item is DeliveryRefusedItem => item.kind === "DeliveryRefused" && item.orderId === orderId);
+  }
+
+  /**
+   * A Local repo's Integration Branch couldn't be delivered, e.g. the owner
+   * has that branch checked out: the conversation says why once, the
+   * DeliveryRefused item shows the last reason and the next try, and the
+   * factory tries again after its backoff.
+   */
+  async function deliveryRefused(orderId: string, reason: string): Promise<void> {
+    await sayOnce(orderId, `Couldn't deliver the Integration Branch: ${reason}`);
+    const item = refusedItemOf(orderId);
+    const tries = (item?.tries ?? 0) + 1;
+    const backoff = deliveryRetryBackoffMs(tries);
+    const nextTryAt = new Date(ports.clock.now().getTime() + backoff).toISOString();
+    if (item) {
+      await deps.updateInboxItem({ ...item, reason, tries, nextTryAt });
+    } else {
+      const branch = orderDeliveredBranch(orderId);
+      await deps.openInboxItem({
+        kind: "DeliveryRefused",
+        orderId,
+        title: `Let the factory deliver ${branch}: ${titleOf(deps.current(orderId))}`,
+        branch,
+        reason,
+        tries,
+        nextTryAt,
+      });
+    }
+    deps.later(backoff, () => tryDeliveryAgain(orderId, tries));
+  }
+
+  /** A refused delivery's backoff is over: it is tried again, unless it was tried meanwhile or the Order moved on. */
+  async function tryDeliveryAgain(orderId: string, tries: number): Promise<void> {
+    if (refusedItemOf(orderId)?.tries !== tries || deps.current(orderId).phase !== "MergeGate") return;
+    await prepare(orderId);
+  }
+
+  /** The owner decided on a refused delivery: Try now tries again at once (the item stays open if it is refused again); Stop abandons the Order. */
+  async function resolveDeliveryRefused(item: DeliveryRefusedItem, command: ResolveInboxItem): Promise<CommandResult> {
+    if (command.decision === "reject") {
+      await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from });
+      await deps.abandon(deps.current(item.orderId), command.from);
+      return { ok: true, orderId: item.orderId };
+    }
+    await prepare(item.orderId);
+    return { ok: true, orderId: item.orderId };
   }
 
   /** Reads the PR's Checks; while any is pending, reads them again later. Opens the Gate once they are done. */
@@ -447,6 +512,12 @@ export function createMergeGate(deps: MergeGateDeps) {
       if (isDelivered(item.pullRequest) && item.checks.some((check) => check.state === "pending")) await rerunLocalTests(orderId, item);
       return;
     }
+    const refused = refusedItemOf(orderId);
+    if (refused) {
+      const wait = Math.max(0, Date.parse(refused.nextTryAt) - ports.clock.now().getTime());
+      deps.later(wait, () => tryDeliveryAgain(orderId, refused.tries));
+      return;
+    }
     if (!order.mergeGate?.checking) {
       await prepare(orderId);
       return;
@@ -459,12 +530,14 @@ export function createMergeGate(deps: MergeGateDeps) {
 
   /**
    * On the Foreman's timer: a Local repo's Order at its merge Gate whose
-   * branch couldn't be delivered (the owner had it checked out) tries again.
+   * Gate couldn't be prepared (say, main couldn't be merged in) tries again.
+   * A refused delivery waits out its own backoff instead.
    */
   async function retryDeliveries(): Promise<void> {
     for (const order of deps.orders()) {
       if (order.phase !== "MergeGate" || !isLocalRepo(order.targetRepo) || order.mergeGate?.checking) continue;
-      if (deps.inbox().some((item) => item.kind === "MergeGate" && item.orderId === order.id)) continue;
+      // A refused delivery waits out its own backoff.
+      if (openItemOf(order.id) || refusedItemOf(order.id)) continue;
       await prepare(order.id);
     }
   }
@@ -474,6 +547,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     resolve,
     approved,
     retryDeliveries,
+    resolveDeliveryRefused,
     abandoned,
     recover,
     /** What to keep across a restart: when each Order started waiting for its Checks. */

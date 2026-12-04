@@ -690,6 +690,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     regrill: (order, comment) =>
       budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, { comment, spec: order.spec! }))),
     repoFreed: (targetRepo) => repoQueue.release(targetRepo),
+    abandon: (order, from) => abandon(order, from),
     merged: (orderId) => retro.start(orderId),
   });
 
@@ -1802,6 +1803,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     AssistantAction: (item, command) => assistantTasks.resolve(item, command),
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
+    DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
     FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),

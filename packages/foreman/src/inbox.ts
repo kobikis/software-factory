@@ -18,7 +18,7 @@ import type {
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
  * pauses, the merge Gate, the Assistant's actions and Order suggestions, and a
- * GitHub Target Repo that doesn't exist yet.
+ * GitHub Target Repo that doesn't exist yet, and a Local repo's branch the owner's folder refused.
  */
 export type InboxItem =
   | SpecGateItem
@@ -36,7 +36,8 @@ export type InboxItem =
   | MergeGateItem
   | AssistantActionItem
   | OrderSuggestionItem
-  | CreateRepoItem;
+  | CreateRepoItem
+  | DeliveryRefusedItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -322,6 +323,27 @@ export interface CreateRepoItem extends InboxItemBase {
   readonly targetRepo: string;
 }
 
+/**
+ * A Local repo's Integration Branch couldn't be delivered into the owner's
+ * folder at its merge Gate, e.g. that branch is checked out there, or the
+ * owner moved it. The factory tries again after 1, 2 and 5 minutes, then
+ * every 15, updating the item in place; it closes once the branch is
+ * delivered and the merge Gate opens. Approving (Try now) tries at once;
+ * rejecting (Stop) abandons the Order.
+ */
+export interface DeliveryRefusedItem extends InboxItemBase {
+  readonly kind: "DeliveryRefused";
+  readonly orderId: string;
+  /** The Delivered branch, e.g. `factory/order-1a2b3c4d`. */
+  readonly branch: string;
+  /** Why the last try was refused. */
+  readonly reason: string;
+  /** How many tries were refused in a row. */
+  readonly tries: number;
+  /** ISO-8601, when the factory tries again. */
+  readonly nextTryAt: string;
+}
+
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
   readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
@@ -357,6 +379,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   AssistantAction: { approve: "Approve", reject: "Reject" },
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
   CreateRepo: { approve: "Create", reject: "Cancel" },
+  DeliveryRefused: { approve: "Try now", reject: "Stop" },
 };
 
 /**
@@ -393,6 +416,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   AssistantAction: "choose",
   OrderSuggestion: "suggestion",
   CreateRepo: "choose",
+  DeliveryRefused: "choose",
 };
 
 /** What each choice on an item does, in the words every Surface shows next to its controls. */
@@ -413,6 +437,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   AssistantAction: "Approve it, or reject it.",
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
+  DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
 };
 
 /**

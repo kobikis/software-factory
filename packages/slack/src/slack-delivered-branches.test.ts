@@ -132,6 +132,33 @@ async function atLocalMergeGate() {
   return { ports, foreman, slack, item, gateMessage };
 }
 
+describe("a Local repo's refused delivery in Slack", () => {
+  it("shows why the branch couldn't be delivered and when the factory tries again", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: ROOT });
+    ports.localRepos.add(`${ROOT}/notes`, REPO);
+    const foreman = createForeman(ports);
+    const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: REPO, slackThread: THREAD });
+    if (!started.ok) throw new Error(started.error);
+    ports.repoHost.checkOut(REPO, `factory/order-${started.orderId.slice(0, 8)}`);
+    const tickets = [{ key: "T1", title: "Header toggle", body: "A toggle.", roles: ["frontend"], blockedBy: [] }];
+    await ports.agentRunner.finish("run-1", `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+    await ports.agentRunner.finish("run-2", "# Dark mode toggle\n\nA toggle.");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
+    await ports.agentRunner.finishReviewed(foreman.orders()[0]!.tickets[0]!.runId!, "Built it.");
+    const verifier = ports.agentRunner.runs.at(-1)!;
+    await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+
+    const refused = () => slack.messages().find((message) => message.text.startsWith("*Inbox:* Let the factory deliver"));
+    await vi.waitFor(() => expect(refused()).toBeDefined());
+    const blocks = JSON.stringify(refused()!.blocks);
+    expect(blocks).toContain("is checked out in your folder");
+    expect(blocks).toContain("The factory tries again at <!date^");
+    expect(blocks).toContain("Try now");
+  });
+});
+
 describe("a Local repo's merge Gate in Slack", () => {
   it("shows its local tests pending, then updates the same message with their result and output", async () => {
     const { ports, gateMessage } = await atLocalMergeGate();
