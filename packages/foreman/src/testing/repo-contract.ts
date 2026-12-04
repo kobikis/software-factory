@@ -133,6 +133,41 @@ export function repoContract(
       });
     });
 
+    it("brings what main gained since the branch was cut onto it, and nothing when main has nothing new", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      await commit("factory/order-1/ticket-1", "Header toggle", { "src/header.ts": "toggle\n" }, integration);
+      await merge(repo, targetRepo, "factory/order-1/ticket-1");
+      const nothingNew = await repo.mergeDefaultBranch(targetRepo, integration, "Merge main");
+      expect(nothingNew).toMatchObject({ merged: true, commits: [] });
+      const merged = await commit(defaultBranch, "Another Order's work", { "src/footer.ts": "footer\n" }, defaultBranch);
+
+      const outcome = await repo.mergeDefaultBranch(targetRepo, integration, "Merge main into the Integration Branch");
+
+      expect(outcome).toEqual({
+        merged: true,
+        commit: expect.stringMatching(/^[0-9a-f]{7,40}$/),
+        commits: [{ sha: merged, subject: "Another Order's work" }],
+      });
+      // Main's commits are main's: the branch still has only its own work beyond main.
+      expect((await repo.log(targetRepo, integration)).map((summary) => summary.subject)).toEqual(["Header toggle"]);
+    });
+
+    it("refuses to bring in main when it conflicts with the branch, names the files and changes nothing", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      await commit("factory/order-1/ticket-1", "Dark by default", { "src/theme.ts": "dark\n" }, integration);
+      await merge(repo, targetRepo, "factory/order-1/ticket-1");
+      await commit(defaultBranch, "Light by default", { "src/theme.ts": "light\n" }, defaultBranch);
+      const before = await repo.log(targetRepo, integration);
+
+      const outcome = await repo.mergeDefaultBranch(targetRepo, integration, "Merge main");
+
+      expect(outcome).toEqual({ merged: false, conflicts: ["src/theme.ts"] });
+      expect(await repo.log(targetRepo, integration)).toEqual(before);
+      await expect(repo.mergeDefaultBranch(targetRepo, defaultBranch, "Merge main")).rejects.toThrow(/default branch/);
+    });
+
     it("refuses to merge a branch that doesn't exist", { timeout }, async () => {
       const { repo, targetRepo } = await makeSubject();
       await repo.createBranch(targetRepo, integration);

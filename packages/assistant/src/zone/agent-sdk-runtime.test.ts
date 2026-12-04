@@ -1,0 +1,182 @@
+import type { CanUseTool, Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { TaskCost } from "../protocol.ts";
+import { AgentSdkRuntime, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
+
+const DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant");
+
+function successResult(result: string, totalCostUsd: number): SDKMessage {
+  return {
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result,
+    total_cost_usd: totalCostUsd,
+    modelUsage: {
+      "claude-sonnet-5-5": { inputTokens: 1000, outputTokens: 200, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300, costUSD: 0.03 },
+      "claude-haiku-5-5": { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.01 },
+    },
+  } as unknown as SDKMessage;
+}
+
+/** An Agent SDK `query` that records the options it got and replays scripted messages. */
+function fakeQuery(messages: SDKMessage[]) {
+  const calls: { prompt: string; options: Options }[] = [];
+  return {
+    calls,
+    query: (params: { prompt: string; options: Options }) => {
+      calls.push(params);
+      return (async function* () {
+        yield* messages;
+      })();
+    },
+  };
+}
+
+function runtime(messages: SDKMessage[] = [successResult("Use smol-toml.", 0.04)], config: Partial<AgentSdkRuntimeConfig> = {}) {
+  const fake = fakeQuery(messages);
+  const instance = new AgentSdkRuntime({
+    dataDir: DATA_DIR,
+    credentials: { apiKey: "sk-ant-assistant" },
+    model: "claude-sonnet-5-5",
+    taskBudgetUsd: 1,
+    path: "/usr/bin:/bin",
+    query: fake.query,
+    ...config,
+  });
+  return { instance, calls: fake.calls };
+}
+
+async function optionsFor(config: Partial<AgentSdkRuntimeConfig> = {}): Promise<Options> {
+  const { instance, calls } = runtime(undefined, config);
+  await instance.research("TOML parsers for Node", () => {});
+  return calls[0]!.options;
+}
+
+async function decide(toolName: string, input: Record<string, unknown> = {}) {
+  const canUseTool = (await optionsFor()).canUseTool as CanUseTool;
+  return (await canUseTool(toolName, input, { signal: new AbortController().signal, toolUseID: "t1", requestId: "r1" } as never))!
+    .behavior;
+}
+
+describe("the Assistant on the Agent SDK", () => {
+  it("returns the model's answer and reports the Task's Cost from its result", async () => {
+    const { instance, calls } = runtime();
+    const costs: TaskCost[] = [];
+
+    const answer = await instance.research("TOML parsers for Node", (cost) => costs.push(cost));
+
+    expect(answer).toBe("Use smol-toml.");
+    expect(calls[0]!.prompt).toBe("TOML parsers for Node");
+    expect(costs).toEqual([
+      { inputTokens: 1100, outputTokens: 220, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300, estimatedUsd: 0.04 },
+    ]);
+  });
+
+  it("fails with the model's errors, after reporting what the attempt cost", async () => {
+    const { instance } = runtime([
+      {
+        type: "result",
+        subtype: "error_max_budget_usd",
+        is_error: true,
+        errors: ["Reached the budget."],
+        total_cost_usd: 1.02,
+        modelUsage: {},
+      } as unknown as SDKMessage,
+    ]);
+    const costs: TaskCost[] = [];
+
+    await expect(instance.research("anything", (cost) => costs.push(cost))).rejects.toThrow(
+      "The Assistant stopped (error_max_budget_usd): Reached the budget.",
+    );
+    expect(costs.at(-1)?.estimatedUsd).toBe(1.02);
+  });
+
+  it("refuses to run without the Assistant's own credentials, rather than borrow the owner's login", async () => {
+    const { instance, calls } = runtime(undefined, { credentials: {} });
+
+    await expect(instance.research("anything", () => {})).rejects.toThrow(
+      "The Assistant has no credentials of its own: set ASSISTANT_ANTHROPIC_API_KEY or ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN.",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  describe("its trust zone (ADR-0004)", () => {
+    it("gets read-only research tools only: no shell, no files, no editing", async () => {
+      const options = await optionsFor();
+
+      expect(options.tools).toEqual(["WebSearch", "WebFetch"]);
+      expect(options.disallowedTools).toEqual(expect.arrayContaining(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit"]));
+      expect(options.allowedTools ?? []).toEqual([]);
+      expect(options.permissionMode).toBe("default");
+      expect(options.allowDangerouslySkipPermissions).not.toBe(true);
+    });
+
+    it("loads none of the owner's Claude settings, hooks, plugins or MCP servers, so it can't reach the Brain", async () => {
+      const options = await optionsFor();
+
+      expect(options.settingSources).toEqual([]);
+      expect(options.strictMcpConfig).toBe(true);
+      expect(options.mcpServers).toEqual({});
+      expect(options.plugins ?? []).toEqual([]);
+    });
+
+    it("works in its own empty folder, with its own config and only its own credentials in its environment", async () => {
+      const options = await optionsFor();
+
+      expect(options.cwd).toBe(`${DATA_DIR}/workspace`);
+      expect(options.env).toEqual({
+        PATH: "/usr/bin:/bin",
+        HOME: `${DATA_DIR}/home`,
+        CLAUDE_CONFIG_DIR: `${DATA_DIR}/claude`,
+        CLAUDE_AGENT_SDK_CLIENT_APP: "software-factory-assistant",
+        ANTHROPIC_API_KEY: "sk-ant-assistant",
+      });
+    });
+
+    it("uses a subscription token instead when that is its credential", async () => {
+      const options = await optionsFor({ credentials: { oauthToken: "assistant-oauth" } });
+
+      expect(options.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "assistant-oauth" });
+      expect(options.env).not.toHaveProperty("ANTHROPIC_API_KEY");
+    });
+
+    it("stops each Task at its budget", async () => {
+      expect((await optionsFor({ taskBudgetUsd: 0.5 })).maxBudgetUsd).toBe(0.5);
+    });
+
+    it("allows web search and fetching public pages", async () => {
+      expect(await decide("WebSearch", { query: "TOML parser" })).toBe("allow");
+      expect(await decide("WebFetch", { url: "https://nodejs.org/en/blog" })).toBe("allow");
+    });
+
+    it.each(["Bash", "Write", "Edit", "Read", "Glob", "Grep", "NotebookEdit", "Task", "Agent", "mcp__brain__read_brain_page"])(
+      "denies %s",
+      async (tool) => {
+        expect(await decide(tool, { command: "cat ~/factory-brain/index.md" })).toBe("deny");
+      },
+    );
+
+    it.each([
+      "http://127.0.0.1:3000/api/events",
+      "http://localhost:3000/orders",
+      "http://[::1]:3000/",
+      "http://host.docker.internal:3000/api/mcp",
+      "http://10.0.0.5/",
+      "http://192.168.1.10/",
+      "http://172.20.0.2/",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://100.100.100.100/",
+      "https://factory.tailnet-1234.ts.net/",
+      "http://mac.local/",
+      "http://intranet/",
+      "file:///Users/owner/.local/share/software-factory/repos/kobikis/example-app/README.md",
+      "not a url",
+    ])("denies fetching %s, so it can't reach the factory, its sandboxes or this machine", async (url) => {
+      expect(await decide("WebFetch", { url })).toBe("deny");
+    });
+  });
+});

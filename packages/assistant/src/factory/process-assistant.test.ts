@@ -1,0 +1,120 @@
+import type { AssistantReport } from "@software-factory/foreman";
+import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
+
+const started: ProcessAssistant[] = [];
+afterEach(() => {
+  for (const assistant of started.splice(0)) assistant.stop();
+});
+
+function tempDir(): string {
+  return realpathSync(mkdtempSync(join(tmpdir(), "sf-assistant-process-")));
+}
+
+function assistant(env: Record<string, string> = {}) {
+  const dataDir = join(tempDir(), "assistant");
+  const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "", ...env } });
+  started.push(instance);
+  return { instance, dataDir };
+}
+
+function collect() {
+  const reports: AssistantReport[] = [];
+  return { reports, onReport: async (report: AssistantReport) => void reports.push(report) };
+}
+
+describe("the Assistant's process", () => {
+  it("does a research Task in a process of its own, working in its own folder", async () => {
+    const { instance, dataDir } = assistant();
+    const { reports, onReport } = collect();
+
+    await instance.startTask({ taskId: "t1", text: "TOML parsers for Node" }, onReport);
+
+    await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
+    expect(reports[0]).toMatchObject({ type: "CostReported", taskId: "t1", cost: { estimatedUsd: 0.01 } });
+    expect((reports.at(-1) as { result: string }).result).toContain("TOML parsers for Node");
+    const info = instance.processInfo()!;
+    expect(info.pid).not.toBe(process.pid);
+    expect(info.cwd).toBe(join(dataDir, "workspace"));
+  });
+
+  it("keeps its memory in its own data folder", async () => {
+    const { instance, dataDir } = assistant();
+    const { reports, onReport } = collect();
+
+    await instance.startTask({ taskId: "t1", text: "remember me" }, onReport);
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"));
+
+    expect(readFileSync(join(dataDir, "memory", "tasks.jsonl"), "utf8")).toContain('"text":"remember me"');
+  });
+
+  it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {
+    const { instance } = assistant({ ASSISTANT_CANNED_DELAY_MS: "10000" });
+    const first = collect();
+    await instance.startTask({ taskId: "t1", text: "slow" }, first.onReport);
+
+    process.kill(instance.processInfo()!.pid, "SIGKILL");
+
+    await vi.waitFor(() =>
+      expect(first.reports).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant's process stopped." }]),
+    );
+    const second = collect();
+    await instance.startTask({ taskId: "t2", text: "again" }, second.onReport);
+    expect(instance.processInfo()?.pid).toBeGreaterThan(0);
+  });
+
+  it("gets its own settings and credentials, and none of the factory's", () => {
+    const env = assistantProcessEnv(
+      {
+        PATH: "/usr/bin",
+        HOME: "/Users/owner",
+        ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-assistant",
+        ASSISTANT_RUNTIME: "agent-sdk",
+        ASSISTANT_MODEL: "claude-sonnet-5-5",
+        ANTHROPIC_API_KEY: "sk-ant-factory",
+        CLAUDE_CODE_OAUTH_TOKEN: "factory-oauth",
+        GH_TOKEN: "ghp_factory",
+        GITHUB_TOKEN: "ghp_factory",
+        SLACK_BOT_TOKEN: "xoxb-factory",
+        FACTORY_BRAIN_PATH: "/Users/owner/factory-brain",
+        FACTORY_REPOS_DIR: "/Users/owner/repos",
+        FACTORY_AGENT_RUNNER: "sandcastle",
+        DOCKER_HOST: "unix:///var/run/docker.sock",
+        SSH_AUTH_SOCK: "/tmp/ssh-agent",
+        NODE_OPTIONS: "--require ./hook.js",
+      },
+      "/data/assistant",
+    );
+
+    expect(env).toEqual({
+      PATH: "/usr/bin",
+      ASSISTANT_DATA_DIR: "/data/assistant",
+      ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-assistant",
+      ASSISTANT_RUNTIME: "agent-sdk",
+      ASSISTANT_MODEL: "claude-sonnet-5-5",
+    });
+  });
+
+  it("refuses a data folder inside the Brain or the Target Repo clones, or one that holds them", () => {
+    const forbidden = ["/Users/owner/factory-brain", "/Users/owner/.local/share/software-factory/repos"];
+
+    expect(checkAssistantDataDir("/Users/owner/.local/share/software-factory/assistant", forbidden)).toBeUndefined();
+    expect(checkAssistantDataDir("/Users/owner/factory-brain/assistant", forbidden)).toBe(
+      "The Assistant's data folder /Users/owner/factory-brain/assistant overlaps /Users/owner/factory-brain, which the factory uses. Its memory must stay out of the Brain and the Target Repos.",
+    );
+    expect(checkAssistantDataDir("/Users/owner/.local/share/software-factory/repos/kobikis/app", forbidden)).toMatch(/overlaps/);
+    expect(checkAssistantDataDir("/Users/owner", forbidden)).toMatch(/overlaps/);
+  });
+
+  it("won't start in a data folder the factory uses", async () => {
+    const brain = tempDir();
+    const instance = new ProcessAssistant({ dataDir: join(brain, "assistant"), forbiddenDirs: [brain], env: {} });
+    started.push(instance);
+
+    await expect(instance.startTask({ taskId: "t1", text: "hi" }, async () => {})).rejects.toThrow(/overlaps/);
+    expect(instance.processInfo()).toBeUndefined();
+  });
+});

@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import type { FromAssistant, TaskCost } from "../protocol.ts";
+import { createAssistant } from "./assistant.ts";
+import { InMemoryAssistantMemory } from "./memory.ts";
+import type { AssistantRuntime } from "./runtime.ts";
+
+const COST: TaskCost = { inputTokens: 1200, outputTokens: 300, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0.04 };
+
+/** A runtime that answers from a script instead of a model. */
+function scriptedRuntime(answer: (text: string) => string): AssistantRuntime & { asked: string[] } {
+  const asked: string[] = [];
+  return {
+    asked,
+    async research(text, reportCost) {
+      asked.push(text);
+      reportCost(COST);
+      return answer(text);
+    },
+  };
+}
+
+function assistant(runtime: AssistantRuntime = scriptedRuntime((text) => `Findings on ${text}`)) {
+  const memory = new InMemoryAssistantMemory();
+  const sent: FromAssistant[] = [];
+  const zone = createAssistant({ runtime, memory, now: () => new Date("2026-12-04T10:00:00Z"), send: (message) => sent.push(message) });
+  return { zone, memory, sent };
+}
+
+describe("the Assistant's request interface", () => {
+  it("does a read-only research Task and returns its result and Cost", async () => {
+    const runtime = scriptedRuntime((text) => `Findings on ${text}`);
+    const { zone, sent } = assistant(runtime);
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers for Node" });
+
+    expect(runtime.asked).toEqual(["TOML parsers for Node"]);
+    expect(sent).toEqual([
+      { type: "CostReported", taskId: "t1", cost: COST },
+      { type: "Answered", taskId: "t1", result: "Findings on TOML parsers for Node" },
+    ]);
+  });
+
+  it("reports why a Task failed", async () => {
+    const { zone, sent } = assistant({
+      async research() {
+        throw new Error("No Assistant credentials: set ASSISTANT_ANTHROPIC_API_KEY.");
+      },
+    });
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "anything" });
+
+    expect(sent).toEqual([{ type: "Failed", taskId: "t1", reason: "No Assistant credentials: set ASSISTANT_ANTHROPIC_API_KEY." }]);
+  });
+
+  it("remembers each Task in its own private memory", async () => {
+    const { zone, memory } = assistant();
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers for Node" });
+
+    expect(await memory.tasks()).toEqual([
+      {
+        taskId: "t1",
+        text: "TOML parsers for Node",
+        at: "2026-12-04T10:00:00.000Z",
+        result: "Findings on TOML parsers for Node",
+        cost: COST,
+      },
+    ]);
+  });
+
+  it("refuses anything but a Task from the factory", async () => {
+    const runtime = scriptedRuntime(() => "no");
+    const { zone, sent } = assistant(runtime);
+
+    await zone.handle({ type: "StartOrder", request: "rm -rf", targetRepo: "kobikis/example-app" });
+    await zone.handle({ type: "StartTask", text: "no id" });
+    await zone.handle("StartTask");
+
+    expect(runtime.asked).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+});

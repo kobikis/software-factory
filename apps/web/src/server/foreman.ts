@@ -1,6 +1,8 @@
+import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/assistant";
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  defaultCodingHours,
   systemClock,
   type AgentRunner,
   type BrainStore,
@@ -8,6 +10,7 @@ import {
   type Repo,
   type RepoHost,
   type SecretStore,
+  type SettingsChange,
 } from "@software-factory/foreman";
 import {
   CannedGrillingAgentRunner,
@@ -41,6 +44,9 @@ import { settingsFromEnv } from "./settings-from-env";
 // or in memory if that isn't set. With real agents, search reads each Target
 // Repo's glossary and ADRs from GitHub through gh; with canned agents there are none.
 // The Settings start from the env file; the owner edits them on the Settings screen.
+// The Assistant is always a separate process (ADR-0004), started on the first
+// Assistant Task, with its data in ASSISTANT_DATA_DIR: canned unless
+// ASSISTANT_RUNTIME=agent-sdk, and never inside the Brain or the Target Repo clones.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
@@ -53,27 +59,38 @@ export function getBrainStore(): BrainStore {
   return holder.__softwareFactoryBrain;
 }
 
-function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo } {
+function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost: RepoHost } {
   if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
+    const repoDir = localClones(sandcastleConfigFromEnv(process.env).reposDir);
     return {
       agentRunner: sandcastleAgentRunnerFromEnv(process.env),
-      repo: new GitRepo({ repoDir: localClones(sandcastleConfigFromEnv(process.env).reposDir) }),
+      repo: new GitRepo({ repoDir }),
+      repoHost: new GitHubRepoHost({ repoDir }),
     };
   }
   const repo = new InMemoryRepo();
-  return { agentRunner: new CannedGrillingAgentRunner({ repo }), repo };
+  return { agentRunner: new CannedGrillingAgentRunner({ repo }), repo, repoHost: fakeRepoHost(repo) };
 }
 
-function repoHost(): RepoHost {
-  if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
-    return new GitHubRepoHost({ repoDir: localClones(sandcastleConfigFromEnv(process.env).reposDir) });
-  }
-  const host = new InMemoryRepoHost();
+/** Merging a pull request on the fake host moves the fake repo's main, as GitHub would. */
+function fakeRepoHost(repo: InMemoryRepo): RepoHost {
+  const host = new InMemoryRepoHost({ repo });
   // Comma-separated owner/name repos the fake world treats as never onboarded, so Onboarding can be tried without GitHub.
-  for (const repo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
-    if (repo !== "") host.setFiles(repo, []);
+  for (const newRepo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
+    if (newRepo !== "") host.setFiles(newRepo, []);
   }
   return host;
+}
+
+function assistant(): ProcessAssistant {
+  return new ProcessAssistant({
+    dataDir: assistantDataDirFromEnv(process.env),
+    forbiddenDirs: [
+      sandcastleConfigFromEnv(process.env).reposDir,
+      ...(process.env.FACTORY_BRAIN_PATH?.trim() ? [process.env.FACTORY_BRAIN_PATH.trim()] : []),
+    ],
+    env: process.env,
+  });
 }
 
 /**
@@ -88,18 +105,24 @@ function secretStore(): SecretStore {
   return new InMemorySecretStore();
 }
 
+/** The env file's Settings, over Coding Hours of weekdays 09:00–19:00 in the host's time zone. */
+function startingSettings(): SettingsChange {
+  const fromEnv = settingsFromEnv(process.env);
+  return { ...fromEnv, codingHours: { ...defaultCodingHours(), ...fromEnv.codingHours } };
+}
+
 export function getForeman(): Foreman {
   holder.__softwareFactoryForeman ??= createForeman(
     {
       ...createFakePorts(),
       ...agentRunnerAndRepo(),
-      repoHost: repoHost(),
       secretStore: secretStore(),
       ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
       brainStore: getBrainStore(),
       clock: systemClock,
+      assistant: assistant(),
     },
-    { settings: settingsFromEnv(process.env) },
+    { settings: startingSettings() },
   );
   return holder.__softwareFactoryForeman;
 }

@@ -16,6 +16,13 @@ export interface Repo {
    * merge into the default branch.
    */
   merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome>;
+  /**
+   * Brings what the default branch gained (e.g. another Order merged at its
+   * merge Gate) onto `into`, with one merge commit, after fetching it from the
+   * host. Like `merge`, a conflict changes nothing and names the files, and
+   * `into` may not be the default branch. `commits` lists main's new commits.
+   */
+  mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome>;
   /** The commits on `branch` that aren't on the default branch, oldest first. Empty if there's no such branch. */
   log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]>;
 }

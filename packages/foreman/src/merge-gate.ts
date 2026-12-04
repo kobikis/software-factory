@@ -1,0 +1,296 @@
+import type { CommandResult, ResolveInboxItem } from "./commands.ts";
+import type { ForemanEvent } from "./events.ts";
+import { READY_FOR_AGENT } from "./foreman.ts";
+import { MERGE_GATE_RETURNS, type InboxItem, type InboxResolution, type MergeGateItem } from "./inbox.ts";
+import type { ConversationMessage, MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
+import type { Check, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
+import { orderLabel, roleLabel } from "./tickets.ts";
+
+/** What the merge Gate needs from the Foreman it runs in. */
+export interface MergeGateDeps {
+  readonly ports: ForemanPorts;
+  /** The Order as it is now. */
+  current(orderId: string): OrderView;
+  orders(): readonly OrderView[];
+  inbox(): readonly InboxItem[];
+  save(order: OrderView): OrderView;
+  emit(event: ForemanEvent): Promise<void>;
+  now(): string;
+  post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
+  openInboxItem(fields: Omit<MergeGateItem, "id" | "openedAt">): Promise<void>;
+  closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
+  /** Dispatches Ready Tickets across every building Order. */
+  reconcile(): Promise<void>;
+  /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
+  later(delayMs: number, task: () => Promise<void>): void;
+  /** Back to Building by way of Ticketing: a PM Run cuts the owner's comment into more Tickets for the Order. */
+  ticketFeedback(order: OrderView, comment: string): Promise<void>;
+  /** Back to Grilling with the owner's comment, so the spec Gate runs again. */
+  regrill(order: OrderView, comment: string): Promise<void>;
+  /** The Order's code reached main, so its Target Repo has room for a waiting Order. */
+  repoFreed(targetRepo: string): Promise<void>;
+}
+
+/** How often the Foreman reads a PR's pending Checks. */
+export const CHECKS_POLL_MS = 30_000;
+/** After this long the Gate opens anyway, showing the Checks still pending. */
+export const CHECKS_TIMEOUT_MS = 60 * 60_000;
+
+/** The title of the Ticket filed when main conflicts with the Integration Branch. */
+export const MERGE_MAIN_TITLE = "Merge main into the Integration Branch";
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** What the Order merges as: its spec's title, or else its request. */
+function titleOf(order: OrderView): string {
+  return order.spec?.title ?? order.request;
+}
+
+/** The last Verifying round's verdicts. */
+function lastVerdicts(order: OrderView) {
+  const results = [...(order.holdout?.rounds ?? [])].reverse().find((round) => round.results)?.results ?? [];
+  return { passed: results.filter((result) => result.passed).length, scenarioCount: results.length, results };
+}
+
+/** The PR's description: what the owner needs to review the Order as one change. */
+function pullRequestBody(order: OrderView): string {
+  const { passed, scenarioCount } = lastVerdicts(order);
+  return [
+    order.request,
+    "",
+    ...(order.spec ? [`Spec: ${order.spec.url}`, ""] : []),
+    "## Tickets",
+    ...order.tickets.map((ticket) => `- #${ticket.id} ${ticket.title}`),
+    "",
+    "## Holdout",
+    `${passed} of ${scenarioCount} Holdout Scenarios pass.`,
+    "",
+    "## Cost",
+    `$${order.cost.total.estimatedUsd.toFixed(2)} estimated.`,
+    "",
+    "Opened by the Software Factory at the Order's merge Gate. Only the owner merges it.",
+  ].join("\n");
+}
+
+function checksSummary(checks: readonly Check[]): string {
+  if (checks.length === 0) return "no Checks";
+  const failed = checks.filter((check) => check.state === "failed").length;
+  const pending = checks.filter((check) => check.state === "pending").length;
+  const parts = [`${checks.length - failed - pending} of ${checks.length} Checks pass`];
+  if (failed > 0) parts.push(`${failed} failed`);
+  if (pending > 0) parts.push(`${pending} still pending`);
+  return parts.join(", ");
+}
+
+/**
+ * The merge Gate: one PR per Order from its Integration Branch to main, opened
+ * when Verifying passes. Before the Gate opens, whatever main gained since the
+ * Integration Branch was cut (another Order on the repo merged) is merged in,
+ * and the PR's Checks run on that. Only the owner's approval merges the PR.
+ */
+export function createMergeGate(deps: MergeGateDeps) {
+  const { ports } = deps;
+  /** Bumped whenever an Order's Gate is prepared afresh, so stale Check polls stop. */
+  const generations = new Map<string, number>();
+  const startedChecking = new Map<string, number>();
+
+  function withGate(order: OrderView, gate: MergeGateView): OrderView {
+    return deps.save({ ...order, mergeGate: gate });
+  }
+
+  /**
+   * Verifying passed (or main moved under a waiting Gate): main is merged
+   * into the Integration Branch, the branch is pushed to the Order's one PR,
+   * and the Gate opens once its Checks are done.
+   */
+  async function prepare(orderId: string): Promise<void> {
+    const generation = (generations.get(orderId) ?? 0) + 1;
+    generations.set(orderId, generation);
+    const order = deps.current(orderId);
+    if (order.phase !== "MergeGate") return;
+    const branch = order.integrationBranch;
+    if (branch === undefined) {
+      await deps.post(order, { author: "Factory", text: "There is no Integration Branch to merge." });
+      return;
+    }
+    let brought: number;
+    try {
+      const outcome = await ports.repo.mergeDefaultBranch(order.targetRepo, branch, `Merge main into ${branch}`);
+      if (!outcome.merged) {
+        await mainConflicts(orderId, outcome.conflicts);
+        return;
+      }
+      brought = outcome.commits.length;
+    } catch (error) {
+      await deps.post(order, { author: "Factory", text: `Couldn't merge main into the Integration Branch: ${errorText(error)}` });
+      return;
+    }
+    let pullRequest: RepoPullRequest;
+    try {
+      pullRequest = await ports.repoHost.proposeBranch({
+        targetRepo: order.targetRepo,
+        branch,
+        title: titleOf(order),
+        body: pullRequestBody(deps.current(orderId)),
+      });
+    } catch (error) {
+      await deps.post(deps.current(orderId), { author: "Factory", text: `Couldn't open the merge PR: ${errorText(error)}` });
+      return;
+    }
+    const reopened = order.mergeGate?.pullRequest.number === pullRequest.number;
+    const lead =
+      brought > 0
+        ? `Merged ${plural(brought, "commit")} from main into the Integration Branch and pushed it to PR #${pullRequest.number}`
+        : `${reopened ? "Pushed the Integration Branch to" : "Opened"} PR #${pullRequest.number} from the Integration Branch to main`;
+    const pushed = withGate(deps.current(orderId), { pullRequest, checks: [], checking: true });
+    await deps.post(pushed, { author: "Factory", text: `${lead}. Waiting for its Checks.` });
+    startedChecking.set(orderId, ports.clock.now().getTime());
+    await readChecks(orderId, generation);
+  }
+
+  /** Reads the PR's Checks; while any is pending, reads them again later. Opens the Gate once they are done. */
+  async function readChecks(orderId: string, generation: number): Promise<void> {
+    const order = deps.current(orderId);
+    const gate = order.mergeGate;
+    if (generations.get(orderId) !== generation || order.phase !== "MergeGate" || !gate?.checking) return;
+    let checks: readonly Check[];
+    try {
+      checks = await ports.repoHost.checks(order.targetRepo, gate.pullRequest.number);
+    } catch (error) {
+      console.error(`Foreman could not read the Checks of Order ${orderId}`, error);
+      checks = gate.checks;
+    }
+    const pending = checks.some((check) => check.state === "pending");
+    const waited = ports.clock.now().getTime() - (startedChecking.get(orderId) ?? 0);
+    if (pending && waited < CHECKS_TIMEOUT_MS) {
+      withGate(deps.current(orderId), { ...gate, checks });
+      deps.later(CHECKS_POLL_MS, () => readChecks(orderId, generation));
+      return;
+    }
+    await open(withGate(deps.current(orderId), { ...gate, checks, checking: false }));
+  }
+
+  /** The Gate opens in the Inbox with everything the owner decides on. */
+  async function open(order: OrderView): Promise<void> {
+    const { pullRequest, checks } = order.mergeGate!;
+    const told = await deps.post(order, {
+      author: "Factory",
+      text: `The merge Gate is open: PR #${pullRequest.number} has ${checksSummary(checks)}.`,
+    });
+    await deps.openInboxItem({
+      kind: "MergeGate",
+      orderId: told.id,
+      title: `Merge ${titleOf(told)} into main`,
+      pullRequest,
+      checks,
+      holdout: lastVerdicts(told),
+      cost: told.cost.total,
+    });
+  }
+
+  /** Main conflicts with the Integration Branch: a Ticket to merge it in sends the Order back to Building. */
+  async function mainConflicts(orderId: string, conflicts: readonly string[]): Promise<void> {
+    const order = deps.current(orderId);
+    const roles = order.tickets[0]?.roles ?? ["backend"];
+    const body = [
+      "Main gained commits that conflict with this Order's Integration Branch in:",
+      ...conflicts.map((path) => `- ${path}`),
+      "",
+      "Merge the Target Repo's default branch from origin into your branch (`git fetch origin` then `git merge origin/<default branch>`),",
+      "resolve the conflicts so both sides' intent survives, make sure the tests pass, and commit the merge.",
+    ].join("\n");
+    let ticket: TicketView;
+    try {
+      const created = await ports.tracker.createTicket({
+        title: MERGE_MAIN_TITLE,
+        body,
+        labels: [READY_FOR_AGENT, orderLabel(orderId), ...roles.map(roleLabel)],
+      });
+      ticket = { id: created.id, title: MERGE_MAIN_TITLE, roles, blockedBy: [], state: "Blocked" };
+    } catch (error) {
+      await deps.post(order, { author: "Factory", text: `Couldn't file the Ticket to merge main in: ${errorText(error)}` });
+      return;
+    }
+    const latest = deps.current(orderId);
+    const building = deps.save({ ...latest, phase: "Building", tickets: [...latest.tickets, ticket] });
+    await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: building });
+    await deps.post(building, {
+      author: "Factory",
+      text: `Main conflicts with the Integration Branch in ${conflicts.join(", ")}. Filed Ticket #${ticket.id} to merge it in and went back to Building.`,
+    });
+    await deps.reconcile();
+  }
+
+  /**
+   * The owner decided. Approve merges the PR into main; the Order moves on to
+   * Retro and every other Order waiting at a Gate on the repo takes in the new
+   * main. Reject goes back to Building or to Grilling, as the owner chose.
+   */
+  async function resolve(item: MergeGateItem, command: ResolveInboxItem): Promise<CommandResult> {
+    const order = deps.current(item.orderId);
+    if (command.decision === "approve") {
+      try {
+        await ports.repoHost.mergePullRequest(order.targetRepo, item.pullRequest.number);
+      } catch (error) {
+        return { ok: false, error: `Couldn't merge PR #${item.pullRequest.number}: ${errorText(error)}` };
+      }
+      await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
+      const merged = deps.save({ ...deps.current(order.id), phase: "Retro" });
+      await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: merged });
+      await deps.post(merged, { author: "Factory", text: `Merged PR #${item.pullRequest.number} into main.`, from: command.from });
+      await mainMoved(merged, command.from);
+      await deps.repoFreed(merged.targetRepo);
+      return { ok: true, orderId: order.id };
+    }
+    const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    if (comment === "") return { ok: false, error: "Rejecting needs a comment saying what to change." };
+    const backTo = MERGE_GATE_RETURNS.find((choice) => choice === command.backTo);
+    if (backTo === undefined) {
+      return { ok: false, error: "Rejecting the merge Gate needs a choice: back to Building or back to Grilling." };
+    }
+    await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from, comment, backTo });
+    const commented = await deps.post(order, { author: "Owner", text: comment, from: command.from });
+    if (backTo === "Building") await deps.ticketFeedback(commented, comment);
+    else await deps.regrill(commented, comment);
+    return { ok: true, orderId: order.id };
+  }
+
+  /** Main moved: every other Order on the repo at its merge Gate merges it in and runs its Checks again. */
+  async function mainMoved(merged: OrderView, from: Surface): Promise<void> {
+    const waiting = deps
+      .orders()
+      .filter((other) => other.id !== merged.id && other.targetRepo === merged.targetRepo && other.phase === "MergeGate");
+    for (const other of waiting) {
+      for (const item of deps.inbox().filter((candidate) => candidate.kind === "MergeGate" && candidate.orderId === other.id)) {
+        await deps.closeInboxItem(item, {
+          outcome: "Withdrawn",
+          from,
+          comment: "Main moved: the Order takes it in and runs its Checks again first.",
+        });
+      }
+      await prepare(other.id);
+    }
+  }
+
+  /** An abandoned Order's PR is closed, unmerged. */
+  async function abandoned(order: OrderView, from: Surface): Promise<void> {
+    generations.set(order.id, (generations.get(order.id) ?? 0) + 1);
+    const gate = order.mergeGate;
+    if (!gate) return;
+    try {
+      await ports.repoHost.closePullRequest(order.targetRepo, gate.pullRequest.number, `The Order was abandoned from the ${from === "ui" ? "UI" : "Slack"}.`);
+    } catch (error) {
+      console.error(`Foreman could not close the merge PR of Order ${order.id}`, error);
+    }
+  }
+
+  return { prepare, resolve, abandoned };
+}
+
+export type MergeGate = ReturnType<typeof createMergeGate>;

@@ -5,10 +5,14 @@ import {
   type ForemanEvent,
   type InboxDecision,
   type InboxItem,
+  type MergeGateReturn,
   type OrderView,
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
+  ASSISTANT_WORKING,
+  renderAssistantRefusal,
+  renderAssistantTaskEnded,
   ANSWER_ACTION,
   answerModal,
   type AnswerContext,
@@ -71,6 +75,8 @@ export interface RejectSubmission {
   /** The modal's `private_metadata`, as the Surface set it. */
   readonly privateMetadata: string;
   readonly comment: string;
+  /** On a rejected merge Gate: where the owner chose to send the Order, "Building" or "Grilling". */
+  readonly backTo?: string;
 }
 
 /** The owner submitted the answer modal for a Question. */
@@ -100,6 +106,8 @@ const MENTION = /<@[A-Z0-9]+>/g;
 const TARGET_REPO = /(?:^|\s)repo:(\S+)/i;
 const STATUS = /^\s*status\??\s*$/i;
 const ABANDON = /^\s*abandon\s*$/i;
+/** A mention that starts with `ask` is an Assistant Task. */
+const ASK = /^\s*ask\b\s*/i;
 
 export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurfaceOptions): SlackSurface {
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
@@ -146,6 +154,16 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "MessagePosted":
         await postToThread(event.order, event.message);
         return;
+      case "AssistantTaskStarted":
+      case "AssistantTaskFinished":
+      case "AssistantTaskFailed": {
+        // Only Tasks asked in Slack are answered there; the UI's Assistant chat shows them all.
+        const { task } = event;
+        if (!task.slackThread) return;
+        const text = event.type === "AssistantTaskStarted" ? ASSISTANT_WORKING : renderAssistantTaskEnded(task);
+        await slack.postMessage({ ...task.slackThread, text });
+        return;
+      }
       case "OrderPhaseChanged":
       case "RunStarted":
       case "RunFinished":
@@ -177,12 +195,15 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
     itemId: string,
     where: { channel?: string | undefined; threadTs?: string | undefined },
     comment?: string,
+    backTo?: string,
   ): Promise<void> {
     const result = await foreman.execute({
       type: "ResolveInboxItem",
       itemId,
       decision,
       ...(comment !== undefined && { comment }),
+      // The Foreman judges the choice; Slack passes on whatever the owner picked.
+      ...(backTo !== undefined && { backTo: backTo as MergeGateReturn }),
       from: "slack",
     });
     if (result.ok || where.channel === undefined) return;
@@ -221,6 +242,16 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       const text = unescapeMrkdwn(event.text.replace(MENTION, " "));
       if (STATUS.test(text)) {
         await slack.postMessage({ channel: event.channel, threadTs, text: renderStatus(foreman.status()) });
+        return;
+      }
+      if (ASK.test(text)) {
+        const result = await foreman.execute({
+          type: "StartAssistantTask",
+          text: text.replace(ASK, "").trim(),
+          from: "slack",
+          slackThread: { channel: event.channel, threadTs },
+        });
+        if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderAssistantRefusal(result.error) });
         return;
       }
       if (ABANDON.test(text)) {
@@ -297,7 +328,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         await slack.openModal({ triggerId: click.triggerId, view: answerModal(context) });
       }
     },
-    async onRejectSubmitted({ privateMetadata, comment }) {
+    async onRejectSubmitted({ privateMetadata, comment, backTo }) {
       let context: RejectContext;
       try {
         context = JSON.parse(privateMetadata) as RejectContext;
@@ -305,7 +336,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         console.error("Slack Surface got a reject modal it didn't open");
         return;
       }
-      await decide("reject", context.itemId, context, comment);
+      await decide("reject", context.itemId, context, comment, backTo);
     },
     async onAnswerSubmitted({ privateMetadata, answer }) {
       let context: AnswerContext;

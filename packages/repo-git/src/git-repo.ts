@@ -65,32 +65,18 @@ export class GitRepo implements Repo {
   async merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
     const dir = await this.#repoDir(targetRepo);
     refuseDefault(request.into, (await defaultBranch(dir)).name);
-    const into = await tip(dir, request.into);
     const from = await tip(dir, request.from);
-    if (!into) throw new Error(`There is no branch ${request.into} in ${targetRepo}`);
     if (!from) throw new Error(`There is no branch ${request.from} in ${targetRepo}`);
-    const alreadyLanded = await gitResult(dir, ["merge-base", "--is-ancestor", from, into]);
-    if (alreadyLanded.code === 0) return { merged: true, commit: into, commits: [] };
+    return mergeInto(dir, targetRepo, request.into, from, request.message);
+  }
 
-    const merged = await gitResult(dir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", into, from]);
-    if (merged.code === 1) {
-      const conflicts = merged.stdout.split("\n").slice(1).filter((line) => line !== "");
-      return { merged: false, conflicts: [...new Set(conflicts)].sort() };
-    }
-    if (merged.code !== 0) throw new Error(`git merge-tree failed (exit ${merged.code}): ${merged.stderr.trim()}`);
-    const tree = merged.stdout.split("\n")[0]!.trim();
-
-    const commits = await commitsBetween(dir, into, from);
-    const commit = (
-      await git(
-        dir,
-        ["commit-tree", "--no-gpg-sign", tree, "-p", into, "-p", from, "-m", request.message],
-        FACTORY_IDENTITY,
-      )
-    ).trim();
-    // Only moves the branch if nothing else moved it since we read it.
-    await git(dir, ["update-ref", "-m", request.message, `refs/heads/${request.into}`, commit, into]);
-    return { merged: true, commit, commits };
+  async mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome> {
+    const dir = await this.#repoDir(targetRepo);
+    const main = await defaultBranch(dir);
+    refuseDefault(into, main.name);
+    if (main.remote) await git(dir, ["fetch", "--quiet", "origin", main.name]);
+    const from = (await git(dir, ["rev-parse", "--verify", `${main.ref}^{commit}`])).trim();
+    return mergeInto(dir, targetRepo, into, from, message);
   }
 
   async log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]> {
@@ -99,6 +85,33 @@ export class GitRepo implements Repo {
     if (!head) return [];
     return commitsBetween(dir, (await defaultBranch(dir)).ref, head);
   }
+}
+
+/**
+ * Lands commit `from` on `branch` with one merge commit. The merge is computed
+ * with merge-tree, so nothing checked out is touched.
+ */
+async function mergeInto(dir: string, targetRepo: string, branch: string, from: string, message: string): Promise<MergeOutcome> {
+  const into = await tip(dir, branch);
+  if (!into) throw new Error(`There is no branch ${branch} in ${targetRepo}`);
+  const alreadyLanded = await gitResult(dir, ["merge-base", "--is-ancestor", from, into]);
+  if (alreadyLanded.code === 0) return { merged: true, commit: into, commits: [] };
+
+  const merged = await gitResult(dir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", into, from]);
+  if (merged.code === 1) {
+    const conflicts = merged.stdout.split("\n").slice(1).filter((line) => line !== "");
+    return { merged: false, conflicts: [...new Set(conflicts)].sort() };
+  }
+  if (merged.code !== 0) throw new Error(`git merge-tree failed (exit ${merged.code}): ${merged.stderr.trim()}`);
+  const tree = merged.stdout.split("\n")[0]!.trim();
+
+  const commits = await commitsBetween(dir, into, from);
+  const commit = (
+    await git(dir, ["commit-tree", "--no-gpg-sign", tree, "-p", into, "-p", from, "-m", message], FACTORY_IDENTITY)
+  ).trim();
+  // Only moves the branch if nothing else moved it since we read it.
+  await git(dir, ["update-ref", "-m", message, `refs/heads/${branch}`, commit, into]);
+  return { merged: true, commit, commits };
 }
 
 /** The Target Repo's default branch: origin's HEAD when the clone has one, else the clone's own HEAD. */

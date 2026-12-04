@@ -2,6 +2,7 @@ import type { OrderCost } from "./costs.ts";
 import type { Cost, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
+import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -62,6 +63,27 @@ export interface OrderView {
   readonly hold?: OrderHold;
   /** The Order's Holdout Scenarios and how each Verifying round judged them, once grilling wrote them. */
   readonly holdout?: HoldoutView;
+  /** The Order's one PR from its Integration Branch to main and its Checks, once Verifying first passed. */
+  readonly mergeGate?: MergeGateView;
+  /**
+   * Set while a new Order waits in Intake because its Target Repo already has
+   * as many open Orders as the Settings allow. It starts, oldest first, when
+   * one of them merges or is abandoned.
+   */
+  readonly queued?: { readonly since: string };
+}
+
+/**
+ * The Order's PR from its Integration Branch to main. The merge Gate opens
+ * once no Check on its latest push is pending; only the owner's approval
+ * merges it.
+ */
+export interface MergeGateView {
+  readonly pullRequest: RepoPullRequest;
+  /** The Checks on the PR's latest push, as last read. None for a repo without CI. */
+  readonly checks: readonly Check[];
+  /** True while the Foreman waits for pending Checks before opening the Gate. */
+  readonly checking: boolean;
 }
 
 /**
@@ -122,10 +144,16 @@ export interface BootResult {
 
 /** Why an Order is on hold, and since when. */
 export interface OrderHold {
-  /** OrderCap: the Order's Cost reached its cap. */
-  readonly reason: "OrderCap";
+  /**
+   * OrderCap: the Order's Cost reached its cap, until the owner continues it.
+   * PlanLimit: Claude's plan hit its usage limit, until it resets. A cap
+   * outranks a plan limit, since only the owner can lift it.
+   */
+  readonly reason: "OrderCap" | "PlanLimit";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly since: string;
+  /** ISO-8601, when a plan-limit hold lifts on its own. */
+  readonly until?: string;
 }
 
 /**

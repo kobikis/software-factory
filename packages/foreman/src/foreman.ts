@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
 import type {
   AbandonOrder,
@@ -9,6 +10,7 @@ import type {
   LinkSlackThread,
   ResolveInboxItem,
   SetOrderCap,
+  StartAssistantTask,
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
@@ -25,10 +27,14 @@ import {
   type InboxItem,
   type InboxResolution,
   type NewInboxItem,
+  type OwnerResolution,
   type QuestionItem,
 } from "./inbox.ts";
 import { integrationBranchOf, landTicketRun } from "./integration.ts";
+import { createMergeGate } from "./merge-gate.ts";
+import { createRepoQueue } from "./repo-queue.ts";
 import { createOnboarding } from "./onboarding.ts";
+import { createPauses } from "./pauses.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import {
   ORDER_PHASES,
@@ -41,7 +47,7 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { CommitSummary, ForemanPorts, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, PlanLimit, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { createRunSecrets } from "./secrets.ts";
 import {
@@ -104,6 +110,17 @@ function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: S
   ].join("\n");
 }
 
+/** The prompt that carries on a grilling whose Run was cut off, e.g. by the plan's usage limit. */
+function resumedGrillingPrompt(order: OrderView): string {
+  if (order.conversation.length === 0) return grillingPrompt(order);
+  return [
+    grillingPrompt(order),
+    "",
+    "The grilling was cut off before it finished. Carry on from where it stopped; the grilling so far:",
+    transcript(order),
+  ].join("\n");
+}
+
 /** The prompt that turns a finished grilling into a spec. The Foreman, not the agent, publishes it. */
 function specPrompt(order: OrderView): string {
   return [
@@ -125,6 +142,25 @@ function ticketingPrompt(order: OrderView, spec: SpecView): string {
     spec.body,
     "",
     "The owner has already approved this spec, so don't quiz them about the breakdown.",
+    "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
+    "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
+    '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
+  ].join("\n");
+}
+
+/** The prompt that cuts the owner's comment at the merge Gate into more Tickets for the Order. */
+function feedbackTicketingPrompt(order: OrderView, comment: string): string {
+  return [
+    skillPrompt("to-tickets", "the owner's feedback at the merge Gate"),
+    "",
+    "The owner reviewed the Order's PR at the merge Gate and sent it back to Building, saying:",
+    comment,
+    "",
+    ...(order.spec ? ["The approved spec, for context:", order.spec.body, ""] : []),
+    "The Tickets already built:",
+    ...order.tickets.map((ticket) => `- #${ticket.id} ${ticket.title}`),
+    "",
+    "Cut only the new work the feedback asks for. Don't quiz the owner; they have said what they want.",
     "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
     "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
     '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
@@ -173,6 +209,8 @@ export interface Foreman {
   costs(): CostReport;
   /** The caps, the Run limit and the model per Role, as the owner last set them. */
   settings(): Settings;
+  /** The owner's Assistant Tasks, oldest first, with their answers. */
+  assistantTasks(): readonly AssistantTaskView[];
 }
 
 export interface ForemanOptions {
@@ -218,9 +256,24 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       failRun,
       abandon,
       reconcile,
+      newRunsWait: () => pauses.newRunsWait(),
+      settingsChanged: () => pauses.settingsChanged(),
     },
     initial.settings,
   );
+  /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
+  const pauses = createPauses({
+    now: () => ports.clock.now(),
+    setTimer: (delayMs, task) => ports.clock.setTimer(delayMs, () => serially(task)),
+    settings: () => budget.settings(),
+    orders: () => [...orders.values()],
+    save,
+    emit,
+    openInboxItem,
+    closeInboxItem,
+    inbox: () => [...inbox.values()],
+    resume: () => budget.releaseHeld(),
+  });
 
   /**
    * Commands and Run events change state one at a time, in arrival order, so
@@ -373,14 +426,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
   }
 
-  async function closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution> {
+  async function closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }> {
     const at = now();
     inbox.delete(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
-    const resolution: InboxResolution = { ...fields, at };
+    const resolution = { ...fields, at };
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     return resolution;
   }
+
+  const assistantTasks = createAssistantTasks({
+    assistant: ports.assistant,
+    now,
+    emit,
+    serially,
+    onCost: (task, before) => budget.onAssistantCost(task, before),
+  });
 
   const reviews = createReviews({
     tracker: ports.tracker,
@@ -445,7 +506,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * (ADR-0003). If the Brain can't be written the Order still moves on, and the
    * owner is told.
    */
-  async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
+  async function writeDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): Promise<void> {
     const dossier = startDossier(order, spec, approval);
     try {
       const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
@@ -483,7 +544,52 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     abandon: (order, from) => abandon(order, from),
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     serially,
+    reachedMergeGate: (orderId) => mergeGate.prepare(orderId),
   });
+
+  const mergeGate = createMergeGate({
+    ports,
+    current: (orderId) => orders.get(orderId)!,
+    orders: () => [...orders.values()],
+    inbox: () => [...inbox.values()],
+    save,
+    emit,
+    now,
+    post,
+    openInboxItem,
+    closeInboxItem,
+    reconcile: () => reconcile(),
+    later: (delayMs, task) => {
+      ports.clock.setTimer(delayMs, () => serially(task));
+    },
+    ticketFeedback: (order, comment) => budget.startWhenAllowed(order, () => startFeedbackTicketing(order, comment)),
+    regrill: (order, comment) =>
+      budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, { comment, spec: order.spec! }))),
+    repoFreed: (targetRepo) => repoQueue.release(targetRepo),
+  });
+
+  /** New Orders wait in Intake while their Target Repo has as many open Orders as the Settings allow. */
+  const repoQueue = createRepoQueue({
+    orders: () => [...orders.values()],
+    limit: () => budget.settings().maxOpenOrdersPerRepo,
+    now,
+    save,
+    post,
+    start: (order) => admit(order),
+  });
+
+  /** Starts a new Order: Onboarding first if its repo needs it, else grilling. */
+  async function admit(order: OrderView): Promise<void> {
+    if (!(await onboarding.admit(order))) await budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order)));
+  }
+
+  /** The owner rejected the merge Gate back to Building: a PM Run cuts their comment into more Tickets. */
+  async function startFeedbackTicketing(order: OrderView, comment: string): Promise<void> {
+    const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
+    const started = await startPmRun(ticketing, "tickets", feedbackTicketingPrompt(ticketing, comment));
+    if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
+  }
 
   /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
   async function startOrderRun(
@@ -583,7 +689,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         await runSecrets.requested(order, run, event);
         return;
       case "RunFailed":
-        await failRun(run.id, event.reason);
+        if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
+        else await failRun(run.id, event.reason);
         return;
       case "RunCostUpdated":
         watchdog.touch(run.id);
@@ -598,6 +705,42 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         const progressed = save(withRun(order, run.id, withActivity(run, event.activity, now())));
         await emit({ type: "RunProgressed", at: now(), order: progressed, runId: run.id });
         return;
+      }
+    }
+  }
+
+  /**
+   * A Run hit the plan's usage limit. That isn't the Run's fault, so it isn't
+   * a failed attempt: the Orders pause until the reset, and then the Run's
+   * work starts again. A Ticket's attempt (Implementer or Reviewer) starts
+   * over from Ready, for the reconcile loop; a PM, Onboarding or Verifying
+   * step starts afresh.
+   */
+  async function pauseAtPlanLimit(order: OrderView, run: RunView, reason: string, limit: PlanLimit): Promise<void> {
+    const failed = save(withRun({ ...order, awaitingAnswer: false }, run.id, { status: "Failed", failure: reason }));
+    await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
+    await post(failed, {
+      author: "Factory",
+      text: `The ${run.role.toUpperCase()} Run stopped at Claude's plan limit (${reason}). Its work starts again after the reset.`,
+    });
+    await pauses.planLimitHit(limit);
+    const current = orders.get(order.id)!;
+    if (run.ticketId !== undefined) {
+      await endReview(order.id, run.ticketId);
+      await changeTicket(orders.get(order.id)!, run.ticketId, { state: "Ready" });
+      await reconcile();
+    } else if (holdout.verifies(current, run.id)) {
+      holdout.dropRound(order.id, run.id);
+      await budget.startWhenAllowed(orders.get(order.id)!, () => holdout.startRound(order.id));
+    } else if (onboarding.owns(run.id)) {
+      await onboarding.restart(current);
+    } else {
+      const step = pmSteps.get(run.id);
+      if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(order.id)!, resumedGrillingPrompt(current)));
+      if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(order.id)!));
+      if (step === "tickets" && current.spec) {
+        const spec = current.spec;
+        await budget.startWhenAllowed(current, () => startTicketing(orders.get(order.id)!, spec));
       }
     }
   }
@@ -809,9 +952,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await post(order, { author: "Factory", text: `Couldn't publish the Tickets to the tracker: ${errorText(error)}` });
       return;
     }
-    const building = save({ ...orders.get(order.id)!, phase: "Building", tickets });
+    const current = orders.get(order.id)!;
+    // A rejected merge Gate cuts more Tickets; the ones already built stay.
+    const more = current.tickets.length > 0;
+    const building = save({ ...current, phase: "Building", tickets: [...current.tickets, ...tickets] });
     await emit({ type: "OrderPhaseChanged", at: now(), order: building });
-    await post(building, { author: "Factory", text: `Cut ${tickets.length} Tickets from the spec.` });
+    await post(building, {
+      author: "Factory",
+      text: more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`,
+    });
     await reconcile();
   }
 
@@ -997,7 +1146,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       costCapUsd: budget.settings().orderCapUsd,
     });
     await emit({ type: "OrderCreated", at, order });
-    if (!(await onboarding.admit(order))) await budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order)));
+    if (!(await repoQueue.waits(order))) await admit(order);
     return { ok: true, orderId: order.id };
   }
 
@@ -1055,7 +1204,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         console.error(`Foreman could not stop Run ${run.id}`, error);
       }
     }
-    const { hold: _hold, ...unpaused } = order;
+    const { hold: _hold, queued: _queued, ...unpaused } = order;
     const abandoned = save({
       ...unpaused,
       phase: "Abandoned",
@@ -1073,7 +1222,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await closeInboxItem(item, { outcome: "Withdrawn", from });
     }
     await post(abandoned, { author: "Factory", text: "Order abandoned.", from });
+    await mergeGate.abandoned(abandoned, from);
     await onboarding.abandoned(abandoned);
+    await repoQueue.release(abandoned.targetRepo);
   }
 
   async function resolveInboxItem(command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
@@ -1085,6 +1236,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
     if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
     if (item.kind === "VerifierFailed") return holdout.resolveVerifierFailed(item, command);
+    if (item.kind === "MergeGate") return mergeGate.resolve(item, command);
     if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
     // A Brain change's rejection may come without a comment.
     if (item.kind === "BrainChange") return resolveBrainChange(item, command);
@@ -1092,6 +1244,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (item.kind === "FailedTicket") return resolveFailedTicket(item, command.decision, comment, command.from);
     if (command.decision === "reject" && comment === "" && rejectionNeedsComment(item.kind)) {
       return { ok: false, error: "Rejecting needs a comment saying what to change." };
+    }
+    if (item.kind === "PlanLimit") {
+      await pauses.resolve(item, command.decision, command.from);
+      return { ok: true };
     }
     if (item.kind === "OrderCap" || item.kind === "MonthlyCeiling") {
       await budget.resolve(item, command.decision, command.from);
@@ -1257,7 +1413,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             if (!isSurface((command as UpdateSettings).from)) {
               return { ok: false, error: "Settings must say which Surface they came from." };
             }
-            return budget.updateSettings(command as UpdateSettings);
+            return budget.updateSettings(command as UpdateSettings).then(async (result) => {
+              // A higher open-Order limit lets waiting Orders start.
+              if (result.ok) await repoQueue.releaseAll();
+              return result;
+            });
+          case "StartAssistantTask":
+            return assistantTasks.start(command as StartAssistantTask);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -1289,6 +1451,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     settings() {
       return budget.settings();
+    },
+    assistantTasks() {
+      return assistantTasks.tasks();
     },
   };
 }

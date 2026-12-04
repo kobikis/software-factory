@@ -3,6 +3,7 @@ import type { NextConfig } from "next";
 const config: NextConfig = {
   // Workspace packages ship TypeScript source.
   transpilePackages: [
+    "@software-factory/assistant",
     "@software-factory/foreman",
     "@software-factory/slack",
     "@software-factory/agent-runner-sandcastle",

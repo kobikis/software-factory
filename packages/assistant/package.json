@@ -1,0 +1,15 @@
+{
+  "name": "@software-factory/assistant",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/factory/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.336",
+    "@software-factory/foreman": "*"
+  }
+}

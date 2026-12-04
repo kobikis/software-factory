@@ -48,6 +48,8 @@ export interface VerifyingDeps {
   closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Stops the Order for good, with its Runs. */
   abandon(order: OrderView, from: Surface): Promise<void>;
+  /** Every Holdout Scenario passed and the Order is at its merge Gate: its PR is opened next. */
+  reachedMergeGate(orderId: string): Promise<void>;
 }
 
 /** After this many failed Verifying rounds in a row, the Order waits for the owner instead of building again. */
@@ -231,6 +233,12 @@ export function createVerifying(deps: VerifyingDeps) {
     await attemptFailed(orderId, round.number, `The VERIFIER Run failed: ${reason}`, { retry: options.retry !== false });
   }
 
+  /** The round's Verifier Run was cut off (by the plan's usage limit): the round is gone, to start again from scratch. */
+  function dropRound(orderId: string, runId: string): void {
+    const order = deps.current(orderId);
+    withHoldout(order, { rounds: order.holdout!.rounds.filter((round) => round.runId !== runId) });
+  }
+
   /** True if the Run is a Verifier Run of the Order. */
   function verifies(order: OrderView, runId: string): boolean {
     return order.holdout?.rounds.some((round) => round.runId === runId) ?? false;
@@ -306,6 +314,7 @@ export function createVerifying(deps: VerifyingDeps) {
         author: "Factory",
         text: `Verifying round ${round.number}: all ${results.length} Holdout Scenarios pass.`,
       });
+      await deps.reachedMergeGate(orderId);
       return;
     }
     const outcome = bootFailed
@@ -397,7 +406,16 @@ export function createVerifying(deps: VerifyingDeps) {
     return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
   }
 
-  return { keepScenarios, startRound, verifies, finishRound, runFailed, resolveEscalation, resolveVerifierFailed };
+  return {
+    keepScenarios,
+    startRound,
+    dropRound,
+    verifies,
+    finishRound,
+    runFailed,
+    resolveEscalation,
+    resolveVerifierFailed,
+  };
 }
 
 export type Verifying = ReturnType<typeof createVerifying>;
