@@ -1,3 +1,4 @@
+import type { DiffLine } from "./line-diff.ts";
 import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
@@ -260,6 +261,18 @@ export interface BrainChangeItem extends InboxItemBase {
   readonly proposal: ApprovableBrainProposal;
   /** The Run that proposed it, and its Role. */
   readonly proposedBy: { readonly runId: string; readonly role: string };
+  /**
+   * What approving changes, read from the Brain when the item opened: the
+   * page as it is and as it would be, line by line (a new page is all added).
+   * Items opened before the Foreman kept it have none.
+   */
+  readonly diff?: BrainChangeDiff;
+}
+
+/** A Brain change's page, before and after. `path` is a folder ("decisions/") where the page's name is given on approval. */
+export interface BrainChangeDiff {
+  readonly path: string;
+  readonly lines: readonly DiffLine[];
 }
 
 /** The Brain proposals that wait for the owner. A Dossier section never does. */

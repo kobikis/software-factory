@@ -238,7 +238,16 @@ function inboxDetail(item: InboxItem): string {
         : "the Brain";
       const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
       if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
-      lines.push("", escapeMrkdwn(proposal.text));
+      // A change to a page that exists shows what it adds and removes there, as the UI's diff does; a new page, its text.
+      const changed = item.diff?.lines.some((line) => line.kind !== "added") ? item.diff : undefined;
+      if (changed) {
+        const edits = changed.lines
+          .filter((line) => line.kind !== "same" && line.text.trim() !== "")
+          .map((line) => `${line.kind === "added" ? "+" : "−"} ${escapeMrkdwn(line.text)}`);
+        lines.push("", `Changes to \`${escapeMrkdwn(changed.path)}\`:`, `\`\`\`${edits.join("\n")}\`\`\``);
+      } else {
+        lines.push("", escapeMrkdwn(proposal.text));
+      }
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
     case "OrderCap":

@@ -1,6 +1,6 @@
 "use client";
 
-import type { InboxItem, OrderView } from "@software-factory/foreman";
+import type { DiffLine, InboxItem, OrderView } from "@software-factory/foreman";
 import {
   brainChangeDestination,
   createRepoText,
@@ -246,7 +246,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
               {proposal.path ? <code className="font-mono text-sm">{proposal.path}</code> : "agent instructions (CLAUDE.md or AGENTS.md)"}.
             </Para>
           )}
-          <AddedText text={proposal.text} />
+          <PageDiff path={item.diff?.path ?? destination} lines={item.diff?.lines ?? proposal.text.split("\n").map((text) => ({ kind: "added", text }))} />
         </div>
       );
     }
@@ -309,17 +309,31 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
 }
 
 /** A Brain change's text as a diff: every line is new. */
-function AddedText({ text }: { text: string }) {
+const DIFF_MARKS: Readonly<Record<DiffLine["kind"], { readonly sign: string; readonly spoken: string; readonly className: string }>> = {
+  same: { sign: " ", spoken: "", className: "text-muted-foreground" },
+  removed: { sign: "−", spoken: "Removed: ", className: "bg-failed/10 [&>[data-sign]]:text-failed" },
+  added: { sign: "+", spoken: "Added: ", className: "bg-done/10 [&>[data-sign]]:text-done" },
+};
+
+/** A Brain change's page, before and after: kept lines plain, removed ones marked −, added ones +. */
+function PageDiff({ path, lines }: { path: string; lines: readonly DiffLine[] }) {
   return (
-    <pre className="m-0 max-h-[480px] overflow-auto rounded-xl border border-border-subtle bg-card py-3 font-mono text-xs">
-      {text.split("\n").map((line, index) => (
-        <span key={index} className="block bg-done/10 px-4 whitespace-pre-wrap">
-          <span aria-hidden className="text-done select-none">
-            +{" "}
-          </span>
-          {line}
-        </span>
-      ))}
-    </pre>
+    <figure className="m-0 flex flex-col overflow-hidden rounded-xl border border-border-subtle bg-card">
+      <figcaption className="border-b border-border-subtle px-4 py-2 font-mono text-xs text-muted-foreground">{path}</figcaption>
+      <pre aria-label={`Changes to ${path}`} className="m-0 max-h-[480px] overflow-auto py-3 font-mono text-xs">
+        {lines.map((line, index) => {
+          const mark = DIFF_MARKS[line.kind];
+          return (
+            <span key={index} data-diff={line.kind} className={cn("block px-4 whitespace-pre-wrap", mark.className)}>
+              <span data-sign aria-hidden className="select-none">
+                {mark.sign}{" "}
+              </span>
+              {mark.spoken && <span className="sr-only">{mark.spoken}</span>}
+              {line.text}
+            </span>
+          );
+        })}
+      </pre>
+    </figure>
   );
 }

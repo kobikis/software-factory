@@ -147,4 +147,25 @@ describe("the Inbox's detail pane", () => {
     expect(render(item)).toContain("Too dear.");
     expect(buttons(item)).toEqual([]);
   });
+
+  it("shows a Brain change to an existing page as a line diff, kept, removed and added lines marked", () => {
+    const item = {
+      ...SAMPLES.BrainChange.item,
+      proposal: { kind: "preference", text: "Spaces" },
+      diff: {
+        path: "preferences.md",
+        lines: [
+          { kind: "same", text: "# Preferences" },
+          { kind: "removed", text: "- Tabs" },
+          { kind: "added", text: "- Spaces" },
+        ],
+      },
+    } as InboxItem;
+    const html = renderToStaticMarkup(createElement(ItemDetail, { item, orders: [order], onResolved: () => {} }));
+
+    expect([...html.matchAll(/data-diff="(\w+)"/g)].map(([, kind]) => kind)).toEqual(["same", "removed", "added"]);
+    expect(html).toContain('aria-label="Changes to preferences.md"');
+    expect(render(item)).toContain("Removed: - Tabs");
+    expect(render(item)).toContain("Added: - Spaces");
+  });
 });

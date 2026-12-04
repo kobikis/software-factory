@@ -104,6 +104,37 @@ describe("agents propose Brain changes; only the Foreman commits", () => {
     expect(page.trimEnd().split("\n").at(-1)).toBe("- Prefer small Tickets of under a day's work.");
   });
 
+  it("a proposed preference shows the owner the preferences page as it is, with the new line added", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+    const before = (await ports.brainStore.read("preferences.md"))!;
+    await ports.agentRunner.propose(runId, { kind: "preference", text: "Prefer small Tickets." });
+
+    const [item] = brainChangeItems(foreman.inbox());
+    expect(item!.diff!.path).toBe("preferences.md");
+    // The page's first list line comes after a blank line, as the Foreman writes it.
+    expect(item!.diff!.lines.filter((line) => line.kind !== "same")).toEqual([
+      { kind: "added", text: "" },
+      { kind: "added", text: "- Prefer small Tickets." },
+    ]);
+    expect(item!.diff!.lines.filter((line) => line.kind === "same").map((line) => line.text)).toEqual(before.trimEnd().split("\n"));
+  });
+
+  it("a proposed decision is a new page: its whole text shows as added", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+    await ports.agentRunner.propose(runId, { kind: "decision", title: "Use CSS variables", text: "Every colour.\nOne stylesheet." });
+
+    const [item] = brainChangeItems(foreman.inbox());
+    expect(item!.diff).toEqual({
+      path: "decisions/",
+      lines: [
+        { kind: "added", text: "# Use CSS variables" },
+        { kind: "added", text: "" },
+        { kind: "added", text: "Every colour." },
+        { kind: "added", text: "One stylesheet." },
+      ],
+    });
+  });
+
   it("an approved lesson gets its own page, listed on the lessons index", async () => {
     const { foreman, ports, runId } = await orderWithDossier();
     await ports.agentRunner.propose(runId, { kind: "lesson", title: "Ask about feature flags", text: "Two Orders stalled on it." });

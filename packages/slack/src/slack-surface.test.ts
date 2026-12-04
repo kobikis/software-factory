@@ -635,6 +635,19 @@ describe("the spec Gate in the Order's Slack thread", () => {
     await vi.waitFor(() => expect(message()?.text).toContain("*Approved* via Slack"));
   });
 
+  it("shows a change to an existing Brain page as the lines it adds and removes, as the UI does", async () => {
+    const { slack, thread, item: specGate, gateMessage, ports } = await atSpecGate();
+    await slack.receive(buttonClick("inbox_approve", specGate.id, thread, gateMessage()!.ts));
+
+    await ports.agentRunner.propose("run-3", { kind: "preference", text: "Prefer small Tickets." });
+
+    const message = () => slack.messages().find((candidate) => candidate.text.includes("Prefer small Tickets"));
+    await vi.waitFor(() => expect(message()).toBeDefined());
+    const detail = JSON.stringify(message()!.blocks);
+    expect(detail).toContain("Changes to `preferences.md`:");
+    expect(detail).toContain("```+ - Prefer small Tickets.```");
+  });
+
   it("says a repo lesson goes to the Target Repo as a pull request, not to the Brain", async () => {
     const { ports, slack, thread, item: specGate, gateMessage } = await atSpecGate();
     await slack.receive(buttonClick("inbox_approve", specGate.id, thread, gateMessage()!.ts));

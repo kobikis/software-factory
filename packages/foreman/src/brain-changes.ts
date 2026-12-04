@@ -1,5 +1,7 @@
 import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
-import type { ApprovableBrainProposal, BrainChangeItem, NewInboxItem } from "./inbox.ts";
+import type { ApprovableBrainProposal, BrainChangeDiff, BrainChangeItem, NewInboxItem } from "./inbox.ts";
+import { brainChangeDestination } from "./inbox-view.ts";
+import { lineDiff } from "./line-diff.ts";
 import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type RunView, type Surface } from "./orders.ts";
 import type { BrainChange, BrainPage, BrainProposal, BrainStore } from "./ports/index.ts";
 import { errorText } from "./text.ts";
@@ -141,7 +143,24 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
       title: itemTitle(proposal, order),
       proposal,
       proposedBy: { runId: run.id, role: run.role },
+      diff: await diffOf(proposal),
     });
+  }
+
+  /**
+   * What approving would change, for the owner to see first: the preferences
+   * page as it is now (read through the Brain) against it with the new line; a
+   * decision or lesson is a new page, so all of its text is added.
+   */
+  async function diffOf(proposal: ApprovableBrainProposal): Promise<BrainChangeDiff> {
+    const path = brainChangeDestination(proposal);
+    if (proposal.kind === "preference") {
+      const before = (await brain.read(BRAIN_PATHS.preferences)) ?? skeletonOf(BRAIN_PATHS.preferences);
+      const after = await withEntry(BRAIN_PATHS.preferences, `- ${proposal.text}`);
+      return { path, lines: lineDiff(before, after.content) };
+    }
+    const page = isRepoLesson(proposal) ? proposal.text : `# ${proposal.title}\n\n${proposal.text}`;
+    return { path, lines: lineDiff(undefined, page) };
   }
 
   async function addDossierSection(order: OrderView, run: RunView, proposal: Extract<BrainProposal, { kind: "dossier" }>) {
@@ -223,7 +242,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
 
   /** The page with one more list line at its end. A missing page starts from its skeleton. */
   async function withEntry(path: string, entry: string): Promise<BrainPage> {
-    const page = (await brain.read(path)) ?? BRAIN_SKELETON.find((candidate) => candidate.path === path)?.content ?? "";
+    const page = (await brain.read(path)) ?? skeletonOf(path);
     return { path, content: `${page.trimEnd()}\n${page.trimEnd().split("\n").at(-1)?.startsWith("- ") ? "" : "\n"}${entry}\n` };
   }
 
@@ -257,6 +276,11 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
       }
     },
   };
+}
+
+/** A Brain page as the Brain starts, before anything is written to it. */
+function skeletonOf(path: string): string {
+  return BRAIN_SKELETON.find((candidate) => candidate.path === path)?.content ?? "";
 }
 
 /** A relative path to a markdown file inside a repo, outside its .git folder. */

@@ -13,6 +13,7 @@ export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./c
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";
 export type * from "./inbox.ts";
+export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
