@@ -20,6 +20,8 @@ export interface SandboxInvocation {
   readonly prompt: string;
   /** Appended to Claude Code's system prompt: how to ask the owner and how to say it's done. */
   readonly appendSystemPrompt: string;
+  /** The agent may read the clone but not edit it or commit, e.g. a Reviewer. */
+  readonly readOnly?: boolean;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */

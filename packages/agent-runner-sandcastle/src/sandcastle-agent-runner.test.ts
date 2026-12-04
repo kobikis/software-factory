@@ -353,6 +353,40 @@ describe("SandcastleAgentRunner", () => {
       expect(pmTurn.invocation.baseBranch).toBeUndefined();
     });
 
+    it("gives a read-only Reviewer Run its own branch, cut from the Implementer's work, and makes the sandbox read-only", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      const implementerBranch = "factory/order-0c9e4f7a/ticket-34";
+
+      const { runId } = await runner.startRun(
+        { ...PM_REQUEST, role: "frontend", ticketId: "34", readOnly: true, baseBranch: implementerBranch },
+        onEvent,
+      );
+      await runner.startRun({ ...PM_REQUEST, role: "backend", ticketId: "34" }, onEvent);
+      const [reviewerTurn, implementerTurn] = [await sandbox.next(), await sandbox.next()];
+
+      expect(reviewerTurn.invocation).toMatchObject({
+        readOnly: true,
+        baseBranch: implementerBranch,
+        branch: `factory/order-0c9e4f7a/ticket-34-review-frontend-${runId.slice(0, 8)}`,
+      });
+      expect(implementerTurn.invocation.readOnly).toBeUndefined();
+    });
+
+    it("rejects a read-only Run that committed anyway: it fails instead of finishing", async () => {
+      const { sandbox, runner, onEvent, reported, events } = harness();
+      const { runId } = await runner.startRun({ ...PM_REQUEST, role: "backend", ticketId: "34", readOnly: true }, onEvent);
+
+      const done = "Fixed it myself.\n<verdict>pass</verdict>\n<promise>COMPLETE</promise>";
+      (await sandbox.next()).stream(line.init("s"), line.result({ text: done })).exit({ commits: ["c0ffee1"] });
+
+      expect(await reported("RunFailed")).toEqual({
+        type: "RunFailed",
+        runId,
+        reason: "The Run is read-only, but it made 1 commit (c0ffee1).",
+      });
+      expect(events.some((event) => event.type === "RunFinished")).toBe(false);
+    });
+
     it("tells the agent how to ask the owner and how to say it's done", async () => {
       const { sandbox, runner, onEvent } = harness();
       await runner.startRun(PM_REQUEST, onEvent);

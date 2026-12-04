@@ -28,6 +28,28 @@ export interface SandcastleSandboxOptions {
 export const FORBIDDEN_TO_AGENTS = ["Bash(git push:*)", "Bash(gh pr merge:*)"] as const;
 
 /**
+ * What a read-only Run, such as a Reviewer's, may not do on top of that:
+ * edit files with Claude Code's tools, or make commits with git. The runner
+ * also fails a read-only Run that commits anyway.
+ */
+export const FORBIDDEN_TO_READ_ONLY_RUNS = [
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "Bash(git commit:*)",
+  "Bash(git merge:*)",
+  "Bash(git rebase:*)",
+  "Bash(git cherry-pick:*)",
+  "Bash(git revert:*)",
+  "Bash(git am:*)",
+  "Bash(git stash:*)",
+  "Bash(git reset:*)",
+  "Bash(git checkout:*)",
+  "Bash(git switch:*)",
+  "Bash(git restore:*)",
+] as const;
+
+/**
  * The real Sandbox: each invocation is one Sandcastle `run()` of Claude Code
  * in Docker, with one iteration, on the Run's named branch (never `head`, which
  * would write to the owner's working copy). Sessions are captured to the host
@@ -42,7 +64,11 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         agent: claudeCode(invocation.model, {
           ...(options.agentEnv && { env: { ...options.agentEnv } }),
           // Deny rules hold even with skipped permission prompts. Only the Foreman lands work, on the host.
-          config: { permissions: { deny: [...FORBIDDEN_TO_AGENTS] } },
+          config: {
+            permissions: {
+              deny: [...FORBIDDEN_TO_AGENTS, ...(invocation.readOnly === true ? FORBIDDEN_TO_READ_ONLY_RUNS : [])],
+            },
+          },
           extraArgs: [
             "--append-system-prompt",
             invocation.appendSystemPrompt,

@@ -82,7 +82,11 @@ export interface ReviewsDeps {
 export function createReviews(deps: ReviewsDeps) {
   /** Tickets under review, by Order and Ticket. */
   const reviews = new Map<string, Review>();
-  const key = (orderId: string, ticketId: string) => `${orderId}#${ticketId}`;
+  /** Each Reviewer's findings, by Run. */
+  const findingsOf = new Map<string, string>();
+  /** The review round a Ticket's current Implementer pass leads to, if it isn't the first. */
+  const pass = new Map<string, number>();
+  const key =(orderId: string, ticketId: string) => `${orderId}#${ticketId}`;
 
   async function published(ticketId: string): Promise<Ticket | undefined> {
     try {
@@ -104,11 +108,17 @@ export function createReviews(deps: ReviewsDeps) {
   /** Starts a review round of the Implementer's finished work: one Reviewer per Role. A Ticket without Roles lands at once. */
   async function startRound(order: OrderView, ticketId: string, round: number, implementerRunId: string, branch: string | undefined, summary: string) {
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    const tracked = await published(ticketId);
-    if (ticket.roles.length === 0 || !tracked || order.integrationBranch === undefined) {
+    if (ticket.roles.length === 0) {
       await deps.land(order, ticketId, implementerRunId, branch, summary);
       return;
     }
+    // Unreviewed work never lands: without the Ticket's text there is nothing to review against.
+    const tracked = await published(ticketId);
+    if (!tracked) {
+      await failTicket(ticketId, order, `Couldn't read Ticket #${ticketId} from the tracker to review its work.`);
+      return;
+    }
+    const since = order.integrationBranch ?? "the default branch";
     await deps.changeTicket(order, ticketId, { state: "InReview" });
     const reviewerRunIds: string[] = [];
     for (const role of ticket.roles) {
@@ -118,7 +128,7 @@ export function createReviews(deps: ReviewsDeps) {
           role,
           ticketId,
           readOnly: true,
-          prompt: reviewerPrompt(role, tracked, order.integrationBranch, summary),
+          prompt: reviewerPrompt(role, tracked, since, summary),
           ...(branch !== undefined && { baseBranch: branch }),
         },
         { role, ticketId, reviewer: true },
@@ -181,11 +191,6 @@ export function createReviews(deps: ReviewsDeps) {
     reviews.delete(key(order.id, ticketId));
     await deps.changeTicket(deps.order(order.id), ticketId, { state: "Running", runId });
   }
-
-  /** Each Reviewer's findings, by Run. */
-  const findingsOf = new Map<string, string>();
-  /** The review round a Ticket's current Implementer pass leads to, if it isn't the first. */
-  const pass = new Map<string, number>();
 
   return {
     /** A Ticket's Implementer finished: its Reviewers start. */

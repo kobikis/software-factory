@@ -119,6 +119,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         targetRepo: run.request.targetRepo,
         branch: run.branch,
         ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
+        ...(run.request.readOnly === true && { readOnly: true }),
         model: run.model,
         prompt,
         appendSystemPrompt: REPLY_PROTOCOL,
@@ -141,6 +142,16 @@ export class SandcastleAgentRunner implements AgentRunner {
         type: "RunFailed",
         runId: run.id,
         reason: `Claude Code in the sandbox didn't load the ${SKILLS_PLUGIN} plugin, so the Run's skill prompt can't run. Rebuild the sandbox image from a Dockerfile that installs it (see the factory's sandbox/Dockerfile).`,
+      });
+      return;
+    }
+
+    if (run.request.readOnly === true && run.commits.length > 0) {
+      const count = run.commits.length;
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `The Run is read-only, but it made ${count} commit${count === 1 ? "" : "s"} (${run.commits.join(", ")}).`,
       });
       return;
     }
@@ -247,9 +258,17 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 }
 
-/** One named branch per Run; a Ticket's Runs share the Ticket's branch so a retry continues its work. */
+/**
+ * One named branch per Run; a Ticket's Implementer Runs share the Ticket's
+ * branch so a retry or another review pass continues its work. A read-only
+ * Reviewer Run gets a throwaway branch of its own beside it, cut from the
+ * work it reviews, so it never shares the Implementer's worktree.
+ */
 function branchFor(request: RunRequest, runId: string): string {
   const order = `factory/order-${request.orderId.slice(0, 8)}`;
+  if (request.ticketId !== undefined && request.readOnly === true) {
+    return `${order}/ticket-${request.ticketId}-review-${request.role}-${runId.slice(0, 8)}`;
+  }
   return request.ticketId !== undefined
     ? `${order}/ticket-${request.ticketId}`
     : `${order}/${request.role}-${runId.slice(0, 8)}`;
