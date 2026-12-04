@@ -10,6 +10,23 @@ function startedForeman() {
   return { foreman, events, ports };
 }
 
+describe("commands from the wire", () => {
+  it.each([
+    null,
+    "StartOrder",
+    { type: "LaunchMissiles" },
+    { type: "StartOrder", request: 42, targetRepo: "kobikis/a" },
+    { type: "StartOrder", request: "Add a toggle" },
+  ])("refuses a malformed command without emitting anything (%o)", async (payload) => {
+    const { foreman, events } = startedForeman();
+
+    const result = await foreman.execute(payload as never);
+
+    expect(result).toEqual({ ok: false, error: expect.any(String) });
+    expect(events).toEqual([]);
+  });
+});
+
 describe("starting an Order", () => {
   it("emits an Order-created event with the Order in its first phase", async () => {
     const { foreman, events } = startedForeman();

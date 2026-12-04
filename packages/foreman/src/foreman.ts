@@ -36,6 +36,9 @@ export function createForeman(ports: ForemanPorts): Foreman {
   }
 
   async function startOrder(command: StartOrder): Promise<CommandResult> {
+    if (typeof command.request !== "string" || typeof command.targetRepo !== "string") {
+      return { ok: false, error: "StartOrder needs a request and a Target Repo." };
+    }
     const request = command.request.trim();
     const targetRepo = command.targetRepo.trim();
     if (request === "") return { ok: false, error: "An Order needs a request." };
@@ -57,10 +60,14 @@ export function createForeman(ports: ForemanPorts): Foreman {
   }
 
   return {
+    // Commands may arrive as untyped JSON from a Surface, so nothing about
+    // their shape is trusted here.
     async execute(command) {
-      switch (command.type) {
+      switch (typeof command === "object" && command !== null ? command.type : undefined) {
         case "StartOrder":
           return startOrder(command);
+        default:
+          return { ok: false, error: "Unknown command." };
       }
     },
     subscribe(listener) {
