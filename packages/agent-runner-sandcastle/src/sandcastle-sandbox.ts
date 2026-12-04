@@ -36,9 +36,11 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   return {
     async invoke(invocation) {
       const cwd = await options.repoDir(invocation.targetRepo);
+      // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash.
+      const env = { ...invocation.env, ...options.agentEnv };
       const result = await run({
         agent: claudeCode(invocation.model, {
-          ...(options.agentEnv && { env: { ...options.agentEnv } }),
+          ...(Object.keys(env).length > 0 && { env }),
           // Deny rules hold even with skipped permission prompts. Only the Foreman lands work, on the host.
           config: { permissions: { deny: [...FORBIDDEN_TO_AGENTS] } },
           extraArgs: ["--append-system-prompt", invocation.appendSystemPrompt, ...(options.extraArgs ?? [])],

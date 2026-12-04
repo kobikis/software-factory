@@ -22,3 +22,5 @@ export {
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
+export { requiredSecrets } from "./run-recipe.ts";
+export { CREDENTIALS_ROLE } from "./secrets.ts";

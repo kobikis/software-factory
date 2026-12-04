@@ -20,6 +20,11 @@ export interface SandboxInvocation {
   readonly prompt: string;
   /** Appended to Claude Code's system prompt: how to ask the owner and how to say it's done. */
   readonly appendSystemPrompt: string;
+  /**
+   * Environment variables for this one agent process: the Run's secrets.
+   * Passed at run time only; never written to the repo or baked into an image.
+   */
+  readonly env?: Readonly<Record<string, string>>;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
