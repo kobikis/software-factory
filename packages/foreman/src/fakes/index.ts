@@ -3,13 +3,17 @@ import type {
   BrainChange,
   BrainStore,
   Clock,
+  CommitSummary,
   Cost,
   EventLog,
   ForemanPorts,
+  MergeOutcome,
+  MergeRequest,
   NewPullRequest,
   NewTicket,
   PlanLimit,
   PullRequest,
+  Repo,
   RunActivity,
   RunEvent,
   RunHandle,
@@ -134,6 +138,133 @@ function matches(ticket: Ticket, filter: TicketFilter): boolean {
   const state = filter.state ?? "all";
   if (state !== "all" && ticket.state !== state) return false;
   return (filter.labels ?? []).every((label) => ticket.labels.includes(label));
+}
+
+interface FakeCommit {
+  readonly sha: string;
+  readonly subject: string;
+  readonly parents: readonly string[];
+  /** The files this commit changed, by path, with their whole new content. */
+  readonly changes: Readonly<Record<string, string>>;
+}
+
+/**
+ * Git history in memory: a commit graph per Target Repo, starting with one
+ * commit on `main`. Like git, a merge conflicts when both sides changed the
+ * same file differently since they forked. `commit` stands in for a Run's work.
+ */
+export class InMemoryRepo implements Repo {
+  readonly defaultBranch = "main";
+  readonly #repos = new Map<string, { commits: Map<string, FakeCommit>; branches: Map<string, string> }>();
+  #shas = 0;
+
+  async createBranch(targetRepo: string, branch: string): Promise<void> {
+    this.#refuseDefault(branch);
+    const { branches } = this.#repo(targetRepo);
+    if (!branches.has(branch)) branches.set(branch, branches.get(this.defaultBranch)!);
+  }
+
+  async merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
+    this.#refuseDefault(request.into);
+    const repo = this.#repo(targetRepo);
+    const into = this.#tip(targetRepo, request.into);
+    const from = this.#tip(targetRepo, request.from);
+    const ours = this.#changes(targetRepo, into, from);
+    const theirs = this.#changes(targetRepo, from, into);
+    const conflicts = Object.keys(theirs)
+      .filter((path) => path in ours && ours[path] !== theirs[path])
+      .sort();
+    if (conflicts.length > 0) return { merged: false, conflicts };
+    const commits = this.#only(targetRepo, from, into).filter((commit) => commit.parents.length < 2);
+    const merge = this.#add(targetRepo, request.message, [into, from], {});
+    repo.branches.set(request.into, merge);
+    return { merged: true, commit: merge, commits: commits.map(({ sha, subject }) => ({ sha, subject })) };
+  }
+
+  async log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]> {
+    const { branches } = this.#repo(targetRepo);
+    const tip = branches.get(branch);
+    if (tip === undefined) return [];
+    return this.#only(targetRepo, tip, branches.get(this.defaultBranch)!)
+      .filter((commit) => commit.parents.length < 2)
+      .map(({ sha, subject }) => ({ sha, subject }));
+  }
+
+  /** Commits `files` on `branch`, first creating it from `base` if it doesn't exist. Returns the sha. */
+  async commit(
+    targetRepo: string,
+    branch: string,
+    subject: string,
+    files: Readonly<Record<string, string>>,
+    base: string = this.defaultBranch,
+  ): Promise<string> {
+    const { branches } = this.#repo(targetRepo);
+    const parent = branches.get(branch) ?? this.#tip(targetRepo, base);
+    const sha = this.#add(targetRepo, subject, [parent], files);
+    branches.set(branch, sha);
+    return sha;
+  }
+
+  #repo(targetRepo: string) {
+    let repo = this.#repos.get(targetRepo);
+    if (!repo) {
+      repo = { commits: new Map(), branches: new Map() };
+      this.#repos.set(targetRepo, repo);
+      repo.branches.set(this.defaultBranch, this.#add(targetRepo, "Initial commit", [], {}, repo));
+    }
+    return repo;
+  }
+
+  #add(
+    targetRepo: string,
+    subject: string,
+    parents: readonly string[],
+    changes: Readonly<Record<string, string>>,
+    repo = this.#repo(targetRepo),
+  ): string {
+    const sha = (++this.#shas).toString(16).padStart(7, "0");
+    repo.commits.set(sha, { sha, subject, parents, changes: { ...changes } });
+    return sha;
+  }
+
+  #tip(targetRepo: string, branch: string): string {
+    const tip = this.#repo(targetRepo).branches.get(branch);
+    if (tip === undefined) throw new Error(`There is no branch ${branch} in ${targetRepo}`);
+    return tip;
+  }
+
+  /** Commits reachable from `tip` but not from `other`, oldest first. */
+  #only(targetRepo: string, tip: string, other: string): FakeCommit[] {
+    const excluded = this.#ancestors(targetRepo, other);
+    return [...this.#ancestors(targetRepo, tip)]
+      .filter((sha) => !excluded.has(sha))
+      .map((sha) => this.#repo(targetRepo).commits.get(sha)!)
+      .sort((a, b) => Number.parseInt(a.sha, 16) - Number.parseInt(b.sha, 16));
+  }
+
+  /** What `tip` changed since it forked from `other`: each path's latest content. */
+  #changes(targetRepo: string, tip: string, other: string): Record<string, string> {
+    const changes: Record<string, string> = {};
+    for (const commit of this.#only(targetRepo, tip, other)) Object.assign(changes, commit.changes);
+    return changes;
+  }
+
+  #ancestors(targetRepo: string, sha: string): Set<string> {
+    const { commits } = this.#repo(targetRepo);
+    const seen = new Set<string>();
+    const stack = [sha];
+    while (stack.length > 0) {
+      const next = stack.pop()!;
+      if (seen.has(next)) continue;
+      seen.add(next);
+      stack.push(...commits.get(next)!.parents);
+    }
+    return seen;
+  }
+
+  #refuseDefault(branch: string): void {
+    if (branch === this.defaultBranch) throw new Error(`Refusing to write the default branch ${branch}`);
+  }
 }
 
 export class InMemoryBrainStore implements BrainStore {
@@ -331,16 +462,20 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
 export interface FakePorts extends ForemanPorts {
   readonly agentRunner: ScriptedAgentRunner;
   readonly tracker: InMemoryTracker;
+  readonly repo: InMemoryRepo;
   readonly brainStore: InMemoryBrainStore;
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
 }
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
-export function createFakePorts(options: { now?: Date; agentRunner?: ScriptedAgentRunner } = {}): FakePorts {
+export function createFakePorts(
+  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo } = {},
+): FakePorts {
   return {
     agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
     tracker: new InMemoryTracker(),
+    repo: options.repo ?? new InMemoryRepo(),
     brainStore: new InMemoryBrainStore(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),

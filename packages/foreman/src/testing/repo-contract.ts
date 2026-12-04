@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import type { Repo } from "../ports/index.ts";
+
+export interface RepoContractSubject {
+  readonly repo: Repo;
+  /** The Target Repo every test works in, as `owner/name`. */
+  readonly targetRepo: string;
+  /** The Target Repo's default branch, e.g. "main". */
+  readonly defaultBranch: string;
+  /**
+   * Stands in for a Run's work: commits `files` (path to whole content) on
+   * `branch`, first creating it from `base` if it doesn't exist. Returns the sha.
+   */
+  commit(branch: string, subject: string, files: Readonly<Record<string, string>>, base: string): Promise<string>;
+}
+
+export interface RepoContractOptions {
+  readonly timeout?: number;
+}
+
+/**
+ * The behaviour every Repo must have. Run it against the in-memory fake and
+ * against the git adapter so the fake stays honest.
+ */
+export function repoContract(
+  name: string,
+  makeSubject: () => Promise<RepoContractSubject> | RepoContractSubject,
+  options: RepoContractOptions = {},
+): void {
+  const timeout = options.timeout ?? 5_000;
+  const integration = "factory/order-1/integration";
+  const merge = (repo: Repo, targetRepo: string, from: string) =>
+    repo.merge(targetRepo, { from, into: integration, message: `Merge ${from}` });
+
+  describe(`${name} honours the Repo contract`, () => {
+    it("creates a branch at the default branch's tip, with nothing of its own yet", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch, commit } = await makeSubject();
+      await commit(defaultBranch, "Already on main", { "README.md": "hello\n" }, defaultBranch);
+
+      await repo.createBranch(targetRepo, integration);
+
+      expect(await repo.log(targetRepo, integration)).toEqual([]);
+      expect(await repo.log(targetRepo, "factory/no-such-branch")).toEqual([]);
+      // A branch cut from main's tip brings nothing of main's along when it lands.
+      const work = await commit("factory/order-1/ticket-1", "Work", { "a.ts": "1\n" }, defaultBranch);
+      expect(await merge(repo, targetRepo, "factory/order-1/ticket-1")).toMatchObject({
+        commits: [{ sha: work, subject: "Work" }],
+      });
+    });
+
+    it("lands a branch's commits on another with a merge commit, oldest first", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      const first = await commit("factory/order-1/ticket-1", "Add theme tokens", { "src/theme.ts": "dark\n" }, integration);
+      const second = await commit("factory/order-1/ticket-1", "Use the tokens", { "src/app.ts": "theme\n" }, integration);
+
+      const outcome = await merge(repo, targetRepo, "factory/order-1/ticket-1");
+
+      const landed = [
+        { sha: first, subject: "Add theme tokens" },
+        { sha: second, subject: "Use the tokens" },
+      ];
+      expect(outcome).toEqual({ merged: true, commit: expect.stringMatching(/^[0-9a-f]{7,40}$/), commits: landed });
+      expect(await repo.log(targetRepo, integration)).toEqual(landed);
+    });
+
+    it("lists only the commits the branch didn't have yet", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      await commit("factory/order-1/ticket-1", "First pass", { "a.ts": "1\n" }, integration);
+      await merge(repo, targetRepo, "factory/order-1/ticket-1");
+      const retry = await commit("factory/order-1/ticket-1", "Second pass", { "a.ts": "2\n" }, integration);
+
+      const outcome = await merge(repo, targetRepo, "factory/order-1/ticket-1");
+
+      expect(outcome).toMatchObject({ merged: true, commits: [{ sha: retry, subject: "Second pass" }] });
+    });
+
+    it("lands branches that changed different files, each on top of the last", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      await commit("factory/order-1/ticket-1", "Header toggle", { "src/header.ts": "toggle\n" }, integration);
+      await commit("factory/order-1/ticket-2", "Persist the choice", { "src/store.ts": "save\n" }, integration);
+
+      expect(await merge(repo, targetRepo, "factory/order-1/ticket-1")).toMatchObject({ merged: true });
+      expect(await merge(repo, targetRepo, "factory/order-1/ticket-2")).toMatchObject({ merged: true });
+
+      expect((await repo.log(targetRepo, integration)).map((commit) => commit.subject)).toEqual([
+        "Header toggle",
+        "Persist the choice",
+      ]);
+    });
+
+    it("refuses a merge that conflicts, names the files and changes nothing", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      await commit("factory/order-1/ticket-1", "Dark by default", { "src/theme.ts": "dark\n", "a.ts": "a\n" }, integration);
+      await commit("factory/order-1/ticket-2", "Light by default", { "src/theme.ts": "light\n", "b.ts": "b\n" }, integration);
+      await merge(repo, targetRepo, "factory/order-1/ticket-1");
+      const before = await repo.log(targetRepo, integration);
+
+      const outcome = await merge(repo, targetRepo, "factory/order-1/ticket-2");
+
+      expect(outcome).toEqual({ merged: false, conflicts: ["src/theme.ts"] });
+      expect(await repo.log(targetRepo, integration)).toEqual(before);
+    });
+
+    it("never writes the default branch", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch, commit } = await makeSubject();
+      await commit("factory/order-1/ticket-1", "Sneak onto main", { "a.ts": "1\n" }, defaultBranch);
+
+      await expect(repo.createBranch(targetRepo, defaultBranch)).rejects.toThrow(/default branch/);
+      await expect(
+        repo.merge(targetRepo, { from: "factory/order-1/ticket-1", into: defaultBranch, message: "Merge" }),
+      ).rejects.toThrow(/default branch/);
+
+      // main never got the commit, so it still lands on a branch cut from main.
+      await repo.createBranch(targetRepo, integration);
+      expect(await merge(repo, targetRepo, "factory/order-1/ticket-1")).toMatchObject({
+        commits: [{ subject: "Sneak onto main" }],
+      });
+    });
+
+    it("refuses to merge a branch that doesn't exist", { timeout }, async () => {
+      const { repo, targetRepo } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+
+      await expect(merge(repo, targetRepo, "factory/order-1/ticket-9")).rejects.toThrow(/ticket-9/);
+    });
+  });
+}
