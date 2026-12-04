@@ -27,6 +27,12 @@ export interface SandcastleAgentRunnerOptions {
   /** Model per Role; Roles not listed use `defaultModel`. */
   readonly models?: Readonly<Record<string, string>>;
   readonly defaultModel?: string;
+  /**
+   * Makes the empty host folder a Run that collects evidence (a Verifier's)
+   * keeps its files in, and returns its path: `DirectoryEvidenceStore.folderFor`.
+   * Without it, such a Run gets no evidence folder.
+   */
+  readonly evidenceFolder?: (runId: string) => Promise<string>;
 }
 
 type RunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
@@ -41,6 +47,8 @@ interface Run {
   sessionId?: string;
   cost: Cost;
   commits: string[];
+  /** The host folder its evidence files go in, for a Run that collects evidence. */
+  evidenceDir?: string;
   controller?: AbortController;
   /** Events reach the Foreman one at a time, in order. */
   reports: Promise<void>;
@@ -59,6 +67,7 @@ export class SandcastleAgentRunner implements AgentRunner {
   readonly #sandbox: Sandbox;
   readonly #models: Readonly<Record<string, string>>;
   readonly #defaultModel: string;
+  readonly #evidenceFolder: ((runId: string) => Promise<string>) | undefined;
   readonly #runs = new Map<string, Run>();
   /** Each Claude Code session's totals at the end of its last turn, so a resumed turn's Cost is a difference. */
   readonly #sessions = new Map<string, SessionTotals>();
@@ -67,12 +76,16 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#sandbox = options.sandbox;
     this.#models = { ...DEFAULT_MODELS, ...options.models };
     this.#defaultModel = options.defaultModel ?? DEFAULT_MODEL;
+    this.#evidenceFolder = options.evidenceFolder;
   }
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const { targetRepo } = request;
     if (!targetRepo) throw new Error("A real Run needs the Order's Target Repo.");
     const id = randomUUID();
+    // The folder exists before the sandbox starts, so it can be mounted; a Run that can't keep evidence doesn't start.
+    const evidenceDir =
+      request.collectsEvidence === true && this.#evidenceFolder !== undefined ? await this.#evidenceFolder(id) : undefined;
     const run: Run = {
       id,
       request: { ...request, targetRepo },
@@ -82,6 +95,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       state: "Running",
       cost: NO_COST,
       commits: [],
+      ...(evidenceDir !== undefined && { evidenceDir }),
       reports: Promise.resolve(),
     };
     this.#runs.set(id, run);
@@ -142,6 +156,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         appendSystemPrompt:
           run.request.role === CREDENTIALS_ROLE ? `${REPLY_PROTOCOL}\n\n${CREDENTIALS_PROTOCOL}` : REPLY_PROTOCOL,
         ...(env !== undefined && { env }),
+        ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
         signal: controller.signal,

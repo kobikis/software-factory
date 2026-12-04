@@ -1,6 +1,7 @@
 import { join } from "node:path";
-import { claudeCode, run as sandcastleRun, type RunOptions, type RunResult } from "@ai-hero/sandcastle";
-import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
+import { claudeCode, run as sandcastleRun, type RunOptions, type RunResult, type SandboxProvider } from "@ai-hero/sandcastle";
+import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
+import { EVIDENCE_DIR_VAR } from "@software-factory/foreman";
 import type { Sandbox } from "./sandbox.ts";
 
 export interface SandcastleSandboxOptions {
@@ -18,7 +19,12 @@ export interface SandcastleSandboxOptions {
   readonly idleTimeoutSeconds?: number;
   /** Sandcastle's `run()`; tests stand in a recording one. */
   readonly run?: (options: RunOptions) => Promise<RunResult>;
+  /** Sandcastle's Docker provider; tests stand in a recording one. */
+  readonly docker?: (options: DockerOptions) => SandboxProvider;
 }
+
+/** Where a Run's evidence folder is mounted inside the sandbox, which EVIDENCE_DIR names for the agent. */
+export const SANDBOX_EVIDENCE_DIR = "/home/agent/evidence";
 
 /**
  * What no agent may do: push anywhere (so no Run can push to main) or merge a
@@ -57,11 +63,22 @@ export const FORBIDDEN_TO_READ_ONLY_RUNS = [
  */
 export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   const run = options.run ?? sandcastleRun;
+  const dockerProvider = options.docker ?? docker;
   return {
     async invoke(invocation) {
       const cwd = await options.repoDir(invocation.targetRepo);
       // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash.
-      const env = { ...invocation.env, ...options.agentEnv };
+      const env = {
+        ...invocation.env,
+        ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
+        ...options.agentEnv,
+      };
+      const sandbox = dockerProvider({
+        ...(options.imageName !== undefined && { imageName: options.imageName }),
+        ...(invocation.evidenceDir !== undefined && {
+          mounts: [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }],
+        }),
+      });
       const result = await run({
         agent: claudeCode(invocation.model, {
           ...(Object.keys(env).length > 0 && { env }),
@@ -79,7 +96,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
             ...(options.extraArgs ?? []),
           ],
         }),
-        sandbox: docker(options.imageName === undefined ? {} : { imageName: options.imageName }),
+        sandbox,
         cwd,
         prompt: invocation.prompt,
         maxIterations: 1,

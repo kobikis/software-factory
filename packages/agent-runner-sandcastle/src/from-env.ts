@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
 import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
 
@@ -44,6 +45,8 @@ export function localClones(reposDir: string, host: CloneHost = realHost): (targ
 
 export interface SandcastleConfig {
   readonly reposDir: string;
+  /** Where Verifier Runs keep their evidence files, one folder per Run. */
+  readonly evidenceDir: string;
   readonly imageName?: string;
   readonly models: Readonly<Record<string, string>>;
   readonly agentEnv?: Readonly<Record<string, string>>;
@@ -65,6 +68,7 @@ export function sandcastleConfigFromEnv(
   }
   return {
     reposDir: env.FACTORY_REPOS_DIR || join(home, ".local", "share", "software-factory", "repos"),
+    evidenceDir: env.FACTORY_EVIDENCE_DIR || join(home, ".local", "share", "software-factory", "evidence"),
     ...(env.FACTORY_SANDBOX_IMAGE && { imageName: env.FACTORY_SANDBOX_IMAGE }),
     models,
     ...(env.CLAUDE_CODE_OAUTH_TOKEN && { agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN } }),
@@ -73,11 +77,20 @@ export function sandcastleConfigFromEnv(
   };
 }
 
-/** The real agent runner, configured from the environment. */
-export function sandcastleAgentRunnerFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): SandcastleAgentRunner {
+/** Verifier Runs' evidence folders under FACTORY_EVIDENCE_DIR, which the real runner mounts into their sandboxes. */
+export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): DirectoryEvidenceStore {
+  return new DirectoryEvidenceStore({ root: sandcastleConfigFromEnv(env).evidenceDir });
+}
+
+/** The real agent runner, configured from the environment. Its Verifier Runs keep evidence in `evidence`. */
+export function sandcastleAgentRunnerFromEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  evidence: DirectoryEvidenceStore = evidenceStoreFromEnv(env),
+): SandcastleAgentRunner {
   const config = sandcastleConfigFromEnv(env);
   return new SandcastleAgentRunner({
     models: config.models,
+    evidenceFolder: (runId) => evidence.folderFor(runId),
     sandbox: sandcastleSandbox({
       repoDir: localClones(config.reposDir),
       ...(config.imageName !== undefined && { imageName: config.imageName }),

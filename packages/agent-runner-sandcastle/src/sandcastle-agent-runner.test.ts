@@ -568,4 +568,48 @@ describe("SandcastleAgentRunner", () => {
       expect(backend.invocation.appendSystemPrompt).not.toContain("<credentials>");
     });
   });
+
+  describe("evidence", () => {
+    const VERIFIER_REQUEST: RunRequest = {
+      ...PM_REQUEST,
+      role: "verifier",
+      prompt: "You are the Verifier…",
+      baseBranch: "factory/order-0c9e4f7a/integration",
+      collectsEvidence: true,
+    };
+
+    it("gives a Run that collects evidence an evidence folder of its own on every turn, made before the agent starts", async () => {
+      const sandbox = new ScriptedSandbox();
+      const folders: string[] = [];
+      const runner = new SandcastleAgentRunner({
+        sandbox,
+        evidenceFolder: async (runId) => {
+          folders.push(runId);
+          return `/evidence/${runId}`;
+        },
+      });
+
+      const { runId } = await runner.startRun(VERIFIER_REQUEST, async () => {});
+      const verifier = await sandbox.next();
+      await runner.startRun(PM_REQUEST, async () => {});
+      const pm = await sandbox.next();
+
+      expect(folders).toEqual([runId]);
+      expect(verifier.invocation.evidenceDir).toBe(`/evidence/${runId}`);
+      expect(pm.invocation.evidenceDir).toBeUndefined();
+    });
+
+    it("refuses to start a Run that collects evidence when its folder can't be made", async () => {
+      const sandbox = new ScriptedSandbox();
+      const runner = new SandcastleAgentRunner({
+        sandbox,
+        evidenceFolder: async () => {
+          throw new Error("disk full");
+        },
+      });
+
+      await expect(runner.startRun(VERIFIER_REQUEST, async () => {})).rejects.toThrow("disk full");
+      expect(sandbox.invocations).toEqual([]);
+    });
+  });
 });

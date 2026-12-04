@@ -9,6 +9,17 @@ describe("the factory's sandbox image", () => {
     expect(await readFile(DOCKERFILE, "utf8")).toBe(SANDBOX_DOCKERFILE);
   });
 
+  it("has Playwright with Chromium and its system libraries, as root, for the Verifier's throwaway scripts", () => {
+    const lines = SANDBOX_DOCKERFILE.split("\n");
+    const user = lines.findIndex((line) => line.startsWith("USER "));
+    const playwright = lines.findIndex((line) => line.includes("playwright install --with-deps chromium"));
+
+    expect(SANDBOX_DOCKERFILE).toMatch(/ENV PLAYWRIGHT_BROWSERS_PATH=\/ms-playwright/);
+    expect(SANDBOX_DOCKERFILE).toMatch(/npm install -g playwright@\d+\.\d+\.\d+/);
+    expect(playwright).toBeGreaterThan(-1);
+    expect(playwright).toBeLessThan(user);
+  });
+
   it("installs Matt Pocock's skills plugin for the agent user, after Claude Code", () => {
     const lines = SANDBOX_DOCKERFILE.split("\n");
     const claude = lines.findIndex((line) => line.includes("claude.ai/install.sh"));

@@ -128,7 +128,7 @@ export function verifierPrompt(
     "",
     recipe.healthCheck,
     "",
-    "2. Exercise every Holdout Scenario below against the running app, as a person would, with throwaway Playwright or API scripts (Playwright with Chromium is installed). Judge what you observe, not what the code says.",
+    "2. Exercise every Holdout Scenario below against the running app, as a person would, with throwaway Playwright or API scripts (Playwright with Chromium is installed: a CommonJS script can require(\"playwright\") from any folder). Judge what you observe, not what the code says.",
     "",
     "Holdout Scenarios:",
     ...scenarios.map((scenario) => `${scenario.id}: ${scenario.text}`),
