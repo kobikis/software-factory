@@ -1,3 +1,4 @@
+import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/assistant";
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
@@ -38,6 +39,9 @@ import { settingsFromEnv } from "./settings-from-env";
 // or in memory if that isn't set. With real agents, search reads each Target
 // Repo's glossary and ADRs from GitHub through gh; with canned agents there are none.
 // The Settings start from the env file; the owner edits them on the Settings screen.
+// The Assistant is always a separate process (ADR-0004), started on the first
+// Assistant Task, with its data in ASSISTANT_DATA_DIR: canned unless
+// ASSISTANT_RUNTIME=agent-sdk, and never inside the Brain or the Target Repo clones.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
@@ -73,6 +77,17 @@ function repoHost(): RepoHost {
   return host;
 }
 
+function assistant(): ProcessAssistant {
+  return new ProcessAssistant({
+    dataDir: assistantDataDirFromEnv(process.env),
+    forbiddenDirs: [
+      sandcastleConfigFromEnv(process.env).reposDir,
+      ...(process.env.FACTORY_BRAIN_PATH?.trim() ? [process.env.FACTORY_BRAIN_PATH.trim()] : []),
+    ],
+    env: process.env,
+  });
+}
+
 export function getForeman(): Foreman {
   holder.__softwareFactoryForeman ??= createForeman(
     {
@@ -82,6 +97,7 @@ export function getForeman(): Foreman {
       ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
       brainStore: getBrainStore(),
       clock: systemClock,
+      assistant: assistant(),
     },
     { settings: settingsFromEnv(process.env) },
   );

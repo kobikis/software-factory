@@ -1,12 +1,18 @@
 import type { AssistantPort, AssistantReport, AssistantTaskRequest } from "@software-factory/foreman";
 import { fork, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FromAssistant } from "../protocol.ts";
 
-/** The Assistant process's entry point. */
-const ENTRY = fileURLToPath(new URL("../zone/main.ts", import.meta.url));
+/**
+ * The Assistant process's entry point, a file beside this one. Worked out
+ * from this module's own path rather than `new URL(…, import.meta.url)`,
+ * which a bundler turns into an asset.
+ */
+function entryPoint(): string {
+  return join(dirname(fileURLToPath(import.meta.url)), "..", "zone", "main.ts");
+}
 
 /** Variables the Assistant needs to run at all. Everything else it gets is its own `ASSISTANT_*` settings. */
 const BASE_VARIABLES = ["PATH", "LANG", "TZ"];
@@ -105,9 +111,9 @@ export class ProcessAssistant implements AssistantPort {
 
     const workspace = join(resolve(dataDir), "workspace");
     mkdirSync(workspace, { recursive: true, mode: 0o700 });
-    const child = fork(ENTRY, [], {
+    const child = fork(/* turbopackIgnore: true */ entryPoint(), [], {
       cwd: workspace,
-      env: assistantProcessEnv(env, resolve(dataDir)),
+      env: assistantProcessEnv(env, resolve(dataDir)) as NodeJS.ProcessEnv,
       // None of the factory's Node flags (loaders, inspectors) carry over.
       execArgv: [],
       serialization: "json",

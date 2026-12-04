@@ -1,6 +1,6 @@
 "use client";
 
-import type { CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
+import type { AssistantTaskView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
 import { useEffect, useState } from "react";
 
 export type ConnectionStatus = "Connecting…" | "Live" | "Reconnecting…";
@@ -11,13 +11,15 @@ interface Snapshot {
   readonly inbox: InboxItem[];
   readonly costs: CostReport;
   readonly settings: Settings;
+  readonly assistantTasks: AssistantTaskView[];
 }
 
 /**
- * The Orders, the Inbox, the Cost totals and the Settings as the Foreman
- * reports them, live. It holds no rules: it keeps the snapshot it is sent,
- * replaces an Order whenever an event carries one, adds or drops Inbox items
- * as they open and resolve, and keeps the latest totals and Settings.
+ * The Orders, the Inbox, the Cost totals, the Settings and the Assistant Tasks
+ * as the Foreman reports them, live. It holds no rules: it keeps the snapshot
+ * it is sent, replaces an Order or an Assistant Task whenever an event carries
+ * one, adds or drops Inbox items as they open and resolve, and keeps the
+ * latest totals and Settings.
  */
 export function useForemanOrders(): {
   orders: readonly OrderView[];
@@ -25,12 +27,14 @@ export function useForemanOrders(): {
   /** Undefined until the first snapshot arrives. */
   costs: CostReport | undefined;
   settings: Settings | undefined;
+  assistantTasks: readonly AssistantTaskView[];
   status: ConnectionStatus;
 } {
   const [orders, setOrders] = useState<readonly OrderView[]>([]);
   const [inbox, setInbox] = useState<readonly InboxItem[]>([]);
   const [costs, setCosts] = useState<CostReport | undefined>(undefined);
   const [settings, setSettings] = useState<Settings | undefined>(undefined);
+  const [assistantTasks, setAssistantTasks] = useState<readonly AssistantTaskView[]>([]);
   const [status, setStatus] = useState<ConnectionStatus>("Connecting…");
 
   useEffect(() => {
@@ -41,6 +45,7 @@ export function useForemanOrders(): {
       setInbox(snapshot.inbox);
       setCosts(snapshot.costs);
       setSettings(snapshot.settings);
+      setAssistantTasks(snapshot.assistantTasks);
       setStatus("Live");
     });
     source.onmessage = (message) => {
@@ -51,15 +56,17 @@ export function useForemanOrders(): {
       if (event.type === "InboxItemResolved") setInbox((current) => current.filter((item) => item.id !== event.item.id));
       if (event.type === "CostUpdated") setCosts(event.report);
       if (event.type === "SettingsChanged") setSettings(event.settings);
+      const task = "task" in event ? event.task : event.type === "CostUpdated" ? event.assistantTask : undefined;
+      if (task) setAssistantTasks((current) => upsert(current, task));
     };
     source.onerror = () => setStatus("Reconnecting…");
     return () => source.close();
   }, []);
 
-  return { orders, inbox, costs, settings, status };
+  return { orders, inbox, costs, settings, assistantTasks, status };
 }
 
-function upsert(orders: readonly OrderView[], order: OrderView): readonly OrderView[] {
-  const index = orders.findIndex((existing) => existing.id === order.id);
-  return index === -1 ? [...orders, order] : orders.with(index, order);
+function upsert<T extends { readonly id: string }>(items: readonly T[], item: T): readonly T[] {
+  const index = items.findIndex((existing) => existing.id === item.id);
+  return index === -1 ? [...items, item] : items.with(index, item);
 }
