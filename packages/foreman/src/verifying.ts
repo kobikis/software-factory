@@ -1,6 +1,7 @@
 import type { ForemanEvent } from "./events.ts";
 import { READY_FOR_AGENT } from "./foreman.ts";
 import {
+  BOOT_ENTRY,
   fixTicket,
   HOLDOUT_FIX,
   holdoutPage,
@@ -9,6 +10,7 @@ import {
   takeHoldoutScenarios,
   verifierPrompt,
   type HoldoutScenario,
+  type ScenarioVerdict,
 } from "./holdout.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { InboxItem, InboxResolution, VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
@@ -17,7 +19,8 @@ import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, Ticke
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
 import { bootSteps } from "./run-recipe.ts";
-import type { ForemanPorts, RunRequest } from "./ports/index.ts";
+import { evidenceByScenario } from "./evidence.ts";
+import type { EvidenceFile, ForemanPorts, RunRequest } from "./ports/index.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 
@@ -33,7 +36,7 @@ export interface VerifyingDeps {
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
   startRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
   ): Promise<string | undefined>;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
@@ -52,6 +55,14 @@ export const MAX_VERIFYING_ROUNDS = 3;
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** A failed boot verdict, with a fix title saying what is wrong if the Verifier gave none. */
+function withBootFixTitle(boot: ScenarioVerdict): ScenarioVerdict {
+  return {
+    ...boot,
+    fix: { roles: [], ...boot.fix, title: boot.fix?.title ?? "Make the app boot from its Run Recipe and pass its health check" },
+  };
 }
 
 function errorText(error: unknown): string {
@@ -146,6 +157,7 @@ export function createVerifying(deps: VerifyingDeps) {
     const runId = await deps.startRun(order, {
       role: "verifier",
       prompt: verifierPrompt(order, scenarios, number, steps),
+      collectsEvidence: true,
       ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
     });
     if (runId === undefined) {
@@ -239,9 +251,12 @@ export function createVerifying(deps: VerifyingDeps) {
       return;
     }
     const failed = verdict.verdicts.filter((candidate) => !candidate.passed);
+    const bootFailed = verdict.boot !== undefined && !verdict.boot.passed;
+    // An app that never booted needs one fix, not one per scenario it kept from being checked.
+    const toFix = bootFailed ? [withBootFixTitle(verdict.boot!)] : failed;
     const fixes = new Map<string, TicketView>();
     try {
-      for (const failure of failed) {
+      for (const failure of toFix) {
         const { title, body, roles } = fixTicket(failure, round.number, scenarios);
         const ticket = await ports.tracker.createTicket({
           title,
@@ -261,14 +276,27 @@ export function createVerifying(deps: VerifyingDeps) {
       await attemptFailed(orderId, round.number, `Couldn't file the fix Tickets: ${errorText(error)}`, { retry: true });
       return;
     }
+    const { byScenario, rest } = evidenceByScenario(
+      await evidenceOf(runId),
+      scenarios.map((scenario) => scenario.id),
+    );
     const results = verdict.verdicts.map(({ scenarioId, passed, evidence }): ScenarioResult => {
       const fix = fixes.get(scenarioId);
-      return { scenarioId, passed, evidence, ...(fix && { fixTicketId: fix.id }) };
+      const files = byScenario.get(scenarioId);
+      return { scenarioId, passed, evidence, ...(fix && { fixTicketId: fix.id }), ...(files && { files }) };
     });
+    const bootFix = fixes.get(BOOT_ENTRY);
+    const judgedRound: Partial<VerifyingRound> = {
+      results,
+      ...(verdict.boot !== undefined && {
+        boot: { passed: verdict.boot.passed, evidence: verdict.boot.evidence, ...(bootFix && { fixTicketId: bootFix.id }) },
+      }),
+      ...(rest.length > 0 && { files: rest }),
+    };
     const latest = deps.current(orderId);
     const judged = withHoldout(
       { ...latest, tickets: [...latest.tickets, ...fixes.values()] },
-      { rounds: latest.holdout!.rounds.map((candidate) => (candidate.runId === runId ? { ...candidate, results } : candidate)) },
+      { rounds: latest.holdout!.rounds.map((candidate) => (candidate.runId === runId ? { ...candidate, ...judgedRound } : candidate)) },
     );
     const passed = results.length - failed.length;
     if (failed.length === 0) {
@@ -280,7 +308,9 @@ export function createVerifying(deps: VerifyingDeps) {
       });
       return;
     }
-    const outcome = `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")}`;
+    const outcome = bootFailed
+      ? `Verifying round ${round.number}: the app didn't pass its health check, so no Holdout Scenario was checked. Filed ${plural(fixes.size, "fix Ticket")}`
+      : `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")}`;
     if (round.number % MAX_VERIFYING_ROUNDS === 0) {
       await deps.openInboxItem({
         kind: "VerifyingEscalation",
@@ -297,6 +327,16 @@ export function createVerifying(deps: VerifyingDeps) {
       return;
     }
     await buildFixes(orderId, `${outcome} and went back to Building.`);
+  }
+
+  /** The evidence files the Verifier Run kept. None if the store can't list them: the verdict still counts. */
+  async function evidenceOf(runId: string): Promise<readonly EvidenceFile[]> {
+    try {
+      return await ports.evidenceStore.list(runId);
+    } catch (error) {
+      console.error(`Foreman could not list the evidence of Verifier Run ${runId}`, error);
+      return [];
+    }
   }
 
   /** Back to Building, where the reconcile loop dispatches the fix Tickets. */

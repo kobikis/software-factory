@@ -53,6 +53,13 @@ export interface RunRequest {
    * image (ADR-0007).
    */
   readonly secrets?: Readonly<Record<string, string>>;
+  /**
+   * A Run that keeps evidence, such as the Verifier's: the runner gives its
+   * agent an empty folder of its own, named by the EVIDENCE_DIR environment
+   * variable, and the EvidenceStore serves what the agent saves there under
+   * the Run's id.
+   */
+  readonly collectsEvidence?: boolean;
 }
 
 /** What a resumed turn gets besides the owner's reply. */

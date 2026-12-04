@@ -110,6 +110,7 @@ describe("Verifying", () => {
       prompt: expect.any(String),
       model: "claude-opus-5-5",
       budgetUsd: 5,
+      collectsEvidence: true,
     });
     SCENARIOS.forEach((scenario, index) => expect(run.request.prompt).toContain(`H${index + 1}: ${scenario}`));
     expect(order().holdout!.rounds).toEqual([{ number: 1, runId: run.runId }]);

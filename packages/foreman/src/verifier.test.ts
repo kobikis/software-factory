@@ -178,6 +178,71 @@ describe("a Verifier Run that fails", () => {
   });
 });
 
+describe("the Verifier's evidence", () => {
+  const BOOTED = { scenario: "boot", passed: true, evidence: "Booted with npm start; the health check passed after 4s." };
+
+  it("is collected in an evidence folder of the Verifier Run's own", async () => {
+    const { verifierRuns } = await verifyingOrder();
+
+    expect(verifierRuns()[0]!.request.collectsEvidence).toBe(true);
+  });
+
+  it("is attached to each scenario's result from the scenario's folder, and to the round from the rest, with the boot verdict", async () => {
+    const { ports, order, verifierRun } = await verifyingOrder();
+    const runId = verifierRun();
+    ports.evidenceStore.save(runId, "boot/app.log", "listening on 3000\n");
+    ports.evidenceStore.save(runId, "H1/after-reload.png", new Uint8Array([137, 80, 78, 71]));
+    ports.evidenceStore.save(runId, "H1/check.mjs", "await page.reload();");
+    ports.evidenceStore.save(runId, "H3/response.json", "{}");
+    ports.evidenceStore.save(runId, "notes.txt", "tried twice");
+
+    await ports.agentRunner.finish(runId, verdict([BOOTED, PASSED("H1"), PASSED("H2"), PASSED("H3")]));
+
+    expect(order().phase).toBe("MergeGate");
+    const [round] = order().holdout!.rounds;
+    expect(round!.boot).toEqual({ passed: true, evidence: "Booted with npm start; the health check passed after 4s." });
+    expect(round!.files).toEqual([
+      { path: "boot/app.log", contentType: "text/plain", size: 18 },
+      { path: "notes.txt", contentType: "text/plain", size: 11 },
+    ]);
+    expect(round!.results!.map((result) => result.files)).toEqual([
+      [
+        { path: "H1/after-reload.png", contentType: "image/png", size: 4 },
+        { path: "H1/check.mjs", contentType: "text/javascript", size: 20 },
+      ],
+      undefined,
+      [{ path: "H3/response.json", contentType: "application/json", size: 2 }],
+    ]);
+  });
+
+  it("from an app that never passed its health check files one fix Ticket, and no scenario counts as checked", async () => {
+    const { ports, order, orderId, verifierRun } = await verifyingOrder();
+    const runId = verifierRun();
+    ports.evidenceStore.save(runId, "boot/app.log", "Error: Cannot find module 'theme'\n");
+    const bootFailed = {
+      scenario: "boot",
+      passed: false,
+      evidence: "npm start crashed: Cannot find module 'theme'. The health check never passed.",
+      fix: { title: "The app crashes on start", body: "npm start can't find the theme module.", roles: ["frontend"] },
+    };
+
+    // What it says about scenarios it couldn't have checked doesn't count.
+    await ports.agentRunner.finish(runId, verdict([bootFailed, PASSED("H1")]));
+
+    const fixes = (await ports.tracker.listTickets({ labels: [`order:${orderId}`, "holdout-fix"] }));
+    expect(fixes).toEqual([expect.objectContaining({ title: "The app crashes on start" })]);
+    const [round] = order().holdout!.rounds;
+    expect(round!.boot).toEqual({ passed: false, evidence: bootFailed.evidence, fixTicketId: fixes[0]!.id });
+    expect(round!.results!.map(({ passed, evidence }) => ({ passed, evidence }))).toEqual(
+      ["H1", "H2", "H3"].map(() => ({ passed: false, evidence: "Not checked: the app didn't pass its health check." })),
+    );
+    expect(order().phase).toBe("Building");
+    expect(order().conversation.map((message) => message.text)).toContain(
+      "Verifying round 1: the app didn't pass its health check, so no Holdout Scenario was checked. Filed 1 fix Ticket and went back to Building.",
+    );
+  });
+});
+
 const RECIPE = [
   "# Run Recipe",
   "",

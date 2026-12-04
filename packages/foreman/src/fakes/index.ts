@@ -7,6 +7,9 @@ import type {
   CommitSummary,
   Cost,
   EventLog,
+  EvidenceContent,
+  EvidenceFile,
+  EvidenceStore,
   ForemanPorts,
   MergeOutcome,
   MergeRequest,
@@ -34,6 +37,7 @@ import type {
   Tracker,
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
+import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
@@ -455,6 +459,33 @@ function secretKey({ targetRepo, name, tier }: SecretRef): string {
   return JSON.stringify([targetRepo, tier, name]);
 }
 
+/**
+ * Verifier Runs' evidence folders in memory. A test (or the canned Verifier)
+ * saves files into a Run's folder with `save`, as a real agent would in its sandbox.
+ */
+export class InMemoryEvidenceStore implements EvidenceStore {
+  readonly #runs = new Map<string, Map<string, Uint8Array>>();
+
+  /** The agent of `runId` saves a file at `path` in its evidence folder. */
+  save(runId: string, path: string, content: string | Uint8Array): void {
+    if (!isEvidenceRunId(runId) || evidencePathSegments(path) === undefined) throw new Error(`Not an evidence path: ${runId} ${path}`);
+    const files = this.#runs.get(runId) ?? new Map<string, Uint8Array>();
+    this.#runs.set(runId, files.set(path, typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)));
+  }
+  async list(runId: string): Promise<readonly EvidenceFile[]> {
+    const files = this.#runs.get(runId);
+    if (!files) return [];
+    return [...files.entries()]
+      .map(([path, content]) => ({ path, contentType: evidenceContentType(path), size: content.length }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  }
+  async read(runId: string, path: string): Promise<EvidenceContent | undefined> {
+    if (evidencePathSegments(path) === undefined) return undefined;
+    const content = this.#runs.get(runId)?.get(path);
+    return content === undefined ? undefined : { contentType: evidenceContentType(path), content: new Uint8Array(content) };
+  }
+}
+
 
 /**
  * Records every Run it is asked to start, resume or stop; a test then scripts
@@ -834,11 +865,12 @@ export interface FakePorts extends ForemanPorts {
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
   readonly secretStore: InMemorySecretStore;
+  readonly evidenceStore: InMemoryEvidenceStore;
 }
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
 export function createFakePorts(
-  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo } = {},
+  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo; evidenceStore?: InMemoryEvidenceStore } = {},
 ): FakePorts {
   return {
     agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
@@ -850,5 +882,6 @@ export function createFakePorts(
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost(),
     secretStore: new InMemorySecretStore(),
+    evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),
   };
 }

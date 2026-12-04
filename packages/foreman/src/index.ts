@@ -28,7 +28,17 @@ export {
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
-export { requiredSecrets } from "./run-recipe.ts";
+export { bootSteps, requiredSecrets } from "./run-recipe.ts";
+export type { BootSteps } from "./run-recipe.ts";
+export {
+  evidenceByScenario,
+  evidenceContentType,
+  evidencePathSegments,
+  isEvidenceRunId,
+  isImageEvidence,
+} from "./evidence.ts";
+export { BOOT_ENTRY, EVIDENCE_DIR_VAR, parseVerdict, readHoldoutPage, verifierPrompt } from "./holdout.ts";
+export type { HoldoutScenario, ScenarioVerdict } from "./holdout.ts";
 export { CREDENTIALS_ROLE } from "./secrets.ts";
 export { closeDossier, isDossierClosed, parseBrainProposal } from "./brain-changes.ts";
 export { DEFAULT_SEARCH_LIMIT } from "./search.ts";

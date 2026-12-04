@@ -1,5 +1,6 @@
 import type { OrderCost } from "./costs.ts";
 import type { Cost, RunActivity } from "./ports/agent-runner.ts";
+import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 
 /**
@@ -91,6 +92,10 @@ export interface VerifyingRound {
   readonly retryAt?: string;
   /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
   readonly results?: readonly ScenarioResult[];
+  /** Whether the app booted from its Run Recipe, if the Verifier said. */
+  readonly boot?: BootResult;
+  /** The round's evidence files that aren't about one scenario, such as the boot output and the app's log. */
+  readonly files?: readonly EvidenceFile[];
 }
 
 /** The Verifier's verdict on one Holdout Scenario. */
@@ -101,6 +106,17 @@ export interface ScenarioResult {
   /** What the Verifier did and saw. */
   readonly evidence: string;
   /** The fix Ticket filed for a failed scenario. */
+  readonly fixTicketId?: string;
+  /** The evidence files the Verifier kept for this scenario (its `H1/…` folder), served from the EvidenceStore under the round's Run. */
+  readonly files?: readonly EvidenceFile[];
+}
+
+/** Whether the Verifier got the app up from its Run Recipe and past its health check. */
+export interface BootResult {
+  readonly passed: boolean;
+  /** How it booted the app, or how booting failed. */
+  readonly evidence: string;
+  /** The fix Ticket filed for an app that wouldn't boot. */
   readonly fixTicketId?: string;
 }
 

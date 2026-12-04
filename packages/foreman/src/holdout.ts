@@ -170,15 +170,20 @@ export interface ScenarioVerdict {
 /** Evidence for a scenario the Verifier skipped. */
 export const NO_VERDICT = "The Verifier gave no verdict on this scenario.";
 
+/** Evidence for every scenario of a round whose app never passed its health check. */
+export const NOT_CHECKED = "Not checked: the app didn't pass its health check.";
+
 /**
  * Reads the verdict a Verifier Run ended with: a JSON array, in a ```json
- * block or on its own, with an entry per scenario. Every scenario gets a
- * verdict, in scenario order; one the Verifier skipped fails.
+ * block or on its own, with an entry per scenario and maybe one for booting
+ * (BOOT_ENTRY). Every scenario gets a verdict, in scenario order; one the
+ * Verifier skipped fails. When booting failed, every scenario fails as not
+ * checked, whatever the Verifier said about it.
  */
 export function parseVerdict(
   text: string,
   scenarios: readonly HoldoutScenario[],
-): { readonly verdicts: readonly ScenarioVerdict[] } | { readonly error: string } {
+): { readonly verdicts: readonly ScenarioVerdict[]; readonly boot?: ScenarioVerdict } | { readonly error: string } {
   const blocks = [...text.matchAll(/```json\s*\n([\s\S]*?)```/g)].map((match) => match[1]!);
   let parsed: unknown;
   try {
@@ -199,10 +204,15 @@ export function parseVerdict(
       ...(!passed && typeof fix === "object" && fix !== null && { fix: readFix(fix as Record<string, unknown>) }),
     });
   }
+  const boot = given.get(BOOT_ENTRY);
+  if (boot !== undefined && !boot.passed) {
+    return { boot, verdicts: scenarios.map((scenario) => ({ scenarioId: scenario.id, passed: false, evidence: NOT_CHECKED })) };
+  }
   return {
     verdicts: scenarios.map(
       (scenario) => given.get(scenario.id) ?? { scenarioId: scenario.id, passed: false, evidence: NO_VERDICT },
     ),
+    ...(boot !== undefined && { boot }),
   };
 }
 
