@@ -588,6 +588,75 @@ describe("Onboarding in the Order's Slack thread", () => {
   });
 });
 
+describe("a devops Run's request for real credentials in the Order's Slack thread", () => {
+  /** An Order started from Slack whose devops Ticket Run (run-4) asks for a production credential. */
+  async function awaitingCredentials() {
+    const context = setup();
+    context.ports.repoHost.writeFile("kobikis/example-app", "docs/agents/run-recipe.md", "## Required secrets\n\n- `STRIPE_API_KEY`: Stripe.\n");
+    context.ports.secretStore.set({ targetRepo: "kobikis/example-app", name: "STRIPE_API_KEY", tier: "production" }, "sk_live_SLACK_LEAK_CHECK");
+    const payload = mention(context.slack.botUserId, "Rotate the Stripe webhook repo:kobikis/example-app");
+    await context.slack.receive(payload);
+    const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
+    await context.ports.agentRunner.finish("run-1");
+    await context.ports.agentRunner.finish("run-2", "# Rotate the webhook");
+    await context.foreman.execute({ type: "ResolveInboxItem", itemId: context.foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    const tickets = [{ key: "T1", title: "Rotate the webhook", body: "b", roles: ["devops"], blockedBy: [] }];
+    await context.ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
+    await context.ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], "The webhook is only in live mode.");
+    const item = context.foreman.inbox()[0]!;
+    const itemMessage = () => context.slack.messages().find((message) => message.blocks !== undefined && message.text.includes("credentials"));
+    await vi.waitFor(() => expect(itemMessage()).toBeDefined());
+    return { ...context, thread, item, itemMessage };
+  }
+
+  it("posts the request with the secrets' names, the Run's reason, and Approve and Reject buttons", async () => {
+    const { itemMessage, thread, item } = await awaitingCredentials();
+
+    expect(itemMessage()).toMatchObject({
+      ...thread,
+      text: expect.stringMatching(/^\*Inbox:\* Grant real credentials \(STRIPE_API_KEY\) to the DEVOPS Run on Ticket #2/),
+    });
+    const text = JSON.stringify(itemMessage()!.blocks);
+    expect(text).toContain("`STRIPE_API_KEY`");
+    expect(text).toContain("The webhook is only in live mode.");
+    expect(text).toMatch(/this one turn/);
+    expect(itemMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({
+      block_id: `inbox:${item.id}`,
+      elements: [{ action_id: "inbox_approve" }, { action_id: "inbox_reject" }],
+    });
+  });
+
+  it("resolves the Slack message when the request is approved in the UI, without ever showing the value", async () => {
+    const { foreman, item, itemMessage, slack } = await awaitingCredentials();
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Approved* via UI"));
+    expect(JSON.stringify(slack.messages())).not.toContain("sk_live_SLACK_LEAK_CHECK");
+  });
+
+  it("denies straight from the Deny button, without asking for a reason, and fails the Run", async () => {
+    const { foreman, item, itemMessage, slack, thread } = await awaitingCredentials();
+    const deny = itemMessage()!.blocks!.find((block) => block.type === "actions") as { elements: { action_id: string; text: { text: string } }[] };
+    expect(deny.elements.map((element) => element.text.text)).toEqual(["Approve", "Deny"]);
+
+    await slack.receive({
+      type: "block_actions",
+      team: { id: "T1" },
+      user: { id: "UOWNER" },
+      api_app_id: "A1",
+      trigger_id: "trigger-1",
+      container: { type: "message", message_ts: itemMessage()!.ts, channel_id: thread.channel, is_ephemeral: false },
+      channel: { id: thread.channel },
+      message: { type: "message", ts: itemMessage()!.ts, thread_ts: thread.threadTs, text: "" },
+      actions: [{ type: "button", action_id: "inbox_reject", block_id: `inbox:${item.id}`, value: item.id, action_ts: "1" }],
+    });
+
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Denied* via Slack"));
+    expect(foreman.orders()[0]?.runs.find((run) => run.id === "run-4")?.status).toBe("Failed");
+  });
+});
+
 describe("cap pauses in Slack", () => {
   const cost = (estimatedUsd: number) => ({
     inputTokens: 1000,

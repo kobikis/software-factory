@@ -6,9 +6,10 @@ import type { AgentQuestion, BrainProposal, RepoPullRequest } from "./ports/inde
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
  * So far: the spec Gate, agent Questions, a Target Repo's Onboarding, Brain
- * changes, cap pauses, Tickets that failed every attempt and Verifying
- * escalations. Assistant actions, plan-limit pauses and the merge Gate join
- * as further members of the union.
+ * changes, cap pauses, Tickets that failed every attempt, Verifying
+ * escalations and a devops Run's request for real credentials. Assistant
+ * actions, plan-limit pauses and the merge Gate join as further members of
+ * the union.
  */
 export type InboxItem =
   | SpecGateItem
@@ -18,7 +19,8 @@ export type InboxItem =
   | OrderCapItem
   | MonthlyCeilingItem
   | FailedTicketItem
-  | VerifyingEscalationItem;
+  | VerifyingEscalationItem
+  | CredentialRequestItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -110,6 +112,27 @@ export interface OnboardingItem extends InboxItemBase {
 }
 
 /**
+ * A devops Run asks for real (production) credentials. It waits until the
+ * owner approves, which gives it the values for its next turn only, or denies,
+ * which fails it. Every request is a new item: an approval never stands for
+ * later ones (ADR-0007). The item names the secrets; it never holds a value.
+ */
+export interface CredentialRequestItem extends InboxItemBase {
+  readonly kind: "CredentialRequest";
+  readonly orderId: string;
+  /** The waiting Run that an approval resumes and a denial fails. */
+  readonly runId: string;
+  /** The Ticket the Run works on, when it works on one. */
+  readonly ticketId?: string;
+  /** As `owner/name`: whose production credentials these are. */
+  readonly targetRepo: string;
+  /** Names of the Run Recipe's Required secrets the Run asks for. */
+  readonly secrets: readonly string[];
+  /** Why the Run needs them, in the agent's words. */
+  readonly reason: string;
+}
+
+/**
  * An agent proposed a new decision, a preference change or a lesson. Nothing
  * reaches the Brain until the owner approves it (ADR-0003); the Foreman then
  * commits it.
@@ -170,6 +193,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   OrderCap: { approve: "Continue", reject: "Stop" },
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
   VerifyingEscalation: { approve: "Try again", reject: "Stop" },
+  CredentialRequest: { approve: "Approve", reject: "Deny" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
 };
 
@@ -178,8 +202,8 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
  * item. A rejected spec or Onboarding needs one: it says what to change, and
  * the Run starts again with it. A rejected Brain change is asked for its
  * reason too, though the Foreman accepts it without one. Stopping or staying
- * paused on a cap pause acts straight away, and taking over a failed Ticket
- * takes an optional note.
+ * paused on a cap pause, and denying real credentials, act straight away,
+ * and taking over a failed Ticket takes an optional note.
  */
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {
   return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange";

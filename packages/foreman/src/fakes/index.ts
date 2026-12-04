@@ -23,10 +23,13 @@ import type {
   Repo,
   RepoHost,
   RepoPullRequest,
+  ResumedTurn,
   RunActivity,
   RunEvent,
   RunHandle,
   RunRequest,
+  SecretRef,
+  SecretStore,
   Ticket,
   TicketComment,
   TicketFilter,
@@ -344,12 +347,26 @@ export interface FakePullRequest extends RepoPullRequest {
  */
 export class InMemoryRepoHost implements RepoHost {
   readonly #files = new Map<string, Set<string>>();
+  /** File contents by repo, then path. A file listed by `setFiles` alone reads as empty. */
+  readonly #contents = new Map<string, Map<string, string>>();
   readonly #unmergeable = new Map<string, string>();
   readonly pullRequests: FakePullRequest[] = [];
 
   /** Sets the files on the repo's default branch. */
   setFiles(targetRepo: string, paths: readonly string[]): void {
     this.#files.set(targetRepo, new Set(paths));
+    this.#contents.delete(targetRepo);
+  }
+  /** Puts a file with `content` on the repo's default branch, keeping its other files. */
+  writeFile(targetRepo: string, path: string, content: string): void {
+    const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));
+    this.#files.set(targetRepo, files.add(path));
+    const contents = this.#contents.get(targetRepo) ?? new Map<string, string>();
+    this.#contents.set(targetRepo, contents.set(path, content));
+  }
+  async readFile(targetRepo: string, path: string): Promise<string | undefined> {
+    if (!(await this.hasFiles(targetRepo, [path]))) return undefined;
+    return this.#contents.get(targetRepo)?.get(path) ?? "";
   }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
@@ -416,6 +433,28 @@ export class InMemoryRepoDocs implements RepoDocs {
 }
 
 export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+/**
+ * The host secret store in memory. It starts empty; tests put values in with
+ * `set`. It records which secrets were read (never their values), so a test
+ * can tell when a production credential was taken out of it.
+ */
+export class InMemorySecretStore implements SecretStore {
+  readonly #values = new Map<string, string>();
+  readonly reads: SecretRef[] = [];
+
+  set(ref: SecretRef, value: string): void {
+    this.#values.set(secretKey(ref), value);
+  }
+  async read(ref: SecretRef): Promise<string | undefined> {
+    this.reads.push({ targetRepo: ref.targetRepo, name: ref.name, tier: ref.tier });
+    return this.#values.get(secretKey(ref));
+  }
+}
+
+function secretKey({ targetRepo, name, tier }: SecretRef): string {
+  return JSON.stringify([targetRepo, tier, name]);
+}
+
 
 /**
  * Records every Run it is asked to start, resume or stop; a test then scripts
@@ -428,6 +467,8 @@ export class ScriptedAgentRunner implements AgentRunner {
   readonly runs: { readonly runId: string; readonly request: RunRequest }[] = [];
   /** Every reply a Run was resumed with, in order. */
   readonly replies: { readonly runId: string; readonly reply: string }[] = [];
+  /** Every set of secrets a resumed turn was given, in order. */
+  readonly turnSecrets: { readonly runId: string; readonly secrets: Readonly<Record<string, string>> }[] = [];
   readonly #runs = new Map<string, { state: FakeRunState; onEvent: (event: RunEvent) => Promise<void> }>();
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
@@ -436,11 +477,12 @@ export class ScriptedAgentRunner implements AgentRunner {
     this.#runs.set(runId, { state: "Running", onEvent });
     return { runId };
   }
-  async resumeRun(runId: string, reply: string): Promise<void> {
+  async resumeRun(runId: string, reply: string, turn: ResumedTurn = {}): Promise<void> {
     const run = this.#require(runId);
     if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
     run.state = "Running";
     this.replies.push({ runId, reply });
+    if (turn.secrets !== undefined) this.turnSecrets.push({ runId, secrets: { ...turn.secrets } });
   }
   async stopRun(runId: string): Promise<void> {
     const run = this.#require(runId);
@@ -452,6 +494,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   }
   ask(runId: string, questions: RunEventOf<"RunAsked">["questions"], preamble?: string): Promise<void> {
     return this.#emit({ type: "RunAsked", runId, questions, ...(preamble !== undefined && { preamble }) }, "WaitingOnOwner");
+  }
+  /** The working devops Run asks for real credentials and waits for the owner. */
+  requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
+    return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
   }
   finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
     return this.#emit(
@@ -705,8 +751,8 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     }
     return handle;
   }
-  override async resumeRun(runId: string, reply: string): Promise<void> {
-    await super.resumeRun(runId, reply);
+  override async resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void> {
+    await super.resumeRun(runId, reply, turn);
     const finish = this.#ticketRunsAsking.get(runId);
     if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
     else if (this.#asked.has(runId)) this.#next(runId);
@@ -762,6 +808,7 @@ export interface FakePorts extends ForemanPorts {
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
   readonly assistant: ScriptedAssistant;
+  readonly secretStore: InMemorySecretStore;
 }
 
 /**
@@ -806,5 +853,6 @@ export function createFakePorts(
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost(),
     assistant: options.assistant ?? new ScriptedAssistant(),
+    secretStore: new InMemorySecretStore(),
   };
 }
