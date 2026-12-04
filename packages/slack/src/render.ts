@@ -125,6 +125,7 @@ function inboxHeadline(item: InboxItem): string {
     case "Onboarding":
     case "OrderCap":
     case "MonthlyCeiling":
+    case "CredentialRequest":
     case "FailedTicket":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
@@ -163,6 +164,11 @@ function inboxDetail(item: InboxItem): string {
     }
     case "VerifyingEscalation":
       return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. The last round's fix Tickets are filed but not built.`;
+    case "CredentialRequest": {
+      const names = item.secrets.map((name) => `\`${escapeMrkdwn(name)}\``).join(", ");
+      const lead = `The Run asks for the production values of ${names} from ${escapeMrkdwn(item.targetRepo)}'s secret store. Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.`;
+      return truncate(`${lead}\n\n*Why:* ${escapeMrkdwn(item.reason)}`, SECTION_LIMIT);
+    }
     case "FailedTicket": {
       const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);
       return truncate(lines.join("\n"), SECTION_LIMIT);
@@ -216,6 +222,7 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   OrderCap: { Approved: "Continued", Rejected: "Stopped" },
   MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
   VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
+  CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
 };
 

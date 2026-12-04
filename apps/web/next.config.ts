@@ -8,6 +8,7 @@ const config: NextConfig = {
     "@software-factory/agent-runner-sandcastle",
     "@software-factory/repo-git",
     "@software-factory/brain-git",
+    "@software-factory/secret-store-keychain",
     "@software-factory/brain-mcp",
     "@software-factory/tracker-github",
   ],

@@ -61,6 +61,23 @@ describe("sandcastleSandbox", () => {
     });
   });
 
+  it("puts the Run's secrets into the agent's environment at run time, not into the image or the repo", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      imageName: "sandcastle:example-app",
+      agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-token" },
+    });
+
+    await sandbox.invoke(invocation({ env: { DATABASE_URL: "postgres://dev", CLAUDE_CODE_OAUTH_TOKEN: "from-recipe" } }));
+
+    // The factory's own token wins over a Run Recipe secret of the same name.
+    expect(calls[0]!.agent.env).toEqual({ DATABASE_URL: "postgres://dev", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token" });
+    expect(calls[0]!.sandbox.env ?? {}).toEqual({});
+    expect(JSON.stringify(calls[0]!.sandbox)).not.toContain("postgres://dev");
+  });
+
   it("forbids the agent to push or merge, so no Run can reach main", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });

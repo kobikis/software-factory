@@ -26,13 +26,26 @@ You can't write the Brain. To propose a change, put one block per change in your
 </brain-proposal>
 Kinds: "decision" (a new cross-repo decision; add "corrects": "<Brain path>" when it corrects an earlier page), "preference" ("text" only: how the owner likes to work), "lesson" ("title" and "text"), and "dossier" ("heading" and "text": a section for this Order's Dossier). A Dossier section is recorded at once; everything else waits for the owner's approval. A closed Dossier never changes: propose a decision that corrects it instead.`;
 
+/**
+ * Appended after REPLY_PROTOCOL for devops Runs only: the one Role that may ask
+ * for real (production) credentials. Each request waits for the owner in the
+ * Inbox, and an approval covers one turn (ADR-0007).
+ */
+export const CREDENTIALS_PROTOCOL = `Your environment holds only dev and test values of the Run Recipe's Required secrets. If, and only if, your task genuinely cannot be done without the real production value of one of them, end your turn with one block naming them and saying why, then stop and wait:
+<credentials>
+{"secrets": ["NAME"], "reason": "…"}
+</credentials>
+The owner approves or denies every request. If approved, your next turn has the values in its environment, for that one turn only; ask again if a later turn needs them. If denied, the Run ends. Never print, log, commit or write a credential to a file.`;
+
 /** What the agent's last turn means for its Run. */
 export type Reply =
   | { readonly kind: "asked"; readonly questions: readonly AgentQuestion[]; readonly preamble?: string }
+  | { readonly kind: "credentials"; readonly secrets: readonly string[]; readonly reason: string }
   | { readonly kind: "finished"; readonly summary?: string }
   | { readonly kind: "silent" };
 
 const QUESTIONS = /<questions>([\s\S]*?)<\/questions>/;
+const CREDENTIALS = /<credentials>([\s\S]*?)<\/credentials>/;
 const BRAIN_PROPOSAL = /<brain-proposal>([\s\S]*?)<\/brain-proposal>/g;
 
 /**
@@ -65,6 +78,8 @@ export function interpretReply(text: string): Reply {
     const summary = text.replace(COMPLETE, "").trim();
     return summary ? { kind: "finished", summary } : { kind: "finished" };
   }
+  const credentials = CREDENTIALS.exec(text);
+  if (credentials) return parseCredentials(credentials[1]!.trim(), text.slice(0, credentials.index).trim());
   const block = QUESTIONS.exec(text);
   if (block) {
     const preamble = text.slice(0, block.index).trim();
@@ -74,6 +89,24 @@ export function interpretReply(text: string): Reply {
   }
   const plain = text.trim();
   return plain ? { kind: "asked", questions: [{ question: plain }] } : { kind: "silent" };
+}
+
+/** A credentials block: the secrets' names and why. Without a reason in the block, the words before it are the reason. */
+function parseCredentials(body: string, preamble: string): Reply {
+  let secrets: string[] = [];
+  let reason = "";
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    if (Array.isArray(parsed.secrets)) {
+      secrets = parsed.secrets
+        .filter((name): name is string => typeof name === "string" && name.trim() !== "")
+        .map((name) => name.trim());
+    }
+    if (typeof parsed.reason === "string") reason = parsed.reason.trim();
+  } catch {
+    // Not JSON: a request that names nothing, which the Foreman refuses.
+  }
+  return { kind: "credentials", secrets, reason: reason || preamble };
 }
 
 function parseQuestions(body: string): readonly AgentQuestion[] {

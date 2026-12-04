@@ -43,6 +43,7 @@ import {
 } from "./orders.ts";
 import type { CommitSummary, ForemanPorts, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import { createRunSecrets } from "./secrets.ts";
 import {
   failedAttempts,
   failedTicketTitle,
@@ -393,9 +394,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
       // Ticket's current attempt.
       const attempt = request.ticketId === undefined ? undefined : attemptOf(order, request.ticketId);
+      // Another Implementer pass gets the dev secrets like the first; a read-only Reviewer gets none.
+      const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
       const started = await launchRun(
-        order,
-        request,
+        orders.get(order.id)!,
+        { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
         { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
         request.readOnly === true ? "reviewer" : "implementer",
       );
@@ -423,6 +426,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     openInboxItem,
     closeInboxItem,
     startGrilling: (order) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order))),
+  });
+
+  const runSecrets = createRunSecrets({
+    ports,
+    order: (id) => orders.get(id),
+    save,
+    post,
+    openInboxItem,
+    closeInboxItem,
+    failRun,
   });
 
   /**
@@ -475,7 +488,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     order: OrderView,
     request: Pick<RunRequest, "prompt" | "baseBranch"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
-    const started = await launchRun(order, request, {}, request.role);
+    // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
+    const secrets = request.role === "verifier" ? await runSecrets.devValues(order) : {};
+    const started = await launchRun(
+      orders.get(order.id)!,
+      { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
+      {},
+      request.role,
+    );
     if (!started) return undefined;
     const runId = started.runs.at(-1)!.id;
     await emit({ type: "RunStarted", at: now(), order: started, runId });
@@ -557,6 +577,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         if (pmSteps.get(run.id) === "grilling") await budget.startWhenAllowed(finished, () => startSpec(finished));
         return;
       }
+      case "RunRequestedCredentials":
+        await runSecrets.requested(order, run, event);
+        return;
       case "RunFailed":
         await failRun(run.id, event.reason);
         return;
@@ -639,9 +662,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * round (their Implementer Run fails): the attempt's review ends, its
    * Reviewers stop, and the Ticket is retried after a backoff, up to
    * MAX_ATTEMPTS attempts; then the Ticket fails, is labelled
-   * ready-for-human and goes to the Inbox.
+   * ready-for-human and goes to the Inbox. `retry: false` hands a failed
+   * Ticket straight to the owner, for a failure a retry can't fix, such as the
+   * owner denying the Run real credentials.
    */
-  async function failRun(runId: string, reason: string): Promise<void> {
+  async function failRun(runId: string, reason: string, options: { readonly retry?: boolean } = {}): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
     const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason }));
@@ -654,7 +679,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     await endReview(order.id, ticket.id);
     const failures = (ticket.failures ?? 0) + 1;
-    if (failures < MAX_ATTEMPTS) {
+    if (options.retry === false) {
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} isn't retried, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text });
+      await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
+    } else if (failures < MAX_ATTEMPTS) {
       const backoff = retryBackoffMs(failures);
       const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket, backoff) });
       const retryAt = new Date(ports.clock.now().getTime() + backoff).toISOString();
@@ -882,10 +911,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const baseBranch = await ensureIntegrationBranch(order);
     if (baseBranch === undefined) return false;
     const role = ticket.roles[0] ?? "implementer";
+    const secrets = await runSecrets.devValues(order);
     const attempt = attemptOf(orders.get(order.id)!, ticket.id) + 1;
     const started = await launchRun(
       orders.get(order.id)!,
-      { role, prompt: implementerPrompt(published, ticket.roles), ticketId: ticket.id, baseBranch },
+      {
+        role,
+        prompt: implementerPrompt(published, ticket.roles),
+        ticketId: ticket.id,
+        baseBranch,
+        ...(Object.keys(secrets).length > 0 && { secrets }),
+      },
       { ticketId: ticket.id, attempt },
       "implementer",
     );
@@ -1057,6 +1093,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const order = orders.get(item.orderId)!;
     if (item.kind === "Onboarding") {
       const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
+    }
+    if (item.kind === "CredentialRequest") {
+      const { error } = await runSecrets.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
       return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
     }
 
