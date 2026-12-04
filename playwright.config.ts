@@ -61,6 +61,16 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"], storageState: process.env.SF_E2E_STORAGE_STATE },
       dependencies: ["owner-login"],
+      testIgnore: /assistant-restarts\.spec\.ts/,
+    },
+    // Tests that restart the Assistant's process run alone, after every other
+    // test: a restart fails the Tasks and heartbeats in flight, which would
+    // fail other tests' Assistant Tasks.
+    {
+      name: "assistant-restarts",
+      testMatch: /assistant-restarts\.spec\.ts/,
+      use: { ...devices["Desktop Chrome"], storageState: process.env.SF_E2E_STORAGE_STATE },
+      dependencies: ["chromium"],
     },
   ],
   // The UI runs a real Foreman wired to in-memory fakes, with the Slack Surface
@@ -79,10 +89,11 @@ export default defineConfig({
       FACTORY_FAKE_MISSING_REPOS: "kobikis/missing-e2e-*",
       // End-to-end tests need Runs to start whatever the time of day.
       FACTORY_CODING_HOURS: "off",
-      // The Assistant runs in its own process, canned: no model calls.
+      // The Assistant runs in its own process, canned (the default): no model calls. The runtime isn't
+      // set here, so the Connections page can switch it; a token's Check asks a fake Claude.
       ASSISTANT_DATA_DIR,
       FACTORY_DATA_DIR: process.env.SF_E2E_DATA_DIR,
-      ASSISTANT_RUNTIME: "canned",
+      FACTORY_FAKE_CLAUDE_CHECK: "1",
       // Made-up mail with one urgent message, and a heartbeat every 3 seconds, so urgent news shows up during the run.
       ASSISTANT_CONNECTORS: "demo",
       FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0.05",

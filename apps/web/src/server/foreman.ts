@@ -82,6 +82,7 @@ const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
   __softwareFactoryEvidence?: DirectoryEvidenceStore | InMemoryEvidenceStore;
+  __softwareFactoryAssistant?: ProcessAssistant;
 };
 
 /** The Brain the Foreman commits to. The Brain browser reads it; only the Foreman writes it. */
@@ -194,8 +195,17 @@ function supervisorOptions(): SupervisorOptions {
   return { assessEveryMs: seconds * 1000 };
 }
 
+/**
+ * Restarts the Assistant's process, which starts again with the connection
+ * env as it is now: how a change on the Connections page reaches it.
+ */
+export async function restartAssistant(): Promise<void> {
+  getForeman();
+  await holder.__softwareFactoryAssistant?.restart();
+}
+
 function assistant(): ProcessAssistant {
-  return new ProcessAssistant({
+  holder.__softwareFactoryAssistant = new ProcessAssistant({
     dataDir: assistantDataDirFromEnv(process.env),
     forbiddenDirs: [
       sandcastleConfigFromEnv(process.env).reposDir,
@@ -205,6 +215,7 @@ function assistant(): ProcessAssistant {
     // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in.
     env: () => connectionEnv(),
   });
+  return holder.__softwareFactoryAssistant;
 }
 
 /**

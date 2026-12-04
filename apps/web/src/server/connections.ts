@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   CONNECTION_NAMES,
   CONNECTION_TITLES,
@@ -104,16 +105,37 @@ export function effectiveEnv(env: Env, resolved: ResolvedConnections): Record<st
   return effective;
 }
 
+/**
+ * The owner's latest check of a Claude token: which token (by fingerprint
+ * only), when, and whether Claude took it.
+ */
+export interface TokenCheck {
+  readonly fingerprint: string;
+  readonly at: string;
+  readonly works: boolean;
+}
+
+/** A token's fingerprint, to tell whether a check was of the token in use without keeping the token. */
+export function tokenFingerprint(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
 export interface ConnectionStateOptions {
   /** The fake Slack's factory channel, with FACTORY_FAKE_SLACK=1. */
   readonly fakeSlackChannel?: string;
   /** Slack's values are there, but the Slack Surface couldn't connect with them. */
   readonly slackProblem?: string;
+  /** The owner's latest check of the Assistant's Claude token. */
+  readonly assistantTokenCheck?: TokenCheck;
 }
 
 /** The state each connection is in, as SetConnectionState commands: no value in them, only which variables are set. */
 export function connectionStates(resolved: ResolvedConnections, options: ConnectionStateOptions = {}): SetConnectionState[] {
-  return [slackState(resolved, options), googleState(resolved["google-assistant"]), assistantModelState(resolved["assistant-model"])];
+  return [
+    slackState(resolved, options),
+    googleState(resolved["google-assistant"]),
+    assistantModelState(resolved["assistant-model"], options.assistantTokenCheck),
+  ];
 }
 
 function slackState(resolved: ResolvedConnections, options: ConnectionStateOptions): SetConnectionState {
@@ -139,15 +161,22 @@ function googleState(connection: ResolvedConnection): SetConnectionState {
   return { name: "google-assistant", ...common("google-assistant", connection, {}) };
 }
 
-function assistantModelState(connection: ResolvedConnection): SetConnectionState {
+/** The Assistant's model's state; `check` counts only if it was of the token in use. */
+export function assistantModelState(connection: ResolvedConnection, check?: TokenCheck): SetConnectionState {
   const { ASSISTANT_RUNTIME: runtime, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: token, ASSISTANT_ANTHROPIC_API_KEY: apiKey } = connection.values;
   const credentials = token !== undefined ? "claude-token" : apiKey !== undefined ? "api-key" : undefined;
+  const checked = token !== undefined && check !== undefined && check.fingerprint === tokenFingerprint(token) ? check : undefined;
   const details: AssistantModelConnectionDetails = {
     runtime: runtime === "agent-sdk" ? "agent-sdk" : "canned",
     ...(credentials !== undefined && { credentials }),
+    ...(checked !== undefined && { tokenCheckedAt: checked.at, tokenWorks: checked.works }),
   };
   const problem =
-    details.runtime === "agent-sdk" && credentials === undefined ? "The Assistant has no credentials of its own, so real Tasks fail." : undefined;
+    details.runtime === "agent-sdk" && credentials === undefined
+      ? "The Assistant has no credentials of its own, so real Tasks fail."
+      : checked?.works === false
+        ? "Claude refused its token at the last check. Paste a new one from `claude setup-token`."
+        : undefined;
   const state = common("assistant-model", connection, details, problem);
   // Without anything set, the Assistant still runs: canned.
   return { name: "assistant-model", ...state, ...(state.state === "not-connected" && { details }) };

@@ -30,10 +30,23 @@ test("Settings links to Connections, which shows each connection as the server f
   await expect(google).toContainText("ASSISTANT_CONNECTORS");
   await expect(google.getByRole("button", { name: "Disconnect" })).toBeDisabled();
 
+  // The env file leaves the Assistant's model alone, so this card can change it (assistant-restarts.spec.ts).
+  const model = card(page, "The Assistant's model");
+  await expect(model.getByText("Not connected", { exact: true })).toBeVisible();
+  await expect(model).toContainText("Canned answers (no model)");
+  await expect(model.getByRole("button", { name: "Check token" })).toBeEnabled();
+});
+
+test("a card set in the env file is read-only, the Assistant's model's controls included", async ({ page }) => {
+  const fromEnv = STATES.map((connection) => ({ ...connection, state: "from-env", envVariables: ["SOME_VARIABLE"] }));
+  await stubEvents(page, snapshot(fromEnv));
+  await page.goto("/settings/connections");
+
   const model = card(page, "The Assistant's model");
   await expect(model.getByText("Set in the env file", { exact: true })).toBeVisible();
-  await expect(model).toContainText("Canned answers (no model)");
-  await expect(model).toContainText("ASSISTANT_RUNTIME");
+  for (const control of [model.getByRole("radio", { name: /Claude/ }), model.getByLabel("Claude token"), model.getByRole("button", { name: "Check token" })]) {
+    await expect(control).toBeDisabled();
+  }
 });
 
 test("a browser can't set a connection's state: only the server's connectors do", async ({ page }) => {

@@ -9,6 +9,7 @@
     "typecheck": "next typegen && tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.17.0",
     "@software-factory/agent-runner-sandcastle": "*",
     "@software-factory/assistant": "*",
     "@software-factory/brain-git": "*",

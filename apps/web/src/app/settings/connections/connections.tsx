@@ -4,6 +4,7 @@ import type { ConnectionView } from "@software-factory/foreman";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { AssistantModelControls } from "./assistant-model-controls";
 import { ConnectionCard } from "./connection-card";
 
 /** The connections' cards, live from the Foreman's event stream. */
@@ -28,11 +29,12 @@ export function Connections() {
 }
 
 /**
- * Each card's controls. Nothing can be connected from the page yet; a
- * connection set in the env file shows Disconnect, switched off, so it's
- * clear why the page can't change it.
+ * Each card's controls. The Assistant's model has its own (switched off
+ * while the env file sets it); for the others, a connection set in the env
+ * file shows Disconnect, switched off, so it's clear why the page can't change it.
  */
 function controlsFor(connection: ConnectionView) {
+  if (connection.name === "assistant-model") return <AssistantModelControls connection={connection} />;
   if (connection.state !== "from-env") return undefined;
   return (
     <Button type="button" variant="outline" size="sm">
