@@ -113,6 +113,12 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
 
 const ENV_VARIABLE = /^[A-Z][A-Z0-9_]*$/;
 
+/** An unknown name, quoted in an error only when it is a short plain word that isn't shaped like a secret. */
+function echoed(value: unknown): string {
+  const word = String(value);
+  return /^[\w-]{1,40}$/.test(word) && !SECRET_SHAPES.some((shape) => shape.test(word)) ? JSON.stringify(word) : "that";
+}
+
 /**
  * The connection a SetConnectionState command describes, or why it can't be
  * one. Commands may come as untyped JSON, so nothing about their shape is
@@ -121,7 +127,7 @@ const ENV_VARIABLE = /^[A-Z][A-Z0-9_]*$/;
 export function connectionFromCommand(command: SetConnectionState): { connection: Omit<ConnectionView, "changedAt"> } | { error: string } {
   const { name, state, details = {}, envVariables, problem } = command as unknown as Record<string, unknown>;
   if (!(CONNECTION_NAMES as readonly unknown[]).includes(name)) {
-    return { error: `There is no connection called ${JSON.stringify(String(name)).slice(0, 40)}; they are ${CONNECTION_NAMES.join(", ")}.` };
+    return { error: `There is no connection called ${echoed(name)}; they are ${CONNECTION_NAMES.join(", ")}.` };
   }
   const connection = name as ConnectionName;
   if (!(CONNECTION_STATES as readonly unknown[]).includes(state)) {
@@ -131,7 +137,7 @@ export function connectionFromCommand(command: SetConnectionState): { connection
   const checks = DETAIL_CHECKS[connection] as Readonly<Record<string, DetailCheck>>;
   for (const [field, value] of Object.entries(details)) {
     const check = checks[field];
-    if (check === undefined) return { error: `${CONNECTION_TITLES[connection]} has no detail called ${field.slice(0, 40)}.` };
+    if (check === undefined) return { error: `${CONNECTION_TITLES[connection]} has no detail called ${echoed(field)}.` };
     const wrong = check(value);
     if (wrong !== undefined) return { error: `${CONNECTION_TITLES[connection]}'s ${field} ${wrong}.` };
   }

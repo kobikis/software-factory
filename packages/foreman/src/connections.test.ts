@@ -91,7 +91,7 @@ describe("Connections", () => {
     expect(refusals.map((result) => (result.ok ? "" : result.error))).toEqual([
       expect.stringMatching(/no connection called "github"/),
       expect.stringMatching(/connected, not-connected, needs-attention or from-env/),
-      expect.stringMatching(/Slack has no detail called token/),
+      expect.stringMatching(/Slack has no detail called "token"/),
       expect.stringMatching(/runtime is canned or agent-sdk/),
       expect.stringMatching(/Only a connection set in the env file names env variables/),
     ]);
@@ -112,6 +112,9 @@ describe("Connections", () => {
       expect(result.ok).toBe(false);
       expect(JSON.stringify(result)).not.toContain(secret);
     }
+    const named = await foreman.execute({ type: "SetConnectionState", name: "xoxb-1-planted-as-name", state: "connected" } as never);
+    const field = await foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected", details: { "xapp-1-planted": 1 } } as never);
+    expect(JSON.stringify([named, field])).not.toContain("planted");
     expect(events).toEqual([]);
   });
 
