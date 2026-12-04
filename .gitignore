@@ -7,3 +7,7 @@ coverage/
 .env.*
 *.log
 .sandcastle/worktrees/
+test-results/
+playwright-report/
+*.tsbuildinfo
+next-env.d.ts

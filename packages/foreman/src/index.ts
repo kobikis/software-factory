@@ -5,3 +5,4 @@ export type * from "./events.ts";
 export { ORDER_PHASES } from "./orders.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
+export { systemClock } from "./adapters/system-clock.ts";
