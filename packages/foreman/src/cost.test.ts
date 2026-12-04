@@ -124,7 +124,7 @@ describe("the per-Run budget", () => {
     expect(latestRun().request).toMatchObject({ ticketId: expect.any(String), budgetUsd: 4 });
   });
 
-  it("stops a Run whose Cost reaches it, and fails the Run and its Ticket", async () => {
+  it("stops a Run whose Cost reaches it, and fails the Run, which counts as a failed attempt at its Ticket", async () => {
     const { ports, order, events } = await building({ settings: { runBudgetUsd: 4 } });
 
     await ports.agentRunner.reportCost("run-4", usd(3.99));
@@ -133,13 +133,33 @@ describe("the per-Run budget", () => {
 
     expect(ports.agentRunner.state("run-4")).toBe("Stopped");
     expect(order().runs.find((run) => run.id === "run-4")).toMatchObject({ status: "Failed", cost: usd(4.02) });
-    expect(order().tickets[0]).toMatchObject({ title: "Theme tokens", state: "Failed" });
+    expect(order().tickets[0]).toMatchObject({ title: "Theme tokens", state: "Retrying", failures: 1 });
     expect(events).toContainEqual(
       expect.objectContaining({ type: "RunFailed", runId: "run-4", reason: "It reached its per-Run budget of $4.00." }),
     );
-    expect(order().conversation.map((message) => message.text)).toContain(
-      "The FRONTEND Run failed: It reached its per-Run budget of $4.00.",
+    expect(order().conversation.map((message) => message.text)).toContainEqual(
+      expect.stringMatching(/^The FRONTEND Run failed: It reached its per-Run budget of \$4\.00\. Retrying Ticket #\d+/),
     );
+  });
+
+  it("gives a retry its own budget and model, and holds it while the Order is on hold", async () => {
+    const { ports, foreman, order, latestRun } = await building({ settings: { runBudgetUsd: 4 } });
+    await ports.agentRunner.reportCost("run-4", usd(4.02));
+    await foreman.execute({ type: "SetOrderCap", orderId: order().id, capUsd: 1, from: "ui" });
+    expect(order().hold?.reason).toBe("OrderCap");
+
+    await ports.clock.advance(60_000);
+    expect(order().tickets[0]).toMatchObject({ state: "Ready" });
+    expect(ports.agentRunner.runs).toHaveLength(4);
+
+    const capItem = foreman.inbox().find((item) => item.kind === "OrderCap")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: capItem.id, decision: "approve", from: "ui" });
+    expect(latestRun().request).toMatchObject({
+      ticketId: order().tickets[0]!.id,
+      budgetUsd: 4,
+      model: foreman.settings().models.implementer,
+    });
+    expect(order().runs.at(-1)).toMatchObject({ ticketId: order().tickets[0]!.id, attempt: 2, status: "Running" });
   });
 
   it("stops a PM Run the same way", async () => {

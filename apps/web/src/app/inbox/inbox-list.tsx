@@ -16,6 +16,7 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   BrainChange: "Brain change",
   OrderCap: "Order cap",
   MonthlyCeiling: "Monthly ceiling",
+  FailedTicket: "Failed Ticket",
 };
 
 const PROPOSAL_LABELS = { decision: "New decision", preference: "Preference change", lesson: "Lesson" } as const;
@@ -108,8 +109,18 @@ function Detail({ item }: { item: InboxItem }) {
       return (
         <p>
           {item.passed} of {item.scenarioCount} Holdout Scenarios passed in the last round. Its fix Tickets are filed but
-          not built. Try again to build them and verify once more, or abandon the Order from its page.
+          not built. Try again builds them and verifies once more; Stop abandons the Order.
         </p>
+      );
+    case "FailedTicket":
+      return (
+        <ol className="attempts" aria-label="Failed attempts">
+          {item.attempts.map(({ runId, attempt, reason }) => (
+            <li key={runId}>
+              <strong>Attempt {attempt}:</strong> {reason}
+            </li>
+          ))}
+        </ol>
       );
     case "Onboarding":
       return (
@@ -145,7 +156,7 @@ function Detail({ item }: { item: InboxItem }) {
   }
 }
 
-/** One of two choices that need no comment, such as Continue or Stop at a cap. */
+/** One of two choices that need no comment, such as Continue or Stop at a cap, or Retry or Take over for a failed Ticket. */
 function Choice({ item }: { item: Exclude<InboxItem, { kind: "Question" }> }) {
   const labels = INBOX_DECISION_LABELS[item.kind];
   const [error, setError] = useState<string | null>(null);
