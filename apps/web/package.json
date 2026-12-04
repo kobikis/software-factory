@@ -9,6 +9,7 @@
     "typecheck": "next typegen && tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@software-factory/brain-git": "*",
     "@software-factory/foreman": "*",
     "@software-factory/slack": "*",
     "next": "16.5.0",

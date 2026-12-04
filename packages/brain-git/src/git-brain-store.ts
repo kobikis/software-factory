@@ -122,9 +122,10 @@ export class GitBrainStore implements BrainStore {
 
 /** Runs git in the Brain, ignoring any GIT_* variables (such as GIT_DIR) inherited from the caller. */
 function git(cwd: string, args: readonly string[]): Promise<string> {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
   return new Promise((resolvePromise, reject) => {
-    execFile("git", args, { cwd, env, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile("git", args, { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(new Error(`git ${args.join(" ")} failed in ${cwd}: ${stderr.trim() || error.message}`));
       else resolvePromise(stdout);
     });

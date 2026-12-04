@@ -72,12 +72,12 @@ export const BRAIN_SKELETON: readonly BrainPage[] = [
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** A page path the Brain accepts: relative, `/`-separated, no dot-folders or `..`, ending in `.md`. */
-export function isBrainPagePath(path: unknown): path is string {
+export function isBrainPagePath(path: unknown): boolean {
   return typeof path === "string" && path.endsWith(".md") && isBrainFolder(path) && path !== "";
 }
 
 /** A folder the Brain can list: "" for the whole Brain, or a relative path like `repos/kobikis`. */
-export function isBrainFolder(dir: unknown): dir is string {
+export function isBrainFolder(dir: unknown): boolean {
   if (typeof dir !== "string") return false;
   const trimmed = dir.endsWith("/") ? dir.slice(0, -1) : dir;
   return trimmed === "" || trimmed.split("/").every((segment) => SEGMENT.test(segment));
@@ -90,7 +90,7 @@ export function assertBrainPagePath(path: unknown): asserts path is string {
 
 /** Throws unless the folder is one the Brain can list. Returns it without a trailing slash. */
 export function brainFolder(dir: unknown): string {
-  if (!isBrainFolder(dir)) throw new Error(`Not a Brain folder: ${JSON.stringify(dir)}`);
+  if (typeof dir !== "string" || !isBrainFolder(dir)) throw new Error(`Not a Brain folder: ${JSON.stringify(dir)}`);
   return dir.endsWith("/") ? dir.slice(0, -1) : dir;
 }
 
