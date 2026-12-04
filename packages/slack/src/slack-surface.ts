@@ -339,7 +339,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       if (SETTINGS.test(text)) {
-        await slack.postMessage({ channel: event.channel, threadTs, text: renderSettings(foreman.settings(), uiUrl) });
+        await slack.postMessage({ channel: event.channel, threadTs, text: renderSettings(foreman.settings(), uiUrl, foreman.connections()) });
         return;
       }
       const cap = CAP.exec(text);

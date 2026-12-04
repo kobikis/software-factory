@@ -439,6 +439,21 @@ describe("the Order's conversation in its Slack thread", () => {
     expect(reply.text).toContain("/settings");
   });
 
+  it("lists each connection's state in the settings reply, and says connecting happens in the UI", async () => {
+    const { slack, foreman } = setup();
+    await foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } });
+    await foreman.execute({ type: "SetConnectionState", name: "assistant-model", state: "from-env", details: { runtime: "canned" }, envVariables: ["ASSISTANT_RUNTIME"] });
+
+    await slack.receive(mention(slack.botUserId, "settings"));
+
+    const reply = slack.messages().at(-1)!.text;
+    expect(reply).toContain("*Connections*");
+    expect(reply).toContain("Slack: Connected as @factory in Acme, posting in #factory");
+    expect(reply).toContain("Google for the Assistant: Not connected");
+    expect(reply).toContain("The Assistant's model: Set in the env file, canned answers (no model)");
+    expect(reply).toContain("/settings/connections");
+  });
+
   it("refuses to abandon outside an Order's thread", async () => {
     const { commands, slack } = setup();
 
