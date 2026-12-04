@@ -480,6 +480,15 @@ legend {
   color: var(--danger);
 }
 
+.run-interrupted {
+  border-left-color: var(--muted);
+}
+
+.run-interruption {
+  margin: 0;
+  color: var(--muted);
+}
+
 .run-activity li {
   overflow-wrap: anywhere;
   color: var(--muted);

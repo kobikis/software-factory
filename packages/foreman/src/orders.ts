@@ -259,7 +259,12 @@ export interface GrillingQuestion {
 /** What a Reviewer decided: the work can land, or the Implementer must address its findings first. */
 export type ReviewVerdict = "Passed" | "ChangesRequested";
 
-export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+/**
+ * Interrupted: cut off through no fault of its own (Claude's plan limit, a
+ * restart of the factory). Its work starts again, and it never counts as a
+ * failed attempt; `failure` says what cut it off.
+ */
+export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Interrupted" | "Stopped";
 
 /** What every Surface sees of a Run. */
 export interface RunView {

@@ -71,7 +71,12 @@ function RunItem({ run, name }: { run: RunView; name: string }) {
           {run.verdict === "Passed" ? "Passed review" : "Requested changes"}
         </p>
       )}
-      {run.failure && <p className="run-failure">{run.failure}</p>}
+      {run.failure &&
+        (run.status === "Interrupted" ? (
+          <p className="run-interruption">Interrupted, not a failed attempt: {run.failure}</p>
+        ) : (
+          <p className="run-failure">{run.failure}</p>
+        ))}
       {activity.length === 0 ? (
         <p className="status">No activity reported.</p>
       ) : (

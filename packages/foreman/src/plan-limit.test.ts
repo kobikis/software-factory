@@ -62,7 +62,7 @@ describe("a plan-limit hit", () => {
     expect(ticket()).toMatchObject({ state: "Ready" });
     expect(ticket().failures).toBeUndefined();
     expect(latestRun().runId).toBe("run-4");
-    expect(order().runs.find((run) => run.id === "run-4")).toMatchObject({ status: "Failed", failure: LIMIT.message });
+    expect(order().runs.find((run) => run.id === "run-4")).toMatchObject({ status: "Interrupted", failure: LIMIT.message });
   });
 
   it("pauses every other open Order too, since they share the plan", async () => {
@@ -83,6 +83,33 @@ describe("a plan-limit hit", () => {
 
     expect(latestRun().runId).toBe("run-4");
     expect(later.order().conversation.at(-1)?.text).toMatch(/plan limit.*resets/);
+  });
+});
+
+describe("a plan-limited Run is interrupted, not failed", () => {
+  it("never counts as one of a Ticket's failed attempts, so the FailedTicket item lists the three real ones", async () => {
+    const { ports, foreman, ticket, latestRun } = await building();
+    await ports.agentRunner.fail("run-4", "Tests fail: tokens missing");
+    await ports.clock.advance(MINUTE);
+    const second = latestRun().runId;
+    await ports.agentRunner.fail(second, LIMIT.message, LIMIT);
+    await ports.clock.advance(6 * HOUR);
+    const third = latestRun().runId;
+    expect(third).not.toBe(second);
+    await ports.agentRunner.fail(third, "Lint fails");
+    await ports.clock.advance(2 * MINUTE);
+    const fourth = latestRun().runId;
+    await ports.agentRunner.fail(fourth, "Build fails");
+
+    expect(ticket().state).toBe("Failed");
+    const item = foreman.inbox().find((candidate) => candidate.kind === "FailedTicket");
+    expect(item).toMatchObject({
+      attempts: [
+        { runId: "run-4", reason: "Tests fail: tokens missing" },
+        { runId: third, reason: "Lint fails" },
+        { runId: fourth, reason: "Build fails" },
+      ],
+    });
   });
 });
 

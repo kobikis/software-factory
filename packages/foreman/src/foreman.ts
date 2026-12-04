@@ -822,7 +822,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * step starts afresh.
    */
   async function pauseAtPlanLimit(order: OrderView, run: RunView, reason: string, limit: PlanLimit): Promise<void> {
-    const failed = save(withRun({ ...order, awaitingAnswer: false }, run.id, { status: "Failed", failure: reason }));
+    const failed = save(withRun({ ...order, awaitingAnswer: false }, run.id, { status: "Interrupted", failure: reason }));
     await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
     await post(failed, {
       author: "Factory",
@@ -1351,14 +1351,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return lost;
   }
 
-  /** The Runs the restart lost fail, and whatever waited on them in the Inbox is withdrawn. */
+  /** The Runs the restart lost are interrupted, and whatever waited on them in the Inbox is withdrawn. */
   async function loseRuns(orderId: string, lost: readonly RunView[]): Promise<void> {
     for (const run of lost) {
       const reason = run.status === "WaitingOnOwner" ? LOST_WAITING_REASON : RESTARTED_REASON;
       const order = orders.get(orderId)!;
       const failed = save(
         withRun({ ...order, awaitingAnswer: run.ticketId === undefined ? false : order.awaitingAnswer }, run.id, {
-          status: "Failed",
+          status: "Interrupted",
           failure: reason,
         }),
       );

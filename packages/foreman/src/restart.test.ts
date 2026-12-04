@@ -83,8 +83,8 @@ describe("restarting the factory mid-Building", () => {
 
     const order = orderOf(foreman, orderId);
     expect(order.phase).toBe("Building");
-    expect(order.runs.find((run) => run.id === "run-4")).toMatchObject({ status: "Failed", failure: expect.stringContaining("restart") });
-    expect(order.runs.find((run) => run.id === "run-5")).toMatchObject({ status: "Failed" });
+    expect(order.runs.find((run) => run.id === "run-4")).toMatchObject({ status: "Interrupted", failure: expect.stringContaining("restart") });
+    expect(order.runs.find((run) => run.id === "run-5")).toMatchObject({ status: "Interrupted" });
     expect(order.tickets.map((ticket) => [ticket.title, ticket.state, ticket.runId])).toEqual([
       ["Ticket 1", "Running", "run-6"],
       ["Ticket 2", "Running", "run-7"],
