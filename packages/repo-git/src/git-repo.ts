@@ -69,6 +69,8 @@ export class GitRepo implements Repo {
     const from = await tip(dir, request.from);
     if (!into) throw new Error(`There is no branch ${request.into} in ${targetRepo}`);
     if (!from) throw new Error(`There is no branch ${request.from} in ${targetRepo}`);
+    const alreadyLanded = await gitResult(dir, ["merge-base", "--is-ancestor", from, into]);
+    if (alreadyLanded.code === 0) return { merged: true, commit: into, commits: [] };
 
     const merged = await gitResult(dir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", into, from]);
     if (merged.code === 1) {

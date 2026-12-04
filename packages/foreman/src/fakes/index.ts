@@ -169,6 +169,7 @@ export class InMemoryRepo implements Repo {
     const repo = this.#repo(targetRepo);
     const into = this.#tip(targetRepo, request.into);
     const from = this.#tip(targetRepo, request.from);
+    if (this.#ancestors(targetRepo, into).has(from)) return { merged: true, commit: into, commits: [] };
     const ours = this.#changes(targetRepo, into, from);
     const theirs = this.#changes(targetRepo, from, into);
     const conflicts = Object.keys(theirs)

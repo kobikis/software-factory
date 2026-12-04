@@ -76,6 +76,18 @@ export function repoContract(
       expect(outcome).toMatchObject({ merged: true, commits: [{ sha: retry, subject: "Second pass" }] });
     });
 
+    it("lands nothing, and makes no commit, for a branch with nothing new", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      await commit("factory/order-1/ticket-1", "Only pass", { "a.ts": "1\n" }, integration);
+      const first = await merge(repo, targetRepo, "factory/order-1/ticket-1");
+
+      const again = await merge(repo, targetRepo, "factory/order-1/ticket-1");
+
+      expect(first).toMatchObject({ merged: true });
+      expect(again).toEqual({ merged: true, commit: first.merged ? first.commit : "", commits: [] });
+    });
+
     it("lands branches that changed different files, each on top of the last", { timeout }, async () => {
       const { repo, targetRepo, commit } = await makeSubject();
       await repo.createBranch(targetRepo, integration);
