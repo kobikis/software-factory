@@ -292,7 +292,7 @@ export function createVerifying(deps: VerifyingDeps) {
     try {
       for (const failure of toFix) {
         const { title, body, roles } = fixTicket(failure, round.number, scenarios);
-        const ticket = await ports.tracker.createTicket({
+        const ticket = await (ports.trackerFor?.(order.targetRepo) ?? ports.tracker).createTicket({
           title,
           body,
           labels: [READY_FOR_AGENT, orderLabel(order.id), ...roles.map(roleLabel), HOLDOUT_FIX],

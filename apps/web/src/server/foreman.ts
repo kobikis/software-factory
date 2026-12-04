@@ -15,6 +15,7 @@ import {
   type RepoHost,
   type SecretStore,
   type SettingsChange,
+  type Tracker,
 } from "@software-factory/foreman";
 import {
   CannedGrillingAgentRunner,
@@ -36,7 +37,7 @@ import {
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
 import { GitRepo } from "@software-factory/repo-git";
-import { GitHubRepoDocs, GitHubRepoHost } from "@software-factory/tracker-github";
+import { GitHubRepoDocs, GitHubRepoHost, GitHubTracker } from "@software-factory/tracker-github";
 import { settingsFromEnv } from "./settings-from-env";
 import { brainMcpToken } from "./brain-mcp-token";
 import { factoryDataDirFromEnv } from "./data-dir";
@@ -45,8 +46,10 @@ import { join } from "node:path";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
-// Every port except the clock, the agent runner, the repo, the repo host, the
-// secret store (FACTORY_SECRET_STORE) and the Brain is still an in-memory fake. The agent runner is canned unless
+// Every port except the clock, the agent runner, the tracker, the repo, the repo host, the
+// secret store (FACTORY_SECRET_STORE) and the Brain is still an in-memory fake.
+// With real agents (or FACTORY_TRACKER=github) each Order's spec and Tickets
+// live in its Target Repo's GitHub Issues; the canned demo keeps them in memory. The agent runner is canned unless
 // FACTORY_AGENT_RUNNER=sandcastle selects the real one (Claude Code in Docker),
 // which comes with the real repo (git on the same host clones the Runs work in)
 // and the real repo host (GitHub, for Onboarding pull requests):
@@ -169,10 +172,27 @@ function startingSettings(): SettingsChange {
 }
 
 /**
+ * Each Target Repo's GitHub Issues, through gh, with real agents or
+ * FACTORY_TRACKER=github; the canned demo keeps the in-memory tracker.
+ */
+function githubTrackers(): ((targetRepo: string) => Tracker) | undefined {
+  const choice = process.env.FACTORY_TRACKER?.trim();
+  if (choice && choice !== "github" && choice !== "fake") console.error(`Ignoring FACTORY_TRACKER=${choice}: use github or fake.`);
+  const github = choice === "github" || (choice !== "fake" && process.env.FACTORY_AGENT_RUNNER === "sandcastle");
+  if (!github) return undefined;
+  const trackers = new Map<string, Tracker>();
+  return (targetRepo) => {
+    if (!trackers.has(targetRepo)) trackers.set(targetRepo, new GitHubTracker({ repo: targetRepo }));
+    return trackers.get(targetRepo)!;
+  };
+}
+
+/**
  * The Foreman's checkpoint (ADR-0009): `foreman.json` in FACTORY_DATA_DIR,
  * never in the Brain or a Target Repo. The ports that are still fakes (the
- * tracker always; the repo and repo host with canned agents; the Brain without
+ * tracker without GitHub; the repo and repo host with canned agents; the Brain without
  * FACTORY_BRAIN_PATH) are saved with it, so a restart finds the same world.
+ * The real tracker is never saved: recovery reconciles with GitHub itself.
  * Canned agents keep theirs in `canned-foreman.json`, so a demo's Orders never
  * turn up when the real agents start.
  */
@@ -186,7 +206,9 @@ export function getForeman(): Foreman {
   const fakes = createFakePorts();
   const { agentRunner, repo, repoHost } = agentRunnerAndRepo();
   const brainStore = getBrainStore();
-  const world: Record<string, SavableFake> = { tracker: fakes.tracker };
+  const trackerFor = githubTrackers();
+  const world: Record<string, SavableFake> = {};
+  if (trackerFor === undefined) world.tracker = fakes.tracker;
   if (repo instanceof InMemoryRepo) world.repo = repo;
   if (repoHost instanceof InMemoryRepoHost) world.repoHost = repoHost;
   if (brainStore instanceof InMemoryBrainStore) world.brain = brainStore;
@@ -194,6 +216,7 @@ export function getForeman(): Foreman {
     {
       ...fakes,
       agentRunner,
+      ...(trackerFor !== undefined && { trackerFor }),
       repo,
       repoHost,
       secretStore: secretStore(),

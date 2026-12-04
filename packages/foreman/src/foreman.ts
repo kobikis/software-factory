@@ -50,7 +50,7 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { CommitSummary, ForemanPorts, PlanLimit, ReattachedRun, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, PlanLimit, ReattachedRun, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { createRunSecrets } from "./secrets.ts";
 import {
@@ -455,12 +455,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     let ticketId: string;
     let url: string;
     try {
-      ({ id: ticketId, url } = await ports.tracker.createTicket({ title, body, labels: [READY_FOR_AGENT] }));
+      ({ id: ticketId, url } = await trackerOf(order).createTicket({ title, body, labels: [READY_FOR_AGENT] }));
     } catch (error) {
       await post(order, { author: "Factory", text: `Couldn't publish the spec to the tracker: ${errorText(error)}` });
       return;
     }
-    if (order.spec) await supersede(order.spec.ticketId, ticketId);
+    if (order.spec) await supersede(order, order.spec.ticketId, ticketId);
 
     const spec: SpecView = { ticketId, url, title, body };
     const atGate = save({ ...orders.get(order.id)!, phase: "SpecGate", spec });
@@ -469,10 +469,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /** A rewritten spec replaces the rejected one on the tracker. */
-  async function supersede(oldTicketId: string, newTicketId: string): Promise<void> {
+  async function supersede(order: OrderView, oldTicketId: string, newTicketId: string): Promise<void> {
     try {
-      await ports.tracker.comment(oldTicketId, `Superseded by #${newTicketId}.`);
-      await ports.tracker.closeTicket(oldTicketId);
+      await trackerOf(order).comment(oldTicketId, `Superseded by #${newTicketId}.`);
+      await trackerOf(order).closeTicket(oldTicketId);
     } catch (error) {
       console.error(`Foreman could not close the superseded spec ${oldTicketId}`, error);
     }
@@ -512,12 +512,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startOrder: (command) => startOrder(command),
   });
 
+  /** Where an Order's spec and Tickets live: its Target Repo's tracker. */
+  const trackerOf = (order: { readonly targetRepo: string }): Tracker => ports.trackerFor?.(order.targetRepo) ?? ports.tracker;
+
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
   assistantHeartbeat?.start();
 
   const reviews = createReviews({
-    tracker: ports.tracker,
+    trackerOf,
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     order: (id) => orders.get(id)!,
     save,
@@ -1011,9 +1014,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
     const attempts = failedAttempts(order.runs, ticketId);
     try {
-      await ports.tracker.removeLabels(ticketId, [READY_FOR_AGENT]);
-      await ports.tracker.addLabels(ticketId, [READY_FOR_HUMAN]);
-      await ports.tracker.comment(ticketId, gaveUpComment(attempts));
+      await trackerOf(order).removeLabels(ticketId, [READY_FOR_AGENT]);
+      await trackerOf(order).addLabels(ticketId, [READY_FOR_HUMAN]);
+      await trackerOf(order).comment(ticketId, gaveUpComment(attempts));
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${ticketId} ready-for-human`, error);
     }
@@ -1035,8 +1038,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       })),
     };
     try {
-      await ports.tracker.addLabels(ticketId, [NEEDS_INFO]);
-      await ports.tracker.comment(ticketId, questionComment(question));
+      await trackerOf(order).addLabels(ticketId, [NEEDS_INFO]);
+      await trackerOf(order).comment(ticketId, questionComment(question));
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${ticketId} needs-info`, error);
     }
@@ -1065,7 +1068,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     try {
       for (const proposed of proposal.tickets) {
         const blockedBy = proposed.blockedBy.map((key) => ids.get(key)!);
-        const ticket = await ports.tracker.createTicket({
+        const ticket = await trackerOf(order).createTicket({
           title: proposed.title,
           body: proposed.body,
           labels: [READY_FOR_AGENT, orderLabel(order.id), ...proposed.roles.map(roleLabel)],
@@ -1109,8 +1112,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     commits: readonly CommitSummary[],
   ): Promise<void> {
     try {
-      if (summary !== "") await ports.tracker.comment(ticketId, summary);
-      await ports.tracker.closeTicket(ticketId);
+      if (summary !== "") await trackerOf(order).comment(ticketId, summary);
+      await trackerOf(order).closeTicket(ticketId);
     } catch (error) {
       const posted = await post(order, {
         author: "Factory",
@@ -1158,10 +1161,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * An Order left with nothing to do but wait on the owner's answers pauses.
    */
   async function reconcile(): Promise<void> {
-    for (const { id } of [...orders.values()].filter((order) => order.phase === "Building")) {
+    for (const { id, targetRepo } of [...orders.values()].filter((order) => order.phase === "Building")) {
       let frontier: readonly Ticket[];
       try {
-        frontier = await ports.tracker.frontier({ labels: [orderLabel(id)], state: "open" });
+        frontier = await trackerOf({ targetRepo }).frontier({ labels: [orderLabel(id)], state: "open" });
       } catch (error) {
         console.error(`Foreman could not read the Frontier of Order ${id}`, error);
         continue;
@@ -1363,7 +1366,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       for (const item of [...inbox.values()]) {
         if ((item.kind === "Question" || item.kind === "CredentialRequest") && item.runId === run.id) {
           await closeInboxItem(item, { outcome: "Withdrawn", comment: reason });
-          if (item.kind === "Question") await untagNeedsInfo(item.ticketId);
+          if (item.kind === "Question") await untagNeedsInfo(orders.get(item.orderId)!, item.ticketId);
         }
       }
     }
@@ -1371,9 +1374,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await post(orders.get(orderId)!, { author: "Factory", text: `The factory restarted and lost ${runs}. Their work starts again.` });
   }
 
-  async function untagNeedsInfo(ticketId: string): Promise<void> {
+  async function untagNeedsInfo(order: OrderView, ticketId: string): Promise<void> {
     try {
-      await ports.tracker.removeLabels(ticketId, [NEEDS_INFO]);
+      await trackerOf(order).removeLabels(ticketId, [NEEDS_INFO]);
     } catch (error) {
       console.error(`Foreman could not take needs-info off Ticket ${ticketId}`, error);
     }
@@ -1391,7 +1394,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (!["Ticketing", "Building", "Paused", "Verifying", "MergeGate"].includes(order.phase)) return;
     let published: readonly Ticket[];
     try {
-      published = await ports.tracker.listTickets({ labels: [orderLabel(orderId)], state: "all" });
+      published = await trackerOf(order).listTickets({ labels: [orderLabel(orderId)], state: "all" });
     } catch (error) {
       console.error(`Foreman could not read the Tickets of Order ${orderId}`, error);
       published = [];
@@ -1681,8 +1684,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
     await closeInboxItem(item, { outcome: "Rejected", from: command.from, comment });
     try {
-      await ports.tracker.removeLabels(item.spec.ticketId, [READY_FOR_AGENT]);
-      await ports.tracker.comment(item.spec.ticketId, `Rejected at the spec Gate: ${comment}`);
+      await trackerOf(order).removeLabels(item.spec.ticketId, [READY_FOR_AGENT]);
+      await trackerOf(order).comment(item.spec.ticketId, `Rejected at the spec Gate: ${comment}`);
     } catch (error) {
       console.error(`Foreman could not mark the spec ${item.spec.ticketId} rejected`, error);
     }
@@ -1709,7 +1712,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
       if (comment !== "") {
         try {
-          await ports.tracker.comment(item.ticketId, `**The owner took this Ticket over:**\n\n${comment}`);
+          await trackerOf(orders.get(item.orderId)!).comment(item.ticketId, `**The owner took this Ticket over:**\n\n${comment}`);
         } catch (error) {
           console.error(`Foreman could not comment on Ticket ${item.ticketId}`, error);
         }
@@ -1718,8 +1721,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     await closeInboxItem(item, { outcome: "Approved", from });
     try {
-      await ports.tracker.removeLabels(item.ticketId, [READY_FOR_HUMAN]);
-      await ports.tracker.addLabels(item.ticketId, [READY_FOR_AGENT]);
+      await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [READY_FOR_HUMAN]);
+      await trackerOf(orders.get(item.orderId)!).addLabels(item.ticketId, [READY_FOR_AGENT]);
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
     }
@@ -1744,8 +1747,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function resumeAfterQuestion(item: QuestionItem, text: string, from: Surface): Promise<CommandResult> {
     await closeInboxItem(item, { outcome: "Answered", from, comment: text });
     try {
-      await ports.tracker.removeLabels(item.ticketId, [NEEDS_INFO]);
-      await ports.tracker.comment(item.ticketId, answerComment(text, from));
+      await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [NEEDS_INFO]);
+      await trackerOf(orders.get(item.orderId)!).comment(item.ticketId, answerComment(text, from));
     } catch (error) {
       console.error(`Foreman could not take needs-info off Ticket ${item.ticketId}`, error);
     }

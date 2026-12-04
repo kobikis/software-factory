@@ -52,7 +52,8 @@ export interface Review {
 }
 
 export interface ReviewsDeps {
-  readonly tracker: Tracker;
+  /** The tracker of an Order's Target Repo. */
+  readonly trackerOf: (order: OrderView) => Tracker;
   readonly maxRounds: number;
   readonly order: (id: string) => OrderView;
   readonly save: (order: OrderView) => OrderView;
@@ -97,18 +98,18 @@ export function createReviews(deps: ReviewsDeps) {
   const reviewing = new Map<string, string>();
   const key = (orderId: string, ticketId: string) => `${orderId}#${ticketId}`;
 
-  async function published(ticketId: string): Promise<Ticket | undefined> {
+  async function published(order: OrderView, ticketId: string): Promise<Ticket | undefined> {
     try {
-      return await deps.tracker.getTicket(ticketId);
+      return await deps.trackerOf(order).getTicket(ticketId);
     } catch (error) {
       console.error(`Foreman could not read Ticket ${ticketId} for review`, error);
       return undefined;
     }
   }
 
-  async function comment(ticketId: string, body: string): Promise<void> {
+  async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await deps.tracker.comment(ticketId, body);
+      await deps.trackerOf(order).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment a review on Ticket ${ticketId}`, error);
     }
@@ -122,7 +123,7 @@ export function createReviews(deps: ReviewsDeps) {
       return;
     }
     // Unreviewed work never lands: without the Ticket's text there is nothing to review against.
-    const tracked = await published(ticketId);
+    const tracked = await published(order, ticketId);
     if (!tracked) {
       await failAttempt(order, ticketId, implementerRunId, `Couldn't read Ticket #${ticketId} from the tracker to review its work.`);
       return;
@@ -194,7 +195,7 @@ export function createReviews(deps: ReviewsDeps) {
       await failAttempt(order, ticketId, review.implementerRunId, `Its Reviewers still request changes after ${rounds}.`);
       return;
     }
-    const tracked = await published(ticketId);
+    const tracked = await published(order, ticketId);
     if (!tracked) {
       await failAttempt(order, ticketId, review.implementerRunId, `Couldn't read Ticket #${ticketId} to send its Reviewers' findings back.`);
       return;
@@ -288,6 +289,7 @@ export function createReviews(deps: ReviewsDeps) {
       await deps.emit({ type: "RunFinished", at: deps.now(), order: finished, runId: run.id });
       const ticketId = run.ticketId!;
       await comment(
+        finished,
         ticketId,
         review.verdict === "Passed"
           ? `The ${run.role} Reviewer passed this Ticket.${review.findings === "" ? "" : `\n\n${review.findings}`}`

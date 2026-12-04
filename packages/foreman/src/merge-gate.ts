@@ -217,7 +217,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     ].join("\n");
     let ticket: TicketView;
     try {
-      const created = await ports.tracker.createTicket({
+      const created = await (ports.trackerFor?.(order.targetRepo) ?? ports.tracker).createTicket({
         title: MERGE_MAIN_TITLE,
         body,
         labels: [READY_FOR_AGENT, orderLabel(orderId), ...roles.map(roleLabel)],

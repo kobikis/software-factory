@@ -27,7 +27,13 @@ export type * from "./tracker.ts";
 /** Everything the Foreman talks to outside itself. Each has an in-memory fake. */
 export interface ForemanPorts {
   readonly agentRunner: AgentRunner;
+  /** The tracker for Target Repos `trackerFor` doesn't cover (all of them, with fakes). */
   readonly tracker: Tracker;
+  /**
+   * Each Target Repo's own tracker, e.g. its GitHub Issues: an Order's spec
+   * and Tickets live there. Without it, every Order uses `tracker`.
+   */
+  readonly trackerFor?: (targetRepo: string) => Tracker;
   /** The Target Repo's branches: where the Foreman lands each Ticket Run's work. */
   readonly repo: Repo;
   readonly brainStore: BrainStore;
