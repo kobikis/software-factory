@@ -82,6 +82,35 @@ test("an Order started in Slack from a local folder path shows what the path res
     .toContainEqual(expect.objectContaining({ threadTs: ts, text: expect.stringContaining(`\`${path}\` → \`kobikis/turncall-e2e\``) }));
 });
 
+test("a brand-new Local repo's Onboarding shows in Slack as a Delivered branch, with its diff and merge command, and Done in the UI closes it there", async ({
+  page,
+  request: api,
+}) => {
+  const request = `Add a dark mode toggle ${randomUUID()}`;
+  // FACTORY_LOCAL_REPOS_ROOT's `fresh-slack` repo: no origin, never onboarded (playwright.config.ts).
+  const { botUserId } = await fakeSlack(api);
+  const ts = newTs();
+
+  await slackSends(api, { type: "app_mention", user: "UOWNER", text: `<@${botUserId}> ${request} repo:local/fresh-slack`, channel: "CWORK", ts, event_ts: ts });
+
+  const onboarding = async () =>
+    (await fakeSlack(api)).messages.find(
+      (message) => message.threadTs === ts && message.text.startsWith("*Inbox:* Merge the Onboarding of local/fresh-slack (branch factory/onboarding)"),
+    ) as (PostedMessage & { blocks?: unknown[] }) | undefined;
+  await expect.poll(onboarding, { timeout: 15_000 }).toBeDefined();
+  const blocks = JSON.stringify((await onboarding())!.blocks);
+  expect(blocks).toContain("git merge factory/onboarding");
+  expect(blocks).toContain("docs/agents/run-recipe.md");
+  expect(blocks).toContain('"text":"Done"');
+
+  await page.goto("/inbox");
+  const card = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
+  await expect(card.getByTestId("merge-command")).toHaveText("git merge factory/onboarding");
+  await card.getByRole("button", { name: "Done" }).click();
+
+  await expect.poll(async () => (await onboarding())?.text).toContain("*Done* via UI");
+});
+
 test("the same Order is started in the UI and followed from its Slack thread", async ({ page, request: api }) => {
   const request = `Fix the login redirect ${randomUUID()}`;
   await page.goto("/");

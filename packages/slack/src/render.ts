@@ -2,14 +2,16 @@ import {
   type AssistantNotice,
   type AssistantApprovalView,
   type AssistantTaskView,
-  INBOX_CHOICE_TEXT,
-  INBOX_DECISION_LABELS,
+  choiceText,
+  decisionLabels,
   INBOX_RESOLUTION,
   isAnswerItem,
+  isDeliveredItem,
   rejectionNeedsComment,
   tokenCount,
   usd,
   type ConversationMessage,
+  type DeliveredBranch,
   type FactoryStatus,
   type DecisionItemKind,
   type InboxDecision,
@@ -212,9 +214,11 @@ function inboxDetail(item: InboxItem): string {
     case "SpecGate":
       return escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT));
     case "Onboarding": {
-      const lead = item.pullRequest
-        ? `<${item.pullRequest.url}|PR #${escapeMrkdwn(item.pullRequest.number)}> adds the skills config, the sandbox image definition, the agent map and the Run Recipe. Approving merges it.`
-        : "The Onboarding Run found nothing to change. Approving records the repo as onboarded.";
+      const lead = !item.pullRequest
+        ? "The Onboarding Run found nothing to change. Approving records the repo as onboarded."
+        : item.pullRequest.delivered
+          ? "The branch adds the skills config, the sandbox image definition, the agent map and the Run Recipe."
+          : `<${item.pullRequest.url}|PR #${escapeMrkdwn(item.pullRequest.number)}> adds the skills config, the sandbox image definition, the agent map and the Run Recipe. Approving merges it.`;
       return truncate(item.summary === "" ? lead : `${lead}\n\n${escapeMrkdwn(item.summary)}`, SECTION_LIMIT);
     }
     case "BrainChange": {
@@ -303,7 +307,9 @@ function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
 function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
   return [
-    `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+    pullRequest.delivered
+      ? `Branch \`${escapeMrkdwn(pullRequest.delivered.branch)}\` holds the Integration Branch, to merge into ${escapeMrkdwn(pullRequest.delivered.defaultBranch)}.`
+      : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
     checks.length === 0
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
@@ -325,9 +331,9 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   const button = (action_id: string, text: string, style?: "primary" | "danger") =>
     ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text } }) as const;
   const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
-  const prompt = INBOX_CHOICE_TEXT[item.kind];
+  const prompt = choiceText(item);
   if (isAnswerItem(item)) return { prompt, buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
-  const labels = INBOX_DECISION_LABELS[item.kind];
+  const labels = decisionLabels(item);
   if (INBOX_RESOLUTION[item.kind] === "suggestion") {
     return {
       prompt,
@@ -350,14 +356,33 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
   const { prompt, buttons } = inboxActions(item);
   return {
     text: `${headline}\n${prompt}`,
-    blocks: [section(headline), section(inboxDetail(item)), section(`_${prompt}_`), buttons],
+    blocks: [
+      section(headline),
+      section(inboxDetail(item)),
+      ...(isDeliveredItem(item) && item.pullRequest.delivered ? deliveredBlocks(item.pullRequest.delivered) : []),
+      section(`_${prompt}_`),
+      buttons,
+    ],
   };
+}
+
+/** A Delivered branch as the owner merges it: where it is, the exact command, then its diff stat and as much of the patch as fits. */
+function deliveredBlocks(delivered: DeliveredBranch): SlackBlock[] {
+  const code = (text: string, limit: number) => `\`\`\`${truncate(text, limit)}\`\`\``;
+  const where = [
+    `Branch \`${escapeMrkdwn(delivered.branch)}\` is in ${escapeMrkdwn(delivered.folder)}. Merge it there, on ${escapeMrkdwn(delivered.defaultBranch)}:`,
+    code(delivered.mergeCommand, 200),
+  ].join("\n");
+  const stat = delivered.stat === "" ? "No changes." : code(delivered.stat, SECTION_LIMIT - 20);
+  const cut = delivered.patchTruncated ? " (cut short)" : "";
+  const patch = delivered.patch === "" ? [] : [section(`*Patch${cut}:*\n${code(delivered.patch, SECTION_LIMIT - 40)}`)];
+  return [section(where), section(`*Diff:*\n${stat}`), ...patch];
 }
 
 /** A resolved Inbox item: its buttons give way to how it ended. */
 export function renderResolvedInboxItem(item: InboxItem & { resolution: InboxResolution }): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
-  const outcome = renderResolution(item.kind, item.resolution);
+  const outcome = isDeliveredItem(item) ? renderDeliveredResolution(item.resolution) : renderResolution(item.kind, item.resolution);
   return { text: `${headline}\n${outcome}`, blocks: [section(headline), section(outcome)] };
 }
 
@@ -378,6 +403,12 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
 };
+
+/** How a Delivered branch's item ended: the owner pressed Done, the factory saw the merge, or it was rejected or withdrawn. */
+function renderDeliveredResolution(resolution: InboxResolution): string {
+  if (resolution.outcome !== "Approved") return renderResolution("MergeGate", resolution);
+  return resolution.from === undefined ? "*Merged by you*, seen by the factory." : `*Done* via ${SURFACE_LABELS[resolution.from]}.`;
+}
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {
   const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;

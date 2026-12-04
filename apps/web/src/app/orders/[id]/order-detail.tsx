@@ -64,14 +64,23 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       {order.holdout && <HoldoutResults holdout={order.holdout} />}
       {order.mergeGate && (
         <section aria-labelledby="merge-pr-heading">
-          <h2 id="merge-pr-heading">Merge PR</h2>
-          <p>
-            <a href={order.mergeGate.pullRequest.url} target="_blank" rel="noreferrer" data-testid="merge-pr">
-              PR #{order.mergeGate.pullRequest.number}
-            </a>{" "}
-            from {order.integrationBranch} to main
-            {order.mergeGate.checking && " · waiting for its Checks…"}
-          </p>
+          <h2 id="merge-pr-heading">{order.mergeGate.pullRequest.delivered ? "Delivered branch" : "Merge PR"}</h2>
+          {order.mergeGate.pullRequest.delivered ? (
+            <p>
+              <code data-testid="merge-pr">{order.mergeGate.pullRequest.delivered.branch}</code> in{" "}
+              <code>{order.mergeGate.pullRequest.delivered.folder}</code>, from {order.integrationBranch}: merge it yourself
+              with <code>{order.mergeGate.pullRequest.delivered.mergeCommand}</code>
+              {order.mergeGate.checking && " · waiting for its Checks…"}
+            </p>
+          ) : (
+            <p>
+              <a href={order.mergeGate.pullRequest.url} target="_blank" rel="noreferrer" data-testid="merge-pr">
+                PR #{order.mergeGate.pullRequest.number}
+              </a>{" "}
+              from {order.integrationBranch} to main
+              {order.mergeGate.checking && " · waiting for its Checks…"}
+            </p>
+          )}
           <ChecksList checks={order.mergeGate.checks} />
         </section>
       )}
@@ -107,7 +116,15 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       )}
       {order.phase === "MergeGate" && order.mergeGate && !order.mergeGate.checking && (
         <p data-testid="gate-notice">
-          The PR is waiting for you to merge it in the <Link href="/inbox">Inbox</Link>.
+          {order.mergeGate.pullRequest.delivered ? (
+            <>
+              The branch is waiting for you to merge it in your repo; then press Done in the <Link href="/inbox">Inbox</Link>.
+            </>
+          ) : (
+            <>
+              The PR is waiting for you to merge it in the <Link href="/inbox">Inbox</Link>.
+            </>
+          )}
         </p>
       )}
       {open && order.queued && (

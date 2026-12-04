@@ -1,0 +1,89 @@
+import { createForeman, DEFAULT_RECONCILE_EVERY_MS, ONBOARDING_FILES } from "@software-factory/foreman";
+import { createFakePorts } from "@software-factory/foreman/fakes";
+import { describe, expect, it, vi } from "vitest";
+import { createFakeSlack } from "./fakes.ts";
+import { APPROVE_ACTION } from "./render.ts";
+
+// A Local repo (`local/notes`, a folder under the root with no GitHub origin)
+// delivers its Onboarding as a branch pushed into the owner's folder. Slack
+// shows the same item the UI does: the diff, the merge command, and Done.
+
+const ROOT = "/Users/owner/code";
+const REPO = "local/notes";
+const THREAD = { channel: "CWORK", threadTs: "1700000000.000100" };
+
+async function awaitingDeliveredOnboarding() {
+  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: ROOT });
+  ports.localRepos.add(`${ROOT}/notes`, REPO);
+  ports.repoHost.setFiles(REPO, ["README.md"]);
+  const foreman = createForeman(ports);
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+  await slack.receive({
+    type: "event_callback",
+    team_id: "T1",
+    api_app_id: "A1",
+    event_id: "Ev1",
+    event_time: 1_700_000_000,
+    event: {
+      type: "app_mention",
+      user: "UOWNER",
+      text: `<@${slack.botUserId}> Add a dark mode toggle repo:${REPO}`,
+      ts: THREAD.threadTs,
+      event_ts: THREAD.threadTs,
+      channel: THREAD.channel,
+    },
+  });
+  const sha = await ports.repo.commit(REPO, "factory/order-1/devops-1", "Onboard", { [ONBOARDING_FILES.runRecipe]: "# Run Recipe\n" });
+  await ports.agentRunner.finish("run-1", "Drafted a Run Recipe.", { branch: "factory/order-1/devops-1", commits: [sha] });
+  const item = foreman.inbox().find((candidate) => candidate.kind === "Onboarding")!;
+  const itemMessage = () => slack.messages().find((message) => message.text.startsWith("*Inbox:* Merge the Onboarding"));
+  await vi.waitFor(() => expect(itemMessage()).toBeDefined());
+  return { ports, foreman, slack, item, itemMessage };
+}
+
+function click(actionId: string, itemId: string, messageTs: string) {
+  return {
+    type: "block_actions",
+    team: { id: "T1" },
+    user: { id: "UOWNER" },
+    api_app_id: "A1",
+    trigger_id: "trigger-1",
+    container: { type: "message", message_ts: messageTs, channel_id: THREAD.channel, is_ephemeral: false },
+    channel: { id: THREAD.channel },
+    message: { type: "message", ts: messageTs, thread_ts: THREAD.threadTs, text: "" },
+    actions: [{ type: "button", action_id: actionId, block_id: `inbox:${itemId}`, value: itemId, action_ts: "1" }],
+  };
+}
+
+describe("a Delivered branch's Inbox item in Slack", () => {
+  it("shows where the branch is, the exact merge command, the diff stat and the patch, with Done and Reject", async () => {
+    const { itemMessage } = await awaitingDeliveredOnboarding();
+
+    const blocks = JSON.stringify(itemMessage()!.blocks);
+    expect(blocks).toContain(`Branch \`factory/onboarding\` is in ${ROOT}/notes.`);
+    expect(blocks).toContain("git merge factory/onboarding");
+    expect(blocks).toContain(`${ONBOARDING_FILES.runRecipe} | 1 +`);
+    expect(blocks).toContain("+# Run Recipe");
+    const buttons = itemMessage()!.blocks!.find((block) => block.type === "actions") as { elements: { text: { text: string } }[] };
+    expect(buttons.elements.map((button) => button.text.text)).toEqual(["Done", "Reject"]);
+    expect(itemMessage()!.text).toContain("Merge the branch in your repo yourself");
+  });
+
+  it("closes the Onboarding with Done from Slack", async () => {
+    const { foreman, slack, item, itemMessage } = await awaitingDeliveredOnboarding();
+
+    await slack.receive(click(APPROVE_ACTION, item.id, itemMessage()!.ts));
+
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Done* via Slack"));
+    expect(foreman.orders()[0]?.phase).toBe("Grilling");
+  });
+
+  it("says the owner merged it when the factory notices the merge", async () => {
+    const { ports, itemMessage } = await awaitingDeliveredOnboarding();
+
+    ports.repoHost.ownerMerges(REPO, "factory/onboarding");
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Merged by you*, seen by the factory."));
+  });
+});

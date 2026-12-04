@@ -141,13 +141,17 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; r
       runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
     }),
     repo,
-    repoHost: fakeRepoHost(repo),
+    repoHost: fakeRepoHost(repo, local),
   };
 }
 
-/** Merging a pull request on the fake host moves the fake repo's main, as GitHub would. */
-function fakeRepoHost(repo: InMemoryRepo): RepoHost {
-  const host = new InMemoryRepoHost({ repo });
+/**
+ * Merging a pull request on the fake host moves the fake repo's main, as GitHub would.
+ * A Local repo's branches are "delivered" in memory, naming the owner's real folder;
+ * nothing is pushed into it. FACTORY_FAKE_NEW_REPOS may list `local/…` names too.
+ */
+function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
+  const host = new InMemoryRepoHost({ repo, localRepos });
   // Comma-separated owner/name repos the fake world treats as never onboarded, so Onboarding can be tried without GitHub.
   for (const newRepo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
     if (newRepo !== "") host.setFiles(newRepo, []);

@@ -415,6 +415,30 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
 };
 
+/**
+ * True for an Onboarding or merge Gate item whose pull request is a Delivered
+ * branch (a Local repo): the owner merges it themselves, then presses Done,
+ * unless the factory notices the merge first.
+ */
+export function isDeliveredItem(item: InboxItem): item is (OnboardingItem | MergeGateItem) & { readonly pullRequest: RepoPullRequest } {
+  return (item.kind === "Onboarding" || item.kind === "MergeGate") && item.pullRequest?.delivered !== undefined;
+}
+
+/** What the owner's two choices on this item are called: its kind's, except that a Delivered branch's approval is Done. */
+export function decisionLabels(item: InboxItem & { readonly kind: DecisionItemKind }): Readonly<Record<InboxDecision, string>> {
+  const labels = INBOX_DECISION_LABELS[item.kind];
+  return isDeliveredItem(item) ? { ...labels, approve: "Done" } : labels;
+}
+
+/** What each choice on this item does, in the words every Surface shows next to its controls. */
+export function choiceText(item: InboxItem): string {
+  if (!isDeliveredItem(item)) return INBOX_CHOICE_TEXT[item.kind];
+  const merge = `Merge the branch in your repo yourself; the factory notices, or press Done once you have.`;
+  return item.kind === "MergeGate"
+    ? `${merge} Reject deletes the branch and goes back to Building or Grilling with a comment.`
+    : `${merge} Reject deletes the branch and onboards again with your comment.`;
+}
+
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {
   return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange" || kind === "MergeGate";
 }

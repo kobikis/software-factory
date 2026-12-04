@@ -14,10 +14,13 @@ export type * from "./coding-hours.ts";
 export type * from "./events.ts";
 export type * from "./inbox.ts";
 export {
+  choiceText,
+  decisionLabels,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_RESOLUTION,
   isAnswerItem,
+  isDeliveredItem,
   MERGE_GATE_RETURNS,
   rejectionNeedsComment,
 } from "./inbox.ts";

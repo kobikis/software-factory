@@ -4,10 +4,13 @@
  * the package root.
  */
 export {
+  choiceText,
+  decisionLabels,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_RESOLUTION,
   isAnswerItem,
+  isDeliveredItem,
   MERGE_GATE_RETURNS,
   rejectionNeedsComment,
 } from "./inbox.ts";

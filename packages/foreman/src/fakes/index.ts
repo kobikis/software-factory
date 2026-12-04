@@ -1345,8 +1345,15 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
         this.#verifierRunMs,
       );
     } else if (request.prompt.startsWith("/mattpocock-skills:setup-matt-pocock-skills")) {
-      const work = { branch: `factory/order-${request.orderId.slice(0, 8)}/${request.role}-${runId}`, commits: [`canned-${runId}`] };
-      this.#later(runId, () => this.finish(runId, CANNED_ONBOARDING_SUMMARY, work));
+      const branch = `factory/order-${request.orderId.slice(0, 8)}/${request.role}-${runId}`;
+      this.#later(runId, async () => {
+        // With a repo, the canned Onboarding commits a Run Recipe, so its pull request (or Delivered branch) has a diff.
+        const sha =
+          this.#repo && request.targetRepo !== undefined
+            ? await this.#repo.commit(request.targetRepo, branch, "Onboard to the Software Factory", { [ONBOARDING_FILES.runRecipe]: CANNED_RUN_RECIPE })
+            : `canned-${runId}`;
+        await this.finish(runId, CANNED_ONBOARDING_SUMMARY, { branch, commits: [sha] });
+      });
     } else if (request.role !== "pm") {
       return handle;
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {

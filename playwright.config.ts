@@ -31,6 +31,13 @@ if (!process.env.SF_E2E_LOCAL_REPOS_ROOT) {
   mkdirSync(offline, { recursive: true });
   execFileSync("git", ["init", "--quiet", "--initial-branch=main", offline]);
   execFileSync("git", ["-C", offline, "-c", "user.name=Owner", "-c", "user.email=owner@example.com", "commit", "--quiet", "--allow-empty", "-m", "Start"]);
+  // Brand-new Local repos, never onboarded (FACTORY_FAKE_NEW_REPOS): one for the UI's test, one for Slack's.
+  for (const name of ["fresh", "fresh-slack"]) {
+    const fresh = join(root, name);
+    mkdirSync(fresh, { recursive: true });
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main", fresh]);
+    execFileSync("git", ["-C", fresh, "-c", "user.name=Owner", "-c", "user.email=owner@example.com", "commit", "--quiet", "--allow-empty", "-m", "Start"]);
+  }
   process.env.SF_E2E_LOCAL_REPOS_ROOT = root;
 }
 // Likewise the Assistant's private data, never the owner's.
@@ -66,7 +73,7 @@ export default defineConfig({
       FACTORY_MCP_TOKEN: process.env.SF_E2E_MCP_TOKEN,
       FACTORY_BRAIN_PATH: process.env.SF_E2E_BRAIN_PATH,
       FACTORY_LOCAL_REPOS_ROOT: process.env.SF_E2E_LOCAL_REPOS_ROOT,
-      FACTORY_FAKE_NEW_REPOS: "kobikis/onboarding-e2e",
+      FACTORY_FAKE_NEW_REPOS: "kobikis/onboarding-e2e,local/fresh,local/fresh-slack",
       FACTORY_FAKE_MISSING_REPOS: "kobikis/missing-e2e-*",
       // End-to-end tests need Runs to start whatever the time of day.
       FACTORY_CODING_HOURS: "off",
