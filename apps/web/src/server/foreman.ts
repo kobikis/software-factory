@@ -62,8 +62,8 @@ import { join } from "node:path";
 // the canned PM asks two grilling rounds, writes a canned spec and cuts canned
 // Tickets, and each canned Ticket Run commits to an in-memory repo and finishes
 // after a second. With fakes, every repo counts as onboarded unless
-// FACTORY_FAKE_NEW_REPOS lists it. The Brain is a git repo at FACTORY_BRAIN_PATH,
-// or in memory if that isn't set. With real agents, search reads each Target
+// FACTORY_FAKE_NEW_REPOS lists it, and exists unless FACTORY_FAKE_MISSING_REPOS
+// lists it. The Brain is a git repo at FACTORY_BRAIN_PATH, or in memory if that isn't set. With real agents, search reads each Target
 // Repo's glossary and ADRs from GitHub through gh; with canned agents there are none.
 // The Settings start from the env file; the owner edits them on the Settings screen.
 // The Assistant is always a separate process (ADR-0004), started on the first
@@ -128,6 +128,10 @@ function fakeRepoHost(repo: InMemoryRepo): RepoHost {
   // Comma-separated owner/name repos the fake world treats as never onboarded, so Onboarding can be tried without GitHub.
   for (const newRepo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
     if (newRepo !== "") host.setFiles(newRepo, []);
+  }
+  // Comma-separated owner/name repos (or `owner/prefix*`) the fake world treats as not on GitHub until the owner says Create.
+  for (const missing of (process.env.FACTORY_FAKE_MISSING_REPOS ?? "").split(",").map((name) => name.trim())) {
+    if (missing !== "") host.removeRepo(missing);
   }
   return host;
 }

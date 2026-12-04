@@ -30,6 +30,7 @@ import type {
   NewPullRequest,
   NewTicket,
   PlanLimit,
+  NewRepo,
   ProposedBranch,
   PullRequest,
   RepoDoc,
@@ -481,6 +482,16 @@ export class InMemoryRepoHost implements RepoHost {
   readonly #ci = new Map<string, readonly Check[]>();
   readonly #repo: InMemoryRepo | undefined;
   readonly pullRequests: FakePullRequest[] = [];
+  /** Repos that don't exist on the host until created, by name or by `prefix*`. Every other repo exists. */
+  readonly #missing = new Set<string>();
+  /** Owners the factory's login can't create repos in. */
+  readonly #noCreating = new Set<string>();
+  /** Why creating a repo fails, by repo. */
+  readonly #createFailures = new Map<string, string>();
+  /** Why looking a repo up fails, when it does. */
+  #lookupFailure: string | undefined;
+  /** Every repo the Foreman created, in order. */
+  readonly createdRepos: NewRepo[] = [];
 
   /**
    * With `repo`, the factory's clone of each Target Repo: merging a pull
@@ -491,6 +502,47 @@ export class InMemoryRepoHost implements RepoHost {
     this.#repo = options.repo;
   }
 
+  /**
+   * Makes the repo one that doesn't exist on the host, as a typo or a repo
+   * not made yet would be. A name ending in `*` stands for every repo it
+   * starts.
+   */
+  removeRepo(targetRepo: string): void {
+    this.#missing.add(targetRepo);
+  }
+  #isMissing(targetRepo: string): boolean {
+    if (this.createdRepos.some((created) => created.targetRepo === targetRepo)) return false;
+    return [...this.#missing].some((name) => (name.endsWith("*") ? targetRepo.startsWith(name.slice(0, -1)) : name === targetRepo));
+  }
+  /** Makes `owner` an account or organisation the factory's login can't create repos in. */
+  refuseCreatingIn(owner: string): void {
+    this.#noCreating.add(owner);
+  }
+  /** Makes creating the repo fail with `reason`, as the host would for a name already taken. */
+  failCreating(targetRepo: string, reason: string): void {
+    this.#createFailures.set(targetRepo, reason);
+  }
+  /** Makes every lookup fail with `reason`, as a host that can't be reached would. */
+  failLookingUp(reason: string): void {
+    this.#lookupFailure = reason;
+  }
+  async repoExists(targetRepo: string): Promise<boolean> {
+    if (this.#lookupFailure !== undefined) throw new Error(this.#lookupFailure);
+    return !this.#isMissing(targetRepo);
+  }
+  async canCreateRepoIn(owner: string): Promise<boolean> {
+    if (this.#lookupFailure !== undefined) throw new Error(this.#lookupFailure);
+    return !this.#noCreating.has(owner);
+  }
+  /** A new repo has a README on main and nothing else, so it isn't onboarded. */
+  async createRepo(input: NewRepo): Promise<void> {
+    const failure = this.#createFailures.get(input.targetRepo);
+    if (failure !== undefined) throw new Error(failure);
+    if (!this.#isMissing(input.targetRepo)) throw new Error(`${input.targetRepo} already exists`);
+    if (this.#noCreating.has(input.targetRepo.split("/")[0]!)) throw new Error(`Can't create repos in ${input.targetRepo}`);
+    this.createdRepos.push({ targetRepo: input.targetRepo, description: input.description });
+    this.setFiles(input.targetRepo, ["README.md"]);
+  }
   /** Sets the files on the repo's default branch. */
   setFiles(targetRepo: string, paths: readonly string[]): void {
     this.#files.set(targetRepo, new Set(paths));
@@ -575,6 +627,9 @@ export class InMemoryRepoHost implements RepoHost {
       checks: [...this.#checks],
       ci: [...this.#ci],
       pullRequests: this.pullRequests,
+      missing: [...this.#missing],
+      noCreating: [...this.#noCreating],
+      createdRepos: this.createdRepos,
     };
   }
   restore(saved: unknown): void {
@@ -585,6 +640,9 @@ export class InMemoryRepoHost implements RepoHost {
       checks: [string, Check[]][];
       ci: [string, Check[]][];
       pullRequests: FakePullRequest[];
+      missing?: string[];
+      noCreating?: string[];
+      createdRepos?: NewRepo[];
     };
     this.#files.clear();
     for (const [repo, paths] of state.files) this.#files.set(repo, new Set(paths));
@@ -597,6 +655,11 @@ export class InMemoryRepoHost implements RepoHost {
     this.#ci.clear();
     for (const [repo, checks] of state.ci) this.#ci.set(repo, checks);
     this.pullRequests.splice(0, this.pullRequests.length, ...state.pullRequests);
+    this.#missing.clear();
+    for (const repo of state.missing ?? []) this.#missing.add(repo);
+    this.#noCreating.clear();
+    for (const owner of state.noCreating ?? []) this.#noCreating.add(owner);
+    this.createdRepos.splice(0, this.createdRepos.length, ...(state.createdRepos ?? []));
   }
   #require(targetRepo: string, number: string): FakePullRequest {
     const pr = this.pullRequests.find((candidate) => candidate.targetRepo === targetRepo && candidate.number === number);

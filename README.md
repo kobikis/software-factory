@@ -203,6 +203,19 @@ That runs `docker build` with the same UID/GID build args that `sandcastle docke
 Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. Build that image from the repo's own `.sandcastle/Dockerfile` in its clone (`npx sandcastle docker build-image` in `FACTORY_REPOS_DIR/<owner>/<name>`). Don't run `sandcastle init` in a clone, and ignore its advice to set `GH_TOKEN` in `.sandcastle/.env`: the runner refuses every Run while that file exists (see "Real agent runner"). If Claude Code's init line shows the plugin missing, a skill Run fails straight away with a reason that says to rebuild the image.
 
 The repo host pushes with your host git credentials and uses your `gh` auth. With the canned runner (the default), the repo host is in memory and every repo counts as onboarded. List repos in `FACTORY_FAKE_NEW_REPOS` (comma-separated `owner/name`) to see Onboarding with fakes. The canned Onboarding Run finishes with one commit.
+
+### Repos that don't exist yet
+
+You can start an Order on a GitHub `owner/name` that doesn't exist yet (typed directly, or resolved from a local path), and the factory creates it. Before anything else happens, the Foreman checks the repo through the repo host (`gh api repos/<owner>/<name>`):
+
+- **It exists:** the Order starts exactly as before.
+- **It doesn't:** the factory asks first, because a typo would otherwise make a stray repo. The Order waits in Intake on a `CreateRepo` Inbox item, in the UI and in the Order's Slack thread: "kobikis/demo-factory doesn't exist on GitHub. Create it as a private repo?" No Run starts until you choose.
+  - **Create** makes the repo private, with a README (so it has a first commit and a `main` default branch to clone) and the Order's request as its description (`gh repo create <owner>/<name> --private --add-readme --description …`; if your account names new branches otherwise, the first branch is renamed to `main`). The Order then goes on to Onboarding as usual. If GitHub refuses, the item stays open with the reason, so you can try again or cancel.
+  - **Cancel** abandons the Order, and its conversation says why.
+- **It doesn't, and can't be made:** the Order is refused at the start with a reason, and no item opens, when the name isn't a valid GitHub repo name (owner: letters, digits and single hyphens, up to 39; name: letters, digits, `.`, `_` and `-`, up to 100, not `.` or `..`) or when the owner is an account or organisation your `gh` login can't create repos in. Your login may create repos in its own account, in an organisation it administers, and in one that lets members create private repos.
+
+The check is skipped for Local repos (`local/…`). Only the Foreman creates repos, through the repo host; agents still can't create, push to or merge into repos. An open `CreateRepo` item survives a restart. With fakes, every repo exists unless `FACTORY_FAKE_MISSING_REPOS` lists it (comma-separated `owner/name`, or `owner/prefix*` for every repo starting so); the e2e tests use `kobikis/missing-e2e-*`.
+
 ### Finish check
 
 An Implementer can't declare its Ticket done while the Target Repo's tests fail, so fewer broken branches reach the Reviewers. The idea comes from thruwire/foreman's stop-hook completion check (MIT); no code was taken.

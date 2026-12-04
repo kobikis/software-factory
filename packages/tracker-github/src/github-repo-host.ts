@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { Check, CheckState, ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
+import type { Check, CheckState, NewRepo, ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -32,6 +32,7 @@ export interface GitHubRepoHostOptions {
 }
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
+const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 
 /**
  * Target Repos on GitHub. Branches are pushed with host git from the factory's
@@ -127,6 +128,47 @@ export class GitHubRepoHost implements RepoHost {
     await this.#run(["pr", "close", prNumber(number), "--repo", checkRepo(targetRepo), "--comment", comment]);
   }
 
+  async repoExists(targetRepo: string): Promise<boolean> {
+    const args = ["api", `repos/${checkRepo(targetRepo)}`];
+    const result = await this.#gh(args);
+    if (result.code === 0) return true;
+    if (/HTTP 404/.test(result.stderr)) return false;
+    throw new GhError(args, result);
+  }
+
+  /**
+   * Its own account, an organisation it administers, or one whose members may
+   * create private repos. Anything else (another person's account, an
+   * organisation it isn't an active member of) is not.
+   */
+  async canCreateRepoIn(owner: string): Promise<boolean> {
+    if (!OWNER.test(owner)) throw new Error(`Not a GitHub owner: ${owner}`);
+    const { login } = await this.#json<{ login: string }>(["api", "user"]);
+    if (login.toLowerCase() === owner.toLowerCase()) return true;
+    const membershipArgs = ["api", `user/memberships/orgs/${owner}`];
+    const membership = await this.#gh(membershipArgs);
+    if (membership.code !== 0) {
+      if (/HTTP 404/.test(membership.stderr)) return false;
+      throw new GhError(membershipArgs, membership);
+    }
+    const { state, role } = JSON.parse(membership.stdout) as { state?: string; role?: string };
+    if (state !== "active") return false;
+    if (role === "admin") return true;
+    const org = await this.#json<{ members_can_create_private_repositories?: boolean }>(["api", `orgs/${owner}`]);
+    return org.members_can_create_private_repositories === true;
+  }
+
+  /** `gh repo create` with a README; its first branch is renamed to main if the account names new branches otherwise. */
+  async createRepo(input: NewRepo): Promise<void> {
+    const repo = checkRepo(input.targetRepo);
+    await this.#run(["repo", "create", repo, "--private", "--add-readme", "--description", input.description]);
+    const { default_branch: branch } = await this.#json<{ default_branch: string }>(["api", `repos/${repo}`]);
+    if (branch === "main") return;
+    const args = ["api", "--method", "POST", `repos/${repo}/branches/${encodeURIComponent(branch)}/rename`, "--input", "-"];
+    const renamed = await this.#gh(args, { stdin: JSON.stringify({ new_name: "main" }) });
+    if (renamed.code !== 0) throw new GhError(args, renamed);
+  }
+
   async #run(args: string[]): Promise<string> {
     const result = await this.#gh(args);
     if (result.code !== 0) throw new GhError(args, result);
@@ -161,7 +203,7 @@ function checkState(entry: RollupEntry): CheckState {
 }
 
 function checkRepo(targetRepo: string): string {
-  if (!REPO.test(targetRepo)) throw new Error(`Not an owner/name repo: ${targetRepo}`);
+  if (!REPO.test(targetRepo) || targetRepo.startsWith("-")) throw new Error(`Not an owner/name repo: ${targetRepo}`);
   return targetRepo;
 }
 

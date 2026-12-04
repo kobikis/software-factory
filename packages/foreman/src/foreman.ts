@@ -77,6 +77,7 @@ import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { chooseTargetRepo } from "./target-repos.ts";
 import { readyLocalRepo } from "./local-repos.ts";
+import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
@@ -679,6 +680,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     save,
     post,
     start: (order) => admit(order),
+  });
+
+  /** A new Order's GitHub repo that doesn't exist waits on the owner's Create or Cancel. */
+  const repoCreation = createRepoCreation({
+    ...context,
+    repoHost: ports.repoHost,
+    order: (orderId) => orders.get(orderId)!,
+    start: async (order) => {
+      if (!(await repoQueue.waits(order))) await admit(order);
+    },
+    abandon: (order, from) => abandon(order, from),
   });
 
   /** Starts a new Order: Onboarding first if its repo needs it, else grilling. */
@@ -1505,7 +1517,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** True while the Order waits on the owner at a Gate or a decision about the whole Order. */
   function waitsOnOwner(orderId: string): boolean {
-    const kinds: readonly InboxItemKind[] = ["SpecGate", "SeamCheck", "Onboarding", "MergeGate", "VerifyingEscalation", "VerifierFailed"];
+    const kinds: readonly InboxItemKind[] = [
+      "SpecGate",
+      "SeamCheck",
+      "Onboarding",
+      "MergeGate",
+      "VerifyingEscalation",
+      "VerifierFailed",
+      "CreateRepo",
+    ];
     return [...inbox.values()].some((item) => item.orderId === orderId && kinds.includes(item.kind));
   }
 
@@ -1588,6 +1608,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (!chosen.ok) return chosen;
     const ready = await readyLocalRepo(ports, chosen.targetRepo);
     if (!ready.ok) return ready;
+    const standing = await repoCreation.standing(chosen.targetRepo);
+    if (!standing.ok) return standing;
 
     const at = now();
     const order = save({
@@ -1608,7 +1630,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       costCapUsd: budget.settings().orderCapUsd,
     });
     await emit({ type: "OrderCreated", at, order });
-    if (!(await repoQueue.waits(order))) await admit(order);
+    if (standing.missing) await repoCreation.ask(order);
+    else if (!(await repoQueue.waits(order))) await admit(order);
     return { ok: true, orderId: order.id };
   }
 
@@ -1716,6 +1739,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     MergeGate: (item, command) => mergeGate.resolve(item, command),
     AssistantAction: (item, command) => assistantTasks.resolve(item, command),
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
+    CreateRepo: (item, command) => repoCreation.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
     FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),

@@ -26,6 +26,7 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   MergeGate: "Merge Gate",
   AssistantAction: "Assistant action",
   OrderSuggestion: "Order suggestion",
+  CreateRepo: "New repo",
 };
 
 const RETURN_LABELS: Record<MergeGateReturn, string> = {
@@ -277,6 +278,13 @@ function Detail({ item }: { item: InboxItem }) {
         </details>
       );
     }
+    case "CreateRepo":
+      return (
+        <p>
+          Create makes <code>{item.targetRepo}</code> a private repo on GitHub, with a README on <code>main</code> and the
+          request as its description. Nothing runs until you choose.
+        </p>
+      );
   }
 }
 
