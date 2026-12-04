@@ -7,3 +7,13 @@ export { ORDER_PHASES } from "./orders.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
 export { systemClock } from "./adapters/system-clock.ts";
+export {
+  assertBrainChange,
+  assertBrainPagePath,
+  BRAIN_PATHS,
+  BRAIN_SKELETON,
+  brainFolder,
+  isBrainFolder,
+  isBrainPagePath,
+  isInBrainFolder,
+} from "./brain.ts";

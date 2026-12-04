@@ -1,0 +1,112 @@
+import type { BrainChange, BrainPage } from "./ports/index.ts";
+
+/**
+ * The Brain's layout (ADR-0003). Each fact lives in one place: decisions about
+ * a single codebase stay in that Target Repo, live Ticket state stays in the
+ * tracker, and the Brain links to both.
+ */
+export const BRAIN_PATHS = {
+  index: "index.md",
+  decisions: "decisions",
+  repos: "repos",
+  dossiers: "dossiers",
+  preferences: "preferences.md",
+} as const;
+
+/** The pages a new Brain starts with. */
+export const BRAIN_SKELETON: readonly BrainPage[] = [
+  {
+    path: BRAIN_PATHS.index,
+    content: [
+      "# Brain",
+      "",
+      "What the factory knows across Orders. Each fact lives in exactly one place; everything else links to it.",
+      "",
+      "- [Decisions](decisions/index.md): cross-repo decisions, one page each.",
+      "- [Target Repos](repos/index.md): one page per Target Repo, linking to its own glossary and ADRs.",
+      "- [Dossiers](dossiers/index.md): the record of each Order, starting with its grilling transcript.",
+      "- [Preferences](preferences.md): how the owner likes to work.",
+      "",
+    ].join("\n"),
+  },
+  {
+    path: `${BRAIN_PATHS.decisions}/index.md`,
+    content: [
+      "# Decisions",
+      "",
+      "Decisions that span Target Repos, one page each (`NNNN-short-title.md`). A decision about one codebase belongs in that repo's `docs/adr/`, not here.",
+      "A decision is never edited once accepted; a correction is a new decision that points back to the old one.",
+      "",
+    ].join("\n"),
+  },
+  {
+    path: `${BRAIN_PATHS.repos}/index.md`,
+    content: [
+      "# Target Repos",
+      "",
+      "One page per Target Repo (`owner/name.md`), listing its Dossiers and linking to the repo's own `GLOSSARY.md` and `docs/adr/`.",
+      "",
+    ].join("\n"),
+  },
+  {
+    path: `${BRAIN_PATHS.dossiers}/index.md`,
+    content: [
+      "# Dossiers",
+      "",
+      "One page per Order (`YYYY-MM-DD-request-id.md`). The Foreman writes it when the spec Gate is approved,",
+      "starting with the verbatim grilling transcript and a link to the spec. A closed Dossier never changes.",
+      "",
+    ].join("\n"),
+  },
+  {
+    path: BRAIN_PATHS.preferences,
+    content: [
+      "# Preferences",
+      "",
+      "How the owner likes to work. Changes wait in the Inbox for the owner's approval.",
+      "",
+    ].join("\n"),
+  },
+];
+
+const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** A page path the Brain accepts: relative, `/`-separated, no dot-folders or `..`, ending in `.md`. */
+export function isBrainPagePath(path: unknown): path is string {
+  return typeof path === "string" && path.endsWith(".md") && isBrainFolder(path) && path !== "";
+}
+
+/** A folder the Brain can list: "" for the whole Brain, or a relative path like `repos/kobikis`. */
+export function isBrainFolder(dir: unknown): dir is string {
+  if (typeof dir !== "string") return false;
+  const trimmed = dir.endsWith("/") ? dir.slice(0, -1) : dir;
+  return trimmed === "" || trimmed.split("/").every((segment) => SEGMENT.test(segment));
+}
+
+/** Throws unless the path is a page path the Brain accepts. Every store calls it. */
+export function assertBrainPagePath(path: unknown): asserts path is string {
+  if (!isBrainPagePath(path)) throw new Error(`Not a Brain page path: ${JSON.stringify(path)}`);
+}
+
+/** Throws unless the folder is one the Brain can list. Returns it without a trailing slash. */
+export function brainFolder(dir: unknown): string {
+  if (!isBrainFolder(dir)) throw new Error(`Not a Brain folder: ${JSON.stringify(dir)}`);
+  return dir.endsWith("/") ? dir.slice(0, -1) : dir;
+}
+
+/** Throws unless the change has a message and only acceptable pages. Every store calls it before writing. */
+export function assertBrainChange(change: BrainChange): void {
+  if (typeof change.message !== "string" || change.message.trim() === "") {
+    throw new Error("A Brain change needs a message.");
+  }
+  if (!Array.isArray(change.pages) || change.pages.length === 0) throw new Error("A Brain change needs pages.");
+  for (const page of change.pages) {
+    assertBrainPagePath(page.path);
+    if (typeof page.content !== "string") throw new Error(`Page ${page.path} has no content.`);
+  }
+}
+
+/** True if `path` is inside the folder `dir` (as returned by `brainFolder`). */
+export function isInBrainFolder(path: string, dir: string): boolean {
+  return dir === "" || path.startsWith(`${dir}/`);
+}

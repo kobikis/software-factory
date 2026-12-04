@@ -17,6 +17,7 @@ import type {
   Tracker,
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
+import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
 /** A clock that only moves when told to. */
 export class FakeClock implements Clock {
@@ -133,14 +134,21 @@ function matches(ticket: Ticket, filter: TicketFilter): boolean {
   return (filter.labels ?? []).every((label) => ticket.labels.includes(label));
 }
 
+/** A Brain in memory. It starts with the skeleton and keeps every commit it was given. */
 export class InMemoryBrainStore implements BrainStore {
-  readonly #pages = new Map<string, string>();
+  readonly #pages = new Map<string, string>(BRAIN_SKELETON.map((page) => [page.path, page.content]));
   readonly commits: BrainChange[] = [];
   async read(path: string): Promise<string | undefined> {
+    assertBrainPagePath(path);
     return this.#pages.get(path);
   }
+  async list(dir: string): Promise<readonly string[]> {
+    const folder = brainFolder(dir);
+    return [...this.#pages.keys()].filter((path) => isInBrainFolder(path, folder)).sort();
+  }
   async commit(change: BrainChange): Promise<void> {
-    this.#pages.set(change.path, change.content);
+    assertBrainChange(change);
+    for (const page of change.pages) this.#pages.set(page.path, page.content);
     this.commits.push(change);
   }
 }
