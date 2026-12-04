@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import { InMemoryConnectors } from "./connectors.ts";
+import { InMemoryAssistantMemory } from "./memory.ts";
+import { assistantTools, type AssistantTool } from "./tools.ts";
+
+const connectors = new InMemoryConnectors({
+  mail: [
+    {
+      id: "m1",
+      from: "dana@example.com",
+      subject: "Invoice for November",
+      snippet: "Please find attached",
+      receivedAt: "2026-12-03T09:00:00.000Z",
+      unread: true,
+      important: false,
+    },
+    {
+      id: "m2",
+      from: "ci@example.com",
+      subject: "Build passed",
+      snippet: "All green",
+      receivedAt: "2026-12-04T07:00:00.000Z",
+      unread: false,
+      important: false,
+    },
+  ],
+  events: [
+    { id: "e1", title: "Standup", start: "2026-12-04T09:30:00.000Z", end: "2026-12-04T09:45:00.000Z", allDay: false },
+    { id: "e2", title: "Dentist", start: "2026-12-05T15:00:00.000Z", end: "2026-12-05T16:00:00.000Z", allDay: false },
+  ],
+  files: [
+    {
+      id: "f1",
+      name: "Q4 plan",
+      mimeType: "application/vnd.google-apps.document",
+      modifiedAt: "2026-12-02T12:00:00.000Z",
+      text: "Ship the factory.",
+    },
+  ],
+});
+
+async function toolkit() {
+  const memory = new InMemoryAssistantMemory();
+  await memory.remember({ taskId: "t1", text: "TOML parsers for Node", at: "2026-11-20T10:00:00.000Z", result: "Use smol-toml." });
+  await memory.remember({ taskId: "t2", text: "Best pizza near the office", at: "2026-11-21T10:00:00.000Z", result: "Tony's." });
+  const tools = assistantTools({ connectors, memory });
+  return { tools, memory };
+}
+
+async function call(tools: readonly AssistantTool[], name: string, args: Record<string, unknown>): Promise<unknown> {
+  const tool = tools.find((candidate) => candidate.name === name);
+  if (!tool) throw new Error(`No tool ${name}`);
+  const result = await tool.handler(args as never, undefined);
+  const content = result.content[0] as { type: string; text: string };
+  return JSON.parse(content.text);
+}
+
+describe("the Assistant's tools", () => {
+  it("are lookups only: Gmail, Calendar and Drive read-only, and its own memory", async () => {
+    const { tools } = await toolkit();
+    expect(tools.map((tool) => tool.name)).toEqual(["gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"]);
+    for (const tool of tools) expect(tool.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  });
+
+  it("searches the owner's mail", async () => {
+    const { tools } = await toolkit();
+    expect(await call(tools, "gmail_search", { query: "invoice", unread_only: true })).toEqual([
+      expect.objectContaining({ id: "m1", subject: "Invoice for November" }),
+    ]);
+  });
+
+  it("lists calendar events in a range", async () => {
+    const { tools } = await toolkit();
+    expect(await call(tools, "calendar_events", { from: "2026-12-04T00:00:00Z", to: "2026-12-05T00:00:00Z" })).toEqual([
+      expect.objectContaining({ id: "e1", title: "Standup" }),
+    ]);
+  });
+
+  it("finds and reads Drive files", async () => {
+    const { tools } = await toolkit();
+    expect(await call(tools, "drive_search", { query: "plan" })).toEqual([expect.objectContaining({ id: "f1", name: "Q4 plan" })]);
+    expect(await call(tools, "drive_read", { file_id: "f1" })).toEqual({ text: "Ship the factory." });
+  });
+
+  it("recalls earlier Tasks from the Assistant's own memory", async () => {
+    const { tools } = await toolkit();
+    expect(await call(tools, "memory_recall", { query: "toml parser" })).toEqual([
+      { taskId: "t1", text: "TOML parsers for Node", at: "2026-11-20T10:00:00.000Z", result: "Use smol-toml." },
+    ]);
+  });
+
+  it("says what went wrong instead of failing the Task", async () => {
+    const { tools } = await toolkit();
+    const tool = tools.find((candidate) => candidate.name === "drive_read")!;
+    const result = await tool.handler({ file_id: "nope" } as never, undefined);
+    expect(result).toEqual({ isError: true, content: [{ type: "text", text: "There is no Drive file nope." }] });
+  });
+});

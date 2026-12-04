@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TaskCost } from "../protocol.ts";
 import { AgentSdkRuntime, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
+import { InMemoryConnectors } from "./connectors.ts";
+import { InMemoryAssistantMemory } from "./memory.ts";
+import { assistantTools } from "./tools.ts";
 
 const DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant");
 
@@ -44,6 +47,7 @@ function runtime(messages: SDKMessage[] = [successResult("Use smol-toml.", 0.04)
     model: "claude-sonnet-5-5",
     taskBudgetUsd: 1,
     path: "/usr/bin:/bin",
+    tools: assistantTools({ connectors: new InMemoryConnectors(), memory: new InMemoryAssistantMemory() }),
     query: fake.query,
     ...config,
   });
@@ -120,8 +124,30 @@ describe("the Assistant on the Agent SDK", () => {
 
       expect(options.settingSources).toEqual([]);
       expect(options.strictMcpConfig).toBe(true);
-      expect(options.mcpServers).toEqual({});
+      // Only its own in-process server, with its read-only connectors and memory.
+      expect(Object.keys(options.mcpServers ?? {})).toEqual(["assistant"]);
+      expect(options.mcpServers?.assistant).toMatchObject({ type: "sdk", name: "assistant" });
       expect(options.plugins ?? []).toEqual([]);
+    });
+
+    it.each(["gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"])(
+      "allows its read-only lookup %s",
+      async (name) => {
+        expect(await decide(`mcp__assistant__${name}`)).toBe("allow");
+      },
+    );
+
+    it.each(["mcp__assistant__gmail_send", "mcp__assistant__calendar_create_event", "mcp__google__drive_delete", "mcp__assistant"])(
+      "denies %s, which it was never given",
+      async (name) => {
+        expect(await decide(name)).toBe("deny");
+      },
+    );
+
+    it("is told it can look up the owner's mail, calendar, Drive and its own memory, read-only", async () => {
+      const prompt = (await optionsFor()).systemPrompt as string;
+      expect(prompt).toMatch(/Gmail, Calendar and Drive/);
+      expect(prompt).toMatch(/read-only/);
     });
 
     it("works in its own empty folder, with its own config and only its own credentials in its environment", async () => {

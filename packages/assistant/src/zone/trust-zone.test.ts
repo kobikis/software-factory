@@ -27,7 +27,8 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
   });
 
   it("has no way to run commands or open connections of its own; only the Agent SDK reaches out", () => {
-    const allowed = new Set(["node:fs/promises", "node:path", "@anthropic-ai/claude-agent-sdk"]);
+    // zod only describes the Assistant's tool inputs.
+    const allowed = new Set(["node:fs/promises", "node:path", "@anthropic-ai/claude-agent-sdk", "zod"]);
     const outside = zoneImports()
       .map(({ specifier }) => specifier)
       .filter((specifier) => !specifier.startsWith(".") && !allowed.has(specifier));

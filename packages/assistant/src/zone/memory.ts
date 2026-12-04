@@ -23,6 +23,26 @@ export interface AssistantMemory {
   tasks(): Promise<readonly RememberedTask[]>;
 }
 
+/**
+ * The remembered Tasks that best match the query's words, best match first
+ * (newest first among equals). Tasks that share no word with it are left out.
+ */
+export async function recall(memory: AssistantMemory, query: string, limit = 5): Promise<readonly RememberedTask[]> {
+  const words = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length > 1);
+  const scored = (await memory.tasks()).map((task, index) => {
+    const text = `${task.text} ${task.result ?? ""}`.toLowerCase();
+    return { task, index, score: words.filter((word) => text.includes(word)).length };
+  });
+  return scored
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score || b.index - a.index)
+    .slice(0, limit)
+    .map(({ task }) => task);
+}
+
 export class InMemoryAssistantMemory implements AssistantMemory {
   readonly #tasks: RememberedTask[] = [];
   async remember(task: RememberedTask): Promise<void> {
