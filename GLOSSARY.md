@@ -1,0 +1,111 @@
+# Software Factory
+
+A personal system that turns a request into merged code. A request gets grilled into a spec and split into tickets, and agents work the tickets. It also runs a personal assistant. Both are reachable from Slack and from the factory UI.
+
+## Work
+
+**Order**:
+One request to change a target repo, followed from intake through grilling, spec, tickets and building to merged code. Its status is what the UI shows.
+_Avoid_: Build, job, project, request
+
+**Ticket**:
+A vertical slice of an Order, small enough for one agent context, that declares which other Tickets block it.
+_Avoid_: Task, story, subtask
+
+**Frontier**:
+The Tickets of an Order whose blockers are all done, so they can be worked now.
+_Avoid_: Ready queue, backlog
+
+**Run**:
+One agent working one Ticket (or one Order phase) in its own isolated workspace, start to finish.
+_Avoid_: Job, session, execution, build
+
+**Check**:
+An automated verification result on code, such as CI.
+_Avoid_: Build, pipeline
+
+**Gate**:
+A point where an Order stops until a human approves. There are exactly two: the spec Gate and the merge Gate.
+_Avoid_: Approval step, checkpoint
+
+**Holdout Scenario**:
+An acceptance scenario written during grilling and kept from implementers, used to judge whether an Order's result satisfies the request.
+_Avoid_: Test, acceptance test
+
+**Holdout Suite**:
+All Holdout Scenarios from a Target Repo's merged Orders. It is re-checked on every later Order and never stored in the Target Repo.
+_Avoid_: Regression suite, test suite
+
+**Target Repo**:
+The codebase an Order changes. An Order has exactly one.
+_Avoid_: Project, workspace
+
+**Onboarding**:
+The one-time preparation that makes a repo a Target Repo. It is approved by the human before the repo's first Order.
+_Avoid_: Setup, init, bootstrap
+
+**Run Recipe**:
+A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it. It is produced during Onboarding.
+_Avoid_: Start script, dev setup
+
+**Integration Branch**:
+The single branch where all of an Order's Ticket Runs land. The merge Gate approves it into main as one change.
+_Avoid_: Feature branch, Order branch
+
+## Actors
+
+**Foreman**:
+The coordinator that moves Orders through their phases, dispatches Runs across the Frontier and stops at Gates. It decides when work happens, not how.
+_Avoid_: Orchestrator, manager, supervisor, Mayor
+
+**Role**:
+A named bundle of skills, permissions and review perspective (PM, backend, frontend, data, devops) applied to an agent for a Run. A Role is not a separate long-lived agent.
+_Avoid_: Agent type, persona, team member
+
+**Implementer**:
+The single agent allowed to write code for a Ticket during a Run.
+_Avoid_: Developer agent, coder
+
+**Reviewer**:
+A read-only agent that judges a Run's result from one Role's perspective.
+_Avoid_: QA agent
+
+**Verifier**:
+A read-only agent that runs an Order's Holdout Scenarios against its result.
+_Avoid_: Tester, judge
+
+**Assistant**:
+The personal-assistant agent that handles Assistant Tasks. It sits in a separate trust zone from the factory.
+_Avoid_: Bot, Claude, personal agent
+
+**Assistant Task**:
+A request to the Assistant that changes no code, such as research, summarising, or scheduling.
+_Avoid_: Order, chore, errand
+
+**Cost**:
+The tokens a Run consumed, together with their API-equivalent dollar estimate. Runs are billed to the Claude subscription, so Cost is a measure, not a charge.
+_Avoid_: Spend, bill, price
+
+## Knowledge
+
+**Brain**:
+The versioned body of curated knowledge that persists across Orders: cross-repo decisions, Dossiers, per-repo summaries, working preferences and retro lessons. Each fact lives in exactly one place, and everything else links to it.
+_Avoid_: Memory, knowledge base, wiki, context store
+
+**Dossier**:
+The fixed record of one closed Order: its grilling transcript, spec, Tickets, decisions, Run outcomes, cost and retro.
+_Avoid_: Order log, history, report
+
+## Interaction
+
+**Surface**:
+A place where the human talks to the factory (Slack or the factory UI). Every action available on one Surface is available on the other.
+_Avoid_: Channel, client, frontend
+
+**Coding Hours**:
+The human's protected time for their own interactive work. During Coding Hours the factory starts no new Runs.
+_Avoid_: Quiet hours, office hours
+
+**Inbox**:
+Everything currently waiting on the human: open Gates, agent questions, and Assistant actions awaiting approval.
+_Avoid_: Notifications, queue
