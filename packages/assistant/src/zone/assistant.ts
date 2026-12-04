@@ -1,10 +1,14 @@
-import { parseToAssistant, type FromAssistant, type TaskCost } from "../protocol.ts";
+import { parseToAssistant, type FromAssistant, type HeartbeatMessage, type TaskCost } from "../protocol.ts";
+import type { Connectors } from "./connectors.ts";
+import { heartbeat } from "./heartbeat.ts";
 import type { AssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 
 export interface AssistantOptions {
   readonly runtime: AssistantRuntime;
   readonly memory: AssistantMemory;
+  /** The owner's Gmail, Calendar and Drive, read-only. */
+  readonly connectors: Connectors;
   readonly now: () => Date;
   /** Sends a message back to the factory. */
   readonly send: (message: FromAssistant) => void;
@@ -13,15 +17,26 @@ export interface AssistantOptions {
 /**
  * The Assistant inside its own trust zone (ADR-0004). It takes Tasks from the
  * factory, does read-only research on them, remembers them privately and
- * reports back the answer and the Cost. Anything else the factory sends is
- * refused.
+ * reports back the answer and the Cost. On each heartbeat it checks the
+ * owner's connectors for the digest and for anything urgent. Anything else
+ * the factory sends is refused.
  */
-export function createAssistant({ runtime, memory, now, send }: AssistantOptions) {
+export function createAssistant({ runtime, memory, connectors, now, send }: AssistantOptions) {
+  async function onHeartbeat(message: HeartbeatMessage): Promise<void> {
+    try {
+      const outcome = await heartbeat(message, { connectors, memory });
+      send({ type: "HeartbeatReported", heartbeatId: message.heartbeatId, ...outcome });
+    } catch (error) {
+      send({ type: "HeartbeatFailed", heartbeatId: message.heartbeatId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   return {
     /** Handles one message from the factory. Messages cross a process boundary, so nothing about them is trusted. */
     async handle(message: unknown): Promise<void> {
       const task = parseToAssistant(message);
       if (!task) return;
+      if (task.type === "Heartbeat") return onHeartbeat(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;
       const reportCost = (latest: TaskCost) => {

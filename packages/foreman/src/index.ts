@@ -1,6 +1,8 @@
 export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, READY_FOR_AGENT } from "./foreman.ts";
 export type { Foreman, ForemanOptions, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
+export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
+export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./commands.ts";
 export type * from "./costs.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";

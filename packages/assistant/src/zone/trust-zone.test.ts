@@ -35,6 +35,14 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     expect(outside).toEqual([]);
   });
 
+  it("reaches the network itself only through the Google connectors' read-only fetch", () => {
+    const files = readdirSync(ZONE).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
+    const usesFetch = files.filter((name) => /globalThis\.fetch|(?<![\w.#])fetch\s*\(/.test(readFileSync(join(ZONE, name), "utf8")));
+    expect(usesFetch).toEqual(["main.ts"]);
+    expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("fetch: readOnlyFetch(globalThis.fetch as FetchFn)");
+    expect(readFileSync(join(ZONE, "main.ts"), "utf8").match(/globalThis\.fetch/g)).toHaveLength(1);
+  });
+
   it("finds the imports it checks", () => {
     expect(zoneImports().map(({ specifier }) => specifier)).toEqual(
       expect.arrayContaining(["@anthropic-ai/claude-agent-sdk", "node:fs/promises", "./assistant.ts", "../protocol.ts"]),

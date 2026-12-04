@@ -1,4 +1,4 @@
-import type { AssistantReport } from "@software-factory/foreman";
+import type { AssistantHeartbeatReport, AssistantReport } from "@software-factory/foreman";
 import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,6 +49,34 @@ describe("the Assistant's process", () => {
     await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"));
 
     expect(readFileSync(join(dataDir, "memory", "tasks.jsonl"), "utf8")).toContain('"text":"remember me"');
+  });
+
+  it("checks in on a heartbeat with its own connectors, and remembers it privately", async () => {
+    const { instance, dataDir } = assistant();
+    const reports: AssistantHeartbeatReport[] = [];
+
+    await instance.heartbeat(
+      { heartbeatId: "h1", at: "2026-12-04T06:00:00.000Z", digest: true, timeZone: "Asia/Jerusalem" },
+      async (report) => void reports.push(report),
+    );
+
+    // Without Google credentials its connectors find nothing.
+    await vi.waitFor(() =>
+      expect(reports).toEqual([
+        {
+          type: "HeartbeatReported",
+          heartbeatId: "h1",
+          urgent: [],
+          digest: [
+            "Good morning. Your digest for Friday 4 December:",
+            "• Nothing on your calendar today.",
+            "• No unread mail.",
+            "• Nothing changed in Drive since yesterday.",
+          ].join("\n"),
+        },
+      ]),
+    );
+    expect(readFileSync(join(dataDir, "memory", "heartbeats.jsonl"), "utf8")).toContain('"heartbeatId":"h1"');
   });
 
   it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
 import type {
@@ -190,6 +191,8 @@ export interface Foreman {
   settings(): Settings;
   /** The owner's Assistant Tasks, oldest first, with their answers. */
   assistantTasks(): readonly AssistantTaskView[];
+  /** The Assistant's latest digests and urgent notices, oldest first. */
+  assistantNotices(): readonly AssistantNotice[];
 }
 
 export interface ForemanOptions {
@@ -199,6 +202,8 @@ export interface ForemanOptions {
   readonly settings?: SettingsChange;
   /** How many times a Ticket's Reviewers may send its work back to the Implementer before the Ticket fails. Defaults to 3. */
   readonly maxReviewRounds?: number;
+  /** When the Assistant checks the owner's connectors and sends the weekday digest. No heartbeat when not given. */
+  readonly assistantHeartbeat?: AssistantHeartbeatSchedule;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -421,6 +426,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     serially,
     onCost: (task, before) => budget.onAssistantCost(task, before),
   });
+
+  const assistantHeartbeat =
+    options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
+  assistantHeartbeat?.start();
 
   const reviews = createReviews({
     tracker: ports.tracker,
@@ -1368,6 +1377,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     assistantTasks() {
       return assistantTasks.tasks();
+    },
+    assistantNotices() {
+      return assistantHeartbeat?.notices() ?? [];
     },
   };
 }

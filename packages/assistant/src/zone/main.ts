@@ -9,13 +9,18 @@
  * - ASSISTANT_RUNTIME: `agent-sdk` for Claude on the Agent SDK, otherwise canned;
  * - ASSISTANT_ANTHROPIC_API_KEY or ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: its credentials;
  * - ASSISTANT_MODEL (default claude-sonnet-5-5), ASSISTANT_TASK_BUDGET_USD (default 1);
- * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests).
+ * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
+ * - ASSISTANT_GOOGLE_CLIENT_ID, ASSISTANT_GOOGLE_CLIENT_SECRET and
+ *   ASSISTANT_GOOGLE_REFRESH_TOKEN: its own read-only Google access. Without
+ *   them its connectors find nothing.
  */
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
+import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
+import { GoogleConnectors, readOnlyFetch, type FetchFn } from "./google-connectors.ts";
 import { FileAssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 
@@ -26,12 +31,22 @@ if (!dataDir || !process.send) {
   process.exit(1);
 }
 const send = (message: FromAssistant) => process.send!(message);
+const memory = new FileAssistantMemory(join(dataDir, "memory"));
+
+/** The owner's Gmail, Calendar and Drive through the Assistant's own read-only Google token, if it has one. */
+function connectors(): Connectors {
+  const { ASSISTANT_GOOGLE_CLIENT_ID: clientId, ASSISTANT_GOOGLE_CLIENT_SECRET: clientSecret, ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken } = env;
+  if (!clientId || !clientSecret || !refreshToken) return NO_CONNECTORS;
+  return new GoogleConnectors({ credentials: { clientId, clientSecret, refreshToken }, fetch: readOnlyFetch(globalThis.fetch as FetchFn) });
+}
+const google = connectors();
 
 async function runtime(): Promise<AssistantRuntime> {
   if (env.ASSISTANT_RUNTIME !== "agent-sdk") {
     return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0 });
   }
   const { AgentSdkRuntime } = await import("./agent-sdk-runtime.ts");
+  const { assistantTools } = await import("./tools.ts");
   const budget = Number(env.ASSISTANT_TASK_BUDGET_USD);
   return new AgentSdkRuntime({
     dataDir: dataDir!,
@@ -42,13 +57,15 @@ async function runtime(): Promise<AssistantRuntime> {
     model: env.ASSISTANT_MODEL || "claude-sonnet-5-5",
     taskBudgetUsd: Number.isFinite(budget) && budget > 0 ? budget : 1,
     path: env.PATH ?? "/usr/bin:/bin",
+    tools: assistantTools({ connectors: google, memory }),
   });
 }
 
 await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
 const assistant = createAssistant({
   runtime: await runtime(),
-  memory: new FileAssistantMemory(join(dataDir, "memory")),
+  memory,
+  connectors: google,
   now: () => new Date(),
   send,
 });

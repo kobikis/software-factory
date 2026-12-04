@@ -1,3 +1,4 @@
+import type { AssistantNotice } from "./assistant-heartbeat.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
@@ -28,7 +29,17 @@ export type ForemanEvent =
   | SettingsChanged
   | AssistantTaskStarted
   | AssistantTaskFinished
-  | AssistantTaskFailed;
+  | AssistantTaskFailed
+  | AssistantNoticePosted;
+
+/** The Assistant tells the owner something unasked: the morning digest, or urgent news from a heartbeat. */
+export interface AssistantNoticePosted {
+  readonly type: "AssistantNoticePosted";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly notice: AssistantNotice;
+  readonly order?: undefined;
+}
 
 interface AssistantTaskEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */

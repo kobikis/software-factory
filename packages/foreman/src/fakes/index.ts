@@ -1,5 +1,7 @@
 import type {
   AgentRunner,
+  AssistantHeartbeatReport,
+  AssistantHeartbeatRequest,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -813,11 +815,37 @@ export interface FakePorts extends ForemanPorts {
 
 /**
  * The Assistant as a script: each Task waits until the test answers it,
- * fails it or reports its Cost.
+ * fails it or reports its Cost, and each heartbeat until the test reports
+ * what it found.
  */
 export class ScriptedAssistant implements AssistantPort {
   readonly tasks: AssistantTaskRequest[] = [];
+  readonly heartbeats: AssistantHeartbeatRequest[] = [];
   readonly #reporters = new Map<string, (report: AssistantReport) => Promise<void>>();
+  readonly #heartbeatReporters = new Map<string, (report: AssistantHeartbeatReport) => Promise<void>>();
+
+  async heartbeat(request: AssistantHeartbeatRequest, onReport: (report: AssistantHeartbeatReport) => Promise<void>): Promise<void> {
+    this.heartbeats.push(request);
+    this.#heartbeatReporters.set(request.heartbeatId, onReport);
+  }
+  /** Reports what the latest heartbeat (or the given one) found. */
+  reportHeartbeat(found: { digest?: string; urgent?: readonly string[] }, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {
+    return this.#reportHeartbeat({
+      type: "HeartbeatReported",
+      heartbeatId: heartbeatId ?? "",
+      ...(found.digest !== undefined && { digest: found.digest }),
+      urgent: found.urgent ?? [],
+    });
+  }
+  failHeartbeat(reason: string, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {
+    return this.#reportHeartbeat({ type: "HeartbeatFailed", heartbeatId: heartbeatId ?? "", reason });
+  }
+  #reportHeartbeat(report: AssistantHeartbeatReport): Promise<void> {
+    const onReport = this.#heartbeatReporters.get(report.heartbeatId);
+    if (!onReport) throw new Error(`No Assistant heartbeat ${report.heartbeatId}`);
+    this.#heartbeatReporters.delete(report.heartbeatId);
+    return onReport(report);
+  }
 
   async startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void> {
     this.tasks.push(request);

@@ -1,4 +1,10 @@
-import type { AssistantPort, AssistantReport, AssistantTaskRequest } from "@software-factory/foreman";
+import type {
+  AssistantHeartbeatReport,
+  AssistantHeartbeatRequest,
+  AssistantPort,
+  AssistantReport,
+  AssistantTaskRequest,
+} from "@software-factory/foreman";
 import { fork, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -77,6 +83,7 @@ interface Running {
 export class ProcessAssistant implements AssistantPort {
   readonly #options: ProcessAssistantOptions;
   readonly #reporters = new Map<string, (report: AssistantReport) => Promise<void>>();
+  readonly #heartbeatReporters = new Map<string, (report: AssistantHeartbeatReport) => Promise<void>>();
   #running: Running | undefined;
   #stopped = false;
 
@@ -88,6 +95,12 @@ export class ProcessAssistant implements AssistantPort {
     const running = await this.#ensureRunning();
     this.#reporters.set(request.taskId, onReport);
     running.child.send({ type: "StartTask", taskId: request.taskId, text: request.text });
+  }
+
+  async heartbeat(request: AssistantHeartbeatRequest, onReport: (report: AssistantHeartbeatReport) => Promise<void>): Promise<void> {
+    const running = await this.#ensureRunning();
+    this.#heartbeatReporters.set(request.heartbeatId, onReport);
+    running.child.send({ type: "Heartbeat", ...request });
   }
 
   /** The running process's id and working folder, if it is running. */
@@ -136,6 +149,12 @@ export class ProcessAssistant implements AssistantPort {
         markReady(running.info);
         return;
       }
+      if (message.type === "HeartbeatReported" || message.type === "HeartbeatFailed") {
+        const onHeartbeat = this.#heartbeatReporters.get(message.heartbeatId);
+        this.#heartbeatReporters.delete(message.heartbeatId);
+        onHeartbeat?.(message).catch((error: unknown) => console.error("The factory failed to take an Assistant heartbeat", error));
+        return;
+      }
       const onReport = this.#reporters.get(message.taskId);
       if (!onReport) return;
       if (message.type !== "CostReported") this.#reporters.delete(message.taskId);
@@ -148,6 +167,11 @@ export class ProcessAssistant implements AssistantPort {
       this.#reporters.clear();
       for (const [taskId, onReport] of orphans) {
         onReport({ type: "Failed", taskId, reason: "The Assistant's process stopped." }).catch(() => {});
+      }
+      const heartbeats = [...this.#heartbeatReporters];
+      this.#heartbeatReporters.clear();
+      for (const [heartbeatId, onReport] of heartbeats) {
+        onReport({ type: "HeartbeatFailed", heartbeatId, reason: "The Assistant's process stopped." }).catch(() => {});
       }
     });
     child.on("error", (error) => markFailed(error));
