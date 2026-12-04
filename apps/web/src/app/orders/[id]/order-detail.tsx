@@ -1,0 +1,143 @@
+"use client";
+
+import type { ConversationMessage, OrderView, Surface } from "@software-factory/foreman";
+import { useState, type FormEvent } from "react";
+import { sendCommand } from "../../send-command";
+import { useForemanOrders } from "../../use-foreman-orders";
+
+const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
+
+/** One Order: its phase, its conversation, and what the owner can do now. */
+export function OrderDetail({ orderId }: { orderId: string }) {
+  const { orders, status } = useForemanOrders();
+  const order = orders.find((candidate) => candidate.id === orderId);
+
+  if (!order) {
+    return <p className="status">{status === "Live" ? "There is no such Order." : "Loading…"}</p>;
+  }
+  const open = order.phase !== "Abandoned" && order.phase !== "Closed";
+
+  return (
+    <article className="order-detail">
+      <h1>{order.request}</h1>
+      <p className="order-meta">
+        <span className="phase" data-testid="order-phase">
+          {order.phase}
+        </span>
+        <span>{order.targetRepo}</span>
+        <span className="status">{status}</span>
+      </p>
+      <h2 id="conversation-heading">Conversation</h2>
+      {order.conversation.length === 0 ? (
+        <p className="status">Nothing said yet.</p>
+      ) : (
+        <ol className="conversation" aria-label="Conversation">
+          {order.conversation.map((message) => (
+            <Message key={message.id} message={message} />
+          ))}
+        </ol>
+      )}
+      {open && order.awaitingAnswer && <AnswerForm orderId={order.id} />}
+      {open && !order.awaitingAnswer && <p className="status">{working(order)}</p>}
+      {open && <AbandonButton orderId={order.id} />}
+    </article>
+  );
+}
+
+function working(order: OrderView): string {
+  return order.runs.some((run) => run.status === "Running") ? "The PM is working…" : "Nothing is waiting on you.";
+}
+
+function Message({ message }: { message: ConversationMessage }) {
+  return (
+    <li className={`message message-${message.author.toLowerCase()}`}>
+      <span className="message-meta">
+        <strong data-testid="author">{message.author}</strong>
+        {message.from && message.author === "Owner" && <span> · via {SURFACE_LABELS[message.from]}</span>}
+        <time dateTime={message.at}> · {new Date(message.at).toLocaleString()}</time>
+      </span>
+      {message.round && <strong className="round-title">Grilling round {message.round.number}</strong>}
+      {message.text && <p>{message.text}</p>}
+      {message.round && (
+        <div className="questions">
+          {message.round.questions.map((question) => (
+            <div key={question.number} className="question">
+              <p>
+                <strong>{question.number}.</strong> {question.question}
+              </p>
+              {question.recommendedAnswer !== undefined && (
+                <p className="recommended">Recommended: {question.recommendedAnswer}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function AnswerForm({ orderId }: { orderId: string }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSending(true);
+    setError(null);
+    const result = await sendCommand({ type: "Answer", orderId, text, from: "ui" });
+    if (result.ok) setText("");
+    else setError(result.error);
+    setSending(false);
+  }
+
+  return (
+    <form onSubmit={submit} aria-label="Answer the PM">
+      <label>
+        Your answer
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={3}
+          placeholder="e.g. 1 yes, 2 no"
+        />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <button type="submit" disabled={sending}>
+        Send answer
+      </button>
+    </form>
+  );
+}
+
+function AbandonButton({ orderId }: { orderId: string }) {
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function abandon() {
+    const result = await sendCommand({ type: "AbandonOrder", orderId, from: "ui" });
+    if (!result.ok) setError(result.error);
+    setConfirming(false);
+  }
+
+  return (
+    <div className="abandon">
+      {confirming ? (
+        <>
+          <span>Stop this Order and its Runs for good?</span>
+          <button type="button" className="danger" onClick={abandon}>
+            Yes, abandon it
+          </button>
+          <button type="button" className="secondary" onClick={() => setConfirming(false)}>
+            Keep it
+          </button>
+        </>
+      ) : (
+        <button type="button" className="secondary" onClick={() => setConfirming(true)}>
+          Abandon Order
+        </button>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
+}

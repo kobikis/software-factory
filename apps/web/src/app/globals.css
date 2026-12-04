@@ -135,3 +135,69 @@ button:disabled {
   font-weight: 600;
   color: var(--accent);
 }
+
+a {
+  color: var(--accent);
+}
+
+.order-detail h2 {
+  font-size: 16px;
+  margin: 24px 0 8px;
+}
+
+.conversation {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.message {
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 4px;
+}
+
+.message-owner {
+  border-left: 3px solid var(--accent);
+}
+
+.message p {
+  margin: 0;
+}
+
+.message-meta,
+.recommended {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.questions {
+  display: grid;
+  gap: 8px;
+}
+
+.recommended {
+  padding-left: 20px;
+}
+
+.abandon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+button.danger {
+  background: var(--danger);
+}

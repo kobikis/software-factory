@@ -55,7 +55,7 @@ test("an Order started by mentioning the factory in Slack appears on the UI boar
     event_ts: ts,
   });
 
-  await expect(orderCard(page, request)).toContainText("Intake");
+  await expect(orderCard(page, request)).toContainText("Grilling");
   await expect(orderCard(page, request)).toContainText("kobikis/example-app");
   await expect
     .poll(async () => (await fakeSlack(api)).messages.filter((message) => message.text.includes(request)))
@@ -70,7 +70,7 @@ test("the same Order is started in the UI and followed from its Slack thread", a
   await page.getByLabel("Request").fill(request);
   await page.getByLabel("Target Repo").fill("kobikis/example-app");
   await page.getByRole("button", { name: "Start Order" }).click();
-  await expect(orderCard(page, request)).toContainText("Intake");
+  await expect(orderCard(page, request)).toContainText("Grilling");
 
   // Slack side: the Order has its own thread in the factory channel.
   let thread: PostedMessage | undefined;
@@ -98,6 +98,6 @@ test("the same Order is started in the UI and followed from its Slack thread", a
 
   const { messages } = await fakeSlack(api);
   const summary = messages.find((message) => message.threadTs === thread?.ts && message.text.startsWith("*Open Orders*"));
-  expect(summary?.text).toMatch(new RegExp(`\\*Intake\\* \\(\\d+\\)[^*]*${request}`));
+  expect(summary?.text).toMatch(new RegExp(`\\*Grilling\\* \\(\\d+\\)[^*]*${request}`));
   expect(summary?.text).toContain("*Inbox:* 0 items waiting on you");
 });

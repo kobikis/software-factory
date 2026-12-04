@@ -19,10 +19,10 @@ test("an Order started in the UI appears on the Orders board without a reload", 
   await page.getByRole("button", { name: "Start Order" }).click();
 
   await expect(orderCard(page, request)).toContainText("kobikis/example-app");
-  await expect(orderCard(page, request)).toContainText("Intake");
+  await expect(orderCard(page, request)).toContainText("Grilling");
   expect(await page.evaluate(() => "notReloaded" in window)).toBe(true);
   // A tab that was already open sees it too, without navigating.
-  await expect(orderCard(watcher, request)).toContainText("Intake");
+  await expect(orderCard(watcher, request)).toContainText("Grilling");
 });
 
 test("an Order started earlier is on the board when the page opens", async ({ page, browser }) => {
@@ -36,7 +36,7 @@ test("an Order started earlier is on the board when the page opens", async ({ pa
 
   await page.goto("/");
 
-  await expect(orderCard(page, request)).toContainText("Intake");
+  await expect(orderCard(page, request)).toContainText("Grilling");
 });
 
 test("the Foreman's reason is shown when it refuses to start an Order", async ({ page }) => {

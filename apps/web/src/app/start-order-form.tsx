@@ -1,7 +1,7 @@
 "use client";
 
-import type { CommandResult, StartOrder } from "@software-factory/foreman";
 import { useState, type FormEvent } from "react";
+import { sendCommand } from "./send-command";
 
 /**
  * Sends a StartOrder command and shows the Foreman's answer. The new Order
@@ -17,25 +17,14 @@ export function StartOrderForm() {
     event.preventDefault();
     setSending(true);
     setError(null);
-    const command: StartOrder = { type: "StartOrder", request, targetRepo };
-    try {
-      const response = await fetch("/api/commands", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(command),
-      });
-      const result = (await response.json()) as CommandResult;
-      if (result.ok) {
-        setRequest("");
-        setTargetRepo("");
-      } else {
-        setError(result.error);
-      }
-    } catch {
-      setError("Couldn't reach the Foreman.");
-    } finally {
-      setSending(false);
+    const result = await sendCommand({ type: "StartOrder", request, targetRepo });
+    if (result.ok) {
+      setRequest("");
+      setTargetRepo("");
+    } else {
+      setError(result.error);
     }
+    setSending(false);
   }
 
   return (

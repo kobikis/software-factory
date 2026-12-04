@@ -1,31 +1,11 @@
 "use client";
 
-import type { ForemanEvent, OrderView } from "@software-factory/foreman";
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useForemanOrders } from "./use-foreman-orders";
 
-type ConnectionStatus = "Connecting…" | "Live" | "Reconnecting…";
-
-/**
- * Renders the Orders the Foreman reports. It holds no rules: it shows the
- * snapshot it is sent and replaces an Order whenever an event carries one.
- */
+/** Renders the Orders the Foreman reports, newest first, each linking to its detail. */
 export function OrdersBoard() {
-  const [orders, setOrders] = useState<readonly OrderView[]>([]);
-  const [status, setStatus] = useState<ConnectionStatus>("Connecting…");
-
-  useEffect(() => {
-    const source = new EventSource("/api/events");
-    source.addEventListener("snapshot", (message) => {
-      setOrders((JSON.parse(message.data) as { orders: OrderView[] }).orders);
-      setStatus("Live");
-    });
-    source.onmessage = (message) => {
-      const event = JSON.parse(message.data) as ForemanEvent;
-      setOrders((current) => upsert(current, event.order));
-    };
-    source.onerror = () => setStatus("Reconnecting…");
-    return () => source.close();
-  }, []);
+  const { orders, status } = useForemanOrders();
 
   return (
     <section aria-labelledby="orders-heading">
@@ -41,7 +21,7 @@ export function OrdersBoard() {
         <ul className="board">
           {[...orders].reverse().map((order) => (
             <li key={order.id} className="order">
-              <span>{order.request}</span>
+              <Link href={`/orders/${order.id}`}>{order.request}</Link>
               <span className="order-meta">
                 <span className="phase">{order.phase}</span>
                 <span>{order.targetRepo}</span>
@@ -53,9 +33,4 @@ export function OrdersBoard() {
       )}
     </section>
   );
-}
-
-function upsert(orders: readonly OrderView[], order: OrderView): readonly OrderView[] {
-  const index = orders.findIndex((existing) => existing.id === order.id);
-  return index === -1 ? [...orders, order] : orders.with(index, order);
 }
