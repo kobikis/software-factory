@@ -25,6 +25,11 @@ describe("where the selection goes when its item leaves the list", () => {
     expect(neighbourOf(["a", "b", "c"], ["a"], "b")).toBe("a");
   });
 
+  it("looks back first when moving up (K)", () => {
+    expect(neighbourOf(["a", "b", "c"], ["a", "c"], "b", -1)).toBe("a");
+    expect(neighbourOf(["a", "b", "c"], ["b", "c"], "a", -1)).toBe("b");
+  });
+
   it("skips followers that left too, and is none when the list is empty", () => {
     expect(neighbourOf(["a", "b", "c", "d"], ["a", "d"], "b")).toBe("d");
     expect(neighbourOf(["a"], [], "a")).toBeUndefined();

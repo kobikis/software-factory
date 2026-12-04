@@ -13,6 +13,7 @@ import {
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
+import { Markdown } from "@/components/markdown";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../inbox-words";
 import { Delivered } from "./delivered-branch";
@@ -82,6 +83,15 @@ export function ItemDetail({
   );
 }
 
+/** A spec's links open in a new tab, so the Inbox stays where it is. */
+function externalLink(href: string, content: ReactNode): ReactNode {
+  return (
+    <a href={href} target="_blank" rel="noreferrer" className="text-link">
+      {content}
+    </a>
+  );
+}
+
 /** A card holding an item's text: a spec, a Brain change, a proposed message. */
 function TextCard({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
@@ -118,7 +128,9 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             </a>
             : {item.spec.title}
           </Para>
-          <TextCard>{item.spec.body}</TextCard>
+          <div className="max-h-[560px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
+            <Markdown source={item.spec.body} renderLink={externalLink} />
+          </div>
         </>
       );
     case "Question":

@@ -11,6 +11,9 @@ import {
 } from "@software-factory/foreman/client";
 import { useId, useImperativeHandle, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
 
@@ -23,9 +26,6 @@ export interface ItemControlsHandle {
   /** Focuses the answer box (E). */
   answer(): void;
 }
-
-export const FIELD_CLASS =
-  "w-full rounded-lg border border-input bg-background px-3 py-2.5 text-base text-foreground placeholder:text-muted-foreground";
 
 /**
  * The selected item's controls, as INBOX_RESOLUTION says for its kind: an
@@ -108,7 +108,7 @@ function AnswerForm({ itemId, onResolved, ref }: { itemId: string; onResolved: (
 
   return (
     <form onSubmit={submit} aria-label="Answer the Question" className="flex flex-col gap-3">
-      <textarea
+      <Textarea
         ref={box}
         aria-label="Your answer"
         aria-keyshortcuts="E"
@@ -118,7 +118,7 @@ function AnswerForm({ itemId, onResolved, ref }: { itemId: string; onResolved: (
         onKeyDown={submitOnModEnter}
         rows={3}
         required
-        className={cn(FIELD_CLASS, "resize-y")}
+        className="resize-y"
       />
       <ErrorLine error={error} />
       <div className="flex gap-2.5">
@@ -173,20 +173,20 @@ function Decision({ item, onResolved, ref }: { item: DecisionItem; onResolved: (
             approve();
           }}
         >
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          <Label>
             Request
-            <textarea value={request} onChange={(event) => setRequest(event.target.value)} rows={3} required className={cn(FIELD_CLASS, "resize-y")} />
-          </label>
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <Textarea value={request} onChange={(event) => setRequest(event.target.value)} rows={3} required className="resize-y" />
+          </Label>
+          <Label>
             Target Repo
-            <input
+            <Input
               value={targetRepo}
               onChange={(event) => setTargetRepo(event.target.value)}
               placeholder="owner/name or ~/path/to/repo"
               required
-              className={cn(FIELD_CLASS, "font-mono text-sm")}
+              className="font-mono"
             />
-          </label>
+          </Label>
         </form>
       )}
       {rejecting ? (
@@ -237,9 +237,9 @@ function RejectForm({
 
   return (
     <form onSubmit={submit} aria-label={`${label} with a comment`} className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-4">
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+      <Label>
         {rejectionPrompt(item.kind)}
-        <textarea
+        <Textarea
           // R opens this box to be typed in straight away.
           autoFocus
           value={comment}
@@ -250,9 +250,9 @@ function RejectForm({
           }}
           rows={3}
           required
-          className={cn(FIELD_CLASS, "resize-y")}
+          className="resize-y"
         />
-      </label>
+      </Label>
       {item.kind === "MergeGate" && (
         <fieldset aria-labelledby={legend} className="m-0 flex flex-col gap-1.5 border-0 p-0">
           <legend id={legend} className="mb-1 p-0 text-xs text-muted-foreground">

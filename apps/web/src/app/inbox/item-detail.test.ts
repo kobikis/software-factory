@@ -26,7 +26,7 @@ const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cac
 const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", { item: InboxItem; shows: string[]; controls: string[] }>> = {
   SpecGate: {
     item: { ...base, id: "i1", kind: "SpecGate", title: "Approve the spec: Dark mode", spec: { ticketId: "7", url: "https://example.com/7", title: "Dark mode", body: "## Acceptance criteria" } },
-    shows: ["Spec (Ticket #7)", "## Acceptance criteria"],
+    shows: ["Spec (Ticket #7)", "Acceptance criteria"],
     controls: ["Approve", "Reject…"],
   },
   Question: {

@@ -11,10 +11,15 @@ export function step(ids: readonly string[], current: string | undefined, by: 1 
   return ids[Math.min(ids.length - 1, Math.max(0, index + by))];
 }
 
-/** Where the selection goes when `gone` left the list `before`: the next item still listed in `after`, or else the nearest one before it. */
-export function neighbourOf(before: readonly string[], after: readonly string[], gone: string): string | undefined {
+/**
+ * Where the selection goes when `gone` left the list `before`: the nearest
+ * item still listed in `after` in the direction of travel (after it, or
+ * before it for K), or else the nearest the other way.
+ */
+export function neighbourOf(before: readonly string[], after: readonly string[], gone: string, by: 1 | -1 = 1): string | undefined {
   const index = before.indexOf(gone);
   const remaining = new Set(after);
   const following = before.slice(index + 1).find((id) => remaining.has(id));
-  return following ?? before.slice(0, Math.max(0, index)).findLast((id) => remaining.has(id)) ?? after[0];
+  const preceding = before.slice(0, Math.max(0, index)).findLast((id) => remaining.has(id));
+  return (by === 1 ? (following ?? preceding) : (preceding ?? following)) ?? after[0];
 }

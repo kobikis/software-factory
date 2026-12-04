@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { openInboxItem } from "./inbox";
 
 // The server runs the real Slack Surface and Bolt App on a fake Slack
 // (FACTORY_FAKE_SLACK=1): /api/fake-slack delivers Slack payloads and lists
@@ -104,7 +105,7 @@ test("a brand-new Local repo's Onboarding shows in Slack as a Delivered branch, 
   expect(blocks).toContain('"text":"Done"');
 
   await page.goto("/inbox");
-  const card = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
+  const card = await openInboxItem(page, request);
   await expect(card.getByTestId("merge-command")).toHaveText("git merge factory/onboarding");
   await card.getByRole("button", { name: "Done" }).click();
 

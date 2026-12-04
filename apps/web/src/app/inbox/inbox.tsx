@@ -58,9 +58,9 @@ export function Inbox() {
     list.current?.querySelector("[aria-current='true']")?.scrollIntoView({ block: "nearest" });
   }, [selectedId]);
 
-  /** The item after the selected one, once the selected one has left the list. */
-  function following(gone: string): string | undefined {
-    return neighbourOf(listWithSelected.current, latestIds.current.filter((id) => id !== gone), gone);
+  /** The item after the selected one (or before it, for K), once the selected one has left the list. */
+  function following(gone: string, by: 1 | -1 = 1): string | undefined {
+    return neighbourOf(listWithSelected.current, latestIds.current.filter((id) => id !== gone), gone, by);
   }
 
   function onResolved(itemId: string) {
@@ -71,9 +71,11 @@ export function Inbox() {
     const listed = selectedId !== undefined && ids.includes(selectedId);
     switch (action) {
       case "next":
-      case "previous":
-        if (!listed && selectedId !== undefined && listWithSelected.current.includes(selectedId)) return selectItem(following(selectedId), "replace");
-        return selectItem(step(ids, selectedId, action === "next" ? 1 : -1), "replace");
+      case "previous": {
+        const by = action === "next" ? 1 : -1;
+        if (!listed && selectedId !== undefined && listWithSelected.current.includes(selectedId)) return selectItem(following(selectedId, by), "replace");
+        return selectItem(step(ids, selectedId, by), "replace");
+      }
       case "openDetail":
         if (selectedId === undefined) return;
         if (param === undefined) selectItem(selectedId, "push");

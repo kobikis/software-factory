@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { openInboxItem } from "./inbox";
 
 // The server's agents are canned: the PM grills for two rounds, writes a canned
 // spec and cuts four canned Tickets (a diamond: one, then two, then one), and
@@ -40,12 +41,7 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   // Approve in the Inbox in another tab; the Order detail stays open and updates by itself.
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
-  await inbox
-    .getByRole("list", { name: "Inbox items" })
-    .getByRole("listitem")
-    .filter({ hasText: request })
-    .getByRole("button", { name: "Approve" })
-    .click();
+  await (await openInboxItem(inbox, request)).getByRole("button", { name: "Approve" }).click();
 
   // The Ticket graph: waves left to right, each Ticket with its Roles, blockers and state.
   await expect(page.getByRole("heading", { name: "Tickets" })).toBeVisible();
@@ -66,7 +62,7 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
 
   // The canned Implementer of "Saved settings" asks a Question; answer it in the Inbox and the build goes on.
   await expect(ticket(page, "Saved settings").getByTestId("ticket-state")).toHaveText("NeedsInfo", { timeout: 10_000 });
-  const question = inbox.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
+  const question = await openInboxItem(inbox, request, { kind: "Question" });
   await question.getByLabel("Your answer").fill("Local storage.");
   await question.getByRole("button", { name: "Send answer" }).click();
 

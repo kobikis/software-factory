@@ -38,6 +38,11 @@ describe("the Inbox's keys", () => {
     expect(inboxKeyAction(press("a", { repeat: true }))).toBeUndefined();
   });
 
+  it("ignores every key while a dialog is open, such as New Order or the command menu", () => {
+    expect(inboxKeyAction(press("a", { dialogOpen: true }))).toBeUndefined();
+    expect(inboxKeyAction(press("j", { dialogOpen: true }))).toBeUndefined();
+  });
+
   it("ignores other keys", () => {
     expect(inboxKeyAction(press("x"))).toBeUndefined();
   });

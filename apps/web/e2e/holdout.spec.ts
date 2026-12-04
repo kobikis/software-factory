@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { openInboxItem } from "./inbox";
 
 // The server's agents are canned: the PM grills for two rounds and ends with
 // three Holdout Scenarios, writes the canned spec and cuts four canned Tickets
@@ -17,9 +18,6 @@ async function startOrderInUi(page: Page, request: string) {
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
 }
 
-function inboxCard(page: Page, request: string) {
-  return page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-}
 
 test("the Order detail shows the Holdout pass rate and the Verifier's evidence, and keeps the scenarios in the Brain", async ({
   page,
@@ -42,9 +40,10 @@ test("the Order detail shows the Holdout pass rate and the Verifier's evidence, 
 
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
-  await inboxCard(inbox, request).getByRole("button", { name: "Approve" }).click();
-  await inboxCard(inbox, request).getByLabel("Your answer").fill("Local storage.", { timeout: 15_000 });
-  await inboxCard(inbox, request).getByRole("button", { name: "Send answer" }).click();
+  await (await openInboxItem(inbox, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
+  const question = await openInboxItem(inbox, request, { kind: "Question", timeout: 15_000 });
+  await question.getByLabel("Your answer").fill("Local storage.");
+  await question.getByRole("button", { name: "Send answer" }).click();
 
   // Verifying: the canned Verifier passes all three, and the Order moves on to the merge Gate.
   await expect(page.getByTestId("order-phase")).toHaveText("MergeGate", { timeout: 20_000 });

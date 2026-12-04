@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { inboxRows, openInboxItem } from "./inbox";
 
 // The server's FACTORY_LOCAL_REPOS_ROOT is a temp folder holding one git repo,
 // `turncall`, whose origin is git@github.com:kobikis/turncall-e2e.git
@@ -66,14 +67,13 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   // Onboarding is delivered as factory/onboarding: the item shows the diff and the merge command, and Done closes it.
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
-  const items = inbox.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-  const onboarding = items.filter({ hasText: "Merge the Onboarding of local/fresh (branch factory/onboarding)" });
-  await expect(onboarding.getByTestId("merge-command")).toHaveText("git merge factory/onboarding", { timeout: 15_000 });
+  const onboarding = await openInboxItem(inbox, "Merge the Onboarding of local/fresh (branch factory/onboarding)", { timeout: 15_000 });
+  await expect(onboarding.getByTestId("merge-command")).toHaveText("git merge factory/onboarding");
   await expect(onboarding.getByTestId("delivered-stat")).toContainText("docs/agents/run-recipe.md");
   // The owner's folder, as its real path (temp folders sit behind a symlink on macOS).
   await expect(onboarding).toContainText(/is in \/\S*\/code\/fresh\. Merge it there/);
   await onboarding.getByRole("button", { name: "Done" }).click();
-  await expect(onboarding).toHaveCount(0);
+  await expect(inboxRows(inbox, "Merge the Onboarding of local/fresh (branch factory/onboarding)")).toHaveCount(0);
 
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
   await page.getByRole("button", { name: "Send answer" }).click();
@@ -82,7 +82,7 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   await page.getByRole("button", { name: "Send answer" }).click();
   await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
 
-  await items.getByRole("button", { name: "Approve" }).click();
+  await (await openInboxItem(inbox, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
 
   // The Tickets show as any Tracker's do, and each is a Markdown file in the factory's data folder.
   await expect(page.getByRole("heading", { name: "Tickets" })).toBeVisible();
@@ -91,8 +91,9 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   await expect.poll(async () => (await readdir(issues).catch(() => [])).length).toBeGreaterThanOrEqual(5);
 
   // The canned Implementer of "Saved settings" asks a Question; answer it and the build goes on to the merge Gate.
-  await items.getByLabel("Your answer").fill("Local storage.", { timeout: 20_000 });
-  await items.getByRole("button", { name: "Send answer" }).click();
+  const question = await openInboxItem(inbox, request, { kind: "Question", timeout: 20_000 });
+  await question.getByLabel("Your answer").fill("Local storage.");
+  await question.getByRole("button", { name: "Send answer" }).click();
   await expect(page.getByTestId("order-phase")).toHaveText("MergeGate", { timeout: 45_000 });
 
   // The Integration Branch is delivered as factory/order-<id>, which the owner merges and then marks Done.
@@ -100,11 +101,16 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   const branch = `factory/order-${orderId.slice(0, 8)}`;
   await expect(page.getByTestId("merge-pr")).toContainText(`Branch ${branch} holds the Integration Branch, to merge into main.`);
   await expect(page.getByTestId("merge-pr")).toContainText(`git merge ${branch}`);
-  const gate = items.filter({ hasText: "Merge Gate" });
+  const gate = await openInboxItem(inbox, request, { kind: "Merge Gate" });
   await expect(gate.getByTestId("merge-command")).toHaveText(`git merge ${branch}`);
+  // Copy puts the exact merge command on the clipboard.
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await gate.getByRole("button", { name: "Copy the git merge command" }).click();
+  expect(await inbox.evaluate(() => navigator.clipboard.readText())).toBe(`git merge ${branch}`);
   await expect(gate.getByTestId("delivered-stat")).toContainText("tickets/");
   // Its one Check is the Run Recipe's Test command, run on the Integration Branch; Done waits for it to pass.
-  await expect(gate.getByTestId("checks")).toContainText("local tests: passed");
+  await expect(gate.getByTestId("checks")).toContainText("local tests");
+  await expect(gate.getByTestId("check-state")).toHaveText("passed");
   await expect(gate.getByTestId("check-output")).toContainText("12 passed");
   await expect(page.getByTestId("checks")).toContainText("local tests: passed");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("pass on the Integration Branch.");

@@ -23,10 +23,17 @@ export function selectedItem(page: Page): Locator {
  */
 export async function openInboxItem(page: Page, text: string, { kind, timeout }: { kind?: string; timeout?: number } = {}): Promise<Locator> {
   const link = inboxRows(page, text, kind).getByRole("link");
-  const href = await link.getAttribute("href", { ...(timeout !== undefined && { timeout }) });
-  await link.click();
-  // The list itself hides at phone width once an item is selected, so wait on the URL.
-  await expect(page).toHaveURL((url) => `${url.pathname}${url.search}` === href);
+  await link.click({ ...(timeout !== undefined && { timeout }) });
+  // Wait until the page has drawn the selection (the row is marked current, and the detail beside it is that
+  // item's), not just until the URL changed: until then the detail may still be the previous item's. The list
+  // itself hides at phone width once an item is selected, so look for the row among hidden elements too.
+  const shown = page
+    .getByRole("list", { name: "Inbox items", includeHidden: true })
+    .getByRole("listitem", { includeHidden: true })
+    .filter({ hasText: text })
+    .filter({ hasText: kind ?? "" })
+    .getByRole("link", { includeHidden: true });
+  await expect(shown).toHaveAttribute("aria-current", "true");
   return selectedItem(page);
 }
 

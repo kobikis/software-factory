@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { inboxRows, openInboxItem } from "./inbox";
 
 // Agents search the Brain through its MCP server at /api/mcp. The canned PM
 // grills two rounds and writes the canned spec; approving it writes the Dossier.
@@ -19,9 +20,8 @@ async function orderWithDossier(page: Page, request: string) {
   await page.getByRole("button", { name: "Send answer" }).click();
   await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
   await page.goto("/inbox");
-  const card = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-  await card.getByRole("button", { name: "Approve" }).click();
-  await expect(card).toHaveCount(0);
+  await (await openInboxItem(page, request)).getByRole("button", { name: "Approve" }).click();
+  await expect(inboxRows(page, request)).toHaveCount(0);
 }
 
 async function mcp(request: APIRequestContext, method: string, params?: unknown) {
