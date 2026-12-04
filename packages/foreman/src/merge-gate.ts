@@ -1,7 +1,8 @@
 import type { ForemanContext } from "./context.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
-import { isDelivered, orderDeliveredBranch, pullRequestName } from "./delivered-branches.ts";
+import { isDelivered, pullRequestName } from "./delivered-branches.ts";
+import { localTestsBranch, orderDeliveredBranch } from "./branches.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import { readTestCommand } from "./finish-checks.ts";
 import { MERGE_GATE_RETURNS, type DeliveryRefusedItem, type InboxItem, type MergeGateItem } from "./inbox.ts";
@@ -223,7 +224,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     const ended = (result: TestRunResult) => localTestsEnded(orderId, generation, test, result);
     try {
       await ports.agentRunner.runTests(
-        { orderId, targetRepo: order.targetRepo, branch: order.integrationBranch!, test },
+        { orderId, targetRepo: order.targetRepo, branch: order.integrationBranch!, testBranch: localTestsBranch(orderId), test },
         (result) => deps.serially(() => ended(result)),
       );
     } catch (error) {

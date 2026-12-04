@@ -38,7 +38,8 @@ import {
   type QuestionItem,
   type SeamCheckItem,
 } from "./inbox.ts";
-import { integrationBranchOf, landTicketRun } from "./integration.ts";
+import { landTicketRun } from "./integration.ts";
+import { integrationBranchOf } from "./branches.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
 import { createRetro } from "./retro.ts";

@@ -1,7 +1,8 @@
 import type { ForemanContext } from "./context.ts";
 import { FINISH_CHECK_HOOK, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS, FINISH_CHECK_SETTINGS_PATH } from "./finish-check-hook.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
-import { deliveredText, isDelivered, ONBOARDING_DELIVERED_BRANCH, pullRequestName } from "./delivered-branches.ts";
+import { deliveredText, isDelivered, pullRequestName } from "./delivered-branches.ts";
+import { ONBOARDING_DELIVERED_BRANCH } from "./branches.ts";
 import type { InboxResolution, OnboardingItem } from "./inbox.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import type { OrderView, Surface } from "./orders.ts";

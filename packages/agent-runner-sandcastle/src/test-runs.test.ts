@@ -8,6 +8,7 @@ const REQUEST: TestRunRequest = {
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   targetRepo: "local/tools/offline",
   branch: "factory/order-0c9e4f7a/integration",
+  testBranch: "factory/order-0c9e4f7a/local-tests-5e6f7a8b",
   test: { command: "npm ci && npm test", timeoutSeconds: 600 },
 };
 
@@ -39,7 +40,7 @@ describe("the runner's test runs", () => {
       command: "npm ci && npm test",
       timeoutSeconds: 600,
     });
-    expect(command.branch).toMatch(/^factory\/order-0c9e4f7a\/local-tests-[0-9a-f]{8}$/);
+    expect(command.branch).toBe("factory/order-0c9e4f7a/local-tests-5e6f7a8b");
     expect(Object.keys(command).sort()).toEqual(["baseBranch", "branch", "command", "targetRepo", "timeoutSeconds"]);
     expect(sandbox.invocations).toEqual([]);
   });

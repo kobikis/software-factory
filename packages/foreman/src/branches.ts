@@ -1,0 +1,62 @@
+import { randomUUID } from "node:crypto";
+import type { RunRequest } from "./ports/index.ts";
+
+/**
+ * Every branch name the factory makes, in one place. An Order's branches sit
+ * under `factory/order-<first 8 of its id>/` in the factory's clone; a Local
+ * repo's Delivered branches are one level under `factory/` in the owner's
+ * folder, so no two of them clash as git refs.
+ */
+
+/** The prefix of every branch of the Order. */
+function orderPrefix(orderId: string): string {
+  return `factory/order-${orderId.slice(0, 8)}`;
+}
+
+/** The Order's Integration Branch. It sits beside its Runs' branches, and is never the default branch. */
+export function integrationBranchOf(orderId: string): string {
+  return `${orderPrefix(orderId)}/integration`;
+}
+
+/**
+ * The branch a Run works on. A Ticket's Implementer Runs share the Ticket's
+ * branch so a retry or another review pass continues its work. A read-only
+ * Reviewer Run gets a throwaway branch of its own beside it, cut from the
+ * work it reviews, so it never shares the Implementer's worktree. Any other
+ * Run gets one of its own, named for its role.
+ */
+export function runBranch(request: Pick<RunRequest, "orderId" | "ticketId" | "readOnly" | "role">, runId: string): string {
+  const order = orderPrefix(request.orderId);
+  if (request.ticketId !== undefined && request.readOnly === true) {
+    return `${order}/ticket-${request.ticketId}-review-${request.role}-${runId.slice(0, 8)}`;
+  }
+  return request.ticketId !== undefined ? `${order}/ticket-${request.ticketId}` : `${order}/${request.role}-${runId.slice(0, 8)}`;
+}
+
+/** A throwaway branch a merge Gate's local tests run on, cut from the Integration Branch; a new one each run. */
+export function localTestsBranch(orderId: string): string {
+  return `${orderPrefix(orderId)}/local-tests-${randomUUID().slice(0, 8)}`;
+}
+
+/** The branch an approved repo lesson (a Brain change) is committed on. */
+export function lessonBranch(orderId: string, itemId: string): string {
+  return `${orderPrefix(orderId)}/lesson-${itemId.slice(0, 8)}`;
+}
+
+/** The Delivered branch a Local repo's Onboarding is delivered as. */
+export const ONBOARDING_DELIVERED_BRANCH = "factory/onboarding";
+
+/** The Delivered branch an Order's Integration Branch is delivered as at its merge Gate. */
+export function orderDeliveredBranch(orderId: string): string {
+  return orderPrefix(orderId);
+}
+
+/** The Delivered branch an approved repo lesson is delivered as. */
+export function lessonDeliveredBranch(itemId: string): string {
+  return `factory/lesson-${itemId.slice(0, 8)}`;
+}
+
+/** The Delivered branch for a branch with no name asked for: its own, with its slashes under `factory/` made dashes. */
+export function deliveredBranchFor(branch: string): string {
+  return `factory/${branch.replace(/^factory\//, "").replaceAll("/", "-")}`;
+}

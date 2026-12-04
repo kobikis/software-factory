@@ -70,6 +70,8 @@ export interface TestRunRequest {
   readonly targetRepo: string;
   /** The branch whose tip is tested, e.g. the Order's Integration Branch. */
   readonly branch: string;
+  /** The throwaway branch the tests run on, cut from `branch` and removed after: a new name each run. */
+  readonly testBranch: string;
   /** The test command and its time limit, from the Run Recipe on the default branch. */
   readonly test: FinishCheckRequest;
 }

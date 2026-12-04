@@ -1,14 +1,6 @@
 import type { OrderView, TicketView } from "./orders.ts";
 import type { CommitSummary, Repo } from "./ports/index.ts";
 
-/**
- * The Order's Integration Branch. It sits beside its Runs' branches
- * (`factory/order-<id>/ticket-<n>`), and is never the default branch.
- */
-export function integrationBranchOf(orderId: string): string {
-  return `factory/order-${orderId.slice(0, 8)}/integration`;
-}
-
 export type Landing =
   | { readonly landed: true; readonly commits: readonly CommitSummary[] }
   | { readonly landed: false; readonly reason: string };

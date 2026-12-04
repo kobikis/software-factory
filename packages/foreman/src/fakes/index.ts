@@ -66,6 +66,7 @@ import { eventRecord } from "../ports/event-log.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
+import { deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
@@ -546,7 +547,7 @@ export class InMemoryRepoHost implements RepoHost {
   /** Every Delivered branch the factory tried to deliver, by name, in order, refused or not. */
   readonly deliveryAttempts: string[] = [];
   async #deliver(input: ProposedBranch): Promise<RepoPullRequest> {
-    const name = input.deliverAs ?? `factory/${input.branch.replace(/^factory\//, "").replaceAll("/", "-")}`;
+    const name = input.deliverAs ?? deliveredBranchFor(input.branch);
     if (!/^factory\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error(`Not a Delivered branch: ${JSON.stringify(name)}.`);
     this.deliveryAttempts.push(name);
     this.#refuseCheckedOut(input.targetRepo, name, "deliver to");

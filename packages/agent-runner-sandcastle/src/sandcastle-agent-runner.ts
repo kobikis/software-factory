@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   CREDENTIALS_ROLE,
   errorText,
+  runBranch,
   MAX_FINISH_CHECK_CONTINUATIONS,
   plural,
   pathMatchesAny,
@@ -197,7 +198,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     const run: Run = {
       id,
       request: { ...request, targetRepo },
-      branch: branchFor(request, id),
+      branch: runBranch(request, id),
       model: request.model ?? this.#models[request.role] ?? this.#defaultModel,
       onEvent,
       state: "Running",
@@ -283,7 +284,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       try {
         const ran = await this.#sandbox.runCommand({
           targetRepo: request.targetRepo,
-          branch: `${request.branch.replace(/\/[^/]*$/, "")}/local-tests-${randomUUID().slice(0, 8)}`,
+          branch: request.testBranch,
           baseBranch: request.branch,
           command: request.test.command,
           timeoutSeconds: request.test.timeoutSeconds,
@@ -555,22 +556,6 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (!run) throw new Error(`No Run ${runId}`);
     return run;
   }
-}
-
-/**
- * One named branch per Run; a Ticket's Implementer Runs share the Ticket's
- * branch so a retry or another review pass continues its work. A read-only
- * Reviewer Run gets a throwaway branch of its own beside it, cut from the
- * work it reviews, so it never shares the Implementer's worktree.
- */
-function branchFor(request: RunRequest, runId: string): string {
-  const order = `factory/order-${request.orderId.slice(0, 8)}`;
-  if (request.ticketId !== undefined && request.readOnly === true) {
-    return `${order}/ticket-${request.ticketId}-review-${request.role}-${runId.slice(0, 8)}`;
-  }
-  return request.ticketId !== undefined
-    ? `${order}/ticket-${request.ticketId}`
-    : `${order}/${request.role}-${runId.slice(0, 8)}`;
 }
 
 /** The plugin's name as Claude Code lists it, with or without its marketplace. */

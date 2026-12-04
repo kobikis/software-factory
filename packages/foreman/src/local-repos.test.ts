@@ -442,7 +442,13 @@ describe("the merge Gate's local tests on a Local repo", () => {
     const order = await toMergeGate(context);
 
     expect(context.ports.agentRunner.testRuns.map((run) => run.request)).toEqual([
-      { orderId: order().id, targetRepo: REPO, branch: order().integrationBranch, test: { command: "npm ci && npm test", timeoutSeconds: 600 } },
+      {
+        orderId: order().id,
+        targetRepo: REPO,
+        branch: order().integrationBranch,
+        testBranch: expect.stringMatching(new RegExp(`^factory/order-${order().id.slice(0, 8)}/local-tests-[0-9a-f]{8}$`)),
+        test: { command: "npm ci && npm test", timeoutSeconds: 600 },
+      },
     ]);
     expect(gateOf(context)).toMatchObject({ checks: [PENDING] });
     expect(order().mergeGate?.checks).toEqual([PENDING]);

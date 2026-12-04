@@ -15,19 +15,6 @@ export function isDelivered(pullRequest: RepoPullRequest | undefined): pullReque
   return pullRequest?.delivered !== undefined;
 }
 
-/** The Delivered branch a Local repo's Onboarding is pushed as. */
-export const ONBOARDING_DELIVERED_BRANCH = "factory/onboarding";
-
-/** The Delivered branch an Order's Integration Branch is pushed as at its merge Gate. */
-export function orderDeliveredBranch(orderId: string): string {
-  return `factory/order-${orderId.slice(0, 8)}`;
-}
-
-/** The Delivered branch an approved repo lesson (a Brain change) is pushed as. */
-export function lessonDeliveredBranch(itemId: string): string {
-  return `factory/lesson-${itemId.slice(0, 8)}`;
-}
-
 /**
  * How a message names it: "PR #12", or "branch factory/order-1a2b3c4d". With
  * `withUrl`, a PR's address follows its name: as a Markdown link

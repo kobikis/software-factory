@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { deliveredBranchFor } from "@software-factory/foreman";
 import type {
   Check,
   DeliveredBranch,
@@ -65,9 +66,9 @@ async function read(dir: string, args: readonly string[]): Promise<string | unde
   return result.code === 0 ? result.stdout : undefined;
 }
 
-/** The Delivered branch's name for `input`: the one asked for, else the branch's own, with its slashes under `factory/` made dashes. */
+/** The Delivered branch's name for `input`: the one asked for, else one made from its branch. */
 function deliveredName(input: ProposedBranch): string {
-  return checkDeliveredName(input.deliverAs ?? `factory/${input.branch.replace(/^factory\//, "").replaceAll("/", "-")}`);
+  return checkDeliveredName(input.deliverAs ?? deliveredBranchFor(input.branch));
 }
 
 function checkDeliveredName(name: string): string {

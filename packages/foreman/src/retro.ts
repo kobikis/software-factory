@@ -1,7 +1,8 @@
 import type { ForemanContext } from "./context.ts";
 import { BRAIN_PATHS } from "./brain.ts";
 import type { BrainChanges } from "./brain-changes.ts";
-import { deliveredText, isDelivered, lessonDeliveredBranch, pullRequestName } from "./delivered-branches.ts";
+import { deliveredText, isDelivered, pullRequestName } from "./delivered-branches.ts";
+import { lessonBranch, lessonDeliveredBranch } from "./branches.ts";
 import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
 import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
@@ -383,7 +384,7 @@ export function createRetro(deps: RetroDeps) {
       const section = `## Lesson: ${proposal.title}\n\n${proposal.text.trim()}\n`;
       content = existing.trim() === "" ? section : `${existing.trimEnd()}\n\n${section}`;
     }
-    const branch = `factory/order-${order.id.slice(0, 8)}/lesson-${item.id.slice(0, 8)}`;
+    const branch = lessonBranch(order.id, item.id);
     await ports.repo.commitFiles(order.targetRepo, { branch, message: `Add a lesson: ${proposal.title}`, files: { [path]: content } });
     const pullRequest = await ports.repoHost.proposeBranch({
       targetRepo: order.targetRepo,
