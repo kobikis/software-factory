@@ -1,15 +1,24 @@
 import type { InboxDecision } from "./inbox.ts";
 import type { SlackThread, Surface } from "./orders.ts";
+import type { SettingsChange } from "./settings.ts";
 
 /**
  * Commands are the only way a Surface asks the Foreman to do something.
  * Every Surface sends the same commands (ADR-0005).
  */
-export type ForemanCommand = StartOrder | LinkSlackThread | Answer | AbandonOrder | ResolveInboxItem;
+export type ForemanCommand =
+  | StartOrder
+  | LinkSlackThread
+  | Answer
+  | AbandonOrder
+  | ResolveInboxItem
+  | SetOrderCap
+  | UpdateSettings;
 
 /**
  * The owner's decision on an open Inbox item. Approving the spec Gate moves the
  * Order to Ticketing; rejecting it needs a comment and resumes grilling with it.
+ * For a cap item, approve means continue and reject means stop.
  */
 export interface ResolveInboxItem {
   readonly type: "ResolveInboxItem";
@@ -55,6 +64,34 @@ export interface LinkSlackThread {
   readonly slackThread: SlackThread;
 }
 
-export type CommandResult =
-  | { readonly ok: true; readonly orderId: string }
-  | { readonly ok: false; readonly error: string };
+/** Sets one Order's cap in estimated dollars. Raising it past the Order's Cost resumes a paused Order. */
+export interface SetOrderCap {
+  readonly type: "SetOrderCap";
+  readonly orderId: string;
+  readonly capUsd: number;
+  readonly from: Surface;
+}
+
+/** Changes some of the factory's Settings; the rest keep their values. */
+export interface UpdateSettings {
+  readonly type: "UpdateSettings";
+  readonly settings: SettingsChange;
+  readonly from: Surface;
+}
+
+export interface CommandRefusal {
+  readonly ok: false;
+  readonly error: string;
+}
+
+/**
+ * What a command returns. Commands about one Order name it; Settings are
+ * factory-wide; an Inbox item may or may not belong to an Order.
+ */
+export type CommandResult<C extends ForemanCommand = ForemanCommand> =
+  | (C extends UpdateSettings
+      ? { readonly ok: true }
+      : C extends ResolveInboxItem
+        ? { readonly ok: true; readonly orderId?: string }
+        : { readonly ok: true; readonly orderId: string })
+  | CommandRefusal;

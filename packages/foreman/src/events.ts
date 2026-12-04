@@ -20,6 +20,7 @@ export type ForemanEvent =
   | InboxItemResolved
   | TicketStateChanged
   | CostUpdated
+  | OrderCapChanged
   | OrderPaused
   | OrderResumed
   | SettingsChanged;
@@ -35,6 +36,11 @@ export interface CostUpdated {
   readonly report: CostReport;
   readonly order?: OrderView;
   readonly runId?: string;
+}
+
+/** The Order has a new cap, `order.costCapUsd`. */
+export interface OrderCapChanged extends OrderEvent {
+  readonly type: "OrderCapChanged";
 }
 
 /** The Order stopped starting Runs; `order.paused` says why. */

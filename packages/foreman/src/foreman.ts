@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createBudget } from "./budget.ts";
 import type {
   AbandonOrder,
   Answer,
@@ -6,12 +7,14 @@ import type {
   ForemanCommand,
   LinkSlackThread,
   ResolveInboxItem,
+  SetOrderCap,
   StartOrder,
+  UpdateSettings,
 } from "./commands.ts";
-import { CostLedger, costSince, NO_COST, withCostRollup, type CostReport } from "./costs.ts";
+import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import type { ForemanEvent } from "./events.ts";
-import { applySettings, DEFAULT_SETTINGS, type ModelRole, type SettingsChange } from "./settings.ts";
-import type { InboxItem, InboxResolution } from "./inbox.ts";
+import { applySettings, DEFAULT_SETTINGS, type Settings, type SettingsChange } from "./settings.ts";
+import { rejectionNeedsComment, type InboxItem, type InboxResolution, type NewInboxItem } from "./inbox.ts";
 import {
   ORDER_PHASES,
   type ConversationMessage,
@@ -23,7 +26,7 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { Cost, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
@@ -125,11 +128,6 @@ function specTitle(body: string, order: OrderView): string {
   return /^#\s+(.+?)\s*$/m.exec(body)?.[1] ?? `Spec: ${order.request}`;
 }
 
-/** "$4.00" */
-function dollars(amount: number): string {
-  return `$${amount.toFixed(2)}`;
-}
-
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -139,7 +137,7 @@ function errorText(error: unknown): string {
  * stream out. All state and rules live behind it (ADR-0005).
  */
 export interface Foreman {
-  execute(command: ForemanCommand): Promise<CommandResult>;
+  execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>>;
   subscribe(listener: (event: ForemanEvent) => void): Unsubscribe;
   /** The Orders that exist now, oldest first, so a Surface can render before the next event. */
   orders(): readonly OrderView[];
@@ -149,6 +147,8 @@ export interface Foreman {
   inbox(): readonly InboxItem[];
   /** The factory's Cost today, this month and all time, and whether new Runs are paused. */
   costs(): CostReport;
+  /** The caps, the Run limit and the model per Role, as the owner last set them. */
+  settings(): Settings;
 }
 
 export interface ForemanOptions {
@@ -166,7 +166,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ...(options.maxConcurrentRuns !== undefined && { maxConcurrentRuns: options.maxConcurrentRuns }),
   });
   if ("error" in initial) throw new Error(`Invalid Foreman settings: ${initial.error}`);
-  let settings = initial.settings;
   const listeners = new Set<(event: ForemanEvent) => void>();
   const orders = new Map<string, OrderView>();
   /** Which Order each Run works for. */
@@ -175,8 +174,24 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const pmSteps = new Map<string, PmStep>();
   /** Open Inbox items, oldest first. */
   const inbox = new Map<string, InboxItem>();
-  const ledger = new CostLedger();
   let queue: Promise<unknown> = Promise.resolve();
+  const budget = createBudget(
+    {
+      now: () => ports.clock.now(),
+      order: (orderId) => orders.get(orderId),
+      save,
+      emit,
+      post,
+      openInboxItem,
+      closeInboxItem,
+      inbox: () => [...inbox.values()],
+      stopRun: (runId) => ports.agentRunner.stopRun(runId),
+      failRun,
+      abandon,
+      reconcile,
+    },
+    initial.settings,
+  );
 
   /**
    * Commands and Run events change state one at a time, in arrival order, so
@@ -218,7 +233,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo, ...runLimits("pm") },
+        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits("pm") },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -282,18 +297,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
-  async function openInboxItem(fields: Omit<InboxItem, "id" | "openedAt">): Promise<void> {
+  async function openInboxItem(fields: NewInboxItem): Promise<void> {
     const at = now();
-    const item: InboxItem = { id: randomUUID(), openedAt: at, ...fields };
+    const item = { id: randomUUID(), openedAt: at, ...fields } as InboxItem;
     inbox.set(item.id, item);
-    const order = orders.get(item.orderId);
+    const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
   }
 
   async function closeInboxItem(item: InboxItem, resolution: Omit<InboxResolution, "at">): Promise<void> {
     const at = now();
     inbox.delete(item.id);
-    const order = orders.get(item.orderId);
+    const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     const resolved: InboxItem = { ...item, resolution: { ...resolution, at } };
     await emit({ type: "InboxItemResolved", at, item: resolved, ...(order && { order }) });
   }
@@ -358,45 +373,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         }
         if (summary !== "") finished = await post(finished, { author: "PM", text: summary });
         await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
-        if (pmSteps.get(run.id) === "grilling") await startSpec(finished);
+        if (pmSteps.get(run.id) === "grilling") await budget.startWhenAllowed(finished, () => startSpec(finished));
         return;
       }
       case "RunFailed":
         await failRun(run.id, event.reason);
         return;
       case "RunCostUpdated":
-        await onRunCost(order, run, event.cost);
+        await budget.onRunCost(order, run, event.cost);
         return;
       case "RunProgressed":
         // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
         return;
-    }
-  }
-
-  /** What the Settings say a new Run of this kind runs on, and may spend. */
-  function runLimits(kind: ModelRole): { model: string; budgetUsd: number } {
-    return { model: settings.models[kind], budgetUsd: settings.runBudgetUsd };
-  }
-
-  function costReport(): CostReport {
-    return ledger.report(ports.clock.now(), false);
-  }
-
-  /**
-   * A Run reported its Cost so far: what it added counts toward its Ticket,
-   * its Order and the factory's totals. A Run that reached its budget stops.
-   */
-  async function onRunCost(order: OrderView, run: RunView, cost: Cost): Promise<void> {
-    ledger.record(ports.clock.now(), "factory", costSince(run.cost ?? NO_COST, cost));
-    const updated = save(withRun(order, run.id, { cost }));
-    await emit({ type: "CostUpdated", at: now(), report: costReport(), order: updated, runId: run.id });
-    if (cost.estimatedUsd >= settings.runBudgetUsd) {
-      try {
-        await ports.agentRunner.stopRun(run.id);
-      } catch (error) {
-        console.error(`Foreman could not stop Run ${run.id} at its budget`, error);
-      }
-      await failRun(run.id, `It reached its per-Run budget of ${dollars(settings.runBudgetUsd)}.`);
     }
   }
 
@@ -510,8 +498,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await changeTicket(orders.get(id)!, ticket.id, { state: "Ready" });
         }
       }
+      // A paused Order's Tickets stay Ready until it may start Runs again.
+      if (!budget.mayStartRuns(id)) continue;
       for (const ticket of orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready")) {
-        if (activeTicketRuns() >= settings.maxConcurrentRuns) return;
+        if (activeTicketRuns() >= budget.settings().maxConcurrentRuns) return;
         const published = frontier.find((candidate) => candidate.id === ticket.id);
         if (published) await dispatch(orders.get(id)!, ticket, published);
       }
@@ -530,7 +520,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           orderId: order.id,
           ticketId: ticket.id,
           targetRepo: order.targetRepo,
-          ...runLimits("implementer"),
+          ...budget.runLimits("implementer"),
         },
         (event) => serially(() => onRunEvent(event)),
       ));
@@ -581,10 +571,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       runs: [],
       tickets: [],
       cost: { total: NO_COST, byRole: [] },
-      costCapUsd: settings.orderCapUsd,
+      costCapUsd: budget.settings().orderCapUsd,
     });
     await emit({ type: "OrderCreated", at, order });
-    await startGrilling(order, grillingPrompt(order));
+    await budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order)));
     return { ok: true, orderId: order.id };
   }
 
@@ -620,7 +610,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (!order) return { ok: false, error: "There is no such Order." };
     if (order.phase === "Abandoned") return { ok: false, error: "That Order is already abandoned." };
     if (order.phase === "Closed") return { ok: false, error: "That Order is already closed." };
+    await abandon(order, command.from);
+    return { ok: true, orderId: order.id };
+  }
 
+  /** Stops an open Order for good: its Runs stop, its Inbox items are withdrawn, and nothing it held will start. */
+  async function abandon(order: OrderView, from: Surface): Promise<void> {
+    budget.forget(order.id);
     const active = order.runs.filter((run) => run.status === "Running" || run.status === "WaitingOnOwner");
     for (const run of active) {
       try {
@@ -629,8 +625,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         console.error(`Foreman could not stop Run ${run.id}`, error);
       }
     }
+    const { paused: _paused, ...unpaused } = order;
     const abandoned = save({
-      ...order,
+      ...unpaused,
       phase: "Abandoned",
       awaitingAnswer: false,
       runs: order.runs.map((run) => (active.includes(run) ? { ...run, status: "Stopped" } : run)),
@@ -638,13 +635,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
     for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
-      await closeInboxItem(item, { outcome: "Withdrawn", from: command.from });
+      await closeInboxItem(item, { outcome: "Withdrawn", from });
     }
-    await post(abandoned, { author: "Factory", text: "Order abandoned.", from: command.from });
-    return { ok: true, orderId: order.id };
+    await post(abandoned, { author: "Factory", text: "Order abandoned.", from });
   }
 
-  async function resolveInboxItem(command: ResolveInboxItem): Promise<CommandResult> {
+  async function resolveInboxItem(command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
     if (!isSurface(command.from)) return { ok: false, error: "A decision must say which Surface it came from." };
     if (command.decision !== "approve" && command.decision !== "reject") {
       return { ok: false, error: "The decision must be approve or reject." };
@@ -652,8 +648,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
-    if (command.decision === "reject" && comment === "") {
+    if (command.decision === "reject" && comment === "" && rejectionNeedsComment(item.kind)) {
       return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
+    }
+    if (item.kind !== "SpecGate") {
+      await budget.resolve(item, command.decision, command.from);
+      return { ok: true, ...(item.orderId !== undefined && { orderId: item.orderId }) };
     }
     const order = orders.get(item.orderId)!;
 
@@ -661,7 +661,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await closeInboxItem(item, { outcome: "Approved", from: command.from });
       const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
-      await startTicketing(ticketing, item.spec);
+      await budget.startWhenAllowed(ticketing, () => startTicketing(ticketing, item.spec));
       return { ok: true, orderId: order.id };
     }
 
@@ -673,7 +673,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       console.error(`Foreman could not mark the spec ${item.spec.ticketId} rejected`, error);
     }
     const commented = await post(order, { author: "Owner", text: comment, from: command.from });
-    await startGrilling(commented, grillingPrompt(commented, { comment, spec: item.spec }));
+    await budget.startWhenAllowed(commented, () =>
+      startGrilling(commented, grillingPrompt(commented, { comment, spec: item.spec })),
+    );
     return { ok: true, orderId: order.id };
   }
 
@@ -696,8 +698,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   return {
     // Commands may arrive as untyped JSON from a Surface, so nothing about
     // their shape is trusted here.
-    execute(command) {
-      return serially(async () => {
+    execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
+      return serially(async (): Promise<CommandResult> => {
         switch (typeof command === "object" && command !== null ? command.type : undefined) {
           case "StartOrder":
             return startOrder(command as StartOrder);
@@ -709,10 +711,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return abandonOrder(command as AbandonOrder);
           case "ResolveInboxItem":
             return resolveInboxItem(command as ResolveInboxItem);
+          case "SetOrderCap":
+            if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
+            return budget.setOrderCap(command as SetOrderCap);
+          case "UpdateSettings":
+            if (!isSurface((command as UpdateSettings).from)) {
+              return { ok: false, error: "Settings must say which Surface they came from." };
+            }
+            return budget.updateSettings(command as UpdateSettings);
           default:
             return { ok: false, error: "Unknown command." };
         }
-      });
+      }) as Promise<CommandResult<C>>;
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -735,7 +745,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return [...inbox.values()];
     },
     costs() {
-      return costReport();
+      return budget.report();
+    },
+    settings() {
+      return budget.settings();
     },
   };
 }

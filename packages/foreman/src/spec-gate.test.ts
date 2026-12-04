@@ -28,6 +28,7 @@ async function orderAtSpecGate() {
   await ports.agentRunner.finish("run-1", "That's everything I need.");
   await ports.agentRunner.finish("run-2", SPEC);
   const item = foreman.inbox()[0]!;
+  if (item.kind !== "SpecGate") throw new Error(`Expected the spec Gate, got ${item.kind}`);
   return { ...context, item };
 }
 
