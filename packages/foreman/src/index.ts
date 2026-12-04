@@ -17,3 +17,4 @@ export {
   isBrainPagePath,
   isInBrainFolder,
 } from "./brain.ts";
+export { dossierPath, repoPagePath } from "./dossier.ts";

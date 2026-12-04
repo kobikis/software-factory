@@ -60,6 +60,7 @@ export class InMemoryTracker implements Tracker {
       labels: [...new Set(input.labels ?? [])],
       blockedBy: [...new Set(input.blockedBy ?? [])],
       state: "open",
+      url: `memory://issues/${this.#tickets.size + 1}`,
     };
     this.#tickets.set(ticket.id, ticket);
     return snapshot(ticket);

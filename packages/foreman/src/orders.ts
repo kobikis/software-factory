@@ -36,12 +36,16 @@ export interface OrderView {
   readonly runs: readonly RunView[];
   /** The spec the PM published to the tracker, once there is one. A rewritten spec replaces it. */
   readonly spec?: SpecView;
+  /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
+  readonly dossier?: string;
 }
 
 /** A spec as published to the tracker. */
 export interface SpecView {
   /** The tracker Ticket that holds the spec. */
   readonly ticketId: string;
+  /** Where the owner can open the spec on the tracker. */
+  readonly url: string;
   readonly title: string;
   /** Markdown. */
   readonly body: string;
