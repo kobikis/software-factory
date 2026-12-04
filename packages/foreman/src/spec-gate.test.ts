@@ -41,7 +41,12 @@ describe("writing the spec", () => {
 
     expect(ports.agentRunner.runs[1]).toEqual({
       runId: "run-2",
-      request: { role: "pm", orderId, prompt: expect.stringMatching(/^\/mattpocock-skills:to-spec /) },
+      request: {
+        role: "pm",
+        orderId,
+        targetRepo: "kobikis/example-app",
+        prompt: expect.stringMatching(/^\/mattpocock-skills:to-spec /),
+      },
     });
     const prompt = ports.agentRunner.runs[1]!.request.prompt;
     expect(prompt).toContain("Add a dark mode toggle");

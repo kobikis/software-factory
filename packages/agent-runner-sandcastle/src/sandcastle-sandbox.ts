@@ -1,0 +1,69 @@
+import { join } from "node:path";
+import { claudeCode, run as sandcastleRun, type RunOptions, type RunResult } from "@ai-hero/sandcastle";
+import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
+import type { Sandbox } from "./sandbox.ts";
+
+export interface SandcastleSandboxOptions {
+  /** The host clone of a Target Repo (`owner/name`). Sandcastle makes each Run's worktree from it. */
+  readonly repoDir: (targetRepo: string) => Promise<string>;
+  /** The Docker image with git, gh, Claude Code and Matt Pocock's skills. Default: Sandcastle's `sandcastle:<repo-dir-name>`. */
+  readonly imageName?: string;
+  /** Env for the agent process, e.g. `CLAUDE_CODE_OAUTH_TOKEN` for subscription billing. */
+  readonly agentEnv?: Readonly<Record<string, string>>;
+  /** More `claude --print` flags, e.g. `["--plugin-dir", "/opt/skills"]`. */
+  readonly extraArgs?: readonly string[];
+  /** A turn with no output for this long fails (the spec's 20-minute stall). */
+  readonly idleTimeoutSeconds?: number;
+  /** Sandcastle's `run()`; tests stand in a recording one. */
+  readonly run?: (options: RunOptions) => Promise<RunResult>;
+}
+
+/**
+ * The real Sandbox: each invocation is one Sandcastle `run()` of Claude Code
+ * in Docker, with one iteration, on the Run's named branch (never `head`, which
+ * would write to the owner's working copy). Sessions are captured to the host
+ * by default, which `resumeSession` needs.
+ */
+export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
+  const run = options.run ?? sandcastleRun;
+  return {
+    async invoke(invocation) {
+      const cwd = await options.repoDir(invocation.targetRepo);
+      const result = await run({
+        agent: claudeCode(invocation.model, {
+          ...(options.agentEnv && { env: { ...options.agentEnv } }),
+          extraArgs: ["--append-system-prompt", invocation.appendSystemPrompt, ...(options.extraArgs ?? [])],
+        }),
+        sandbox: docker(options.imageName === undefined ? {} : { imageName: options.imageName }),
+        cwd,
+        prompt: invocation.prompt,
+        maxIterations: 1,
+        branchStrategy: { type: "branch", branch: invocation.branch },
+        ...(invocation.resumeSession !== undefined && { resumeSession: invocation.resumeSession }),
+        idleTimeoutSeconds: options.idleTimeoutSeconds ?? 20 * 60,
+        signal: invocation.signal,
+        name: invocation.branch,
+        logging: {
+          type: "file",
+          path: join(cwd, ".sandcastle", "logs", `${invocation.branch.replaceAll("/", "-")}-${Date.now()}.log`),
+          onAgentStreamEvent: (event) => {
+            switch (event.type) {
+              case "text":
+                return invocation.onStreamEvent({ type: "text", message: event.message });
+              case "toolCall":
+                return invocation.onStreamEvent({ type: "toolCall", name: event.name, formattedArgs: event.formattedArgs });
+              case "raw":
+                return invocation.onStreamEvent({ type: "raw", line: event.line });
+            }
+          },
+        },
+      });
+      const sessionId = result.iterations.at(-1)?.sessionId;
+      return {
+        branch: result.branch,
+        commits: result.commits.map((commit) => commit.sha),
+        ...(sessionId !== undefined && { sessionId }),
+      };
+    },
+  };
+}

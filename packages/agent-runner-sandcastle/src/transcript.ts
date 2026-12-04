@@ -1,0 +1,157 @@
+import type { Cost, PlanLimit } from "@software-factory/foreman";
+
+/** A session's cumulative totals as Claude Code's `result` line reports them. */
+export type SessionTotals = Cost;
+
+export const NO_COST: Cost = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheCreationInputTokens: 0,
+  cacheReadInputTokens: 0,
+  estimatedUsd: 0,
+};
+
+const LIMIT_TEXT = /hit your (?:[\w-]+ )?limit/i;
+
+/**
+ * What one `claude --print` invocation said, read from its stream-json lines.
+ * Claude Code's final `result` line carries the session's cost and tokens and
+ * the agent's last text; Sandcastle exposes neither, so they are read here.
+ */
+export class Transcript {
+  sessionId: string | undefined;
+  /** The last `result` line's fields the runner needs. */
+  result: { readonly text: string; readonly isError: boolean; readonly totals: SessionTotals } | undefined;
+  #rateLimitRejected: { resetsAt?: string } | undefined;
+  #text: string[] = [];
+
+  /** Reads one stdout line; anything that isn't a stream-json message is ignored. */
+  read(rawLine: string): void {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("{")) return;
+    let message: Record<string, unknown>;
+    try {
+      message = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (typeof message.session_id === "string" && message.type === "system" && message.subtype === "init") {
+      this.sessionId = message.session_id;
+    }
+    if (message.type === "assistant") this.#readAssistant(message);
+    if (message.type === "rate_limit_event") this.#readRateLimit(message);
+    // A background task can start another turn after a result, so the last one wins.
+    if (message.type === "result") {
+      if (typeof message.session_id === "string") this.sessionId = message.session_id;
+      this.result = {
+        text: typeof message.result === "string" ? message.result : this.#text.join("\n"),
+        isError: message.is_error === true,
+        totals: totalsOf(message),
+      };
+    }
+  }
+
+  /** The agent's final words: the result text, or its streamed text if no result came. */
+  get finalText(): string {
+    return this.result?.text ?? this.#text.join("\n");
+  }
+
+  /** Set when the plan's usage limit stopped the invocation. */
+  planLimit(errorText = ""): PlanLimit | undefined {
+    const text = [this.result?.isError ? this.result.text : "", errorText].find((candidate) => LIMIT_TEXT.test(candidate));
+    if (!this.#rateLimitRejected && text === undefined) return undefined;
+    const message = text?.trim() || "The Claude plan's usage limit was reached.";
+    const resetsAt = this.#rateLimitRejected?.resetsAt;
+    return resetsAt ? { message, resetsAt } : { message };
+  }
+
+  #readAssistant(message: Record<string, unknown>): void {
+    // Subagent and forked-skill messages carry a parent; only the main agent speaks to the owner.
+    if (message.parent_tool_use_id) return;
+    const content = (message.message as { content?: unknown } | undefined)?.content;
+    if (!Array.isArray(content)) return;
+    for (const part of content as Record<string, unknown>[]) {
+      if (part.type === "text" && typeof part.text === "string") this.#text.push(part.text);
+    }
+  }
+
+  #readRateLimit(message: Record<string, unknown>): void {
+    const info = message.rate_limit_info as Record<string, unknown> | undefined;
+    if (info?.status !== "rejected") return;
+    // resetsAt is epoch seconds, like the statusline's resets_at.
+    const resetsAt = typeof info.resetsAt === "number" ? new Date(info.resetsAt * 1000).toISOString() : undefined;
+    this.#rateLimitRejected = resetsAt ? { resetsAt } : {};
+  }
+}
+
+/**
+ * The session's totals. `modelUsage` covers the main loop, subagents and
+ * compaction; `usage` (main loop only) is the fallback.
+ */
+function totalsOf(result: Record<string, unknown>): SessionTotals {
+  const estimatedUsd = numberOr0(result.total_cost_usd);
+  const models = result.modelUsage;
+  if (typeof models === "object" && models !== null && Object.keys(models).length > 0) {
+    let totals = { ...NO_COST, estimatedUsd };
+    for (const model of Object.values(models as Record<string, Record<string, unknown>>)) {
+      totals = {
+        ...totals,
+        inputTokens: totals.inputTokens + numberOr0(model.inputTokens),
+        outputTokens: totals.outputTokens + numberOr0(model.outputTokens),
+        cacheCreationInputTokens: totals.cacheCreationInputTokens + numberOr0(model.cacheCreationInputTokens),
+        cacheReadInputTokens: totals.cacheReadInputTokens + numberOr0(model.cacheReadInputTokens),
+      };
+    }
+    return totals;
+  }
+  const usage = (result.usage ?? {}) as Record<string, unknown>;
+  return {
+    inputTokens: numberOr0(usage.input_tokens),
+    outputTokens: numberOr0(usage.output_tokens),
+    cacheCreationInputTokens: numberOr0(usage.cache_creation_input_tokens),
+    cacheReadInputTokens: numberOr0(usage.cache_read_input_tokens),
+    estimatedUsd,
+  };
+}
+
+function numberOr0(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/** Adds two Costs. */
+export function addCost(a: Cost, b: Cost): Cost {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheCreationInputTokens: a.cacheCreationInputTokens + b.cacheCreationInputTokens,
+    cacheReadInputTokens: a.cacheReadInputTokens + b.cacheReadInputTokens,
+    estimatedUsd: a.estimatedUsd + b.estimatedUsd,
+  };
+}
+
+/**
+ * What an invocation added to a session: a resumed session's result includes
+ * its earlier spend, so the new spend is the difference. A total that went
+ * down (a crash can report zeros) added nothing.
+ */
+export function costSince(previous: SessionTotals, now: SessionTotals): Cost {
+  const delta = (key: keyof Cost) => Math.max(0, now[key] - previous[key]);
+  return {
+    inputTokens: delta("inputTokens"),
+    outputTokens: delta("outputTokens"),
+    cacheCreationInputTokens: delta("cacheCreationInputTokens"),
+    cacheReadInputTokens: delta("cacheReadInputTokens"),
+    estimatedUsd: delta("estimatedUsd"),
+  };
+}
+
+/** The larger of two totals, field by field, so a zeroed crash result never lowers the baseline. */
+export function maxTotals(a: SessionTotals, b: SessionTotals): SessionTotals {
+  return {
+    inputTokens: Math.max(a.inputTokens, b.inputTokens),
+    outputTokens: Math.max(a.outputTokens, b.outputTokens),
+    cacheCreationInputTokens: Math.max(a.cacheCreationInputTokens, b.cacheCreationInputTokens),
+    cacheReadInputTokens: Math.max(a.cacheReadInputTokens, b.cacheReadInputTokens),
+    estimatedUsd: Math.max(a.estimatedUsd, b.estimatedUsd),
+  };
+}

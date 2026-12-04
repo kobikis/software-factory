@@ -3,11 +3,14 @@ import type {
   BrainChange,
   BrainStore,
   Clock,
+  Cost,
   EventLog,
   ForemanPorts,
   NewPullRequest,
   NewTicket,
+  PlanLimit,
   PullRequest,
+  RunActivity,
   RunEvent,
   RunHandle,
   RunRequest,
@@ -192,11 +195,28 @@ export class ScriptedAgentRunner implements AgentRunner {
   ask(runId: string, questions: RunEventOf<"RunAsked">["questions"], preamble?: string): Promise<void> {
     return this.#emit({ type: "RunAsked", runId, questions, ...(preamble !== undefined && { preamble }) }, "WaitingOnOwner");
   }
-  finish(runId: string, summary?: string): Promise<void> {
-    return this.#emit({ type: "RunFinished", runId, ...(summary !== undefined && { summary }) }, "Finished");
+  finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+    return this.#emit(
+      {
+        type: "RunFinished",
+        runId,
+        ...(summary !== undefined && { summary }),
+        ...(work.branch !== undefined && { branch: work.branch }),
+        ...(work.commits !== undefined && { commits: work.commits }),
+      },
+      "Finished",
+    );
   }
-  fail(runId: string, reason: string): Promise<void> {
-    return this.#emit({ type: "RunFailed", runId, reason }, "Failed");
+  fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
+  }
+  /** The working Run reports its Cost so far; it keeps working. */
+  reportCost(runId: string, cost: Cost): Promise<void> {
+    return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");
+  }
+  /** The working Run reports something it did; it keeps working. */
+  progress(runId: string, activity: RunActivity): Promise<void> {
+    return this.#emit({ type: "RunProgressed", runId, activity }, "Running");
   }
   #emit(event: RunEvent, next: FakeRunState): Promise<void> {
     const run = this.#require(event.runId);

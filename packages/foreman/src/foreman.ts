@@ -22,6 +22,7 @@ import {
   type Surface,
 } from "./orders.ts";
 import type { ForemanPorts, RunEvent } from "./ports/index.ts";
+import { skillPrompt } from "./skills.ts";
 
 export type Unsubscribe = () => void;
 
@@ -48,7 +49,7 @@ type PmStep = "grilling" | "spec";
 
 /** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
-  const prompt = `/mattpocock-skills:grill-with-docs ${order.request}`;
+  const prompt = skillPrompt("grill-with-docs", order.request);
   if (!rejection) return prompt;
   return [
     prompt,
@@ -67,7 +68,7 @@ function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: S
 /** The prompt that turns a finished grilling into a spec. The Foreman, not the agent, publishes it. */
 function specPrompt(order: OrderView): string {
   return [
-    `/mattpocock-skills:to-spec ${order.request}`,
+    skillPrompt("to-spec", order.request),
     "",
     "The grilling transcript:",
     transcript(order),
@@ -163,7 +164,7 @@ export function createForeman(ports: ForemanPorts): Foreman {
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt, orderId: order.id },
+        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -296,7 +297,13 @@ export function createForeman(ports: ForemanPorts): Foreman {
       }
       case "RunFinished": {
         const summary = event.summary?.trim() ?? "";
-        let finished = save(withRun(order, run.id, { status: "Finished" }));
+        let finished = save(
+          withRun(order, run.id, {
+            status: "Finished",
+            ...(event.branch !== undefined && { branch: event.branch }),
+            ...(event.commits !== undefined && { commits: [...event.commits] }),
+          }),
+        );
         if (pmSteps.get(run.id) === "spec") {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           if (summary === "") await post(finished, { author: "Factory", text: "The PM finished without writing a spec." });
@@ -310,6 +317,13 @@ export function createForeman(ports: ForemanPorts): Foreman {
       }
       case "RunFailed":
         await failRun(run.id, event.reason);
+        return;
+      case "RunCostUpdated":
+        // Kept on the Run's view; the next event carries it. Rollups and caps come with Cost tracking.
+        save(withRun(order, run.id, { cost: event.cost }));
+        return;
+      case "RunProgressed":
+        // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
         return;
     }
   }

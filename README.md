@@ -8,10 +8,11 @@ Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
 
 - `packages/foreman`: the Foreman. One command interface (`execute`) and one event stream (`subscribe`), plus the ports it depends on (agent runner, tracker, Brain store, clock, event log) and an in-memory fake for each (`@software-factory/foreman/fakes`). A new Order starts a PM Run that grills the owner. The Foreman owns each Order's conversation: rounds of numbered questions with recommended answers, the owner's answers from either Surface, and factory notices. A Run that asks waits for as long as it takes, until an answer resumes it. When grilling ends, a second PM Run writes the spec (to-spec), the Foreman publishes it to the tracker labelled `ready-for-agent`, and the Order stops at the spec Gate. The Gate is an item in the Inbox (`inbox()`, the `ResolveInboxItem` command, and `InboxItemOpened`/`InboxItemResolved` events), a general list that later kinds of item join. Approving starts the Order's Dossier in the Brain (the verbatim grilling transcript and a link to the spec, listed on the Target Repo's Brain page, in one commit) and moves the Order to Ticketing. Rejecting needs a comment: it resumes grilling with a new PM Run, takes `ready-for-agent` off the rejected spec, and the rewritten spec supersedes it.
 - `packages/slack`: the Slack Surface (Bolt, Socket Mode). It turns mentions, "status?" messages and replies in an Order's thread into Foreman calls, and Foreman events into thread messages. Every conversation message is posted in the Order's thread, except the owner's own Slack replies, which are already there. Inbox items are posted there with Approve and Reject buttons (Reject asks for a comment in a modal), and each is updated in place when it is resolved on either Surface. `@software-factory/slack/fakes` runs the same Bolt wiring against an in-memory Slack.
+- `packages/agent-runner-sandcastle`: the real agent runner. Each Run is Claude Code in a Sandcastle Docker sandbox, on its own named branch of a host clone of the Target Repo. See "Real agent runner" below.
 - `packages/brain-git`: the real Brain store (ADR-0003), a git repo of markdown on this machine. A new Brain starts with an index, `decisions/`, `repos/` (one page per Target Repo), `dossiers/` (one page per Order) and `preferences.md`. Every change is one commit by the Foreman; it never pushes. The Brain contract (`@software-factory/foreman/testing`) runs against it in a real git repo in a temp folder, and against the in-memory fake.
 - `packages/tracker-github`: the real Tracker, on GitHub Issues through the `gh` CLI. Native issue dependencies for blocking, with a `Blocked by: #n` body line as the fallback. The Tracker contract (`@software-factory/foreman/testing`) runs against it with a fake GitHub by default.
 - `packages/service`: runs the factory as an always-on launchd service on the owner's Mac (see "Always-on service" below). It picks the UI's bind address and renders the LaunchAgent; `bin/` holds the scripts the owner runs.
-- `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. Each Order's detail page (`/orders/<id>`) shows the conversation and the spec, takes answers and abandons the Order. The Inbox (`/inbox`) lists everything waiting on the owner, with Approve and Reject. The Brain browser (`/brain`) shows the Brain's index, decisions, Target Repo pages, Dossiers and preferences, read-only; an Order's detail page links to its Dossier once it has one. It holds no business logic. Until the real agent runner lands, its PM is a canned fake that asks two grilling rounds, then writes a canned spec.
+- `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. Each Order's detail page (`/orders/<id>`) shows the conversation and the spec, takes answers and abandons the Order. The Inbox (`/inbox`) lists everything waiting on the owner, with Approve and Reject. The Brain browser (`/brain`) shows the Brain's index, decisions, Target Repo pages, Dossiers and preferences, read-only; an Order's detail page links to its Dossier once it has one. It holds no business logic. By default its PM is a canned fake that asks two grilling rounds, then writes a canned spec. `FACTORY_AGENT_RUNNER=sandcastle` switches to the real agent runner.
 
 ```sh
 npm install
@@ -35,6 +36,34 @@ gh repo delete <you>/sf-tracker-test --yes   # needs: gh auth refresh -s delete_
 ### Brain
 
 Set `FACTORY_BRAIN_PATH` to the folder that holds the Brain, for example `FACTORY_BRAIN_PATH=$HOME/factory-brain`. On first use the UI server creates it as a git repo with the starting pages. An existing Brain repo is used as it is. A folder that has files but isn't a git repo is refused. Without the variable the Brain lives in memory and is lost on restart. The end-to-end tests always use a fresh temp folder of their own, never this one. To keep a copy elsewhere, add a remote to the Brain repo and push it yourself.
+
+### Real agent runner
+
+The default agent runner is a canned PM. Set `FACTORY_AGENT_RUNNER=sandcastle` to run real agents: Claude Code (`claude --print`, stream-json) in a [Sandcastle](https://github.com/mattpocock/sandcastle) Docker sandbox. Sandcastle is pinned at 0.18.0.
+
+- **Skills.** The Foreman starts each phase by sending the skill's plugin slash command as the Run's prompt, for example `/mattpocock-skills:grill-with-docs <request>`. `skillPrompt()` in `@software-factory/foreman` builds it. The runner passes the prompt to Claude Code verbatim.
+- **Questions and resume.** Headless Claude can't wait for a reply in the middle of a turn. The runner appends a short protocol to the system prompt: the agent ends its turn with a `<questions>` JSON block, or with `<promise>COMPLETE</promise>` when it is done. A turn that ends in plain words counts as one question. The owner's answer resumes the same captured Claude Code session (`--resume`).
+- **Workspace.** Each Target Repo is cloned once with `gh repo clone` into `FACTORY_REPOS_DIR/<owner>/<name>`. Each Run works on its own branch, `factory/order-<id>/<role>-<run>`. A Ticket's Runs share `factory/order-<id>/ticket-<n>`. Sandcastle creates the worktree, so your own checkouts are never touched.
+- **Reports.** A Run reports activity (`RunProgressed`), commits and branch (on `RunFinished`), and Cost (`RunCostUpdated`). Cost is the tokens and Claude Code's cost estimate from its final `result` line. A resumed session reports cumulative totals, so the runner records only the difference. A Run's latest Cost appears on its `RunView`. A usage-limit failure (a rejected `rate_limit_event`, or "You've hit your … limit") comes with `planLimit` on `RunFailed`, which includes the reset time when Claude Code gives one. A turn with no output for 20 minutes fails.
+
+Settings (in the env file):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FACTORY_AGENT_RUNNER` | (canned PM) | `sandcastle` for real agents |
+| `CLAUDE_CODE_OAUTH_TOKEN` | none | Subscription auth for the agent, from `claude setup-token` |
+| `FACTORY_REPOS_DIR` | `~/.local/share/software-factory/repos` | Where Target Repos are cloned |
+| `FACTORY_SANDBOX_IMAGE` | `sandcastle:<repo-dir-name>` | Docker image for every Run |
+| `FACTORY_MODEL_<ROLE>` | `claude-opus-5-5` for PM and Verifier, `claude-sonnet-5-5` for other Roles | Model per Role, e.g. `FACTORY_MODEL_PM` |
+
+The image must contain git, gh, Claude Code and Matt Pocock's skills plugin. Build it with `npx sandcastle docker build-image` in the clone. Onboarding will produce this image later. The runner keeps captured sessions in memory, so a server restart loses the link to Runs that are waiting on the owner.
+
+The contract test against real Claude Code is off by default. It spends real tokens (two short Opus turns), so point it at a throwaway repo. The steps are in `packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts`:
+
+```sh
+CLAUDE_CODE_OAUTH_TOKEN=… SF_SANDCASTLE_CONTRACT_REPO=<you>/sf-runner-test \
+  npx vitest run packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts
+```
 
 ### Slack
 
