@@ -48,6 +48,10 @@ export interface ResolveInboxItem {
   readonly decision: InboxDecision;
   /** The owner's reason. Required to reject. */
   readonly comment?: string;
+  /** Approving an Order suggestion only: the owner's rewrite of its request, used instead of the Assistant's. */
+  readonly request?: string;
+  /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */
+  readonly targetRepo?: string;
   /** The Surface the owner acted on. */
   readonly from: Surface;
 }

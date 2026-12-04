@@ -1,4 +1,10 @@
-import type { AssistantPort, AssistantReport, AssistantTaskRequest } from "@software-factory/foreman";
+import type {
+  AssistantActionDecision,
+  AssistantActionOutcome,
+  AssistantPort,
+  AssistantReport,
+  AssistantTaskRequest,
+} from "@software-factory/foreman";
 import { fork, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -16,6 +22,9 @@ function entryPoint(): string {
 
 /** Variables the Assistant needs to run at all. Everything else it gets is its own `ASSISTANT_*` settings. */
 const BASE_VARIABLES = ["PATH", "LANG", "TZ"];
+
+/** An action proposed by a process that has since stopped: its successor never held it. */
+const LOST_ACTION = "The Assistant restarted since it proposed this, so it no longer holds the action.";
 
 /**
  * The environment the Assistant's process starts with: its own `ASSISTANT_*`
@@ -77,6 +86,8 @@ interface Running {
 export class ProcessAssistant implements AssistantPort {
   readonly #options: ProcessAssistantOptions;
   readonly #reporters = new Map<string, (report: AssistantReport) => Promise<void>>();
+  /** Decisions sent to the process, waiting to hear what came of them. */
+  readonly #decisions = new Map<string, (outcome: AssistantActionOutcome) => void>();
   #running: Running | undefined;
   #stopped = false;
 
@@ -88,6 +99,16 @@ export class ProcessAssistant implements AssistantPort {
     const running = await this.#ensureRunning();
     this.#reporters.set(request.taskId, onReport);
     running.child.send({ type: "StartTask", taskId: request.taskId, text: request.text });
+  }
+
+  async decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome> {
+    // Actions live only in the process that proposed them: a new one would hold none.
+    const running = this.#running;
+    if (!running?.info) return { performed: false, detail: LOST_ACTION };
+    return new Promise((resolveOutcome) => {
+      this.#decisions.set(decision.actionId, resolveOutcome);
+      running.child.send({ type: "DecideAction", actionId: decision.actionId, approved: decision.approved });
+    });
   }
 
   /** The running process's id and working folder, if it is running. */
@@ -136,14 +157,24 @@ export class ProcessAssistant implements AssistantPort {
         markReady(running.info);
         return;
       }
+      if (message.type === "ActionSettled") {
+        const settle = this.#decisions.get(message.actionId);
+        this.#decisions.delete(message.actionId);
+        settle?.({ performed: message.performed === true, detail: String(message.detail) });
+        return;
+      }
       const onReport = this.#reporters.get(message.taskId);
       if (!onReport) return;
-      if (message.type !== "CostReported") this.#reporters.delete(message.taskId);
+      // Proposals and Costs come before the answer; the answer or the failure ends the Task.
+      if (message.type === "Answered" || message.type === "Failed") this.#reporters.delete(message.taskId);
       onReport(message).catch((error: unknown) => console.error("The factory failed to take an Assistant report", error));
     });
     child.on("exit", () => {
       if (this.#running === running) this.#running = undefined;
       markFailed(new Error("The Assistant's process stopped before it was ready."));
+      const undecided = [...this.#decisions.values()];
+      this.#decisions.clear();
+      for (const settle of undecided) settle({ performed: false, detail: "The Assistant's process stopped before it said what came of the action." });
       const orphans = [...this.#reporters];
       this.#reporters.clear();
       for (const [taskId, onReport] of orphans) {

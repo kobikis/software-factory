@@ -104,7 +104,7 @@ describe("the Assistant's outbound actions (ADR-0004)", () => {
       async perform() {
         throw new Error("Gmail is read-only.");
       },
-    } as ActionPerformer & { performed: OutboundAction[] });
+    } as unknown as ActionPerformer & { performed: OutboundAction[] });
     await zone.handle({ type: "StartTask", taskId: "t1", text: "Reply to Dana" });
 
     await zone.handle({ type: "DecideAction", actionId: "t1:action:1", approved: true });
