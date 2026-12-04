@@ -15,6 +15,14 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
   && apt-get update && apt-get install -y gh \
   && rm -rf /var/lib/apt/lists/*
 
+# Playwright with Chromium and its system libraries: the Verifier exercises the
+# booted app with throwaway Playwright scripts, which require("playwright") from any folder.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright NODE_PATH=/usr/local/lib/node_modules
+RUN npm install -g playwright@1.65.2 \
+  && playwright install --with-deps chromium \
+  && chmod -R a+rX /ms-playwright \
+  && rm -rf /var/lib/apt/lists/*
+
 # This repo's own toolchain (language runtimes, system packages) goes here.
 
 # Build-args for UID/GID alignment: sandcastle docker build-image

@@ -1,4 +1,4 @@
-import type { ScenarioResult, SpecView, Surface } from "./orders.ts";
+import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
   AssistantOrderSuggestion,
@@ -6,6 +6,7 @@ import type {
   BrainProposal,
   Check,
   Cost,
+  EvidenceFile,
   RepoPullRequest,
 } from "./ports/index.ts";
 
@@ -27,6 +28,7 @@ export type InboxItem =
   | MonthlyCeilingItem
   | FailedTicketItem
   | VerifyingEscalationItem
+  | VerifierFailedItem
   | CredentialRequestItem
   | PlanLimitItem
   | MergeGateItem
@@ -93,6 +95,24 @@ export interface VerifyingEscalationItem extends InboxItemBase {
 }
 
 /**
+ * The Verifier couldn't give a usable verdict on a Verifying round: its Run
+ * failed or stalled, or its verdict couldn't be read, every attempt; or the
+ * Target Repo's Run Recipe doesn't say how to boot the app. The Order stays in
+ * Verifying until the owner decides. Approving (Retry) starts the round again
+ * with a fresh round of attempts; rejecting (Stop) abandons the Order.
+ */
+export interface VerifierFailedItem extends InboxItemBase {
+  readonly kind: "VerifierFailed";
+  readonly orderId: string;
+  /** The Verifying round's number. */
+  readonly round: number;
+  /** How many attempts failed. */
+  readonly attempts: number;
+  /** Why the last attempt failed. */
+  readonly reason: string;
+}
+
+/**
  * Every Holdout Scenario passed and the Order's one PR, from its Integration
  * Branch to main, waits for the owner. Approving merges it: the owner is the
  * only one who ever merges to main. Rejecting needs a comment and a choice:
@@ -110,6 +130,12 @@ export interface MergeGateItem extends InboxItemBase {
     readonly passed: number;
     readonly scenarioCount: number;
     readonly results: readonly ScenarioResult[];
+    /** The round's Verifier Run, under which the EvidenceStore serves its evidence files. */
+    readonly runId?: string;
+    /** Whether the app booted from its Run Recipe. */
+    readonly boot?: BootResult;
+    /** The round's evidence files that aren't about one scenario, such as the boot output. */
+    readonly files?: readonly EvidenceFile[];
   };
   /** What the Order's Runs spent in all. */
   readonly cost: Cost;
@@ -282,6 +308,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   OrderCap: { approve: "Continue", reject: "Stop" },
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
   VerifyingEscalation: { approve: "Try again", reject: "Stop" },
+  VerifierFailed: { approve: "Retry", reject: "Stop" },
   CredentialRequest: { approve: "Approve", reject: "Deny" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
   MergeGate: { approve: "Merge", reject: "Reject" },

@@ -42,6 +42,7 @@ async function atMergeGate() {
   await ports.agentRunner.reportCost(order().tickets[0]!.runId!, cannedCost(1.25));
   await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Built it.");
   const verifier = ports.agentRunner.runs.at(-1)!;
+  ports.evidenceStore.save(verifier.runId, "H1/after-reload.png", new Uint8Array([137, 80, 78, 71]));
   await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
   ports.repoHost.setChecks("kobikis/example-app", "1", [{ name: "test", state: "passed", url: "https://ci.example/1" }]);
   await ports.clock.advance(30_000);
@@ -96,6 +97,9 @@ describe("The merge Gate in the Order's Slack thread", () => {
     expect(detail).toContain("<https://ci.example/1|test>: passed");
     expect(detail).toContain("3 of 3 Holdout Scenarios pass");
     expect(detail).toContain("*H1* passed: Canned check");
+    expect(detail).toContain("*Booted* from the Run Recipe: Canned boot");
+    expect(detail).toContain("(1 evidence file)");
+    expect(detail).toContain("Evidence files open from the merge Gate in the factory's Inbox.");
     expect(detail).toContain("$1.25");
     for (const scenario of SCENARIOS) expect(JSON.stringify(slack.messages())).not.toContain(scenario);
     expect(gateMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({

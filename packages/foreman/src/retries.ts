@@ -37,7 +37,7 @@ export function failureMessage(run: RunView, reason: string, ticket: TicketView,
   return `${failed} Retrying Ticket #${ticket.id} in ${duration(retryInMs)} (attempt ${(run.attempt ?? 1) + 1} of ${MAX_ATTEMPTS}).`;
 }
 
-function duration(ms: number): string {
+export function duration(ms: number): string {
   const minutes = Math.round(ms / 60_000);
   if (minutes >= 1) return minutes === 1 ? "1 minute" : `${minutes} minutes`;
   const seconds = Math.round(ms / 1000);

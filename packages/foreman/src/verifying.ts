@@ -1,6 +1,7 @@
 import type { ForemanEvent } from "./events.ts";
 import { READY_FOR_AGENT } from "./foreman.ts";
 import {
+  BOOT_ENTRY,
   fixTicket,
   HOLDOUT_FIX,
   holdoutPage,
@@ -9,12 +10,18 @@ import {
   takeHoldoutScenarios,
   verifierPrompt,
   type HoldoutScenario,
+  type ScenarioVerdict,
 } from "./holdout.ts";
+import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
-import type { InboxItem, InboxResolution, VerifyingEscalationItem } from "./inbox.ts";
+import type { InboxItem, InboxResolution, VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
 import type { Surface } from "./orders.ts";
-import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView } from "./orders.ts";
-import type { ForemanPorts, RunRequest } from "./ports/index.ts";
+import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
+import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
+import { bootSteps } from "./run-recipe.ts";
+import { evidenceByScenario } from "./evidence.ts";
+import type { EvidenceFile, ForemanPorts, RunRequest } from "./ports/index.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 
@@ -30,11 +37,15 @@ export interface VerifyingDeps {
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
   startRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
   ): Promise<string | undefined>;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
-  openInboxItem(fields: Omit<VerifyingEscalationItem, "id" | "openedAt">): Promise<void>;
+  openInboxItem(fields: Omit<VerifyingEscalationItem, "id" | "openedAt"> | Omit<VerifierFailedItem, "id" | "openedAt">): Promise<void>;
+  /** Runs the task once the Order may start Runs (not while it is held). */
+  startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
+  /** Runs the task after every command and Run event before it, like them, one at a time. */
+  serially(task: () => Promise<void>): Promise<void>;
   closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Stops the Order for good, with its Runs. */
   abandon(order: OrderView, from: Surface): Promise<void>;
@@ -47,6 +58,14 @@ export const MAX_VERIFYING_ROUNDS = 3;
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** A failed boot verdict, with a fix title saying what is wrong if the Verifier gave none. */
+function withBootFixTitle(boot: ScenarioVerdict): ScenarioVerdict {
+  return {
+    ...boot,
+    fix: { roles: [], ...boot.fix, title: boot.fix?.title ?? "Make the app boot from its Run Recipe and pass its health check" },
+  };
 }
 
 function errorText(error: unknown): string {
@@ -100,10 +119,34 @@ export function createVerifying(deps: VerifyingDeps) {
     }
   }
 
-  /** Every Ticket is done: a Verifier Run checks every Holdout Scenario against the Integration Branch. */
+  /** The Target Repo's Holdout Suite: earlier closed Orders' scenarios, which every later Order is verified against too. */
+  async function suiteOf(order: OrderView): Promise<readonly HoldoutScenario[]> {
+    try {
+      return readHoldoutSuite(await ports.brainStore.read(holdoutSuitePath(order.targetRepo)));
+    } catch (error) {
+      console.error(`Foreman could not read the Holdout Suite of ${order.targetRepo}`, error);
+      return [];
+    }
+  }
+
+  /** What a round checks: the Order's own scenarios, then the first `suiteCount` of its repo's Holdout Suite. */
+  async function roundScenarios(
+    order: OrderView,
+    suiteCount?: number,
+  ): Promise<{ readonly scenarios: readonly HoldoutScenario[]; readonly fromSuite: number }> {
+    const own = await scenariosOf(order);
+    if (own.length === 0) return { scenarios: own, fromSuite: 0 };
+    const suite = (await suiteOf(order)).slice(0, suiteCount);
+    return { scenarios: [...own, ...suite], fromSuite: suite.length };
+  }
+
+  /**
+   * Every Ticket is done: a new Verifying round checks every Holdout Scenario,
+   * and the repo's Holdout Suite, against the Integration Branch.
+   */
   async function startRound(orderId: string): Promise<void> {
     const order = deps.current(orderId);
-    const scenarios = await scenariosOf(order);
+    const { scenarios, fromSuite: suiteScenarios } = await roundScenarios(order);
     if (scenarios.length === 0) {
       await deps.post(order, {
         author: "Factory",
@@ -111,22 +154,109 @@ export function createVerifying(deps: VerifyingDeps) {
       });
       return;
     }
-    const holdout = order.holdout!;
-    const number = holdout.rounds.length + 1;
+    const number = order.holdout!.rounds.length + 1;
+    // The suite may grow while the round goes on; every attempt and the verdict use the suite as the round started.
+    withHoldout(order, { rounds: [...order.holdout!.rounds, { number, ...(suiteScenarios > 0 && { suiteScenarios }) }] });
+    await attempt(orderId, number);
+  }
+
+  /** Starts a Verifier Run for the round, which checks every Holdout Scenario. */
+  async function attempt(orderId: string, number: number): Promise<void> {
+    const order = deps.current(orderId);
+    const round = roundOf(order, number);
+    const { scenarios } = await roundScenarios(order, round.suiteScenarios ?? 0);
+    let recipe: string | undefined;
+    try {
+      recipe = await ports.repoHost.readFile(order.targetRepo, ONBOARDING_FILES.runRecipe);
+    } catch (error) {
+      await attemptFailed(orderId, number, `Couldn't read the Run Recipe: ${errorText(error)}`, { retry: true });
+      return;
+    }
+    const steps = recipe === undefined ? undefined : bootSteps(recipe);
+    if (steps === undefined) {
+      await attemptFailed(
+        orderId,
+        number,
+        `The Run Recipe (${ONBOARDING_FILES.runRecipe}) has no Boot or Health check section, so the Verifier can't boot the app.`,
+        { retry: false },
+      );
+      return;
+    }
     const runId = await deps.startRun(order, {
       role: "verifier",
-      prompt: verifierPrompt(order, scenarios, number),
+      prompt: verifierPrompt(order, scenarios, number, steps),
+      collectsEvidence: true,
       ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
     });
     if (runId === undefined) {
-      await deps.post(deps.current(orderId), { author: "Factory", text: "Couldn't start the Verifier." });
+      await attemptFailed(orderId, number, "Couldn't start the Verifier.", { retry: true });
       return;
     }
-    const started = withHoldout(deps.current(orderId), { rounds: [...holdout.rounds, { number, runId }] });
+    const started = withRound(deps.current(orderId), number, { runId });
+    const attemptNumber = (round.failures ?? 0) + 1;
     await deps.post(started, {
       author: "Factory",
-      text: `Verifying round ${number}: the Verifier checks ${scenarios.length} Holdout Scenarios.`,
+      text: `Verifying round ${number}${attemptNumber > 1 ? ` (attempt ${attemptNumber} of ${MAX_ATTEMPTS})` : ""}: the Verifier checks ${scenarios.length} Holdout Scenarios.`,
     });
+  }
+
+  /**
+   * The round's attempt failed: its Verifier Run failed or stalled, or its
+   * verdict couldn't be used. The round is tried again after a backoff, up to
+   * MAX_ATTEMPTS attempts; then, or at once when a retry can't help, the Order
+   * waits for the owner in the Inbox. It never just stays in Verifying.
+   */
+  async function attemptFailed(
+    orderId: string,
+    number: number,
+    what: string,
+    { retry }: { readonly retry: boolean },
+  ): Promise<void> {
+    const order = deps.current(orderId);
+    const failures = (roundOf(order, number).failures ?? 0) + 1;
+    if (retry && failures < MAX_ATTEMPTS) {
+      const backoff = retryBackoffMs(failures);
+      const retryAt = new Date(ports.clock.now().getTime() + backoff).toISOString();
+      const waiting = withRound(order, number, { failures, retryAt });
+      await deps.post(waiting, {
+        author: "Factory",
+        text: `${what} Retrying Verifying round ${number} in ${duration(backoff)} (attempt ${failures + 1} of ${MAX_ATTEMPTS}).`,
+      });
+      ports.clock.setTimer(backoff, () => deps.serially(() => retryRound(orderId, number)));
+      return;
+    }
+    const stuck = withRound(order, number, { failures });
+    await deps.openInboxItem({
+      kind: "VerifierFailed",
+      orderId,
+      title: `Retry or stop Verifying round ${number}: ${stuck.request}`,
+      round: number,
+      attempts: failures,
+      reason: what,
+    });
+    await deps.post(deps.current(orderId), {
+      author: "Factory",
+      text: `${what} ${retry ? `Verifying round ${number} failed ${plural(failures, "time")}, so the` : "The"} Order waits for you in the Inbox.`,
+    });
+  }
+
+  /** The round's backoff is over: its next attempt starts, unless the Order moved on meanwhile. */
+  async function retryRound(orderId: string, number: number): Promise<void> {
+    const order = deps.current(orderId);
+    const round = order.holdout?.rounds.find((candidate) => candidate.number === number);
+    if (order.phase !== "Verifying" || round?.retryAt === undefined) return;
+    const { retryAt: _, ...rest } = round;
+    const ready = deps.save({
+      ...order,
+      holdout: { ...order.holdout!, rounds: order.holdout!.rounds.map((candidate) => (candidate.number === number ? rest : candidate)) },
+    });
+    await deps.startWhenAllowed(ready, () => attempt(orderId, number));
+  }
+
+  /** A Verifier Run failed or stalled. `retry: false` sends the Order straight to the owner. */
+  async function runFailed(orderId: string, runId: string, reason: string, options: { readonly retry?: boolean } = {}): Promise<void> {
+    const round = deps.current(orderId).holdout!.rounds.find((candidate) => candidate.runId === runId)!;
+    await attemptFailed(orderId, round.number, `The VERIFIER Run failed: ${reason}`, { retry: options.retry !== false });
   }
 
   /** The round's Verifier Run was cut off (by the plan's usage limit): the round is gone, to start again from scratch. */
@@ -148,16 +278,19 @@ export function createVerifying(deps: VerifyingDeps) {
   async function finishRound(orderId: string, runId: string, summary: string): Promise<void> {
     const order = deps.current(orderId);
     const round = order.holdout!.rounds.find((candidate) => candidate.runId === runId)!;
-    const scenarios = await scenariosOf(order);
+    const { scenarios } = await roundScenarios(order, round.suiteScenarios ?? 0);
     const verdict = parseVerdict(summary, scenarios);
     if ("error" in verdict) {
-      await deps.post(order, { author: "Factory", text: `Couldn't read the Verifier's verdict: ${verdict.error}` });
+      await attemptFailed(orderId, round.number, `Couldn't read the Verifier's verdict: ${verdict.error}`, { retry: true });
       return;
     }
     const failed = verdict.verdicts.filter((candidate) => !candidate.passed);
+    const bootFailed = verdict.boot !== undefined && !verdict.boot.passed;
+    // An app that never booted needs one fix, not one per scenario it kept from being checked.
+    const toFix = bootFailed ? [withBootFixTitle(verdict.boot!)] : failed;
     const fixes = new Map<string, TicketView>();
     try {
-      for (const failure of failed) {
+      for (const failure of toFix) {
         const { title, body, roles } = fixTicket(failure, round.number, scenarios);
         const ticket = await ports.tracker.createTicket({
           title,
@@ -174,17 +307,30 @@ export function createVerifying(deps: VerifyingDeps) {
         });
       }
     } catch (error) {
-      await deps.post(order, { author: "Factory", text: `Couldn't file the fix Tickets: ${errorText(error)}` });
+      await attemptFailed(orderId, round.number, `Couldn't file the fix Tickets: ${errorText(error)}`, { retry: true });
       return;
     }
+    const { byScenario, rest } = evidenceByScenario(
+      await evidenceOf(runId),
+      scenarios.map((scenario) => scenario.id),
+    );
     const results = verdict.verdicts.map(({ scenarioId, passed, evidence }): ScenarioResult => {
       const fix = fixes.get(scenarioId);
-      return { scenarioId, passed, evidence, ...(fix && { fixTicketId: fix.id }) };
+      const files = byScenario.get(scenarioId);
+      return { scenarioId, passed, evidence, ...(fix && { fixTicketId: fix.id }), ...(files && { files }) };
     });
+    const bootFix = fixes.get(BOOT_ENTRY);
+    const judgedRound: Partial<VerifyingRound> = {
+      results,
+      ...(verdict.boot !== undefined && {
+        boot: { passed: verdict.boot.passed, evidence: verdict.boot.evidence, ...(bootFix && { fixTicketId: bootFix.id }) },
+      }),
+      ...(rest.length > 0 && { files: rest }),
+    };
     const latest = deps.current(orderId);
     const judged = withHoldout(
       { ...latest, tickets: [...latest.tickets, ...fixes.values()] },
-      { rounds: latest.holdout!.rounds.map((candidate) => (candidate.runId === runId ? { ...candidate, results } : candidate)) },
+      { rounds: latest.holdout!.rounds.map((candidate) => (candidate.runId === runId ? { ...candidate, ...judgedRound } : candidate)) },
     );
     const passed = results.length - failed.length;
     if (failed.length === 0) {
@@ -197,7 +343,9 @@ export function createVerifying(deps: VerifyingDeps) {
       await deps.reachedMergeGate(orderId);
       return;
     }
-    const outcome = `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")}`;
+    const outcome = bootFailed
+      ? `Verifying round ${round.number}: the app didn't pass its health check, so no Holdout Scenario was checked. Filed ${plural(fixes.size, "fix Ticket")}`
+      : `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")}`;
     if (round.number % MAX_VERIFYING_ROUNDS === 0) {
       await deps.openInboxItem({
         kind: "VerifyingEscalation",
@@ -214,6 +362,16 @@ export function createVerifying(deps: VerifyingDeps) {
       return;
     }
     await buildFixes(orderId, `${outcome} and went back to Building.`);
+  }
+
+  /** The evidence files the Verifier Run kept. None if the store can't list them: the verdict still counts. */
+  async function evidenceOf(runId: string): Promise<readonly EvidenceFile[]> {
+    try {
+      return await ports.evidenceStore.list(runId);
+    } catch (error) {
+      console.error(`Foreman could not list the evidence of Verifier Run ${runId}`, error);
+      return [];
+    }
   }
 
   /** Back to Building, where the reconcile loop dispatches the fix Tickets. */
@@ -239,11 +397,51 @@ export function createVerifying(deps: VerifyingDeps) {
     return { ok: true, orderId: item.orderId };
   }
 
+  /**
+   * The owner decided on a Verifier that failed every attempt: Retry starts the
+   * round again with a fresh round of attempts; Stop abandons the Order.
+   */
+  async function resolveVerifierFailed(item: VerifierFailedItem, command: ResolveInboxItem): Promise<CommandResult> {
+    if (command.decision === "reject") {
+      await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from });
+      await deps.abandon(deps.current(item.orderId), command.from);
+      return { ok: true, orderId: item.orderId };
+    }
+    await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
+    const order = deps.current(item.orderId);
+    const { failures: _, retryAt: __, ...fresh } = roundOf(order, item.round);
+    const again = deps.save({
+      ...order,
+      holdout: { ...order.holdout!, rounds: order.holdout!.rounds.map((round) => (round.number === item.round ? fresh : round)) },
+    });
+    await deps.startWhenAllowed(again, () => attempt(item.orderId, item.round));
+    return { ok: true, orderId: item.orderId };
+  }
+
+  function roundOf(order: OrderView, number: number): VerifyingRound {
+    return order.holdout!.rounds.find((round) => round.number === number)!;
+  }
+
+  function withRound(order: OrderView, number: number, change: Partial<VerifyingRound>): OrderView {
+    return withHoldout(order, {
+      rounds: order.holdout!.rounds.map((round) => (round.number === number ? { ...round, ...change } : round)),
+    });
+  }
+
   function withHoldout(order: OrderView, change: Partial<HoldoutView>): OrderView {
     return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
   }
 
-  return { keepScenarios, startRound, dropRound, verifies, finishRound, resolveEscalation };
+  return {
+    keepScenarios,
+    startRound,
+    dropRound,
+    verifies,
+    finishRound,
+    runFailed,
+    resolveEscalation,
+    resolveVerifierFailed,
+  };
 }
 
 export type Verifying = ReturnType<typeof createVerifying>;

@@ -92,7 +92,7 @@ async function builtOrder(scenarios: readonly string[] = SCENARIOS) {
   await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TWO_TICKETS) + "\n```");
   await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Added the tokens.");
   await ports.agentRunner.finishReviewed(order().tickets[1]!.runId!, "Added the toggle.");
-  const verifierRun = () => order().holdout!.rounds.at(-1)!.runId;
+  const verifierRun = () => order().holdout!.rounds.at(-1)!.runId!;
   return { ...context, verifierRun };
 }
 
@@ -110,6 +110,7 @@ describe("Verifying", () => {
       prompt: expect.any(String),
       model: "claude-opus-5-5",
       budgetUsd: 5,
+      collectsEvidence: true,
     });
     SCENARIOS.forEach((scenario, index) => expect(run.request.prompt).toContain(`H${index + 1}: ${scenario}`));
     expect(order().holdout!.rounds).toEqual([{ number: 1, runId: run.runId }]);

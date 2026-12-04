@@ -1,0 +1,7 @@
+{
+  "name": "sample-target-repo",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  }
+}

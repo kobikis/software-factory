@@ -29,6 +29,11 @@ export interface SandboxInvocation {
   readonly maxBudgetUsd?: number;
   /** The agent may read the clone but not edit it or commit, e.g. a Reviewer. */
   readonly readOnly?: boolean;
+  /**
+   * The host folder where the agent keeps evidence files, e.g. a Verifier's
+   * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.
+   */
+  readonly evidenceDir?: string;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */

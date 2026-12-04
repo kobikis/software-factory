@@ -174,5 +174,25 @@ export function repoContract(
 
       await expect(merge(repo, targetRepo, "factory/order-1/ticket-9")).rejects.toThrow(/ticket-9/);
     });
+
+    it("commits the Foreman's own files on a branch cut from main, and on top of it the next time", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch, commit } = await makeSubject();
+      await commit(defaultBranch, "Agent instructions", { "CLAUDE.md": "# App\n" }, defaultBranch);
+      const branch = "factory/order-1/lesson-1";
+
+      const first = await repo.commitFiles(targetRepo, { branch, message: "Add a lesson: one", files: { "CLAUDE.md": "# App\n\n## One\n" } });
+      const second = await repo.commitFiles(targetRepo, { branch, message: "Add a lesson: two", files: { "docs/two.md": "two\n" } });
+
+      expect(first.subject).toBe("Add a lesson: one");
+      expect(await repo.log(targetRepo, branch)).toEqual([first, second]);
+      // The branch's CLAUDE.md is the committed content: another branch that changed it differently conflicts.
+      await repo.createBranch(targetRepo, integration);
+      await commit("factory/order-1/ticket-1", "Other instructions", { "CLAUDE.md": "# Other\n" }, integration);
+      await merge(repo, targetRepo, "factory/order-1/ticket-1");
+      expect(await merge(repo, targetRepo, branch)).toEqual({ merged: false, conflicts: ["CLAUDE.md"] });
+      await expect(repo.commitFiles(targetRepo, { branch: defaultBranch, message: "Sneak", files: { "a.md": "a\n" } })).rejects.toThrow(
+        /default branch/,
+      );
+    });
   });
 }

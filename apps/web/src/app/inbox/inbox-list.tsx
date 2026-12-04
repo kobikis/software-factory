@@ -5,6 +5,7 @@ import { INBOX_DECISION_LABELS, MERGE_GATE_RETURNS, rejectionNeedsComment } from
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ChecksList } from "../checks-list";
+import { EvidenceFiles } from "../evidence-files";
 import { usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
@@ -13,6 +14,7 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   SpecGate: "Spec Gate",
   Question: "Question",
   VerifyingEscalation: "Verifying",
+  VerifierFailed: "Verifier failed",
   Onboarding: "Onboarding",
   CredentialRequest: "Real credentials",
   BrainChange: "Brain change",
@@ -136,6 +138,13 @@ function Detail({ item }: { item: InboxItem }) {
           not built. Try again builds them and verifies once more; Stop abandons the Order.
         </p>
       );
+    case "VerifierFailed":
+      return (
+        <p>
+          The Verifier couldn&apos;t judge Verifying round {item.round} ({item.attempts} failed attempts): {item.reason}{" "}
+          Retry starts the round again; Stop abandons the Order.
+        </p>
+      );
     case "MergeGate":
       return (
         <div className="merge-gate">
@@ -149,11 +158,19 @@ function Detail({ item }: { item: InboxItem }) {
           <p data-testid="gate-holdout">
             {item.holdout.passed} of {item.holdout.scenarioCount} Holdout Scenarios pass
           </p>
+          {item.holdout.boot && (
+            <p data-testid="gate-boot">
+              <strong>{item.holdout.boot.passed ? "Booted" : "Didn't boot"}</strong> from the Run Recipe:{" "}
+              {item.holdout.boot.evidence}
+            </p>
+          )}
+          <EvidenceFiles runId={item.holdout.runId} files={item.holdout.files} />
           <ul className="holdout-results" aria-label="Holdout evidence">
             {item.holdout.results.map((result) => (
               <li key={result.scenarioId} className={result.passed ? "holdout-pass" : "holdout-fail"}>
                 <strong>{result.scenarioId}</strong> {result.passed ? "Pass" : "Fail"}
                 <p>{result.evidence}</p>
+                <EvidenceFiles runId={item.holdout.runId} files={result.files} />
               </li>
             ))}
           </ul>
@@ -233,6 +250,12 @@ function Detail({ item }: { item: InboxItem }) {
           {proposal.kind === "decision" && proposal.corrects && (
             <p>
               Corrects <Link href={`/brain/${proposal.corrects}`}>{proposal.corrects}</Link>
+            </p>
+          )}
+          {proposal.kind === "lesson" && proposal.scope === "repo" && (
+            <p data-testid="lesson-destination">
+              Approving opens a pull request adding it to the Target Repo&apos;s{" "}
+              {proposal.path ? <code>{proposal.path}</code> : "agent instructions (CLAUDE.md or AGENTS.md)"}.
             </p>
           )}
           <pre className="spec">{proposal.text}</pre>

@@ -6,3 +6,5 @@ export { brainContract } from "./brain-contract.ts";
 export type { BrainContractOptions } from "./brain-contract.ts";
 export { secretStoreContract } from "./secret-store-contract.ts";
 export type { SecretStoreContractOptions, SecretStoreContractSubject } from "./secret-store-contract.ts";
+export { evidenceStoreContract } from "./evidence-store-contract.ts";
+export type { EvidenceStoreContractSubject } from "./evidence-store-contract.ts";

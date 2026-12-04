@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentStreamEvent, RunOptions, RunResult } from "@ai-hero/sandcastle";
+import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { sandcastleSandbox } from "./index.ts";
 import type { AgentStreamEvent as RunnerStreamEvent, SandboxInvocation } from "./sandbox.ts";
 
@@ -76,6 +77,31 @@ describe("sandcastleSandbox", () => {
     expect(calls[0]!.agent.env).toEqual({ DATABASE_URL: "postgres://dev", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token" });
     expect(calls[0]!.sandbox.env ?? {}).toEqual({});
     expect(JSON.stringify(calls[0]!.sandbox)).not.toContain("postgres://dev");
+  });
+
+  it("mounts a Run's evidence folder into the sandbox and names it EVIDENCE_DIR for the agent", async () => {
+    const { run, calls } = fakeRun();
+    const dockers: DockerOptions[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      imageName: "sandcastle:example-app",
+      docker: (options) => {
+        dockers.push(options);
+        return docker();
+      },
+    });
+
+    await sandbox.invoke(invocation({ evidenceDir: "/evidence/run-1" }));
+    await sandbox.invoke(invocation());
+
+    expect(dockers[0]).toEqual({
+      imageName: "sandcastle:example-app",
+      mounts: [{ hostPath: "/evidence/run-1", sandboxPath: "/home/agent/evidence" }],
+    });
+    expect(calls[0]!.agent.env).toEqual({ EVIDENCE_DIR: "/home/agent/evidence" });
+    expect(dockers[1]).toEqual({ imageName: "sandcastle:example-app" });
+    expect(calls[1]!.agent.env ?? {}).toEqual({});
   });
 
   it("forbids the agent to push or merge, so no Run can reach main", async () => {

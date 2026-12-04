@@ -1,5 +1,6 @@
 import type { HoldoutView, VerifyingRound } from "@software-factory/foreman";
 import Link from "next/link";
+import { EvidenceFiles } from "../../evidence-files";
 
 /**
  * The Order's Holdout Scenarios as Verifying judged them: the latest round's
@@ -9,7 +10,7 @@ import Link from "next/link";
 export function HoldoutResults({ holdout }: { holdout: HoldoutView }) {
   const judged = holdout.rounds.filter((round) => round.results !== undefined);
   const latest = judged.at(-1);
-  const checking = holdout.rounds.at(-1)?.results === undefined && holdout.rounds.length > 0;
+  const pending = holdout.rounds.at(-1)?.results === undefined ? holdout.rounds.at(-1) : undefined;
 
   return (
     <section aria-labelledby="holdout-heading">
@@ -19,7 +20,10 @@ export function HoldoutResults({ holdout }: { holdout: HoldoutView }) {
           {latest ? `${passCount(latest)} of ${latest.results!.length} pass` : `${holdout.scenarioCount} not verified yet`}
         </span>
         {latest && ` in Verifying round ${latest.number}`}
-        {checking && ` · the Verifier is checking round ${holdout.rounds.at(-1)!.number}…`}
+        {pending &&
+          (pending.retryAt === undefined
+            ? ` · the Verifier is checking round ${pending.number}…`
+            : ` · the Verifier failed round ${pending.number} ${pending.failures ?? 1}×; retrying…`)}
         {" · "}
         <Link href={`/brain/${holdout.path}`}>Scenarios in the Brain</Link>
       </p>
@@ -42,14 +46,27 @@ function passCount(round: VerifyingRound): number {
 
 function RoundResults({ round }: { round: VerifyingRound }) {
   return (
-    <ul className="holdout-results" aria-label={`Verifying round ${round.number}`}>
-      {round.results!.map((result) => (
-        <li key={result.scenarioId} className={result.passed ? "holdout-pass" : "holdout-fail"}>
-          <strong>{result.scenarioId}</strong> <span data-testid="holdout-verdict">{result.passed ? "Pass" : "Fail"}</span>
-          {result.fixTicketId !== undefined && <span> · fix Ticket #{result.fixTicketId}</span>}
-          <p data-testid="holdout-evidence">{result.evidence}</p>
-        </li>
-      ))}
-    </ul>
+    <>
+      {round.boot && (
+        <div className={round.boot.passed ? "holdout-boot holdout-pass" : "holdout-boot holdout-fail"}>
+          <p data-testid="holdout-boot">
+            <strong>{round.boot.passed ? "Booted" : "Didn't boot"}</strong> from the Run Recipe: {round.boot.evidence}
+            {round.boot.fixTicketId !== undefined && <span> · fix Ticket #{round.boot.fixTicketId}</span>}
+          </p>
+          <EvidenceFiles runId={round.runId} files={round.files} />
+        </div>
+      )}
+      {!round.boot && <EvidenceFiles runId={round.runId} files={round.files} />}
+      <ul className="holdout-results" aria-label={`Verifying round ${round.number}`}>
+        {round.results!.map((result) => (
+          <li key={result.scenarioId} className={result.passed ? "holdout-pass" : "holdout-fail"}>
+            <strong>{result.scenarioId}</strong> <span data-testid="holdout-verdict">{result.passed ? "Pass" : "Fail"}</span>
+            {result.fixTicketId !== undefined && <span> · fix Ticket #{result.fixTicketId}</span>}
+            <p data-testid="holdout-evidence">{result.evidence}</p>
+            <EvidenceFiles runId={round.runId} files={result.files} />
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

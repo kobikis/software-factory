@@ -17,6 +17,10 @@ import type {
   CommitSummary,
   Cost,
   EventLog,
+  EvidenceContent,
+  EvidenceFile,
+  EvidenceStore,
+  FileChange,
   ForemanPorts,
   MergeOutcome,
   MergeRequest,
@@ -44,6 +48,7 @@ import type {
   Tracker,
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
+import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
@@ -260,6 +265,24 @@ export class InMemoryRepo implements Repo {
       .map(({ sha, subject }) => ({ sha, subject }));
   }
 
+  async commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary> {
+    this.#refuseDefault(change.branch);
+    await this.createBranch(targetRepo, change.branch);
+    const sha = await this.commit(targetRepo, change.branch, change.message, change.files);
+    return { sha, subject: change.message.split("\n")[0]! };
+  }
+
+  /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
+  fileAt(targetRepo: string, branch: string, path: string): string | undefined {
+    const repo = this.#repo(targetRepo);
+    const tip = repo.branches.get(branch);
+    if (tip === undefined) return undefined;
+    const commits = [...this.#ancestors(targetRepo, tip)]
+      .map((sha) => repo.commits.get(sha)!)
+      .sort((a, b) => Number.parseInt(b.sha, 16) - Number.parseInt(a.sha, 16));
+    return commits.find((commit) => path in commit.changes)?.changes[path];
+  }
+
   /** Commits `files` on `branch`, first creating it from `base` if it doesn't exist. Returns the sha. */
   async commit(
     targetRepo: string,
@@ -409,7 +432,10 @@ export class InMemoryRepoHost implements RepoHost {
   }
   async readFile(targetRepo: string, path: string): Promise<string | undefined> {
     if (!(await this.hasFiles(targetRepo, [path]))) return undefined;
-    return this.#contents.get(targetRepo)?.get(path) ?? "";
+    const content = this.#contents.get(targetRepo)?.get(path);
+    if (content !== undefined) return content;
+    // An onboarded repo's Run Recipe says how to boot its app, as Onboarding asks.
+    return path === ONBOARDING_FILES.runRecipe ? CANNED_RUN_RECIPE : "";
   }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
@@ -520,6 +546,33 @@ export class InMemorySecretStore implements SecretStore {
 
 function secretKey({ targetRepo, name, tier }: SecretRef): string {
   return JSON.stringify([targetRepo, tier, name]);
+}
+
+/**
+ * Verifier Runs' evidence folders in memory. A test (or the canned Verifier)
+ * saves files into a Run's folder with `save`, as a real agent would in its sandbox.
+ */
+export class InMemoryEvidenceStore implements EvidenceStore {
+  readonly #runs = new Map<string, Map<string, Uint8Array>>();
+
+  /** The agent of `runId` saves a file at `path` in its evidence folder. */
+  save(runId: string, path: string, content: string | Uint8Array): void {
+    if (!isEvidenceRunId(runId) || evidencePathSegments(path) === undefined) throw new Error(`Not an evidence path: ${runId} ${path}`);
+    const files = this.#runs.get(runId) ?? new Map<string, Uint8Array>();
+    this.#runs.set(runId, files.set(path, typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)));
+  }
+  async list(runId: string): Promise<readonly EvidenceFile[]> {
+    const files = this.#runs.get(runId);
+    if (!files) return [];
+    return [...files.entries()]
+      .map(([path, content]) => ({ path, contentType: evidenceContentType(path), size: content.length }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  }
+  async read(runId: string, path: string): Promise<EvidenceContent | undefined> {
+    if (evidencePathSegments(path) === undefined) return undefined;
+    const content = this.#runs.get(runId)?.get(path);
+    return content === undefined ? undefined : { contentType: evidenceContentType(path), content: new Uint8Array(content) };
+  }
 }
 
 
@@ -660,15 +713,60 @@ export const CANNED_GRILLING_END = [
   "</holdout-scenarios>",
 ].join("\n");
 
-/** The canned Verifier's verdict: every scenario named in its prompt ("H1: …") passes. */
+/** The lessons the canned Retro Run proposes: one about the Target Repo, one about the factory. */
+export const CANNED_RETRO_LESSONS: readonly BrainProposal[] = [
+  {
+    kind: "lesson",
+    scope: "repo",
+    title: "Point agents at the agent map",
+    text: "Implementers searched for the test command; docs/agents/agent-map.md has it.",
+  },
+  { kind: "lesson", title: "Ask where settings are saved while grilling", text: "An Implementer had to ask it as a Question." },
+];
+
+/** What the canned Retro Run ends with. */
+export const CANNED_RETRO = [
+  "## Retro",
+  "",
+  "1. **Navigation**: Implementers searched for the test command. A pointer to the agent map would save them the search.",
+  "2. **Information access**: where settings are saved was only settled by a Question mid-build.",
+].join("\n");
+
+/** The scenario ids a Verifier prompt lists: "H1: …", or "S1: …" from the Holdout Suite. */
+function scenarioIdsIn(prompt: string): string[] {
+  return [...prompt.matchAll(/^([HS]\d+): /gm)].map((match) => match[1]!);
+}
+
+/** The canned Verifier's verdict: the app booted, and every scenario named in its prompt passes. */
 export function cannedVerdict(prompt: string): string {
-  const ids = [...prompt.matchAll(/^(H\d+): /gm)].map((match) => match[1]!);
-  const verdicts = ids.map((scenario) => ({
-    scenario,
-    passed: true,
-    evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described.`,
-  }));
+  const verdicts = [
+    { scenario: "boot", passed: true, evidence: "Canned boot: started the app from the Run Recipe and its health check passed." },
+    ...scenarioIdsIn(prompt).map((scenario) => ({
+      scenario,
+      passed: true,
+      evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described (see ${scenario}/screenshot.png).`,
+    })),
+  ];
   return ["Every scenario passes.", "", "```json", JSON.stringify(verdicts, null, 2), "```"].join("\n");
+}
+
+/** A 1×1 PNG, the canned Verifier's screenshot of every scenario. */
+const CANNED_SCREENSHOT = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="),
+  (char) => char.charCodeAt(0),
+);
+
+/** The evidence files the canned Verifier keeps: the boot log, and a script and a screenshot per scenario. */
+function saveCannedEvidence(store: InMemoryEvidenceStore, runId: string, prompt: string): void {
+  store.save(runId, "boot/app.log", "> npm start\nlistening on http://127.0.0.1:3000\nhealth check passed\n");
+  for (const scenario of scenarioIdsIn(prompt)) {
+    store.save(
+      runId,
+      `${scenario}/check.cjs`,
+      `const { chromium } = require("playwright");\n// Canned check of ${scenario}.\n`,
+    );
+    store.save(runId, `${scenario}/screenshot.png`, CANNED_SCREENSHOT);
+  }
 }
 
 /** The spec the canned PM writes when a Run is started with to-spec. */
@@ -701,6 +799,32 @@ export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
 /** What the canned PM's Ticketing Run ends with. */
 export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
 
+/** The Run Recipe every onboarded repo in InMemoryRepoHost has, unless a test writes another. */
+export const CANNED_RUN_RECIPE = [
+  "# Run Recipe",
+  "",
+  "## Boot",
+  "",
+  "```sh",
+  "npm ci && PORT=3000 npm start",
+  "```",
+  "",
+  "The app listens on port 3000.",
+  "",
+  "## Seed",
+  "",
+  "None.",
+  "",
+  "## Health check",
+  "",
+  "`curl -fsS http://127.0.0.1:3000/` succeeds within 60 seconds.",
+  "",
+  "## Required secrets",
+  "",
+  "None.",
+  "",
+].join("\n");
+
 /** What the canned Onboarding Run says it did. */
 export const CANNED_ONBOARDING_SUMMARY =
   "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
@@ -732,10 +856,14 @@ export interface CannedAgentRunnerOptions {
   readonly reviewRunMs?: number;
   /** How long a Verifier Run works before it gives its verdict. Defaults to `ticketRunMs`. */
   readonly verifierRunMs?: number;
+  /** How long a Retro Run works before it ends with its retro. Defaults to `ticketRunMs`. */
+  readonly retroRunMs?: number;
   /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
   readonly repo?: InMemoryRepo;
   /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
   readonly ticketQuestions?: Readonly<Record<string, CannedRound>>;
+  /** Where a Verifier Run keeps its canned evidence files. Without one, it keeps none. */
+  readonly evidenceStore?: InMemoryEvidenceStore;
 }
 
 /**
@@ -749,7 +877,10 @@ export interface CannedAgentRunnerOptions {
  * on its own branch; every Implementer Run commits one change on its own
  * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
  * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
- * A Verifier Run passes every scenario `verifierRunMs` after it starts. Like a
+ * A Verifier Run keeps a boot log and a script and a screenshot per scenario
+ * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. A
+ * Retro Run proposes CANNED_RETRO_LESSONS at once and finishes with
+ * CANNED_RETRO `retroRunMs` after it starts. Like a
  * real agent, each Run reports its Cost before it speaks: every PM turn adds
  * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
  * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
@@ -759,7 +890,9 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #ticketRunMs: number;
   readonly #reviewRunMs: number;
   readonly #verifierRunMs: number;
+  readonly #retroRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
+  readonly #evidenceStore: InMemoryEvidenceStore | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
   readonly #pmTurns = new Map<string, number>();
@@ -771,21 +904,29 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     ticketRunMs = 1000,
     reviewRunMs = 500,
     verifierRunMs = ticketRunMs,
+    retroRunMs = ticketRunMs,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
+    evidenceStore,
   }: CannedAgentRunnerOptions = {}) {
     super();
+    this.#evidenceStore = evidenceStore;
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
     this.#reviewRunMs = reviewRunMs;
     this.#verifierRunMs = verifierRunMs;
+    this.#retroRunMs = retroRunMs;
     this.#ticketQuestions = ticketQuestions;
     this.#repo = repo;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
-    if (request.readOnly === true) {
+    if (request.prompt.startsWith("/mattpocock-skills:retro")) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_PM_TURN_USD)));
+      for (const lesson of CANNED_RETRO_LESSONS) this.#later(runId, () => this.propose(runId, lesson));
+      this.#later(runId, () => this.finish(runId, CANNED_RETRO), this.#retroRunMs);
+    } else if (request.readOnly === true) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_REVIEW_RUN_USD)));
       this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);
     } else if (request.ticketId !== undefined) {
@@ -803,7 +944,15 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
       }
     } else if (request.role === "verifier") {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_VERIFIER_RUN_USD)));
-      this.#later(runId, () => this.finish(runId, cannedVerdict(request.prompt)), this.#verifierRunMs);
+      this.#later(
+        runId,
+        async () => {
+          const store = this.#evidenceStore;
+          if (store !== undefined && request.collectsEvidence === true) saveCannedEvidence(store, runId, request.prompt);
+          await this.finish(runId, cannedVerdict(request.prompt));
+        },
+        this.#verifierRunMs,
+      );
     } else if (request.prompt.startsWith("/mattpocock-skills:setup-matt-pocock-skills")) {
       const work = { branch: `factory/order-${request.orderId.slice(0, 8)}/${request.role}-${runId}`, commits: [`canned-${runId}`] };
       this.#later(runId, () => this.finish(runId, CANNED_ONBOARDING_SUMMARY, work));
@@ -876,6 +1025,7 @@ export interface FakePorts extends ForemanPorts {
   readonly repoHost: InMemoryRepoHost;
   readonly assistant: ScriptedAssistant;
   readonly secretStore: InMemorySecretStore;
+  readonly evidenceStore: InMemoryEvidenceStore;
 }
 
 /**
@@ -965,7 +1115,13 @@ export class ScriptedAssistant implements AssistantPort {
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
 export function createFakePorts(
-  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo; assistant?: ScriptedAssistant } = {},
+  options: {
+    now?: Date;
+    agentRunner?: ScriptedAgentRunner;
+    repo?: InMemoryRepo;
+    assistant?: ScriptedAssistant;
+    evidenceStore?: InMemoryEvidenceStore;
+  } = {},
 ): FakePorts {
   const repo = options.repo ?? new InMemoryRepo();
   return {
@@ -979,5 +1135,6 @@ export function createFakePorts(
     repoHost: new InMemoryRepoHost({ repo }),
     assistant: options.assistant ?? new ScriptedAssistant(),
     secretStore: new InMemorySecretStore(),
+    evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),
   };
 }

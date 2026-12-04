@@ -25,6 +25,20 @@ export interface Repo {
   mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome>;
   /** The commits on `branch` that aren't on the default branch, oldest first. Empty if there's no such branch. */
   log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]>;
+  /**
+   * The Foreman's own small change, such as a lesson for the repo's agent
+   * instructions: commits `files` (path to whole content) on `branch` in one
+   * commit, first cutting the branch from the default branch's tip if it
+   * doesn't exist. Nothing checked out is touched. Refuses the default branch.
+   */
+  commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary>;
+}
+
+export interface FileChange {
+  readonly branch: string;
+  readonly message: string;
+  /** Repo-relative path to the file's whole new content. */
+  readonly files: Readonly<Record<string, string>>;
 }
 
 export interface MergeRequest {

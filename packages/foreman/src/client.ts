@@ -5,4 +5,5 @@
  */
 export { INBOX_DECISION_LABELS, MERGE_GATE_RETURNS, rejectionNeedsComment } from "./inbox.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
+export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";

@@ -29,6 +29,8 @@ export interface MergeGateDeps {
   regrill(order: OrderView, comment: string): Promise<void>;
   /** The Order's code reached main, so its Target Repo has room for a waiting Order. */
   repoFreed(targetRepo: string): Promise<void>;
+  /** The Order's PR merged into main: its Retro starts. */
+  merged(orderId: string): Promise<void>;
 }
 
 /** How often the Foreman reads a PR's pending Checks. */
@@ -52,10 +54,18 @@ function titleOf(order: OrderView): string {
   return order.spec?.title ?? order.request;
 }
 
-/** The last Verifying round's verdicts. */
-function lastVerdicts(order: OrderView) {
-  const results = [...(order.holdout?.rounds ?? [])].reverse().find((round) => round.results)?.results ?? [];
-  return { passed: results.filter((result) => result.passed).length, scenarioCount: results.length, results };
+/** The last Verifying round's verdicts, with its Verifier Run, boot verdict and evidence files. */
+function lastVerdicts(order: OrderView): MergeGateItem["holdout"] {
+  const round = [...(order.holdout?.rounds ?? [])].reverse().find((candidate) => candidate.results);
+  const results = round?.results ?? [];
+  return {
+    passed: results.filter((result) => result.passed).length,
+    scenarioCount: results.length,
+    results,
+    ...(round?.runId !== undefined && { runId: round.runId }),
+    ...(round?.boot !== undefined && { boot: round.boot }),
+    ...(round?.files !== undefined && { files: round.files }),
+  };
 }
 
 /** The PR's description: what the owner needs to review the Order as one change. */
@@ -246,6 +256,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       await deps.post(merged, { author: "Factory", text: `Merged PR #${item.pullRequest.number} into main.`, from: command.from });
       await mainMoved(merged, command.from);
       await deps.repoFreed(merged.targetRepo);
+      await deps.merged(merged.id);
       return { ok: true, orderId: order.id };
     }
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";

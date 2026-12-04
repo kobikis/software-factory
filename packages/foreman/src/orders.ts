@@ -1,5 +1,6 @@
 import type { OrderCost } from "./costs.ts";
 import type { Cost, RunActivity } from "./ports/agent-runner.ts";
+import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 
@@ -98,13 +99,30 @@ export interface HoldoutView {
   readonly rounds: readonly VerifyingRound[];
 }
 
-/** One Verifier Run over every Holdout Scenario. */
+/**
+ * One Verifier check of every Holdout Scenario. A Verifier Run that fails, or
+ * whose verdict can't be used, is retried with a new Run for the same round.
+ */
 export interface VerifyingRound {
   /** 1 for the Order's first round, then 2, 3, … */
   readonly number: number;
-  readonly runId: string;
+  /** The round's latest Verifier Run, once one started. */
+  readonly runId?: string;
+  /** How many of the round's attempts failed. */
+  readonly failures?: number;
+  /** ISO-8601: when the round's next attempt starts, while it waits out a backoff. */
+  readonly retryAt?: string;
+  /**
+   * How many of the Target Repo's Holdout Suite scenarios (S1, S2, …) the
+   * round checked after the Order's own, as the suite stood when it started.
+   */
+  readonly suiteScenarios?: number;
   /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
   readonly results?: readonly ScenarioResult[];
+  /** Whether the app booted from its Run Recipe, if the Verifier said. */
+  readonly boot?: BootResult;
+  /** The round's evidence files that aren't about one scenario, such as the boot output and the app's log. */
+  readonly files?: readonly EvidenceFile[];
 }
 
 /** The Verifier's verdict on one Holdout Scenario. */
@@ -115,6 +133,17 @@ export interface ScenarioResult {
   /** What the Verifier did and saw. */
   readonly evidence: string;
   /** The fix Ticket filed for a failed scenario. */
+  readonly fixTicketId?: string;
+  /** The evidence files the Verifier kept for this scenario (its `H1/…` folder), served from the EvidenceStore under the round's Run. */
+  readonly files?: readonly EvidenceFile[];
+}
+
+/** Whether the Verifier got the app up from its Run Recipe and past its health check. */
+export interface BootResult {
+  readonly passed: boolean;
+  /** How it booted the app, or how booting failed. */
+  readonly evidence: string;
+  /** The fix Ticket filed for an app that wouldn't boot. */
   readonly fixTicketId?: string;
 }
 

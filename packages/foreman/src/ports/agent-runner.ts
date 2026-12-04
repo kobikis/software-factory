@@ -53,6 +53,13 @@ export interface RunRequest {
    * image (ADR-0007).
    */
   readonly secrets?: Readonly<Record<string, string>>;
+  /**
+   * A Run that keeps evidence, such as the Verifier's: the runner gives its
+   * agent an empty folder of its own, named by the EVIDENCE_DIR environment
+   * variable, and the EvidenceStore serves what the agent saves there under
+   * the Run's id.
+   */
+  readonly collectsEvidence?: boolean;
 }
 
 /** What a resumed turn gets besides the owner's reply. */
@@ -184,8 +191,18 @@ export type BrainProposal =
       readonly text: string;
     }
   | {
-      /** A lesson learned, e.g. in a retro. */
+      /**
+       * A lesson learned, e.g. in a retro. A "factory" lesson (the default) is
+       * committed to the Brain; a "repo" lesson is about the Order's Target
+       * Repo alone and becomes a pull request against its agent instructions,
+       * or against the repo's markdown file at `path`.
+       */
       readonly kind: "lesson";
       readonly title: string;
       readonly text: string;
+      readonly scope?: LessonScope;
+      readonly path?: string;
     };
+
+/** Where a lesson belongs: the factory's Brain, or the Order's Target Repo. */
+export type LessonScope = "factory" | "repo";

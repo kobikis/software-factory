@@ -545,6 +545,18 @@ describe("the spec Gate in the Order's Slack thread", () => {
     expect(await ports.brainStore.read("decisions/0001-use-css-variables-for-theming.md")).toContain("via Slack");
     await vi.waitFor(() => expect(message()?.text).toContain("*Approved* via Slack"));
   });
+
+  it("says a repo lesson goes to the Target Repo as a pull request, not to the Brain", async () => {
+    const { ports, slack, thread, item: specGate, gateMessage } = await atSpecGate();
+    await slack.receive(buttonClick("inbox_approve", specGate.id, thread, gateMessage()!.ts));
+
+    await ports.agentRunner.propose("run-3", { kind: "lesson", scope: "repo", path: "CODING_STANDARDS.md", title: "No default exports", text: "Named only." });
+
+    const message = () => slack.messages().find((candidate) => candidate.text.includes("No default exports"));
+    await vi.waitFor(() => expect(message()).toBeDefined());
+    const detail = JSON.stringify(message()!.blocks);
+    expect(detail).toContain("Run for the Target Repo: approving opens a pull request adding it to `CODING_STANDARDS.md`");
+  });
 });
 
 describe("Onboarding in the Order's Slack thread", () => {

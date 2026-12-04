@@ -154,6 +154,7 @@ function inboxHeadline(item: InboxItem): string {
     case "BrainChange":
     case "Question":
     case "VerifyingEscalation":
+    case "VerifierFailed":
     case "Onboarding":
     case "OrderCap":
     case "MonthlyCeiling":
@@ -179,7 +180,11 @@ function inboxDetail(item: InboxItem): string {
     }
     case "BrainChange": {
       const { proposal, proposedBy } = item;
-      const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for the Brain._`];
+      const repoLesson = proposal.kind === "lesson" && proposal.scope === "repo";
+      const destination = repoLesson
+        ? `the Target Repo: approving opens a pull request adding it to ${proposal.path ? `\`${escapeMrkdwn(proposal.path)}\`` : "its agent instructions"}`
+        : "the Brain";
+      const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
       if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
       lines.push("", escapeMrkdwn(proposal.text));
       return truncate(lines.join("\n"), SECTION_LIMIT);
@@ -202,6 +207,11 @@ function inboxDetail(item: InboxItem): string {
     }
     case "VerifyingEscalation":
       return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. The last round's fix Tickets are filed but not built.`;
+    case "VerifierFailed":
+      return truncate(
+        `The Verifier couldn't judge Verifying round ${item.round} (${item.attempts} failed attempts): ${escapeMrkdwn(item.reason)} Retry starts the round again; Stop abandons the Order.`,
+        SECTION_LIMIT,
+      );
     case "CredentialRequest": {
       const names = item.secrets.map((name) => `\`${escapeMrkdwn(name)}\``).join(", ");
       const lead = `The Run asks for the production values of ${names} from ${escapeMrkdwn(item.targetRepo)}'s secret store. Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.`;
@@ -238,6 +248,15 @@ function link(url: string | undefined, text: string): string {
   return url ? `<${url}|${escapeMrkdwn(text)}>` : escapeMrkdwn(text);
 }
 
+function evidenceCount(files: readonly unknown[] | undefined): string {
+  const count = files?.length ?? 0;
+  return count === 0 ? "" : ` (${count} evidence file${count === 1 ? "" : "s"})`;
+}
+
+function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
+  return (holdout.files?.length ?? 0) > 0 || holdout.results.some((result) => (result.files?.length ?? 0) > 0);
+}
+
 /** The merge Gate as the owner decides it: the PR, its Checks, the Holdout evidence and the Cost. */
 function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
@@ -247,9 +266,14 @@ function mergeGateDetail(item: MergeGateItem): string {
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
     `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.`,
+    ...(holdout.boot
+      ? [`*${holdout.boot.passed ? "Booted" : "Didn't boot"}* from the Run Recipe: ${escapeMrkdwn(holdout.boot.evidence)}`]
+      : []),
     ...holdout.results.map(
-      (result) => `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}`,
+      (result) =>
+        `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}${evidenceCount(result.files)}`,
     ),
+    ...(hasEvidenceFiles(holdout) ? ["Evidence files open from the merge Gate in the factory's Inbox."] : []),
     `*Cost:* ${dollars(cost.estimatedUsd)} estimated.`,
   ].join("\n");
 }
@@ -312,6 +336,7 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   OrderCap: { Approved: "Continued", Rejected: "Stopped" },
   MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
   VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
+  VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
   CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
   PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },

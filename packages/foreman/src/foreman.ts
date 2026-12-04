@@ -15,7 +15,7 @@ import type {
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
-import { createBrainChanges, guardClosedDossiers } from "./brain-changes.ts";
+import { createBrainChanges, guardClosedDossiers, isRepoLesson } from "./brain-changes.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
@@ -34,6 +34,7 @@ import {
 import { integrationBranchOf, landTicketRun } from "./integration.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
+import { createRetro } from "./retro.ts";
 import { createOnboarding } from "./onboarding.ts";
 import { createPauses } from "./pauses.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -560,6 +561,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     openInboxItem,
     closeInboxItem,
     abandon: (order, from) => abandon(order, from),
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    serially,
     reachedMergeGate: (orderId) => mergeGate.prepare(orderId),
   });
 
@@ -582,6 +585,28 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     regrill: (order, comment) =>
       budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, { comment, spec: order.spec! }))),
     repoFreed: (targetRepo) => repoQueue.release(targetRepo),
+    merged: (orderId) => retro.start(orderId),
+  });
+
+  /** After the merge: the Retro Run, then the Order closes into its frozen Dossier and grows its repo's Holdout Suite. */
+  const retro = createRetro({
+    ports,
+    brain,
+    brainChanges,
+    current: (orderId) => orders.get(orderId)!,
+    save,
+    emit,
+    now,
+    post,
+    inbox: () => [...inbox.values()],
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    async startRun(order, request) {
+      const started = await launchRun(orders.get(order.id)!, request, {}, "pm");
+      if (!started) return undefined;
+      const runId = started.runs.at(-1)!.id;
+      await emit({ type: "RunStarted", at: now(), order: started, runId });
+      return runId;
+    },
   });
 
   /** New Orders wait in Intake while their Target Repo has as many open Orders as the Settings allow. */
@@ -610,7 +635,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
   async function startOrderRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
     // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
     const secrets = request.role === "verifier" ? await runSecrets.devValues(order) : {};
@@ -673,6 +698,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             ...(event.commits !== undefined && { commits: [...event.commits] }),
           }),
         );
+        if (retro.owns(run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await retro.finished(order.id, run.id, summary);
+          return;
+        }
         if (holdout.verifies(finished, run.id)) {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           await holdout.finishRound(order.id, run.id, summary);
@@ -750,6 +780,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await budget.startWhenAllowed(orders.get(order.id)!, () => holdout.startRound(order.id));
     } else if (onboarding.owns(run.id)) {
       await onboarding.restart(current);
+    } else if (retro.owns(run.id)) {
+      await retro.restart(order.id, run.id);
     } else {
       const step = pmSteps.get(run.id);
       if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(order.id)!, resumedGrillingPrompt(current)));
@@ -834,8 +866,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "RunFailed", at: now(), order: failed, runId, reason });
     const run = failed.runs.find((candidate) => candidate.id === runId)!;
     const ticket = failed.tickets.find((candidate) => candidate.id === run.ticketId);
+    if (!ticket && holdout.verifies(failed, runId)) {
+      await holdout.runFailed(order.id, runId, reason, options);
+      return;
+    }
     if (!ticket) {
       await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
+      if (retro.owns(runId)) await retro.failed(order.id, runId, reason);
       return;
     }
     await endReview(order.id, ticket.id);
@@ -1247,6 +1284,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
     if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
+    if (item.kind === "VerifierFailed") return holdout.resolveVerifierFailed(item, command);
     if (item.kind === "MergeGate") return mergeGate.resolve(item, command);
     if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
     if (item.kind === "AssistantAction" || item.kind === "OrderSuggestion") return assistantTasks.resolve(item, command);
@@ -1372,10 +1410,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function resolveBrainChange(item: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (command.decision === "approve") {
+      const approval = { at: now(), from: command.from };
       try {
-        await brainChanges.commitApproved(item, { at: now(), from: command.from });
+        // A lesson about one Target Repo goes to that repo as a PR; everything else to the Brain.
+        if (isRepoLesson(item.proposal)) await retro.proposeRepoLesson(item, approval);
+        else await brainChanges.commitApproved(item, approval);
       } catch (error) {
-        return { ok: false, error: `Couldn't write the change to the Brain: ${errorText(error)}` };
+        const where = isRepoLesson(item.proposal) ? "propose the lesson to the Target Repo" : "write the change to the Brain";
+        return { ok: false, error: `Couldn't ${where}: ${errorText(error)}` };
       }
       await closeInboxItem(item, { outcome: "Approved", from: command.from });
     } else {
