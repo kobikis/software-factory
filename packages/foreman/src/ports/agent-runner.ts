@@ -52,7 +52,7 @@ export interface AgentRunner {
   reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn?: ResumedTurn): Promise<ReattachedRun>;
   /**
    * Runs a Target Repo's test command (its Run Recipe's Test section) once,
-   * in a sandbox of the repo's image, on a throwaway copy of `branch`'s tip:
+   * in a sandbox of the image agent Runs use (the repo's own only once the factory supports per-repo images), on a throwaway copy of `branch`'s tip:
    * no agent, no tokens, and no credentials of any kind (ADR-0007). Nothing
    * is committed to `branch`. Returns once the run has started; `onResult`
    * gets its outcome, failed if the sandbox itself couldn't run it, and

@@ -198,7 +198,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   };
 
   /**
-   * One command in a sandbox of the repo's image, with no agent and none of
+   * One command in a sandbox of the image agent Runs use (FACTORY_SANDBOX_IMAGE), with no agent and none of
    * the factory's or a Run's secrets: `exec` gets no environment, and the
    * sandbox no mounts. Its worktree is on a throwaway branch, removed after.
    */
