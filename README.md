@@ -6,10 +6,10 @@ A personal system that turns a request into merged code. See `GLOSSARY.md` for t
 
 Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
 
-- `packages/foreman`: the Foreman. One command interface (`execute`) and one event stream (`subscribe`), plus the ports it depends on (agent runner, tracker, Brain store, clock, event log) and an in-memory fake for each (`@software-factory/foreman/fakes`).
-- `packages/slack`: the Slack Surface (Bolt, Socket Mode). It turns mentions and "status?" messages into Foreman calls and Foreman events into thread messages. `@software-factory/slack/fakes` runs the same Bolt wiring against an in-memory Slack.
+- `packages/foreman`: the Foreman. One command interface (`execute`) and one event stream (`subscribe`), plus the ports it depends on (agent runner, tracker, Brain store, clock, event log) and an in-memory fake for each (`@software-factory/foreman/fakes`). A new Order starts a PM Run that grills the owner. The Foreman owns each Order's conversation: rounds of numbered questions with recommended answers, the owner's answers from either Surface, and factory notices. A Run that asks waits for as long as it takes, until an answer resumes it.
+- `packages/slack`: the Slack Surface (Bolt, Socket Mode). It turns mentions, "status?" messages and replies in an Order's thread into Foreman calls, and Foreman events into thread messages. Every conversation message is posted in the Order's thread, except the owner's own Slack replies, which are already there. `@software-factory/slack/fakes` runs the same Bolt wiring against an in-memory Slack.
 - `packages/tracker-github`: the real Tracker, on GitHub Issues through the `gh` CLI. Native issue dependencies for blocking, with a `Blocked by: #n` body line as the fallback. The Tracker contract (`@software-factory/foreman/testing`) runs against it with a fake GitHub by default.
-- `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. It holds no business logic.
+- `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. Each Order's detail page (`/orders/<id>`) shows the conversation, takes answers and abandons the Order. It holds no business logic. Until the real agent runner lands, its PM is a canned fake that asks two grilling rounds and then finishes.
 
 ```sh
 npm install
@@ -38,6 +38,6 @@ The UI server connects to Slack over Socket Mode (no public URL) when all three 
 - `SLACK_APP_TOKEN`: an app-level token (`xapp-…`) with `connections:write`.
 - `SLACK_FACTORY_CHANNEL`: the channel id where Orders started in the UI get their thread. Invite the bot to it.
 
-Subscribe the app to the `app_mention`, `message.channels`, `message.groups` and `message.im` bot events. Then mention the bot with a request and `repo:owner/name` to start an Order, or say `status?`.
+Subscribe the app to the `app_mention`, `message.channels`, `message.groups` and `message.im` bot events. Then mention the bot with a request and `repo:owner/name` to start an Order, or say `status?`. In an Order's thread, reply without mentioning the bot to answer a grilling round, or mention it with `abandon` to abandon the Order.
 
 The end-to-end tests set `FACTORY_FAKE_SLACK=1` instead, which runs the same Slack Surface on a fake Slack reachable at `/api/fake-slack`.
