@@ -50,6 +50,7 @@ describe("starting an Order", () => {
         conversation: [],
         awaitingAnswer: false,
         runs: [],
+        tickets: [],
       },
     });
   });

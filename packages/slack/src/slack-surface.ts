@@ -138,6 +138,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "RunStarted":
       case "RunFinished":
       case "RunFailed":
+      case "TicketStateChanged":
         return;
     }
   }

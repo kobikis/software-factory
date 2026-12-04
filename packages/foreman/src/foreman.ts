@@ -19,8 +19,10 @@ import {
   type SlackThread,
   type SpecView,
   type Surface,
+  type TicketView,
 } from "./orders.ts";
-import type { ForemanPorts, RunEvent } from "./ports/index.ts";
+import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
+import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
 
 export type Unsubscribe = () => void;
 
@@ -43,7 +45,7 @@ export const READY_FOR_AGENT = "ready-for-agent";
  * What a PM Run is for. Grilling and writing the spec are separate Runs, each
  * started with its skill's slash command, since both skills are user-invocable only.
  */
-type PmStep = "grilling" | "spec";
+type PmStep = "grilling" | "spec" | "tickets";
 
 /** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
@@ -72,6 +74,32 @@ function specPrompt(order: OrderView): string {
     transcript(order),
     "",
     "Don't publish the spec yourself. End with the full spec in markdown as your final message, starting with a `# Title` line.",
+  ].join("\n");
+}
+
+/** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
+function ticketingPrompt(order: OrderView, spec: SpecView): string {
+  return [
+    `/mattpocock-skills:to-tickets the approved spec, Ticket #${spec.ticketId}: ${spec.title}`,
+    "",
+    "The approved spec:",
+    spec.body,
+    "",
+    "The owner has already approved this spec, so don't quiz them about the breakdown.",
+    "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
+    "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
+    '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
+  ].join("\n");
+}
+
+/** The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds it. */
+function implementerPrompt(ticket: Ticket): string {
+  return [
+    `/mattpocock-skills:tdd Implement Ticket #${ticket.id}: ${ticket.title}`,
+    "",
+    ticket.body,
+    "",
+    "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
   ].join("\n");
 }
 
@@ -113,7 +141,15 @@ export interface Foreman {
   inbox(): readonly InboxItem[];
 }
 
-export function createForeman(ports: ForemanPorts): Foreman {
+export interface ForemanOptions {
+  /** The most Ticket Runs working at once, across every Order. Defaults to 3. */
+  readonly maxConcurrentRuns?: number;
+}
+
+export const DEFAULT_MAX_CONCURRENT_RUNS = 3;
+
+export function createForeman(ports: ForemanPorts, options: ForemanOptions = {}): Foreman {
+  const maxConcurrentRuns = options.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS;
   const listeners = new Set<(event: ForemanEvent) => void>();
   const orders = new Map<string, OrderView>();
   /** Which Order each Run works for. */
@@ -189,6 +225,12 @@ export function createForeman(ports: ForemanPorts): Foreman {
   /** Grilling is over: a PM Run writes the spec from its transcript. */
   async function startSpec(order: OrderView): Promise<void> {
     const started = await startPmRun(order, "spec", specPrompt(order));
+    if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
+  }
+
+  /** The spec is approved: a PM Run cuts it into Tickets. */
+  async function startTicketing(order: OrderView, spec: SpecView): Promise<void> {
+    const started = await startPmRun(order, "tickets", ticketingPrompt(order, spec));
     if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
   }
 
@@ -272,10 +314,20 @@ export function createForeman(ports: ForemanPorts): Foreman {
       case "RunFinished": {
         const summary = event.summary?.trim() ?? "";
         let finished = save(withRun(order, run.id, { status: "Finished" }));
+        if (run.ticketId !== undefined) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await completeTicket(finished, run.ticketId, summary);
+          return;
+        }
         if (pmSteps.get(run.id) === "spec") {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           if (summary === "") await post(finished, { author: "Factory", text: "The PM finished without writing a spec." });
           else await publishSpec(finished, summary);
+          return;
+        }
+        if (pmSteps.get(run.id) === "tickets") {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await cutTickets(finished, summary);
           return;
         }
         if (summary !== "") finished = await post(finished, { author: "PM", text: summary });
@@ -289,13 +341,145 @@ export function createForeman(ports: ForemanPorts): Foreman {
     }
   }
 
-  /** Marks a Run failed and tells the owner in the Order's conversation. */
+  /** Marks a Run failed and tells the owner in the Order's conversation. A failed Ticket Run fails its Ticket. */
   async function failRun(runId: string, reason: string): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
     const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed" }));
     await emit({ type: "RunFailed", at: now(), order: failed, runId, reason });
-    await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
+    const posted = await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
+    const ticketId = failed.runs.find((run) => run.id === runId)?.ticketId;
+    if (ticketId === undefined) return;
+    // Retrying a failed Ticket comes with the retry policy; until then it stays Failed.
+    await changeTicket(posted, ticketId, { state: "Failed" });
+    await reconcile();
+  }
+
+  /** Publishes the Tickets the Ticketing Run proposed, then starts building the Order's Frontier. */
+  async function cutTickets(order: OrderView, summary: string): Promise<void> {
+    const proposal = parseProposedTickets(summary);
+    if ("error" in proposal) {
+      await post(order, { author: "Factory", text: `Couldn't read the Tickets from the Ticketing Run: ${proposal.error}` });
+      return;
+    }
+    const ids = new Map<string, string>();
+    const tickets: TicketView[] = [];
+    try {
+      for (const proposed of proposal.tickets) {
+        const blockedBy = proposed.blockedBy.map((key) => ids.get(key)!);
+        const ticket = await ports.tracker.createTicket({
+          title: proposed.title,
+          body: proposed.body,
+          labels: [READY_FOR_AGENT, orderLabel(order.id), ...proposed.roles.map(roleLabel)],
+          blockedBy,
+        });
+        ids.set(proposed.key, ticket.id);
+        // Whether a Ticket is Ready is the tracker's Frontier's call, made when the Order is reconciled.
+        tickets.push({ id: ticket.id, title: proposed.title, roles: proposed.roles, blockedBy, state: "Blocked" });
+      }
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't publish the Tickets to the tracker: ${errorText(error)}` });
+      return;
+    }
+    const building = save({ ...orders.get(order.id)!, phase: "Building", tickets });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: building });
+    await post(building, { author: "Factory", text: `Cut ${tickets.length} Tickets from the spec.` });
+    await reconcile();
+  }
+
+  /** Updates one of the Order's Tickets and tells every Surface. */
+  async function changeTicket(order: OrderView, ticketId: string, change: Partial<TicketView>): Promise<OrderView> {
+    const changed = save({
+      ...order,
+      tickets: order.tickets.map((ticket) => (ticket.id === ticketId ? { ...ticket, ...change } : ticket)),
+    });
+    await emit({ type: "TicketStateChanged", at: now(), order: changed, ticketId });
+    return changed;
+  }
+
+  /** A Ticket's Implementer Run finished: the Ticket is done, which may free its dependents and the Order. */
+  async function completeTicket(order: OrderView, ticketId: string, summary: string): Promise<void> {
+    try {
+      if (summary !== "") await ports.tracker.comment(ticketId, summary);
+      await ports.tracker.closeTicket(ticketId);
+    } catch (error) {
+      const posted = await post(order, {
+        author: "Factory",
+        text: `Couldn't close Ticket #${ticketId} on the tracker: ${errorText(error)}`,
+      });
+      await changeTicket(posted, ticketId, { state: "Failed" });
+      await reconcile();
+      return;
+    }
+    const done = await changeTicket(order, ticketId, { state: "Done" });
+    if (done.tickets.every((ticket) => ticket.state === "Done")) {
+      const verifying = save({ ...done, phase: "Verifying" });
+      await emit({ type: "OrderPhaseChanged", at: now(), order: verifying });
+      await post(verifying, { author: "Factory", text: `All ${done.tickets.length} Tickets are done.` });
+    }
+    await reconcile();
+  }
+
+  /** Ticket Runs working now, or waiting on the owner, across every Order. */
+  function activeTicketRuns(): number {
+    let active = 0;
+    for (const order of orders.values()) {
+      active += order.runs.filter(
+        (run) => run.ticketId !== undefined && (run.status === "Running" || run.status === "WaitingOnOwner"),
+      ).length;
+    }
+    return active;
+  }
+
+  /**
+   * The reconcile loop: brings every building Order's Tickets up to date with
+   * the tracker's Frontier and dispatches Ready Tickets, oldest Order first,
+   * while fewer than the maximum Ticket Runs are working. A Ticket only ever
+   * leaves Ready by being dispatched, so it gets exactly one Implementer Run.
+   */
+  async function reconcile(): Promise<void> {
+    for (const { id } of [...orders.values()].filter((order) => order.phase === "Building")) {
+      let frontier: readonly Ticket[];
+      try {
+        frontier = await ports.tracker.frontier({ labels: [orderLabel(id)], state: "open" });
+      } catch (error) {
+        console.error(`Foreman could not read the Frontier of Order ${id}`, error);
+        continue;
+      }
+      for (const ticket of orders.get(id)!.tickets) {
+        if (ticket.state === "Blocked" && frontier.some((candidate) => candidate.id === ticket.id)) {
+          await changeTicket(orders.get(id)!, ticket.id, { state: "Ready" });
+        }
+      }
+      for (const ticket of orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready")) {
+        if (activeTicketRuns() >= maxConcurrentRuns) return;
+        const published = frontier.find((candidate) => candidate.id === ticket.id);
+        if (published) await dispatch(orders.get(id)!, ticket, published);
+      }
+    }
+  }
+
+  /** Starts the Ticket's one Implementer Run. If it can't start, the Ticket stays Ready for the next reconcile. */
+  async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<void> {
+    const role = ticket.roles[0] ?? "implementer";
+    let runId: string;
+    try {
+      ({ runId } = await ports.agentRunner.startRun(
+        { role, prompt: implementerPrompt(published), orderId: order.id, ticketId: ticket.id },
+        (event) => serially(() => onRunEvent(event)),
+      ));
+    } catch (error) {
+      console.error(`Foreman could not start a Run for Ticket ${ticket.id}`, error);
+      return;
+    }
+    runOrders.set(runId, order.id);
+    const current = orders.get(order.id)!;
+    const started = save({
+      ...current,
+      runs: [...current.runs, { id: runId, role, ticketId: ticket.id, status: "Running" }],
+    });
+    await emit({ type: "RunStarted", at: now(), order: started, runId });
+    await changeTicket(started, ticket.id, { state: "Running", runId });
   }
 
   function roleOf(order: OrderView, runId: string): string {
@@ -329,6 +513,7 @@ export function createForeman(ports: ForemanPorts): Foreman {
       conversation: [],
       awaitingAnswer: false,
       runs: [],
+      tickets: [],
     });
     await emit({ type: "OrderCreated", at, order });
     await startGrilling(order, grillingPrompt(order));
@@ -381,6 +566,7 @@ export function createForeman(ports: ForemanPorts): Foreman {
       phase: "Abandoned",
       awaitingAnswer: false,
       runs: order.runs.map((run) => (active.includes(run) ? { ...run, status: "Stopped" } : run)),
+      tickets: order.tickets.map((ticket) => (ticket.state === "Running" ? { ...ticket, state: "Stopped" } : ticket)),
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
     for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
@@ -407,6 +593,7 @@ export function createForeman(ports: ForemanPorts): Foreman {
       await closeInboxItem(item, { outcome: "Approved", from: command.from });
       const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
+      await startTicketing(ticketing, item.spec);
       return { ok: true, orderId: order.id };
     }
 

@@ -15,7 +15,8 @@ export type ForemanEvent =
   | RunFailed
   | MessagePosted
   | InboxItemOpened
-  | InboxItemResolved;
+  | InboxItemResolved
+  | TicketStateChanged;
 
 interface OrderEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */
@@ -51,6 +52,12 @@ export interface RunFailed extends OrderEvent {
   readonly type: "RunFailed";
   readonly runId: string;
   readonly reason: string;
+}
+
+/** One of the Order's Tickets moved to a new state, e.g. Ready when its blockers are done. */
+export interface TicketStateChanged extends OrderEvent {
+  readonly type: "TicketStateChanged";
+  readonly ticketId: string;
 }
 
 /** A message joined the Order's conversation; `order.conversation` ends with it. */

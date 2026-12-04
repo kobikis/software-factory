@@ -134,14 +134,15 @@ describe("approving the spec Gate", () => {
     expect(foreman.inbox()).toEqual([]);
     expect(foreman.status().inboxCount).toBe(0);
     expect(order().phase).toBe("Ticketing");
-    expect(events.slice(-2)).toEqual([
+    // Then the Ticketing Run starts (see ticketing.test.ts).
+    expect(events.slice(-3, -1)).toEqual([
       {
         type: "InboxItemResolved",
         at: "2026-12-04T10:00:00.000Z",
         item: { ...item, resolution: { outcome: "Approved", at: "2026-12-04T10:00:00.000Z", from } },
         order: expect.objectContaining({ id: orderId }),
       },
-      expect.objectContaining({ type: "OrderPhaseChanged", order: order() }),
+      expect.objectContaining({ type: "OrderPhaseChanged", order: expect.objectContaining({ phase: "Ticketing" }) }),
     ]);
   });
 

@@ -36,6 +36,30 @@ export interface OrderView {
   readonly runs: readonly RunView[];
   /** The spec the PM published to the tracker, once there is one. A rewritten spec replaces it. */
   readonly spec?: SpecView;
+  /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */
+  readonly tickets: readonly TicketView[];
+}
+
+/**
+ * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
+ * the Frontier, waiting for a free Run. Running: its Implementer Run is working
+ * (or waiting on the owner). Done: its Run finished and the Ticket is closed.
+ * Failed: its Run failed. Stopped: its Run was stopped with the Order.
+ */
+export type TicketProgress = "Blocked" | "Ready" | "Running" | "Done" | "Failed" | "Stopped";
+
+/** What every Surface sees of a Ticket: enough to draw the Order's Ticket graph. */
+export interface TicketView {
+  /** The tracker's id for the Ticket. */
+  readonly id: string;
+  readonly title: string;
+  /** The Ticket's Roles, e.g. "backend". */
+  readonly roles: readonly string[];
+  /** Ids of the Tickets that block this one. */
+  readonly blockedBy: readonly string[];
+  readonly state: TicketProgress;
+  /** The Ticket's one Implementer Run, once it has been dispatched. */
+  readonly runId?: string;
 }
 
 /** A spec as published to the tracker. */
@@ -85,6 +109,8 @@ export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "
 /** What every Surface sees of a Run. */
 export interface RunView {
   readonly id: string;
+  /** The Ticket an Implementer Run works. Order-phase (PM) Runs have none. */
+  readonly ticketId?: string;
   /** The Role applied to the agent, e.g. "pm". */
   readonly role: string;
   readonly status: RunStatus;
