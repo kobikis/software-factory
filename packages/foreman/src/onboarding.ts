@@ -92,6 +92,19 @@ WORKDIR /home/agent
 ENTRYPOINT ["sleep", "infinity"]
 `;
 
+/** How an Onboarding Run says the repo has no tests yet, so its Run Recipe has no Test section. */
+const NO_TESTS_MARK = "<no-tests/>";
+
+/** What the owner is told when Onboarding wrote no Test section. */
+const NO_TESTS_NOTE = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
+
+/** The Onboarding Run's summary, with its no-tests mark turned into a note for the owner. */
+function withTestsNote(summary: string): string {
+  if (!summary.includes(NO_TESTS_MARK)) return summary;
+  const said = summary.replaceAll(NO_TESTS_MARK, "").trim();
+  return said === "" ? NO_TESTS_NOTE : `${said}\n\n${NO_TESTS_NOTE}`;
+}
+
 /** The owner turned down an earlier Onboarding PR. */
 export interface OnboardingRejection {
   readonly comment: string;
@@ -116,7 +129,7 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     "Then also write:",
     `1. \`${ONBOARDING_FILES.sandboxImage}\`, the sandbox image definition every Run of this repo works in. Start from the template below and add only what this repo needs to build and test it (language runtimes, system packages). Keep the Claude Code and skills plugin steps: every Run starts with a \`/${SKILLS_PLUGIN}:\` prompt, which fails without the plugin. Keep the finish-check steps (its hook and managed settings) exactly as they are. Add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
     `2. \`${ONBOARDING_FILES.agentMap}\`, a short agent map (under 60 lines): what the repo is, where its main code, tests and docs live, the commands to install, build, test and lint it, and anything an agent must not touch.`,
-    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails; "None" if the repo has no tests).`,
+    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails. If the repo has no tests yet, leave \`## Test\` out and end your final message with \`${NO_TESTS_MARK}\` on a line of its own: the factory tells the owner, and proposes a Test section once an Order adds tests).`,
     "4. Link the agent map and the Run Recipe from the `## Agent skills` block.",
     "",
     "Commit everything on the current branch. Don't push and don't open a pull request: the factory does both. If the repo already has all of this, change nothing.",
@@ -347,7 +360,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     },
 
     async runFinished(order, event) {
-      const summary = event.summary?.trim() ?? "";
+      const summary = withTestsNote(event.summary?.trim() ?? "");
       let pullRequest: RepoPullRequest | undefined;
       if (event.branch !== undefined && (event.commits?.length ?? 0) > 0) {
         try {
