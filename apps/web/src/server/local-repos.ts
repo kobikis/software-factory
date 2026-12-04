@@ -18,6 +18,7 @@ export function localOrGitHubRepoHost(github: RepoHost, local: RepoHost): RepoHo
     isMerged: (targetRepo, number) => of(targetRepo).isMerged(targetRepo, number),
     checks: (targetRepo, number) => of(targetRepo).checks(targetRepo, number),
     closePullRequest: (targetRepo, number, comment) => of(targetRepo).closePullRequest(targetRepo, number, comment),
+    forgetPullRequest: (targetRepo, number) => of(targetRepo).forgetPullRequest(targetRepo, number),
   };
 }
 

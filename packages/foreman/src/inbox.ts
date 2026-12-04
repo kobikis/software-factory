@@ -440,12 +440,15 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
 };
 
+/** An Onboarding or merge Gate item whose pull request is a Delivered branch. */
+export type DeliveredItem = (OnboardingItem | MergeGateItem) & { readonly pullRequest: RepoPullRequest };
+
 /**
  * True for an Onboarding or merge Gate item whose pull request is a Delivered
  * branch (a Local repo): the owner merges it themselves, then presses Done,
  * unless the factory notices the merge first.
  */
-export function isDeliveredItem(item: InboxItem): item is (OnboardingItem | MergeGateItem) & { readonly pullRequest: RepoPullRequest } {
+export function isDeliveredItem(item: InboxItem): item is DeliveredItem {
   return (item.kind === "Onboarding" || item.kind === "MergeGate") && item.pullRequest?.delivered !== undefined;
 }
 

@@ -170,6 +170,7 @@ describe("Onboarding a brand-new Local repo through a Delivered branch", () => {
     const page = await ports.brainStore.read("repos/local/tools/offline.md");
     expect(page).toContain("through branch factory/onboarding, merged by the owner");
     expect(page).not.toContain("github.com");
+    expect(ports.repoHost.forgotten).toEqual(["factory/onboarding"]);
   });
 
   it("closes it by hand with Done, without the factory merging anything", async () => {
@@ -183,6 +184,7 @@ describe("Onboarding a brand-new Local repo through a Delivered branch", () => {
     expect(order().phase).toBe("Grilling");
     expect(ports.repoHost.pullRequests[0]).toMatchObject({ number: "factory/onboarding", state: "open" });
     expect(await ports.brainStore.read("repos/local/tools/offline.md")).toContain("approved via Slack");
+    expect(ports.repoHost.forgotten).toEqual(["factory/onboarding"]);
     // The clone fetches the owner's main again, so the Order's Runs and Verifier see the merged Onboarding.
     expect(ports.localRepos.refreshes).toEqual([REPO, REPO]);
   });
@@ -460,6 +462,7 @@ describe("the merge Gate's local tests on a Local repo", () => {
     ]);
     expect(order().conversation.at(-1)?.text).toBe("The local tests (`npm ci && npm test`) pass on the Integration Branch.");
     expect(await done(context)).toEqual({ ok: true, orderId: order().id });
+    expect(context.ports.repoHost.forgotten).toEqual([`factory/order-${order().id.slice(0, 8)}`]);
     expect(order().phase).toBe("Retro");
   });
 

@@ -35,6 +35,14 @@ export interface RepoHost {
   checks(targetRepo: string, number: string): Promise<readonly Check[]>;
   /** Closes an open pull request without merging it, saying why. A Delivered branch is deleted from the owner's folder. */
   closePullRequest(targetRepo: string, number: string, comment: string): Promise<void>;
+  /**
+   * The pull request's Inbox item closed as merged (or Done): the host drops
+   * whatever it kept to watch it. For a Delivered branch that is its record
+   * of the delivered commit (`refs/delivered/<name>` in the factory's clone);
+   * the branch in the owner's folder stays theirs. A GitHub pull request
+   * keeps nothing, so this does nothing there.
+   */
+  forgetPullRequest(targetRepo: string, number: string): Promise<void>;
   /** True when the repo exists and the factory's login can see it. Rejects when the host can't say. */
   repoExists(targetRepo: string): Promise<boolean>;
   /** True when the factory's login may create a repo under `owner`, an account or an organisation. */

@@ -271,6 +271,11 @@ export class LocalRepoHost implements RepoHost {
     await must(folder, [...IN_OWNERS_FOLDER, "branch", "--quiet", "-D", name]);
   }
 
+  async forgetPullRequest(targetRepo: string, number: string): Promise<void> {
+    const name = checkDeliveredName(number);
+    await run(await this.#repoDir(targetRepo), ["update-ref", "-d", `${DELIVERED_REFS}/${name}`]);
+  }
+
   /** The owner's folder behind a Local repo's name, resolved afresh, or a rejection saying why it isn't that Local repo any more. */
   async #folder(targetRepo: string): Promise<string> {
     const resolved = await localFolder(this.#localRepos, targetRepo);

@@ -134,6 +134,9 @@ export class GitHubRepoHost implements RepoHost {
     await this.#run(["pr", "close", prNumber(number), "--repo", checkRepo(targetRepo), "--comment", comment]);
   }
 
+  /** A GitHub pull request keeps nothing on the factory's side. */
+  async forgetPullRequest(_targetRepo: string, _number: string): Promise<void> {}
+
   async repoExists(targetRepo: string): Promise<boolean> {
     const args = ["api", `repos/${checkRepo(targetRepo)}`];
     const result = await this.#gh(args);

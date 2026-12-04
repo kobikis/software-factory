@@ -203,6 +203,20 @@ describe("LocalRepoHost delivering branches", () => {
     expect(await host().isMerged(REPO, number)).toBe(true);
   });
 
+  it("forgets the commit it delivered once the item closes, leaving the merged branch to the owner", async () => {
+    await work("factory/order-17/integration", { "src/seventeen.ts": "17\n" });
+    const { number } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-17/integration", title: "T", body: "B", deliverAs: "factory/order-17" });
+    await git(folder, [...IDENTITY, "merge", "--quiet", "--no-ff", "--no-edit", "factory/order-17"]);
+    const clone = await localRepos.clone(REPO);
+
+    await host().forgetPullRequest(REPO, number);
+
+    expect((await git(clone, ["for-each-ref", "--format=%(refname)", "refs/delivered/factory/order-17"])).trim()).toBe("");
+    expect(await ownerRef("refs/heads/factory/order-17")).toBeDefined();
+    // Forgetting one already forgotten changes nothing.
+    await host().forgetPullRequest(REPO, number);
+  });
+
   it("deletes the Delivered branch from the owner's folder when it is closed", async () => {
     await work("factory/order-10/integration", { "src/ten.ts": "10\n" });
     const { number } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-10/integration", title: "T", body: "B", deliverAs: "factory/order-10" });

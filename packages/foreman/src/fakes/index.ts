@@ -699,6 +699,12 @@ export class InMemoryRepoHost implements RepoHost {
     if (pr.state !== "open") throw new Error(`Pull request #${number} is ${pr.state}`);
     pr.state = "closed";
     pr.closingComment = comment;
+    this.forgotten.push(number);
+  }
+  /** Every pull request the factory stopped watching, by number, in order: forgotten once merged or Done, or closed. */
+  readonly forgotten: string[] = [];
+  async forgetPullRequest(_targetRepo: string, number: string): Promise<void> {
+    this.forgotten.push(number);
   }
   /** Its repos' files, CI and pull requests as plain JSON, so a fake world can outlive a restart of the UI server. */
   snapshot(): unknown {

@@ -24,6 +24,8 @@ import { HOLDOUT_REQUEST, readHoldoutPage } from "./holdout.ts";
 import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
+  isDeliveredItem,
+  type DeliveredItem,
   type DecisionItemKind,
   type InboxItemKind,
   type BrainChangeItem,
@@ -490,7 +492,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     const resolution = { ...fields, at };
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
+    if (fields.outcome === "Approved" && isDeliveredItem(item)) await forgetDelivered(item);
     return resolution;
+  }
+
+  /**
+   * A Delivered branch's item closed as merged or Done: the host forgets the
+   * commit it delivered (Reject already did, deleting the branch). The branch
+   * itself stays the owner's.
+   */
+  async function forgetDelivered(item: DeliveredItem): Promise<void> {
+    const targetRepo = item.kind === "Onboarding" ? item.targetRepo : orders.get(item.orderId)!.targetRepo;
+    try {
+      await ports.repoHost.forgetPullRequest(targetRepo, item.pullRequest.number);
+    } catch (error) {
+      console.error(`Foreman could not forget the delivered ${item.pullRequest.number} in ${targetRepo}`, error);
+    }
   }
 
   /** An open item changed while it waits, e.g. its merge Gate's local tests ended: every Surface shows its newer self. */
