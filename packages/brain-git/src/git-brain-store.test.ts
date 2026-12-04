@@ -39,6 +39,7 @@ describe("GitBrainStore", () => {
       "decisions/index.md",
       "dossiers/index.md",
       "index.md",
+      "lessons/index.md",
       "preferences.md",
       "repos/index.md",
     ]);

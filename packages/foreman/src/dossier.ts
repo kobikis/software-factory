@@ -68,19 +68,21 @@ function transcriptEntry(message: ConversationMessage): string[] {
 export function listDossierOnRepoPage(existing: string | undefined, order: OrderView): BrainPage {
   const path = repoPagePath(order.targetRepo);
   const entry = `- [${order.createdAt.slice(0, 10)} ${order.request}](${relative(path, dossierPath(order))})`;
-  const repoUrl = `https://github.com/${order.targetRepo}`;
-  const page =
-    existing ??
-    [
-      `# ${order.targetRepo}`,
-      "",
-      `Decisions about this codebase live in the repo itself: [GLOSSARY.md](${repoUrl}/blob/HEAD/GLOSSARY.md) and [docs/adr](${repoUrl}/tree/HEAD/docs/adr).`,
-      "",
-      "## Dossiers",
-      "",
-    ].join("\n");
+  const page = existing ?? `${repoPageHeader(order.targetRepo)}## Dossiers\n\n`;
   if (page.split("\n").includes(entry)) return { path, content: page };
   return { path, content: `${page.endsWith("\n") ? page : `${page}\n`}${entry}\n` };
+}
+
+/** The top of a new Target Repo page: its title and links to the repo's own glossary and ADRs. */
+export function repoPageHeader(targetRepo: string): string {
+  const repoUrl = `https://github.com/${targetRepo}`;
+  return [
+    `# ${targetRepo}`,
+    "",
+    `Decisions about this codebase live in the repo itself: [GLOSSARY.md](${repoUrl}/blob/HEAD/GLOSSARY.md) and [docs/adr](${repoUrl}/tree/HEAD/docs/adr).`,
+    "",
+    "",
+  ].join("\n");
 }
 
 /** A relative link from the page at `from` to the page at `to`, both Brain paths. */

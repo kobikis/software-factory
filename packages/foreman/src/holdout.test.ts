@@ -277,6 +277,11 @@ describe("keeping Holdout Scenarios hidden", () => {
     }
     expect(quotesAScenario(ports.agentRunner.runs.find((run) => run.runId === verifierRuns[0])!.request.prompt)).toBe(true);
 
+    // Agents search the Brain through the Foreman, and the scenarios are never among the hits.
+    const hits = await context.foreman.search("visitor dark mode");
+    expect(hits.some((hit) => hit.path === order().holdout!.path)).toBe(false);
+    expect(await ports.brainStore.read(order().holdout!.path)).toContain(SCENARIOS[0]);
+
     const tickets = await ports.tracker.listTickets();
     expect(tickets.filter((ticket) => ticket.labels.includes("holdout-fix"))).toHaveLength(4);
     for (const ticket of tickets) {

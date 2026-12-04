@@ -9,11 +9,13 @@ import type {
   ResolveInboxItem,
   StartOrder,
 } from "./commands.ts";
+import { createBrainChanges, guardClosedDossiers } from "./brain-changes.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
 import { HOLDOUT_REQUEST } from "./holdout.ts";
-import type { InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
+import type { BrainChangeItem, InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
 import { integrationBranchOf, landTicketRun } from "./integration.ts";
+import { createOnboarding } from "./onboarding.ts";
 import {
   ORDER_PHASES,
   type ConversationMessage,
@@ -27,6 +29,7 @@ import {
 } from "./orders.ts";
 import type { CommitSummary, ForemanPorts, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
@@ -150,6 +153,8 @@ export interface Foreman {
   status(): FactoryStatus;
   /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
   inbox(): readonly InboxItem[];
+  /** Full-text search over the Brain and every Target Repo's glossary and ADRs, best hits first. It changes nothing. */
+  search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
 }
 
 export interface ForemanOptions {
@@ -182,6 +187,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const now = () => ports.clock.now().toISOString();
+  /** The Brain as the Foreman writes it: a closed Dossier never changes. */
+  const brain = guardClosedDossiers(ports.brainStore);
+  const brainChanges = createBrainChanges({
+    brain,
+    now,
+    orders: () => orders.values(),
+    post: (order, message) => post(order, message),
+    openInboxItem: (fields) => openInboxItem(fields),
+  });
+  const search = createKnowledgeSearch({
+    brain,
+    repoDocs: ports.repoDocs,
+    targetRepos: () => [...orders.values()].map((order) => order.targetRepo),
+    now: () => ports.clock.now().getTime(),
+  });
 
   async function emit(event: ForemanEvent): Promise<void> {
     await ports.eventLog.append(event);
@@ -206,21 +226,27 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
   async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
+    const started = await startPhaseRun(order, "pm", prompt);
+    if (started) pmSteps.set(started.runs.at(-1)!.id, step);
+    return started;
+  }
+
+  /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
+  async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo },
+        { role, prompt, orderId: order.id, targetRepo: order.targetRepo },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
       // Retry policy comes with the reconcile loop.
-      console.error("Foreman could not start a PM Run", error);
+      console.error(`Foreman could not start a ${role} Run`, error);
       return undefined;
     }
     runOrders.set(runId, order.id);
-    pmSteps.set(runId, step);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { id: runId, role: "pm", status: "Running" }] });
+    return save({ ...current, runs: [...current.runs, { id: runId, role, status: "Running" }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -291,6 +317,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return resolution;
   }
 
+  const onboarding = createOnboarding({
+    ports,
+    order: (id) => orders.get(id),
+    orders: () => [...orders.values()],
+    inbox: () => [...inbox.values()],
+    save,
+    emit,
+    now,
+    post,
+    startRun: startPhaseRun,
+    openInboxItem,
+    closeInboxItem,
+    startGrilling: (order) => startGrilling(order, grillingPrompt(order)),
+  });
+
   /**
    * Starts the Order's Dossier in the Brain with the verbatim grilling
    * transcript and the approved spec's link, and lists it on the Target Repo's
@@ -301,8 +342,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
     const dossier = startDossier(order, spec, approval);
     try {
-      const repoPage = listDossierOnRepoPage(await ports.brainStore.read(repoPagePath(order.targetRepo)), order);
-      await ports.brainStore.commit({
+      const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
+      await brain.commit({
         message: `Start the Dossier for "${order.request}": grilling transcript and spec`,
         pages: [dossier, repoPage],
       });
@@ -405,6 +446,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await holdout.finishRound(order.id, run.id, summary);
           return;
         }
+        if (onboarding.owns(run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await onboarding.runFinished(finished, event);
+          return;
+        }
         if (pmSteps.get(run.id) === "spec") {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           if (summary === "") await post(finished, { author: "Factory", text: "The PM finished without writing a spec." });
@@ -429,6 +475,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "RunCostUpdated":
         // Kept on the Run's view; the next event carries it. Rollups and caps come with Cost tracking.
         save(withRun(order, run.id, { cost: event.cost }));
+        return;
+      case "RunProposedBrainChange":
+        await brainChanges.propose(order, run, event.proposal);
         return;
       case "RunProgressed":
         // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
@@ -718,7 +767,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       tickets: [],
     });
     await emit({ type: "OrderCreated", at, order });
-    await startGrilling(order, grillingPrompt(order));
+    if (!(await onboarding.admit(order))) await startGrilling(order, grillingPrompt(order));
     return { ok: true, orderId: order.id };
   }
 
@@ -780,10 +829,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ),
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
+    await brainChanges.closeDossierOf(abandoned, "Abandoned");
     for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
       await closeInboxItem(item, { outcome: "Withdrawn", from: command.from });
     }
     await post(abandoned, { author: "Factory", text: "Order abandoned.", from: command.from });
+    await onboarding.abandoned(abandoned);
     return { ok: true, orderId: order.id };
   }
 
@@ -795,12 +846,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
     if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
+    if (item.kind === "BrainChange") return resolveBrainChange(item, command);
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (command.decision === "reject" && comment === "") {
-      return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
+      return { ok: false, error: "Rejecting needs a comment saying what to change." };
     }
     if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
     const order = orders.get(item.orderId)!;
+    if (item.kind === "Onboarding") {
+      const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
+    }
 
     if (command.decision === "approve") {
       const approval = await closeInboxItem(item, { outcome: "Approved", from: command.from });
@@ -856,6 +912,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await failRun(item.runId, `Could not resume the Run: ${errorText(error)}`);
     }
     return { ok: true, orderId: order.id };
+  }
+
+  /** Approving a Brain change commits it; rejecting it writes nothing. The item stays open if the Brain can't be written. */
+  async function resolveBrainChange(item: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
+    const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    if (command.decision === "approve") {
+      try {
+        await brainChanges.commitApproved(item, { at: now(), from: command.from });
+      } catch (error) {
+        return { ok: false, error: `Couldn't write the change to the Brain: ${errorText(error)}` };
+      }
+      await closeInboxItem(item, { outcome: "Approved", from: command.from });
+    } else {
+      await closeInboxItem(item, { outcome: "Rejected", from: command.from, ...(comment !== "" && { comment }) });
+    }
+    return { ok: true, orderId: item.orderId };
   }
 
   async function linkSlackThread(command: LinkSlackThread): Promise<CommandResult> {
@@ -917,5 +989,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox() {
       return [...inbox.values()];
     },
+    search,
   };
 }

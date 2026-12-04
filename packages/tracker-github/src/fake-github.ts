@@ -28,7 +28,8 @@ interface FakePull {
   readonly title: string;
   readonly head: string;
   readonly base: string;
-  state: "open" | "closed";
+  state: "open" | "closed" | "merged";
+  comments: string[];
 }
 
 const LOGIN = "factory-bot";
@@ -38,11 +39,30 @@ export class FakeGitHub {
   readonly #options: FakeGitHubOptions;
   readonly #issues = new Map<number, FakeIssue>();
   readonly #pulls = new Map<number, FakePull>();
+  /** Files on the default branch, by path. */
+  readonly #files = new Set<string>();
+  /** Pull requests GitHub refuses to merge, with why. */
+  readonly #unmergeable = new Map<number, string>();
   #nextNumber = 1;
 
   constructor(repo: string, options: FakeGitHubOptions = {}) {
     this.#repo = repo;
     this.#options = options;
+  }
+
+  /** Puts a file on the default branch. */
+  addFile(path: string): void {
+    this.#files.add(path);
+  }
+
+  /** Makes GitHub refuse to merge the pull request, e.g. for a conflict. */
+  refuseMerge(number: number, reason: string): void {
+    this.#unmergeable.set(number, reason);
+  }
+
+  /** The stored pull request, for assertions about what reached GitHub. */
+  pull(number: number): Readonly<FakePull> | undefined {
+    return this.#pulls.get(number);
   }
 
   /** The stored issue, for assertions about what reached GitHub. */
@@ -59,6 +79,9 @@ export class FakeGitHub {
     if (group === "issue" && verb === "view") return this.#issueView(command);
     if (group === "issue" && verb === "edit") return this.#issueEdit(command);
     if (group === "pr" && verb === "list") return this.#prList(command);
+    if (group === "pr" && verb === "view") return this.#prView(command);
+    if (group === "pr" && verb === "merge") return this.#prMerge(command);
+    if (group === "pr" && verb === "close") return this.#prClose(command);
     return fail(`FakeGitHub does not understand: gh ${args.join(" ")}`);
   };
 
@@ -129,14 +152,51 @@ export class FakeGitHub {
     return ok(pulls.map((pull) => pick(this.#pullJson(pull), jsonFields(command))));
   }
 
+  #prView(command: Command): GhResult {
+    const pull = this.#pulls.get(Number(command.positional[2]));
+    if (!pull) return fail("GraphQL: Could not resolve to a PullRequest with the number of 0. (repository.pullRequest)");
+    return ok(pick(this.#pullJson(pull), jsonFields(command)));
+  }
+
+  #prMerge(command: Command): GhResult {
+    const number = Number(command.positional[2]);
+    const pull = this.#pulls.get(number);
+    if (!pull) return fail("GraphQL: Could not resolve to a PullRequest with the number of 0. (repository.pullRequest)");
+    if (pull.state === "merged") return fail(`X Pull request ${this.#repo}#${number} was already merged`);
+    if (pull.state === "closed") return fail(`X Pull request ${this.#repo}#${number} is closed`);
+    const refusal = this.#unmergeable.get(number);
+    if (refusal !== undefined) return fail(`X Pull request ${this.#repo}#${number} is not mergeable: ${refusal}`);
+    pull.state = "merged";
+    return ok(`✓ Merged pull request ${this.#repo}#${number}`, false);
+  }
+
+  #prClose(command: Command): GhResult {
+    const number = Number(command.positional[2]);
+    const pull = this.#pulls.get(number);
+    if (!pull) return fail("GraphQL: Could not resolve to a PullRequest with the number of 0. (repository.pullRequest)");
+    if (pull.state !== "open") return fail(`! Pull request ${this.#repo}#${number} is already ${pull.state}`);
+    const comment = command.flag("comment");
+    if (comment !== undefined) pull.comments.push(comment);
+    pull.state = "closed";
+    return ok(`✓ Closed pull request ${this.#repo}#${number}`, false);
+  }
+
   #api(command: Command, stdin: string): GhResult {
     const path = command.positional[1] ?? "";
     const method = command.flag("method") ?? "GET";
     const input = stdin ? (JSON.parse(stdin) as Record<string, unknown>) : {};
+    if (method === "GET" && path === `repos/${this.#repo}`) {
+      return ok({ full_name: this.#repo, default_branch: "main" });
+    }
     const prefix = `repos/${this.#repo}/`;
     if (!path.startsWith(prefix)) return fail(`unexpected api path ${path}`);
     const route = path.slice(prefix.length).split("/");
 
+    if (method === "GET" && route[0] === "contents") {
+      const file = route.slice(1).map(decodeURIComponent).join("/");
+      if (!this.#files.has(file)) return fail("gh: Not Found (HTTP 404)");
+      return ok({ type: "file", path: file, name: file.split("/").at(-1) });
+    }
     if (method === "POST" && route.length === 1 && route[0] === "issues") {
       const issue: FakeIssue = {
         number: this.#nextNumber++,
@@ -156,7 +216,7 @@ export class FakeGitHub {
       if ([...this.#pulls.values()].some((pull) => pull.state === "open" && pull.head === head && pull.base === base)) {
         return fail(`gh: Validation Failed: A pull request already exists for ${head}. (HTTP 422)`);
       }
-      const pull: FakePull = { number: this.#nextNumber++, title: String(input.title), head, base, state: "open" };
+      const pull: FakePull = { number: this.#nextNumber++, title: String(input.title), head, base, state: "open", comments: [] };
       this.#pulls.set(pull.number, pull);
       return ok({
         number: pull.number,

@@ -49,4 +49,18 @@ describe("the canned agent runner", () => {
       },
     ]);
   });
+
+  it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {
+    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0 });
+    const ports = createFakePorts({ agentRunner });
+    ports.repoHost.setFiles("kobikis/new-app", []);
+    const foreman = createForeman(ports);
+
+    await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/new-app" });
+
+    await vi.waitFor(() => expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "Onboarding" })]));
+    expect(ports.repoHost.pullRequests).toEqual([expect.objectContaining({ targetRepo: "kobikis/new-app", state: "open" })]);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(foreman.orders()[0]?.awaitingAnswer).toBe(true));
+  });
 });

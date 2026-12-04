@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { AgentRunner, Cost, RunEvent, RunHandle, RunRequest } from "@software-factory/foreman";
-import { interpretReply, REPLY_PROTOCOL } from "./reply.ts";
+import {
+  SKILLS_PLUGIN,
+  type AgentRunner,
+  type BrainProposal,
+  type Cost,
+  type RunEvent,
+  type RunHandle,
+  type RunRequest,
+} from "@software-factory/foreman";
+import { extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
 import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 
@@ -42,7 +50,8 @@ interface Run {
  * or with the completion signal (see REPLY_PROTOCOL). Questions leave the Run
  * waiting; the owner's reply resumes the same captured Claude Code session.
  * Each turn's tokens and cost estimate are read from Claude Code's `result`
- * line and reported as the Run's Cost.
+ * line and reported as the Run's Cost. Brain proposal blocks in a turn's last
+ * words are reported to the Foreman, unchecked, before the turn's outcome.
  */
 export class SandcastleAgentRunner implements AgentRunner {
   readonly #sandbox: Sandbox;
@@ -127,6 +136,15 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (result) run.commits = [...run.commits, ...result.commits.filter((sha) => !run.commits.includes(sha))];
     this.#account(run, transcript);
 
+    if (prompt.startsWith(`/${SKILLS_PLUGIN}:`) && transcript.plugins && !transcript.plugins.some(isSkillsPlugin)) {
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `Claude Code in the sandbox didn't load the ${SKILLS_PLUGIN} plugin, so the Run's skill prompt can't run. Rebuild the sandbox image from a Dockerfile that installs it (see the factory's sandbox/Dockerfile).`,
+      });
+      return;
+    }
+
     if (failure !== undefined || transcript.result?.isError) {
       const errorText = failure === undefined ? "" : messageOf(failure);
       const planLimit = transcript.planLimit(errorText);
@@ -135,7 +153,12 @@ export class SandcastleAgentRunner implements AgentRunner {
       return;
     }
 
-    const reply = interpretReply(transcript.finalText);
+    // Agents never write the Brain; their proposals go to the Foreman, which checks and commits them.
+    const { proposals, rest } = extractBrainProposals(transcript.finalText);
+    for (const proposal of proposals) {
+      this.#report(run, { type: "RunProposedBrainChange", runId: run.id, proposal: proposal as BrainProposal });
+    }
+    const reply = interpretReply(rest);
     switch (reply.kind) {
       case "asked":
         if (run.sessionId === undefined) {
@@ -230,6 +253,11 @@ function branchFor(request: RunRequest, runId: string): string {
   return request.ticketId !== undefined
     ? `${order}/ticket-${request.ticketId}`
     : `${order}/${request.role}-${runId.slice(0, 8)}`;
+}
+
+/** The plugin's name as Claude Code lists it, with or without its marketplace. */
+function isSkillsPlugin(name: string): boolean {
+  return name === SKILLS_PLUGIN || name.startsWith(`${SKILLS_PLUGIN}@`);
 }
 
 function messageOf(error: unknown): string {

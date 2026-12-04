@@ -13,6 +13,7 @@ export const BRAIN_PATHS = {
   preferences: "preferences.md",
   /** Holdout Scenarios, which only the Verifier reads (ADR-0006). */
   holdout: "holdout",
+  lessons: "lessons",
 } as const;
 
 /** The pages a new Brain starts with. */
@@ -28,6 +29,7 @@ export const BRAIN_SKELETON: readonly BrainPage[] = [
       "- [Target Repos](repos/index.md): one page per Target Repo, linking to its own glossary and ADRs.",
       "- [Dossiers](dossiers/index.md): the record of each Order, starting with its grilling transcript.",
       "- [Preferences](preferences.md): how the owner likes to work.",
+      "- [Lessons](lessons/index.md): what Orders taught the factory, one page each.",
       "",
     ].join("\n"),
   },
@@ -57,6 +59,15 @@ export const BRAIN_SKELETON: readonly BrainPage[] = [
       "",
       "One page per Order (`YYYY-MM-DD-request-id.md`). The Foreman writes it when the spec Gate is approved,",
       "starting with the verbatim grilling transcript and a link to the spec. A closed Dossier never changes.",
+      "",
+    ].join("\n"),
+  },
+  {
+    path: `${BRAIN_PATHS.lessons}/index.md`,
+    content: [
+      "# Lessons",
+      "",
+      "What Orders taught the factory, one page each (`YYYY-MM-DD-short-title.md`). New lessons wait in the Inbox for the owner's approval.",
       "",
     ].join("\n"),
   },
@@ -106,6 +117,15 @@ export function assertBrainChange(change: BrainChange): void {
     assertBrainPagePath(page.path);
     if (typeof page.content !== "string") throw new Error(`Page ${page.path} has no content.`);
   }
+}
+
+/**
+ * True for a Brain page no agent may find or read: Holdout Scenarios, which
+ * only the Verifier sees, and only in its prompt (ADR-0006). The owner still
+ * reads them in the Brain browser.
+ */
+export function isHiddenFromAgents(path: string): boolean {
+  return path === BRAIN_PATHS.holdout || path.startsWith(`${BRAIN_PATHS.holdout}/`);
 }
 
 /** True if `path` is inside the folder `dir` (as returned by `brainFolder`). */
