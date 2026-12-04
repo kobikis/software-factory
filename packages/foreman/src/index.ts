@@ -13,6 +13,7 @@ export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
 export { orderLabel, roleLabel, TICKET_ROLES } from "./tickets.ts";
+export { MAX_ATTEMPTS, READY_FOR_HUMAN, STALL_TIMEOUT_MS } from "./retries.ts";
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export {
@@ -23,6 +24,7 @@ export {
   brainFolder,
   isBrainFolder,
   isBrainPagePath,
+  isHiddenFromAgents,
   isInBrainFolder,
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
@@ -30,3 +32,6 @@ export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboard
 export { closeDossier, isDossierClosed, parseBrainProposal } from "./brain-changes.ts";
 export { DEFAULT_SEARCH_LIMIT } from "./search.ts";
 export type { SearchHit, SearchOptions } from "./search.ts";
+export { IMPLEMENTER_SKILL, REVIEWER_SKILL, ROLE_PACKS, skillPackOf } from "./roles.ts";
+export type { RolePack } from "./roles.ts";
+export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";

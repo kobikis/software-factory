@@ -135,9 +135,11 @@ function inboxHeadline(item: InboxItem): string {
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
     case "BrainChange":
     case "Question":
+    case "VerifyingEscalation":
     case "Onboarding":
     case "OrderCap":
     case "MonthlyCeiling":
+    case "FailedTicket":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -173,6 +175,12 @@ function inboxDetail(item: InboxItem): string {
       ];
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
+    case "VerifyingEscalation":
+      return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. The last round's fix Tickets are filed but not built.`;
+    case "FailedTicket": {
+      const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
   }
 }
 
@@ -187,7 +195,12 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   const labels = INBOX_DECISION_LABELS[item.kind];
   return {
     // A cap pause's detail already says what each choice does.
-    prompt: rejectionNeedsComment(item.kind) ? "Approve it, or reject it with a comment." : inboxDetail(item),
+    prompt:
+      item.kind === "FailedTicket"
+        ? "Retry it with fresh attempts, or take it over yourself."
+        : rejectionNeedsComment(item.kind)
+          ? "Approve it, or reject it with a comment."
+          : inboxDetail(item),
     buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject, "danger")),
   };
 }
@@ -216,6 +229,8 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   BrainChange: { Approved: "Approved", Rejected: "Rejected" },
   OrderCap: { Approved: "Continued", Rejected: "Stopped" },
   MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
+  VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
+  FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
 };
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment }: InboxResolution): string {
@@ -241,20 +256,26 @@ export interface RejectContext {
   readonly threadTs?: string;
 }
 
-/** Asks for the comment that a rejection needs. */
-export function rejectModal(context: RejectContext): SlackModal {
+/**
+ * Asks for the comment that a rejection needs. Taking over a failed Ticket
+ * is a rejection too, where the comment is an optional note for the Ticket.
+ */
+export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): SlackModal {
+  const takeOver = kind === "FailedTicket";
+  const action = takeOver ? "Take over" : "Reject";
   return {
     type: "modal",
     callback_id: REJECT_MODAL,
     private_metadata: JSON.stringify(context),
-    title: { type: "plain_text", text: "Reject" },
-    submit: { type: "plain_text", text: "Reject" },
+    title: { type: "plain_text", text: action },
+    submit: { type: "plain_text", text: action },
     close: { type: "plain_text", text: "Cancel" },
     blocks: [
       {
         type: "input",
         block_id: REJECT_COMMENT,
-        label: { type: "plain_text", text: "What should change?" },
+        ...(takeOver && { optional: true }),
+        label: { type: "plain_text", text: takeOver ? "A note for the Ticket (optional)" : "What should change?" },
         element: { type: "plain_text_input", action_id: REJECT_COMMENT, multiline: true },
       },
     ],

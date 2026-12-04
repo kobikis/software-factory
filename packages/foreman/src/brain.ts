@@ -11,6 +11,8 @@ export const BRAIN_PATHS = {
   repos: "repos",
   dossiers: "dossiers",
   preferences: "preferences.md",
+  /** Holdout Scenarios, which only the Verifier reads (ADR-0006). */
+  holdout: "holdout",
   lessons: "lessons",
 } as const;
 
@@ -115,6 +117,15 @@ export function assertBrainChange(change: BrainChange): void {
     assertBrainPagePath(page.path);
     if (typeof page.content !== "string") throw new Error(`Page ${page.path} has no content.`);
   }
+}
+
+/**
+ * True for a Brain page no agent may find or read: Holdout Scenarios, which
+ * only the Verifier sees, and only in its prompt (ADR-0006). The owner still
+ * reads them in the Brain browser.
+ */
+export function isHiddenFromAgents(path: string): boolean {
+  return path === BRAIN_PATHS.holdout || path.startsWith(`${BRAIN_PATHS.holdout}/`);
 }
 
 /** True if `path` is inside the folder `dir` (as returned by `brainFolder`). */

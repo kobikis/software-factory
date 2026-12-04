@@ -6,10 +6,19 @@ import type { AgentQuestion, BrainProposal, RepoPullRequest } from "./ports/inde
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
  * So far: the spec Gate, agent Questions, a Target Repo's Onboarding, Brain
- * changes and cap pauses. Assistant actions, plan-limit pauses and the merge
- * Gate join as further members of the union.
+ * changes, cap pauses, Tickets that failed every attempt and Verifying
+ * escalations. Assistant actions, plan-limit pauses and the merge Gate join
+ * as further members of the union.
  */
-export type InboxItem = SpecGateItem | QuestionItem | OnboardingItem | BrainChangeItem | OrderCapItem | MonthlyCeilingItem;
+export type InboxItem =
+  | SpecGateItem
+  | QuestionItem
+  | OnboardingItem
+  | BrainChangeItem
+  | OrderCapItem
+  | MonthlyCeilingItem
+  | FailedTicketItem
+  | VerifyingEscalationItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -52,6 +61,35 @@ export interface QuestionItem extends InboxItemBase {
   readonly preamble?: string;
   /** Answered together, in one reply. */
   readonly questions: readonly AgentQuestion[];
+}
+
+/**
+ * Verifying failed round after round (ADR-0006): the Order stops going back to
+ * Building on its own and waits for the owner. Approving (Try again) builds
+ * the last round's fix Tickets and verifies again; rejecting (Stop) abandons
+ * the Order.
+ */
+export interface VerifyingEscalationItem extends InboxItemBase {
+  readonly kind: "VerifyingEscalation";
+  readonly orderId: string;
+  /** How many Verifying rounds failed in a row. */
+  readonly failedRounds: number;
+  /** How many Holdout Scenarios passed in the last round, of `scenarioCount`. */
+  readonly passed: number;
+  readonly scenarioCount: number;
+}
+
+/**
+ * A Ticket failed every attempt and is labelled ready-for-human. Approving
+ * retries it with a fresh round of attempts; rejecting leaves it to the owner,
+ * with their comment on the Ticket.
+ */
+export interface FailedTicketItem extends InboxItemBase {
+  readonly kind: "FailedTicket";
+  readonly orderId: string;
+  readonly ticketId: string;
+  /** The failed attempts, oldest first. */
+  readonly attempts: readonly { readonly runId: string; readonly attempt: number; readonly reason: string }[];
 }
 
 /**
@@ -131,6 +169,8 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   BrainChange: { approve: "Approve", reject: "Reject" },
   OrderCap: { approve: "Continue", reject: "Stop" },
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
+  VerifyingEscalation: { approve: "Try again", reject: "Stop" },
+  FailedTicket: { approve: "Retry", reject: "Take over" },
 };
 
 /**
@@ -138,7 +178,8 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
  * item. A rejected spec or Onboarding needs one: it says what to change, and
  * the Run starts again with it. A rejected Brain change is asked for its
  * reason too, though the Foreman accepts it without one. Stopping or staying
- * paused on a cap pause acts straight away.
+ * paused on a cap pause acts straight away, and taking over a failed Ticket
+ * takes an optional note.
  */
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {
   return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange";

@@ -27,7 +27,7 @@ describe("skills", () => {
       role: "pm",
       orderId,
       targetRepo: "kobikis/example-app",
-      prompt: "/mattpocock-skills:grill-with-docs Add a dark mode toggle",
+      prompt: expect.stringMatching(/^\/mattpocock-skills:grill-with-docs Add a dark mode toggle\n/),
       model: "claude-opus-5-5",
       budgetUsd: 5,
     });
@@ -73,13 +73,34 @@ describe("what a Run reports", () => {
     expect(events.find((event) => event.type === "RunFinished")).toMatchObject({ order: { runs: [finishedRun] } });
   });
 
-  it("changes nothing when a Run reports activity", async () => {
+  it("adds activity to the Run's activity stream and tells every Surface, without changing its status", async () => {
     const { ports, order, events } = await grillingOrder();
-    const [before, view] = [events.length, order()];
 
     await ports.agentRunner.progress("run-1", { kind: "toolCall", name: "Read", args: "GLOSSARY.md" });
+    await ports.clock.advance(5000);
+    await ports.agentRunner.progress("run-1", { kind: "text", text: "Reading the glossary." });
 
-    expect(events).toHaveLength(before);
-    expect(order()).toEqual(view);
+    expect(order().runs[0]).toEqual({
+      id: "run-1",
+      role: "pm",
+      status: "Running",
+      lastActivityAt: "2026-12-04T10:00:05.000Z",
+      activity: [
+        { kind: "toolCall", name: "Read", args: "GLOSSARY.md", at: "2026-12-04T10:00:00.000Z" },
+        { kind: "text", text: "Reading the glossary.", at: "2026-12-04T10:00:05.000Z" },
+      ],
+    });
+    expect(events.at(-1)).toMatchObject({ type: "RunProgressed", runId: "run-1", order: { runs: [{ lastActivityAt: "2026-12-04T10:00:05.000Z" }] } });
+  });
+
+  it("keeps only the Run's latest 20 activities", async () => {
+    const { ports, order } = await grillingOrder();
+
+    for (let index = 1; index <= 25; index++) await ports.agentRunner.progress("run-1", { kind: "text", text: `Step ${index}` });
+
+    const activity = order().runs[0]!.activity!;
+    expect(activity).toHaveLength(20);
+    expect(activity[0]).toMatchObject({ text: "Step 6" });
+    expect(activity.at(-1)).toMatchObject({ text: "Step 25" });
   });
 });

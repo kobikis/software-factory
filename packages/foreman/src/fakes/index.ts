@@ -30,15 +30,23 @@ import type {
   Ticket,
   TicketComment,
   TicketFilter,
+  Timer,
   Tracker,
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
+import { PASS_VERDICT } from "../reviews.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
-/** A clock that only moves when told to. */
+/**
+ * A clock that only moves when told to. Its timers run as `advance` moves
+ * time past them, earliest first, each with the clock set to its due time;
+ * `advance` resolves once every task it ran has settled.
+ */
 export class FakeClock implements Clock {
   #now: Date;
+  #timers: { readonly at: number; readonly seq: number; readonly task: () => unknown }[] = [];
+  #seq = 0;
   constructor(now: Date = new Date("2026-01-01T00:00:00Z")) {
     this.#now = now;
   }
@@ -48,8 +56,25 @@ export class FakeClock implements Clock {
   set(now: Date): void {
     this.#now = now;
   }
-  advance(ms: number): void {
-    this.#now = new Date(this.#now.getTime() + ms);
+  setTimer(delayMs: number, task: () => unknown): Timer {
+    const timer = { at: this.#now.getTime() + Math.max(0, delayMs), seq: this.#seq++, task };
+    this.#timers.push(timer);
+    return {
+      cancel: () => {
+        this.#timers = this.#timers.filter((candidate) => candidate !== timer);
+      },
+    };
+  }
+  async advance(ms: number): Promise<void> {
+    const until = this.#now.getTime() + ms;
+    for (;;) {
+      const due = this.#timers.filter((timer) => timer.at <= until).sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
+      if (!due) break;
+      this.#timers = this.#timers.filter((timer) => timer !== due);
+      this.#now = new Date(due.at);
+      await due.task();
+    }
+    this.#now = new Date(until);
   }
 }
 
@@ -440,6 +465,22 @@ export class ScriptedAgentRunner implements AgentRunner {
       "Finished",
     );
   }
+  /** Every working read-only Reviewer Run (of the one Ticket, if given) finishes, passing the work. */
+  async passReviews(ticketId?: string): Promise<void> {
+    const reviewers = this.runs.filter(
+      ({ runId, request }) =>
+        request.readOnly === true &&
+        (ticketId === undefined || request.ticketId === ticketId) &&
+        this.#runs.get(runId)?.state === "Running",
+    );
+    for (const { runId } of reviewers) await this.finish(runId, `No findings.\n\n${PASS_VERDICT}`);
+  }
+  /** The Implementer Run finishes, and then every Reviewer of its Ticket passes the work. */
+  async finishReviewed(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+    const ticketId = this.runs.find((run) => run.runId === runId)?.request.ticketId;
+    await this.finish(runId, summary, work);
+    await this.passReviews(ticketId);
+  }
   fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
   }
@@ -490,6 +531,33 @@ export const CANNED_GRILLING: readonly CannedRound[] = [
   },
 ];
 
+/** The Holdout Scenarios the canned PM writes at the end of grilling. */
+export const CANNED_HOLDOUT_SCENARIOS = [
+  "A signed-in user who makes the change sees it straight away, without reloading the page.",
+  "A signed-in user who makes the change still sees it after signing out and back in.",
+  "Someone who isn't signed in sees the page exactly as it was before the Order.",
+] as const;
+
+/** How the canned PM ends grilling: its last words, then its Holdout Scenarios, which the Foreman keeps hidden. */
+export const CANNED_GRILLING_END = [
+  "That's everything I need to write the spec.",
+  "",
+  "<holdout-scenarios>",
+  JSON.stringify(CANNED_HOLDOUT_SCENARIOS),
+  "</holdout-scenarios>",
+].join("\n");
+
+/** The canned Verifier's verdict: every scenario named in its prompt ("H1: …") passes. */
+export function cannedVerdict(prompt: string): string {
+  const ids = [...prompt.matchAll(/^(H\d+): /gm)].map((match) => match[1]!);
+  const verdicts = ids.map((scenario) => ({
+    scenario,
+    passed: true,
+    evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described.`,
+  }));
+  return ["Every scenario passes.", "", "```json", JSON.stringify(verdicts, null, 2), "```"].join("\n");
+}
+
 /** The spec the canned PM writes when a Run is started with to-spec. */
 export const CANNED_SPEC = [
   "# Canned spec",
@@ -524,9 +592,12 @@ export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", J
 export const CANNED_ONBOARDING_SUMMARY =
   "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
 
-/** What each canned PM turn adds to its Run's Cost, and what each canned Ticket Run spends. */
+/** What each canned PM turn adds to its Run's Cost, what each canned Implementer Run spends, and each canned Reviewer. */
 export const CANNED_PM_TURN_USD = 0.02;
 export const CANNED_TICKET_RUN_USD = 0.25;
+export const CANNED_REVIEW_RUN_USD = 0.05;
+/** What a canned Verifier Run spends as it starts. */
+export const CANNED_VERIFIER_RUN_USD = 0.1;
 
 /** A canned Cost: `usd` dollars, with tokens in a plausible proportion. */
 export function cannedCost(usd: number): Cost {
@@ -544,6 +615,10 @@ export interface CannedAgentRunnerOptions {
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
   readonly ticketRunMs?: number;
+  /** How long each Reviewer Run takes to pass its Ticket's work. Defaults to half a second. */
+  readonly reviewRunMs?: number;
+  /** How long a Verifier Run works before it gives its verdict. Defaults to `ticketRunMs`. */
+  readonly verifierRunMs?: number;
   /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
   readonly repo?: InMemoryRepo;
   /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
@@ -555,16 +630,22 @@ export interface CannedAgentRunnerOptions {
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. A Ticket Run whose Ticket has a canned Question asks it at
- * once; an Onboarding Run finishes with one commit on its own branch; every
- * Ticket Run commits one change on its own branch, cut from its
- * base branch, and finishes `ticketRunMs` after it starts or is resumed. Like
- * a real agent, each Run reports its Cost before it speaks: every PM turn adds
- * CANNED_PM_TURN_USD, and a Ticket Run spends CANNED_TICKET_RUN_USD as it starts.
+ * canned Tickets. Grilling ends with canned Holdout Scenarios. Every
+ * Implementer Run reports one activity at once. A Ticket Run whose Ticket has
+ * a canned Question then asks it; an Onboarding Run finishes with one commit
+ * on its own branch; every Implementer Run commits one change on its own
+ * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
+ * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
+ * A Verifier Run passes every scenario `verifierRunMs` after it starts. Like a
+ * real agent, each Run reports its Cost before it speaks: every PM turn adds
+ * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
+ * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
   readonly #ticketRunMs: number;
+  readonly #reviewRunMs: number;
+  readonly #verifierRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
@@ -575,22 +656,30 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   constructor({
     rounds = CANNED_GRILLING,
     ticketRunMs = 1000,
+    reviewRunMs = 500,
+    verifierRunMs = ticketRunMs,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
   }: CannedAgentRunnerOptions = {}) {
     super();
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
+    this.#reviewRunMs = reviewRunMs;
+    this.#verifierRunMs = verifierRunMs;
     this.#ticketQuestions = ticketQuestions;
     this.#repo = repo;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
-    if (request.ticketId !== undefined) {
+    if (request.readOnly === true) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_REVIEW_RUN_USD)));
+      this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);
+    } else if (request.ticketId !== undefined) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_TICKET_RUN_USD)));
       const ticketId = request.ticketId;
       const finish = async () => this.finish(runId, `Canned work on Ticket #${ticketId}.`, await this.#work(request, ticketId));
+      this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${ticketId}.` }));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
       if (title === undefined) {
         this.#later(runId, finish, this.#ticketRunMs);
@@ -599,6 +688,9 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
         this.#ticketRunsAsking.set(runId, finish);
         this.#later(runId, () => this.ask(runId, questions, preamble));
       }
+    } else if (request.role === "verifier") {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_VERIFIER_RUN_USD)));
+      this.#later(runId, () => this.finish(runId, cannedVerdict(request.prompt)), this.#verifierRunMs);
     } else if (request.prompt.startsWith("/mattpocock-skills:setup-matt-pocock-skills")) {
       const work = { branch: `factory/order-${request.orderId.slice(0, 8)}/${request.role}-${runId}`, commits: [`canned-${runId}`] };
       this.#later(runId, () => this.finish(runId, CANNED_ONBOARDING_SUMMARY, work));
@@ -640,7 +732,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     this.#laterPmTurn(runId, () =>
       round
         ? this.ask(runId, round.questions, round.preamble)
-        : this.finish(runId, "That's everything I need to write the spec."),
+        : this.finish(runId, CANNED_GRILLING_END),
     );
   }
   /** Ends a PM turn: the Run reports its Cost so far, then speaks unless that stopped it. */

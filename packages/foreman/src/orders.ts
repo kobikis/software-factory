@@ -1,5 +1,5 @@
 import type { OrderCost } from "./costs.ts";
-import type { Cost } from "./ports/agent-runner.ts";
+import type { Cost, RunActivity } from "./ports/agent-runner.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 
 /**
@@ -59,6 +59,41 @@ export interface OrderView {
    * remaining Ticket waits on a Question), a hold keeps the Order's phase.
    */
   readonly hold?: OrderHold;
+  /** The Order's Holdout Scenarios and how each Verifying round judged them, once grilling wrote them. */
+  readonly holdout?: HoldoutView;
+}
+
+/**
+ * Where an Order's Holdout Scenarios are kept and how they fared (ADR-0006).
+ * Their text stays in the Brain, which only the Verifier reads; Surfaces see
+ * scenario ids, verdicts and evidence.
+ */
+export interface HoldoutView {
+  /** The Brain page that holds the scenarios. */
+  readonly path: string;
+  readonly scenarioCount: number;
+  /** Every Verifying round so far, oldest first. */
+  readonly rounds: readonly VerifyingRound[];
+}
+
+/** One Verifier Run over every Holdout Scenario. */
+export interface VerifyingRound {
+  /** 1 for the Order's first round, then 2, 3, … */
+  readonly number: number;
+  readonly runId: string;
+  /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
+  readonly results?: readonly ScenarioResult[];
+}
+
+/** The Verifier's verdict on one Holdout Scenario. */
+export interface ScenarioResult {
+  /** "H1", "H2", … in the order the PM wrote them. */
+  readonly scenarioId: string;
+  readonly passed: boolean;
+  /** What the Verifier did and saw. */
+  readonly evidence: string;
+  /** The fix Ticket filed for a failed scenario. */
+  readonly fixTicketId?: string;
 }
 
 /** Why an Order is on hold, and since when. */
@@ -72,11 +107,26 @@ export interface OrderHold {
 /**
  * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
  * the Frontier, waiting for a free Run. Running: its Implementer Run is working.
+ * InReview: its Implementer finished and its read-only Reviewers, one per
+ * Role, are judging the work; nothing has landed yet.
  * NeedsInfo: its Run asked the owner a Question and waits for the answer.
- * Done: its Run finished and the Ticket is closed. Failed: its Run failed.
+ * Retrying: an attempt failed (a Run failed or stalled, its work didn't
+ * land, or its Reviewers still requested changes after the last review
+ * round) and the next attempt waits out a backoff.
+ * Done: its Reviewers passed, its work landed and the Ticket is closed.
+ * Failed: every attempt failed (or the tracker refused it), and it waits for the owner.
  * Stopped: its Run was stopped with the Order.
  */
-export type TicketProgress = "Blocked" | "Ready" | "Running" | "NeedsInfo" | "Done" | "Failed" | "Stopped";
+export type TicketProgress =
+  | "Blocked"
+  | "Ready"
+  | "Running"
+  | "InReview"
+  | "NeedsInfo"
+  | "Retrying"
+  | "Done"
+  | "Failed"
+  | "Stopped";
 
 /** What every Surface sees of a Ticket: enough to draw the Order's Ticket graph. */
 export interface TicketView {
@@ -88,10 +138,19 @@ export interface TicketView {
   /** Ids of the Tickets that block this one. */
   readonly blockedBy: readonly string[];
   readonly state: TicketProgress;
-  /** The Ticket's one Implementer Run, once it has been dispatched. */
+  /**
+   * The Ticket's latest Implementer Run, once it has been dispatched. Each
+   * attempt starts a new one, and so does each review round that requests changes.
+   */
   readonly runId?: string;
+  /** Failed attempts in a row since the Ticket was cut or the owner last retried it. */
+  readonly failures?: number;
+  /** ISO-8601, when a Retrying Ticket's next attempt is due. */
+  readonly retryAt?: string;
   /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */
   readonly commits?: readonly CommitSummary[];
+  /** Set on a fix Ticket: the Verifying round whose failure it fixes. */
+  readonly fixesVerifyingRound?: number;
   /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
   readonly cost?: Cost;
 }
@@ -140,6 +199,9 @@ export interface GrillingQuestion {
   readonly recommendedAnswer?: string;
 }
 
+/** What a Reviewer decided: the work can land, or the Implementer must address its findings first. */
+export type ReviewVerdict = "Passed" | "ChangesRequested";
+
 export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
 
 /** What every Surface sees of a Run. */
@@ -150,13 +212,31 @@ export interface RunView {
   /** The Role applied to the agent, e.g. "pm". */
   readonly role: string;
   readonly status: RunStatus;
+  /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective. */
+  readonly reviewer?: boolean;
+  /** A finished Reviewer Run's verdict. */
+  readonly verdict?: ReviewVerdict;
   /** The Run's tokens and cost estimate so far, once the agent has reported any. */
   readonly cost?: Cost;
   /** The branch a finished Run's commits landed on. */
   readonly branch?: string;
   /** A finished Run's commits, oldest first, by sha. */
   readonly commits?: readonly string[];
+  /** For a Ticket Run, which attempt at its Ticket it is: 1 for the first Run, then 2, 3, … */
+  readonly attempt?: number;
+  /** Why a failed Run failed, e.g. that it stalled. */
+  readonly failure?: string;
+  /** ISO-8601, when the Run last did something. */
+  readonly lastActivityAt?: string;
+  /** What the agent did lately, oldest first; only the latest few are kept. */
+  readonly activity?: readonly RunActivityEntry[];
 }
+
+/** Something a Run's agent did, and when. */
+export type RunActivityEntry = RunActivity & {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+};
 
 /** A summary of what is in flight and what is waiting on the owner. */
 export interface FactoryStatus {

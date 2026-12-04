@@ -413,6 +413,78 @@ legend {
   white-space: nowrap;
 }
 
+.ticket-retrying {
+  border-left-color: var(--danger);
+  border-left-style: dashed;
+}
+
+.ticket-retry {
+  color: var(--muted);
+}
+
+.run-group h3 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+}
+
+.run-group .runs,
+.run-activity,
+.attempts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.run-group .run {
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.run-status {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.run-running,
+.run-waitingonowner {
+  border-left-color: var(--accent);
+}
+
+.run-finished {
+  border-left-color: var(--success);
+}
+
+.run-failed,
+.run-stopped {
+  border-left-color: var(--danger);
+}
+
+.run-failure {
+  margin: 0;
+  color: var(--danger);
+}
+
+.run-activity li {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
 .ticket-commits h3 {
   margin: 12px 0 4px;
   font-size: 0.95rem;
@@ -448,4 +520,28 @@ legend {
 
 .assistant-result {
   white-space: pre-wrap;
+}
+
+.holdout-results {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.holdout-results li {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--success);
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+}
+
+.holdout-results li.holdout-fail {
+  border-left-color: var(--danger);
+}
+
+.holdout-results p {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
 }
