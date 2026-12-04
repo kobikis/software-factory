@@ -145,30 +145,119 @@ export class InMemoryBrainStore implements BrainStore {
   }
 }
 
+export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+
 /**
- * Records every Run it is asked to start; a test then scripts each Run's
- * outcome with `finish` or `fail`.
+ * Records every Run it is asked to start, resume or stop; a test then scripts
+ * what each Run does with `ask`, `finish` or `fail`. Each of those resolves
+ * once the Foreman has handled the event. Like a real runner, it refuses what
+ * a Run in its state can't do: only a working Run speaks, and only a waiting
+ * Run can be resumed.
  */
 export class ScriptedAgentRunner implements AgentRunner {
   readonly runs: { readonly runId: string; readonly request: RunRequest }[] = [];
-  readonly #listeners = new Map<string, (event: RunEvent) => void>();
+  /** Every reply a Run was resumed with, in order. */
+  readonly replies: { readonly runId: string; readonly reply: string }[] = [];
+  readonly #runs = new Map<string, { state: FakeRunState; onEvent: (event: RunEvent) => Promise<void> }>();
 
-  async startRun(request: RunRequest, onEvent: (event: RunEvent) => void): Promise<RunHandle> {
+  async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const runId = `run-${this.runs.length + 1}`;
     this.runs.push({ runId, request });
-    this.#listeners.set(runId, onEvent);
+    this.#runs.set(runId, { state: "Running", onEvent });
     return { runId };
   }
-  finish(runId: string): void {
-    this.#emit({ type: "RunFinished", runId });
+  async resumeRun(runId: string, reply: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
+    run.state = "Running";
+    this.replies.push({ runId, reply });
   }
-  fail(runId: string, reason: string): void {
-    this.#emit({ type: "RunFailed", runId, reason });
+  async stopRun(runId: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state === "Running" || run.state === "WaitingOnOwner") run.state = "Stopped";
   }
-  #emit(event: RunEvent): void {
-    const listener = this.#listeners.get(event.runId);
-    if (!listener) throw new Error(`No Run ${event.runId}`);
-    listener(event);
+  /** What the Run is doing now. */
+  state(runId: string): FakeRunState {
+    return this.#require(runId).state;
+  }
+  ask(runId: string, questions: RunEventOf<"RunAsked">["questions"], preamble?: string): Promise<void> {
+    return this.#emit({ type: "RunAsked", runId, questions, ...(preamble !== undefined && { preamble }) }, "WaitingOnOwner");
+  }
+  finish(runId: string, summary?: string): Promise<void> {
+    return this.#emit({ type: "RunFinished", runId, ...(summary !== undefined && { summary }) }, "Finished");
+  }
+  fail(runId: string, reason: string): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason }, "Failed");
+  }
+  #emit(event: RunEvent, next: FakeRunState): Promise<void> {
+    const run = this.#require(event.runId);
+    if (run.state !== "Running") throw new Error(`Run ${event.runId} is ${run.state} and can't report ${event.type}`);
+    run.state = next;
+    return run.onEvent(event);
+  }
+  #require(runId: string) {
+    const run = this.#runs.get(runId);
+    if (!run) throw new Error(`No Run ${runId}`);
+    return run;
+  }
+}
+
+type RunEventOf<T extends RunEvent["type"]> = Extract<RunEvent, { type: T }>;
+
+/** One scripted grilling round: what the PM says first, then its questions. */
+export interface CannedRound {
+  readonly preamble: string;
+  readonly questions: RunEventOf<"RunAsked">["questions"];
+}
+
+export const CANNED_GRILLING: readonly CannedRound[] = [
+  {
+    preamble: "Before I write the spec, a few questions.",
+    questions: [
+      { question: "Who is this for?", recommendedAnswer: "Every signed-in user." },
+      { question: "Should it ship behind a feature flag?", recommendedAnswer: "No, ship it to everyone." },
+    ],
+  },
+  {
+    preamble: "Thanks. One more round.",
+    questions: [{ question: "How will we know it works?", recommendedAnswer: "An end-to-end test of the main path." }],
+  },
+];
+
+/**
+ * A fake PM that grills on its own, for running the UI without a real agent:
+ * each PM Run asks the canned rounds one by one, moving on whenever it is
+ * resumed with a reply, then finishes. Other Roles' Runs are left to the script.
+ */
+export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
+  readonly #rounds: readonly CannedRound[];
+  readonly #asked = new Map<string, number>();
+
+  constructor(rounds: readonly CannedRound[] = CANNED_GRILLING) {
+    super();
+    this.#rounds = rounds;
+  }
+  override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
+    const handle = await super.startRun(request, onEvent);
+    if (request.role === "pm") this.#next(handle.runId);
+    return handle;
+  }
+  override async resumeRun(runId: string, reply: string): Promise<void> {
+    await super.resumeRun(runId, reply);
+    if (this.#asked.has(runId)) this.#next(runId);
+  }
+  /** Speaks after the call that prompted it returns, as a real agent would. */
+  #next(runId: string): void {
+    const asked = this.#asked.get(runId) ?? 0;
+    this.#asked.set(runId, asked + 1);
+    const round = this.#rounds[asked];
+    setTimeout(() => {
+      if (this.state(runId) !== "Running") return;
+      const spoken = round
+        ? this.ask(runId, round.questions, round.preamble)
+        : this.finish(runId, "That's everything I need to write the spec.");
+      spoken.catch((error: unknown) => console.error("Canned PM failed to speak", error));
+    }, 0);
   }
 }
 
@@ -181,9 +270,9 @@ export interface FakePorts extends ForemanPorts {
 }
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
-export function createFakePorts(options: { now?: Date } = {}): FakePorts {
+export function createFakePorts(options: { now?: Date; agentRunner?: ScriptedAgentRunner } = {}): FakePorts {
   return {
-    agentRunner: new ScriptedAgentRunner(),
+    agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
     tracker: new InMemoryTracker(),
     brainStore: new InMemoryBrainStore(),
     clock: new FakeClock(options.now),

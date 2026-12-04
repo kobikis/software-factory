@@ -1,6 +1,6 @@
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
- * owned by the Foreman; only the first phase is reachable so far.
+ * owned by the Foreman. Abandoned is a side state, reachable from any open phase.
  */
 export const ORDER_PHASES = [
   "Onboarding",
@@ -13,6 +13,7 @@ export const ORDER_PHASES = [
   "MergeGate",
   "Retro",
   "Closed",
+  "Abandoned",
 ] as const;
 
 export type OrderPhase = (typeof ORDER_PHASES)[number];
@@ -27,6 +28,55 @@ export interface OrderView {
   readonly createdAt: string;
   /** The Order's own Slack thread, once it has one. */
   readonly slackThread?: SlackThread;
+  /** The conversation between the owner and the Order's agents, oldest first. The Foreman owns it. */
+  readonly conversation: readonly ConversationMessage[];
+  /** True while a grilling round is waiting for the owner's answer. */
+  readonly awaitingAnswer: boolean;
+  /** Every Run started for this Order, oldest first. */
+  readonly runs: readonly RunView[];
+}
+
+/** A place where the owner talks to the factory. */
+export type Surface = "slack" | "ui";
+
+/** One message in an Order's conversation, as every Surface shows it. */
+export interface ConversationMessage {
+  /** Unique within the Order: "1", "2", … in posting order. */
+  readonly id: string;
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  /** The PM Role's agent, the owner, or the factory itself (e.g. "Order abandoned"). */
+  readonly author: "PM" | "Owner" | "Factory";
+  /** Plain text. For a grilling round, the PM's lead-in, which may be empty. */
+  readonly text: string;
+  /** Set when the PM posts a grilling round. */
+  readonly round?: GrillingRound;
+  /** The Surface the owner used, on the owner's messages and on the factory's replies to them. */
+  readonly from?: Surface;
+}
+
+/** Numbered questions from the PM, each with a recommended answer the owner can accept with a word. */
+export interface GrillingRound {
+  /** 1 for the Order's first round, then 2, 3, … */
+  readonly number: number;
+  readonly questions: readonly GrillingQuestion[];
+}
+
+export interface GrillingQuestion {
+  /** 1-based, within the round. */
+  readonly number: number;
+  readonly question: string;
+  readonly recommendedAnswer?: string;
+}
+
+export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+
+/** What every Surface sees of a Run. */
+export interface RunView {
+  readonly id: string;
+  /** The Role applied to the agent, e.g. "pm". */
+  readonly role: string;
+  readonly status: RunStatus;
 }
 
 /** A summary of what is in flight and what is waiting on the owner. */

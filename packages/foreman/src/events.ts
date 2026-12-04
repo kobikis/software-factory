@@ -1,23 +1,57 @@
-import type { OrderView } from "./orders.ts";
+import type { ConversationMessage, OrderView } from "./orders.ts";
 
 /**
  * The Foreman's single event stream. Surfaces render these; they never derive
  * state on their own. Each event carries the full view of what changed so a
  * Surface can upsert it without knowing any lifecycle rules.
  */
-export type ForemanEvent = OrderCreated | SlackThreadLinked;
+export type ForemanEvent =
+  | OrderCreated
+  | SlackThreadLinked
+  | OrderPhaseChanged
+  | RunStarted
+  | RunFinished
+  | RunFailed
+  | MessagePosted;
 
-export interface OrderCreated {
-  readonly type: "OrderCreated";
+interface OrderEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
   readonly order: OrderView;
 }
 
+export interface OrderCreated extends OrderEvent {
+  readonly type: "OrderCreated";
+}
+
 /** An Order started elsewhere now has its own Slack thread. */
-export interface SlackThreadLinked {
+export interface SlackThreadLinked extends OrderEvent {
   readonly type: "SlackThreadLinked";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly order: OrderView;
+}
+
+/** The Order moved to `order.phase`. */
+export interface OrderPhaseChanged extends OrderEvent {
+  readonly type: "OrderPhaseChanged";
+}
+
+export interface RunStarted extends OrderEvent {
+  readonly type: "RunStarted";
+  readonly runId: string;
+}
+
+export interface RunFinished extends OrderEvent {
+  readonly type: "RunFinished";
+  readonly runId: string;
+}
+
+export interface RunFailed extends OrderEvent {
+  readonly type: "RunFailed";
+  readonly runId: string;
+  readonly reason: string;
+}
+
+/** A message joined the Order's conversation; `order.conversation` ends with it. */
+export interface MessagePosted extends OrderEvent {
+  readonly type: "MessagePosted";
+  readonly message: ConversationMessage;
 }

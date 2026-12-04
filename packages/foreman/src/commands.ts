@@ -1,10 +1,27 @@
-import type { SlackThread } from "./orders.ts";
+import type { SlackThread, Surface } from "./orders.ts";
 
 /**
  * Commands are the only way a Surface asks the Foreman to do something.
  * Every Surface sends the same commands (ADR-0005).
  */
-export type ForemanCommand = StartOrder | LinkSlackThread;
+export type ForemanCommand = StartOrder | LinkSlackThread | Answer | AbandonOrder;
+
+/** The owner's reply to the grilling round the Order is waiting on. It resumes the PM Run. */
+export interface Answer {
+  readonly type: "Answer";
+  readonly orderId: string;
+  readonly text: string;
+  /** The Surface the owner answered on, so the others can mirror it. */
+  readonly from: Surface;
+}
+
+/** Stops an open Order for good, along with its Runs. */
+export interface AbandonOrder {
+  readonly type: "AbandonOrder";
+  readonly orderId: string;
+  /** The Surface the owner abandoned it from. */
+  readonly from: Surface;
+}
 
 export interface StartOrder {
   readonly type: "StartOrder";

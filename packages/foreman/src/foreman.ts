@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type { CommandResult, ForemanCommand, LinkSlackThread, StartOrder } from "./commands.ts";
+import type { AbandonOrder, Answer, CommandResult, ForemanCommand, LinkSlackThread, StartOrder } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
-import { ORDER_PHASES, type FactoryStatus, type OrderView, type SlackThread } from "./orders.ts";
-import type { ForemanPorts } from "./ports/index.ts";
+import {
+  ORDER_PHASES,
+  type ConversationMessage,
+  type FactoryStatus,
+  type OrderView,
+  type RunView,
+  type SlackThread,
+  type Surface,
+} from "./orders.ts";
+import type { ForemanPorts, RunEvent } from "./ports/index.ts";
 
 export type Unsubscribe = () => void;
 
@@ -12,6 +20,15 @@ function isSlackThread(value: unknown): value is SlackThread {
   if (typeof value !== "object" || value === null) return false;
   const { channel, threadTs } = value as Record<string, unknown>;
   return typeof channel === "string" && channel !== "" && typeof threadTs === "string" && threadTs !== "";
+}
+
+function isSurface(value: unknown): value is Surface {
+  return value === "slack" || value === "ui";
+}
+
+/** The prompt that starts an Order's PM Run: grill-with-docs is user-invocable only, so it's sent as a slash command. */
+function grillingPrompt(order: OrderView): string {
+  return `/grill-with-docs ${order.request}`;
 }
 
 /**
@@ -30,6 +47,21 @@ export interface Foreman {
 export function createForeman(ports: ForemanPorts): Foreman {
   const listeners = new Set<(event: ForemanEvent) => void>();
   const orders = new Map<string, OrderView>();
+  /** Which Order each Run works for. */
+  const runOrders = new Map<string, string>();
+  let queue: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Commands and Run events change state one at a time, in arrival order, so
+   * each event's view follows from the one before it.
+   */
+  function serially<T>(task: () => Promise<T>): Promise<T> {
+    const result = queue.then(task);
+    queue = result.catch(() => {});
+    return result;
+  }
+
+  const now = () => ports.clock.now().toISOString();
 
   async function emit(event: ForemanEvent): Promise<void> {
     await ports.eventLog.append(event);
@@ -41,6 +73,97 @@ export function createForeman(ports: ForemanPorts): Foreman {
         console.error("Foreman event listener failed", error);
       }
     }
+  }
+
+  function save(order: OrderView): OrderView {
+    orders.set(order.id, order);
+    return order;
+  }
+
+  function withRun(order: OrderView, runId: string, change: Partial<RunView>): OrderView {
+    return { ...order, runs: order.runs.map((run) => (run.id === runId ? { ...run, ...change } : run)) };
+  }
+
+  async function startGrilling(created: OrderView): Promise<void> {
+    let runId: string;
+    try {
+      ({ runId } = await ports.agentRunner.startRun(
+        { role: "pm", prompt: grillingPrompt(created), orderId: created.id },
+        (event) => serially(() => onRunEvent(event)),
+      ));
+    } catch (error) {
+      // The Order stays in Intake; retry policy comes with the reconcile loop.
+      console.error("Foreman could not start the PM Run", error);
+      return;
+    }
+    runOrders.set(runId, created.id);
+    const current = orders.get(created.id)!;
+    const order = save({
+      ...current,
+      phase: "Grilling",
+      runs: [...current.runs, { id: runId, role: "pm", status: "Running" }],
+    });
+    const at = now();
+    await emit({ type: "OrderPhaseChanged", at, order });
+    await emit({ type: "RunStarted", at, order, runId });
+  }
+
+  /** Adds a message to the Order's conversation and tells every Surface. */
+  async function post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView> {
+    const at = now();
+    const posted: ConversationMessage = { id: String(order.conversation.length + 1), at, ...message };
+    const updated = save({ ...order, conversation: [...order.conversation, posted] });
+    await emit({ type: "MessagePosted", at, order: updated, message: posted });
+    return updated;
+  }
+
+  async function onRunEvent(event: RunEvent): Promise<void> {
+    const orderId = runOrders.get(event.runId);
+    const order = orderId === undefined ? undefined : orders.get(orderId);
+    const run = order?.runs.find((candidate) => candidate.id === event.runId);
+    // A stopped Run's late words, or an unknown Run's, change nothing.
+    if (!order || run?.status !== "Running") return;
+
+    switch (event.type) {
+      case "RunAsked": {
+        const rounds = order.conversation.filter((message) => message.round).length;
+        await post(withRun({ ...order, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
+          author: "PM",
+          text: event.preamble ?? "",
+          round: {
+            number: rounds + 1,
+            questions: event.questions.map(({ question, recommendedAnswer }, index) => ({
+              number: index + 1,
+              question,
+              ...(recommendedAnswer !== undefined && { recommendedAnswer }),
+            })),
+          },
+        });
+        return;
+      }
+      case "RunFinished": {
+        let finished = save(withRun(order, run.id, { status: "Finished" }));
+        if (event.summary?.trim()) finished = await post(finished, { author: "PM", text: event.summary.trim() });
+        await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+        return;
+      }
+      case "RunFailed":
+        await failRun(run.id, event.reason);
+        return;
+    }
+  }
+
+  /** Marks a Run failed and tells the owner in the Order's conversation. */
+  async function failRun(runId: string, reason: string): Promise<void> {
+    const order = orders.get(runOrders.get(runId) ?? "");
+    if (!order) return;
+    const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed" }));
+    await emit({ type: "RunFailed", at: now(), order: failed, runId, reason });
+    await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
+  }
+
+  function roleOf(order: OrderView, runId: string): string {
+    return order.runs.find((run) => run.id === runId)?.role.toUpperCase() ?? "agent";
   }
 
   async function startOrder(command: StartOrder): Promise<CommandResult> {
@@ -57,8 +180,8 @@ export function createForeman(ports: ForemanPorts): Foreman {
       return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
     }
 
-    const at = ports.clock.now().toISOString();
-    const order: OrderView = {
+    const at = now();
+    const order = save({
       id: randomUUID(),
       request,
       targetRepo,
@@ -67,9 +190,64 @@ export function createForeman(ports: ForemanPorts): Foreman {
       ...(command.slackThread && {
         slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
       }),
-    };
-    orders.set(order.id, order);
+      conversation: [],
+      awaitingAnswer: false,
+      runs: [],
+    });
     await emit({ type: "OrderCreated", at, order });
+    await startGrilling(order);
+    return { ok: true, orderId: order.id };
+  }
+
+  async function answer(command: Answer): Promise<CommandResult> {
+    if (typeof command.text !== "string" || command.text.trim() === "") {
+      return { ok: false, error: "An answer needs some text." };
+    }
+    if (!isSurface(command.from)) return { ok: false, error: "An answer must say which Surface it came from." };
+    const order = typeof command.orderId === "string" ? orders.get(command.orderId) : undefined;
+    if (!order) return { ok: false, error: "There is no such Order." };
+    const waiting = order.runs.find((run) => run.status === "WaitingOnOwner");
+    if (!order.awaitingAnswer || !waiting) {
+      return { ok: false, error: "The Order is not waiting for an answer right now." };
+    }
+
+    const text = command.text.trim();
+    await post(withRun({ ...order, awaitingAnswer: false }, waiting.id, { status: "Running" }), {
+      author: "Owner",
+      text,
+      from: command.from,
+    });
+    try {
+      await ports.agentRunner.resumeRun(waiting.id, text);
+    } catch (error) {
+      await failRun(waiting.id, `Could not resume the Run: ${String(error)}`);
+    }
+    return { ok: true, orderId: order.id };
+  }
+
+  async function abandonOrder(command: AbandonOrder): Promise<CommandResult> {
+    if (!isSurface(command.from)) return { ok: false, error: "Abandoning must say which Surface it came from." };
+    const order = typeof command.orderId === "string" ? orders.get(command.orderId) : undefined;
+    if (!order) return { ok: false, error: "There is no such Order." };
+    if (order.phase === "Abandoned") return { ok: false, error: "That Order is already abandoned." };
+    if (order.phase === "Closed") return { ok: false, error: "That Order is already closed." };
+
+    const active = order.runs.filter((run) => run.status === "Running" || run.status === "WaitingOnOwner");
+    for (const run of active) {
+      try {
+        await ports.agentRunner.stopRun(run.id);
+      } catch (error) {
+        console.error(`Foreman could not stop Run ${run.id}`, error);
+      }
+    }
+    const abandoned = save({
+      ...order,
+      phase: "Abandoned",
+      awaitingAnswer: false,
+      runs: order.runs.map((run) => (active.includes(run) ? { ...run, status: "Stopped" } : run)),
+    });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
+    await post(abandoned, { author: "Factory", text: "Order abandoned.", from: command.from });
     return { ok: true, orderId: order.id };
   }
 
@@ -81,27 +259,32 @@ export function createForeman(ports: ForemanPorts): Foreman {
     if (!existing) return { ok: false, error: "There is no such Order." };
     if (existing.slackThread) return { ok: false, error: "That Order already has a Slack thread." };
 
-    const order: OrderView = {
+    const order = save({
       ...existing,
       slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
-    };
-    orders.set(order.id, order);
-    await emit({ type: "SlackThreadLinked", at: ports.clock.now().toISOString(), order });
+    });
+    await emit({ type: "SlackThreadLinked", at: now(), order });
     return { ok: true, orderId: order.id };
   }
 
   return {
     // Commands may arrive as untyped JSON from a Surface, so nothing about
     // their shape is trusted here.
-    async execute(command) {
-      switch (typeof command === "object" && command !== null ? command.type : undefined) {
-        case "StartOrder":
-          return startOrder(command as StartOrder);
-        case "LinkSlackThread":
-          return linkSlackThread(command as LinkSlackThread);
-        default:
-          return { ok: false, error: "Unknown command." };
-      }
+    execute(command) {
+      return serially(async () => {
+        switch (typeof command === "object" && command !== null ? command.type : undefined) {
+          case "StartOrder":
+            return startOrder(command as StartOrder);
+          case "LinkSlackThread":
+            return linkSlackThread(command as LinkSlackThread);
+          case "Answer":
+            return answer(command as Answer);
+          case "AbandonOrder":
+            return abandonOrder(command as AbandonOrder);
+          default:
+            return { ok: false, error: "Unknown command." };
+        }
+      });
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -111,7 +294,7 @@ export function createForeman(ports: ForemanPorts): Foreman {
       return [...orders.values()];
     },
     status() {
-      const open = [...orders.values()].filter((order) => order.phase !== "Closed");
+      const open = [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
       return {
         openOrdersByPhase: ORDER_PHASES.map((phase) => ({
           phase,

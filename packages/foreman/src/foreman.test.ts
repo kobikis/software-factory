@@ -38,19 +38,20 @@ describe("starting an Order", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(events).toEqual([
-      {
-        type: "OrderCreated",
-        at: "2026-12-04T10:00:00.000Z",
-        order: {
-          id: expect.any(String),
-          request: "Add a dark mode toggle",
-          targetRepo: "kobikis/example-app",
-          phase: "Intake",
-          createdAt: "2026-12-04T10:00:00.000Z",
-        },
+    expect(events[0]).toEqual({
+      type: "OrderCreated",
+      at: "2026-12-04T10:00:00.000Z",
+      order: {
+        id: expect.any(String),
+        request: "Add a dark mode toggle",
+        targetRepo: "kobikis/example-app",
+        phase: "Intake",
+        createdAt: "2026-12-04T10:00:00.000Z",
+        conversation: [],
+        awaitingAnswer: false,
+        runs: [],
       },
-    ]);
+    });
   });
 
   it.each([
@@ -73,8 +74,8 @@ describe("starting an Order", () => {
     await foreman.execute({ type: "StartOrder", request: "Second", targetRepo: "kobikis/b" });
 
     expect(foreman.orders()).toEqual([
-      expect.objectContaining({ request: "First", phase: "Intake", createdAt: "2026-12-04T10:00:00.000Z" }),
-      expect.objectContaining({ request: "Second", phase: "Intake", createdAt: "2026-12-04T10:00:01.000Z" }),
+      expect.objectContaining({ request: "First", phase: "Grilling", createdAt: "2026-12-04T10:00:00.000Z" }),
+      expect.objectContaining({ request: "Second", phase: "Grilling", createdAt: "2026-12-04T10:00:01.000Z" }),
     ]);
   });
 
@@ -108,8 +109,8 @@ describe("starting an Order", () => {
     const result = await foreman.execute({ type: "StartOrder", request: "First", targetRepo: "kobikis/a" });
 
     expect(result.ok).toBe(true);
-    expect(events).toHaveLength(1);
-    expect(later).toHaveLength(1);
+    expect(events[0]?.type).toBe("OrderCreated");
+    expect(later).toEqual(events);
   });
 
   it("trims the request and Target Repo it was given", async () => {
@@ -144,7 +145,7 @@ describe("the factory's status", () => {
     expect(foreman.status()).toEqual({
       openOrdersByPhase: [
         {
-          phase: "Intake",
+          phase: "Grilling",
           orders: [
             expect.objectContaining({ request: "First", targetRepo: "kobikis/a" }),
             expect.objectContaining({ request: "Second", targetRepo: "kobikis/b" }),
@@ -197,7 +198,7 @@ describe("an Order's Slack thread", () => {
     });
 
     expect(result).toEqual({ ok: true, orderId });
-    expect(events[1]).toEqual({
+    expect(events.at(-1)).toEqual({
       type: "SlackThreadLinked",
       at: "2026-12-04T10:00:00.000Z",
       order: expect.objectContaining({
@@ -218,6 +219,7 @@ describe("an Order's Slack thread", () => {
       slackThread: { channel: "C1", threadTs: "1.0" },
     });
     const orderId = started.ok ? started.orderId : "";
+    const before = events.length;
 
     const unknown = await foreman.execute({
       type: "LinkSlackThread",
@@ -232,6 +234,6 @@ describe("an Order's Slack thread", () => {
 
     expect(unknown).toEqual({ ok: false, error: expect.any(String) });
     expect(relink).toEqual({ ok: false, error: expect.any(String) });
-    expect(events).toHaveLength(1);
+    expect(events).toHaveLength(before);
   });
 });
