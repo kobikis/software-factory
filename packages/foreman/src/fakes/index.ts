@@ -777,6 +777,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
   }
+  /** The runner fails the Run for a reason a retry can't fix (`retry: false`). */
+  failWithoutRetry(runId: string, reason: string): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason, retry: false }, "Failed");
+  }
   /** The working Run reports its Cost so far; it keeps working. */
   reportCost(runId: string, cost: Cost): Promise<void> {
     return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");

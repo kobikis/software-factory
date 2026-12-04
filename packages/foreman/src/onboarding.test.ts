@@ -95,6 +95,15 @@ describe("Onboarding a Target Repo", () => {
     expect(prompt).toMatch(/docs\/agents\/run-recipe\.md.*## Boot.*## Seed.*## Health check.*## Required secrets/s);
   });
 
+  it("tells the Onboarding Run never to create .sandcastle/.env, since secrets go in the Run Recipe (ADR-0007)", async () => {
+    const { ports, start } = factory();
+    await start();
+
+    const prompt = ports.agentRunner.runs[0]!.request.prompt;
+    expect(prompt).toMatch(/Never create `\.sandcastle\/\.env`/);
+    expect(prompt).not.toMatch(/ignoring `\.env`/);
+  });
+
   it("turns the Onboarding Run's branch into one PR that waits in the Inbox", async () => {
     const { ports, foreman, events, start, order } = factory();
     const orderId = await start();
