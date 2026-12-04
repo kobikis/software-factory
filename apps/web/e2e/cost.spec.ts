@@ -71,6 +71,8 @@ test("Settings edits the caps, the Run limit and the model per Role", async ({ p
   await page.getByLabel("Reviewer model").fill("claude-sonnet-5-5-review");
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByRole("form", { name: "Settings" }).getByRole("status")).toHaveText("Settings saved.");
+  // The sidebar's Cost card shows the new ceiling at once.
+  await expect(page.getByTestId("cost-card").getByTestId("monthly-ceiling")).toHaveText("$400.00");
 
   await page.reload();
   await expect(page.getByLabel("Per-Run budget ($)")).toHaveValue("6");

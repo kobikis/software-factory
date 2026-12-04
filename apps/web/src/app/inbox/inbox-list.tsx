@@ -214,8 +214,9 @@ function Detail({ item }: { item: InboxItem }) {
         );
       }
       return (
-        <details open>
-          <summary>
+        // The PR link sits outside any <summary>: a link inside one is a control nested in a control.
+        <div>
+          <p>
             {item.pullRequest ? (
               <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
                 Onboarding PR #{item.pullRequest.number}
@@ -223,9 +224,9 @@ function Detail({ item }: { item: InboxItem }) {
             ) : (
               "Nothing to change: approving records the repo as onboarded"
             )}
-          </summary>
+          </p>
           {item.summary !== "" && <pre className="spec">{item.summary}</pre>}
-        </details>
+        </div>
       );
     case "CredentialRequest":
       return (
