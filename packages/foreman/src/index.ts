@@ -16,6 +16,16 @@ export {
   connectionSummary,
 } from "./connection-view.ts";
 export type { ConnectionDetailRow } from "./connection-view.ts";
+export {
+  SLACK_APP_MANIFEST,
+  SLACK_BOT_SCOPES,
+  SLACK_CHANNEL_LIST_SCOPES,
+  slackAppIdFromToken,
+  slackAppInstallUrl,
+  slackAppSettingsUrl,
+  slackManifestJson,
+  slackNewAppUrl,
+} from "./slack-app.ts";
 export type * from "./costs.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export type * from "./settings.ts";

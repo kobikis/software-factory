@@ -2,6 +2,7 @@ import { App, LogLevel, type Receiver, type ReceiverEvent } from "@slack/bolt";
 import type { Foreman, StateStore } from "@software-factory/foreman";
 import { attachSlackSurface } from "./bolt.ts";
 import type { SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
+import type { SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
 import { createSlackSurface } from "./slack-surface.ts";
 
 /** A message the fake Slack was asked to post, with the `ts` it was given. */
@@ -89,4 +90,83 @@ export function createFakeSlack(options: { foreman: Foreman; factoryChannel: str
     modals: () => [...slack.modals],
     stop: () => surface.stop(),
   };
+}
+
+/**
+ * Tokens the fake Slack workspace knows. Any other token is one Slack doesn't
+ * recognise (`invalid_auth`).
+ */
+export const FAKE_SLACK_TOKENS = {
+  /** A bot in #factory and the private #factory-private. */
+  bot: "xoxb-fake-bot",
+  /** A bot whose app was installed before the manifest gained channels:read and groups:read. */
+  botWithoutChannelScopes: "xoxb-fake-old-install",
+  /** A bot that hasn't been invited to any channel yet. */
+  botInNoChannel: "xoxb-fake-lonely-bot",
+  /** An app-level token with connections:write, for the app AFAKEAPP. */
+  app: "xapp-1-AFAKEAPP-1-fake",
+} as const;
+
+interface FakeChannel {
+  readonly id: string;
+  readonly name: string;
+  readonly is_private: boolean;
+  readonly is_member: boolean;
+  readonly is_archived?: boolean;
+}
+
+const FAKE_CHANNELS: readonly FakeChannel[] = [
+  { id: "CGENERAL", name: "general", is_private: false, is_member: false },
+  { id: "CFACTORY", name: "factory", is_private: false, is_member: true },
+  { id: "GFACTORY", name: "factory-private", is_private: true, is_member: true },
+  { id: "COLD", name: "old-factory", is_private: false, is_member: true, is_archived: true },
+];
+
+const FAKE_BOTS: readonly string[] = [FAKE_SLACK_TOKENS.bot, FAKE_SLACK_TOKENS.botWithoutChannelScopes, FAKE_SLACK_TOKENS.botInNoChannel];
+
+/**
+ * A fake Slack workspace "Acme", answering the Web API calls connecting Slack
+ * makes (`auth.test`, `apps.connections.open`, `conversations.list`,
+ * `conversations.info`) the way Slack does, errors included.
+ */
+export class FakeSlackWorkspace implements SlackWebCalls {
+  /** Every method called, in order, without its token. */
+  readonly calls: string[] = [];
+
+  async call(method: string, token: string, params: Readonly<Record<string, string>> = {}): Promise<SlackWebResult> {
+    this.calls.push(method);
+    const isBot = FAKE_BOTS.includes(token);
+    switch (method) {
+      case "auth.test":
+        if (token === FAKE_SLACK_TOKENS.app) return { ok: false, error: "not_allowed_token_type" };
+        if (!isBot) return { ok: false, error: "invalid_auth" };
+        return { ok: true, url: "https://acme.slack.com/", team: "Acme", team_id: "TACME", user: "factory", user_id: "UFACTORY", bot_id: "BFACTORY" };
+      case "apps.connections.open":
+        if (isBot) return { ok: false, error: "not_allowed_token_type" };
+        if (token !== FAKE_SLACK_TOKENS.app) return { ok: false, error: "invalid_auth" };
+        return { ok: true, url: "wss://wss-primary.slack.com/link/?ticket=fake" };
+      case "conversations.list": {
+        if (!isBot) return { ok: false, error: "invalid_auth" };
+        if (token === FAKE_SLACK_TOKENS.botWithoutChannelScopes) {
+          return { ok: false, error: "missing_scope", needed: "channels:read,groups:read", provided: "app_mentions:read,chat:write" };
+        }
+        const types = (params.types ?? "public_channel").split(",");
+        const channels = FAKE_CHANNELS.filter(
+          (channel) =>
+            types.includes(channel.is_private ? "private_channel" : "public_channel") && !(params.exclude_archived === "true" && channel.is_archived),
+        ).map((channel) => (token === FAKE_SLACK_TOKENS.botInNoChannel ? { ...channel, is_member: false } : channel));
+        // One channel per page, so a caller must follow the cursor.
+        const start = Number(params.cursor ?? 0);
+        const next = start + 1 < channels.length ? String(start + 1) : "";
+        return { ok: true, channels: channels.slice(start, start + 1), response_metadata: { next_cursor: next } };
+      }
+      case "conversations.info": {
+        if (!isBot) return { ok: false, error: "invalid_auth" };
+        const channel = FAKE_CHANNELS.find((candidate) => candidate.id === params.channel);
+        return channel === undefined ? { ok: false, error: "channel_not_found" } : { ok: true, channel };
+      }
+      default:
+        return { ok: false, error: "unknown_method" };
+    }
+  }
 }

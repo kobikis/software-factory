@@ -8,6 +8,7 @@ import {
   type ConnectionSecrets,
   type Foreman,
   type SetConnectionState,
+  type SlackConnectionDetails,
 } from "@software-factory/foreman";
 
 /** One value a connection needs: the env-file variable it is set by, and the connection secret that holds it when set from the UI. */
@@ -127,6 +128,8 @@ export interface ConnectionStateOptions {
   readonly slackProblem?: string;
   /** The owner's latest check of the Assistant's Claude token. */
   readonly assistantTokenCheck?: TokenCheck;
+  /** Who Slack is connected as and where it posts, when the server asked Slack at start. */
+  readonly slackDetails?: SlackConnectionDetails;
 }
 
 /** The state each connection is in, as SetConnectionState commands: no value in them, only which variables are set. */
@@ -150,7 +153,7 @@ function slackState(resolved: ResolvedConnections, options: ConnectionStateOptio
   }
   const connection = resolved.slack;
   const channel = connection.values.SLACK_FACTORY_CHANNEL;
-  const details = channel === undefined ? {} : { channel };
+  const details = options.slackDetails ?? (channel === undefined ? {} : { channel });
   return { name: "slack", ...common("slack", connection, details, options.slackProblem) };
 }
 

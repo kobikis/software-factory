@@ -33,9 +33,13 @@ export async function startConnections(foreman: Foreman): Promise<void> {
   const resolved = await resolveConnections(process.env, getConnectionSecrets());
   const env = effectiveEnv(process.env, resolved);
   setConnectionEnv(env);
-  const slack = await attachSlack(env);
+  const slack = await attachSlack(env, { secrets: getConnectionSecrets(), describe: resolved.slack.source === "keychain" });
   await reportConnections(
     foreman,
-    connectionStates(resolved, { fakeSlackChannel: FAKE_FACTORY_CHANNEL, ...(slack.problem !== undefined && { slackProblem: slack.problem }) }),
+    connectionStates(resolved, {
+      fakeSlackChannel: FAKE_FACTORY_CHANNEL,
+      ...(slack.problem !== undefined && { slackProblem: slack.problem }),
+      ...(slack.details !== undefined && { slackDetails: slack.details }),
+    }),
   );
 }
