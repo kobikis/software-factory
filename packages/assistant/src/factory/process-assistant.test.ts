@@ -115,6 +115,36 @@ describe("the Assistant's process", () => {
     expect(instance.processInfo()?.pid).toBeGreaterThan(0);
   });
 
+  it("restarts with the env as it is now, failing the Tasks in flight as a restart does, and keeps the new process's Tasks", async () => {
+    const dataDir = join(tempDir(), "assistant");
+    let env: Record<string, string> = { PATH: process.env.PATH ?? "", ASSISTANT_CANNED_DELAY_MS: "10000" };
+    const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: () => env });
+    started.push(instance);
+    const first = collect();
+    await instance.startTask({ taskId: "t1", text: "slow" }, first.onReport);
+    const before = instance.processInfo()!.pid;
+
+    env = { PATH: process.env.PATH ?? "" };
+    await instance.restart();
+
+    const after = instance.processInfo()?.pid;
+    expect(after).toBeGreaterThan(0);
+    expect(after).not.toBe(before);
+    expect(first.reports).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant restarted with its new connections, so it stopped this Task." }]);
+    // The new process has no canned delay: it answers straight away, and the old process's exit doesn't touch its Task.
+    const second = collect();
+    await instance.startTask({ taskId: "t2", text: "again" }, second.onReport);
+    await vi.waitFor(() => expect(second.reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t2" }));
+  });
+
+  it("doesn't start a process on restart when none was running: the next Task starts it with the new env", async () => {
+    const { instance } = assistant();
+
+    await instance.restart();
+
+    expect(instance.processInfo()).toBeUndefined();
+  });
+
   it("gets its own settings and credentials, and none of the factory's", () => {
     const env = assistantProcessEnv(
       {

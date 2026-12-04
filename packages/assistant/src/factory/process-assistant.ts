@@ -80,7 +80,17 @@ interface Running {
   readonly child: ChildProcess;
   readonly ready: Promise<{ pid: number; cwd: string }>;
   info?: { pid: number; cwd: string };
+  /** Why its Tasks fail when it stops; set when the factory stops it on purpose. */
+  stopReason?: string;
+  /** What this process was asked and hasn't answered yet: each process keeps its own, so one stopping never touches another's. */
+  readonly reporters: Map<string, (report: AssistantReport) => Promise<void>>;
+  readonly heartbeatReporters: Map<string, (report: AssistantHeartbeatReport) => Promise<void>>;
+  /** Decisions sent to the process, waiting to hear what came of them. */
+  readonly decisions: Map<string, (outcome: AssistantActionOutcome) => void>;
 }
+
+/** Why a Task in flight fails when the Assistant restarts with changed connections. */
+const RESTARTED = "The Assistant restarted with its new connections, so it stopped this Task.";
 
 /**
  * The Assistant as the factory reaches it: a child process in its own trust
@@ -90,10 +100,6 @@ interface Running {
  */
 export class ProcessAssistant implements AssistantPort {
   readonly #options: ProcessAssistantOptions;
-  readonly #reporters = new Map<string, (report: AssistantReport) => Promise<void>>();
-  readonly #heartbeatReporters = new Map<string, (report: AssistantHeartbeatReport) => Promise<void>>();
-  /** Decisions sent to the process, waiting to hear what came of them. */
-  readonly #decisions = new Map<string, (outcome: AssistantActionOutcome) => void>();
   #running: Running | undefined;
   #stopped = false;
 
@@ -103,13 +109,13 @@ export class ProcessAssistant implements AssistantPort {
 
   async startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void> {
     const running = await this.#ensureRunning();
-    this.#reporters.set(request.taskId, onReport);
+    running.reporters.set(request.taskId, onReport);
     running.child.send({ type: "StartTask", taskId: request.taskId, text: request.text });
   }
 
   async heartbeat(request: AssistantHeartbeatRequest, onReport: (report: AssistantHeartbeatReport) => Promise<void>): Promise<void> {
     const running = await this.#ensureRunning();
-    this.#heartbeatReporters.set(request.heartbeatId, onReport);
+    running.heartbeatReporters.set(request.heartbeatId, onReport);
     running.child.send({ type: "Heartbeat", ...request });
   }
 
@@ -118,7 +124,7 @@ export class ProcessAssistant implements AssistantPort {
     const running = this.#running;
     if (!running?.info) return { performed: false, detail: LOST_ACTION };
     return new Promise((resolveOutcome) => {
-      this.#decisions.set(decision.actionId, resolveOutcome);
+      running.decisions.set(decision.actionId, resolveOutcome);
       running.child.send({ type: "DecideAction", actionId: decision.actionId, approved: decision.approved });
     });
   }
@@ -126,6 +132,27 @@ export class ProcessAssistant implements AssistantPort {
   /** The running process's id and working folder, if it is running. */
   processInfo(): { readonly pid: number; readonly cwd: string } | undefined {
     return this.#running?.info;
+  }
+
+  /**
+   * Stops the running process and starts a new one, which reads the env
+   * again: how a change to the Assistant's connections (its model, its token,
+   * its Google access) takes effect. Its Tasks in flight fail, as they would
+   * on any restart. With no process running there is nothing to restart: the
+   * next Task starts one with the new env.
+   */
+  async restart(): Promise<void> {
+    const running = this.#running;
+    if (this.#stopped || !running) return;
+    this.#running = undefined;
+    running.stopReason = RESTARTED;
+    const exited = new Promise<void>((resolveExit) => {
+      if (running.child.exitCode !== null || running.child.signalCode !== null) resolveExit();
+      else running.child.once("exit", () => resolveExit());
+    });
+    running.child.kill();
+    await exited;
+    await this.#ensureRunning();
   }
 
   /** Stops the process for good. */
@@ -160,7 +187,11 @@ export class ProcessAssistant implements AssistantPort {
         markReady = resolveReady;
         markFailed = rejectReady;
       }),
+      reporters: new Map(),
+      heartbeatReporters: new Map(),
+      decisions: new Map(),
     };
+    const { reporters, heartbeatReporters, decisions } = running;
     this.#running = running;
 
     child.on("message", (message: FromAssistant) => {
@@ -170,38 +201,39 @@ export class ProcessAssistant implements AssistantPort {
         return;
       }
       if (message.type === "HeartbeatReported" || message.type === "HeartbeatFailed") {
-        const onHeartbeat = this.#heartbeatReporters.get(message.heartbeatId);
-        this.#heartbeatReporters.delete(message.heartbeatId);
+        const onHeartbeat = heartbeatReporters.get(message.heartbeatId);
+        heartbeatReporters.delete(message.heartbeatId);
         onHeartbeat?.(message).catch((error: unknown) => console.error("The factory failed to take an Assistant heartbeat", error));
         return;
       }
       if (message.type === "ActionSettled") {
-        const settle = this.#decisions.get(message.actionId);
-        this.#decisions.delete(message.actionId);
+        const settle = decisions.get(message.actionId);
+        decisions.delete(message.actionId);
         settle?.({ performed: message.performed === true, detail: String(message.detail) });
         return;
       }
-      const onReport = this.#reporters.get(message.taskId);
+      const onReport = reporters.get(message.taskId);
       if (!onReport) return;
       // Proposals and Costs come before the answer; the answer or the failure ends the Task.
-      if (message.type === "Answered" || message.type === "Failed") this.#reporters.delete(message.taskId);
+      if (message.type === "Answered" || message.type === "Failed") reporters.delete(message.taskId);
       onReport(message).catch((error: unknown) => console.error("The factory failed to take an Assistant report", error));
     });
     child.on("exit", () => {
       if (this.#running === running) this.#running = undefined;
       markFailed(new Error("The Assistant's process stopped before it was ready."));
-      const undecided = [...this.#decisions.values()];
-      this.#decisions.clear();
+      const reason = running.stopReason ?? "The Assistant's process stopped.";
+      const undecided = [...decisions.values()];
+      decisions.clear();
       for (const settle of undecided) settle({ performed: false, detail: "The Assistant's process stopped before it said what came of the action." });
-      const orphans = [...this.#reporters];
-      this.#reporters.clear();
+      const orphans = [...reporters];
+      reporters.clear();
       for (const [taskId, onReport] of orphans) {
-        onReport({ type: "Failed", taskId, reason: "The Assistant's process stopped." }).catch(() => {});
+        onReport({ type: "Failed", taskId, reason }).catch(() => {});
       }
-      const heartbeats = [...this.#heartbeatReporters];
-      this.#heartbeatReporters.clear();
+      const heartbeats = [...heartbeatReporters];
+      heartbeatReporters.clear();
       for (const [heartbeatId, onReport] of heartbeats) {
-        onReport({ type: "HeartbeatFailed", heartbeatId, reason: "The Assistant's process stopped." }).catch(() => {});
+        onReport({ type: "HeartbeatFailed", heartbeatId, reason }).catch(() => {});
       }
     });
     child.on("error", (error) => markFailed(error));
