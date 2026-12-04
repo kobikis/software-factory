@@ -8,6 +8,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from 
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ForemanProvider } from "@/hooks/use-foreman";
+import { NewOrderDialog } from "../new-order-dialog";
 import { FactoryName, Sidebar } from "./sidebar";
 
 /** Pages drawn without the shell: the login, which comes before the owner's session. */
@@ -38,6 +39,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <MobileBar />
           <div className="legacy-page min-w-0 flex-1">{children}</div>
         </div>
+        <NewOrderDialog />
         <Toaster position="bottom-right" />
       </TooltipProvider>
     </ForemanProvider>
