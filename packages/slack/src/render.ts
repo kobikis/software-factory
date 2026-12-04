@@ -111,6 +111,7 @@ function inboxHeadline(item: InboxItem): string {
     case "SpecGate":
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
     case "Question":
+    case "VerifyingEscalation":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -129,6 +130,8 @@ function inboxDetail(item: InboxItem): string {
       ];
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
+    case "VerifyingEscalation":
+      return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. The last round's fix Tickets are filed but not built.`;
   }
 }
 
@@ -145,6 +148,11 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
       };
     case "Question":
       return { prompt: "Answer it to resume the Run.", buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
+    case "VerifyingEscalation":
+      return {
+        prompt: "Try again to build the fix Tickets and verify once more, or abandon the Order.",
+        buttons: actions(button(APPROVE_ACTION, "Try again", "primary")),
+      };
   }
 }
 
