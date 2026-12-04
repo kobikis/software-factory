@@ -302,6 +302,15 @@ button.danger {
   border-left-color: var(--success);
 }
 
+.ticket-needsinfo {
+  border-left-color: var(--text);
+  border-left-style: dashed;
+}
+
+.ticket-needsinfo .ticket-state {
+  font-weight: 600;
+}
+
 .ticket-done .ticket-state {
   color: var(--success);
 }

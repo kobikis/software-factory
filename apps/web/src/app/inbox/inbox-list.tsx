@@ -6,7 +6,7 @@ import { useState, type FormEvent } from "react";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
 
-const KIND_LABELS: Record<InboxItem["kind"], string> = { SpecGate: "Spec Gate" };
+const KIND_LABELS: Record<InboxItem["kind"], string> = { SpecGate: "Spec Gate", Question: "Question" };
 
 /** Everything waiting on the owner, oldest first, each with what they can do about it. */
 export function InboxList() {
@@ -43,7 +43,7 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
       </span>
       <strong>{item.title}</strong>
       <Detail item={item} />
-      <Decision itemId={item.id} />
+      {item.kind === "Question" ? <QuestionAnswer itemId={item.id} /> : <Decision itemId={item.id} />}
     </li>
   );
 }
@@ -57,7 +57,52 @@ function Detail({ item }: { item: InboxItem }) {
           <pre className="spec">{item.spec.body}</pre>
         </details>
       );
+    case "Question":
+      return (
+        <div className="questions">
+          {item.preamble && <p>{item.preamble}</p>}
+          <ol>
+            {item.questions.map((question, index) => (
+              <li key={index} className="question">
+                <p>{question.question}</p>
+                {question.recommendedAnswer !== undefined && (
+                  <p className="recommended">Recommended: {question.recommendedAnswer}</p>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      );
   }
+}
+
+/** Answers an agent's Question, which resumes its Run. The item leaves the list when the Foreman says it is answered. */
+function QuestionAnswer({ itemId }: { itemId: string }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSending(true);
+    setError(null);
+    const result = await sendCommand({ type: "AnswerQuestion", itemId, text, from: "ui" });
+    if (!result.ok) setError(result.error);
+    setSending(false);
+  }
+
+  return (
+    <form className="decision" onSubmit={submit} aria-label="Answer the Question">
+      <label>
+        Your answer
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} required />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <button type="submit" disabled={sending}>
+        Send answer
+      </button>
+    </form>
+  );
 }
 
 /** Approve, or reject with a comment. The item leaves the list when the Foreman says it is resolved. */

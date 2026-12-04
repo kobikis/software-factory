@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 
 // The server's agents are canned: the PM grills for two rounds, writes a canned
 // spec and cuts four canned Tickets (a diamond: one, then two, then one), and
-// each Ticket Run finishes after a second. The tracker is in memory.
+// each Ticket Run finishes after a second, except that the Implementer of
+// "Saved settings" first asks a Question. The tracker is in memory.
 
 async function startOrderInUi(page: Page, request: string) {
   await page.goto("/");
@@ -62,6 +63,13 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   await expect(ticket(page, "End-to-end test").getByTestId("ticket-state")).toHaveText("Blocked");
   await expect(ticket(page, "Main screen").getByTestId("ticket-state")).toHaveText("Running", { timeout: 10_000 });
   await expect(ticket(page, "Walking skeleton").getByTestId("ticket-state")).toHaveText("Done");
+
+  // The canned Implementer of "Saved settings" asks a Question; answer it in the Inbox and the build goes on.
+  await expect(ticket(page, "Saved settings").getByTestId("ticket-state")).toHaveText("NeedsInfo", { timeout: 10_000 });
+  const question = inbox.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
+  await question.getByLabel("Your answer").fill("Local storage.");
+  await question.getByRole("button", { name: "Send answer" }).click();
+
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 15_000 });
   await expect(page.getByTestId("order-phase")).toHaveText("Verifying");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("All 4 Tickets are done.");

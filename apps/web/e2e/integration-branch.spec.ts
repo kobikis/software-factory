@@ -31,9 +31,12 @@ test("the Order detail lists the commits each Ticket landed on the Integration B
 
   const commits = page.getByRole("region", { name: "Commits" });
   await expect(commits).toContainText(/Integration Branch: factory\/order-[0-9a-f]{8}\/integration/);
-  await expect(page.getByTestId("order-phase")).toHaveText("Verifying", { timeout: 15_000 });
+  // "Saved settings" stops on a Question, so it and the Ticket it blocks land nothing; the other two land theirs.
+  const ticket = (title: string) => page.getByTestId("ticket-commits").filter({ hasText: title });
+  await expect(ticket("Main screen").getByRole("listitem")).toHaveCount(1, { timeout: 15_000 });
+  await expect(ticket("End-to-end test")).toContainText("Nothing landed yet.");
   const perTicket = commits.getByRole("list", { name: /^Commits of Ticket #\d+$/ });
-  await expect(perTicket).toHaveCount(4);
+  await expect(perTicket).toHaveCount(2);
   for (const list of await perTicket.all()) {
     const ticketId = (await list.getAttribute("aria-label"))!.replace("Commits of Ticket #", "");
     await expect(list.getByRole("listitem")).toHaveCount(1);

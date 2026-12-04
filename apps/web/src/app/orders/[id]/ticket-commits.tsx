@@ -15,7 +15,7 @@ export function TicketCommits({
         Integration Branch: <code>{integrationBranch}</code>
       </p>
       {tickets.map((ticket) => (
-        <div key={ticket.id} className="ticket-commits">
+        <div key={ticket.id} className="ticket-commits" data-testid="ticket-commits">
           <h3>
             #{ticket.id} {ticket.title}
           </h3>
