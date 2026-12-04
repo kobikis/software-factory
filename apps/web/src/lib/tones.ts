@@ -1,4 +1,4 @@
-import type { GlanceSummary, InboxItemKind, OrderPhase, RunLogEntry, RunStatus, TicketProgress } from "@software-factory/foreman";
+import type { ConnectionState, GlanceSummary, InboxItemKind, OrderPhase, RunLogEntry, RunStatus, TicketProgress } from "@software-factory/foreman";
 
 /**
  * The design system's state colours (theme.css) and which state takes which:
@@ -75,6 +75,14 @@ export const LOG_TONES: Readonly<Record<RunLogEntry["tone"], Tone>> = {
   failed: "failed",
   warning: "needsYou",
   muted: "muted",
+};
+
+/** Each connection's state: green when it works, amber when it needs the owner, blue when the env file holds it. */
+export const CONNECTION_STATE_TONES: Readonly<Record<ConnectionState, Tone>> = {
+  connected: "done",
+  "not-connected": "muted",
+  "needs-attention": "needsYou",
+  "from-env": "working",
 };
 
 /** A count at a glance (Checks, Holdout Scenarios), or one Check: passed, failed, still running, or none. */

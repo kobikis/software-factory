@@ -41,6 +41,24 @@ describe("the Assistant's process", () => {
     expect(info.cwd).toBe(join(dataDir, "workspace"));
   });
 
+  it("reads the factory's env when its process starts, so values connected since the factory started reach it", async () => {
+    const dataDir = join(tempDir(), "assistant");
+    let env: Record<string, string> = { PATH: process.env.PATH ?? "" };
+    const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: () => env });
+    started.push(instance);
+    env = { ...env, ASSISTANT_CONNECTORS: "demo" };
+    const reports: AssistantHeartbeatReport[] = [];
+
+    await instance.heartbeat(
+      { heartbeatId: "h1", at: "2026-12-04T06:00:00.000Z", digest: true, timeZone: "Asia/Jerusalem" },
+      async (report) => void reports.push(report),
+    );
+
+    // The demo connectors, set after the factory made its launcher, have mail to report.
+    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    expect((reports[0] as { digest?: string }).digest).not.toContain("No unread mail.");
+  });
+
   it("keeps its memory in its own data folder", async () => {
     const { instance, dataDir } = assistant();
     const { reports, onReport } = collect();

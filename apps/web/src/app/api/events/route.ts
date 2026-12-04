@@ -6,7 +6,7 @@ const HEARTBEAT_MS = 15_000;
 
 /**
  * The Foreman's event stream as Server-Sent Events. Each connection first gets
- * a `snapshot` of the current Orders, Inbox (and its recently resolved items), Cost totals, Settings, Assistant Tasks and Assistant notices, then every Foreman event as it happens.
+ * a `snapshot` of the current Orders, Inbox (and its recently resolved items), Cost totals, Settings, Assistant Tasks, Assistant notices and connections, then every Foreman event as it happens.
  */
 export function GET(request: Request): Response {
   const foreman = getForeman();
@@ -31,6 +31,7 @@ export function GET(request: Request): Response {
         settings: foreman.settings(),
         assistantTasks: foreman.assistantTasks(),
         assistantNotices: foreman.assistantNotices(),
+        connections: foreman.connections(),
       };
       send(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
       const unsubscribe = foreman.subscribe((event) => send(`data: ${JSON.stringify(event)}\n\n`));

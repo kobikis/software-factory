@@ -11,7 +11,8 @@ export async function register(): Promise<void> {
     // The Foreman recovers from its checkpoint first (ADR-0009), so every Surface sees the state it left off in.
     const { getForeman } = await import("./server/foreman");
     await getForeman().ready();
-    const { attachSlack } = await import("./server/slack");
-    await attachSlack();
+    // Each connection's values come from the env file, else the Keychain; Slack attaches with them.
+    const { startConnections } = await import("./server/start-connections");
+    await startConnections(getForeman());
   }
 }

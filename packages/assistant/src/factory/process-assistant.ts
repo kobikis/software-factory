@@ -69,8 +69,11 @@ export interface ProcessAssistantOptions {
   readonly dataDir: string;
   /** Folders the factory uses (the Brain, the Target Repo clones) that the data folder must stay out of. */
   readonly forbiddenDirs: readonly string[];
-  /** The factory's environment. Only the Assistant's own `ASSISTANT_*` settings pass to it. */
-  readonly env: Readonly<Record<string, string | undefined>>;
+  /**
+   * The factory's environment, or how to get it each time the process starts (so a
+   * connection changed since is picked up). Only the Assistant's own `ASSISTANT_*` settings pass to it.
+   */
+  readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
 }
 
 interface Running {
@@ -143,7 +146,7 @@ export class ProcessAssistant implements AssistantPort {
     mkdirSync(workspace, { recursive: true, mode: 0o700 });
     const child = fork(/* turbopackIgnore: true */ entryPoint(), [], {
       cwd: workspace,
-      env: assistantProcessEnv(env, resolve(dataDir)) as NodeJS.ProcessEnv,
+      env: assistantProcessEnv(typeof env === "function" ? env() : env, resolve(dataDir)) as NodeJS.ProcessEnv,
       // None of the factory's Node flags (loaders, inspectors) carry over.
       execArgv: [],
       serialization: "json",

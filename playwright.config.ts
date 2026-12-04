@@ -69,6 +69,8 @@ export default defineConfig({
   webServer: {
     env: {
       FACTORY_FAKE_SLACK: "1",
+      // Connection secrets in memory, never the owner's Keychain.
+      FACTORY_CONNECTION_SECRETS: "memory",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
       FACTORY_MCP_TOKEN: process.env.SF_E2E_MCP_TOKEN,
       FACTORY_BRAIN_PATH: process.env.SF_E2E_BRAIN_PATH,

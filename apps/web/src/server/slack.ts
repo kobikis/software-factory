@@ -24,27 +24,35 @@ const holder = globalThis as typeof globalThis & {
   __softwareFactorySlack?: { readonly fake?: FakeSlack };
 };
 
+/** What came of attaching the Slack Surface: a problem only when its values were there but it couldn't connect. */
+export interface SlackAttachment {
+  readonly problem?: string;
+}
+
+/** The words the Connections page shows when Slack's values are there but Slack wouldn't connect. */
+export const SLACK_REFUSED = "Slack refused to connect. The server log says why.";
+
 /**
- * Attaches the Slack Surface, chosen by environment:
+ * Attaches the Slack Surface, chosen by `env` (the env file's values, with
+ * Slack's Keychain values filled in, see ./connections):
  * - `FACTORY_FAKE_SLACK=1`: Bolt with Socket Mode and the Web API replaced by fakes (end-to-end tests);
  * - `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` and `SLACK_FACTORY_CHANNEL`: real Slack over Socket Mode;
  * - otherwise no Slack Surface.
  */
-export async function attachSlack(): Promise<void> {
-  if (holder.__softwareFactorySlack) return;
-  const env = process.env;
+export async function attachSlack(env: Readonly<Record<string, string | undefined>>): Promise<SlackAttachment> {
+  if (holder.__softwareFactorySlack) return {};
   if (env.FACTORY_FAKE_SLACK === "1") {
     holder.__softwareFactorySlack = {
       fake: createFakeSlack({ foreman: getForeman(), factoryChannel: FAKE_FACTORY_CHANNEL, messageStore: messageStore() }),
     };
-    return;
+    return {};
   }
   const { SLACK_BOT_TOKEN, SLACK_APP_TOKEN, SLACK_FACTORY_CHANNEL } = env;
   if (!SLACK_BOT_TOKEN || !SLACK_APP_TOKEN || !SLACK_FACTORY_CHANNEL) {
     if (SLACK_BOT_TOKEN || SLACK_APP_TOKEN || SLACK_FACTORY_CHANNEL) {
       console.warn("Slack Surface off: set SLACK_BOT_TOKEN, SLACK_APP_TOKEN and SLACK_FACTORY_CHANNEL together.");
     }
-    return;
+    return {};
   }
   holder.__softwareFactorySlack = {};
   try {
@@ -56,9 +64,11 @@ export async function attachSlack(): Promise<void> {
       messageStore: messageStore(),
       ...(env.FACTORY_UI_URL && { uiUrl: env.FACTORY_UI_URL }),
     });
+    return {};
   } catch (error) {
     // The UI keeps working without Slack.
     console.error("Slack Surface failed to connect", error);
+    return { problem: SLACK_REFUSED };
   }
 }
 

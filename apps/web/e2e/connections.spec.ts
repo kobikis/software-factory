@@ -1,0 +1,100 @@
+import { expect, test, type Page } from "@playwright/test";
+import { expectAccessibleInBothThemes } from "./axe";
+
+// The Connections page (Settings → Connections). The e2e server runs on the
+// fake Slack, the Assistant's demo connectors and its canned runtime, all set
+// in its env, so every card shows "Set in the env file" with its controls off.
+
+function card(page: Page, title: string) {
+  return page.getByRole("main").getByRole("region", { name: title, exact: true });
+}
+
+test("Settings links to Connections, which shows each connection as the server found it, env values first", async ({ page }) => {
+  await page.goto("/settings");
+  const section = page.getByRole("region", { name: "Connections", exact: true });
+  await expect(section.getByRole("list", { name: "Connection states" })).toContainText("Set in the env file");
+  await section.getByRole("link", { name: "Manage connections" }).click();
+
+  await expect(page).toHaveURL(/\/settings\/connections$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Connections" })).toBeVisible();
+
+  const slack = card(page, "Slack");
+  await expect(slack.getByText("Set in the env file", { exact: true })).toBeVisible();
+  await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY"]);
+  await expect(slack).toContainText("FACTORY_FAKE_SLACK");
+  await expect(slack.getByRole("group", { name: "Slack controls" }).getByRole("button", { name: "Disconnect" })).toBeDisabled();
+
+  const google = card(page, "Google for the Assistant");
+  await expect(google.getByText("Set in the env file", { exact: true })).toBeVisible();
+  await expect(google).toContainText("Made-up mail, calendar and Drive (demo)");
+  await expect(google).toContainText("ASSISTANT_CONNECTORS");
+  await expect(google.getByRole("button", { name: "Disconnect" })).toBeDisabled();
+
+  const model = card(page, "The Assistant's model");
+  await expect(model.getByText("Set in the env file", { exact: true })).toBeVisible();
+  await expect(model).toContainText("Canned answers (no model)");
+  await expect(model).toContainText("ASSISTANT_RUNTIME");
+});
+
+test("a browser can't set a connection's state: only the server's connectors do", async ({ page }) => {
+  const response = await page.request.post("/api/commands", {
+    data: { type: "SetConnectionState", name: "slack", state: "connected", details: { workspace: "Forged" } },
+  });
+
+  expect(response.status()).toBe(403);
+  await page.goto("/settings/connections");
+  await expect(card(page, "Slack").getByText("Set in the env file", { exact: true })).toBeVisible();
+  await expect(card(page, "Slack")).not.toContainText("Forged");
+});
+
+/** Every state a card can be in, sent as the event stream's snapshot, then `events` as they happen. */
+const STATES = [
+  { name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } },
+  {
+    name: "google-assistant",
+    state: "needs-attention",
+    details: { account: "owner@example.com", scopes: ["https://www.googleapis.com/auth/gmail.readonly"], testing: true },
+    problem: "Google refused the stored grant. Connect it again.",
+  },
+  { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
+];
+
+/** Serves `body` as the event stream once; a reconnect fails, so what the page shows is what that one stream said. */
+async function stubEvents(page: Page, body: string) {
+  let calls = 0;
+  await page.route("**/api/events", (route) => {
+    calls += 1;
+    return calls === 1 ? route.fulfill({ status: 200, contentType: "text/event-stream", body }) : route.abort();
+  });
+}
+
+function snapshot(connections: unknown[]): string {
+  const data = { orders: [], inbox: [], resolvedInbox: [], assistantTasks: [], assistantNotices: [], connections };
+  return `event: snapshot\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+test("each card says its state in words, with its details and what's wrong, and axe is clean in both themes", async ({ page }) => {
+  await stubEvents(page, snapshot(STATES));
+  await page.goto("/settings/connections");
+
+  await expect(card(page, "Slack").getByText("Connected", { exact: true })).toBeVisible();
+  await expect(card(page, "Slack").getByRole("definition")).toHaveText(["Acme", "@factory", "#factory"]);
+  const google = card(page, "Google for the Assistant");
+  await expect(google.getByText("Needs attention", { exact: true })).toBeVisible();
+  await expect(google).toContainText("Google refused the stored grant.");
+  await expect(google).toContainText("In Testing: Google ends the grant after 7 days");
+  await expect(card(page, "The Assistant's model").getByText("Not connected", { exact: true })).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+});
+
+test("a card follows its connection live", async ({ page }) => {
+  const notConnected = STATES.map((connection) => ({ name: connection.name, state: "not-connected", details: {} }));
+  const changed = { type: "ConnectionChanged", at: new Date().toISOString(), connection: STATES[0] };
+  // The snapshot says Slack isn't connected; the event that follows says it is.
+  await stubEvents(page, `${snapshot(notConnected)}data: ${JSON.stringify(changed)}\n\n`);
+  await page.goto("/settings/connections");
+
+  await expect(card(page, "Slack").getByText("Connected", { exact: true })).toBeVisible();
+  await expect(card(page, "Slack")).toContainText("Acme");
+  await expect(card(page, "Google for the Assistant").getByText("Not connected", { exact: true })).toBeVisible();
+});

@@ -13,6 +13,7 @@ const PAGES = [
   { path: "/brain/dossiers", heading: "Dossiers" },
   { path: "/brain?q=Dossier", heading: "Brain" },
   { path: "/settings", heading: "Settings" },
+  { path: "/settings/connections", heading: "Connections" },
 ];
 
 for (const { path, heading } of PAGES) {

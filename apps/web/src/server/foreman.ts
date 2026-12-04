@@ -51,6 +51,7 @@ import { settingsFromEnv } from "./settings-from-env";
 import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { factoryDataDirFromEnv } from "./data-dir";
+import { connectionEnv } from "./connection-env";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -201,7 +202,8 @@ function assistant(): ProcessAssistant {
       ...(process.env.FACTORY_BRAIN_PATH?.trim() ? [process.env.FACTORY_BRAIN_PATH.trim()] : []),
       factoryDataDirFromEnv(process.env),
     ],
-    env: process.env,
+    // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in.
+    env: () => connectionEnv(),
   });
 }
 
