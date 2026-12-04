@@ -23,7 +23,10 @@ export function selectedItem(page: Page): Locator {
  */
 export async function openInboxItem(page: Page, text: string, { kind, timeout }: { kind?: string; timeout?: number } = {}): Promise<Locator> {
   const link = inboxRows(page, text, kind).getByRole("link");
-  await link.click({ ...(timeout !== undefined && { timeout }) });
+  await link.waitFor({ ...(timeout !== undefined && { timeout }) });
+  // Other tests' items arrive at the top of the shared list all the time, so a row rarely holds still long
+  // enough for Playwright's click; the click goes to the row itself instead. (inbox.spec.ts clicks for real.)
+  await link.dispatchEvent("click");
   // Wait until the page has drawn the selection (the row is marked current, and the detail beside it is that
   // item's), not just until the URL changed: until then the detail may still be the previous item's. The list
   // itself hides at phone width once an item is selected, so look for the row among hidden elements too.

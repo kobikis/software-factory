@@ -36,7 +36,8 @@ test("?item= selects an item, and a reload keeps it", async ({ page }) => {
 
   // Clicking a row selects it in the URL.
   const other = await createRepoItem(page);
-  await openInboxItem(page, other);
+  await inboxRows(page, other).getByRole("link").click();
+  await expect(inboxRows(page, other).getByRole("link")).toHaveAttribute("aria-current", "true");
   expect(selectedParam(page)).toBe(await inboxItemId(inboxRows(page, other)));
   await expect(selectedItem(page)).toContainText(other);
 });
