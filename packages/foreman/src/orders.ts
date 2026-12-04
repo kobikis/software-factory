@@ -43,6 +43,8 @@ export interface OrderView {
   readonly spec?: SpecView;
   /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */
   readonly tickets: readonly TicketView[];
+  /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
+  readonly dossier?: string;
 }
 
 /**
@@ -72,6 +74,8 @@ export interface TicketView {
 export interface SpecView {
   /** The tracker Ticket that holds the spec. */
   readonly ticketId: string;
+  /** Where the owner can open the spec on the tracker. */
+  readonly url: string;
   readonly title: string;
   /** Markdown. */
   readonly body: string;

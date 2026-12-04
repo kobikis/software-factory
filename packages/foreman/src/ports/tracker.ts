@@ -44,6 +44,8 @@ export interface Ticket {
   readonly labels: readonly string[];
   readonly blockedBy: readonly string[];
   readonly state: TicketState;
+  /** Where the owner can open the Ticket, e.g. its GitHub issue page. */
+  readonly url: string;
 }
 
 export type TicketState = "open" | "closed";

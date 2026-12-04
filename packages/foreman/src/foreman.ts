@@ -9,6 +9,7 @@ import type {
   ResolveInboxItem,
   StartOrder,
 } from "./commands.ts";
+import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
 import {
@@ -245,15 +246,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function publishSpec(order: OrderView, body: string): Promise<void> {
     const title = specTitle(body, order);
     let ticketId: string;
+    let url: string;
     try {
-      ({ id: ticketId } = await ports.tracker.createTicket({ title, body, labels: [READY_FOR_AGENT] }));
+      ({ id: ticketId, url } = await ports.tracker.createTicket({ title, body, labels: [READY_FOR_AGENT] }));
     } catch (error) {
       await post(order, { author: "Factory", text: `Couldn't publish the spec to the tracker: ${errorText(error)}` });
       return;
     }
     if (order.spec) await supersede(order.spec.ticketId, ticketId);
 
-    const spec: SpecView = { ticketId, title, body };
+    const spec: SpecView = { ticketId, url, title, body };
     const atGate = save({ ...orders.get(order.id)!, phase: "SpecGate", spec });
     await emit({ type: "OrderPhaseChanged", at: now(), order: atGate });
     await openInboxItem({ kind: "SpecGate", orderId: atGate.id, title: `Approve the spec: ${title}`, spec });
@@ -277,12 +279,35 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
   }
 
-  async function closeInboxItem(item: InboxItem, resolution: Omit<InboxResolution, "at">): Promise<void> {
+  async function closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution> {
     const at = now();
     inbox.delete(item.id);
     const order = orders.get(item.orderId);
-    const resolved: InboxItem = { ...item, resolution: { ...resolution, at } };
-    await emit({ type: "InboxItemResolved", at, item: resolved, ...(order && { order }) });
+    const resolution: InboxResolution = { ...fields, at };
+    await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
+    return resolution;
+  }
+
+  /**
+   * Starts the Order's Dossier in the Brain with the verbatim grilling
+   * transcript and the approved spec's link, and lists it on the Target Repo's
+   * page, in one commit. A Dossier write is mechanical, so it needs no approval
+   * (ADR-0003). If the Brain can't be written the Order still moves on, and the
+   * owner is told.
+   */
+  async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
+    const dossier = startDossier(order, spec, approval);
+    try {
+      const repoPage = listDossierOnRepoPage(await ports.brainStore.read(repoPagePath(order.targetRepo)), order);
+      await ports.brainStore.commit({
+        message: `Start the Dossier for "${order.request}": grilling transcript and spec`,
+        pages: [dossier, repoPage],
+      });
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't write the Order's Dossier to the Brain: ${errorText(error)}` });
+      return;
+    }
+    save({ ...orders.get(order.id)!, dossier: dossier.path });
   }
 
   /** Adds a message to the Order's conversation and tells every Surface. */
@@ -669,7 +694,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const order = orders.get(item.orderId)!;
 
     if (command.decision === "approve") {
-      await closeInboxItem(item, { outcome: "Approved", from: command.from });
+      const approval = await closeInboxItem(item, { outcome: "Approved", from: command.from });
+      await writeDossier(orders.get(order.id)!, item.spec, approval);
       const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
       await startTicketing(ticketing, item.spec);

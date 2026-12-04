@@ -1,0 +1,90 @@
+import { BRAIN_PATHS } from "./brain.ts";
+import type { InboxResolution } from "./inbox.ts";
+import type { ConversationMessage, OrderView, SpecView } from "./orders.ts";
+import type { BrainPage } from "./ports/index.ts";
+
+const SURFACE_NAMES = { slack: "Slack", ui: "UI" } as const;
+
+/** Where an Order's Dossier lives in the Brain: `dossiers/<date>-<request>-<id prefix>.md`. */
+export function dossierPath(order: OrderView): string {
+  const slug = order.request
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 48)
+    .replace(/^-+|-+$/g, "");
+  return `${BRAIN_PATHS.dossiers}/${order.createdAt.slice(0, 10)}-${slug || "order"}-${order.id.slice(0, 8)}.md`;
+}
+
+/** Where a Target Repo's page lives in the Brain: `repos/<owner>/<name>.md`. */
+export function repoPagePath(targetRepo: string): string {
+  // A Brain path segment can't start with a dot, and repos such as `.github` do.
+  const [owner, name] = targetRepo.split("/").map((part) => part.replace(/^\./, "_"));
+  return `${BRAIN_PATHS.repos}/${owner}/${name}.md`;
+}
+
+/**
+ * The start of an Order's Dossier, written when its spec is approved: what was
+ * asked, a link to the approved spec, and the grilling transcript verbatim.
+ */
+export function startDossier(order: OrderView, spec: SpecView, approval: InboxResolution): BrainPage {
+  const path = dossierPath(order);
+  return {
+    path,
+    content: [
+      `# Dossier: ${order.request}`,
+      "",
+      `- Order: ${order.id}`,
+      `- Target Repo: [${order.targetRepo}](https://github.com/${order.targetRepo}) (Brain page: [${order.targetRepo}](${relative(path, repoPagePath(order.targetRepo))}))`,
+      `- Started: ${order.createdAt}`,
+      `- Spec: [${spec.title}](${spec.url}) (Ticket #${spec.ticketId}), approved ${approval.at} via ${SURFACE_NAMES[approval.from]}`,
+      "",
+      "## Grilling transcript",
+      "",
+      ...order.conversation.flatMap(transcriptEntry),
+    ].join("\n"),
+  };
+}
+
+/** One message as the transcript records it: a heading with who and when, then the text exactly as said. */
+function transcriptEntry(message: ConversationMessage): string[] {
+  const via = message.author === "Owner" && message.from ? ` via ${SURFACE_NAMES[message.from]}` : "";
+  const lines = [`### ${message.id}. ${message.author}${via}, ${message.at}`, ""];
+  if (message.text !== "") lines.push(message.text, "");
+  if (message.round) {
+    lines.push(`Grilling round ${message.round.number}:`, "");
+    for (const question of message.round.questions) {
+      lines.push(`${question.number}. ${question.question}`);
+      if (question.recommendedAnswer !== undefined) lines.push(`   Recommended: ${question.recommendedAnswer}`);
+    }
+    lines.push("");
+  }
+  return lines;
+}
+
+/**
+ * The Target Repo's Brain page with the Order's Dossier listed on it. A new
+ * page links to the repo's own glossary and ADRs, which the Brain never copies.
+ */
+export function listDossierOnRepoPage(existing: string | undefined, order: OrderView): BrainPage {
+  const path = repoPagePath(order.targetRepo);
+  const entry = `- [${order.createdAt.slice(0, 10)} ${order.request}](${relative(path, dossierPath(order))})`;
+  const repoUrl = `https://github.com/${order.targetRepo}`;
+  const page =
+    existing ??
+    [
+      `# ${order.targetRepo}`,
+      "",
+      `Decisions about this codebase live in the repo itself: [GLOSSARY.md](${repoUrl}/blob/HEAD/GLOSSARY.md) and [docs/adr](${repoUrl}/tree/HEAD/docs/adr).`,
+      "",
+      "## Dossiers",
+      "",
+    ].join("\n");
+  if (page.split("\n").includes(entry)) return { path, content: page };
+  return { path, content: `${page.endsWith("\n") ? page : `${page}\n`}${entry}\n` };
+}
+
+/** A relative link from the page at `from` to the page at `to`, both Brain paths. */
+function relative(from: string, to: string): string {
+  const depth = from.split("/").length - 1;
+  return `${"../".repeat(depth)}${to}`;
+}
