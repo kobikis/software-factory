@@ -8,9 +8,10 @@ import type {
   ResolveInboxItem,
   StartOrder,
 } from "./commands.ts";
+import { createBrainChanges, guardClosedDossiers } from "./brain-changes.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import type { InboxItem, InboxResolution } from "./inbox.ts";
+import type { BrainChangeItem, InboxItem, InboxResolution, NewInboxItem } from "./inbox.ts";
 import {
   ORDER_PHASES,
   type ConversationMessage,
@@ -173,6 +174,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const now = () => ports.clock.now().toISOString();
+  /** The Brain as the Foreman writes it: a closed Dossier never changes. */
+  const brain = guardClosedDossiers(ports.brainStore);
+  const brainChanges = createBrainChanges({
+    brain,
+    now,
+    orders: () => orders.values(),
+    post: (order, message) => post(order, message),
+    openInboxItem: (fields) => openInboxItem(fields),
+  });
 
   async function emit(event: ForemanEvent): Promise<void> {
     await ports.eventLog.append(event);
@@ -265,9 +275,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
-  async function openInboxItem(fields: Omit<InboxItem, "id" | "openedAt">): Promise<void> {
+  async function openInboxItem(fields: NewInboxItem): Promise<void> {
     const at = now();
-    const item: InboxItem = { id: randomUUID(), openedAt: at, ...fields };
+    const item = { id: randomUUID(), openedAt: at, ...fields } as InboxItem;
     inbox.set(item.id, item);
     const order = orders.get(item.orderId);
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
@@ -292,8 +302,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
     const dossier = startDossier(order, spec, approval);
     try {
-      const repoPage = listDossierOnRepoPage(await ports.brainStore.read(repoPagePath(order.targetRepo)), order);
-      await ports.brainStore.commit({
+      const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
+      await brain.commit({
         message: `Start the Dossier for "${order.request}": grilling transcript and spec`,
         pages: [dossier, repoPage],
       });
@@ -373,6 +383,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "RunCostUpdated":
         // Kept on the Run's view; the next event carries it. Rollups and caps come with Cost tracking.
         save(withRun(order, run.id, { cost: event.cost }));
+        return;
+      case "RunProposedBrainChange":
+        await brainChanges.propose(order, run, event.proposal);
         return;
       case "RunProgressed":
         // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
@@ -608,6 +621,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       tickets: order.tickets.map((ticket) => (ticket.state === "Running" ? { ...ticket, state: "Stopped" } : ticket)),
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
+    await brainChanges.closeDossierOf(abandoned, "Abandoned");
     for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
       await closeInboxItem(item, { outcome: "Withdrawn", from: command.from });
     }
@@ -622,6 +636,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (item.kind === "BrainChange") return resolveBrainChange(item, command);
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (command.decision === "reject" && comment === "") {
       return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
@@ -647,6 +662,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const commented = await post(order, { author: "Owner", text: comment, from: command.from });
     await startGrilling(commented, grillingPrompt(commented, { comment, spec: item.spec }));
     return { ok: true, orderId: order.id };
+  }
+
+  /** Approving a Brain change commits it; rejecting it writes nothing. The item stays open if the Brain can't be written. */
+  async function resolveBrainChange(item: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
+    const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    if (command.decision === "approve") {
+      try {
+        await brainChanges.commitApproved(item, { at: now(), from: command.from });
+      } catch (error) {
+        return { ok: false, error: `Couldn't write the change to the Brain: ${errorText(error)}` };
+      }
+      await closeInboxItem(item, { outcome: "Approved", from: command.from });
+    } else {
+      await closeInboxItem(item, { outcome: "Rejected", from: command.from, ...(comment !== "" && { comment }) });
+    }
+    return { ok: true, orderId: item.orderId };
   }
 
   async function linkSlackThread(command: LinkSlackThread): Promise<CommandResult> {

@@ -1,6 +1,7 @@
 import type {
   AgentRunner,
   BrainChange,
+  BrainProposal,
   BrainStore,
   Clock,
   Cost,
@@ -213,6 +214,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   /** The working Run reports its Cost so far; it keeps working. */
   reportCost(runId: string, cost: Cost): Promise<void> {
     return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");
+  }
+  /** The working Run proposes a Brain change; it keeps working. */
+  propose(runId: string, proposal: BrainProposal): Promise<void> {
+    return this.#emit({ type: "RunProposedBrainChange", runId, proposal }, "Running");
   }
   /** The working Run reports something it did; it keeps working. */
   progress(runId: string, activity: RunActivity): Promise<void> {

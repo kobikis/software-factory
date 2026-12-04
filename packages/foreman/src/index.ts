@@ -21,3 +21,4 @@ export {
   isInBrainFolder,
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
+export { closeDossier, isDossierClosed, parseBrainProposal } from "./brain-changes.ts";

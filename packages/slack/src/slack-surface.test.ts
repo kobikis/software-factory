@@ -519,6 +519,32 @@ describe("the spec Gate in the Order's Slack thread", () => {
 
     await vi.waitFor(() => expect(slack.messages().at(-1)?.text).toContain("*Inbox:* 1 item waiting on you"));
   });
+
+  it("posts an agent's Brain change in the Order's thread, and approving it from Slack commits it", async () => {
+    const { foreman, ports, slack, thread, item: specGate, gateMessage } = await atSpecGate();
+    await slack.receive(buttonClick("inbox_approve", specGate.id, thread, gateMessage()!.ts));
+
+    await ports.agentRunner.propose("run-3", {
+      kind: "decision",
+      title: "Use CSS variables for theming",
+      text: "Every colour comes from a <variable>.",
+      corrects: "preferences.md",
+    });
+
+    const brainChange = foreman.inbox().find((candidate) => candidate.kind === "BrainChange")!;
+    const message = () => slack.messages().find((candidate) => candidate.text.includes("Use CSS variables"));
+    await vi.waitFor(() => expect(message()).toBeDefined());
+    expect(message()).toMatchObject({ ...thread, text: expect.stringMatching(/^\*Inbox:\* Approve a new decision: Use CSS variables for theming/) });
+    const detail = JSON.stringify(message()!.blocks);
+    expect(detail).toContain("Every colour comes from a &lt;variable&gt;.");
+    expect(detail).toContain("Corrects `preferences.md`");
+    expect(detail).toContain("Proposed by the PM Run");
+
+    await slack.receive(buttonClick("inbox_approve", brainChange.id, thread, message()!.ts));
+
+    expect(await ports.brainStore.read("decisions/0001-use-css-variables-for-theming.md")).toContain("via Slack");
+    await vi.waitFor(() => expect(message()?.text).toContain("*Approved* via Slack"));
+  });
 });
 
 describe("the real Slack Web API for Inbox items", () => {
