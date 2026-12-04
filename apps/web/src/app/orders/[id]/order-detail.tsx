@@ -7,6 +7,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { showToast } from "@/lib/show-toast";
 import { cn } from "@/lib/utils";
 import { TargetRepo } from "../../target-repo";
 import { CostTab } from "./cost-tab";
@@ -164,10 +165,19 @@ function OpenRepo({ order }: { order: OrderView }) {
   const folder = order.localPath ?? order.mergeGate?.pullRequest.delivered?.folder;
   if (folder === undefined) return null;
   return (
-    <button type="button" className={HEADER_ACTION} title={folder} onClick={() => void navigator.clipboard?.writeText(folder)}>
+    <button type="button" className={HEADER_ACTION} title={folder} onClick={() => void copyPath(folder)}>
       Copy the folder&apos;s path
     </button>
   );
+}
+
+async function copyPath(folder: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(folder);
+    showToast({ kind: "success", title: "Path copied", description: folder });
+  } catch {
+    showToast({ kind: "error", title: "Couldn't copy the path", description: folder });
+  }
 }
 
 const STEP_STYLES = {

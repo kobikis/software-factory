@@ -12,7 +12,7 @@ import {
   specSummary,
   ticketAttempts,
   ticketWaves,
-} from "./order-summary.ts";
+} from "./order-page.ts";
 
 describe("an Order's Tickets in waves", () => {
   const ticket = (id: string, blockedBy: string[] = []) => ({ id, title: `Ticket ${id}`, roles: ["backend"], blockedBy, state: "Blocked" as const });

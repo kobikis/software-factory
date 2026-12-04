@@ -60,7 +60,8 @@ async function orderPausedOnQuestion(page: Page, request: string): Promise<strin
   await expect(ticket(page, "Saved settings").getByTestId("ticket-state")).toHaveText("NeedsInfo", { timeout: 10_000 });
   // "Main screen" finishes, which leaves only Tickets waiting on the Question: the Order pauses.
   await expect(page.getByTestId("order-phase")).toHaveText("Paused", { timeout: 10_000 });
-  await expect(page.getByTestId("questions-notice")).toContainText("The Order is paused until you answer.");
+  await expect(page.getByTestId("phase-note")).toContainText("Paused for your answers");
+  await expect(page.getByRole("region", { name: "Waiting on" })).toContainText("Answer it to resume the Run.");
   return orderUrl;
 }
 

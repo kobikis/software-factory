@@ -144,5 +144,6 @@ test("a crash at the spec Gate and again mid-Building loses nothing: the Order g
   await page.goto(orderUrl);
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 20_000 });
   await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate|Retro|Done/);
+  await page.getByRole("tab", { name: /^Tickets/ }).click();
   await expect(ticket(page, "Walking skeleton").getByTestId("ticket-state")).toHaveText("Done");
 });

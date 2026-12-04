@@ -98,7 +98,9 @@ test("the selected tab lives in the URL and survives a reload, and the Runs tab 
 
   // A Ticket Run's log: the agent's words at once, then its finish check, live.
   await page.getByRole("tab", { name: /^Runs/ }).click();
-  const ticketRun = runs.getByRole("link", { name: /^Ticket #\d+ · backend/ }).first();
+  // The oldest backend Implementer Run: the first Ticket's, which asks no Question.
+  const ticketRun = runs.getByRole("link", { name: /^Ticket #\d+ · backend (Working|Finished)/ }).last();
+  await expect(ticketRun).toBeVisible();
   await ticketRun.click();
   await expect(page).toHaveURL(/\?tab=runs&run=/);
   const log = page.getByRole("region", { name: "Run log" }).getByRole("list", { name: "Activity" });

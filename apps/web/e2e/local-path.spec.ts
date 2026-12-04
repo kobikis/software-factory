@@ -40,7 +40,7 @@ test("an Order started from a local folder path runs on the repo its GitHub orig
   await expect(orderCard(page, request).getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
   await orderCard(page, request).getByRole("link", { name: request }).click();
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
-  const detail = page.getByRole("article");
+  const detail = page.getByRole("main");
   await expect(detail.getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
   await expect(detail.getByTestId("order-phase")).toHaveText("Grilling");
 });
@@ -85,7 +85,7 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   await items.getByRole("button", { name: "Approve" }).click();
 
   // The Tickets show as any Tracker's do, and each is a Markdown file in the factory's data folder.
-  await expect(page.getByRole("heading", { name: "Tickets" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Wave 1" })).toBeVisible();
   await expect(page.getByRole("listitem").filter({ hasText: "Walking skeleton" }).first()).toBeVisible();
   const issues = join(process.env.SF_E2E_DATA_DIR!, "canned-trackers", "local", "fresh", "issues");
   await expect.poll(async () => (await readdir(issues).catch(() => [])).length).toBeGreaterThanOrEqual(5);

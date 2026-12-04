@@ -38,4 +38,4 @@ export {
   specSummary,
   ticketAttempts,
   ticketWaves,
-} from "./order-summary.ts";
+} from "./order-page.ts";

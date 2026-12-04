@@ -21,20 +21,29 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
   await startOrderInUi(page, request);
 
   // The first grilling turn's Cost, on the Order, its PM Role and its Run.
-  const cost = page.getByRole("region", { name: "Cost" });
-  await expect(cost.getByTestId("order-cost")).toHaveText("$0.02");
-  await expect(cost.getByRole("row", { name: /pm/ })).toContainText("$0.02");
-  await expect(cost.getByRole("list", { name: "Runs" }).getByRole("listitem")).toContainText(["PM"]);
+  await expect(page.getByTestId("order-cost")).toHaveText("$0.02");
+  await page.getByRole("tab", { name: "Cost" }).click();
+  const cost = page.getByRole("tabpanel", { name: "Cost" });
+  await expect(cost.getByRole("table", { name: "Cost by Role" }).getByRole("row", { name: /pm/ })).toContainText("$0.02");
+  await expect(cost.getByRole("table", { name: "Cost by Run" }).getByRole("row", { name: /PM/ })).toContainText("$0.02");
 
   // Answering starts the next turn, and its Cost arrives live.
+  await page.getByRole("tab", { name: "Overview" }).click();
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(cost.getByTestId("order-cost")).toHaveText("$0.04");
+  await expect(page.getByTestId("order-cost")).toHaveText("$0.04");
+  await page.getByRole("tab", { name: "Cost" }).click();
+  await expect(cost.getByRole("table", { name: "Cost by Role" }).getByRole("row", { name: /pm/ })).toContainText("$0.04");
 
   // A cap below what the Order has spent pauses it, with an Inbox item to continue or stop.
-  await cost.getByLabel("Order cap ($)").fill("0.01");
-  await cost.getByRole("button", { name: "Set cap" }).click();
-  await expect(page.getByTestId("order-hold")).toContainText("On hold: it reached its $0.01 cap.");
+  await page.getByRole("button", { name: "Set cap" }).click();
+  const capDialog = page.getByRole("dialog", { name: "Set the Order's cap" });
+  await capDialog.getByLabel("Order cap ($)").fill("0.01");
+  await capDialog.getByRole("button", { name: "Set cap" }).click();
+  await expect(capDialog).toHaveCount(0);
+  await expect(page.getByTestId("order-cap")).toHaveText("$0.01");
+  await expect(page.getByTestId("phase-note")).toHaveText(/On hold at its cap/);
+  await expect(page.getByRole("region", { name: "Waiting on" })).toContainText("Continue past the $0.01 cap?");
 
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
@@ -45,7 +54,7 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
   await item.getByRole("button", { name: "Continue" }).click();
   await expect(item).toHaveCount(0);
 
-  await expect(page.getByTestId("order-hold")).toHaveCount(0);
+  await expect(page.getByTestId("phase-note")).toHaveCount(0);
 
   // The board shows the factory's totals.
   await page.goto("/");

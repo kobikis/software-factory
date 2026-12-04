@@ -5,6 +5,8 @@ import { usd } from "@software-factory/foreman/client";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { sendCommand } from "../../send-command";
 
 /** Set cap: a dialog that sends `SetOrderCap`. Raising the cap past what the Order spent lifts its hold. */
@@ -46,17 +48,10 @@ export function SetCapButton({ order }: { order: OrderView }) {
           <DialogDescription>
             It has spent {usd(order.cost.total.estimatedUsd)}. At its cap it starts no new Runs until you continue it.
           </DialogDescription>
-          <label className="flex flex-col gap-1.5 text-sm">
+          <Label>
             Order cap ($)
-            <input
-              type="number"
-              step="any"
-              min="0"
-              value={value}
-              onChange={(event) => setValue(event.target.value)}
-              className="h-9 rounded-lg border border-input bg-background px-3 text-foreground"
-            />
-          </label>
+            <Input type="number" step="any" min="0" value={value} onChange={(event) => setValue(event.target.value)} />
+          </Label>
           {error && (
             <p role="alert" className="m-0 text-sm text-failed">
               {error}

@@ -92,8 +92,9 @@ test("the spec Gate approved in the UI Inbox is resolved in the Slack thread too
   await grillToSpecGate(page);
 
   // The Order detail shows the published spec and points to the Inbox.
-  await expect(page.getByText("Canned spec (Ticket #")).toBeVisible();
-  await expect(page.getByTestId("gate-notice")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Spec" })).toContainText(/Canned spec.*Spec #\d+ on the tracker/);
+  await expect(page.getByRole("region", { name: "Waiting on" })).toContainText("Approve the spec: Canned spec");
+  await expect(page.getByRole("region", { name: "Waiting on" }).getByRole("link", { name: "Open in the Inbox" })).toBeVisible();
 
   // Slack: the Gate is in the Order's thread with Approve and Reject.
   const gate = await gateMessage(api, request);

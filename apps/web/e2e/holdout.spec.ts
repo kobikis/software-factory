@@ -35,10 +35,13 @@ test("the Order detail shows the Holdout pass rate and the Verifier's evidence, 
   await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
 
   // The scenarios are kept, not said: the conversation and the spec never show them.
-  await expect(page.getByRole("heading", { name: "Holdout Scenarios" })).toBeVisible();
-  await expect(page.getByTestId("holdout-pass-rate")).toHaveText("3 not verified yet");
   await expect(page.getByRole("list", { name: "Conversation" })).not.toContainText(SCENARIO);
-  await expect(page.locator("pre.spec")).not.toContainText(SCENARIO);
+  await expect(page.getByTestId("spec-body")).not.toContainText(SCENARIO);
+  // Before Verifying, the Evidence tab says what will appear there.
+  await page.getByRole("tab", { name: "Evidence" }).click();
+  await expect(page.getByRole("heading", { name: "Holdout Scenarios" })).toBeAttached();
+  await expect(page.getByTestId("holdout-pass-rate")).toHaveText("3 not verified yet");
+  await expect(page.getByRole("tabpanel", { name: "Evidence" })).toContainText("Verifying hasn't started.");
 
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
@@ -54,7 +57,6 @@ test("the Order detail shows the Holdout pass rate and the Verifier's evidence, 
   await expect(results.locator(":scope > li").first()).toContainText("H1");
   await expect(results.getByTestId("holdout-verdict").first()).toHaveText("Pass");
   await expect(results.getByTestId("holdout-evidence").first()).toContainText("Canned check: exercised H1");
-  await expect(page.getByRole("list", { name: "Conversation" })).toContainText("Verifying round 1: all 3 Holdout Scenarios pass.");
 
   // The Verifier booted the app from the Run Recipe and kept real evidence: each file opens from the Order.
   await expect(page.getByTestId("holdout-boot")).toContainText("Booted");
@@ -68,6 +70,9 @@ test("the Order detail shows the Holdout pass rate and the Verifier's evidence, 
   const log = await page.request.get((await page.getByRole("link", { name: "boot/app.log" }).getAttribute("href"))!);
   expect(await log.text()).toContain("health check passed");
   expect((await page.request.get("/api/evidence/run-none/H1/screenshot.png")).status()).toBe(404);
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await expect(page.getByRole("list", { name: "Conversation" })).toContainText("Verifying round 1: all 3 Holdout Scenarios pass.");
+  await page.getByRole("tab", { name: "Evidence" }).click();
 
   // The owner can read the scenarios themselves in the Brain.
   await page.getByRole("link", { name: "Scenarios in the Brain" }).click();

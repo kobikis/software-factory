@@ -38,7 +38,7 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
   await orderAtMergeGate(page, inbox, request, `kobikis/merge-e2e-${randomUUID().slice(0, 8)}`);
 
   await expect(page.getByTestId("merge-pr")).toHaveText(/^PR #\d+$/);
-  await expect(page.getByTestId("gate-notice")).toContainText("waiting for you to merge it");
+  await expect(page.getByRole("region", { name: "Waiting on" })).toContainText("Merge it into main, or reject it back to Building or Grilling with a comment.");
 
   const card = inboxCard(inbox, request);
   await expect(card).toContainText("Merge Gate");

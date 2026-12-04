@@ -3,7 +3,9 @@
 import type { Check, ConversationMessage, OrderView, SeamCheckItem, Surface } from "@software-factory/foreman";
 import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, orderWaitingOn, pullRequestName, specSummary } from "@software-factory/foreman/client";
 import { useState, type FormEvent } from "react";
+import { Markdown, type LinkRenderer } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../../inbox-words";
@@ -36,14 +38,21 @@ function SpecCard({ order, spec }: { order: OrderView; spec: NonNullable<OrderVi
         </a>
         <details open={order.phase === "SpecGate"} className="text-[12.5px]">
           <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">The full spec</summary>
-          <pre data-testid="spec-body" className="mt-2 max-h-[480px] overflow-auto rounded-lg border border-border-subtle bg-background p-3 font-mono text-xs whitespace-pre-wrap">
-            {spec.body}
-          </pre>
+          <div data-testid="spec-body" className="mt-2 max-h-[560px] overflow-auto rounded-lg border border-border-subtle bg-background p-4">
+            <Markdown source={spec.body} renderLink={externalLink} className="text-sm" />
+          </div>
         </details>
       </section>
     </Card>
   );
 }
+
+/** The spec's links open where they point, in a new tab. */
+const externalLink: LinkRenderer = (href, content) => (
+  <a href={href} target="_blank" rel="noreferrer" className="text-link">
+    {content}
+  </a>
+);
 
 function MergeGateCard({ order, mergeGate }: { order: OrderView; mergeGate: NonNullable<OrderView["mergeGate"]> }) {
   // Set when the merge Gate's pull request is a Delivered branch, on a Local repo.
@@ -238,7 +247,7 @@ function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: stri
         <label htmlFor="reply-text" className="sr-only">
           Your answer
         </label>
-        <textarea
+        <Textarea
           id="reply-text"
           value={text}
           onChange={(event) => setText(event.target.value)}
@@ -247,7 +256,7 @@ function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: stri
           }}
           rows={2}
           placeholder={placeholder}
-          className="min-h-[34px] grow resize-y rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground"
+          className="min-h-[34px] grow resize-y py-2 text-sm"
         />
         <Button type="submit" variant="secondary" size="sm" disabled={sending || text.trim() === ""}>
           Send answer
