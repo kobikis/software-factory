@@ -201,3 +201,25 @@ button.secondary {
 button.danger {
   background: var(--danger);
 }
+
+.spec {
+  margin: 8px 0 0;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  font: 13px/1.5 ui-monospace, monospace;
+  overflow-x: auto;
+}
+
+.inbox-item form {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.decision {
+  display: grid;
+  gap: 8px;
+}

@@ -1,3 +1,4 @@
+import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView } from "./orders.ts";
 
 /**
@@ -12,7 +13,9 @@ export type ForemanEvent =
   | RunStarted
   | RunFinished
   | RunFailed
-  | MessagePosted;
+  | MessagePosted
+  | InboxItemOpened
+  | InboxItemResolved;
 
 interface OrderEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */
@@ -54,4 +57,22 @@ export interface RunFailed extends OrderEvent {
 export interface MessagePosted extends OrderEvent {
   readonly type: "MessagePosted";
   readonly message: ConversationMessage;
+}
+
+interface InboxEvent {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly item: InboxItem;
+  /** The Order the item belongs to, when it belongs to one. */
+  readonly order?: OrderView;
+}
+
+/** Something new is waiting on the owner. */
+export interface InboxItemOpened extends InboxEvent {
+  readonly type: "InboxItemOpened";
+}
+
+/** An Inbox item is no longer waiting: `item.resolution` says how it ended, on every Surface. */
+export interface InboxItemResolved extends InboxEvent {
+  readonly type: "InboxItemResolved";
 }

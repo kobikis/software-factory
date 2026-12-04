@@ -1,5 +1,6 @@
-import { App, LogLevel } from "@slack/bolt";
+import { App, LogLevel, type BlockAction, type ButtonAction } from "@slack/bolt";
 import type { Foreman } from "@software-factory/foreman";
+import { APPROVE_ACTION, REJECT_ACTION, REJECT_COMMENT, REJECT_MODAL } from "./render.ts";
 import { webClientSlackApi } from "./slack-api.ts";
 import { createSlackSurface, type MessageEvent, type SlackSurface } from "./slack-surface.ts";
 
@@ -11,6 +12,27 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
   app.message(async ({ message, context }) => {
     // Every message subtype is a variant of this shape; the Surface ignores the ones it doesn't handle.
     await surface.onMessage(message as MessageEvent, context.botUserId);
+  });
+  app.action<BlockAction<ButtonAction>>(
+    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION})$`) },
+    async ({ ack, action, body }) => {
+      // Slack wants an ack within 3 s; the Foreman's answer arrives as an event.
+      await ack();
+      await surface.onButtonClick({
+        actionId: action.action_id,
+        value: action.value ?? "",
+        triggerId: body.trigger_id,
+        channel: body.channel?.id ?? body.container?.channel_id,
+        threadTs: body.message?.thread_ts ?? body.message?.ts,
+      });
+    },
+  );
+  app.view(REJECT_MODAL, async ({ ack, view }) => {
+    await ack();
+    await surface.onRejectSubmitted({
+      privateMetadata: view.private_metadata,
+      comment: view.state.values[REJECT_COMMENT]?.[REJECT_COMMENT]?.value ?? "",
+    });
   });
 }
 

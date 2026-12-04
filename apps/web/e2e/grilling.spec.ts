@@ -114,6 +114,7 @@ test("grilling answered in the UI and then in Slack shows the same conversation 
       "*Owner (via UI):* 1 yes, 2 yes",
       "*Grilling round 2*",
       "*PM:* That's everything I need to write the spec.",
+      expect.stringMatching(/^\*Inbox:\* Approve the spec: Canned spec/),
     ]);
 });
 

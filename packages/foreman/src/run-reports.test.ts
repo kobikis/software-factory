@@ -50,7 +50,10 @@ describe("what a Run reports", () => {
     expect(order().runs[0]).toEqual({ id: "run-1", role: "pm", status: "Running", cost: COST });
     expect(events).toHaveLength(before);
     await ports.agentRunner.ask("run-1", [{ question: "Who is this for?" }]);
-    expect(events.at(-1)!.order.runs[0]).toMatchObject({ status: "WaitingOnOwner", cost: COST });
+    expect(events.at(-1)).toMatchObject({
+      type: "MessagePosted",
+      order: { runs: [{ status: "WaitingOnOwner", cost: COST }] },
+    });
   });
 
   it("records the branch and commits a finished Run made", async () => {
@@ -58,14 +61,15 @@ describe("what a Run reports", () => {
 
     await ports.agentRunner.finish("run-1", undefined, { branch: "factory/order-1/pm-1", commits: ["a1", "b2"] });
 
-    expect(order().runs[0]).toEqual({
+    const finishedRun = {
       id: "run-1",
       role: "pm",
       status: "Finished",
       branch: "factory/order-1/pm-1",
       commits: ["a1", "b2"],
-    });
-    expect(events.at(-1)).toMatchObject({ type: "RunFinished", order: order() });
+    };
+    expect(order().runs[0]).toEqual(finishedRun);
+    expect(events.find((event) => event.type === "RunFinished")).toMatchObject({ order: { runs: [finishedRun] } });
   });
 
   it("changes nothing when a Run reports activity", async () => {

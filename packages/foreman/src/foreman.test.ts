@@ -168,7 +168,7 @@ describe("an Order's Slack thread", () => {
       slackThread: { channel: "C1", threadTs: "1700000000.000100" },
     });
 
-    expect(events[0]?.order.slackThread).toEqual({ channel: "C1", threadTs: "1700000000.000100" });
+    expect(events[0]?.order?.slackThread).toEqual({ channel: "C1", threadTs: "1700000000.000100" });
     expect(foreman.orders()[0]?.slackThread).toEqual({ channel: "C1", threadTs: "1700000000.000100" });
   });
 
