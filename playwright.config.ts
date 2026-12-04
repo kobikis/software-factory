@@ -12,8 +12,9 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
-  // The UI runs a real Foreman wired to in-memory fakes.
+  // The UI runs a real Foreman wired to in-memory fakes, with the Slack Surface on a fake Slack.
   webServer: {
+    env: { FACTORY_FAKE_SLACK: "1" },
     command: `npm run build --workspace @software-factory/web && npm run start --workspace @software-factory/web -- --port ${PORT}`,
     url: `http://localhost:${PORT}`,
     reuseExistingServer: false,
