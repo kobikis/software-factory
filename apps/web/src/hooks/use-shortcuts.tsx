@@ -1,13 +1,11 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useSyncExternalStore } from "react";
-import { createShortcutRegistry, pageScope, type ShortcutDefinition, type ShortcutGroup } from "@/lib/shortcuts";
+import { useEffect, useRef } from "react";
+import { createShortcutRegistry, pageScope, type ShortcutDefinition } from "@/lib/shortcuts";
 
 /** The app's one shortcut registry: every shortcut is registered here by what performs it. */
 const registry = createShortcutRegistry();
-
-const NONE: readonly ShortcutGroup[] = [];
 
 /**
  * Registers the shortcut while the component is mounted, running the latest
@@ -31,11 +29,6 @@ export function useShortcut(definition: ShortcutDefinition, action: () => void):
       }),
     [keyList, scope, label],
   );
-}
-
-/** The registered shortcuts by scope, for the **?** overlay; live as pages register and remove theirs. */
-export function useRegisteredShortcuts(): readonly ShortcutGroup[] {
-  return useSyncExternalStore(registry.subscribe, registry.byScope, () => NONE);
 }
 
 /** The one keydown listener: hands each key press to the registry, for the page the owner is on. Mounted once, by the app shell. */

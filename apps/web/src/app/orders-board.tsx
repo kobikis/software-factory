@@ -4,11 +4,14 @@ import type { BoardColumn, OrderGroup, OrderSummary } from "@software-factory/fo
 import { boardColumns, groupOrders, isOpenOrder, ORDER_GROUPS, orderAge, ticketProgress, usd } from "@software-factory/foreman/client";
 import { CircleCheck, CircleX, LoaderCircle, MessageSquare, Plus, TriangleAlert, type LucideIcon } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Page } from "@/components/shell/page";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { useShortcut } from "@/hooks/use-shortcuts";
+import { step } from "@/lib/list-steps";
 import { openNewOrder } from "@/lib/new-order";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { PHASE_TONES, TONE_CLASSES, type Tone } from "@/lib/tones";
@@ -57,17 +60,39 @@ function toneOf({ group, order }: OrderSummary): RowTone {
 /**
  * The Orders page (the mockup's Orders screen): every Order, live, grouped
  * into Needs you, Working and Done with filter chips, or on a Board by phase;
- * the New Order button; and the factory's Cost totals.
+ * the New Order button; and the factory's Cost totals. In the List, J and K
+ * move a selection through the rows shown and Enter opens the selected Order.
  */
 export function OrdersBoard() {
   const { orders, inbox, costs, status } = useForemanOrders();
   const [view, setView] = useRememberedView();
   const [filter, setFilter] = useState<Filter>("All");
+  const [limits, setLimits] = useState<Readonly<Record<OrderGroup, number>>>({ NeedsYou: PAGE_SIZE, Working: PAGE_SIZE, Done: PAGE_SIZE });
+  const [selectedId, setSelectedId] = useState<string>();
+  const list = useRef<HTMLDivElement>(null);
+  const router = useRouter();
   const now = useNow();
 
   const groups = groupOrders(orders, inbox);
   const loading = status === "Connecting…";
   const shown = (summary: OrderSummary) => filter === "All" || summary.group === filter;
+  const listedGroups = ORDER_GROUPS.filter(({ group }) => (filter === "All" || filter === group) && groups[group].length > 0);
+  /** The rows the List shows, top to bottom: what J and K step through. */
+  const rowIds = view === "list" && !loading ? listedGroups.flatMap(({ group }) => groups[group].slice(0, limits[group]).map((summary) => summary.order.id)) : [];
+  const selected = selectedId !== undefined && rowIds.includes(selectedId) ? selectedId : undefined;
+
+  function move(by: 1 | -1) {
+    const id = step(rowIds, selected, by);
+    if (id === undefined) return;
+    setSelectedId(id);
+    list.current?.querySelector<HTMLElement>(`a[href="${orderHref(id)}"]`)?.focus();
+  }
+
+  useShortcut(SHORTCUTS.ordersNext, () => move(1));
+  useShortcut(SHORTCUTS.ordersPrevious, () => move(-1));
+  useShortcut(SHORTCUTS.ordersOpen, () => {
+    if (selected !== undefined) router.push(orderHref(selected));
+  });
 
   return (
     <Page
@@ -130,9 +155,18 @@ export function OrdersBoard() {
           </Button>
         </EmptyState>
       ) : (
-        <div className="flex flex-col gap-[22px]">
-          {ORDER_GROUPS.filter(({ group }) => (filter === "All" || filter === group) && groups[group].length > 0).map(({ group, label }) => (
-            <OrderGroupList key={group} label={label} tone={GROUP_TONES[group]} summaries={groups[group]} now={now} />
+        <div ref={list} className="flex flex-col gap-[22px]">
+          {listedGroups.map(({ group, label }) => (
+            <OrderGroupList
+              key={group}
+              label={label}
+              tone={GROUP_TONES[group]}
+              summaries={groups[group]}
+              limit={limits[group]}
+              onMore={() => setLimits({ ...limits, [group]: limits[group] + PAGE_SIZE })}
+              selectedId={selected}
+              now={now}
+            />
           ))}
         </div>
       )}
@@ -159,8 +193,23 @@ function Chip({ pressed, onClick, count, dot, children }: { pressed: boolean; on
   );
 }
 
-function OrderGroupList({ label, tone, summaries, now }: { label: string; tone: Tone; summaries: readonly OrderSummary[]; now: Date }) {
-  const [limit, setLimit] = useState(PAGE_SIZE);
+function OrderGroupList({
+  label,
+  tone,
+  summaries,
+  limit,
+  onMore,
+  selectedId,
+  now,
+}: {
+  label: string;
+  tone: Tone;
+  summaries: readonly OrderSummary[];
+  limit: number;
+  onMore: () => void;
+  selectedId: string | undefined;
+  now: Date;
+}) {
   return (
     <section className="flex flex-col">
       <Eyebrow className="mt-3 mb-1.5 flex items-center gap-2">
@@ -170,10 +219,10 @@ function OrderGroupList({ label, tone, summaries, now }: { label: string; tone: 
       </Eyebrow>
       <ul aria-label={label} className="m-0 list-none overflow-hidden rounded-xl border border-border-subtle bg-card p-0">
         {summaries.slice(0, limit).map((summary) => (
-          <OrderRow key={summary.order.id} summary={summary} now={now} />
+          <OrderRow key={summary.order.id} summary={summary} selected={summary.order.id === selectedId} now={now} />
         ))}
       </ul>
-      <ShowMore total={summaries.length} limit={limit} onMore={() => setLimit(limit + PAGE_SIZE)} />
+      <ShowMore total={summaries.length} limit={limit} onMore={onMore} />
     </section>
   );
 }
@@ -187,7 +236,12 @@ function ShowMore({ total, limit, onMore }: { total: number; limit: number; onMo
   );
 }
 
-function OrderRow({ summary, now }: { summary: OrderSummary; now: Date }) {
+/** An Order's page. */
+function orderHref(orderId: string): string {
+  return `/orders/${orderId}`;
+}
+
+function OrderRow({ summary, selected, now }: { summary: OrderSummary; selected: boolean; now: Date }) {
   const { order, detail, phaseLabel } = summary;
   const tone = TONE_CLASSES[toneOf(summary)];
   const Icon = TONE_ICONS[toneOf(summary)];
@@ -195,8 +249,9 @@ function OrderRow({ summary, now }: { summary: OrderSummary; now: Date }) {
   return (
     <li className="border-t border-border-subtle first:border-t-0">
       <Link
-        href={`/orders/${order.id}`}
-        className="grid grid-cols-[22px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-2 px-4 py-3 text-foreground no-underline hover:bg-accent/50 focus-visible:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring md:grid-cols-[22px_minmax(0,1fr)_120px_170px_120px_64px_44px]"
+        href={orderHref(order.id)}
+        aria-current={selected || undefined}
+        className="grid grid-cols-[22px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-2 px-4 py-3 text-foreground no-underline hover:bg-accent/50 focus-visible:bg-accent/50 aria-[current=true]:bg-accent aria-[current=true]:shadow-[inset_2px_0_0_var(--color-primary)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring md:grid-cols-[22px_minmax(0,1fr)_120px_170px_120px_64px_44px]"
       >
         <Icon aria-hidden className={cn("size-4", tone.text)} strokeWidth={2} />
         <span className="flex min-w-0 flex-col gap-0.5">
@@ -270,7 +325,7 @@ function BoardColumnView({ label, tone, summaries }: { label: string; tone: Tone
           {summaries.slice(0, limit).map((summary) => (
             <li key={summary.order.id}>
               <Link
-                href={`/orders/${summary.order.id}`}
+                href={orderHref(summary.order.id)}
                 className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-card p-3 text-foreground no-underline hover:border-border focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <span className="font-medium">{summary.order.request}</span>

@@ -253,3 +253,30 @@ test("N opens the New Order dialog, but not while typing in a field", async ({ p
   await page.keyboard.press("n");
   await expect(newOrderDialog(page)).toBeVisible();
 });
+
+test("J and K move a visible selection through the List's rows, and Enter opens the selected Order", async ({ page }) => {
+  await startOrderElsewhere(page, `First of two ${randomUUID()}`);
+  await startOrderElsewhere(page, `Second of two ${randomUUID()}`);
+  await page.goto("/");
+  await expect(connection(page)).toHaveText("Live");
+  const rows = page.getByRole("main").getByRole("listitem").getByRole("link");
+  const selected = page.getByRole("main").locator("a[aria-current='true']");
+  await expect(selected).toHaveCount(0);
+
+  await page.keyboard.press("j");
+  await expect(selected).toHaveCount(1);
+  const first = await rows.first().getAttribute("href");
+  await expect(selected).toHaveAttribute("href", first!);
+  await expect(selected).toBeFocused();
+
+  await page.keyboard.press("j");
+  const second = await rows.nth(1).getAttribute("href");
+  await expect(selected).toHaveAttribute("href", second!);
+  await page.keyboard.press("k");
+  await expect(selected).toHaveAttribute("href", first!);
+
+  // Enter opens it, wherever focus is on the page.
+  await page.getByRole("heading", { level: 1, name: "Orders" }).click();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`${first!}$`));
+});

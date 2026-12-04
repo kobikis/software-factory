@@ -3,8 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useRegisteredShortcuts, useShortcut, useShortcutKeys } from "@/hooks/use-shortcuts";
-import { goToShortcut, keyHints, SHORTCUTS } from "@/lib/shortcuts";
+import { Eyebrow } from "@/components/eyebrow";
+import { useShortcut, useShortcutKeys } from "@/hooks/use-shortcuts";
+import { allShortcuts, goToShortcut, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { NAV_ITEMS, type NavItem } from "./nav-items";
 
 /**
@@ -31,23 +32,25 @@ function GoTo({ place }: { place: NavItem }) {
   return null;
 }
 
-/** **?**: every shortcut registered now (the page's too), by scope. */
+/** Every shortcut, whichever page is open. */
+const GROUPS = allShortcuts(NAV_ITEMS);
+
+/** **?**: every shortcut the app has, by scope (Everywhere, each page's, In a field), not only the open page's. */
 function ShortcutsOverlay() {
   const [open, setOpen] = useState(false);
   useShortcut(SHORTCUTS.help, () => setOpen(true));
-  const groups = useRegisteredShortcuts();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-h-[85dvh] overflow-y-auto border-border bg-popover sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
-          <DialogDescription>They never fire while you type in a field.</DialogDescription>
+          <DialogDescription>While you type in a field, only ⌘K and the field&apos;s own keys work.</DialogDescription>
         </DialogHeader>
-        {groups.map((group) => (
+        {GROUPS.map((group) => (
           <section key={group.scope} aria-labelledby={`shortcuts-${group.scope}`} className="flex flex-col gap-1.5">
-            <h3 id={`shortcuts-${group.scope}`} className="m-0 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
+            <Eyebrow id={`shortcuts-${group.scope}`} as="h3">
               {group.title}
-            </h3>
+            </Eyebrow>
             <ul className="m-0 flex list-none flex-col p-0">
               {group.shortcuts.map((shortcut) => (
                 <li

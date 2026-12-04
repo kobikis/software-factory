@@ -4,7 +4,7 @@ import type { CommandResult, StartOrder, TargetRepoChoice } from "@software-fact
 import { usd } from "@software-factory/foreman/client";
 import { CircleAlert, Check } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { sendCommand } from "@/app/send-command";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,8 +13,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { useShortcut } from "@/hooks/use-shortcuts";
+import { submitOnModEnter } from "@/lib/field-submit";
 import { onNewOrderRequested, parseCostCap } from "@/lib/new-order";
-import { SHORTCUTS } from "@/lib/shortcuts";
+import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 /** How long the dialog waits after the owner stops typing before it asks what the Target Repo resolves to. */
@@ -117,17 +118,10 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
     setStarted(capped && cap.capUsd !== undefined ? { orderId, capUsd: cap.capUsd } : { orderId });
   }
 
-  // ⌘↵ or Ctrl+↵ starts the Order from any field.
-  function onKeyDown(event: KeyboardEvent<HTMLFormElement>) {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      form.current?.requestSubmit();
-    }
-  }
-
   return (
     <DialogContent className="top-[120px] translate-y-0 gap-0 overflow-hidden rounded-[14px] border-border bg-popover p-0 sm:max-w-[560px]">
-      <form ref={form} onSubmit={submit} onKeyDown={onKeyDown} noValidate>
+      {/* ⌘↵ or Ctrl+↵ starts the Order from any field. */}
+      <form ref={form} onSubmit={submit} onKeyDown={submitOnModEnter} noValidate>
         <DialogHeader className="border-b border-border-subtle px-[18px] py-4">
           <DialogTitle className="text-base font-semibold">New Order</DialogTitle>
           <DialogDescription className="sr-only">Say what to build and where; the PM grills you on it before anything is built.</DialogDescription>
@@ -177,10 +171,10 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
         </div>
         <DialogFooter className="flex-row items-center justify-between border-t border-border-subtle px-[18px] py-3.5 sm:justify-between">
           <span className="text-xs text-muted-foreground">Grilling starts now. Empty cap: the default from Settings.</span>
-          <Button type="submit" disabled={sending} aria-keyshortcuts="Meta+Enter Control+Enter">
+          <Button type="submit" disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.fieldSubmit.keys)}>
             Start Order
             <kbd aria-hidden className="font-mono text-2xs opacity-70">
-              ⌘↵
+              {keyHints(SHORTCUTS.fieldSubmit.keys)}
             </kbd>
           </Button>
         </DialogFooter>

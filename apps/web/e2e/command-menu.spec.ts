@@ -206,7 +206,7 @@ test("G then a letter goes to each place", async ({ page, baseURL }) => {
   }
 });
 
-test("? lists every registered shortcut by scope", async ({ page }) => {
+test("? lists every shortcut, grouped by where it works, from any page", async ({ page }) => {
   await openLive(page, "/inbox");
   await page.keyboard.press("?");
   const overlay = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -225,27 +225,32 @@ test("? lists every registered shortcut by scope", async ({ page }) => {
   }
   await expect(everywhere.getByRole("listitem").filter({ hasText: "Go to Brain" })).toContainText("GB");
   const inbox = overlay.getByRole("region", { name: "Inbox" });
-  for (const label of ["Next item", "Previous item", "Go to the item's detail", "Approve", "Reject, with a comment", "Answer"]) {
+  for (const label of ["Next item", "Previous item", "Go to the item's detail", "Approve", "Reject", "Answer"]) {
     await expect(inbox.getByRole("listitem").filter({ hasText: label }).first()).toBeVisible();
   }
   await page.keyboard.press("Escape");
   await expect(overlay).toHaveCount(0);
 
-  // Elsewhere, the Inbox's keys aren't registered, so they aren't listed.
+  // Every page lists them all, the Orders list's and a field's too, not just the keys this page registered.
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Brain" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Brain" })).toBeVisible();
   await page.keyboard.press("?");
   await expect(overlay.getByRole("region", { name: "Everywhere" })).toBeVisible();
-  await expect(overlay.getByRole("region", { name: "Inbox" })).toHaveCount(0);
+  await expect(overlay.getByRole("region", { name: "Inbox" }).getByRole("listitem")).toHaveCount(6);
+  await expect(overlay.getByRole("region", { name: "Orders" }).getByRole("listitem").filter({ hasText: "Open the selected Order" })).toHaveCount(1);
+  await expect(overlay.getByRole("region", { name: "In a field" }).getByRole("listitem")).toContainText("⌘↵");
 });
 
-test("no shortcut fires while typing in a field", async ({ page, baseURL }) => {
+test("while typing in a field only ⌘K works: no other shortcut fires, Ctrl+K included", async ({ page, baseURL }) => {
   await openLive(page, "/assistant");
   const field = page.getByLabel("Ask the Assistant");
   await field.click();
   await page.keyboard.type("gi?n gb");
-  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.press("Control+k");
   await expect(field).toHaveValue("gi?n gb");
   await expect(page).toHaveURL(`${baseURL}/assistant`);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.keyboard.press("Meta+k");
+  await expect(page.getByRole("dialog", { name: "Command menu" })).toBeVisible();
 });

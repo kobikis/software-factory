@@ -7,6 +7,7 @@ import { Markdown, type LinkRenderer } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { submitOnModEnter } from "@/lib/field-submit";
 import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../../inbox-words";
@@ -245,9 +246,7 @@ function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: stri
           id="reply-text"
           value={text}
           onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit();
-          }}
+          onKeyDown={submitOnModEnter}
           rows={2}
           placeholder={placeholder}
           className="min-h-[34px] grow resize-y py-2 text-sm"

@@ -4,11 +4,13 @@ import type { AssistantApprovalView, AssistantTaskView } from "@software-factory
 import { ORIGIN_NAMES } from "@software-factory/foreman/client";
 import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { submitOnModEnter } from "@/lib/field-submit";
+import { keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
@@ -40,13 +42,6 @@ export function AssistantChat() {
     if (result.ok) setText("");
     else setError(result.error);
     setSending(false);
-  }
-
-  function sendOnModEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      form.current?.requestSubmit();
-    }
   }
 
   return (
@@ -85,7 +80,7 @@ export function AssistantChat() {
           id="assistant-ask"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onKeyDown={sendOnModEnter}
+          onKeyDown={submitOnModEnter}
           rows={3}
           placeholder="Ask the Assistant to look something up…"
           aria-describedby="assistant-ask-hint"
@@ -102,7 +97,7 @@ export function AssistantChat() {
             Ask
           </Button>
           <span id="assistant-ask-hint" className="text-xs text-muted-foreground">
-            <kbd className="rounded-sm border border-input px-1 py-px">⌘↵</kbd> to send
+            <kbd className="rounded-sm border border-input px-1 py-px">{keyHints(SHORTCUTS.fieldSubmit.keys)}</kbd> to send
           </span>
         </div>
       </form>

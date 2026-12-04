@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createShortcutRegistry, keyHints, ariaKeyShortcuts, type KeyPress, type ShortcutScope } from "./shortcuts";
+import { allShortcuts, ariaKeyShortcuts, createShortcutRegistry, keyHints, type KeyPress, type ShortcutScope } from "./shortcuts";
 
 const BODY = { tagName: "BODY", isContentEditable: false };
 let clock = 0;
@@ -75,15 +75,24 @@ describe("the shortcut registry", () => {
     expect(actions[1]).toHaveBeenCalledTimes(1);
   });
 
-  it("ignores every key while typing in a field", () => {
+  it("ignores every key while typing in a field, Ctrl+K too (it deletes to the end of the line on a Mac)", () => {
     const { registry, actions } = registryWith({ keys: ["N"] }, { keys: ["Mod+K"] }, { keys: ["G", "I"] }, { keys: ["?"] });
     for (const tagName of ["INPUT", "TEXTAREA", "SELECT"]) {
       const target = { tagName, isContentEditable: false };
       for (const key of ["n", "g", "i", "?"]) expect(registry.handle(press(key, { target }), "orders")).toBe(false);
-      expect(registry.handle(press("k", { target, metaKey: true }), "orders")).toBe(false);
+      expect(registry.handle(press("k", { target, ctrlKey: true }), "orders")).toBe(false);
     }
     expect(registry.handle(press("n", { target: { tagName: "DIV", isContentEditable: true } }), "orders")).toBe(false);
     for (const action of actions) expect(action).not.toHaveBeenCalled();
+  });
+
+  it("opens the command menu with ⌘K even from a field, where Cmd+K types nothing", () => {
+    const { registry, actions } = registryWith({ keys: ["Mod+K"] }, { keys: ["N"] });
+    for (const target of [{ tagName: "TEXTAREA", isContentEditable: false }, { tagName: "DIV", isContentEditable: true }]) {
+      expect(registry.handle(press("k", { target, metaKey: true }), "orders")).toBe(true);
+    }
+    expect(actions[0]).toHaveBeenCalledTimes(2);
+    expect(registry.handle(press("n", { target: { tagName: "INPUT", isContentEditable: false }, metaKey: true }), "orders")).toBe(false);
   });
 
   it("ignores every key while a dialog is open: its keys are its own", () => {
@@ -149,44 +158,37 @@ describe("the shortcut registry", () => {
     ).not.toThrow();
   });
 
-  it("lists what is registered, by scope, and forgets a shortcut once it is unregistered", () => {
+  it("forgets a shortcut once it is unregistered", () => {
     const registry = createShortcutRegistry();
-    const listener = vi.fn();
-    registry.subscribe(listener);
-    registry.register({
-      keys: ["N"],
-      scope: "global",
-      label: "New Order",
-      action: () => {},
-    });
-    const unregister = registry.register({
-      keys: ["A"],
-      scope: "inbox",
-      label: "Approve",
-      action: () => {},
-    });
-    expect(registry.byScope()).toEqual([
-      {
-        scope: "global",
-        title: "Everywhere",
-        shortcuts: [{ keys: ["N"], label: "New Order" }],
-      },
-      {
-        scope: "inbox",
-        title: "Inbox",
-        shortcuts: [{ keys: ["A"], label: "Approve" }],
-      },
-    ]);
+    const action = vi.fn();
+    const unregister = registry.register({ keys: ["A"], scope: "inbox", label: "Approve", action });
     unregister();
-    expect(registry.byScope()).toEqual([
-      {
-        scope: "global",
-        title: "Everywhere",
-        shortcuts: [{ keys: ["N"], label: "New Order" }],
-      },
-    ]);
     expect(registry.handle(press("a"), "inbox")).toBe(false);
-    expect(listener).toHaveBeenCalledTimes(3);
+    expect(action).not.toHaveBeenCalled();
+  });
+});
+
+describe("every shortcut, for the ? overlay", () => {
+  const places = [
+    { label: "Inbox", goKey: "i" },
+    { label: "Orders", goKey: "o" },
+  ];
+
+  it("lists every shortcut the app has by scope, whichever page is open: everywhere, the Orders, the Inbox, then in a field", () => {
+    const groups = allShortcuts(places);
+    expect(groups.map((group) => group.title)).toEqual(["Everywhere", "Orders", "Inbox", "In a field"]);
+    const labels = (title: string) => groups.find((group) => group.title === title)!.shortcuts.map((shortcut) => shortcut.keys.join(" "));
+    expect(labels("Everywhere")).toEqual(expect.arrayContaining(["Mod+K", "?", "N", "G I", "G O"]));
+    expect(labels("Orders")).toEqual(["J", "K", "Enter"]);
+    expect(labels("Inbox")).toEqual(["J", "K", "Enter", "A", "R", "E"]);
+    expect(labels("In a field")).toEqual(["Mod+Enter"]);
+  });
+
+  it("is what the registry would accept: no two shortcuts that can be active together share keys", () => {
+    const registry = createShortcutRegistry();
+    for (const group of allShortcuts(places).filter((group) => group.scope !== "field")) {
+      for (const shortcut of group.shortcuts) registry.register({ ...shortcut, scope: group.scope, action: () => {} });
+    }
   });
 });
 
@@ -195,6 +197,7 @@ describe("a shortcut's hints", () => {
     expect(keyHints(["Mod+K"])).toEqual(["⌘K"]);
     expect(keyHints(["G", "I"])).toEqual(["G", "I"]);
     expect(keyHints(["Enter"])).toEqual(["↵"]);
+    expect(keyHints(["Mod+Enter"])).toEqual(["⌘↵"]);
   });
 
   it("names single keys for assistive technology, but not sequences, which aria-keyshortcuts can't say", () => {

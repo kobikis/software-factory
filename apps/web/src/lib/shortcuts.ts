@@ -10,15 +10,21 @@
  * keys in a row are a sequence (["G", "I"]: G, then I).
  */
 
-/** Where a shortcut works: everywhere, or on one page. */
-export type ShortcutScope = "global" | "inbox" | "orders";
+/**
+ * Where a shortcut works: everywhere, on one page, or inside the field being
+ * typed in (`field`: the field handles it itself, see `@/lib/field-submit`; the
+ * registry never fires while typing).
+ */
+export type ShortcutScope = "global" | "orders" | "inbox" | "field";
 /** The page the owner is on, as far as shortcuts care. */
-export type PageScope = Exclude<ShortcutScope, "global">;
+export type PageScope = Exclude<ShortcutScope, "global" | "field">;
 
+/** Each scope's heading, in the order the **?** overlay lists them. */
 const SCOPE_TITLES: Readonly<Record<ShortcutScope, string>> = {
   global: "Everywhere",
-  inbox: "Inbox",
   orders: "Orders",
+  inbox: "Inbox",
+  field: "In a field",
 };
 
 /** A shortcut's keys and what it does, without the action: what hints show. */
@@ -41,6 +47,9 @@ export const SHORTCUTS = {
   },
   help: { keys: ["?"], scope: "global", label: "Show keyboard shortcuts" },
   newOrder: { keys: ["N"], scope: "global", label: "New Order" },
+  ordersNext: { keys: ["J"], scope: "orders", label: "Next Order in the list" },
+  ordersPrevious: { keys: ["K"], scope: "orders", label: "Previous Order in the list" },
+  ordersOpen: { keys: ["Enter"], scope: "orders", label: "Open the selected Order" },
   inboxNext: { keys: ["J"], scope: "inbox", label: "Next item" },
   inboxPrevious: { keys: ["K"], scope: "inbox", label: "Previous item" },
   inboxOpen: {
@@ -51,11 +60,27 @@ export const SHORTCUTS = {
   inboxApprove: {
     keys: ["A"],
     scope: "inbox",
-    label: "Approve (the item's approve-type decision)",
+    label: "Approve (the item's approve-type decision); A again or Enter confirms",
   },
-  inboxReject: { keys: ["R"], scope: "inbox", label: "Reject, with a comment" },
+  inboxReject: { keys: ["R"], scope: "inbox", label: "Reject (with a comment where it's used)" },
   inboxAnswer: { keys: ["E"], scope: "inbox", label: "Answer" },
+  fieldSubmit: { keys: ["Mod+Enter"], scope: "field", label: "Send what you typed (an answer, a comment, a new Order)" },
 } as const satisfies Record<string, ShortcutDefinition>;
+
+/**
+ * Every shortcut the app has, by scope, in the overlay's order: the G-key
+ * jumps to `places` and SHORTCUTS, whichever page is open.
+ */
+export function allShortcuts(places: readonly { readonly label: string; readonly goKey: string }[]): readonly ShortcutGroup[] {
+  const definitions: readonly ShortcutDefinition[] = [...Object.values(SHORTCUTS), ...places.map(goToShortcut)];
+  return (Object.keys(SCOPE_TITLES) as ShortcutScope[])
+    .map((scope) => ({
+      scope,
+      title: SCOPE_TITLES[scope],
+      shortcuts: definitions.filter((shortcut) => shortcut.scope === scope).map(({ keys, label }) => ({ keys, label })),
+    }))
+    .filter((group) => group.shortcuts.length > 0);
+}
 
 /** G, then the place's letter: go to a place in the sidebar. */
 export function goToShortcut(place: { readonly label: string; readonly goKey: string }): ShortcutDefinition {
@@ -100,7 +125,7 @@ const FIELDS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 const PRESSABLE = new Set(["BUTTON", "A", "SUMMARY"]);
 
 function normalized(key: string): string {
-  if (/^mod\+/i.test(key)) return `Mod+${key.slice(4).toUpperCase()}`;
+  if (/^mod\+/i.test(key)) return `Mod+${normalized(key.slice(4))}`;
   return key.length === 1 ? key.toUpperCase() : key;
 }
 
@@ -111,10 +136,17 @@ function pressedKey({ key, metaKey, ctrlKey, altKey }: KeyPress): string | undef
   return normalized(key);
 }
 
+/**
+ * Chords that work even while typing in a field, when pressed with ⌘: Cmd+K types nothing, so ⌘K opens the command
+ * menu from anywhere. Ctrl+K doesn't (it deletes to the end of the line on a Mac).
+ */
+const FIELD_SAFE_CHORDS = new Set(["Mod+K"]);
+
 function ignored(press: KeyPress): boolean {
   const { target } = press;
   if (press.repeat || press.defaultPrevented || press.dialogOpen) return true;
-  if (target && (FIELDS.has(target.tagName) || target.isContentEditable)) return true;
+  const inField = target !== null && (FIELDS.has(target.tagName) || target.isContentEditable);
+  if (inField) return !(press.metaKey && !press.ctrlKey && FIELD_SAFE_CHORDS.has(pressedKey(press) ?? ""));
   return press.key === "Enter" && target !== null && PRESSABLE.has(target.tagName);
 }
 
@@ -150,22 +182,11 @@ export interface ShortcutRegistry {
   register(shortcut: Shortcut): () => void;
   /** Runs the shortcut the key press completes on `page`, and says whether the press was taken (a sequence's first key is too). */
   handle(press: KeyPress, page: PageScope | undefined): boolean;
-  /** The registered shortcuts, grouped by scope, global first. The same array until something changes. */
-  byScope(): readonly ShortcutGroup[];
-  /** Calls `listener` whenever a shortcut is registered or removed. */
-  subscribe(listener: () => void): () => void;
 }
 
 export function createShortcutRegistry(): ShortcutRegistry {
   let shortcuts: readonly Shortcut[] = [];
-  let groups: readonly ShortcutGroup[] | undefined;
   let pending: { key: string; at: number } | undefined;
-  const listeners = new Set<() => void>();
-
-  function changed() {
-    groups = undefined;
-    for (const listener of listeners) listener();
-  }
 
   function find(keys: readonly string[], page: PageScope | undefined): Shortcut | undefined {
     return shortcuts.find(
@@ -182,10 +203,8 @@ export function createShortcutRegistry(): ShortcutRegistry {
         throw new Error(`"${shortcut.keys.join(" ")}" is already "${clash.label}"${where}.`);
       }
       shortcuts = [...shortcuts, shortcut];
-      changed();
       return () => {
         shortcuts = shortcuts.filter((other) => other !== shortcut);
-        changed();
       };
     },
 
@@ -212,28 +231,12 @@ export function createShortcutRegistry(): ShortcutRegistry {
       }
       return false;
     },
-
-    byScope() {
-      groups ??= (Object.keys(SCOPE_TITLES) as ShortcutScope[])
-        .map((scope) => ({
-          scope,
-          title: SCOPE_TITLES[scope],
-          shortcuts: shortcuts.filter((shortcut) => shortcut.scope === scope).map(({ keys, label }) => ({ keys, label })),
-        }))
-        .filter((group) => group.shortcuts.length > 0);
-      return groups;
-    },
-
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
   };
 }
 
 /** Each key as printed on a key cap, for `<kbd>` hints. */
 export function keyHints(keys: readonly string[]): string[] {
-  return keys.map((key) => (key === "Enter" ? "↵" : key.replace(/^Mod\+/, "⌘")));
+  return keys.map((key) => key.replace(/^Mod\+/, "⌘").replace(/Enter$/, "↵"));
 }
 
 /** The `aria-keyshortcuts` value for a single key or chord; undefined for a sequence, which the attribute can't express. */
