@@ -77,7 +77,7 @@ import { implementerPermissions, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
-import { chooseTargetRepo } from "./target-repos.ts";
+import { chooseTargetRepo, type TargetRepoChoice } from "./target-repos.ts";
 import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
@@ -211,6 +211,13 @@ export interface Foreman {
   search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
   /** The factory's Cost today, this month and all time, and whether new Runs are paused. */
   costs(): CostReport;
+  /**
+   * What a typed Target Repo would resolve to if an Order started on it now
+   * (`owner/name`, or a Local repo's `local/…`), or why StartOrder would
+   * refuse it: the same checks. It changes nothing: no clone, no refresh, no
+   * repo created.
+   */
+  previewTargetRepo(input: string): Promise<TargetRepoChoice>;
   /** The caps, the Run limit and the model per Role, as the owner last set them. */
   settings(): Settings;
   /** The owner's Assistant Tasks, oldest first, with their answers. */
@@ -1994,6 +2001,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     search,
     costs() {
       return budget.report();
+    },
+    previewTargetRepo(input) {
+      return chooseTargetRepo(ports.localRepos, input);
     },
     settings() {
       return budget.settings();

@@ -17,6 +17,7 @@ test("without the owner's login, commands, events and evidence are refused", asy
   expect((await api.get("/api/events")).status()).toBe(401);
   expect((await api.get("/api/evidence/run-1/H1/screenshot.png")).status()).toBe(401);
   expect((await api.get("/api/fake-slack")).status()).toBe(401);
+  expect((await api.get("/api/target-repo?input=~/PycharmProjects")).status()).toBe(401);
   const page = await api.get("/inbox", { maxRedirects: 0 });
   expect(page.status()).toBe(303);
   expect(page.headers().location).toContain("/login?next=%2Finbox");

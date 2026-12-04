@@ -102,3 +102,34 @@ describe("an Assistant Order suggestion with a local path", () => {
     expect(foreman.orders()).toEqual([]);
   });
 });
+
+describe("previewing the Target Repo a typed input resolves to, before starting", () => {
+  it("says what a path, a local/… name or owner/name resolves to, or why it is refused, as StartOrder would", async () => {
+    const { foreman } = factory();
+
+    expect(await foreman.previewTargetRepo("~/PycharmProjects/turncall/")).toEqual({
+      ok: true,
+      targetRepo: "kobikis/turncall",
+      localPath: "~/PycharmProjects/turncall",
+    });
+    expect(await foreman.previewTargetRepo(`${ROOT}/offline`)).toEqual({ ok: true, targetRepo: "local/offline", localPath: `${ROOT}/offline` });
+    expect(await foreman.previewTargetRepo("local/offline")).toEqual({ ok: true, targetRepo: "local/offline" });
+    expect(await foreman.previewTargetRepo("kobikis/new-thing")).toEqual({ ok: true, targetRepo: "kobikis/new-thing" });
+    expect(await foreman.previewTargetRepo("~/.ssh")).toEqual({ ok: false, error: expect.stringMatching(/outside FACTORY_LOCAL_REPOS_ROOT/) });
+    expect(await foreman.previewTargetRepo("not a repo")).toEqual({ ok: false, error: expect.stringMatching(/must look like owner\/name/) });
+  });
+
+  it("changes nothing: no Order, no event, no clone refreshed and no repo created", async () => {
+    const { ports, foreman, events } = factory();
+    ports.repoHost.removeRepo("kobikis/missing");
+
+    await foreman.previewTargetRepo("local/offline");
+    await foreman.previewTargetRepo("kobikis/missing");
+
+    expect(foreman.orders()).toEqual([]);
+    expect(foreman.inbox()).toEqual([]);
+    expect(events).toEqual([]);
+    expect(ports.localRepos.refreshes).toEqual([]);
+    expect(ports.repoHost.createdRepos).toEqual([]);
+  });
+});

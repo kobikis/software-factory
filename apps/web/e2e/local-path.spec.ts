@@ -14,6 +14,19 @@ function orderCard(page: Page, request: string) {
   return page.getByRole("listitem").filter({ hasText: request });
 }
 
+test("the Start Order form says what a typed Target Repo resolves to, or why it's refused, before the Order starts", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  const preview = page.getByTestId("target-repo-preview");
+
+  await page.getByLabel("Target Repo").fill(join(ROOT, "turncall"));
+  await expect(preview).toHaveText("→ kobikis/turncall-e2e");
+  await page.getByLabel("Target Repo").fill(join(ROOT, "fresh"));
+  await expect(preview).toHaveText("→ local/fresh");
+  await page.getByLabel("Target Repo").fill(`${ROOT}/../elsewhere`);
+  await expect(preview).toContainText("escapes FACTORY_LOCAL_REPOS_ROOT");
+});
+
 test("an Order started from a local folder path runs on the repo its GitHub origin names, and says so", async ({ page }) => {
   const request = `Add a dark mode toggle ${randomUUID()}`;
   const path = join(ROOT, "turncall");
