@@ -1,3 +1,5 @@
+import { applyCodingHours, NO_CODING_HOURS, type CodingHours } from "./coding-hours.ts";
+
 /**
  * The kinds of Run that get their own model. Every Ticket Role (backend,
  * frontend, …) runs its Implementer on the implementer model.
@@ -18,6 +20,8 @@ export interface Settings {
   readonly maxConcurrentRuns: number;
   /** The model each kind of Run uses. */
   readonly models: Readonly<Record<ModelRole, string>>;
+  /** When no new Run starts, so the owner's own work keeps its share of the plan. */
+  readonly codingHours: CodingHours;
 }
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
@@ -32,11 +36,15 @@ export const DEFAULT_SETTINGS: Settings = {
     reviewer: "claude-sonnet-5-5",
     verifier: "claude-opus-5-5",
   },
+  // The Foreman on its own keeps none; the factory's server starts with weekdays 09:00–19:00 (`defaultCodingHours()`).
+  codingHours: NO_CODING_HOURS,
 };
 
 /** A change to some Settings. Models not named keep their current value. */
-export type SettingsChange = Partial<Omit<Settings, "models">> & {
+export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours">> & {
   readonly models?: Partial<Record<ModelRole, string>>;
+  /** Fields not named keep their current value. */
+  readonly codingHours?: Partial<CodingHours>;
 };
 
 /**
@@ -45,7 +53,10 @@ export type SettingsChange = Partial<Omit<Settings, "models">> & {
  */
 export function applySettings(current: Settings, change: unknown): { settings: Settings } | { error: string } {
   if (typeof change !== "object" || change === null) return { error: "Settings must be an object." };
-  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, models } = change as Record<string, unknown>;
+  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, models, codingHours } = change as Record<
+    string,
+    unknown
+  >;
   for (const [name, value] of [
     ["The per-Run budget", runBudgetUsd],
     ["The default Order cap", orderCapUsd],
@@ -67,6 +78,12 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       nextModels[role as ModelRole] = model.trim();
     }
   }
+  let nextCodingHours = current.codingHours;
+  if (codingHours !== undefined) {
+    const applied = applyCodingHours(current.codingHours, codingHours);
+    if ("error" in applied) return { error: applied.error };
+    nextCodingHours = applied.codingHours;
+  }
   return {
     settings: {
       runBudgetUsd: (runBudgetUsd as number | undefined) ?? current.runBudgetUsd,
@@ -74,6 +91,7 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       monthlyCeilingUsd: (monthlyCeilingUsd as number | undefined) ?? current.monthlyCeilingUsd,
       maxConcurrentRuns: (maxConcurrentRuns as number | undefined) ?? current.maxConcurrentRuns,
       models: nextModels,
+      codingHours: nextCodingHours,
     },
   };
 }
