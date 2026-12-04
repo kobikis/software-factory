@@ -1,3 +1,4 @@
+import type { OrderCost } from "./costs.ts";
 import type { Cost } from "./ports/agent-runner.ts";
 
 /**
@@ -40,6 +41,20 @@ export interface OrderView {
   readonly spec?: SpecView;
   /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */
   readonly tickets: readonly TicketView[];
+  /** What the Order's Runs have spent so far, in total and by Role. */
+  readonly cost: OrderCost;
+  /** The Order's cap in estimated dollars. Reaching it pauses the Order until the owner says to continue. */
+  readonly costCapUsd: number;
+  /** Set while the Order is paused: it starts no new Runs. Its phase stays where it was. */
+  readonly paused?: OrderPause;
+}
+
+/** Why an Order is paused, and since when. */
+export interface OrderPause {
+  /** OrderCap: the Order's Cost reached its cap. */
+  readonly reason: "OrderCap";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly since: string;
 }
 
 /**
@@ -62,6 +77,8 @@ export interface TicketView {
   readonly state: TicketProgress;
   /** The Ticket's one Implementer Run, once it has been dispatched. */
   readonly runId?: string;
+  /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
+  readonly cost?: Cost;
 }
 
 /** A spec as published to the tracker. */

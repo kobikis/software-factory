@@ -8,7 +8,9 @@ import type {
   ResolveInboxItem,
   StartOrder,
 } from "./commands.ts";
+import { CostLedger, costSince, NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import type { ForemanEvent } from "./events.ts";
+import { applySettings, DEFAULT_SETTINGS, type SettingsChange } from "./settings.ts";
 import type { InboxItem, InboxResolution } from "./inbox.ts";
 import {
   ORDER_PHASES,
@@ -21,7 +23,7 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import type { Cost, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
@@ -140,17 +142,26 @@ export interface Foreman {
   status(): FactoryStatus;
   /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
   inbox(): readonly InboxItem[];
+  /** The factory's Cost today, this month and all time, and whether new Runs are paused. */
+  costs(): CostReport;
 }
 
 export interface ForemanOptions {
-  /** The most Ticket Runs working at once, across every Order. Defaults to 3. */
+  /** The most Ticket Runs working at once, across every Order. Defaults to 3. Same as `settings.maxConcurrentRuns`. */
   readonly maxConcurrentRuns?: number;
+  /** The Settings the Foreman starts with; the rest are DEFAULT_SETTINGS. The owner can change them later. */
+  readonly settings?: SettingsChange;
 }
 
-export const DEFAULT_MAX_CONCURRENT_RUNS = 3;
+export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
 
 export function createForeman(ports: ForemanPorts, options: ForemanOptions = {}): Foreman {
-  const maxConcurrentRuns = options.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS;
+  const initial = applySettings(DEFAULT_SETTINGS, {
+    ...options.settings,
+    ...(options.maxConcurrentRuns !== undefined && { maxConcurrentRuns: options.maxConcurrentRuns }),
+  });
+  if ("error" in initial) throw new Error(`Invalid Foreman settings: ${initial.error}`);
+  let settings = initial.settings;
   const listeners = new Set<(event: ForemanEvent) => void>();
   const orders = new Map<string, OrderView>();
   /** Which Order each Run works for. */
@@ -159,6 +170,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const pmSteps = new Map<string, PmStep>();
   /** Open Inbox items, oldest first. */
   const inbox = new Map<string, InboxItem>();
+  const ledger = new CostLedger();
   let queue: Promise<unknown> = Promise.resolve();
 
   /**
@@ -185,9 +197,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
+  /** Stores the Order, with its Cost rolled up from its Runs, as every Surface will see it. */
   function save(order: OrderView): OrderView {
-    orders.set(order.id, order);
-    return order;
+    const rolledUp = withCostRollup(order);
+    orders.set(order.id, rolledUp);
+    return rolledUp;
   }
 
   function withRun(order: OrderView, runId: string, change: Partial<RunView>): OrderView {
@@ -346,13 +360,23 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         await failRun(run.id, event.reason);
         return;
       case "RunCostUpdated":
-        // Kept on the Run's view; the next event carries it. Rollups and caps come with Cost tracking.
-        save(withRun(order, run.id, { cost: event.cost }));
+        await onRunCost(order, run, event.cost);
         return;
       case "RunProgressed":
         // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
         return;
     }
+  }
+
+  function costReport(): CostReport {
+    return ledger.report(ports.clock.now(), false);
+  }
+
+  /** A Run reported its Cost so far: what it added counts toward its Ticket, its Order and the factory's totals. */
+  async function onRunCost(order: OrderView, run: RunView, cost: Cost): Promise<void> {
+    ledger.record(ports.clock.now(), "factory", costSince(run.cost ?? NO_COST, cost));
+    const updated = save(withRun(order, run.id, { cost }));
+    await emit({ type: "CostUpdated", at: now(), report: costReport(), order: updated, runId: run.id });
   }
 
   /** Marks a Run failed and tells the owner in the Order's conversation. A failed Ticket Run fails its Ticket. */
@@ -466,7 +490,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         }
       }
       for (const ticket of orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready")) {
-        if (activeTicketRuns() >= maxConcurrentRuns) return;
+        if (activeTicketRuns() >= settings.maxConcurrentRuns) return;
         const published = frontier.find((candidate) => candidate.id === ticket.id);
         if (published) await dispatch(orders.get(id)!, ticket, published);
       }
@@ -528,6 +552,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       awaitingAnswer: false,
       runs: [],
       tickets: [],
+      cost: { total: NO_COST, byRole: [] },
+      costCapUsd: settings.orderCapUsd,
     });
     await emit({ type: "OrderCreated", at, order });
     await startGrilling(order, grillingPrompt(order));
@@ -679,6 +705,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     inbox() {
       return [...inbox.values()];
+    },
+    costs() {
+      return costReport();
     },
   };
 }

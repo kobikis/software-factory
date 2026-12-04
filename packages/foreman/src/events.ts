@@ -1,3 +1,5 @@
+import type { CostReport } from "./costs.ts";
+import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView } from "./orders.ts";
 
@@ -16,7 +18,43 @@ export type ForemanEvent =
   | MessagePosted
   | InboxItemOpened
   | InboxItemResolved
-  | TicketStateChanged;
+  | TicketStateChanged
+  | CostUpdated
+  | OrderPaused
+  | OrderResumed
+  | SettingsChanged;
+
+/**
+ * Spend changed, or whether new Runs may start did. When a Run reported its
+ * Cost, `order` and `runId` say which; `report` is always the factory's totals.
+ */
+export interface CostUpdated {
+  readonly type: "CostUpdated";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly report: CostReport;
+  readonly order?: OrderView;
+  readonly runId?: string;
+}
+
+/** The Order stopped starting Runs; `order.paused` says why. */
+export interface OrderPaused extends OrderEvent {
+  readonly type: "OrderPaused";
+}
+
+/** The Order may start Runs again. */
+export interface OrderResumed extends OrderEvent {
+  readonly type: "OrderResumed";
+}
+
+/** The owner changed the factory's Settings. */
+export interface SettingsChanged {
+  readonly type: "SettingsChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly settings: Settings;
+  readonly order?: undefined;
+}
 
 interface OrderEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */
