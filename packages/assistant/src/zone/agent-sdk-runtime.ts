@@ -9,6 +9,7 @@ import {
   type SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { TaskCost } from "../protocol.ts";
+import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 
 /** The Assistant's only tools: looking things up on the public web. */
@@ -112,7 +113,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
     const { dataDir, credentials, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: `${SYSTEM_PROMPT}\n${OUTBOUND_INSTRUCTIONS}`,
       tools: [...RESEARCH_TOOLS],
       disallowedTools: WITHHELD_TOOLS,
       permissionMode: "default",

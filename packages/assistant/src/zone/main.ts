@@ -17,6 +17,7 @@ import type { FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { FileAssistantMemory } from "./memory.ts";
+import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 
 const env = process.env;
@@ -51,6 +52,8 @@ const assistant = createAssistant({
   memory: new FileAssistantMemory(join(dataDir, "memory")),
   now: () => new Date(),
   send,
+  // Until a connector can act, an approved action is carried out only by the canned stand-in.
+  performer: env.ASSISTANT_RUNTIME === "agent-sdk" ? noConnectorPerformer : cannedPerformer,
 });
 process.on("message", (message) => {
   assistant.handle(message).catch((error: unknown) => console.error("The Assistant failed to handle a message", error));

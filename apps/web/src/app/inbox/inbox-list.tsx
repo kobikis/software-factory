@@ -21,6 +21,8 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   FailedTicket: "Failed Ticket",
   PlanLimit: "Plan limit",
   MergeGate: "Merge Gate",
+  AssistantAction: "Assistant action",
+  OrderSuggestion: "Order suggestion",
 };
 
 const RETURN_LABELS: Record<MergeGateReturn, string> = {
@@ -74,6 +76,7 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
 function Action({ item }: { item: InboxItem }) {
   if (item.kind === "Question") return <QuestionAnswer itemId={item.id} />;
   if (item.kind === "MergeGate") return <Decision itemId={item.id} approveLabel="Merge" returns />;
+  if (item.kind === "OrderSuggestion") return <SuggestionDecision item={item} />;
   return rejectionNeedsComment(item.kind) ? <Decision itemId={item.id} /> : <Choice item={item} />;
 }
 
@@ -199,6 +202,27 @@ function Detail({ item }: { item: InboxItem }) {
           <p>Why: {item.reason}</p>
         </div>
       );
+    case "AssistantAction":
+      return (
+        <details open>
+          <summary>
+            The Assistant would {item.action.kind} this ({item.action.target}). Nothing happens unless you approve.
+          </summary>
+          {item.action.body !== "" && <pre className="spec">{item.action.body}</pre>}
+        </details>
+      );
+    case "OrderSuggestion":
+      return (
+        <p>
+          {item.suggestion.reason !== "" && (
+            <>
+              Why: {item.suggestion.reason}
+              <br />
+            </>
+          )}
+          No Order starts unless you approve. Only the request and the Target Repo below reach the factory.
+        </p>
+      );
     case "BrainChange": {
       const { proposal, proposedBy } = item;
       return (
@@ -250,6 +274,59 @@ function Choice({ item }: { item: Exclude<InboxItem, { kind: "Question" }> }) {
       </div>
       {error && <p role="alert">{error}</p>}
     </div>
+  );
+}
+
+/**
+ * An Order the Assistant suggests, held in fields the owner can rewrite.
+ * Start Order sends whatever the fields hold; Dismiss drops the suggestion.
+ */
+function SuggestionDecision({ item }: { item: Extract<InboxItem, { kind: "OrderSuggestion" }> }) {
+  const labels = INBOX_DECISION_LABELS.OrderSuggestion;
+  const [request, setRequest] = useState(item.suggestion.request);
+  const [targetRepo, setTargetRepo] = useState(item.suggestion.targetRepo ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function decide(decision: "approve" | "reject") {
+    setSending(true);
+    setError(null);
+    const result = await sendCommand({
+      type: "ResolveInboxItem",
+      itemId: item.id,
+      decision,
+      ...(decision === "approve" && { request, targetRepo }),
+      from: "ui",
+    });
+    if (!result.ok) setError(result.error);
+    setSending(false);
+  }
+
+  function start(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void decide("approve");
+  }
+
+  return (
+    <form className="decision" onSubmit={start} aria-label="Decide on the Order suggestion">
+      <label>
+        Request
+        <textarea value={request} onChange={(e) => setRequest(e.target.value)} rows={3} required />
+      </label>
+      <label>
+        Target Repo
+        <input value={targetRepo} onChange={(e) => setTargetRepo(e.target.value)} placeholder="owner/name" required />
+      </label>
+      <div className="abandon">
+        <button type="submit" disabled={sending}>
+          {labels.approve}
+        </button>
+        <button type="button" className="danger" onClick={() => decide("reject")} disabled={sending}>
+          {labels.reject}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>
   );
 }
 

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
 import type { CommandResult, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
@@ -25,10 +26,12 @@ export interface AssistantTaskView {
   readonly failure?: string;
   /** The Task's tokens and cost estimate so far, once the Assistant has reported any. */
   readonly cost?: Cost;
+  /** What the Task proposed for the owner's approval, oldest first, once it proposed anything. */
+  readonly approvals?: readonly AssistantApprovalView[];
 }
 
 /** What Assistant Tasks need from the Foreman that hosts them. */
-export interface AssistantTasksHost {
+export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "startOrder"> {
   readonly assistant: AssistantPort;
   now(): string;
   emit(event: ForemanEvent): Promise<void>;
@@ -52,11 +55,12 @@ function isSlackThread(value: unknown): value is SlackThread {
  * The owner's Assistant Tasks, as the factory tracks them. The Assistant
  * itself lives in another process and trust zone (ADR-0004): it gets the
  * owner's words and nothing else, and all that comes back is the answer, a
- * failure or the Task's Cost, which the owner reads. Nothing it says starts
- * factory work.
+ * failure or the Task's Cost, which the owner reads, and proposals, which
+ * wait for the owner in the Inbox. Nothing it says starts factory work.
  */
 export function createAssistantTasks(host: AssistantTasksHost) {
   const tasks = new Map<string, AssistantTaskView>();
+  const approvals = createAssistantApprovals({ ...host, task: (taskId) => tasks.get(taskId), saveTask: save });
 
   function save<T extends AssistantTaskView>(task: T): T {
     tasks.set(task.id, task);
@@ -85,6 +89,10 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         return;
       case "Failed":
         if (task.status === "Working") await end(task, { status: "Failed", failure: report.reason });
+        return;
+      case "ActionProposed":
+      case "OrderSuggested":
+        await approvals.propose(task, report);
         return;
     }
   }
@@ -125,5 +133,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     task(taskId: string): AssistantTaskView | undefined {
       return tasks.get(taskId);
     },
+    /** The owner's decision on an action the Assistant proposed or an Order it suggested. */
+    resolve: approvals.resolve,
   };
 }
