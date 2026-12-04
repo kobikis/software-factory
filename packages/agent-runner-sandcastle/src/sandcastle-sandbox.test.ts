@@ -74,6 +74,24 @@ describe("sandcastleSandbox", () => {
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Bash(git push:*)", "Bash(gh pr merge:*)"]));
   });
 
+  it("forbids a read-only Run to edit files or commit, on top of what every Run is forbidden", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ readOnly: true }));
+    await sandbox.invoke(invocation());
+
+    const deny = (index: number) => {
+      const command = calls[index]!.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true });
+      return (JSON.parse(/'--settings' '([^']*)'/.exec(command.command)![1]!) as { permissions: { deny: string[] } }).permissions.deny;
+    };
+    expect(deny(0)).toEqual(
+      expect.arrayContaining(["Bash(git push:*)", "Edit", "Write", "NotebookEdit", "Bash(git commit:*)", "Bash(git merge:*)"]),
+    );
+    expect(deny(1)).not.toContain("Edit");
+    expect(deny(1)).not.toContain("Bash(git commit:*)");
+  });
+
   it("builds a Claude Code command with the model, the reply protocol and the prompt on stdin", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });

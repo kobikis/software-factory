@@ -24,8 +24,8 @@ export function RunDrillDown({ order }: { order: OrderView }) {
       )}
       {ticketGroups.map(({ ticket, runs }) => (
         <RunGroup key={ticket.id} label={`Ticket #${ticket.id}: ${ticket.title}`}>
-          {runs.map((run) => (
-            <RunItem key={run.id} run={run} name={`Attempt ${run.attempt ?? 1}`} />
+          {runs.map((run, index) => (
+            <RunItem key={run.id} run={run} name={ticketRunName(run, runs.slice(0, index))} />
           ))}
         </RunGroup>
       ))}
@@ -44,6 +44,17 @@ function RunGroup({ label, children }: { label: string; children: React.ReactNod
   );
 }
 
+/**
+ * "Attempt 2" for an attempt's first Implementer Run, "Attempt 2, pass 2" for
+ * a later pass after its Reviewers' findings, "Attempt 2, backend review" for a Reviewer.
+ */
+function ticketRunName(run: RunView, earlier: readonly RunView[]): string {
+  const attempt = `Attempt ${run.attempt ?? 1}`;
+  if (run.reviewer) return `${attempt}, ${run.role} review`;
+  const pass = earlier.filter((candidate) => !candidate.reviewer && (candidate.attempt ?? 1) === (run.attempt ?? 1)).length + 1;
+  return pass === 1 ? attempt : `${attempt}, pass ${pass}`;
+}
+
 function RunItem({ run, name }: { run: RunView; name: string }) {
   const activity = run.activity ?? [];
   return (
@@ -55,6 +66,11 @@ function RunItem({ run, name }: { run: RunView; name: string }) {
           {run.status}
         </span>
       </span>
+      {run.verdict && (
+        <p className="status" data-testid="run-verdict">
+          {run.verdict === "Passed" ? "Passed review" : "Requested changes"}
+        </p>
+      )}
       {run.failure && <p className="run-failure">{run.failure}</p>}
       {activity.length === 0 ? (
         <p className="status">No activity reported.</p>

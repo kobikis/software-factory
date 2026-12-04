@@ -36,6 +36,12 @@ export interface RunRequest {
    * stop the agent there itself, since Cost is often only reported per turn.
    */
   readonly budgetUsd?: number;
+  /**
+   * A read-only Run, such as a Reviewer's, may read the Target Repo but not
+   * change it: the runner forbids editing and committing, and fails the Run
+   * if it commits anyway.
+   */
+  readonly readOnly?: boolean;
 }
 
 export interface RunHandle {

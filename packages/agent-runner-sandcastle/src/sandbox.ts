@@ -22,6 +22,8 @@ export interface SandboxInvocation {
   readonly appendSystemPrompt: string;
   /** Claude Code stops the turn once its estimate reaches this many dollars (`--max-budget-usd`). */
   readonly maxBudgetUsd?: number;
+  /** The agent may read the clone but not edit it or commit, e.g. a Reviewer. */
+  readonly readOnly?: boolean;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
