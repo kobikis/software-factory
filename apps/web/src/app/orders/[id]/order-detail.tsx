@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
+import { RunDrillDown } from "./run-drill-down";
 import { TicketGraph } from "./ticket-graph";
 
 const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
@@ -51,6 +52,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         </>
       )}
       {order.tickets.length > 0 && <TicketGraph tickets={order.tickets} />}
+      <RunDrillDown order={order} />
       {order.dossier && (
         <p>
           The Order&apos;s record in the Brain: <Link href={`/brain/${order.dossier}`}>Dossier</Link>

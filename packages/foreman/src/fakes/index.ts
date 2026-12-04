@@ -320,8 +320,8 @@ export interface CannedAgentRunnerOptions {
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. A Ticket Run whose Ticket has a canned Question asks it at
- * once; every Ticket Run finishes `ticketRunMs` after it starts or is resumed.
+ * canned Tickets. Every Ticket Run reports one activity at once. A Ticket Run
+ * whose Ticket has a canned Question then asks it; every Ticket Run finishes `ticketRunMs` after it starts or is resumed.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
@@ -342,6 +342,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     const { runId } = handle;
     if (request.ticketId !== undefined) {
       const work = `Canned work on Ticket #${request.ticketId}.`;
+      this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${request.ticketId}.` }));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
       if (title === undefined) {
         this.#later(runId, () => this.finish(runId, work), this.#ticketRunMs);

@@ -6,7 +6,11 @@ import { useState, type FormEvent } from "react";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
 
-const KIND_LABELS: Record<InboxItem["kind"], string> = { SpecGate: "Spec Gate", Question: "Question" };
+const KIND_LABELS: Record<InboxItem["kind"], string> = {
+  SpecGate: "Spec Gate",
+  Question: "Question",
+  FailedTicket: "Failed Ticket",
+};
 
 /** Everything waiting on the owner, oldest first, each with what they can do about it. */
 export function InboxList() {
@@ -43,7 +47,13 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
       </span>
       <strong>{item.title}</strong>
       <Detail item={item} />
-      {item.kind === "Question" ? <QuestionAnswer itemId={item.id} /> : <Decision itemId={item.id} />}
+      {item.kind === "Question" ? (
+        <QuestionAnswer itemId={item.id} />
+      ) : item.kind === "FailedTicket" ? (
+        <RetryOrTakeOver itemId={item.id} />
+      ) : (
+        <Decision itemId={item.id} />
+      )}
     </li>
   );
 }
@@ -73,7 +83,45 @@ function Detail({ item }: { item: InboxItem }) {
           </ol>
         </div>
       );
+    case "FailedTicket":
+      return (
+        <ol className="attempts" aria-label="Failed attempts">
+          {item.attempts.map(({ runId, attempt, reason }) => (
+            <li key={runId}>
+              <strong>Attempt {attempt}:</strong> {reason}
+            </li>
+          ))}
+        </ol>
+      );
   }
+}
+
+/** Retries a Ticket that failed every attempt, or leaves it to the owner. The item leaves the list when the Foreman says it is resolved. */
+function RetryOrTakeOver({ itemId }: { itemId: string }) {
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function decide(decision: "approve" | "reject") {
+    setSending(true);
+    setError(null);
+    const result = await sendCommand({ type: "ResolveInboxItem", itemId, decision, from: "ui" });
+    if (!result.ok) setError(result.error);
+    setSending(false);
+  }
+
+  return (
+    <div className="decision">
+      <div className="abandon">
+        <button type="button" onClick={() => decide("approve")} disabled={sending}>
+          Retry
+        </button>
+        <button type="button" className="secondary" onClick={() => decide("reject")} disabled={sending}>
+          Take over
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
 }
 
 /** Answers an agent's Question, which resumes its Run. The item leaves the list when the Foreman says it is answered. */
