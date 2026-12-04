@@ -133,6 +133,21 @@ describe("the Supervisor's assessments", () => {
     expect(observation.activity).toContain("tool Bash npm test");
   });
 
+  it("show the Run's latest finish check as test evidence", async () => {
+    const { ports } = await building();
+    await ports.agentRunner.progress("run-4", {
+      kind: "finishCheck",
+      check: { outcome: "failed", command: "npm test", output: "1 failed", continuation: 1 },
+    });
+
+    await ports.clock.advance(EVERY);
+
+    const observation = JSON.parse(ports.supervisor.requests[0]!.observation) as Observation;
+    expect(observation.finishCheck).toContain("Finish check failed: the repo's tests (`npm test`) still fail.");
+    expect(observation.finishCheck).toContain("1 failed");
+    expect(observation.activity).toContain("finish check failed");
+  });
+
   it("record missing evidence as unknown, in what was left out", async () => {
     const { ports } = await building();
     await ports.clock.advance(EVERY);

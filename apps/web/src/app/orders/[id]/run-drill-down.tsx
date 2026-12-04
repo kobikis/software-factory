@@ -1,4 +1,4 @@
-import type { OrderView, RunActivityEntry, RunView } from "@software-factory/foreman";
+import type { FinishCheck, OrderView, RunActivityEntry, RunView } from "@software-factory/foreman";
 
 /**
  * Every Run the Order started, grouped by what it worked on: the PM's Runs,
@@ -77,6 +77,7 @@ function RunItem({ run, name }: { run: RunView; name: string }) {
         ) : (
           <p className="run-failure">{run.failure}</p>
         ))}
+      {run.finishCheck && <FinishCheckResult check={run.finishCheck} />}
       {activity.length === 0 ? (
         <p className="status">No activity reported.</p>
       ) : (
@@ -104,5 +105,39 @@ function describe(entry: RunActivityEntry): string {
       return entry.text;
     case "toolCall":
       return `${entry.name} ${entry.args}`.trimEnd();
+    case "finishCheck":
+      return finishCheckText(entry.check);
   }
+}
+
+/** One line on a finish check: the Target Repo's tests when the Implementer said it was done. */
+function finishCheckText(check: FinishCheck): string {
+  const command = check.command === undefined ? "" : ` (${check.command})`;
+  switch (check.outcome) {
+    case "passed":
+      return `Finish check passed: the tests pass${command}.`;
+    case "skipped":
+      return `Finish check skipped: ${check.reason ?? "no test command."}`;
+    case "failed": {
+      const how = check.timedOut === true ? "ran past their time limit" : "fail";
+      const next =
+        check.continuation === undefined ? "The tests are still failing." : `The agent keeps working (continuation ${check.continuation} of 2).`;
+      return `Finish check failed: the tests ${how}${command}. ${next}`;
+    }
+  }
+}
+
+/** The Run's latest finish check, with the tail of a failing run's output. */
+function FinishCheckResult({ check }: { check: FinishCheck }) {
+  return (
+    <div className={`finish-check finish-check-${check.outcome}`} data-testid="run-finish-check">
+      <p className="status">{finishCheckText(check)}</p>
+      {check.output && (
+        <details>
+          <summary>Test output (the end)</summary>
+          <pre>{check.output}</pre>
+        </details>
+      )}
+    </div>
+  );
 }

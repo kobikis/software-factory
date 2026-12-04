@@ -1,5 +1,5 @@
 import type { OrderCost } from "./costs.ts";
-import type { Cost, RunActivity } from "./ports/agent-runner.ts";
+import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
@@ -297,6 +297,8 @@ export interface RunView {
   readonly startedAt?: string;
   /** What the Supervisor made of the Run while it worked, once it assessed it. */
   readonly supervision?: RunSupervision;
+  /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
+  readonly finishCheck?: FinishCheck;
 }
 
 /**

@@ -78,7 +78,9 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   const skeletonRuns = page.getByRole("list", { name: /^Runs for Ticket #\d+: Walking skeleton$/ });
   const attempt = skeletonRuns.getByRole("listitem", { name: "Attempt 1", exact: true });
   await expect(attempt.getByTestId("run-status")).toHaveText("Finished");
-  await attempt.getByText(/^Activity \(1/).click();
+  // Its finish check ran the repo's tests before it could finish.
+  await expect(attempt.getByTestId("run-finish-check")).toHaveText("Finish check passed: the tests pass (npm ci && npm test).");
+  await attempt.getByText(/^Activity \(2/).click();
   await expect(attempt.getByRole("list", { name: "Attempt 1 activity" })).toContainText(/Working on Ticket #\d+\./);
   // Its Reviewers' Runs are listed with it, each with its verdict.
   await expect(skeletonRuns.getByRole("listitem", { name: /^Attempt 1, \w+ review$/ }).first().getByTestId("run-verdict")).toHaveText(

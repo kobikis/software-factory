@@ -157,6 +157,23 @@ describe("sandcastleSandbox", () => {
     expect(calls[1]!.agent.env ?? {}).toEqual({});
   });
 
+  it("hands the finish-check hook an Implementer's test command and time limit, and asks Claude Code for hook events", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ finishCheck: { command: "npm ci && npm test", timeoutSeconds: 720 } }));
+    await sandbox.invoke(invocation());
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "npm ci && npm test",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "720",
+    });
+    expect(calls[1]!.agent.env ?? {}).toEqual({});
+    for (const call of calls) {
+      expect(call.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true }).command).toContain("'--include-hook-events'");
+    }
+  });
+
   it("forbids the agent to push or merge, so no Run can reach main", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });

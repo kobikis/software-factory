@@ -45,8 +45,12 @@ The one-time preparation that makes a repo a Target Repo. It is approved by the 
 _Avoid_: Setup, init, bootstrap
 
 **Run Recipe**:
-A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it. It is produced during Onboarding.
+A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests. It is produced during Onboarding.
 _Avoid_: Start script, dev setup
+
+**Finish check**:
+The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done. While they fail, the agent keeps working, up to twice per turn; then the attempt fails.
+_Avoid_: Completion gate, pre-commit check
 
 **Integration Branch**:
 The single branch where all of an Order's Ticket Runs land. The merge Gate approves it into main as one change.

@@ -1,3 +1,5 @@
+import type { FinishCheckRequest } from "@software-factory/foreman";
+
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
  * runner and Sandcastle. The real one is `sandcastleSandbox`; tests stand in a
@@ -44,6 +46,11 @@ export interface SandboxInvocation {
   /** Globs of the only files the agent's commits may change; the sandbox then reports `changedFiles`. */
   readonly editablePaths?: readonly string[];
   /**
+   * An Implementer's finish check: the test command and time limit the
+   * sandbox image's Stop hook runs before the agent may finish. None: no check.
+   */
+  readonly finishCheck?: FinishCheckRequest;
+  /**
    * The host folder where the agent keeps evidence files, e.g. a Verifier's
    * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.
    */
@@ -70,4 +77,12 @@ export interface SandboxResult {
   readonly changedFiles?: readonly string[];
   /** The captured Claude Code session, if Sandcastle reported it. */
   readonly sessionId?: string;
+}
+
+/**
+ * The sandbox refused to start the invocation for a reason a retry can't fix,
+ * e.g. an unsafe Target Repo clone. The runner fails the Run without a retry.
+ */
+export class SandboxRefused extends Error {
+  override readonly name = "SandboxRefused";
 }

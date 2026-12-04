@@ -1,5 +1,6 @@
 import type { ForemanContext } from "./context.ts";
 import { addCost, NO_COST } from "./costs.ts";
+import { describeFinishCheck } from "./finish-checks.ts";
 import { withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
 import type { OrderView, RunActivityEntry, RunSupervision, RunView, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 import type { AssessmentReply, AssessmentRequest, Cost, ForemanPorts, RunEvent, Ticket, Timer, WorkInProgress } from "./ports/index.ts";
@@ -59,6 +60,8 @@ export interface Observation {
   readonly activity?: string;
   readonly outputTail?: string;
   readonly testOutput?: string;
+  /** The Run's latest finish check: the Target Repo's own tests, run when the agent said it was done. */
+  readonly finishCheck?: string;
   readonly diff?: string;
   readonly changedFiles?: readonly string[];
   /** The Target Repo's root agent instructions, as evidence. */
@@ -67,14 +70,23 @@ export interface Observation {
   readonly omitted: readonly string[];
 }
 
-type OptionalField = "history" | "activity" | "outputTail" | "testOutput" | "diff" | "changedFiles" | "repoInstructions";
+type OptionalField = "history" | "activity" | "outputTail" | "testOutput" | "finishCheck" | "diff" | "changedFiles" | "repoInstructions";
 
 /** Long text fields, trimmed in this order, keeping their start and end. */
-const TRANSCRIPTS = ["activity", "outputTail", "testOutput", "diff"] as const;
+const TRANSCRIPTS = ["activity", "outputTail", "testOutput", "finishCheck", "diff"] as const;
 /** Each pass trims every transcript down to the next of these lengths (characters). */
 const TRANSCRIPT_CAPS = [8000, 4000, 2000, 1000, 400, 120];
 /** Optional fields, left out in this order once trimming isn't enough. */
-const DROP_ORDER: readonly OptionalField[] = ["diff", "testOutput", "outputTail", "activity", "changedFiles", "repoInstructions", "history"];
+const DROP_ORDER: readonly OptionalField[] = [
+  "diff",
+  "testOutput",
+  "outputTail",
+  "activity",
+  "finishCheck",
+  "changedFiles",
+  "repoInstructions",
+  "history",
+];
 
 export function observationBytes(observation: Observation): number {
   return Buffer.byteLength(JSON.stringify(observation), "utf8");
@@ -186,6 +198,7 @@ export interface ObservationInputs {
 function activityLine(entry: RunActivityEntry, verifier: boolean): string {
   const time = entry.at.slice(11, 19);
   if (entry.kind === "toolCall") return verifier ? `${time} tool ${entry.name}` : `${time} tool ${entry.name} ${entry.args}`.trimEnd();
+  if (entry.kind === "finishCheck") return `${time} finish check ${entry.check.outcome}`;
   return `${time} said ${entry.text}`;
 }
 
@@ -232,11 +245,15 @@ export function observe(inputs: ObservationInputs): Observation {
   const activity = (run.activity ?? []).map((entry) => clean(activityLine(entry, verifier))).join("\n");
   const history = historyOf(run.supervision).map(clean);
   const files = verifier ? undefined : work.changedFiles?.map(clean);
+  // The latest finish check: reported as activity while the Run works, kept on the Run once a turn ends.
+  const latestCheck = [...(run.activity ?? [])].reverse().find((entry) => entry.kind === "finishCheck");
+  const check = latestCheck?.kind === "finishCheck" ? latestCheck.check : run.finishCheck;
   const fields: Partial<Record<OptionalField, unknown>> = {
     ...(history.length > 0 && { history }),
     ...(activity !== "" && { activity }),
     ...(!verifier && work.outputTail !== undefined && { outputTail: clean(work.outputTail) }),
     ...(!verifier && work.testOutput !== undefined && { testOutput: clean(work.testOutput) }),
+    ...(!verifier && check !== undefined && { finishCheck: clean(describeFinishCheck(check)) }),
     ...(!verifier && work.diff !== undefined && { diff: clean(work.diff) }),
     ...(files !== undefined && { changedFiles: files }),
     ...(inputs.repoInstructions && { repoInstructions: { path: inputs.repoInstructions.path, text: clean(inputs.repoInstructions.text) } }),

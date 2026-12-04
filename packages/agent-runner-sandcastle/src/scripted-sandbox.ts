@@ -97,6 +97,22 @@ export const line = {
       session_id: sessionId,
     };
   },
+  /** A Stop hook's `hook_response` (with `--include-hook-events`): what the hook wrote to stdout and stderr. */
+  stopHook(stderr: string, stdout = "", hookEvent = "Stop") {
+    return {
+      type: "system",
+      subtype: "hook_response",
+      hook_id: "hook-1",
+      hook_name: hookEvent,
+      hook_event: hookEvent,
+      output: stdout,
+      stdout,
+      stderr,
+      exit_code: 0,
+      outcome: "success",
+      session_id: "session-1",
+    };
+  },
   rateLimit(status: "allowed" | "allowed_warning" | "rejected", resetsAt: number) {
     return { type: "rate_limit_event", rate_limit_info: { status, resetsAt }, session_id: "session-1" };
   },

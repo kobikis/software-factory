@@ -102,6 +102,13 @@ export interface RunRequest {
    */
   readonly editablePaths?: readonly string[];
   /**
+   * An Implementer Run's finish check: the Target Repo's test command, from
+   * the Run Recipe on its default branch, which the sandbox's Stop hook runs
+   * before the agent may finish. Other Runs, and repos without a Test
+   * section, have none.
+   */
+  readonly finishCheck?: FinishCheckRequest;
+  /**
    * Environment variables for this Run's agent process only, by name: the dev
    * and test values of the Run Recipe's Required secrets. A runner passes them
    * to the sandbox at run time and never logs, persists or bakes them into an
@@ -148,7 +155,38 @@ export interface Cost {
 /** Something a working agent did, for a Run's activity stream. */
 export type RunActivity =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "toolCall"; readonly name: string; readonly args: string };
+  | { readonly kind: "toolCall"; readonly name: string; readonly args: string }
+  | { readonly kind: "finishCheck"; readonly check: FinishCheck };
+
+/**
+ * One finish check of an Implementer's turn: the Target Repo's tests, run in
+ * the sandbox when the agent says it's done. Or why there was none.
+ */
+export interface FinishCheck {
+  readonly outcome: "passed" | "failed" | "skipped";
+  /** The test command that ran. */
+  readonly command?: string;
+  /** The bounded tail of a failing run's output. */
+  readonly output?: string;
+  /** The tests ran past their time limit (in seconds), which counts as failing. */
+  readonly timedOut?: boolean;
+  readonly timeLimitSeconds?: number;
+  /**
+   * Set when the failing check blocked the agent from finishing: it keeps
+   * working, on this continuation (1 or 2). A check without one is the turn's last.
+   */
+  readonly continuation?: number;
+  /** Why a check was skipped. */
+  readonly reason?: string;
+}
+
+/** How an Implementer Run's finish check runs its Target Repo's tests, from the Run Recipe's Test section. */
+export interface FinishCheckRequest {
+  /** A shell command, run from the repo's root inside the sandbox. */
+  readonly command: string;
+  /** Past this, the tests count as failing. */
+  readonly timeoutSeconds: number;
+}
 
 /** The owner's Claude plan refused more work until it resets. */
 export interface PlanLimit {
@@ -196,6 +234,8 @@ export type RunEvent =
       readonly reason: string;
       /** Set when the Run failed because the owner's plan hit its usage limit. */
       readonly planLimit?: PlanLimit;
+      /** `false` when a retry can't fix the failure, e.g. an unsafe Target Repo clone: the owner decides. */
+      readonly retry?: false;
     }
   | {
       /** The agent did something. It changes nothing about the Run; it feeds the Run's activity stream. */

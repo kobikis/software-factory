@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { requiredSecrets } from "./run-recipe.ts";
+import { requiredSecrets, testCommand } from "./run-recipe.ts";
 
 const RECIPE = [
   "# Run Recipe",
@@ -42,5 +42,27 @@ describe("a Run Recipe's Required secrets", () => {
   it("are none when the section says None, or when there is no such section", () => {
     expect(requiredSecrets("## Required secrets\n\nNone.\n")).toEqual([]);
     expect(requiredSecrets("# Run Recipe\n\n## Boot\n\n- `npm start`\n")).toEqual([]);
+  });
+});
+
+describe("a Run Recipe's Test section", () => {
+  it("is the command in its first code block, with a 10-minute time limit by default", () => {
+    const recipe = ["## Boot", "", "`npm run dev`", "", "## Test", "", "Runs every unit test:", "", "```sh", "npm ci && npm test", "```", "", "## Health check", "", "`curl -f localhost:3000`"].join("\n");
+
+    expect(testCommand(recipe)).toEqual({ command: "npm ci && npm test", timeoutSeconds: 600 });
+  });
+
+  it("can be an inline command, with its own time limit in minutes or seconds", () => {
+    expect(testCommand("## Test\n\n- `make test`\n- Time limit: 12 minutes")).toEqual({ command: "make test", timeoutSeconds: 720 });
+    expect(testCommand("## Test\n\n`pytest -q`\n\nTime limit: 90 seconds")).toEqual({ command: "pytest -q", timeoutSeconds: 90 });
+  });
+
+  it("keeps a time limit under the 20-minute stall, at 15 minutes at most", () => {
+    expect(testCommand("## Test\n\n`npm test`\n\nTime limit: 45 minutes")?.timeoutSeconds).toBe(900);
+  });
+
+  it("is missing when the recipe has no Test section, or the section says None", () => {
+    expect(testCommand("## Boot\n\n`npm start`")).toBeUndefined();
+    expect(testCommand("## Test\n\nNone.\n\n## Boot\n\n`npm start`")).toBeUndefined();
   });
 });

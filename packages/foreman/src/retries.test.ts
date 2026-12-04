@@ -53,6 +53,21 @@ describe("a failed Ticket Run", () => {
   });
 });
 
+describe("a Ticket Run the runner fails without a retry", () => {
+  it("goes straight to the owner: Failed, ready-for-human and in the Inbox, with no new attempt", async () => {
+    const { foreman, ports, ticket } = await orderBuilding();
+    const runs = ports.agentRunner.runs.length;
+
+    await ports.agentRunner.failWithoutRetry(ticket().runId!, "The Target Repo's clone has .sandcastle/.env.");
+    await ports.clock.advance(60 * MINUTE);
+
+    expect(ports.agentRunner.runs).toHaveLength(runs);
+    expect(ticket()).toMatchObject({ state: "Failed", failures: 1 });
+    expect((await ports.tracker.getTicket(ticket().id))?.labels).toContain("ready-for-human");
+    expect(foreman.inbox().map((item) => item.kind)).toContain("FailedTicket");
+  });
+});
+
 /** Fails the Ticket's current Run, then waits out the backoff so its next attempt starts. */
 async function failAndRetry(context: Awaited<ReturnType<typeof orderBuilding>>, reason: string, backoffMs: number) {
   await context.ports.agentRunner.fail(context.ticket().runId!, reason);

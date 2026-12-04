@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -12,8 +12,8 @@ import {
   type SandboxProvider,
 } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
-import { EVIDENCE_DIR_VAR } from "@software-factory/foreman";
-import type { BranchWork, Sandbox, SandboxInvocation } from "./sandbox.ts";
+import { EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR } from "@software-factory/foreman";
+import { SandboxRefused, type BranchWork, type Sandbox, type SandboxInvocation } from "./sandbox.ts";
 
 export interface SandcastleSandboxOptions {
   /** The host clone of a Target Repo (`owner/name`). Sandcastle makes each Run's worktree from it. */
@@ -134,6 +134,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   return {
     async invoke(invocation) {
       const cwd = await options.repoDir(invocation.targetRepo);
+      await refuseSandcastleEnvFile(cwd);
       // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash.
       const secrets = { ...invocation.env, ...options.agentEnv };
       const secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
@@ -150,7 +151,14 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   };
 
   async function turn(invocation: SandboxInvocation, cwd: string, secretsFolder: string | undefined) {
-    const env = { ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }) };
+    const env = {
+      ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
+      // Not secret: the image's finish-check Stop hook reads the Implementer's test command from Claude Code's environment.
+      ...(invocation.finishCheck !== undefined && {
+        [FINISH_CHECK_COMMAND_VAR]: invocation.finishCheck.command,
+        [FINISH_CHECK_TIMEOUT_VAR]: String(invocation.finishCheck.timeoutSeconds),
+      }),
+    };
     const mounts = [
       ...(invocation.evidenceDir !== undefined ? [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }] : []),
       ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
@@ -171,6 +179,8 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       extraArgs: [
         "--append-system-prompt",
         invocation.appendSystemPrompt,
+        // The finish-check hook's reports reach the runner as `hook_response` lines in the stream.
+        "--include-hook-events",
         ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl, options.brainMcpToken)]),
         ...(options.extraArgs ?? []),
       ],
@@ -217,6 +227,31 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(changedFiles !== undefined && { changedFiles }),
     };
   }
+}
+
+/**
+ * Sandcastle 0.18.0 reads `<clone>/.sandcastle/.env` on every `run()` and fills
+ * each key listed there with an empty value from the host's environment, which
+ * here is the factory's own (its OAuth token, GitHub and Slack tokens), then
+ * passes the result into the sandbox. So a Target Repo, or anything else that
+ * puts that file in the clone, could pull the factory's secrets into a Run.
+ * The factory passes a Run's secrets itself (ADR-0007), so the Run is refused
+ * while the file exists, whatever it is. Its contents are never read.
+ */
+async function refuseSandcastleEnvFile(cwd: string): Promise<void> {
+  const path = join(cwd, ".sandcastle", ".env");
+  try {
+    await lstat(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return;
+    throw new SandboxRefused(`The factory could not check that ${path} is absent (${code ?? "unknown error"}), so the Run was not started.`);
+  }
+  throw new SandboxRefused(
+    `The Target Repo's clone has ${path}, so the Run was not started: Sandcastle would fill its empty keys from the factory's own environment and pass them into the sandbox. ` +
+      "The factory passes a Run's secrets itself, from the Run Recipe's Required secrets and the secret store, never through .sandcastle/.env. " +
+      "Remove the file from the clone (and from the repo, if it is committed), then retry the Ticket.",
+  );
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;

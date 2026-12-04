@@ -1,5 +1,12 @@
 import { readFile } from "node:fs/promises";
-import { SANDBOX_DOCKERFILE, SKILLS_PLUGIN } from "@software-factory/foreman";
+import {
+  FINISH_CHECK_HOOK,
+  FINISH_CHECK_HOOK_PATH,
+  FINISH_CHECK_SETTINGS,
+  FINISH_CHECK_SETTINGS_PATH,
+  SANDBOX_DOCKERFILE,
+  SKILLS_PLUGIN,
+} from "@software-factory/foreman";
 import { describe, expect, it } from "vitest";
 
 const DOCKERFILE = new URL("../sandbox/Dockerfile", import.meta.url);
@@ -30,5 +37,29 @@ describe("the factory's sandbox image", () => {
     expect(user).toBeGreaterThan(-1);
     expect(claude).toBeGreaterThan(user);
     expect(plugin).toBeGreaterThan(claude);
+  });
+
+  it("bakes in the finish-check Stop hook as root, in managed settings a Target Repo's own settings can't disable", () => {
+    const lines = SANDBOX_DOCKERFILE.split("\n");
+    const user = lines.findIndex((line) => line.startsWith("USER "));
+    /** The body of the `COPY <<NAME path` heredoc that writes `path`, and the line it starts on. */
+    const heredoc = (path: string) => {
+      const start = lines.findIndex((line) => new RegExp(`^COPY .*<<'?(\\w+)'? ${path}$`).test(line));
+      const delimiter = /<<'?(\w+)'?/.exec(lines[start] ?? "")?.[1];
+      const end = lines.findIndex((line, index) => index > start && line === delimiter);
+      return { start, body: `${lines.slice(start + 1, end).join("\n")}\n` };
+    };
+
+    const hook = heredoc(FINISH_CHECK_HOOK_PATH);
+    const settings = heredoc(FINISH_CHECK_SETTINGS_PATH);
+
+    expect(SANDBOX_DOCKERFILE.split("\n")[0]).toBe("# syntax=docker/dockerfile:1");
+    expect(hook.body).toBe(FINISH_CHECK_HOOK);
+    expect(settings.body).toBe(FINISH_CHECK_SETTINGS);
+    expect(FINISH_CHECK_SETTINGS_PATH).toBe("/etc/claude-code/managed-settings.json");
+    expect(hook.start).toBeGreaterThan(-1);
+    expect(hook.start).toBeLessThan(user);
+    expect(settings.start).toBeGreaterThan(-1);
+    expect(settings.start).toBeLessThan(user);
   });
 });

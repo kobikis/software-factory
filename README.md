@@ -135,6 +135,8 @@ The default agent runner is a canned PM. Set `FACTORY_AGENT_RUNNER=sandcastle` t
 - **Brain.** Every Claude Code invocation gets the Brain's MCP server (`--mcp-config`), so agents can call `search_brain` and `read_brain_page`. The system prompt tells agents they can't write the Brain and how to propose a change: one `<brain-proposal>` JSON block per change in the turn's final message. The runner reports each block to the Foreman, which checks it. Docker Desktop forwards `host.docker.internal` to the Mac's loopback, where the UI listens. If the UI listens elsewhere (for example `FACTORY_BIND=tailscale`), set `FACTORY_BRAIN_MCP_URL`.
 - **Workspace.** Each Target Repo is cloned once with `gh repo clone` into `FACTORY_REPOS_DIR/<owner>/<name>`. Each Run works on its own branch, `factory/order-<id>/<role>-<run>`. A Ticket's Runs share `factory/order-<id>/ticket-<n>`. A read-only Run (a Reviewer) works on its own throwaway branch `factory/order-<id>/ticket-<n>-review-<role>-<run>`, cut from the Ticket's branch, and is also denied Edit, Write, NotebookEdit and git commands that make or move commits; if it commits anyway, the runner fails the Run. Sandcastle creates the worktree, so your own checkouts are never touched. A Ticket Run's branch starts from the Order's Integration Branch, which the Foreman creates in the same clone and merges each finished Ticket Run into (after fetching the default branch from `origin`). Agents are denied `git push` and `gh pr merge` through Claude Code's `permissions.deny`, so no Run can push to main.
 - **Reports.** A Run reports activity (`RunProgressed`), commits and branch (on `RunFinished`), and Cost (`RunCostUpdated`). Cost is the tokens and Claude Code's cost estimate from its final `result` line. A resumed session reports cumulative totals, so the runner records only the difference. A Run's latest Cost appears on its `RunView`. Each turn runs with `--max-budget-usd` set to what is left of the Run's budget (`RunRequest.budgetUsd`), and a turn stopped there fails the Run with "It reached its per-Run budget". The Run's model is `RunRequest.model`. A usage-limit failure (a rejected `rate_limit_event`, or "You've hit your … limit") comes with `planLimit` on `RunFailed`, which includes the reset time when Claude Code gives one. A turn with no output for 20 minutes fails.
+- **No `.sandcastle/.env`.** Sandcastle 0.18.0 reads `<clone>/.sandcastle/.env` on every `run()`, fills each key listed there with an empty value (`KEY=`) from the host's environment, and passes the result into the sandbox. The host's environment is the factory's own, with `CLAUDE_CODE_OAUTH_TOKEN`, `FACTORY_OWNER_TOKEN`, Slack and GitHub tokens. So before every agent turn (a Run's start, every resumed turn, and Verifier, Onboarding and Reviewer Runs alike), the runner checks the Target Repo's clone. If `.sandcastle/.env` exists, whether it is a file, a symlink or anything else, the Run fails without being retried, and its reason names the file. The runner never reads or logs the file's contents. Remove the file from the clone (and from the repo, if it is committed), then retry. Secrets reach a Run only the factory's way: the Run Recipe's Required secrets from the secret store, plus the OAuth token, in the read-only `/run/factory-env/env` file (see "Secrets per Run"). Don't follow `sandcastle init`'s advice to put a `GH_TOKEN` in `.sandcastle/.env`, and don't create `.sandcastle/.env.example`.
+- **What else reaches the sandbox.** Checked in Sandcastle 0.18.0: the container's environment is only `docker run -e K=V` built from that `.env` result, the sandbox provider's `env` and the agent provider's `env`. The runner passes no sandbox `env`, and the agent `env` holds only `EVIDENCE_DIR` for a Verifier. Claude Code's `env` defaults to empty, not to the host's. `docker exec` adds no `-e` flags, and every `-e` carries its value, so Docker never copies a variable from the host. Sandcastle's host-side `git` and `docker` commands inherit the factory's environment, but they run on the host, not in the sandbox. Sandcastle's `noSandbox()` provider would pass the whole host environment, so the runner only uses Docker. The check happens just before Sandcastle runs, so a file created between the check and Sandcastle reading it would still be read. That only matters if something on the host writes to the factory's clones while a turn starts.
 
 Settings (in the env file):
 
@@ -169,7 +171,7 @@ SF_VERIFIER_E2E=1 FACTORY_SANDBOX_IMAGE=sandcastle:factory CLAUDE_CODE_OAUTH_TOK
 An Order on a repo that isn't onboarded yet waits in the Onboarding phase. A repo counts as onboarded when either:
 
 - its Brain page (`repos/<owner>/<name>.md`) has an `## Onboarding` section, which the Foreman writes when an Onboarding is approved, or
-- its default branch already has all four Onboarding files (a repo onboarded by hand): `docs/agents/issue-tracker.md` (the skills config), `.sandcastle/Dockerfile` (the sandbox image definition), `docs/agents/agent-map.md` and `docs/agents/run-recipe.md` (the Run Recipe: Boot, Seed, Health check, Required secrets).
+- its default branch already has all four Onboarding files (a repo onboarded by hand): `docs/agents/issue-tracker.md` (the skills config), `.sandcastle/Dockerfile` (the sandbox image definition), `docs/agents/agent-map.md` and `docs/agents/run-recipe.md` (the Run Recipe: Boot, Seed, Health check, Required secrets and Test).
 
 Otherwise one `devops` Run starts with `/mattpocock-skills:setup-matt-pocock-skills`, with the answers given up front (GitHub Issues, default triage labels, single-context docs). It also writes the other three files and commits them. The Foreman pushes the Run's branch from the factory's clone (agents never push) and opens one pull request into the default branch. The pull request waits in the Inbox as an Onboarding item on both Surfaces. Approve merges it, records the Onboarding on the repo's Brain page (with links to the files in the repo, not copies), and sends every Order waiting on that repo on to grilling. If GitHub won't merge the pull request, the item stays open and the reason is shown. Reject (with a comment) closes the pull request and starts a fresh Onboarding Run with the comment. If the Run finds nothing to change, the item asks you to confirm the repo as it is, with no pull request. Other Orders on the same repo wait for the Onboarding already in progress. If its Order is abandoned, the oldest waiting Order takes it over. A failed Onboarding Run is not retried: the next new Order on the repo starts a fresh one.
 
@@ -180,9 +182,44 @@ npx sandcastle docker build-image --image-name software-factory-sandbox \
   --dockerfile packages/agent-runner-sandcastle/sandbox/Dockerfile
 ```
 
-Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. Build that image from the repo's own `.sandcastle/Dockerfile` in its clone (`npx sandcastle docker build-image` in `FACTORY_REPOS_DIR/<owner>/<name>`). If Claude Code's init line shows the plugin missing, a skill Run fails straight away with a reason that says to rebuild the image.
+Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. Build that image from the repo's own `.sandcastle/Dockerfile` in its clone (`npx sandcastle docker build-image` in `FACTORY_REPOS_DIR/<owner>/<name>`). Don't run `sandcastle init` in a clone, and ignore its advice to set `GH_TOKEN` in `.sandcastle/.env`: the runner refuses every Run while that file exists (see "Real agent runner"). If Claude Code's init line shows the plugin missing, a skill Run fails straight away with a reason that says to rebuild the image.
 
 The repo host pushes with your host git credentials and uses your `gh` auth. With the canned runner (the default), the repo host is in memory and every repo counts as onboarded. List repos in `FACTORY_FAKE_NEW_REPOS` (comma-separated `owner/name`) to see Onboarding with fakes. The canned Onboarding Run finishes with one commit.
+### Finish check
+
+An Implementer can't declare its Ticket done while the Target Repo's tests fail, so fewer broken branches reach the Reviewers. The idea comes from thruwire/foreman's stop-hook completion check (MIT); no code was taken.
+
+**The Test section.** The Run Recipe (`docs/agents/run-recipe.md`) names the command that runs the repo's tests under `## Test`: the section's first code block (or its first inline code, or its first line), plus an optional `Time limit: <n> minutes` line. The default limit is 10 minutes and the most is 15, so the tests finish before the 20-minute stall. Onboarding writes this section for new repos. For a repo onboarded before, add it yourself:
+
+````md
+## Test
+
+```sh
+npm ci && npm test
+```
+
+Time limit: 12 minutes
+````
+
+The Foreman reads the section from the Target Repo's default branch for every Implementer Run (each later pass after review findings too) and passes it as `RunRequest.finishCheck`. A Ticket's own branch can't change or switch off its check. Reviewer, Verifier, PM and Onboarding Runs are never checked. A repo whose Run Recipe has no Test section skips the check: the Run drill-down and a Ticket comment say so.
+
+**The hook.** The sandbox image (`packages/agent-runner-sandcastle/sandbox/Dockerfile`, and the Onboarding template kept identical to it) installs a Claude Code Stop hook as root: the script at `/opt/factory/finish-check.mjs` and its entry in Claude Code's managed settings, `/etc/claude-code/managed-settings.json`. Hooks in managed settings can't be turned off by a repo's own `.claude/settings.json` (not even with `disableAllHooks`), which user-level settings could be, and the agent user can't edit root's files. The runner passes the test command in Claude Code's environment (`FACTORY_FINISH_CHECK_COMMAND`, `FACTORY_FINISH_CHECK_TIMEOUT_SECONDS`) and runs Claude Code with `--include-hook-events`. When the agent ends its turn with `<promise>COMPLETE</promise>`, the hook runs the tests in the repo:
+
+- Passing tests let the turn end normally.
+- Failing tests block the stop and hand the agent the last 4,000 characters of the output, so it keeps working. A test command past its time limit counts as failing, and the agent is told so.
+- At most 2 such continuations per turn. The hook counts them, starting again whenever Claude Code's `stop_hook_active` is false, and never blocks a continuation it can't count, so it can't loop. If the tests still fail after that, the turn ends and the runner fails the Run with "Tests still failing after 2 continuations" and the output's tail. That is a failed attempt, retried like any other (3 attempts, then a Failed Ticket in the Inbox).
+
+The hook runs entirely inside the sandbox. It needs no access to the host, the UI server or the network beyond the Run's own, sees only the Run's dev secrets, never commits, and keeps its count in a temp folder outside the repo.
+
+**Recording.** Each check (passed, failed with the output's tail, or skipped) is Run activity (`RunProgressed` with a `finishCheck` activity) and the Run's latest `RunView.finishCheck`, shown in the Run drill-down. The turn's last check is commented on the Ticket and included in its Reviewers' prompt.
+
+**Rebuild the sandbox image** after updating the factory, or Runs have no finish check (the runner then sees no reports and the Run finishes unchecked): rebuild the factory's image as in "Onboarding", and each Target Repo's `.sandcastle/Dockerfile` needs the finish-check lines from `SANDBOX_DOCKERFILE` (they need BuildKit's Dockerfile heredocs, hence `# syntax=docker/dockerfile:1` on its first line). The opt-in contract test runs the hook in a built image, with Docker but no tokens:
+
+```sh
+SF_FINISH_CHECK_IMAGE=software-factory-sandbox \
+  npx vitest run packages/agent-runner-sandcastle/src/finish-check.contract.test.ts
+```
+
 ### Cost, caps and Settings
 
 Every Run reports its Cost (tokens and Claude Code's API-equivalent dollar estimate). The Foreman rolls it up onto the Run, its Ticket (all of the Ticket's Runs), its Order (`OrderView.cost`: total and by Role, covering PM, Implementer, Reviewer and Verifier Runs), and the factory's totals for today, this month and all time, split between the factory and the Assistant (`foreman.costs()`; days and months are UTC). Each report emits `CostUpdated`, so the UI updates live. An Assistant Task's Cost counts in the Assistant's column only, and toward the monthly ceiling. Three limits act on the estimate:
