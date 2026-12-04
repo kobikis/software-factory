@@ -15,6 +15,8 @@ import {
   ORIGIN_NAMES,
   rejectionComment,
   rejectionPrompt,
+  changeSizeText,
+  mergeGateChangeSize,
   INBOX_DECISION_LABELS,
   type DecisionItemKind,
   tokenCount,
@@ -334,10 +336,12 @@ function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
 /** The merge Gate as the owner decides it: the PR, its Checks, the Holdout evidence and the Cost. */
 function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
+  const size = mergeGateChangeSize(item);
   return [
     pullRequest.delivered
       ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
       : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+    ...(size ? [`*Change:* ${changeSizeText(size)}`] : []),
     checks.length === 0
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,

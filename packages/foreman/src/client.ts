@@ -36,8 +36,10 @@ export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRu
 export {
   brainChangeDestination,
   changeSize,
+  changeSizeText,
   checksSummary,
   holdoutSummary,
+  mergeGateChangeSize,
   inboxItemSubject,
   newestFirst,
   orderInboxItems,

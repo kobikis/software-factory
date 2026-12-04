@@ -42,6 +42,8 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
   await expect(card.getByRole("link", { name: /^PR #\d+$/ })).toBeVisible();
   await expect(card.getByTestId("checks")).toHaveText("No Checks on this repo.");
   await expect(card.getByTestId("gate-holdout")).toHaveText("3 of 3 Holdout Scenarios passed");
+  // How big the PR is, from the host (GitHub's additions, deletions and changed files).
+  await expect(card.getByTestId("gate-change")).toHaveText(/^\+\d+ −\d+ · \d+ files?$/);
   await expect(card.getByRole("list", { name: "Holdout evidence" }).locator(":scope > li")).toHaveCount(3);
   // The Verifier's evidence files open from the Gate.
   await expect(card.getByTestId("gate-boot")).toContainText("Booted");

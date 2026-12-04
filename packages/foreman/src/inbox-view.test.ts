@@ -3,6 +3,8 @@ import type { Check, InboxItem, OrderView } from "./index.ts";
 import {
   brainChangeDestination,
   changeSize,
+  changeSizeText,
+  mergeGateChangeSize,
   checksSummary,
   holdoutSummary,
   inboxItemSubject,
@@ -85,6 +87,19 @@ describe("the size of a change", () => {
   it("is none for an empty or unknown stat", () => {
     expect(changeSize("")).toBeUndefined();
     expect(changeSize("something else")).toBeUndefined();
+  });
+
+  it("reads as lines added and removed, then files", () => {
+    expect(changeSizeText({ files: 4, insertions: 120, deletions: 14 })).toBe("+120 −14 · 4 files");
+    expect(changeSizeText({ files: 1, insertions: 1, deletions: 0 })).toBe("+1 −0 · 1 file");
+  });
+
+  it("of a merge Gate comes from the host for a pull request, and from the stat for a Delivered branch", () => {
+    const gate = { kind: "MergeGate", pullRequest: { number: "3", url: "https://github.com/o/r/pull/3" } } as InboxItem & { kind: "MergeGate" };
+    expect(mergeGateChangeSize({ ...gate, changeSize: { files: 6, insertions: 120, deletions: 14 } })).toEqual({ files: 6, insertions: 120, deletions: 14 });
+    expect(mergeGateChangeSize(gate)).toBeUndefined();
+    const delivered = { ...gate, pullRequest: { ...gate.pullRequest, delivered: { stat: " a | 1 +\n 1 file changed, 1 insertion(+)" } } } as never;
+    expect(mergeGateChangeSize(delivered)).toEqual({ files: 1, insertions: 1, deletions: 0 });
   });
 });
 

@@ -34,6 +34,12 @@ export interface RepoHost {
    * host's order. A repo without CI has none, which is not the same as pending.
    */
   checks(targetRepo: string, number: string): Promise<readonly Check[]>;
+  /**
+   * How big the pull request is: files changed, lines added and removed (on
+   * GitHub, the PR's `changed_files`, `additions` and `deletions`). None where
+   * the host doesn't say: a Delivered branch's size is in its `stat`.
+   */
+  changeSize(targetRepo: string, number: string): Promise<ChangeSize | undefined>;
   /** Closes an open pull request without merging it, saying why. A Delivered branch is deleted from the owner's folder. */
   closePullRequest(targetRepo: string, number: string, comment: string): Promise<void>;
   /**
@@ -80,6 +86,13 @@ export interface ProposedBranch {
 }
 
 /** A pull request on a Target Repo, or, on a Local repo, the Delivered branch in its place. */
+/** A change's size: how many files it touches, and the lines it adds and removes. */
+export interface ChangeSize {
+  readonly files: number;
+  readonly insertions: number;
+  readonly deletions: number;
+}
+
 export interface RepoPullRequest {
   /** The pull request's number on the host, e.g. "12"; a Delivered branch's name, e.g. `factory/onboarding`. */
   readonly number: string;

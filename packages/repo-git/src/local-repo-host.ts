@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { deliveredBranchFor } from "@software-factory/foreman";
 import type {
+  ChangeSize,
   Check,
   DeliveredBranch,
   LocalRepos,
@@ -256,6 +257,11 @@ export class LocalRepoHost implements RepoHost {
    */
   async checks(_targetRepo: string, _number: string): Promise<readonly Check[]> {
     return [];
+  }
+
+  /** A Delivered branch's size is in its `stat`, which the merge Gate reads; there is no host to ask. */
+  async changeSize(_targetRepo: string, _number: string): Promise<ChangeSize | undefined> {
+    return undefined;
   }
 
   async closePullRequest(targetRepo: string, number: string, _comment: string): Promise<void> {

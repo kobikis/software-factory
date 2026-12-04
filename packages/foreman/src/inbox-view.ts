@@ -1,7 +1,9 @@
 import { BRAIN_PATHS } from "./brain.ts";
 import { INBOX_OUTCOME_WORDS, isDeliveredItem, type ApprovableBrainProposal, type InboxItem, type MergeGateItem } from "./inbox.ts";
 import { surfacePlace, type OrderView, type VerifyingRound } from "./orders.ts";
-import type { Check } from "./ports/index.ts";
+import type { ChangeSize, Check } from "./ports/index.ts";
+
+export type { ChangeSize };
 import { plural } from "./text.ts";
 
 /**
@@ -70,17 +72,23 @@ function passedText(passed: number, total: number, noun: string): string {
   return `${passed} of ${plural(total, noun)} passed`;
 }
 
-export interface ChangeSize {
-  readonly files: number;
-  readonly insertions: number;
-  readonly deletions: number;
-}
-
 /** The files, lines added and lines removed in `git diff --stat`'s summary line, or none when the stat has none. */
 export function changeSize(stat: string): ChangeSize | undefined {
   const summary = /(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/.exec(stat);
   if (!summary) return undefined;
   return { files: Number(summary[1]), insertions: Number(summary[2] ?? 0), deletions: Number(summary[3] ?? 0) };
+}
+
+/** "+120 −14 · 4 files": a change's size as every Surface says it. */
+export function changeSizeText(size: ChangeSize): string {
+  return `+${size.insertions} −${size.deletions} · ${plural(size.files, "file")}`;
+}
+
+/** How big a merge Gate's change is: from the host for a pull request, from its stat for a Delivered branch; none when unknown. */
+export function mergeGateChangeSize(item: MergeGateItem): ChangeSize | undefined {
+  if (item.changeSize) return item.changeSize;
+  const { delivered } = item.pullRequest;
+  return delivered ? changeSize(delivered.stat) : undefined;
 }
 
 /** Where an approved Brain change is written: a Brain folder or page, or a file in the Target Repo for a repo lesson. */

@@ -1,7 +1,7 @@
 "use client";
 
 import type { Check, EvidenceFile, InboxItem } from "@software-factory/foreman";
-import { changeSize, checksSummary, holdoutSummary, isImageEvidence, mergeGateDeliveredText, usd } from "@software-factory/foreman/client";
+import { checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, plural, usd } from "@software-factory/foreman/client";
 import { CheckCircle2, CircleDashed, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
 import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
@@ -21,7 +21,7 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
   const { delivered } = item.pullRequest;
   const checks = checksSummary(item.checks);
   const holdout = holdoutSummary(item.holdout);
-  const size = delivered ? changeSize(delivered.stat) : undefined;
+  const size = mergeGateChangeSize(item);
   return (
     <div className="flex flex-col gap-[18px]">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -35,9 +35,10 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
         </Tile>
         <Tile label="Change">
           {size ? (
-            <>
-              <span className="text-done">+{size.insertions}</span> <span className="text-failed">−{size.deletions}</span>
-            </>
+            <span data-testid="gate-change">
+              <span className="text-done">+{size.insertions}</span> <span className="text-failed">−{size.deletions}</span>{" "}
+              <span className="text-sm text-muted-foreground">· {plural(size.files, "file")}</span>
+            </span>
           ) : delivered ? (
             <span className="text-muted-foreground">No changes</span>
           ) : (

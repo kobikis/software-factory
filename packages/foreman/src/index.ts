@@ -118,8 +118,10 @@ export type { MonthCost, NewRunsStatus, NewRunsToggle, TargetRepoSummary } from 
 export {
   brainChangeDestination,
   changeSize,
+  changeSizeText,
   checksSummary,
   holdoutSummary,
+  mergeGateChangeSize,
   inboxItemSubject,
   newestFirst,
   orderInboxItems,

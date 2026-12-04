@@ -5,6 +5,7 @@ import type {
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   BrainProposal,
+  ChangeSize,
   Check,
   Cost,
   DeliveredBranch,
@@ -175,6 +176,8 @@ export interface MergeGateItem extends InboxItemBase {
   readonly kind: "MergeGate";
   readonly orderId: string;
   readonly pullRequest: RepoPullRequest;
+  /** How big the PR is, as the RepoHost said when the Gate opened; none when it couldn't say. */
+  readonly changeSize?: ChangeSize;
   /** The Checks on the PR's latest push when the Gate opened. */
   readonly checks: readonly Check[];
   /** The last Verifying round: how many scenarios passed, and each one's evidence. */

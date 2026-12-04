@@ -32,6 +32,8 @@ interface FakePull {
   comments: string[];
   /** As `gh pr view --json statusCheckRollup` gives it: check runs and commit statuses mixed. */
   statusCheckRollup: Record<string, unknown>[];
+  /** The REST pull request's size fields. */
+  size: { additions: number; deletions: number; changed_files: number };
 }
 
 const LOGIN = "factory-bot";
@@ -67,6 +69,13 @@ export class FakeGitHub {
     const pull = this.#pulls.get(number);
     if (!pull) throw new Error(`No pull request #${number}`);
     pull.statusCheckRollup = rollup;
+  }
+
+  /** Sets the size GitHub reports for the pull request. */
+  setChangeSize(number: number, size: { additions: number; deletions: number; changed_files: number }): void {
+    const pull = this.#pulls.get(number);
+    if (!pull) throw new Error(`No pull request #${number}`);
+    pull.size = size;
   }
 
   /** The stored pull request, for assertions about what reached GitHub. */
@@ -227,7 +236,16 @@ export class FakeGitHub {
       if ([...this.#pulls.values()].some((pull) => pull.state === "open" && pull.head === head && pull.base === base)) {
         return fail(`gh: Validation Failed: A pull request already exists for ${head}. (HTTP 422)`);
       }
-      const pull: FakePull = { number: this.#nextNumber++, title: String(input.title), head, base, state: "open", comments: [], statusCheckRollup: [] };
+      const pull: FakePull = {
+        number: this.#nextNumber++,
+        title: String(input.title),
+        head,
+        base,
+        state: "open",
+        comments: [],
+        statusCheckRollup: [],
+        size: { additions: 0, deletions: 0, changed_files: 0 },
+      };
       this.#pulls.set(pull.number, pull);
       return ok({
         number: pull.number,
@@ -237,6 +255,12 @@ export class FakeGitHub {
         base: { ref: base },
         state: "open",
       });
+    }
+
+    if (method === "GET" && route.length === 2 && route[0] === "pulls") {
+      const pull = this.#pulls.get(Number(route[1]));
+      if (!pull) return fail("gh: Not Found (HTTP 404)");
+      return ok({ number: pull.number, html_url: this.#url("pull", pull.number), state: pull.state === "open" ? "open" : "closed", ...pull.size });
     }
 
     const issue = route[0] === "issues" ? this.#issues.get(Number(route[1])) : undefined;
