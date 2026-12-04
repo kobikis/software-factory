@@ -76,6 +76,7 @@ import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { chooseTargetRepo } from "./target-repos.ts";
+import { readyLocalRepo } from "./local-repos.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
@@ -1585,6 +1586,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const chosen = await chooseTargetRepo(ports.localRepos, command.targetRepo);
     if (!chosen.ok) return chosen;
+    const ready = await readyLocalRepo(ports, chosen.targetRepo);
+    if (!ready.ok) return ready;
 
     const at = now();
     const order = save({

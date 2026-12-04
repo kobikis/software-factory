@@ -1,6 +1,8 @@
 import type { ForemanContext } from "./context.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
+import { LOCAL_DELIVERY_UNSUPPORTED } from "./local-repos.ts";
+import { isLocalRepo } from "./target-repos.ts";
 import { MERGE_GATE_RETURNS, type MergeGateItem } from "./inbox.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
 import type { Check, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
@@ -125,6 +127,10 @@ export function createMergeGate(deps: MergeGateDeps) {
       brought = outcome.commits.length;
     } catch (error) {
       await deps.post(order, { author: "Factory", text: `Couldn't merge main into the Integration Branch: ${errorText(error)}` });
+      return;
+    }
+    if (isLocalRepo(order.targetRepo)) {
+      await deps.post(deps.current(orderId), { author: "Factory", text: LOCAL_DELIVERY_UNSUPPORTED });
       return;
     }
     let pullRequest: RepoPullRequest;

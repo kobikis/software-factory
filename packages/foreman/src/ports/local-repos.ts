@@ -12,6 +12,19 @@ export interface LocalRepos {
    * `..` or a symlink), or the folder isn't a git repo.
    */
   resolve(path: string): Promise<LocalRepoResolution>;
+  /**
+   * The folder behind a Local repo's name, `local/<path under the root>`,
+   * checked exactly as `resolve` checks a path. Refused when it isn't such a
+   * name, no root is set, or no git repo is there.
+   */
+  resolveName(targetRepo: string): Promise<LocalRepoResolution>;
+  /**
+   * Brings the factory's own clone of the Local repo up to its folder's
+   * committed default branch, cloning it the first time. Uncommitted changes
+   * and other branches in the folder are never seen, and the folder is never
+   * changed. Rejects, with a reason the owner can act on, when it can't.
+   */
+  refresh(targetRepo: string): Promise<void>;
 }
 
 export type LocalRepoResolution =

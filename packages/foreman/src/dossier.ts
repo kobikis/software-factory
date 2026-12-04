@@ -2,6 +2,7 @@ import { BRAIN_PATHS } from "./brain.ts";
 import type { OwnerResolution } from "./inbox.ts";
 import type { ConversationMessage, OrderView, SpecView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
+import { isLocalRepo } from "./target-repos.ts";
 
 const SURFACE_NAMES = { slack: "Slack", ui: "UI" } as const;
 
@@ -15,11 +16,25 @@ export function dossierPath(order: OrderView): string {
   return `${BRAIN_PATHS.dossiers}/${order.createdAt.slice(0, 10)}-${slug || "order"}-${order.id.slice(0, 8)}.md`;
 }
 
-/** Where a Target Repo's page lives in the Brain: `repos/<owner>/<name>.md`. */
+/**
+ * Where a Target Repo's page lives in the Brain: `repos/<owner>/<name>.md`,
+ * or `repos/local/<path>.md` for a Local repo, whose path may have folders.
+ */
 export function repoPagePath(targetRepo: string): string {
-  // A Brain path segment can't start with a dot, and repos such as `.github` do.
-  const [owner, name] = targetRepo.split("/").map((part) => part.replace(/^\./, "_"));
-  return `${BRAIN_PATHS.repos}/${owner}/${name}.md`;
+  return `${BRAIN_PATHS.repos}/${brainSegments(targetRepo)}.md`;
+}
+
+/** The Target Repo's name as Brain path segments: a segment can't start with a dot, and repos such as `.github` do. */
+export function brainSegments(targetRepo: string): string {
+  return targetRepo
+    .split("/")
+    .map((part) => part.replace(/^\./, "_"))
+    .join("/");
+}
+
+/** Where the owner can open the Target Repo: its GitHub page, or nothing for a Local repo, which lives only in a folder. */
+function repoUrl(targetRepo: string): string | undefined {
+  return isLocalRepo(targetRepo) ? undefined : `https://github.com/${targetRepo}`;
 }
 
 /**
@@ -34,7 +49,7 @@ export function startDossier(order: OrderView, spec: SpecView, approval: OwnerRe
       `# Dossier: ${order.request}`,
       "",
       `- Order: ${order.id}`,
-      `- Target Repo: [${order.targetRepo}](https://github.com/${order.targetRepo}) (Brain page: [${order.targetRepo}](${relative(path, repoPagePath(order.targetRepo))}))`,
+      `- Target Repo: ${linked(order.targetRepo, repoUrl(order.targetRepo))} (Brain page: [${order.targetRepo}](${relative(path, repoPagePath(order.targetRepo))}))`,
       `- Started: ${order.createdAt}`,
       `- Spec: [${spec.title}](${spec.url}) (Ticket #${spec.ticketId}), approved ${approval.at} via ${SURFACE_NAMES[approval.from]}`,
       "",
@@ -75,14 +90,20 @@ export function listDossierOnRepoPage(existing: string | undefined, order: Order
 
 /** The top of a new Target Repo page: its title and links to the repo's own glossary and ADRs. */
 export function repoPageHeader(targetRepo: string): string {
-  const repoUrl = `https://github.com/${targetRepo}`;
+  const url = repoUrl(targetRepo);
   return [
     `# ${targetRepo}`,
     "",
-    `Decisions about this codebase live in the repo itself: [GLOSSARY.md](${repoUrl}/blob/HEAD/GLOSSARY.md) and [docs/adr](${repoUrl}/tree/HEAD/docs/adr).`,
+    url === undefined
+      ? "Decisions about this codebase live in the repo itself, on its default branch: GLOSSARY.md and docs/adr. It is a Local repo, in a folder on the owner's Mac."
+      : `Decisions about this codebase live in the repo itself: [GLOSSARY.md](${url}/blob/HEAD/GLOSSARY.md) and [docs/adr](${url}/tree/HEAD/docs/adr).`,
     "",
     "",
   ].join("\n");
+}
+
+function linked(text: string, url: string | undefined): string {
+  return url === undefined ? text : `[${text}](${url})`;
 }
 
 /** A relative link from the page at `from` to the page at `to`, both Brain paths. */

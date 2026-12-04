@@ -673,6 +673,28 @@ export class InMemoryLocalRepos implements LocalRepos {
     if (targetRepo === undefined) return { ok: false, error: `${typed} isn't a git repo: give the top folder of one.` };
     return { ok: true, kind: targetRepo.startsWith("local/") ? "local" : "github", targetRepo, folder };
   }
+
+  async resolveName(targetRepo: string): Promise<LocalRepoResolution> {
+    const path = targetRepo.trim().replace(/^local\//, "");
+    if (path === targetRepo.trim() || path === "") return { ok: false, error: `${targetRepo} isn't a Local repo's name: it starts with local/.` };
+    if (this.#root === undefined) {
+      return { ok: false, error: `${targetRepo} is a Local repo, and FACTORY_LOCAL_REPOS_ROOT isn't set. Set it in the env file to the folder your repos are in.` };
+    }
+    return this.resolve(`${this.#root}/${path}`);
+  }
+
+  /** Every Local repo whose clone was refreshed, in order. */
+  readonly refreshes: string[] = [];
+  readonly #refreshFailures = new Map<string, Error>();
+  /** Makes refreshing the Local repo's clone fail, as a folder that is gone would. */
+  failRefresh(targetRepo: string, error: Error): void {
+    this.#refreshFailures.set(targetRepo, error);
+  }
+  async refresh(targetRepo: string): Promise<void> {
+    const failure = this.#refreshFailures.get(targetRepo);
+    if (failure) throw failure;
+    this.refreshes.push(targetRepo);
+  }
 }
 
 /** An absolute path with `.`, `..` and repeated or trailing slashes resolved. */

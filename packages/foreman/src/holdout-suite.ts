@@ -1,4 +1,5 @@
 import { BRAIN_PATHS } from "./brain.ts";
+import { brainSegments } from "./dossier.ts";
 import type { HoldoutScenario } from "./holdout.ts";
 import type { OrderView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
@@ -12,11 +13,9 @@ import type { BrainPage } from "./ports/index.ts";
  */
 export const HOLDOUT_SUITE_FOLDER = `${BRAIN_PATHS.holdout}/repos`;
 
-/** Where a Target Repo's Holdout Suite lives in the Brain: `holdout/repos/<owner>/<name>.md`. */
+/** Where a Target Repo's Holdout Suite lives in the Brain: `holdout/repos/<owner>/<name>.md` (`holdout/repos/local/<path>.md` for a Local repo). */
 export function holdoutSuitePath(targetRepo: string): string {
-  // A Brain path segment can't start with a dot, and repos such as `.github` do.
-  const [owner, name] = targetRepo.split("/").map((part) => part.replace(/^\./, "_"));
-  return `${HOLDOUT_SUITE_FOLDER}/${owner}/${name}.md`;
+  return `${HOLDOUT_SUITE_FOLDER}/${brainSegments(targetRepo)}.md`;
 }
 
 /** Reads the suite's scenarios back from its Brain page, in order. Where each came from stays out of its text. */

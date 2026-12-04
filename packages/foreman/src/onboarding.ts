@@ -259,6 +259,16 @@ export interface OnboardingState {
   readonly pullRequests: readonly (readonly [string, RepoPullRequest])[];
 }
 
+/**
+ * True when the Target Repo's Brain page records an Onboarding, or its default
+ * branch already has every file Onboarding adds (a repo onboarded by hand).
+ */
+export async function repoIsOnboarded(ports: Pick<ForemanPorts, "brainStore" | "repoHost">, targetRepo: string): Promise<boolean> {
+  const page = await ports.brainStore.read(repoPagePath(targetRepo));
+  if (page !== undefined && recordsOnboarding(page)) return true;
+  return ports.repoHost.hasFiles(targetRepo, Object.values(ONBOARDING_FILES));
+}
+
 export function createOnboarding(context: OnboardingContext): Onboarding {
   const { ports } = context;
   const runs = new Set<string>();
@@ -267,11 +277,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   /** Orders whose Onboarding Run waits to start until the Order may start Runs (its cap, the monthly ceiling). */
   const held = new Set<string>();
 
-  async function isOnboarded(targetRepo: string): Promise<boolean> {
-    const page = await ports.brainStore.read(repoPagePath(targetRepo));
-    if (page !== undefined && recordsOnboarding(page)) return true;
-    return ports.repoHost.hasFiles(targetRepo, Object.values(ONBOARDING_FILES));
-  }
+  const isOnboarded = (targetRepo: string) => repoIsOnboarded(ports, targetRepo);
 
   /** True while an Order is onboarding the repo: its Onboarding Run waits to start or is working, or its PR waits in the Inbox. */
   function inProgress(targetRepo: string): boolean {
