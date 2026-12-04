@@ -1,4 +1,4 @@
-import { isDeliveredItem, type DeliveredItem, type InboxItem } from "./inbox.ts";
+import { isDeliveredItem, type DeliveredItem, type InboxItem, type MergeGateItem, type OnboardingItem } from "./inbox.ts";
 import type { DeliveredBranch, RepoHost, RepoPullRequest } from "./ports/index.ts";
 
 /**
@@ -49,8 +49,10 @@ export interface MergeDetectionDeps {
   inbox(): readonly InboxItem[];
   /** The Target Repo of the Order. */
   targetRepoOf(orderId: string): string;
-  /** The owner merged the item's branch: it closes as approved, and what follows a merge runs. */
-  merged(item: DeliveredItem): Promise<void>;
+  /** The owner merged a merge Gate's branch: the Gate closes as approved, and the Order goes on. */
+  mergeGateApproved(item: MergeGateItem): Promise<unknown>;
+  /** The owner merged an Onboarding's branch: the Onboarding is resolved as approved. */
+  onboardingResolved(item: OnboardingItem, decision: { approve: true; comment: "" }): Promise<{ error?: string }>;
 }
 
 /**
@@ -70,8 +72,18 @@ export function createMergeDetection(deps: MergeDetectionDeps) {
           continue;
         }
         // Still open: the owner may have pressed Done while the check ran.
-        if (merged && deps.inbox().some((open) => open.id === item.id)) await deps.merged(item);
+        if (merged && deps.inbox().some((open) => open.id === item.id)) await closeMerged(item);
       }
     },
   };
+
+  /** The owner merged the item's branch: it closes as approved, and what follows a merge runs. */
+  async function closeMerged(item: DeliveredItem): Promise<void> {
+    if (item.kind === "MergeGate") {
+      await deps.mergeGateApproved(item);
+      return;
+    }
+    const { error } = await deps.onboardingResolved(item, { approve: true, comment: "" });
+    if (error !== undefined) console.error(`Foreman could not close the merged Onboarding of ${item.targetRepo}: ${error}`);
+  }
 }

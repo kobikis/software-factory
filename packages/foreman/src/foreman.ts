@@ -1665,14 +1665,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     repoHost: ports.repoHost,
     inbox: () => [...inbox.values()],
     targetRepoOf: (orderId) => orders.get(orderId)!.targetRepo,
-    async merged(item) {
-      if (item.kind === "MergeGate") {
-        await mergeGate.approved(item);
-        return;
-      }
-      const { error } = await onboarding.resolve(item, { approve: true, comment: "" });
-      if (error !== undefined) console.error(`Foreman could not close the merged Onboarding of ${item.targetRepo}: ${error}`);
-    },
+    mergeGateApproved: (item) => mergeGate.approved(item),
+    onboardingResolved: (item, decision) => onboarding.resolve(item, decision),
   });
 
   async function startOrder(command: StartOrder): Promise<CommandResult> {
