@@ -1,7 +1,9 @@
 "use client";
 
 import type { AssistantNotice } from "@software-factory/foreman";
+import { Newspaper, TriangleAlert } from "lucide-react";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { cn } from "@/lib/utils";
 
 const KIND_LABELS: Record<AssistantNotice["kind"], string> = { Digest: "Digest", Urgent: "Urgent" };
 
@@ -10,23 +12,36 @@ export function AssistantNotices() {
   const { assistantNotices } = useForemanOrders();
 
   return (
-    <section aria-labelledby="assistant-notices-heading">
-      <h2 id="assistant-notices-heading">Digest and urgent news</h2>
+    <section aria-labelledby="assistant-notices-heading" className="flex min-w-0 flex-col gap-2">
+      <h2 id="assistant-notices-heading" className="m-0 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
+        Digest and urgent news
+      </h2>
       {assistantNotices.length === 0 ? (
-        <p className="status">
+        <p className="m-0 rounded-xl border border-dashed border-border px-4 py-5 text-sm text-muted-foreground">
           Nothing yet. The digest arrives at 08:00 on weekdays; otherwise the Assistant stays quiet unless something is urgent.
         </p>
       ) : (
-        <ol className="conversation" aria-label="Assistant notices">
-          {assistantNotices.toReversed().map((notice) => (
-            <li key={notice.id} className={notice.kind === "Urgent" ? "message message-urgent" : "message"}>
-              <span className="message-meta">
-                <strong>{KIND_LABELS[notice.kind]}</strong>
-                <time dateTime={notice.at}> · {new Date(notice.at).toLocaleString()}</time>
-              </span>
-              <p className="assistant-result">{notice.text}</p>
-            </li>
-          ))}
+        <ol aria-label="Assistant notices" className="m-0 flex list-none flex-col gap-2 p-0">
+          {assistantNotices.toReversed().map((notice) => {
+            const urgent = notice.kind === "Urgent";
+            const Icon = urgent ? TriangleAlert : Newspaper;
+            return (
+              <li
+                key={notice.id}
+                className={cn(
+                  "flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-card px-3.5 py-3",
+                  urgent && "border-l-2 border-l-failed",
+                )}
+              >
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Icon aria-hidden className={cn("size-3.5", urgent ? "text-failed" : "text-primary")} />
+                  <strong className={cn("font-semibold", urgent ? "text-failed" : "text-foreground")}>{KIND_LABELS[notice.kind]}</strong>
+                  <time dateTime={notice.at}> · {new Date(notice.at).toLocaleString()}</time>
+                </span>
+                <p className="m-0 text-sm leading-relaxed whitespace-pre-wrap">{notice.text}</p>
+              </li>
+            );
+          })}
         </ol>
       )}
     </section>

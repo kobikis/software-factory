@@ -23,7 +23,7 @@ const BARE_PAGES = ["/login"];
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   if (BARE_PAGES.includes(pathname)) {
-    return <div className="legacy-page">{children}</div>;
+    return children;
   }
   return (
     <ForemanProvider>

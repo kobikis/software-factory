@@ -37,6 +37,19 @@ test("the owner gives the Assistant a Task in the UI chat and reads its answer a
   await expect(page.getByRole("table", { name: "Cost totals" }).getByTestId("cost-today-assistant")).not.toHaveText("$0.00");
 });
 
+test("⌘↵ in the Assistant's box asks, and digests and urgent news sit beside the chat", async ({ page }) => {
+  const request = `Compare SQLite backup tools ${randomUUID()}`;
+  await page.goto("/assistant");
+  await expect(page.getByTestId("assistant-status")).toHaveText("Live");
+  await expect(page.getByRole("region", { name: "Digest and urgent news" })).toBeVisible();
+
+  await page.getByLabel("Ask the Assistant").fill(request);
+  await page.getByLabel("Ask the Assistant").press("ControlOrMeta+Enter");
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
+  await expect(task).toContainText(`Canned research on "${request}"`);
+  await expect(page.getByLabel("Ask the Assistant")).toHaveValue("");
+});
+
 test("an Assistant Task asked in Slack is answered in its thread and shows in the UI chat", async ({ page, request: api }) => {
   const request = `Summarise the Node 26 release notes ${randomUUID()}`;
   const { botUserId } = await fakeSlack(api);
