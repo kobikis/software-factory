@@ -1,0 +1,150 @@
+import type { DeliveredBranch, InboxItem, InboxItemKind, OrderView } from "@software-factory/foreman";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { ItemDetail } from "./item-detail";
+
+// One item of every kind, drawn as the Inbox's detail pane draws it: each
+// shows what its kind holds and the controls INBOX_RESOLUTION gives it, with
+// the labels from inbox.ts.
+
+const base = { openedAt: "2026-12-04T10:00:00.000Z", orderId: "o1" };
+const order = { id: "o1", request: "Add a dark mode toggle", targetRepo: "kobikis/turncall", tickets: [] } as unknown as OrderView;
+const delivered: DeliveredBranch = {
+  branch: "factory/order-71c2a0e4",
+  folder: "/code/notes",
+  defaultBranch: "main",
+  mergeCommand: "git merge factory/order-71c2a0e4",
+  stat: " a.ts | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+  patch: "diff --git a/a.ts b/a.ts",
+  patchTruncated: false,
+};
+const holdout = { passed: 3, scenarioCount: 3, results: [{ scenarioId: "H1", passed: true, evidence: "Saw the toggle." }] };
+const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 4.1 };
+
+/** For each kind: a sample item, text its detail must show, and its controls' labels. */
+const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", { item: InboxItem; shows: string[]; controls: string[] }>> = {
+  SpecGate: {
+    item: { ...base, id: "i1", kind: "SpecGate", title: "Approve the spec: Dark mode", spec: { ticketId: "7", url: "https://example.com/7", title: "Dark mode", body: "## Acceptance criteria" } },
+    shows: ["Spec (Ticket #7)", "Acceptance criteria"],
+    controls: ["Approve", "Reject…"],
+  },
+  Question: {
+    item: { ...base, id: "i2", kind: "Question", title: "Should the CSV include deleted rows?", ticketId: "2", runId: "r1", preamble: "They are soft-deleted.", questions: [{ question: "Include them?", recommendedAnswer: "No." }] },
+    shows: ["Ticket #2", "They are soft-deleted.", "Include them?", "Recommended: No."],
+    controls: ["Send answer"],
+  },
+  SeamCheck: {
+    item: { ...base, id: "i3", kind: "SeamCheck", title: "Answer the PM's seam check", runId: "r2", questions: [{ question: "Which seam?" }] },
+    shows: ["Which seam?"],
+    controls: ["Send answer"],
+  },
+  Onboarding: {
+    item: { ...base, id: "i4", kind: "Onboarding", title: "Onboard kobikis/turncall", targetRepo: "kobikis/turncall", pullRequest: { number: "3", url: "https://example.com/pr/3" }, summary: "Added docs/agents/run-recipe.md. No tests found." },
+    shows: ["Onboarding PR #3", "Added docs/agents/run-recipe.md. No tests found."],
+    controls: ["Approve", "Reject…"],
+  },
+  BrainChange: {
+    item: { ...base, id: "i5", kind: "BrainChange", title: "Approve a decision", proposal: { kind: "decision", title: "Use SQLite", text: "We use SQLite.\nAlways." }, proposedBy: { runId: "r3", role: "backend" } },
+    shows: ["Proposed by the BACKEND Run", "decisions/", "We use SQLite.", "Always."],
+    controls: ["Approve", "Reject…"],
+  },
+  OrderCap: {
+    item: { ...base, id: "i6", kind: "OrderCap", title: "Continue past the $1.00 cap?", costUsd: 2.5, capUsd: 1 },
+    shows: ["$2.50", "$1.00 cap"],
+    controls: ["Continue", "Stop…"],
+  },
+  MonthlyCeiling: {
+    item: { id: "i7", openedAt: base.openedAt, kind: "MonthlyCeiling", title: "New Runs are paused", month: "2026-12", costUsd: 101, ceilingUsd: 100 },
+    shows: ["$101.00", "2026-12", "$100.00 ceiling"],
+    controls: ["Continue", "Stay paused…"],
+  },
+  FailedTicket: {
+    item: { ...base, id: "i8", kind: "FailedTicket", title: "Ticket #4 failed", ticketId: "4", attempts: [{ runId: "r4", attempt: 1, reason: "Tests failed." }] },
+    shows: ["Attempt 1:", "Tests failed."],
+    controls: ["Retry", "Take over…"],
+  },
+  VerifyingEscalation: {
+    item: { ...base, id: "i9", kind: "VerifyingEscalation", title: "Verifying keeps failing", failedRounds: 3, passed: 1, scenarioCount: 3 },
+    shows: ["3 Verifying rounds failed", "1 of 3 Holdout Scenarios"],
+    controls: ["Try again", "Stop…"],
+  },
+  VerifierFailed: {
+    item: { ...base, id: "i10", kind: "VerifierFailed", title: "The Verifier failed", round: 2, attempts: 3, reason: "No boot section." },
+    shows: ["round 2", "3 failed attempts", "No boot section."],
+    controls: ["Retry", "Stop…"],
+  },
+  CredentialRequest: {
+    item: { ...base, id: "i11", kind: "CredentialRequest", title: "Real credentials", runId: "r5", targetRepo: "kobikis/turncall", secrets: ["STRIPE_KEY"], reason: "To run the migration." },
+    shows: ["Production tier", "STRIPE_KEY", "Why: To run the migration."],
+    controls: ["Approve", "Deny…"],
+  },
+  PlanLimit: {
+    item: { id: "i12", openedAt: base.openedAt, kind: "PlanLimit", title: "Claude's plan limit was reached", resetsAt: "2026-12-04T15:45:00.000Z", resetKnown: false, message: "You've hit your limit", orderIds: ["o1"] },
+    shows: ["You've hit your limit", "a guess"],
+    controls: ["Resume now", "Keep waiting…"],
+  },
+  MergeGate: {
+    item: { ...base, id: "i13", kind: "MergeGate", title: "Merge Dark mode into main", pullRequest: { number: "18", url: "https://example.com/pr/18" }, checks: [{ name: "CI / e2e", state: "passed" }], holdout, cost },
+    shows: ["Checks", "1 / 1 passed", "Holdout Scenarios", "3 / 3 passed", "Change", "CI / e2e", "Saw the toggle.", "PR #18", "Cost: $4.10 estimated"],
+    controls: ["Merge", "Reject…"],
+  },
+  "MergeGate (Delivered branch)": {
+    item: { ...base, id: "i14", kind: "MergeGate", title: "Merge Dark mode into main", pullRequest: { number: delivered.branch, url: "", delivered }, checks: [{ name: "local tests", state: "passed" }], holdout, cost },
+    shows: ["Delivered branch", "/code/notes", "git merge factory/order-71c2a0e4", "Copy", "+1", "−1", "1 file changed", "Patch"],
+    controls: ["Done", "Reject…"],
+  },
+  AssistantAction: {
+    item: { id: "i15", openedAt: base.openedAt, kind: "AssistantAction", title: "Approve the Assistant's action", taskId: "t1", actionId: "a1", action: { kind: "send", target: "dana@example.com", summary: "Send a message", body: "Friday works." } },
+    shows: ["The Assistant would send this (dana@example.com)", "Friday works."],
+    controls: ["Approve", "Reject…"],
+  },
+  OrderSuggestion: {
+    item: { id: "i16", openedAt: base.openedAt, kind: "OrderSuggestion", title: "The Assistant suggests an Order", taskId: "t2", suggestionId: "s1", suggestion: { request: "Fix the CSV export", targetRepo: "kobikis/turncall", reason: "An email asked." } },
+    shows: ["Why: An email asked.", "Request", "Fix the CSV export", "Target Repo"],
+    controls: ["Start Order", "Dismiss…"],
+  },
+  CreateRepo: {
+    item: { ...base, id: "i17", kind: "CreateRepo", title: "kobikis/new doesn't exist on GitHub", targetRepo: "kobikis/new" },
+    shows: ["kobikis/new", "a private repo"],
+    controls: ["Create", "Cancel…"],
+  },
+  DeliveryRefused: {
+    item: { ...base, id: "i18", kind: "DeliveryRefused", title: "Let the factory deliver", branch: "factory/order-1", reason: "It is checked out.", tries: 2, nextTryAt: "2026-12-04T10:05:00.000Z" },
+    shows: ["factory/order-1", "2 tries", "It is checked out.", "tries again at"],
+    controls: ["Try now", "Stop…"],
+  },
+};
+
+/** The page's text, without tags, as a reader sees it. */
+function render(item: InboxItem): string {
+  const html = renderToStaticMarkup(createElement(ItemDetail, { item, orders: [order], onResolved: () => {} }));
+  return html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+}
+
+/** The labels of the buttons the detail draws, key hints left out. */
+function buttons(item: InboxItem): string[] {
+  const html = renderToStaticMarkup(createElement(ItemDetail, { item, orders: [order], onResolved: () => {} }));
+  return [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(([, inner]) =>
+    inner!.replace(/<kbd[^>]*>.*?<\/kbd>/g, "").replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'").trim(),
+  );
+}
+
+describe("the Inbox's detail pane", () => {
+  for (const [kind, { item, shows, controls }] of Object.entries(SAMPLES)) {
+    it(`shows a ${kind} item with its own detail and controls`, () => {
+      const text = render(item);
+      expect(text).toContain(item.title);
+      for (const words of shows) expect(text).toContain(words);
+      expect(buttons(item).filter((label) => label !== "Copy")).toEqual(controls);
+    });
+  }
+
+  it("shows a resolved item read-only, saying where it was resolved and how", () => {
+    const item: InboxItem = { ...SAMPLES.OrderCap.item, resolution: { outcome: "Rejected", at: base.openedAt, from: "slack", comment: "Too dear." } } as InboxItem;
+
+    expect(render(item)).toContain("Resolved in Slack : Stopped:");
+    expect(render(item)).toContain("Too dear.");
+    expect(buttons(item)).toEqual([]);
+  });
+});

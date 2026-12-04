@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { inboxRows, openInboxItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
 
 // The server keeps its Brain in a real git repo in a temp folder
@@ -66,9 +67,8 @@ test("approving the spec Gate writes the Order's Dossier into the Brain, which t
   const orderUrl = page.url();
 
   await page.goto("/inbox");
-  const card = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-  await card.getByRole("button", { name: "Approve" }).click();
-  await expect(card).toHaveCount(0);
+  await (await openInboxItem(page, request)).getByRole("button", { name: "Approve" }).click();
+  await expect(inboxRows(page, request)).toHaveCount(0);
 
   // The Order links to its Dossier.
   await page.goto(orderUrl);

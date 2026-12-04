@@ -158,17 +158,6 @@ button.danger {
   overflow-x: auto;
 }
 
-.inbox-item form {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.decision {
-  display: grid;
-  gap: 8px;
-}
-
 table {
   border-collapse: collapse;
   width: 100%;
@@ -210,14 +199,6 @@ legend {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
-}
-
-.attempts {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 6px;
 }
 
 .holdout-results {
@@ -274,8 +255,4 @@ legend {
   image-rendering: pixelated;
 }
 
-.choice-text {
-  margin: 0;
-  color: var(--muted-foreground);
-}
 }

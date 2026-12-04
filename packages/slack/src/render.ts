@@ -7,6 +7,8 @@ import {
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
+  INBOX_OUTCOME_WORDS,
+  MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
   isAnswerItem,
   isDeliveredItem,
@@ -16,7 +18,6 @@ import {
   type ConversationMessage,
   type DeliveredBranch,
   type FactoryStatus,
-  type DecisionItemKind,
   type InboxDecision,
   type InboxItem,
   type InboxItemKind,
@@ -424,24 +425,8 @@ export function renderResolvedInboxItem(item: InboxItem & { resolution: InboxRes
   return { text: `${headline}\n${outcome}`, blocks: [section(headline), section(outcome)] };
 }
 
-/** How each kind of item reads once the owner chose: "Approved", "Continued", … */
-const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: string; readonly Rejected: string }>> = {
-  SpecGate: { Approved: "Approved", Rejected: "Rejected" },
-  Onboarding: { Approved: "Approved", Rejected: "Rejected" },
-  BrainChange: { Approved: "Approved", Rejected: "Rejected" },
-  OrderCap: { Approved: "Continued", Rejected: "Stopped" },
-  MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
-  VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
-  VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
-  CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
-  FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
-  PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
-  MergeGate: { Approved: "Merged", Rejected: "Rejected" },
-  AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
-  OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
-  CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
-  DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
-};
+/** How each kind of item reads once the owner chose: "Approved", "Continued", … (shared with every Surface). */
+const OUTCOME_WORDS = INBOX_OUTCOME_WORDS;
 
 /** How a Delivered branch's item ended: the owner pressed Done, the factory saw the merge, or it was rejected or withdrawn. */
 function renderDeliveredResolution(resolution: InboxResolution): string {
@@ -506,8 +491,8 @@ export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): S
                 type: "radio_buttons" as const,
                 action_id: REJECT_BACK_TO,
                 options: [
-                  option("Building", "Back to Building: your comment becomes Tickets"),
-                  option("Grilling", "Back to Grilling: the spec was wrong"),
+                  option("Building", MERGE_GATE_RETURN_LABELS.Building),
+                  option("Grilling", MERGE_GATE_RETURN_LABELS.Grilling),
                 ],
               },
             },

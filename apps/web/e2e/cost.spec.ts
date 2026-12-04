@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { inboxRows, openInboxItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned: every PM turn adds $0.02 to its Run's Cost,
@@ -45,12 +46,13 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
 
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
-  const item = inbox.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-  await expect(item).toContainText("Order cap");
-  await expect(item).toContainText("Continue past the $0.01 cap?");
-  await expect(item.getByRole("button", { name: "Stop" })).toBeVisible();
+  const row = inboxRows(inbox, request);
+  await expect(row).toContainText("Order cap");
+  await expect(row).toContainText("Continue past the $0.01 cap?");
+  const item = await openInboxItem(inbox, request);
+  await expect(item.getByRole("button", { name: "Stop…" })).toBeVisible();
   await item.getByRole("button", { name: "Continue" }).click();
-  await expect(item).toHaveCount(0);
+  await expect(row).toHaveCount(0);
 
   await expect(page.getByTestId("phase-note")).toHaveCount(0);
 

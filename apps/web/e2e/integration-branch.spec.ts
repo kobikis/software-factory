@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { openInboxItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned and its repo is in memory: each canned Ticket
@@ -20,12 +21,7 @@ test("the Order detail lists the commits each Ticket landed on the Integration B
 
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
-  await inbox
-    .getByRole("list", { name: "Inbox items" })
-    .getByRole("listitem")
-    .filter({ hasText: request })
-    .getByRole("button", { name: "Approve" })
-    .click();
+  await (await openInboxItem(inbox, request)).getByRole("button", { name: "Approve" }).click();
 
   const commits = page.getByRole("region", { name: "Commits" });
   await expect(commits).toContainText(/Integration Branch: factory\/order-[0-9a-f]{8}\/integration/);

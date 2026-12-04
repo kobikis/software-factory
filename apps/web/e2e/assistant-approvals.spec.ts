@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { inboxRows, openInboxItem, openInboxItemShowing } from "./inbox";
 
 // The canned Assistant suggests an Order for "suggest an Order: <request> repo:<owner/name>"
 // and proposes sending a message for "send <who>: <text>" (packages/assistant canned runtime).
@@ -27,14 +28,15 @@ test("an Order the Assistant suggests becomes an Order only with the owner's rew
   await expect(task).toContainText(`Order suggestion: Fix the CSV export crash ${id} (waiting for you in the Inbox)`);
 
   await task.getByRole("link", { name: "waiting for you in the Inbox" }).click();
-  const item = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: id });
-  await expect(item).toContainText("Order suggestion");
+  const row = inboxRows(page, id);
+  await expect(row).toContainText("Order suggestion");
+  const item = await openInboxItem(page, id);
   await expect(item.getByLabel("Request")).toHaveValue(`Fix the CSV export crash ${id}`);
   await expect(item.getByLabel("Target Repo")).toHaveValue("kobikis/example-app");
 
   await item.getByLabel("Request").fill(`Export an empty CSV with only the header row ${id}`);
   await item.getByRole("button", { name: "Start Order" }).click();
-  await expect(item).toHaveCount(0);
+  await expect(row).toHaveCount(0);
 
   await page.goto("/");
   await expect(page.getByText(`Export an empty CSV with only the header row ${id}`)).toBeVisible();
@@ -48,9 +50,11 @@ test("a dismissed Order suggestion starts nothing", async ({ page }) => {
   await ask(page, `suggest an Order: Rewrite everything ${id} repo:kobikis/example-app`);
 
   await page.goto("/inbox");
-  const item = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: id });
-  await item.getByRole("button", { name: "Dismiss" }).click();
-  await expect(item).toHaveCount(0);
+  const item = await openInboxItem(page, id);
+  await item.getByRole("button", { name: "Dismiss…" }).click();
+  await item.getByLabel("Why?").fill("Not now.");
+  await item.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(inboxRows(page, id)).toHaveCount(0);
 
   await page.goto("/");
   await expect(page.getByText(`Rewrite everything ${id}`)).toHaveCount(0);
@@ -62,11 +66,11 @@ test("an action the Assistant proposes is carried out only after the owner appro
   await expect(task).toContainText("Action: Send a message to dana@example.com (waiting for you in the Inbox)");
 
   await page.goto("/inbox");
-  const item = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: id });
-  await expect(item).toContainText("Assistant action");
+  const item = await openInboxItemShowing(page, "Assistant action", id);
   await expect(item).toContainText("The Assistant would send this (dana@example.com)");
+  const itemId = new URL(page.url()).searchParams.get("item");
   await item.getByRole("button", { name: "Approve" }).click();
-  await expect(item).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Inbox items" }).locator(`a[href="/inbox?item=${itemId}"]`)).toHaveCount(0);
 
   await page.goto("/assistant");
   await expect(task).toContainText("(done)");
@@ -77,8 +81,10 @@ test("an Assistant action rejected in Slack leaves the UI Inbox too", async ({ p
   const id = randomUUID();
   await ask(page, `send dana@example.com: Not this one ${id}`);
   await page.goto("/inbox");
-  const item = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: id });
-  await expect(item).toContainText("Assistant action");
+  // The item is open in the UI while Slack rejects it.
+  const item = await openInboxItemShowing(page, "Assistant action", id);
+  const row = page.getByRole("list", { name: "Inbox items" }).locator(`a[href="/inbox?item=${new URL(page.url()).searchParams.get("item")}"]`);
+  await expect(row).toHaveCount(1);
 
   const posted = await findPosted(api, id);
   const button = posted.blocks!.find((block) => block.type === "actions")!.elements!.find((element) => element.action_id === "inbox_reject")!;
@@ -97,7 +103,8 @@ test("an Assistant action rejected in Slack leaves the UI Inbox too", async ({ p
   });
   expect(clicked.ok()).toBe(true);
 
-  await expect(item).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  await expect(item.getByRole("status")).toContainText("Resolved in Slack: Rejected.");
   await expect.poll(async () => (await slackMessages(api)).find((message) => message.ts === posted.ts)?.text).toContain("*Rejected* via Slack.");
 });
 

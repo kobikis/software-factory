@@ -12,6 +12,7 @@ export type { ConnectionStatus } from "@/lib/live-connection";
 interface Snapshot {
   readonly orders: OrderView[];
   readonly inbox: InboxItem[];
+  readonly resolvedInbox: InboxItem[];
   readonly costs: CostReport;
   readonly settings: Settings;
   readonly assistantTasks: AssistantTaskView[];
@@ -22,6 +23,8 @@ interface Snapshot {
 export interface ForemanState {
   readonly orders: readonly OrderView[];
   readonly inbox: readonly InboxItem[];
+  /** The latest resolved Inbox items, newest first, each with its resolution. */
+  readonly resolvedInbox: readonly InboxItem[];
   /** Undefined until the first snapshot arrives. */
   readonly costs: CostReport | undefined;
   /** Undefined until the first snapshot arrives. */
@@ -36,6 +39,7 @@ export interface ForemanState {
 const INITIAL: ForemanState = {
   orders: [],
   inbox: [],
+  resolvedInbox: [],
   costs: undefined,
   settings: undefined,
   assistantTasks: [],
@@ -49,7 +53,7 @@ const ForemanContext = createContext<ForemanState | undefined>(undefined);
  * Holds the UI's one connection to the Foreman's event stream, for every page
  * inside the app shell. It holds no rules: it keeps the snapshot it is sent,
  * replaces an Order or an Assistant Task whenever an event carries one, adds or
- * drops Inbox items as they open and resolve, and keeps the latest totals and
+ * drops Inbox items as they open and resolve (keeping the latest resolved ones), and keeps the latest totals and
  * Settings. When the stream drops it reconnects with backoff (a fresh snapshot
  * replaces everything), and it toasts each Inbox item that opens.
  */
@@ -112,13 +116,19 @@ export function ForemanProvider({ children }: { children: ReactNode }) {
   return <ForemanContext value={state}>{children}</ForemanContext>;
 }
 
+/** As many resolved items as the Foreman's snapshot keeps. */
+const RECENTLY_RESOLVED_ITEMS = 20;
+
 /** What one Foreman event changes. */
 function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState> {
   const change: { -readonly [K in keyof ForemanState]?: ForemanState[K] } = {};
   if (event.order) change.orders = upsert(current.orders, event.order);
   if (event.type === "InboxItemOpened") change.inbox = [...current.inbox.filter((item) => item.id !== event.item.id), event.item];
   if (event.type === "InboxItemUpdated") change.inbox = current.inbox.map((item) => (item.id === event.item.id ? event.item : item));
-  if (event.type === "InboxItemResolved") change.inbox = current.inbox.filter((item) => item.id !== event.item.id);
+  if (event.type === "InboxItemResolved") {
+    change.inbox = current.inbox.filter((item) => item.id !== event.item.id);
+    change.resolvedInbox = [event.item, ...current.resolvedInbox.filter((item) => item.id !== event.item.id)].slice(0, RECENTLY_RESOLVED_ITEMS);
+  }
   if (event.type === "CostUpdated") change.costs = event.report;
   if (event.type === "SettingsChanged") change.settings = event.settings;
   const task = "task" in event ? event.task : event.type === "CostUpdated" ? event.assistantTask : undefined;

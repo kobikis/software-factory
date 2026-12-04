@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { inboxRows, openInboxItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
 
 // The server's fake repo host treats FACTORY_FAKE_NEW_REPOS (set in
@@ -18,12 +19,12 @@ test("an Order on a new repo waits for its Onboarding PR, which approving in the
   const orderUrl = page.url();
 
   await page.goto("/inbox");
-  const card = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-  await expect(card).toContainText("Approve onboarding kobikis/onboarding-e2e");
+  await expect(inboxRows(page, request)).toContainText("Approve onboarding kobikis/onboarding-e2e");
+  const card = await openInboxItem(page, request);
   await expect(card.getByRole("link", { name: /Onboarding PR #\d+/ })).toHaveAttribute("href", /^memory:\/\//);
   await expect(card).toContainText("draft Run Recipe");
   await card.getByRole("button", { name: "Approve" }).click();
-  await expect(card).toHaveCount(0);
+  await expect(inboxRows(page, request)).toHaveCount(0);
 
   await page.goto(orderUrl);
   await expect(page.getByTestId("order-phase")).toHaveText("Grilling");

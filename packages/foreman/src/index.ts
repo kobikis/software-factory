@@ -107,6 +107,19 @@ export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";
 export { isOpenOrder, monthCost, newRunsStatus, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 export type { MonthCost, NewRunsStatus, TargetRepoSummary } from "./factory-summary.ts";
+export {
+  brainChangeDestination,
+  changeSize,
+  checksSummary,
+  holdoutSummary,
+  inboxItemSubject,
+  INBOX_OUTCOME_WORDS,
+  MERGE_GATE_RETURN_LABELS,
+  newestFirst,
+  rejectionPrompt,
+  resolutionSummary,
+} from "./inbox-view.ts";
+export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.ts";
 export { boardColumns, groupOrders, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";

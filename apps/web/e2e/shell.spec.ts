@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { openInboxItem } from "./inbox";
 import { fillNewOrder, startOrderFromDialog } from "./new-order";
 
 // The app shell (spec #48): the sidebar on every page but the login, its live
@@ -84,7 +85,10 @@ test("the sidebar's Inbox count follows items opening and resolving, without a r
     return counts.sidebar === counts.listed && counts.sidebar > 0;
   }).toBe(true);
 
-  await card.getByRole("button", { name: "Cancel" }).click();
+  const item = await openInboxItem(page, `${repo} doesn't exist on GitHub`);
+  await item.getByRole("button", { name: "Cancel…" }).click();
+  await item.getByLabel("Why?").fill("Only counting.");
+  await item.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(card).toHaveCount(0);
   await expect.poll(async () => {
     const counts = await inboxCounts(page);
