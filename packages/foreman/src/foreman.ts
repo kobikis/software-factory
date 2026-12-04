@@ -21,6 +21,7 @@ import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "
 import type { ForemanEvent } from "./events.ts";
 import { HOLDOUT_REQUEST } from "./holdout.ts";
 import {
+  isAnswerItem,
   rejectionNeedsComment,
   type BrainChangeItem,
   type FailedTicketItem,
@@ -30,6 +31,7 @@ import {
   type NewInboxItem,
   type OwnerResolution,
   type QuestionItem,
+  type SeamCheckItem,
 } from "./inbox.ts";
 import { integrationBranchOf, landTicketRun } from "./integration.ts";
 import { createMergeGate } from "./merge-gate.ts";
@@ -723,6 +725,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await askOwner(order, run, run.ticketId, event);
           return;
         }
+        if (pmSteps.get(run.id) === "spec") {
+          await openSeamCheck(order, run, event);
+          return;
+        }
         // Holdout Scenarios written early are kept all the same, and never said.
         const { order: asking, rest: preamble } = await holdout.keepScenarios(order, event.preamble ?? "");
         const rounds = asking.conversation.filter((message) => message.round).length;
@@ -1056,6 +1062,35 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await reconcile();
   }
 
+  /** to-spec's seam check goes to the Inbox, not the conversation; its Run waits for the owner's answer. */
+  async function openSeamCheck(order: OrderView, run: RunView, asked: Extract<RunEvent, { type: "RunAsked" }>): Promise<void> {
+    // The item's event carries the Order, so every Surface sees the Run waiting.
+    save(withRun(order, run.id, { status: "WaitingOnOwner" }));
+    await openInboxItem({
+      kind: "SeamCheck",
+      title: `Answer the PM's seam check on the spec for "${order.request}"`,
+      orderId: order.id,
+      runId: run.id,
+      ...(asked.preamble !== undefined && asked.preamble.trim() !== "" && { preamble: asked.preamble }),
+      questions: asked.questions.map(({ question, recommendedAnswer }) => ({
+        question,
+        ...(recommendedAnswer !== undefined && { recommendedAnswer }),
+      })),
+    });
+  }
+
+  /** The owner answered the seam check: the to-spec Run resumes in the same session. */
+  async function resumeAfterSeamCheck(item: SeamCheckItem, text: string, from: Surface): Promise<CommandResult> {
+    const order = save(withRun(orders.get(item.orderId)!, item.runId, { status: "Running" }));
+    await closeInboxItem(item, { outcome: "Answered", from, comment: text });
+    try {
+      await ports.agentRunner.resumeRun(item.runId, text);
+    } catch (error) {
+      await failRun(item.runId, `Could not resume the Run: ${errorText(error)}`);
+    }
+    return { ok: true, orderId: order.id };
+  }
+
   /** Publishes the Tickets the Ticketing Run proposed, then starts building the Order's Frontier. */
   async function cutTickets(order: OrderView, summary: string): Promise<void> {
     const proposal = parseProposedTickets(summary);
@@ -1364,7 +1399,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       );
       await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
       for (const item of [...inbox.values()]) {
-        if ((item.kind === "Question" || item.kind === "CredentialRequest") && item.runId === run.id) {
+        if ((item.kind === "Question" || item.kind === "SeamCheck" || item.kind === "CredentialRequest") && item.runId === run.id) {
           await closeInboxItem(item, { outcome: "Withdrawn", comment: reason });
           if (item.kind === "Question") await untagNeedsInfo(orders.get(item.orderId)!, item.ticketId);
         }
@@ -1570,9 +1605,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const waiting = order.runs.find((run) => run.status === "WaitingOnOwner" && run.ticketId === undefined);
     if (!order.awaitingAnswer || !waiting) {
       const questions = [...inbox.values()].filter(
-        (item): item is QuestionItem => item.kind === "Question" && item.orderId === order.id,
+        (item): item is QuestionItem | SeamCheckItem => isAnswerItem(item) && item.orderId === order.id,
       );
-      if (questions.length === 1) return resumeAfterQuestion(questions[0]!, text, command.from);
+      if (questions.length === 1) return resumeAfterAnswer(questions[0]!, text, command.from);
       if (questions.length > 1) {
         return { ok: false, error: `${questions.length} Questions are open in this Order. Answer each one from its Inbox item.` };
       }
@@ -1646,7 +1681,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
     if (item.kind === "VerifierFailed") return holdout.resolveVerifierFailed(item, command);
     if (item.kind === "MergeGate") return mergeGate.resolve(item, command);
-    if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
+    if (isAnswerItem(item)) return { ok: false, error: `A ${item.kind === "SeamCheck" ? "seam check" : "Question"} needs an answer, not a decision.` };
     if (item.kind === "AssistantAction" || item.kind === "OrderSuggestion") return assistantTasks.resolve(item, command);
     // A Brain change's rejection may come without a comment.
     if (item.kind === "BrainChange") return resolveBrainChange(item, command);
@@ -1737,10 +1772,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     if (!isSurface(command.from)) return { ok: false, error: "An answer must say which Surface it came from." };
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
-    if (item?.kind !== "Question") {
+    if (!item || !isAnswerItem(item)) {
       return { ok: false, error: "That Question is already answered, or there is no such Question." };
     }
-    return resumeAfterQuestion(item, command.text.trim(), command.from);
+    return resumeAfterAnswer(item, command.text.trim(), command.from);
+  }
+
+  function resumeAfterAnswer(item: QuestionItem | SeamCheckItem, text: string, from: Surface): Promise<CommandResult> {
+    return item.kind === "SeamCheck" ? resumeAfterSeamCheck(item, text, from) : resumeAfterQuestion(item, text, from);
   }
 
   /** The owner answered a Question: the Ticket loses needs-info and its Run resumes in the same session. */

@@ -1,7 +1,7 @@
 "use client";
 
 import type { InboxItem, MergeGateReturn, OrderView } from "@software-factory/foreman";
-import { INBOX_DECISION_LABELS, MERGE_GATE_RETURNS, rejectionNeedsComment } from "@software-factory/foreman/client";
+import { INBOX_DECISION_LABELS, isAnswerItem, MERGE_GATE_RETURNS, rejectionNeedsComment } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ChecksList } from "../checks-list";
@@ -13,6 +13,7 @@ import { useForemanOrders } from "../use-foreman-orders";
 const KIND_LABELS: Record<InboxItem["kind"], string> = {
   SpecGate: "Spec Gate",
   Question: "Question",
+  SeamCheck: "Seam check",
   VerifyingEscalation: "Verifying",
   VerifierFailed: "Verifier failed",
   Onboarding: "Onboarding",
@@ -76,7 +77,7 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
 
 /** What the owner can do about the item: answer a Question, decide with a comment on rejection, or simply choose. */
 function Action({ item }: { item: InboxItem }) {
-  if (item.kind === "Question") return <QuestionAnswer itemId={item.id} />;
+  if (isAnswerItem(item)) return <QuestionAnswer itemId={item.id} />;
   if (item.kind === "MergeGate") return <Decision itemId={item.id} approveLabel="Merge" returns />;
   if (item.kind === "OrderSuggestion") return <SuggestionDecision item={item} />;
   return rejectionNeedsComment(item.kind) ? <Decision itemId={item.id} /> : <Choice item={item} />;
@@ -105,6 +106,7 @@ function Detail({ item }: { item: InboxItem }) {
         </p>
       );
     case "Question":
+    case "SeamCheck":
       return (
         <div className="questions">
           {item.preamble && <p>{item.preamble}</p>}
@@ -266,7 +268,7 @@ function Detail({ item }: { item: InboxItem }) {
 }
 
 /** One of two choices that need no comment, such as Continue or Stop at a cap, or Retry or Take over for a failed Ticket. */
-function Choice({ item }: { item: Exclude<InboxItem, { kind: "Question" }> }) {
+function Choice({ item }: { item: Exclude<InboxItem, { kind: "Question" | "SeamCheck" }> }) {
   const labels = INBOX_DECISION_LABELS[item.kind];
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);

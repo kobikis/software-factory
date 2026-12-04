@@ -14,7 +14,7 @@ import type {
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
- * So far: the spec Gate, agent Questions, a Target Repo's Onboarding, Brain
+ * So far: the spec Gate, agent Questions, to-spec's seam check, a Target Repo's Onboarding, Brain
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
  * pauses, the merge Gate, and the Assistant's actions and Order suggestions.
@@ -22,6 +22,7 @@ import type {
 export type InboxItem =
   | SpecGateItem
   | QuestionItem
+  | SeamCheckItem
   | OnboardingItem
   | BrainChangeItem
   | OrderCapItem
@@ -37,8 +38,16 @@ export type InboxItem =
 
 export type InboxItemKind = InboxItem["kind"];
 
+/** The kinds of item the owner answers in words, rather than deciding on. */
+export type AnswerItemKind = "Question" | "SeamCheck";
+
 /** The kinds of item the owner decides on (approve or reject), rather than answers. */
-export type DecisionItemKind = Exclude<InboxItemKind, "Question">;
+export type DecisionItemKind = Exclude<InboxItemKind, AnswerItemKind>;
+
+/** Whether the owner answers this item in words (AnswerQuestion), rather than approving or rejecting it. */
+export function isAnswerItem(item: InboxItem): item is QuestionItem | SeamCheckItem {
+  return item.kind === "Question" || item.kind === "SeamCheck";
+}
 
 /** An Inbox item's own fields, before the Foreman gives it an id and an opening time. */
 export type NewInboxItem = InboxItem extends infer Item ? (Item extends InboxItem ? Omit<Item, "id" | "openedAt"> : never) : never;
@@ -73,6 +82,23 @@ export interface QuestionItem extends InboxItemBase {
   /** The waiting Run that the answer resumes. */
   readonly runId: string;
   /** What the agent says before its questions. */
+  readonly preamble?: string;
+  /** Answered together, in one reply. */
+  readonly questions: readonly AgentQuestion[];
+}
+
+/**
+ * to-spec's seam check: while writing the spec, the PM Run found a seam the
+ * grilling left open and asks the owner. Its Run waits, in the same agent
+ * session, until the owner answers; it is answered like a Question. (Questions
+ * in the grilling rounds stay in the Order's conversation.)
+ */
+export interface SeamCheckItem extends InboxItemBase {
+  readonly kind: "SeamCheck";
+  readonly orderId: string;
+  /** The waiting to-spec Run that the answer resumes. */
+  readonly runId: string;
+  /** What the PM says before its questions. */
   readonly preamble?: string;
   /** Answered together, in one reply. */
   readonly questions: readonly AgentQuestion[];

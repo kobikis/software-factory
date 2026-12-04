@@ -109,3 +109,41 @@ describe("an agent's Question in the Order's Slack thread", () => {
     await vi.waitFor(() => expect(questionMessage()?.text).toContain("*Answered* via UI: Yes."));
   });
 });
+
+describe("to-spec's seam check in the Order's Slack thread", () => {
+  it("is posted with an Answer button, and the modal's answer resumes the to-spec Run", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    const real = createForeman(ports);
+    const commands: ForemanCommand[] = [];
+    const foreman: Foreman = { ...real, execute: (command) => (commands.push(command), real.execute(command)) };
+    const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+    await slack.receive({
+      type: "event_callback",
+      team_id: "T1",
+      api_app_id: "A1",
+      event_id: "Ev1",
+      event_time: 1_700_000_000,
+      event: {
+        type: "app_mention",
+        user: "UOWNER",
+        text: `<@${slack.botUserId}> Add a dark mode toggle repo:kobikis/example-app`,
+        ts: THREAD.threadTs,
+        event_ts: THREAD.threadTs,
+        channel: THREAD.channel,
+      },
+    });
+    await ports.agentRunner.finish("run-1");
+    await ports.agentRunner.ask("run-2", [{ question: "Header or Settings?", recommendedAnswer: "The header." }]);
+    const item = foreman.inbox().find((candidate) => candidate.kind === "SeamCheck")!;
+    const seamMessage = () => slack.messages().find((message) => message.text.includes("seam check"));
+    await vi.waitFor(() => expect(seamMessage()).toMatchObject({ ...THREAD }));
+    expect(JSON.stringify(seamMessage()!.blocks)).toContain("*1.* Header or Settings?");
+
+    await slack.receive(answerClick(item.id, seamMessage()!.ts));
+    await slack.receive(answerSubmission(slack.modals()[0]!.view as never, "The header."));
+
+    expect(commands.at(-1)).toEqual({ type: "AnswerQuestion", itemId: item.id, text: "The header.", from: "slack" });
+    expect(ports.agentRunner.replies).toEqual([{ runId: "run-2", reply: "The header." }]);
+    await vi.waitFor(() => expect(seamMessage()?.text).toContain("*Answered* via Slack: The header."));
+  });
+});

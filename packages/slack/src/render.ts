@@ -3,6 +3,7 @@ import {
   type AssistantApprovalView,
   type AssistantTaskView,
   INBOX_DECISION_LABELS,
+  isAnswerItem,
   rejectionNeedsComment,
   tokenCount,
   usd,
@@ -155,6 +156,7 @@ function inboxHeadline(item: InboxItem): string {
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
     case "BrainChange":
     case "Question":
+    case "SeamCheck":
     case "VerifyingEscalation":
     case "VerifierFailed":
     case "Onboarding":
@@ -197,7 +199,8 @@ function inboxDetail(item: InboxItem): string {
       return `Spent ${dollars(item.spentUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
     case "PlanLimit":
       return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at once; Keep waiting leaves them until then.`;
-    case "Question": {
+    case "Question":
+    case "SeamCheck": {
       const lines = [
         ...(item.preamble === undefined ? [] : [escapeMrkdwn(item.preamble)]),
         ...item.questions.flatMap((question, index) => [
@@ -285,7 +288,7 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   const button = (action_id: string, text: string, style?: "primary" | "danger") =>
     ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text } }) as const;
   const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
-  if (item.kind === "Question") {
+  if (isAnswerItem(item)) {
     return { prompt: "Answer it to resume the Run.", buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
   }
   const labels = INBOX_DECISION_LABELS[item.kind];
@@ -351,9 +354,9 @@ function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo 
   const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;
   switch (outcome) {
     case "Approved":
-      return `*${kind === "Question" ? "Approved" : OUTCOME_WORDS[kind].Approved}* ${via}.`;
+      return `*${kind === "Question" || kind === "SeamCheck" ? "Approved" : OUTCOME_WORDS[kind].Approved}* ${via}.`;
     case "Rejected": {
-      const rejected = kind === "Question" ? "Rejected" : OUTCOME_WORDS[kind].Rejected;
+      const rejected = kind === "Question" || kind === "SeamCheck" ? "Rejected" : OUTCOME_WORDS[kind].Rejected;
       const word = backTo === undefined ? rejected : `${rejected}, back to ${backTo},`;
       return comment ? `*${word}* ${via}: ${escapeMrkdwn(comment)}` : `*${word}* ${via}.`;
     }
