@@ -1,0 +1,109 @@
+import type { ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
+
+/**
+ * How the Surfaces name and describe connections: the Connections page's
+ * cards and Slack's `settings` reply say the same words (ADR-0005).
+ */
+export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
+  slack: "Slack",
+  "google-assistant": "Google for the Assistant",
+  "assistant-model": "The Assistant's model",
+};
+
+/** What each connection is for, in one sentence. */
+export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
+  slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
+  "google-assistant": "Lets the Assistant read your Gmail, Calendar and Drive. Read-only: it can't send, change or delete anything.",
+  "assistant-model": "Canned answers, or Claude with credentials of the Assistant's own, never the factory's.",
+};
+
+export const CONNECTION_STATE_LABELS: Readonly<Record<ConnectionState, string>> = {
+  connected: "Connected",
+  "not-connected": "Not connected",
+  "needs-attention": "Needs attention",
+  "from-env": "Set in the env file",
+};
+
+/** The Google scopes the Assistant may hold, in words. Others show as Google names them. */
+const SCOPE_WORDS: Readonly<Record<string, string>> = {
+  "https://www.googleapis.com/auth/gmail.readonly": "Read Gmail",
+  "https://www.googleapis.com/auth/calendar.readonly": "Read Calendar",
+  "https://www.googleapis.com/auth/drive.readonly": "Read Drive",
+  "https://www.googleapis.com/auth/userinfo.email": "See your email address",
+  email: "See your email address",
+};
+
+export interface ConnectionDetailRow {
+  readonly label: string;
+  readonly value: string;
+}
+
+/** A connection's non-secret details as label and value rows, in the order a card lists them. */
+export function connectionDetailRows(connection: ConnectionView): readonly ConnectionDetailRow[] {
+  const rows: ConnectionDetailRow[] = [];
+  const add = (label: string, value: string | undefined) => {
+    if (value !== undefined) rows.push({ label, value });
+  };
+  switch (connection.name) {
+    case "slack": {
+      const { workspace, bot, channel, fake } = connection.details;
+      add("Workspace", fake ? "The fake Slack the end-to-end tests use" : workspace);
+      add("Bot", bot === undefined ? undefined : `@${bot}`);
+      add("Channel", channel);
+      break;
+    }
+    case "google-assistant": {
+      const { account, scopes, testing, demo } = connection.details;
+      add("Data", demo ? "Made-up mail, calendar and Drive (demo)" : undefined);
+      add("Account", account);
+      add("Permissions", scopes === undefined ? undefined : scopes.map((scope) => SCOPE_WORDS[scope] ?? scope).join(", "));
+      add("Consent screen", testing ? "In Testing: Google ends the grant after 7 days" : undefined);
+      break;
+    }
+    case "assistant-model": {
+      const { runtime, credentials } = connection.details;
+      add("Runtime", runtime === undefined ? undefined : runtime === "agent-sdk" ? "Claude on the Agent SDK" : "Canned answers (no model)");
+      if (runtime === "agent-sdk" || credentials !== undefined) {
+        add(
+          "Credentials",
+          credentials === "claude-token" ? "Its own Claude token" : credentials === "api-key" ? "Its own Console API key" : "None of its own: real Tasks fail",
+        );
+      }
+      break;
+    }
+  }
+  return rows;
+}
+
+/** The connection in one line, e.g. "Slack: Connected as @factory in Acme, posting in #factory". */
+export function connectionSummary(connection: ConnectionView): string {
+  const state = CONNECTION_STATE_LABELS[connection.state];
+  // Who Slack is connected as reads as one phrase with the state: "Connected as @factory in Acme".
+  const who = connection.name === "slack" ? slackIdentity(connection.details) : "";
+  const line = [`${CONNECTION_TITLES[connection.name]}: ${state}${who}`, ...summaryParts(connection)].join(", ");
+  return connection.problem === undefined ? line : `${line}. ${connection.problem}`;
+}
+
+function slackIdentity({ workspace, bot, fake }: SlackConnectionDetails): string {
+  return [bot !== undefined && ` as @${bot}`, workspace !== undefined && ` in ${workspace}`, fake && " to the fake Slack"].filter(Boolean).join("");
+}
+
+/** What follows the state in a connection's one-line summary, comma-separated. */
+function summaryParts(connection: ConnectionView): string[] {
+  switch (connection.name) {
+    case "slack": {
+      const { channel } = connection.details;
+      return channel === undefined ? [] : [`posting in ${channel}`];
+    }
+    case "google-assistant": {
+      const { account, demo } = connection.details;
+      if (demo) return ["made-up mail, calendar and Drive (demo)"];
+      return account === undefined ? [] : [`reading ${account}`];
+    }
+    case "assistant-model": {
+      const { runtime } = connection.details;
+      if (runtime === undefined) return [];
+      return [runtime === "agent-sdk" ? "Claude on the Agent SDK" : "canned answers (no model)"];
+    }
+  }
+}

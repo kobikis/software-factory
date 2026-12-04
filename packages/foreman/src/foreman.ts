@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
+import { createConnections, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
 import type {
   AbandonOrder,
@@ -15,6 +16,7 @@ import type {
   StartAssistantTask,
   StartOrder,
   UpdateSettings,
+  SetConnectionState,
 } from "./commands.ts";
 import { createBrainChanges, guardClosedDossiers, isRepoLesson } from "./brain-changes.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
@@ -240,6 +242,12 @@ export interface Foreman {
   /** The Assistant's latest digests and urgent notices, oldest first. */
   assistantNotices(): readonly AssistantNotice[];
   /**
+   * Each connection (Slack, Google for the Assistant, the Assistant's model)
+   * and its state, as the server last reported it with SetConnectionState.
+   * Held in memory only: the server works it out again at each start.
+   */
+  connections(): readonly ConnectionView[];
+  /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
    */
@@ -315,6 +323,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     initial.settings,
   );
+  /** What each connection's state is. Never checkpointed: the server reports it at each start. */
+  const connections = createConnections(context);
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
   const pauses = createPauses({
     ...context,
@@ -1981,6 +1991,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             });
           case "StartAssistantTask":
             return assistantTasks.start(command as StartAssistantTask);
+          case "SetConnectionState":
+            return connections.set(command as SetConnectionState);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -2025,6 +2037,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     assistantNotices() {
       return assistantHeartbeat?.notices() ?? [];
+    },
+    connections() {
+      return connections.all();
     },
     ready() {
       return recovered;

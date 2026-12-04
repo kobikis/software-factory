@@ -6,6 +6,16 @@ export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
 export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./assistant-approvals.ts";
 export type * from "./commands.ts";
+export { ASSISTANT_RUNTIMES, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
+export type * from "./connections.ts";
+export {
+  CONNECTION_PURPOSES,
+  CONNECTION_STATE_LABELS,
+  CONNECTION_TITLES,
+  connectionDetailRows,
+  connectionSummary,
+} from "./connection-view.ts";
+export type { ConnectionDetailRow } from "./connection-view.ts";
 export type * from "./costs.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export type * from "./settings.ts";

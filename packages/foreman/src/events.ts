@@ -1,5 +1,6 @@
 import type { AssistantNotice } from "./assistant-heartbeat.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
+import type { ConnectionView } from "./connections.ts";
 import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
@@ -34,7 +35,17 @@ export type ForemanEvent =
   | AssistantTaskFinished
   | AssistantTaskFailed
   | AssistantApprovalChanged
-  | AssistantNoticePosted;
+  | AssistantNoticePosted
+  | ConnectionChanged;
+
+/** A connection's state or details changed: `connection` is its new view, which never holds a secret. */
+export interface ConnectionChanged {
+  readonly type: "ConnectionChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly connection: ConnectionView;
+  readonly order?: undefined;
+}
 
 /** The Assistant tells the owner something unasked: the morning digest, or urgent news from a heartbeat. */
 export interface AssistantNoticePosted {
