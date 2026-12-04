@@ -11,6 +11,7 @@ export {
   decisionLabels,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
+  INBOX_KIND_LABELS,
   INBOX_RESOLUTION,
   isAnswerItem,
   isDeliveredItem,
@@ -23,3 +24,4 @@ export { WEEKDAYS } from "./coding-hours.ts";
 export { errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";
+export { isOpenOrder, monthCost, newRunsStatus, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";

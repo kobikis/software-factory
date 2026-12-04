@@ -42,6 +42,27 @@ export type InboxItem =
 
 export type InboxItemKind = InboxItem["kind"];
 
+/** What each kind of item is called in a Surface's list or notification, e.g. "Spec Gate". */
+export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
+  SpecGate: "Spec Gate",
+  Question: "Question",
+  SeamCheck: "Seam check",
+  Onboarding: "Onboarding",
+  BrainChange: "Brain change",
+  OrderCap: "Order cap",
+  MonthlyCeiling: "Monthly ceiling",
+  FailedTicket: "Failed Ticket",
+  VerifyingEscalation: "Verifying",
+  VerifierFailed: "Verifier failed",
+  CredentialRequest: "Real credentials",
+  PlanLimit: "Plan limit",
+  MergeGate: "Merge Gate",
+  AssistantAction: "Assistant action",
+  OrderSuggestion: "Order suggestion",
+  CreateRepo: "New repo",
+  DeliveryRefused: "Delivery refused",
+};
+
 /** The kinds of item the owner answers in words, rather than deciding on. */
 export type AnswerItemKind = "Question" | "SeamCheck";
 
