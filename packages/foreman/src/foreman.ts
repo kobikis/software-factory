@@ -11,6 +11,7 @@ import type {
 } from "./commands.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
+import { HOLDOUT_REQUEST } from "./holdout.ts";
 import type { InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
 import { integrationBranchOf, landTicketRun } from "./integration.ts";
 import {
@@ -28,6 +29,7 @@ import type { CommitSummary, ForemanPorts, RunEvent, Ticket } from "./ports/inde
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
+import { createVerifying } from "./verifying.ts";
 
 export type Unsubscribe = () => void;
 
@@ -57,7 +59,7 @@ type PmStep = "grilling" | "spec" | "tickets";
 
 /** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
-  const prompt = skillPrompt("grill-with-docs", order.request);
+  const prompt = `${skillPrompt("grill-with-docs", order.request)}\n\n${HOLDOUT_REQUEST}`;
   if (!rejection) return prompt;
   return [
     prompt,
@@ -320,6 +322,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return updated;
   }
 
+  const verifying = createVerifying({
+    ports,
+    current: (orderId) => orders.get(orderId)!,
+    save,
+    emit,
+    now,
+    post,
+  });
+
   async function onRunEvent(event: RunEvent): Promise<void> {
     const orderId = runOrders.get(event.runId);
     const order = orderId === undefined ? undefined : orders.get(orderId);
@@ -372,7 +383,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await cutTickets(finished, summary);
           return;
         }
-        if (summary !== "") finished = await post(finished, { author: "PM", text: summary });
+        let said = summary;
+        if (pmSteps.get(run.id) === "grilling") ({ order: finished, rest: said } = await verifying.keepScenarios(finished, summary));
+        if (said !== "") finished = await post(finished, { author: "PM", text: said });
         await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
         if (pmSteps.get(run.id) === "grilling") await startSpec(finished);
         return;

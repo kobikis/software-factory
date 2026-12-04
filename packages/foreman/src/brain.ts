@@ -11,6 +11,8 @@ export const BRAIN_PATHS = {
   repos: "repos",
   dossiers: "dossiers",
   preferences: "preferences.md",
+  /** Holdout Scenarios, which only the Verifier reads (ADR-0006). */
+  holdout: "holdout",
 } as const;
 
 /** The pages a new Brain starts with. */
