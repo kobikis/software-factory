@@ -146,7 +146,7 @@ export interface RunFinished extends OrderEvent {
 }
 
 export interface RunFailed extends OrderEvent {
-  /** Also sent for a Run that was interrupted (status Interrupted), which isn't a failed attempt. */
+  /** Also sent for a Run that was interrupted (status Interrupted) or failed during setup (SetupFailed), neither a failed attempt. */
   readonly type: "RunFailed";
   readonly runId: string;
   readonly reason: string;

@@ -206,6 +206,8 @@ export interface TicketView {
   readonly runId?: string;
   /** Failed attempts in a row since the Ticket was cut or the owner last retried it. */
   readonly failures?: number;
+  /** Its Runs' setup failures in a row (see setup-failures.ts), which aren't failed attempts. */
+  readonly setupFailures?: number;
   /** ISO-8601, when a Retrying Ticket's next attempt is due. */
   readonly retryAt?: string;
   /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */
@@ -267,8 +269,11 @@ export type ReviewVerdict = "Passed" | "ChangesRequested";
  * Interrupted: cut off through no fault of its own (Claude's plan limit, a
  * restart of the factory). Its work starts again, and it never counts as a
  * failed attempt; `failure` says what cut it off.
+ * SetupFailed: it failed before its agent started, while its worktree or
+ * sandbox was set up (see setup-failures.ts). It starts again after a short
+ * backoff and isn't a failed attempt either; `failure` gives the setup error.
  */
-export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Interrupted" | "Stopped";
+export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Interrupted" | "SetupFailed" | "Stopped";
 
 /** What every Surface sees of a Run. */
 export interface RunView {

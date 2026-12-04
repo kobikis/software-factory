@@ -236,6 +236,12 @@ export type RunEvent =
       readonly planLimit?: PlanLimit;
       /** `false` when a retry can't fix the failure, e.g. an unsafe Target Repo clone: the owner decides. */
       readonly retry?: false;
+      /**
+       * Set when the Run failed before its agent started, while its worktree
+       * was made or its sandbox started: never the agent's doing, so it isn't
+       * a failed attempt (see setup-failures.ts).
+       */
+      readonly setup?: true;
     }
   | {
       /** The agent did something. It changes nothing about the Run; it feeds the Run's activity stream. */
