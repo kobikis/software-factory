@@ -1,4 +1,4 @@
-import type { OrderView } from "@software-factory/foreman";
+import type { FactoryStatus, OrderPhase, OrderView } from "@software-factory/foreman";
 
 /** Slack mrkdwn treats these three characters as control characters. */
 export function escapeMrkdwn(text: string): string {
@@ -12,6 +12,21 @@ export function unescapeMrkdwn(text: string): string {
 
 export function renderOrderStarted(order: OrderView): string {
   return `Order started: *${escapeMrkdwn(order.request)}* on \`${escapeMrkdwn(order.targetRepo)}\`. Phase: ${order.phase}.`;
+}
+
+export function renderStatus(status: FactoryStatus): string {
+  const inbox = `*Inbox:* ${status.inboxCount} ${status.inboxCount === 1 ? "item" : "items"} waiting on you`;
+  if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
+  const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
+    `*${phaseLabel(phase)}* (${orders.length})`,
+    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (\`${escapeMrkdwn(order.targetRepo)}\`)`),
+  ]);
+  return ["*Open Orders*", ...phases, inbox].join("\n");
+}
+
+/** "SpecGate" reads as "Spec Gate". */
+function phaseLabel(phase: OrderPhase): string {
+  return phase.replace(/([a-z])([A-Z])/g, "$1 $2");
 }
 
 export function renderRefusal(error: string): string {

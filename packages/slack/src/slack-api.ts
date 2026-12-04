@@ -1,4 +1,6 @@
-import type { WebClient } from "@slack/bolt";
+import type { webApi } from "@slack/bolt";
+
+type WebClient = webApi.WebClient;
 
 /** The part of Slack's Web API the Slack Surface writes to. */
 export interface SlackApi {

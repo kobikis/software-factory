@@ -2,6 +2,7 @@ import { createForeman, type Foreman, type ForemanCommand } from "@software-fact
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeSlack } from "./fakes.ts";
+import { webClientSlackApi } from "./slack-api.ts";
 
 const FACTORY_CHANNEL = "CFACTORY";
 
@@ -82,6 +83,105 @@ describe("Slack payload to Foreman command", () => {
         text: expect.stringContaining("owner/name"),
       }),
     ]);
+  });
+});
+
+function channelMessage(text: string, extra: Record<string, unknown> = {}) {
+  const at = ts();
+  return eventCallback({
+    type: "message",
+    channel_type: "channel",
+    user: "UOWNER",
+    text,
+    ts: at,
+    event_ts: at,
+    channel: "CWORK",
+    ...extra,
+  });
+}
+
+describe("asking for status", () => {
+  async function withTwoOrders() {
+    const context = setup();
+    await context.foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
+    await context.foreman.execute({ type: "StartOrder", request: "Fix <the> login & redirect", targetRepo: "kobikis/api" });
+    await vi.waitFor(() => expect(context.slack.messages()).toHaveLength(2));
+    return context;
+  }
+
+  const expectedSummary = [
+    "*Open Orders*",
+    "*Intake* (2)",
+    "• Add a dark mode toggle (`kobikis/app`)",
+    "• Fix &lt;the&gt; login &amp; redirect (`kobikis/api`)",
+    "*Inbox:* 0 items waiting on you",
+  ].join("\n");
+
+  it("replies to a mention saying status? with open Orders by phase and the Inbox count", async () => {
+    const { commands, slack } = await withTwoOrders();
+    const payload = mention(slack.botUserId, "status?");
+
+    await slack.receive(payload);
+
+    expect(slack.messages().at(-1)).toEqual({
+      channel: "CWORK",
+      threadTs: payload.event.ts,
+      ts: expect.any(String),
+      text: expectedSummary,
+    });
+    expect(commands.filter((command) => command.type === "StartOrder")).toHaveLength(2);
+  });
+
+  it("replies in the thread to a plain status? message", async () => {
+    const { slack } = await withTwoOrders();
+    const payload = channelMessage("Status", { thread_ts: "1699999999.000100" });
+
+    await slack.receive(payload);
+
+    expect(slack.messages().at(-1)).toEqual(
+      expect.objectContaining({ channel: "CWORK", threadTs: "1699999999.000100", text: expectedSummary }),
+    );
+  });
+
+  it("says so when no Orders are open", async () => {
+    const { slack } = setup();
+
+    await slack.receive(channelMessage("status?"));
+
+    expect(slack.messages()).toEqual([
+      expect.objectContaining({ text: "No open Orders.\n*Inbox:* 0 items waiting on you" }),
+    ]);
+  });
+
+  it.each([
+    ["chatter", channelMessage("what's the status of lunch?")],
+    ["a message that also arrives as a mention", channelMessage("<@UFACTORY> status?")],
+    ["an edit", channelMessage("status?", { subtype: "message_changed" })],
+    ["another bot", channelMessage("status?", { bot_id: "BOTHER" })],
+  ])("ignores %s", async (_, payload) => {
+    const { commands, slack } = setup();
+
+    await slack.receive(payload);
+
+    expect(slack.messages()).toEqual([]);
+    expect(commands).toEqual([]);
+  });
+});
+
+describe("the real Slack Web API", () => {
+  it("posts thread replies and new threads through chat.postMessage", async () => {
+    const postMessage = vi.fn().mockResolvedValue({ ok: true, ts: "1700000099.000100" });
+    const api = webClientSlackApi({ chat: { postMessage } } as never);
+
+    const reply = await api.postMessage({ channel: "C1", threadTs: "1.0", text: "in thread" });
+    const root = await api.postMessage({ channel: "C1", text: "new thread" });
+
+    expect(postMessage.mock.calls).toEqual([
+      [{ channel: "C1", thread_ts: "1.0", text: "in thread" }],
+      [{ channel: "C1", text: "new thread" }],
+    ]);
+    expect(reply).toEqual({ ts: "1700000099.000100" });
+    expect(root).toEqual({ ts: "1700000099.000100" });
   });
 });
 
