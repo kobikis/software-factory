@@ -12,6 +12,7 @@
     "@software-factory/agent-runner-sandcastle": "*",
     "@software-factory/brain-git": "*",
     "@software-factory/foreman": "*",
+    "@software-factory/repo-git": "*",
     "@software-factory/slack": "*",
     "@software-factory/tracker-github": "*",
     "next": "16.5.0",

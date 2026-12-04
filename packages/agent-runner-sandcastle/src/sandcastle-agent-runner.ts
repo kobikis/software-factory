@@ -109,6 +109,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       result = await this.#sandbox.invoke({
         targetRepo: run.request.targetRepo,
         branch: run.branch,
+        ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
         model: run.model,
         prompt,
         appendSystemPrompt: REPLY_PROTOCOL,

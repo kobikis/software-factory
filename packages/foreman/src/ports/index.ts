@@ -2,6 +2,7 @@ import type { AgentRunner } from "./agent-runner.ts";
 import type { BrainStore } from "./brain-store.ts";
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
+import type { Repo } from "./repo.ts";
 import type { RepoHost } from "./repo-host.ts";
 import type { Tracker } from "./tracker.ts";
 
@@ -9,6 +10,7 @@ export type * from "./agent-runner.ts";
 export type * from "./brain-store.ts";
 export type * from "./clock.ts";
 export type * from "./event-log.ts";
+export type * from "./repo.ts";
 export type * from "./repo-host.ts";
 export type * from "./tracker.ts";
 
@@ -16,6 +18,8 @@ export type * from "./tracker.ts";
 export interface ForemanPorts {
   readonly agentRunner: AgentRunner;
   readonly tracker: Tracker;
+  /** The Target Repo's branches: where the Foreman lands each Ticket Run's work. */
+  readonly repo: Repo;
   readonly brainStore: BrainStore;
   readonly clock: Clock;
   readonly eventLog: EventLog;

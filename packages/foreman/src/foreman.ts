@@ -12,6 +12,7 @@ import type {
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
+import { integrationBranchOf, landTicketRun } from "./integration.ts";
 import { createOnboarding } from "./onboarding.ts";
 import {
   ORDER_PHASES,
@@ -24,7 +25,7 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
@@ -371,6 +372,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       case "RunFinished": {
         const summary = event.summary?.trim() ?? "";
+        if (run.ticketId !== undefined) {
+          await finishTicketRun(order, run.id, run.ticketId, event, summary);
+          return;
+        }
         let finished = save(
           withRun(order, run.id, {
             status: "Finished",
@@ -378,11 +383,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             ...(event.commits !== undefined && { commits: [...event.commits] }),
           }),
         );
-        if (run.ticketId !== undefined) {
-          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
-          await completeTicket(finished, run.ticketId, summary);
-          return;
-        }
         if (onboarding.owns(run.id)) {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           await onboarding.runFinished(finished, event);
@@ -415,6 +415,33 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
         return;
     }
+  }
+
+  /**
+   * A Ticket Run finished: its branch lands on the Order's Integration Branch,
+   * and then its Ticket is done. If the branch can't land, the Run fails instead.
+   */
+  async function finishTicketRun(
+    order: OrderView,
+    runId: string,
+    ticketId: string,
+    event: Extract<RunEvent, { type: "RunFinished" }>,
+    summary: string,
+  ): Promise<void> {
+    const work = {
+      ...(event.branch !== undefined && { branch: event.branch }),
+      ...(event.commits !== undefined && { commits: [...event.commits] }),
+    };
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const landing = await landTicketRun(ports.repo, order, ticket, event.branch);
+    if (!landing.landed) {
+      save(withRun(orders.get(order.id)!, runId, work));
+      await failRun(runId, landing.reason);
+      return;
+    }
+    const finished = save(withRun(orders.get(order.id)!, runId, { status: "Finished", ...work }));
+    await emit({ type: "RunFinished", at: now(), order: finished, runId });
+    await completeTicket(finished, ticketId, summary, landing.commits);
   }
 
   /** Marks a Run failed and tells the owner in the Order's conversation. A failed Ticket Run fails its Ticket. */
@@ -507,7 +534,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /** A Ticket's Implementer Run finished: the Ticket is done, which may free its dependents and the Order. */
-  async function completeTicket(order: OrderView, ticketId: string, summary: string): Promise<void> {
+  async function completeTicket(
+    order: OrderView,
+    ticketId: string,
+    summary: string,
+    commits: readonly CommitSummary[],
+  ): Promise<void> {
     try {
       if (summary !== "") await ports.tracker.comment(ticketId, summary);
       await ports.tracker.closeTicket(ticketId);
@@ -520,7 +552,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await reconcile();
       return;
     }
-    const done = await changeTicket(order, ticketId, { state: "Done" });
+    const done = await changeTicket(order, ticketId, { state: "Done", commits });
     if (done.tickets.every((ticket) => ticket.state === "Done")) {
       const verifying = save({ ...done, phase: "Verifying" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: verifying });
@@ -567,7 +599,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       for (const ticket of orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready")) {
         if (activeTicketRuns() >= maxConcurrentRuns) break;
         const published = frontier.find((candidate) => candidate.id === ticket.id);
-        if (published) await dispatch(orders.get(id)!, ticket, published);
+        // Without an Integration Branch no Ticket of the Order can start.
+        if (published && !(await dispatch(orders.get(id)!, ticket, published))) break;
       }
       if (waitsOnlyOnQuestions(orders.get(id)!)) {
         const paused = save({ ...orders.get(id)!, phase: "Paused" });
@@ -580,18 +613,31 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
-  /** Starts the Ticket's one Implementer Run. If it can't start, the Ticket stays Ready for the next reconcile. */
-  async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<void> {
+  /**
+   * Starts the Ticket's one Implementer Run, on a branch cut from the Order's
+   * Integration Branch. If it can't start, the Ticket stays Ready for the next
+   * reconcile. Returns false if the Order has no Integration Branch and can't get one.
+   */
+  async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<boolean> {
+    const baseBranch = await ensureIntegrationBranch(order);
+    if (baseBranch === undefined) return false;
     const role = ticket.roles[0] ?? "implementer";
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role, prompt: implementerPrompt(published), orderId: order.id, ticketId: ticket.id, targetRepo: order.targetRepo },
+        {
+          role,
+          prompt: implementerPrompt(published),
+          orderId: order.id,
+          ticketId: ticket.id,
+          targetRepo: order.targetRepo,
+          baseBranch,
+        },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
       console.error(`Foreman could not start a Run for Ticket ${ticket.id}`, error);
-      return;
+      return true;
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
@@ -601,6 +647,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     });
     await emit({ type: "RunStarted", at: now(), order: started, runId });
     await changeTicket(started, ticket.id, { state: "Running", runId });
+    return true;
+  }
+
+  /** The Order's Integration Branch, created before its first Ticket Run. Undefined if it can't be created. */
+  async function ensureIntegrationBranch(order: OrderView): Promise<string | undefined> {
+    if (order.integrationBranch !== undefined) return order.integrationBranch;
+    const branch = integrationBranchOf(order.id);
+    try {
+      await ports.repo.createBranch(order.targetRepo, branch);
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't create the Integration Branch: ${errorText(error)}` });
+      return undefined;
+    }
+    save({ ...orders.get(order.id)!, integrationBranch: branch });
+    return branch;
   }
 
   function roleOf(order: OrderView, runId: string): string {

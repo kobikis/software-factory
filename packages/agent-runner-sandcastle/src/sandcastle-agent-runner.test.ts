@@ -340,6 +340,19 @@ describe("SandcastleAgentRunner", () => {
       expect(backend.runId).not.toBe(pm.runId);
     });
 
+    it("starts a Ticket Run's branch from the Integration Branch it is given", async () => {
+      const sandbox = new ScriptedSandbox();
+      const runner = new SandcastleAgentRunner({ sandbox });
+      const noop = async () => {};
+
+      await runner.startRun({ ...PM_REQUEST, role: "backend", ticketId: "34", baseBranch: "factory/order-0c9e4f7a/integration" }, noop);
+      await runner.startRun(PM_REQUEST, noop);
+      const [ticketTurn, pmTurn] = [await sandbox.next(), await sandbox.next()];
+
+      expect(ticketTurn.invocation.baseBranch).toBe("factory/order-0c9e4f7a/integration");
+      expect(pmTurn.invocation.baseBranch).toBeUndefined();
+    });
+
     it("tells the agent how to ask the owner and how to say it's done", async () => {
       const { sandbox, runner, onEvent } = harness();
       await runner.startRun(PM_REQUEST, onEvent);
