@@ -1,0 +1,15 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * The factory's side of the Assistant (ADR-0004): it starts the Assistant's
+ * process and talks to it through the Foreman's Assistant port. The
+ * Assistant's own code is in ../zone and never imports the factory.
+ */
+export { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
+export type { ProcessAssistantOptions } from "./process-assistant.ts";
+
+/** Where the Assistant keeps its private data: ASSISTANT_DATA_DIR, or ~/.local/share/software-factory/assistant. */
+export function assistantDataDirFromEnv(env: Readonly<Record<string, string | undefined>>): string {
+  return env.ASSISTANT_DATA_DIR?.trim() || join(homedir(), ".local", "share", "software-factory", "assistant");
+}

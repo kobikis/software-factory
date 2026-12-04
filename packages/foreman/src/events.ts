@@ -1,3 +1,4 @@
+import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
@@ -24,11 +25,37 @@ export type ForemanEvent =
   | OrderCapChanged
   | OrderHeld
   | OrderReleased
-  | SettingsChanged;
+  | SettingsChanged
+  | AssistantTaskStarted
+  | AssistantTaskFinished
+  | AssistantTaskFailed;
+
+interface AssistantTaskEvent {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly task: AssistantTaskView;
+  readonly order?: undefined;
+}
+
+/** The owner gave the Assistant a Task, and it is working on it. */
+export interface AssistantTaskStarted extends AssistantTaskEvent {
+  readonly type: "AssistantTaskStarted";
+}
+
+/** The Assistant answered: `task.result`. */
+export interface AssistantTaskFinished extends AssistantTaskEvent {
+  readonly type: "AssistantTaskFinished";
+}
+
+/** The Assistant couldn't do the Task: `task.failure` says why. */
+export interface AssistantTaskFailed extends AssistantTaskEvent {
+  readonly type: "AssistantTaskFailed";
+}
 
 /**
  * Spend changed, or whether new Runs may start did. When a Run reported its
- * Cost, `order` and `runId` say which; `report` is always the factory's totals.
+ * Cost, `order` and `runId` say which; when an Assistant Task did,
+ * `assistantTask` does. `report` is always the factory's totals.
  */
 export interface CostUpdated {
   readonly type: "CostUpdated";
@@ -37,6 +64,7 @@ export interface CostUpdated {
   readonly report: CostReport;
   readonly order?: OrderView;
   readonly runId?: string;
+  readonly assistantTask?: AssistantTaskView;
 }
 
 /** The Order has a new cap, `order.costCapUsd`. */

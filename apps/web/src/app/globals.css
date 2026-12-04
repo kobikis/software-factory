@@ -530,6 +530,10 @@ fieldset .days label {
   gap: 4px;
 }
 
+.assistant-result {
+  white-space: pre-wrap;
+}
+
 .holdout-results {
   list-style: none;
   padding: 0;

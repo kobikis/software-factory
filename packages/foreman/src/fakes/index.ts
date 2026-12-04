@@ -1,5 +1,8 @@
 import type {
   AgentRunner,
+  AssistantPort,
+  AssistantReport,
+  AssistantTaskRequest,
   BrainChange,
   BrainProposal,
   BrainStore,
@@ -804,12 +807,41 @@ export interface FakePorts extends ForemanPorts {
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
+  readonly assistant: ScriptedAssistant;
   readonly secretStore: InMemorySecretStore;
+}
+
+/**
+ * The Assistant as a script: each Task waits until the test answers it,
+ * fails it or reports its Cost.
+ */
+export class ScriptedAssistant implements AssistantPort {
+  readonly tasks: AssistantTaskRequest[] = [];
+  readonly #reporters = new Map<string, (report: AssistantReport) => Promise<void>>();
+
+  async startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void> {
+    this.tasks.push(request);
+    this.#reporters.set(request.taskId, onReport);
+  }
+  answer(taskId: string, result: string): Promise<void> {
+    return this.#report({ type: "Answered", taskId, result });
+  }
+  fail(taskId: string, reason: string): Promise<void> {
+    return this.#report({ type: "Failed", taskId, reason });
+  }
+  reportCost(taskId: string, cost: Cost): Promise<void> {
+    return this.#report({ type: "CostReported", taskId, cost });
+  }
+  #report(report: AssistantReport): Promise<void> {
+    const onReport = this.#reporters.get(report.taskId);
+    if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);
+    return onReport(report);
+  }
 }
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
 export function createFakePorts(
-  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo } = {},
+  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo; assistant?: ScriptedAssistant } = {},
 ): FakePorts {
   return {
     agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
@@ -820,6 +852,7 @@ export function createFakePorts(
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost(),
+    assistant: options.assistant ?? new ScriptedAssistant(),
     secretStore: new InMemorySecretStore(),
   };
 }
