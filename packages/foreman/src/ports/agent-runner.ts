@@ -28,6 +28,13 @@ export interface RunRequest {
    * Order's Integration Branch for a Ticket Run. Otherwise the default branch.
    */
   readonly baseBranch?: string;
+  /**
+   * Environment variables for this Run's agent process only, by name: the dev
+   * and test values of the Run Recipe's Required secrets. A runner passes them
+   * to the sandbox at run time and never logs, persists or bakes them into an
+   * image (ADR-0007).
+   */
+  readonly secrets?: Readonly<Record<string, string>>;
 }
 
 export interface RunHandle {

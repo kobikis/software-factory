@@ -27,6 +27,7 @@ import {
 } from "./orders.ts";
 import type { CommitSummary, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import { createRunSecrets } from "./secrets.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
@@ -310,6 +311,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     closeInboxItem,
     startGrilling: (order) => startGrilling(order, grillingPrompt(order)),
   });
+
+  const runSecrets = createRunSecrets({ ports, post });
 
   /**
    * Starts the Order's Dossier in the Brain with the verbatim grilling
@@ -622,6 +625,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const baseBranch = await ensureIntegrationBranch(order);
     if (baseBranch === undefined) return false;
     const role = ticket.roles[0] ?? "implementer";
+    const secrets = await runSecrets.devValues(order);
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
@@ -632,6 +636,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           ticketId: ticket.id,
           targetRepo: order.targetRepo,
           baseBranch,
+          ...(Object.keys(secrets).length > 0 && { secrets }),
         },
         (event) => serially(() => onRunEvent(event)),
       ));

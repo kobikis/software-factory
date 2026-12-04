@@ -6,6 +6,8 @@
 export interface RepoHost {
   /** True when every one of `paths` exists on the Target Repo's default branch. */
   hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean>;
+  /** The text of the file at `path` on the Target Repo's default branch, or undefined if there is none. */
+  readFile(targetRepo: string, path: string): Promise<string | undefined>;
   /**
    * Pushes `branch` from the factory's clone of the Target Repo and opens a pull
    * request from it into the repo's default branch, or returns the open one

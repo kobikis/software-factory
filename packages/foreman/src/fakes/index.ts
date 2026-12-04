@@ -21,6 +21,8 @@ import type {
   RunEvent,
   RunHandle,
   RunRequest,
+  SecretRef,
+  SecretStore,
   Ticket,
   TicketComment,
   TicketFilter,
@@ -313,12 +315,26 @@ export interface FakePullRequest extends RepoPullRequest {
  */
 export class InMemoryRepoHost implements RepoHost {
   readonly #files = new Map<string, Set<string>>();
+  /** File contents by repo, then path. A file listed by `setFiles` alone reads as empty. */
+  readonly #contents = new Map<string, Map<string, string>>();
   readonly #unmergeable = new Map<string, string>();
   readonly pullRequests: FakePullRequest[] = [];
 
   /** Sets the files on the repo's default branch. */
   setFiles(targetRepo: string, paths: readonly string[]): void {
     this.#files.set(targetRepo, new Set(paths));
+    this.#contents.delete(targetRepo);
+  }
+  /** Puts a file with `content` on the repo's default branch, keeping its other files. */
+  writeFile(targetRepo: string, path: string, content: string): void {
+    const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));
+    this.#files.set(targetRepo, files.add(path));
+    const contents = this.#contents.get(targetRepo) ?? new Map<string, string>();
+    this.#contents.set(targetRepo, contents.set(path, content));
+  }
+  async readFile(targetRepo: string, path: string): Promise<string | undefined> {
+    if (!(await this.hasFiles(targetRepo, [path]))) return undefined;
+    return this.#contents.get(targetRepo)?.get(path) ?? "";
   }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
@@ -357,6 +373,28 @@ export class InMemoryRepoHost implements RepoHost {
     if (!pr) throw new Error(`No pull request #${number} on ${targetRepo}`);
     return pr;
   }
+}
+
+/**
+ * The host secret store in memory. It starts empty; tests put values in with
+ * `set`. It records which secrets were read (never their values), so a test
+ * can tell when a production credential was taken out of it.
+ */
+export class InMemorySecretStore implements SecretStore {
+  readonly #values = new Map<string, string>();
+  readonly reads: SecretRef[] = [];
+
+  set(ref: SecretRef, value: string): void {
+    this.#values.set(secretKey(ref), value);
+  }
+  async read(ref: SecretRef): Promise<string | undefined> {
+    this.reads.push({ targetRepo: ref.targetRepo, name: ref.name, tier: ref.tier });
+    return this.#values.get(secretKey(ref));
+  }
+}
+
+function secretKey({ targetRepo, name, tier }: SecretRef): string {
+  return JSON.stringify([targetRepo, tier, name]);
 }
 
 export type FakeRunState ="Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
@@ -604,6 +642,7 @@ export interface FakePorts extends ForemanPorts {
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
+  readonly secretStore: InMemorySecretStore;
 }
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
@@ -618,5 +657,6 @@ export function createFakePorts(
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost(),
+    secretStore: new InMemorySecretStore(),
   };
 }
