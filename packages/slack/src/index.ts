@@ -2,6 +2,7 @@ export { attachSlackSurface, startSlackSocketMode } from "./bolt.ts";
 export type { SocketModeOptions } from "./bolt.ts";
 export { createSlackSurface } from "./slack-surface.ts";
 export type {
+  AnswerSubmission,
   ButtonClick,
   MentionEvent,
   MessageEvent,
