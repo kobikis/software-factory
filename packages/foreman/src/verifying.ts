@@ -1,7 +1,7 @@
 import type { ForemanEvent } from "./events.ts";
-import { holdoutPage, takeHoldoutScenarios } from "./holdout.ts";
-import type { ConversationMessage, OrderView } from "./orders.ts";
-import type { ForemanPorts } from "./ports/index.ts";
+import { holdoutPage, readHoldoutPage, takeHoldoutScenarios, verifierPrompt, type HoldoutScenario } from "./holdout.ts";
+import type { ConversationMessage, HoldoutView, OrderView } from "./orders.ts";
+import type { ForemanPorts, RunRequest } from "./ports/index.ts";
 
 /** What the Verifying loop needs from the Foreman it runs in. */
 export interface VerifyingDeps {
@@ -12,6 +12,8 @@ export interface VerifyingDeps {
   emit(event: ForemanEvent): Promise<void>;
   now(): string;
   post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
+  /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
+  startRun(order: OrderView, request: Pick<RunRequest, "role" | "prompt" | "baseBranch">): Promise<string | undefined>;
 }
 
 function errorText(error: unknown): string {
@@ -54,7 +56,51 @@ export function createVerifying(deps: VerifyingDeps) {
     return { order: kept, rest };
   }
 
-  return { keepScenarios };
+  /** The Order's Holdout Scenarios, read from the Brain. Empty if it has none or they can't be read. */
+  async function scenariosOf(order: OrderView): Promise<readonly HoldoutScenario[]> {
+    if (order.holdout === undefined) return [];
+    try {
+      return readHoldoutPage((await ports.brainStore.read(order.holdout.path)) ?? "");
+    } catch (error) {
+      console.error(`Foreman could not read the Holdout Scenarios of Order ${order.id}`, error);
+      return [];
+    }
+  }
+
+  /** Every Ticket is done: a Verifier Run checks every Holdout Scenario against the Integration Branch. */
+  async function startRound(orderId: string): Promise<void> {
+    const order = deps.current(orderId);
+    const scenarios = await scenariosOf(order);
+    if (scenarios.length === 0) {
+      await deps.post(order, {
+        author: "Factory",
+        text: "There are no Holdout Scenarios for this Order, so the Verifier has nothing to check it against.",
+      });
+      return;
+    }
+    const holdout = order.holdout!;
+    const number = holdout.rounds.length + 1;
+    const runId = await deps.startRun(order, {
+      role: "verifier",
+      prompt: verifierPrompt(order, scenarios, number),
+      ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
+    });
+    if (runId === undefined) {
+      await deps.post(deps.current(orderId), { author: "Factory", text: "Couldn't start the Verifier." });
+      return;
+    }
+    const started = withHoldout(deps.current(orderId), { rounds: [...holdout.rounds, { number, runId }] });
+    await deps.post(started, {
+      author: "Factory",
+      text: `Verifying round ${number}: the Verifier checks ${scenarios.length} Holdout Scenarios.`,
+    });
+  }
+
+  function withHoldout(order: OrderView, change: Partial<HoldoutView>): OrderView {
+    return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
+  }
+
+  return { keepScenarios, startRound };
 }
 
 export type Verifying = ReturnType<typeof createVerifying>;

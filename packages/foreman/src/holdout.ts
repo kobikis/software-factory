@@ -2,6 +2,7 @@ import { BRAIN_PATHS } from "./brain.ts";
 import { dossierPath } from "./dossier.ts";
 import type { OrderView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
+import { TICKET_ROLES } from "./tickets.ts";
 
 /**
  * Holdout Scenarios (ADR-0006): plain-language acceptance scenarios the
@@ -84,6 +85,28 @@ export function holdoutPage(order: OrderView, scenarios: readonly string[]): Bra
       ...scenarios.flatMap((text, index) => [`## H${index + 1}`, "", text, ""]),
     ].join("\n"),
   };
+}
+
+/**
+ * The Verifier's prompt: the only prompt that ever carries Holdout Scenarios.
+ * It works read-only on a branch cut from the Order's Integration Branch.
+ */
+export function verifierPrompt(order: OrderView, scenarios: readonly HoldoutScenario[], round: number): string {
+  return [
+    `You are the Verifier for the Order "${order.request}" on ${order.targetRepo}, Verifying round ${round}.`,
+    `Your checkout holds the Order's finished work from its Integration Branch${order.integrationBranch ? ` (${order.integrationBranch})` : ""}.`,
+    "You are read-only: don't change, commit or push anything.",
+    "",
+    "Check every Holdout Scenario below against the work, as a person would: run the app or its tests and judge what you observe.",
+    "",
+    "Holdout Scenarios:",
+    ...scenarios.map((scenario) => `${scenario.id}: ${scenario.text}`),
+    "",
+    "End with your verdict as your final message: a JSON array in a ```json block with one entry per scenario, like",
+    '{"scenario": "H1", "passed": true, "evidence": "what you did and what you saw"}.',
+    `For a failed scenario add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"]}, with Roles from ${TICKET_ROLES.join(", ")}.`,
+    "The fix becomes a Ticket for Implementers, who must never see the scenarios: describe the failed behaviour in your own words and never quote a scenario.",
+  ].join("\n");
 }
 
 /** Reads the scenarios back from their Brain page, in order. */

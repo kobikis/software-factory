@@ -25,7 +25,7 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { CommitSummary, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
@@ -322,14 +322,37 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return updated;
   }
 
-  const verifying = createVerifying({
+  const holdout = createVerifying({
     ports,
     current: (orderId) => orders.get(orderId)!,
     save,
     emit,
     now,
     post,
+    startRun: startOrderRun,
   });
+
+  /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's. */
+  async function startOrderRun(
+    order: OrderView,
+    request: Pick<RunRequest, "role" | "prompt" | "baseBranch">,
+  ): Promise<string | undefined> {
+    let runId: string;
+    try {
+      ({ runId } = await ports.agentRunner.startRun(
+        { ...request, orderId: order.id, targetRepo: order.targetRepo },
+        (event) => serially(() => onRunEvent(event)),
+      ));
+    } catch (error) {
+      console.error(`Foreman could not start a ${request.role} Run`, error);
+      return undefined;
+    }
+    runOrders.set(runId, order.id);
+    const current = orders.get(order.id)!;
+    const started = save({ ...current, runs: [...current.runs, { id: runId, role: request.role, status: "Running" }] });
+    await emit({ type: "RunStarted", at: now(), order: started, runId });
+    return runId;
+  }
 
   async function onRunEvent(event: RunEvent): Promise<void> {
     const orderId = runOrders.get(event.runId);
@@ -384,7 +407,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           return;
         }
         let said = summary;
-        if (pmSteps.get(run.id) === "grilling") ({ order: finished, rest: said } = await verifying.keepScenarios(finished, summary));
+        if (pmSteps.get(run.id) === "grilling") ({ order: finished, rest: said } = await holdout.keepScenarios(finished, summary));
         if (said !== "") finished = await post(finished, { author: "PM", text: said });
         await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
         if (pmSteps.get(run.id) === "grilling") await startSpec(finished);
@@ -543,6 +566,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const verifying = save({ ...done, phase: "Verifying" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: verifying });
       await post(verifying, { author: "Factory", text: `All ${done.tickets.length} Tickets are done.` });
+      await holdout.startRound(order.id);
     }
     await reconcile();
   }

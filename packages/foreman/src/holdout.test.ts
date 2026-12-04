@@ -68,3 +68,48 @@ describe("Holdout Scenarios", () => {
     for (const scenario of SCENARIOS) expect(said).not.toContain(scenario);
   });
 });
+
+/** An Order whose two Tickets are both built, so it has just moved to Verifying. */
+async function builtOrder(scenarios: readonly string[] = SCENARIOS) {
+  const context = await grilledOrder(scenarios);
+  const { ports, foreman, order } = context;
+  await ports.agentRunner.finish("run-2", SPEC);
+  await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+  await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TWO_TICKETS) + "\n```");
+  await ports.agentRunner.finish(order().tickets[0]!.runId!, "Added the tokens.");
+  await ports.agentRunner.finish(order().tickets[1]!.runId!, "Added the toggle.");
+  const verifierRun = () => order().holdout!.rounds.at(-1)!.runId;
+  return { ...context, verifierRun };
+}
+
+describe("Verifying", () => {
+  it("starts a Verifier Run on the Integration Branch that gets every Holdout Scenario", async () => {
+    const { ports, order, orderId, events } = await builtOrder();
+
+    expect(order().phase).toBe("Verifying");
+    const run = ports.agentRunner.runs.at(-1)!;
+    expect(run.request).toEqual({
+      role: "verifier",
+      orderId,
+      targetRepo: "kobikis/example-app",
+      baseBranch: `factory/order-${orderId.slice(0, 8)}/integration`,
+      prompt: expect.any(String),
+    });
+    SCENARIOS.forEach((scenario, index) => expect(run.request.prompt).toContain(`H${index + 1}: ${scenario}`));
+    expect(order().holdout!.rounds).toEqual([{ number: 1, runId: run.runId }]);
+    expect(order().runs.at(-1)).toEqual({ id: run.runId, role: "verifier", status: "Running" });
+    expect(events.at(-1)).toMatchObject({
+      type: "MessagePosted",
+      message: { text: "Verifying round 1: the Verifier checks 3 Holdout Scenarios." },
+    });
+    expect(events.some((event) => event.type === "RunStarted" && event.runId === run.runId)).toBe(true);
+  });
+
+  it("doesn't start without Holdout Scenarios, and says so", async () => {
+    const { ports, order } = await builtOrder([]);
+
+    expect(order().phase).toBe("Verifying");
+    expect(ports.agentRunner.runs.some((run) => run.request.role === "verifier")).toBe(false);
+    expect(order().conversation.at(-1)!.text).toMatch(/no Holdout Scenarios/);
+  });
+});
