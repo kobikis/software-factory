@@ -17,6 +17,7 @@ import type {
   Repo,
   RepoHost,
   RepoPullRequest,
+  ResumedTurn,
   RunActivity,
   RunEvent,
   RunHandle,
@@ -410,6 +411,8 @@ export class ScriptedAgentRunner implements AgentRunner {
   readonly runs: { readonly runId: string; readonly request: RunRequest }[] = [];
   /** Every reply a Run was resumed with, in order. */
   readonly replies: { readonly runId: string; readonly reply: string }[] = [];
+  /** Every set of secrets a resumed turn was given, in order. */
+  readonly turnSecrets: { readonly runId: string; readonly secrets: Readonly<Record<string, string>> }[] = [];
   readonly #runs = new Map<string, { state: FakeRunState; onEvent: (event: RunEvent) => Promise<void> }>();
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
@@ -418,11 +421,12 @@ export class ScriptedAgentRunner implements AgentRunner {
     this.#runs.set(runId, { state: "Running", onEvent });
     return { runId };
   }
-  async resumeRun(runId: string, reply: string): Promise<void> {
+  async resumeRun(runId: string, reply: string, turn: ResumedTurn = {}): Promise<void> {
     const run = this.#require(runId);
     if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
     run.state = "Running";
     this.replies.push({ runId, reply });
+    if (turn.secrets !== undefined) this.turnSecrets.push({ runId, secrets: { ...turn.secrets } });
   }
   async stopRun(runId: string): Promise<void> {
     const run = this.#require(runId);
@@ -434,6 +438,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   }
   ask(runId: string, questions: RunEventOf<"RunAsked">["questions"], preamble?: string): Promise<void> {
     return this.#emit({ type: "RunAsked", runId, questions, ...(preamble !== undefined && { preamble }) }, "WaitingOnOwner");
+  }
+  /** The working devops Run asks for real credentials and waits for the owner. */
+  requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
+    return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
   }
   finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
     return this.#emit(
@@ -596,8 +604,8 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     }
     return handle;
   }
-  override async resumeRun(runId: string, reply: string): Promise<void> {
-    await super.resumeRun(runId, reply);
+  override async resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void> {
+    await super.resumeRun(runId, reply, turn);
     const finish = this.#ticketRunsAsking.get(runId);
     if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
     else if (this.#asked.has(runId)) this.#next(runId);

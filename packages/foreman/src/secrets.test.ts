@@ -96,3 +96,200 @@ describe("secrets per Run", () => {
     expect(request("run-4").secrets).toBeUndefined();
   });
 });
+
+const DEVOPS_TICKETS = [
+  { key: "T1", title: "Rotate the Stripe webhook", body: "Point it at the new URL.", roles: ["devops"], blockedBy: [] },
+];
+const REASON = "The webhook lives in the live Stripe account; test mode can't reach it.";
+
+/** An Order whose one Ticket is devops work, with its Run (run-4) working. */
+async function devopsRunning() {
+  const context = factory({ tickets: DEVOPS_TICKETS });
+  const orderId = await context.building();
+  const credentialRequests = () => context.foreman.inbox().filter((item) => item.kind === "CredentialRequest");
+  const run = () => context.order(orderId).runs.find((candidate) => candidate.id === "run-4")!;
+  const productionReads = () => context.ports.secretStore.reads.filter((ref) => ref.tier === "production");
+  return { ...context, orderId, credentialRequests, run, productionReads };
+}
+
+describe("a devops Run's request for real credentials", () => {
+  it("opens an Inbox item naming the secrets and why, and the Run waits with no production value read", async () => {
+    const { ports, foreman, events, orderId, run, productionReads } = await devopsRunning();
+
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
+
+    expect(foreman.inbox()).toEqual([
+      {
+        id: expect.any(String),
+        kind: "CredentialRequest",
+        openedAt: "2026-12-04T10:00:00.000Z",
+        title: "Grant real credentials (STRIPE_API_KEY) to the DEVOPS Run on Ticket #2: Rotate the Stripe webhook",
+        orderId,
+        runId: "run-4",
+        ticketId: "2",
+        targetRepo: REPO,
+        secrets: ["STRIPE_API_KEY"],
+        reason: REASON,
+      },
+    ]);
+    expect(run().status).toBe("WaitingOnOwner");
+    expect(productionReads()).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: "InboxItemOpened", item: { kind: "CredentialRequest" } });
+  });
+
+  it("on approval resumes the Run with the production values, for that one turn", async () => {
+    const { ports, foreman, credentialRequests, run } = await devopsRunning();
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
+
+    const result = await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: credentialRequests()[0]!.id,
+      decision: "approve",
+      from: "slack",
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(ports.agentRunner.turnSecrets).toEqual([
+      { runId: "run-4", secrets: { STRIPE_API_KEY: VALUES.production.STRIPE_API_KEY } },
+    ]);
+    expect(ports.agentRunner.replies.at(-1)?.reply).toMatch(/approved.*STRIPE_API_KEY.*this turn only/is);
+    expect(run().status).toBe("Running");
+    expect(credentialRequests()).toEqual([]);
+  });
+
+  it("asks the owner again every time: an approval is never a standing grant", async () => {
+    const { ports, foreman, credentialRequests } = await devopsRunning();
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: credentialRequests()[0]!.id, decision: "approve", from: "ui" });
+
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], "One more call to finish the rotation.");
+
+    expect(credentialRequests()).toHaveLength(1);
+    expect(ports.agentRunner.state("run-4")).toBe("WaitingOnOwner");
+    expect(ports.agentRunner.turnSecrets).toHaveLength(1);
+  });
+
+  it("on denial fails the Run cleanly: it stops, its Ticket fails, and the owner's reason is recorded", async () => {
+    const { ports, foreman, credentialRequests, run, order, orderId, productionReads } = await devopsRunning();
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
+
+    const result = await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: credentialRequests()[0]!.id,
+      decision: "reject",
+      comment: "Do it by hand next week.",
+      from: "ui",
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(run().status).toBe("Failed");
+    expect(ports.agentRunner.state("run-4")).toBe("Stopped");
+    expect(order(orderId).tickets[0]?.state).toBe("Failed");
+    expect(order(orderId).conversation.map((message) => message.text)).toContainEqual(
+      expect.stringContaining("The owner denied real credentials (STRIPE_API_KEY): Do it by hand next week."),
+    );
+    expect(ports.agentRunner.turnSecrets).toEqual([]);
+    expect(productionReads()).toEqual([]);
+  });
+
+  it("keeps the request open when the secret store has no production value, so the owner can add one and approve again", async () => {
+    const { ports, foreman, credentialRequests, run } = await devopsRunning();
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY", "DATABASE_URL"], REASON);
+    // The owner has only the Stripe key in the store so far.
+    ports.secretStore.set({ targetRepo: REPO, name: "DATABASE_URL", tier: "production" }, "");
+
+    const refused = await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: credentialRequests()[0]!.id,
+      decision: "approve",
+      from: "ui",
+    });
+
+    expect(refused).toEqual({ ok: false, error: expect.stringMatching(/no production value for DATABASE_URL/) });
+    expect(credentialRequests()).toHaveLength(1);
+    expect(run().status).toBe("WaitingOnOwner");
+    expect(ports.agentRunner.turnSecrets).toEqual([]);
+
+    ports.secretStore.set({ targetRepo: REPO, name: "DATABASE_URL", tier: "production" }, VALUES.production.DATABASE_URL!);
+    const approved = await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: credentialRequests()[0]!.id,
+      decision: "approve",
+      from: "ui",
+    });
+
+    expect(approved).toMatchObject({ ok: true });
+    expect(ports.agentRunner.turnSecrets).toEqual([{ runId: "run-4", secrets: VALUES.production }]);
+  });
+
+  it("fails a request for a secret the Run Recipe doesn't declare, without asking the owner", async () => {
+    const { ports, foreman, run, order, orderId, productionReads } = await devopsRunning();
+
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY", "AWS_ROOT_KEY"], REASON);
+
+    expect(foreman.inbox()).toEqual([]);
+    expect(run().status).toBe("Failed");
+    expect(ports.agentRunner.state("run-4")).toBe("Stopped");
+    expect(order(orderId).conversation.at(-1)?.text).toMatch(/AWS_ROOT_KEY.*not.*Required secrets/);
+    expect(productionReads()).toEqual([]);
+  });
+
+  it("fails an Implementer Run of any other Role that asks: it only ever gets dev and test values", async () => {
+    const { ports, foreman, building, order } = factory();
+    const orderId = await building();
+
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
+
+    expect(foreman.inbox()).toEqual([]);
+    expect(order(orderId).runs.find((candidate) => candidate.id === "run-4")?.status).toBe("Failed");
+    expect(ports.agentRunner.state("run-4")).toBe("Stopped");
+    expect(order(orderId).conversation.at(-1)?.text).toMatch(/only a devops Run may ask for real credentials/i);
+    expect(ports.secretStore.reads.filter((ref) => ref.tier === "production")).toEqual([]);
+  });
+
+  it("is withdrawn when its Order is abandoned", async () => {
+    const { ports, foreman, credentialRequests, orderId, events } = await devopsRunning();
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], REASON);
+
+    await foreman.execute({ type: "AbandonOrder", orderId, from: "ui" });
+
+    expect(credentialRequests()).toEqual([]);
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "InboxItemResolved", item: expect.objectContaining({ kind: "CredentialRequest", resolution: expect.objectContaining({ outcome: "Withdrawn" }) }) }),
+    );
+  });
+});
+
+describe("secret values", () => {
+  it("never reach an event, the event log, the Brain or the tracker, whichever way a request goes", async () => {
+    const { ports, foreman, events, credentialRequests } = await devopsRunning();
+    await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY", "DATABASE_URL"], REASON);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: credentialRequests()[0]!.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.requestCredentials("run-4", ["DATABASE_URL"], REASON);
+    await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: credentialRequests()[0]!.id,
+      decision: "reject",
+      comment: "Not today.",
+      from: "slack",
+    });
+
+    const tickets = await ports.tracker.listTickets();
+    const comments = await Promise.all(tickets.map((ticket) => ports.tracker.listComments(ticket.id)));
+    const everything = JSON.stringify({
+      events,
+      log: await ports.eventLog.read(),
+      orders: foreman.orders(),
+      inbox: foreman.inbox(),
+      brain: ports.brainStore.commits,
+      tickets,
+      comments,
+    });
+    for (const value of [...Object.values(VALUES.dev), ...Object.values(VALUES.production)]) {
+      expect(everything).not.toContain(value);
+    }
+    // The values did go where they belong: into the Runs.
+    expect(ports.agentRunner.runs.find((run) => run.runId === "run-4")?.request.secrets).toEqual(VALUES.dev);
+    expect(ports.agentRunner.turnSecrets.at(-1)?.secrets).toEqual(VALUES.production);
+  });
+});

@@ -312,7 +312,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startGrilling: (order) => startGrilling(order, grillingPrompt(order)),
   });
 
-  const runSecrets = createRunSecrets({ ports, post });
+  const runSecrets = createRunSecrets({
+    ports,
+    order: (id) => orders.get(id),
+    save,
+    post,
+    openInboxItem,
+    closeInboxItem,
+    failRun: (runId, reason) => failRun(runId, reason),
+  });
 
   /**
    * Starts the Order's Dossier in the Brain with the verbatim grilling
@@ -407,6 +415,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         if (pmSteps.get(run.id) === "grilling") await startSpec(finished);
         return;
       }
+      case "RunRequestedCredentials":
+        await runSecrets.requested(order, run, event);
+        return;
       case "RunFailed":
         await failRun(run.id, event.reason);
         return;
@@ -788,6 +799,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const order = orders.get(item.orderId)!;
     if (item.kind === "Onboarding") {
       const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
+    }
+    if (item.kind === "CredentialRequest") {
+      const { error } = await runSecrets.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
       return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
     }
 

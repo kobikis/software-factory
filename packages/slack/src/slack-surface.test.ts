@@ -562,6 +562,54 @@ describe("Onboarding in the Order's Slack thread", () => {
   });
 });
 
+describe("a devops Run's request for real credentials in the Order's Slack thread", () => {
+  /** An Order started from Slack whose devops Ticket Run (run-4) asks for a production credential. */
+  async function awaitingCredentials() {
+    const context = setup();
+    context.ports.repoHost.writeFile("kobikis/example-app", "docs/agents/run-recipe.md", "## Required secrets\n\n- `STRIPE_API_KEY`: Stripe.\n");
+    context.ports.secretStore.set({ targetRepo: "kobikis/example-app", name: "STRIPE_API_KEY", tier: "production" }, "sk_live_SLACK_LEAK_CHECK");
+    const payload = mention(context.slack.botUserId, "Rotate the Stripe webhook repo:kobikis/example-app");
+    await context.slack.receive(payload);
+    const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
+    await context.ports.agentRunner.finish("run-1");
+    await context.ports.agentRunner.finish("run-2", "# Rotate the webhook");
+    await context.foreman.execute({ type: "ResolveInboxItem", itemId: context.foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    const tickets = [{ key: "T1", title: "Rotate the webhook", body: "b", roles: ["devops"], blockedBy: [] }];
+    await context.ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
+    await context.ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], "The webhook is only in live mode.");
+    const item = context.foreman.inbox()[0]!;
+    const itemMessage = () => context.slack.messages().find((message) => message.blocks !== undefined && message.text.includes("credentials"));
+    await vi.waitFor(() => expect(itemMessage()).toBeDefined());
+    return { ...context, thread, item, itemMessage };
+  }
+
+  it("posts the request with the secrets' names, the Run's reason, and Approve and Reject buttons", async () => {
+    const { itemMessage, thread, item } = await awaitingCredentials();
+
+    expect(itemMessage()).toMatchObject({
+      ...thread,
+      text: expect.stringMatching(/^\*Inbox:\* Grant real credentials \(STRIPE_API_KEY\) to the DEVOPS Run on Ticket #2/),
+    });
+    const text = JSON.stringify(itemMessage()!.blocks);
+    expect(text).toContain("`STRIPE_API_KEY`");
+    expect(text).toContain("The webhook is only in live mode.");
+    expect(text).toMatch(/this one turn/);
+    expect(itemMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({
+      block_id: `inbox:${item.id}`,
+      elements: [{ action_id: "inbox_approve" }, { action_id: "inbox_reject" }],
+    });
+  });
+
+  it("resolves the Slack message when the request is approved in the UI, without ever showing the value", async () => {
+    const { foreman, item, itemMessage, slack } = await awaitingCredentials();
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Approved* via UI"));
+    expect(JSON.stringify(slack.messages())).not.toContain("sk_live_SLACK_LEAK_CHECK");
+  });
+});
+
 describe("the real Slack Web API for Inbox items", () => {
   it("updates messages through chat.update and opens modals through views.open", async () => {
     const update = vi.fn().mockResolvedValue({ ok: true });

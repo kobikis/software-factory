@@ -112,6 +112,7 @@ function inboxHeadline(item: InboxItem): string {
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
     case "Question":
     case "Onboarding":
+    case "CredentialRequest":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -136,6 +137,11 @@ function inboxDetail(item: InboxItem): string {
       ];
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
+    case "CredentialRequest": {
+      const names = item.secrets.map((name) => `\`${escapeMrkdwn(name)}\``).join(", ");
+      const lead = `The Run asks for the production values of ${names} from ${escapeMrkdwn(item.targetRepo)}'s secret store. Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.`;
+      return truncate(`${lead}\n\n*Why:* ${escapeMrkdwn(item.reason)}`, SECTION_LIMIT);
+    }
   }
 }
 
@@ -147,6 +153,7 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   switch (item.kind) {
     case "SpecGate":
     case "Onboarding":
+    case "CredentialRequest":
       return {
         prompt: "Approve it, or reject it with a comment.",
         buttons: actions(button(APPROVE_ACTION, "Approve", "primary"), button(REJECT_ACTION, "Reject", "danger")),

@@ -6,11 +6,12 @@ import type { AgentQuestion } from "./ports/agent-runner.ts";
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
- * So far: the spec Gate, agent Questions and a Target Repo's Onboarding.
+ * So far: the spec Gate, agent Questions, a Target Repo's Onboarding and a
+ * devops Run's request for real credentials.
  * Brain changes, Assistant actions, cap pauses and the merge Gate join as
  * further members of the union.
  */
-export type InboxItem = SpecGateItem | QuestionItem | OnboardingItem;
+export type InboxItem = SpecGateItem | QuestionItem | OnboardingItem | CredentialRequestItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -64,6 +65,27 @@ export interface OnboardingItem extends InboxItemBase {
   readonly pullRequest?: RepoPullRequest;
   /** What the Onboarding Run said it found and wrote. */
   readonly summary: string;
+}
+
+/**
+ * A devops Run asks for real (production) credentials. It waits until the
+ * owner approves, which gives it the values for its next turn only, or denies,
+ * which fails it. Every request is a new item: an approval never stands for
+ * later ones (ADR-0007). The item names the secrets; it never holds a value.
+ */
+export interface CredentialRequestItem extends InboxItemBase {
+  readonly kind: "CredentialRequest";
+  readonly orderId: string;
+  /** The waiting Run that an approval resumes and a denial fails. */
+  readonly runId: string;
+  /** The Ticket the Run works on, when it works on one. */
+  readonly ticketId?: string;
+  /** As `owner/name`: whose production credentials these are. */
+  readonly targetRepo: string;
+  /** Names of the Run Recipe's Required secrets the Run asks for. */
+  readonly secrets: readonly string[];
+  /** Why the Run needs them, in the agent's words. */
+  readonly reason: string;
 }
 
 export interface InboxResolution {
