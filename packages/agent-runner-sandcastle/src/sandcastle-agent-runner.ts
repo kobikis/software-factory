@@ -202,7 +202,8 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
     run.state = "Running";
     this.#save();
-    // Approved credentials join this one turn's environment and are kept nowhere (ADR-0007).
+    // Approved credentials join this one turn's environment only (ADR-0007): they are never saved with the Run, and the
+    // sandbox passes them in a private file that it deletes when the turn ends, never on a command line.
     this.#turn(run, reply, run.sessionId, turn.secrets);
   }
 

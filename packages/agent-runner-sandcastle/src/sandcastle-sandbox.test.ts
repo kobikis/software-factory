@@ -1,3 +1,6 @@
+import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentStreamEvent, RunOptions, RunResult } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
@@ -62,21 +65,71 @@ describe("sandcastleSandbox", () => {
     });
   });
 
-  it("puts the Run's secrets into the agent's environment at run time, not into the image or the repo", async () => {
-    const { run, calls } = fakeRun();
+  it("gives the agent the Run's secrets through a private file it sources, never through any process's arguments", async () => {
+    const secretsRoot = mkdtempSync(join(tmpdir(), "sf-sandbox-test-"));
+    const dockers: DockerOptions[] = [];
+    let duringTurn: { mode: number; content: string; dirMode: number } | undefined;
+    const calls: RunOptions[] = [];
     const sandbox = sandcastleSandbox({
       repoDir: async () => "/repo",
-      run,
       imageName: "sandcastle:example-app",
-      agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-token" },
+      agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-123" },
+      secretsDir: secretsRoot,
+      docker: (options) => {
+        dockers.push(options);
+        return docker(options);
+      },
+      run: async (options) => {
+        calls.push(options);
+        const mount = dockers[0]!.mounts!.find((m) => m.sandboxPath === "/run/factory-env")!;
+        const file = join(mount.hostPath, "env");
+        duringTurn = { mode: statSync(file).mode & 0o777, dirMode: statSync(mount.hostPath).mode & 0o777, content: readFileSync(file, "utf8") };
+        return { iterations: [{ sessionId: "s" }], stdout: "", commits: [], branch: "b" };
+      },
     });
 
-    await sandbox.invoke(invocation({ env: { DATABASE_URL: "postgres://dev", CLAUDE_CODE_OAUTH_TOKEN: "from-recipe" } }));
+    await sandbox.invoke(
+      invocation({ env: { DATABASE_URL: "postgres://dev:pw-456@db", CLAUDE_CODE_OAUTH_TOKEN: "from-recipe", QUOTED: "it's" } }),
+    );
 
-    // The factory's own token wins over a Run Recipe secret of the same name.
-    expect(calls[0]!.agent.env).toEqual({ DATABASE_URL: "postgres://dev", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token" });
-    expect(calls[0]!.sandbox.env ?? {}).toEqual({});
-    expect(JSON.stringify(calls[0]!.sandbox)).not.toContain("postgres://dev");
+    const secrets = ["oauth-token-123", "pw-456", "from-recipe", "it's"];
+    // What becomes argv: Sandcastle turns agent and sandbox env into `docker run -e K=V`,
+    // and the print command into `docker exec ... sh -c <command>`.
+    const command = calls[0]!.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true }).command;
+    const argvSources = JSON.stringify([calls[0]!.agent.env, calls[0]!.sandbox.env ?? {}, dockers, command]);
+    for (const secret of secrets) expect(argvSources).not.toContain(secret);
+    expect(command.startsWith(". /run/factory-env/env && ")).toBe(true);
+    expect(dockers[0]!.mounts).toContainEqual(expect.objectContaining({ sandboxPath: "/run/factory-env", readonly: true }));
+
+    // The file is private while the turn runs, and the factory's own token wins over a Run Recipe secret of the same name.
+    expect(duringTurn!.mode).toBe(0o600);
+    expect(duringTurn!.dirMode).toBe(0o700);
+    expect(duringTurn!.content).toContain("export DATABASE_URL='postgres://dev:pw-456@db'");
+    expect(duringTurn!.content).toContain("export CLAUDE_CODE_OAUTH_TOKEN='oauth-token-123'");
+    expect(duringTurn!.content).toContain(`export QUOTED='it'\\''s'`);
+    // Nothing is left on disk once the turn ends.
+    expect(readdirSync(secretsRoot)).toEqual([]);
+  });
+
+  it("removes the secrets file even when the turn fails", async () => {
+    const secretsRoot = mkdtempSync(join(tmpdir(), "sf-sandbox-test-"));
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      secretsDir: secretsRoot,
+      run: async () => {
+        throw new Error("Docker went away");
+      },
+    });
+
+    await expect(sandbox.invoke(invocation({ env: { API_KEY: "prod-key" } }))).rejects.toThrow("Docker went away");
+    expect(readdirSync(secretsRoot)).toEqual([]);
+  });
+
+  it("refuses a secret whose name is not a shell variable name", async () => {
+    const { run } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, secretsDir: mkdtempSync(join(tmpdir(), "sf-sandbox-test-")) });
+
+    await expect(sandbox.invoke(invocation({ env: { "BAD; rm": "x" } }))).rejects.toThrow(/not a valid environment variable name/);
   });
 
   it("mounts a Run's evidence folder into the sandbox and names it EVIDENCE_DIR for the agent", async () => {

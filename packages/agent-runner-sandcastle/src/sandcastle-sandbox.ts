@@ -1,16 +1,27 @@
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeCode, run as sandcastleRun, type RunOptions, type RunResult, type SandboxProvider } from "@ai-hero/sandcastle";
+import {
+  claudeCode,
+  run as sandcastleRun,
+  type AgentProvider,
+  type RunOptions,
+  type RunResult,
+  type SandboxProvider,
+} from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { EVIDENCE_DIR_VAR } from "@software-factory/foreman";
-import type { Sandbox } from "./sandbox.ts";
+import type { Sandbox, SandboxInvocation } from "./sandbox.ts";
 
 export interface SandcastleSandboxOptions {
   /** The host clone of a Target Repo (`owner/name`). Sandcastle makes each Run's worktree from it. */
   readonly repoDir: (targetRepo: string) => Promise<string>;
   /** The Docker image with git, gh, Claude Code and Matt Pocock's skills. Default: Sandcastle's `sandcastle:<repo-dir-name>`. */
   readonly imageName?: string;
-  /** Env for the agent process, e.g. `CLAUDE_CODE_OAUTH_TOKEN` for subscription billing. */
+  /** Secret env for the agent process, e.g. `CLAUDE_CODE_OAUTH_TOKEN` for subscription billing. Passed like the Run's secrets. */
   readonly agentEnv?: Readonly<Record<string, string>>;
+  /** Where each turn's private secrets folder is made and removed again. Default: the OS temp folder. */
+  readonly secretsDir?: string;
   /** More `claude --print` flags, e.g. `["--plugin-dir", "/opt/skills"]`. */
   readonly extraArgs?: readonly string[];
   /** The Brain's MCP server as the sandbox reaches it, e.g. `http://host.docker.internal:3000/api/mcp`. Agents search the Brain through it. */
@@ -24,6 +35,9 @@ export interface SandcastleSandboxOptions {
   /** Sandcastle's Docker provider; tests stand in a recording one. */
   readonly docker?: (options: DockerOptions) => SandboxProvider;
 }
+
+/** Where a turn's secrets folder is mounted, read-only, inside the sandbox. */
+export const SANDBOX_SECRETS_DIR = "/run/factory-env";
 
 /** Where a Run's evidence folder is mounted inside the sandbox, which EVIDENCE_DIR names for the agent. */
 export const SANDBOX_EVIDENCE_DIR = "/home/agent/evidence";
@@ -70,68 +84,107 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     async invoke(invocation) {
       const cwd = await options.repoDir(invocation.targetRepo);
       // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash.
-      const env = {
-        ...invocation.env,
-        ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
-        ...options.agentEnv,
-      };
-      const sandbox = dockerProvider({
-        ...(options.imageName !== undefined && { imageName: options.imageName }),
-        ...(invocation.evidenceDir !== undefined && {
-          mounts: [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }],
-        }),
-      });
-      const result = await run({
-        agent: claudeCode(invocation.model, {
-          ...(Object.keys(env).length > 0 && { env }),
-          ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),
-          // Deny rules hold even with skipped permission prompts. Only the Foreman lands work, on the host.
-          config: {
-            permissions: {
-              deny: [...FORBIDDEN_TO_AGENTS, ...(invocation.readOnly === true ? FORBIDDEN_TO_READ_ONLY_RUNS : [])],
-            },
-          },
-          extraArgs: [
-            "--append-system-prompt",
-            invocation.appendSystemPrompt,
-            ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl, options.brainMcpToken)]),
-            ...(options.extraArgs ?? []),
-          ],
-        }),
-        sandbox,
-        cwd,
-        prompt: invocation.prompt,
-        maxIterations: 1,
-        branchStrategy: {
-          type: "branch",
-          branch: invocation.branch,
-          ...(invocation.baseBranch !== undefined && { baseBranch: invocation.baseBranch }),
+      const secrets = { ...invocation.env, ...options.agentEnv };
+      const secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
+      try {
+        return await turn(invocation, cwd, secretsFolder);
+      } finally {
+        // Nothing of the turn's secrets stays on disk, production credentials least of all.
+        if (secretsFolder !== undefined) await rm(secretsFolder, { recursive: true, force: true });
+      }
+    },
+  };
+
+  async function turn(invocation: SandboxInvocation, cwd: string, secretsFolder: string | undefined) {
+    const env = { ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }) };
+    const mounts = [
+      ...(invocation.evidenceDir !== undefined ? [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }] : []),
+      ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
+    ];
+    const sandbox = dockerProvider({
+      ...(options.imageName !== undefined && { imageName: options.imageName }),
+      ...(mounts.length > 0 && { mounts }),
+    });
+    const claude = claudeCode(invocation.model, {
+      ...(Object.keys(env).length > 0 && { env }),
+      ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),
+      // Deny rules hold even with skipped permission prompts. Only the Foreman lands work, on the host.
+      config: {
+        permissions: {
+          deny: [...FORBIDDEN_TO_AGENTS, ...(invocation.readOnly === true ? FORBIDDEN_TO_READ_ONLY_RUNS : [])],
         },
-        ...(invocation.resumeSession !== undefined && { resumeSession: invocation.resumeSession }),
-        idleTimeoutSeconds: options.idleTimeoutSeconds ?? 20 * 60,
-        signal: invocation.signal,
-        name: invocation.branch,
-        logging: {
-          type: "file",
-          path: join(cwd, ".sandcastle", "logs", `${invocation.branch.replaceAll("/", "-")}-${Date.now()}.log`),
-          onAgentStreamEvent: (event) => {
-            switch (event.type) {
-              case "text":
-                return invocation.onStreamEvent({ type: "text", message: event.message });
-              case "toolCall":
-                return invocation.onStreamEvent({ type: "toolCall", name: event.name, formattedArgs: event.formattedArgs });
-              case "raw":
-                return invocation.onStreamEvent({ type: "raw", line: event.line });
-            }
-          },
+      },
+      extraArgs: [
+        "--append-system-prompt",
+        invocation.appendSystemPrompt,
+        ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl, options.brainMcpToken)]),
+        ...(options.extraArgs ?? []),
+      ],
+    });
+    const result = await run({
+      agent: secretsFolder === undefined ? claude : sourcingSecrets(claude),
+      sandbox,
+      cwd,
+      prompt: invocation.prompt,
+      maxIterations: 1,
+      branchStrategy: {
+        type: "branch",
+        branch: invocation.branch,
+        ...(invocation.baseBranch !== undefined && { baseBranch: invocation.baseBranch }),
+      },
+      ...(invocation.resumeSession !== undefined && { resumeSession: invocation.resumeSession }),
+      idleTimeoutSeconds: options.idleTimeoutSeconds ?? 20 * 60,
+      signal: invocation.signal,
+      name: invocation.branch,
+      logging: {
+        type: "file",
+        path: join(cwd, ".sandcastle", "logs", `${invocation.branch.replaceAll("/", "-")}-${Date.now()}.log`),
+        onAgentStreamEvent: (event) => {
+          switch (event.type) {
+            case "text":
+              return invocation.onStreamEvent({ type: "text", message: event.message });
+            case "toolCall":
+              return invocation.onStreamEvent({ type: "toolCall", name: event.name, formattedArgs: event.formattedArgs });
+            case "raw":
+              return invocation.onStreamEvent({ type: "raw", line: event.line });
+          }
         },
-      });
-      const sessionId = result.iterations.at(-1)?.sessionId;
-      return {
-        branch: result.branch,
-        commits: result.commits.map((commit) => commit.sha),
-        ...(sessionId !== undefined && { sessionId }),
-      };
+      },
+    });
+    const sessionId = result.iterations.at(-1)?.sessionId;
+    return {
+      branch: result.branch,
+      commits: result.commits.map((commit) => commit.sha),
+      ...(sessionId !== undefined && { sessionId }),
+    };
+  }
+}
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Writes a turn's secrets as `export K='v'` lines to `env` in a new private
+ * folder (0700, file 0600). Sandcastle would otherwise pass them as
+ * `docker run -e K=V`, where `ps` and `docker inspect` show them.
+ */
+async function writeSecretsFolder(secrets: Readonly<Record<string, string>>, parent: string): Promise<string> {
+  for (const name of Object.keys(secrets)) {
+    if (!ENV_NAME.test(name)) throw new Error(`${JSON.stringify(name)} is not a valid environment variable name for a secret`);
+  }
+  const folder = await mkdtemp(join(parent, "sf-run-env-"));
+  await chmod(folder, 0o700);
+  const lines = Object.entries(secrets).map(([name, value]) => `export ${name}='${value.replaceAll("'", `'\\''`)}'`);
+  await writeFile(join(folder, "env"), `${lines.join("\n")}\n`, { mode: 0o600 });
+  return folder;
+}
+
+/** The agent, with its command first sourcing the mounted secrets file, so the values never reach any argv. */
+function sourcingSecrets(agent: AgentProvider): AgentProvider {
+  return {
+    ...agent,
+    buildPrintCommand(commandOptions) {
+      const command = agent.buildPrintCommand(commandOptions);
+      return { ...command, command: `. ${SANDBOX_SECRETS_DIR}/env && ${command.command}` };
     },
   };
 }
