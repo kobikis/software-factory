@@ -4,7 +4,7 @@ import type { ActedCheck, CodingHours, ModelRole, Settings, Weekday } from "@sof
 import { ACTED_CHECKS, MODEL_ROLES, WEEKDAYS } from "@software-factory/foreman/client";
 import { useEffect, useState, type FormEvent } from "react";
 import { sendCommand } from "../send-command";
-import { useForemanOrders } from "../use-foreman-orders";
+import { useForemanOrders } from "@/hooks/use-foreman";
 
 const MODEL_LABELS: Record<ModelRole, string> = {
   pm: "PM model",

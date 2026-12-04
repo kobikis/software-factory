@@ -10,7 +10,7 @@ async function startOnMissingRepo(page: Page) {
   const repo = `kobikis/missing-e2e-${id}`;
   const request = `Build a demo landing page ${id}`;
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
   await page.getByLabel("Request").fill(request);
   await page.getByLabel("Target Repo").fill(repo);
   await page.getByRole("button", { name: "Start Order" }).click();

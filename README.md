@@ -114,6 +114,19 @@ gh repo delete <you>/sf-tracker-test --yes   # needs: gh auth refresh -s delete_
 
 Reading a real repo's glossary and ADRs through `gh` is also off by default. It only reads this repo: `SF_GITHUB_REPO_DOCS=1 npx vitest run packages/tracker-github`.
 
+### The UI shell
+
+Every page but `/login` sits in one app shell (`apps/web/src/components/shell`, drawn by the root layout). A fixed sidebar on the left holds:
+- the factory's name, with a live-connection dot: Live, Reconnecting… or Offline. The UI keeps one connection to `/api/events` for every page, and when it drops it reconnects by itself, backing off from 1 to 30 seconds;
+- a "Search or jump to… ⌘K" button, for the command menu;
+- the places: Inbox (with a live count of open items), Orders, Assistant, Brain and Settings, with the page you're on marked;
+- the Target Repos the Orders work on, those with open Orders first;
+- a card with the month's Cost (factory and Assistant, UTC month) against the monthly ceiling, how many Runs are working, and whether new Runs may start: Coding Hours until when, a plan limit until when, or paused at the monthly ceiling.
+
+At phone width the sidebar is a menu button that opens it as a sheet. Toasts say when a new Inbox item opens and when a command sent from the UI worked or failed.
+
+The look comes from Tailwind CSS and shadcn/ui components (`apps/web/src/components/ui`, copied into the repo), with every colour, font size, radius and spacing a token in `apps/web/src/app/theme.css`. It is dark first. The light set follows the system's `prefers-color-scheme`, and Settings → Appearance overrides it (System, Dark or Light), remembered in the browser. Inter and JetBrains Mono are served by the factory itself (`next/font/local`, files in `apps/web/src/app/fonts`), so the UI makes no request to Google. The end-to-end tests run axe on every main page in both themes and fail on any serious or critical violation (`apps/web/e2e/axe.ts`).
+
 ### Brain
 
 Set `FACTORY_BRAIN_PATH` to the folder that holds the Brain, for example `FACTORY_BRAIN_PATH=$HOME/factory-brain`. On first use the UI server creates it as a git repo with the starting pages. An existing Brain repo is used as it is. A folder that has files but isn't a git repo is refused. Without the variable the Brain lives in memory, saved with the factory's checkpoint (see "Restarts"). The end-to-end tests always use a fresh temp folder of their own, never this one. To keep a copy elsewhere, add a remote to the Brain repo and push it yourself.

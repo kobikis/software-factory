@@ -10,8 +10,8 @@ test("an Order started in the UI appears on the Orders board without a reload", 
   const watcher = await browser.newPage();
   await watcher.goto("/");
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
-  await expect(watcher.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
+  await expect(watcher.getByRole("status", { name: "Live connection" })).toHaveText("Live");
   await page.evaluate(() => Object.assign(window, { notReloaded: true }));
 
   await page.getByLabel("Request").fill(request);

@@ -100,7 +100,7 @@ test("the spec Gate approved in the UI Inbox is resolved in the Slack thread too
   expect(buttons(gate).map((button) => button.action_id)).toEqual(["inbox_approve", "inbox_reject"]);
 
   // UI: the Gate is in the Inbox; approve it there.
-  await page.getByRole("link", { name: "Inbox" }).click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Inbox" }).click();
   await expect(inboxCard(page, request)).toContainText("Approve the spec: Canned spec");
   await expect(inboxCard(page, request)).toContainText("Acceptance criteria");
   await inboxCard(page, request).getByRole("button", { name: "Approve" }).click();

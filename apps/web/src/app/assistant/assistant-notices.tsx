@@ -1,7 +1,7 @@
 "use client";
 
 import type { AssistantNotice } from "@software-factory/foreman";
-import { useForemanOrders } from "../use-foreman-orders";
+import { useForemanOrders } from "@/hooks/use-foreman";
 
 const KIND_LABELS: Record<AssistantNotice["kind"], string> = { Digest: "Digest", Urgent: "Urgent" };
 

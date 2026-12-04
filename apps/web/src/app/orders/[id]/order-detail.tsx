@@ -4,7 +4,7 @@ import type { ConversationMessage, OrderView, Surface } from "@software-factory/
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
-import { useForemanOrders } from "../../use-foreman-orders";
+import { useForemanOrders } from "@/hooks/use-foreman";
 import { usd } from "../../cost-format";
 import { ChecksList } from "../../checks-list";
 import { TargetRepo } from "../../target-repo";

@@ -43,7 +43,7 @@ test("an Order started by mentioning the factory in Slack appears on the UI boar
   const request = `Add a dark mode toggle ${randomUUID()}`;
   const { botUserId } = await fakeSlack(api);
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
   const ts = newTs();
 
   await slackSends(api, {
@@ -71,7 +71,7 @@ test("an Order started in Slack from a local folder path shows what the path res
   const path = `${process.env.SF_E2E_LOCAL_REPOS_ROOT}/turncall`;
   const { botUserId } = await fakeSlack(api);
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
   const ts = newTs();
 
   await slackSends(api, { type: "app_mention", user: "UOWNER", text: `<@${botUserId}> ${request} repo:${path}`, channel: "CWORK", ts, event_ts: ts });

@@ -16,7 +16,7 @@ function orderCard(page: Page, request: string) {
 
 test("the Start Order form says what a typed Target Repo resolves to, or why it's refused, before the Order starts", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
   const preview = page.getByTestId("target-repo-preview");
 
   await page.getByLabel("Target Repo").fill(join(ROOT, "turncall"));
@@ -31,7 +31,7 @@ test("an Order started from a local folder path runs on the repo its GitHub orig
   const request = `Add a dark mode toggle ${randomUUID()}`;
   const path = join(ROOT, "turncall");
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
 
   await page.getByLabel("Request").fill(request);
   await page.getByLabel("Target Repo").fill(`${path}/`);
@@ -53,7 +53,7 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   const request = `Add an offline mode ${randomUUID()}`;
   const path = join(ROOT, "fresh");
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
 
   await page.getByLabel("Request").fill(request);
   await page.getByLabel("Target Repo").fill(path);

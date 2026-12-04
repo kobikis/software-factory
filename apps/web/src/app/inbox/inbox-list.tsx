@@ -7,6 +7,7 @@ import {
   decisionLabels,
   deliveredBranchText,
   INBOX_DECISION_LABELS,
+  INBOX_KIND_LABELS,
   INBOX_RESOLUTION,
   MERGE_GATE_RETURNS,
   mergeGateDeliveredText,
@@ -18,27 +19,7 @@ import { ChecksList } from "../checks-list";
 import { EvidenceFiles } from "../evidence-files";
 import { usd } from "../cost-format";
 import { sendCommand } from "../send-command";
-import { useForemanOrders } from "../use-foreman-orders";
-
-const KIND_LABELS: Record<InboxItem["kind"], string> = {
-  SpecGate: "Spec Gate",
-  Question: "Question",
-  SeamCheck: "Seam check",
-  VerifyingEscalation: "Verifying",
-  VerifierFailed: "Verifier failed",
-  Onboarding: "Onboarding",
-  CredentialRequest: "Real credentials",
-  BrainChange: "Brain change",
-  OrderCap: "Order cap",
-  MonthlyCeiling: "Monthly ceiling",
-  FailedTicket: "Failed Ticket",
-  PlanLimit: "Plan limit",
-  MergeGate: "Merge Gate",
-  AssistantAction: "Assistant action",
-  OrderSuggestion: "Order suggestion",
-  CreateRepo: "New repo",
-  DeliveryRefused: "Delivery refused",
-};
+import { useForemanOrders } from "@/hooks/use-foreman";
 
 const RETURN_LABELS: Record<MergeGateReturn, string> = {
   Building: "Back to Building: your comment becomes Tickets",
@@ -76,7 +57,7 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
   return (
     <li className="order inbox-item">
       <span className="order-meta">
-        <span className="phase">{KIND_LABELS[item.kind]}</span>
+        <span className="phase">{INBOX_KIND_LABELS[item.kind]}</span>
         {order && <Link href={`/orders/${order.id}`}>{order.request}</Link>}
         <time dateTime={item.openedAt}>{new Date(item.openedAt).toLocaleString()}</time>
       </span>

@@ -1,0 +1,144 @@
+"use client";
+
+import type { AssistantNotice, AssistantTaskView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { reconnectDelayMs, statusAfterDrop, type ConnectionStatus } from "@/lib/live-connection";
+import { showToast } from "@/lib/show-toast";
+import { inboxToast } from "@/lib/toasts";
+
+export type { ConnectionStatus } from "@/lib/live-connection";
+
+/** What `/api/events` sends first on every connection. */
+interface Snapshot {
+  readonly orders: OrderView[];
+  readonly inbox: InboxItem[];
+  readonly costs: CostReport;
+  readonly settings: Settings;
+  readonly assistantTasks: AssistantTaskView[];
+  readonly assistantNotices: AssistantNotice[];
+}
+
+/** The Foreman's state as the UI sees it, live. */
+export interface ForemanState {
+  readonly orders: readonly OrderView[];
+  readonly inbox: readonly InboxItem[];
+  /** Undefined until the first snapshot arrives. */
+  readonly costs: CostReport | undefined;
+  /** Undefined until the first snapshot arrives. */
+  readonly settings: Settings | undefined;
+  readonly assistantTasks: readonly AssistantTaskView[];
+  /** The Assistant's digests and urgent news, oldest first. */
+  readonly assistantNotices: readonly AssistantNotice[];
+  /** The event stream's state, which the sidebar's connection dot shows. */
+  readonly status: ConnectionStatus;
+}
+
+const INITIAL: ForemanState = {
+  orders: [],
+  inbox: [],
+  costs: undefined,
+  settings: undefined,
+  assistantTasks: [],
+  assistantNotices: [],
+  status: "Connecting…",
+};
+
+const ForemanContext = createContext<ForemanState | undefined>(undefined);
+
+/**
+ * Holds the UI's one connection to the Foreman's event stream, for every page
+ * inside the app shell. It holds no rules: it keeps the snapshot it is sent,
+ * replaces an Order or an Assistant Task whenever an event carries one, adds or
+ * drops Inbox items as they open and resolve, and keeps the latest totals and
+ * Settings. When the stream drops it reconnects with backoff (a fresh snapshot
+ * replaces everything), and it toasts each Inbox item that opens.
+ */
+export function ForemanProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<ForemanState>(INITIAL);
+
+  useEffect(() => {
+    let source: EventSource | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    const update = (change: (current: ForemanState) => Partial<ForemanState>) =>
+      setState((current) => ({ ...current, ...change(current) }));
+
+    function connect() {
+      clearTimeout(retry);
+      source?.close();
+      const opened = new EventSource("/api/events");
+      source = opened;
+      opened.addEventListener("snapshot", (message) => {
+        const snapshot = JSON.parse(message.data) as Snapshot;
+        failures = 0;
+        setState({ ...snapshot, status: "Live" });
+      });
+      opened.onmessage = (message) => {
+        const event = JSON.parse(message.data) as ForemanEvent;
+        if (event.type === "InboxItemOpened") showToast(inboxToast(event.item));
+        update((current) => apply(current, event));
+      };
+      opened.onerror = () => {
+        // Retry on our own schedule, not EventSource's fixed one.
+        opened.close();
+        failures += 1;
+        update(() => ({ status: statusAfterDrop({ failures, online: navigator.onLine }) }));
+        retry = setTimeout(connect, reconnectDelayMs(failures));
+      };
+    }
+
+    const offline = () => {
+      source?.close();
+      failures = Math.max(failures, 1);
+      update(() => ({ status: "Offline" }));
+      clearTimeout(retry);
+      retry = setTimeout(connect, reconnectDelayMs(failures));
+    };
+    const online = () => {
+      update(() => ({ status: "Reconnecting…" }));
+      connect();
+    };
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    connect();
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+      clearTimeout(retry);
+      source?.close();
+    };
+  }, []);
+
+  return <ForemanContext value={state}>{children}</ForemanContext>;
+}
+
+/** What one Foreman event changes. */
+function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState> {
+  const change: { -readonly [K in keyof ForemanState]?: ForemanState[K] } = {};
+  if (event.order) change.orders = upsert(current.orders, event.order);
+  if (event.type === "InboxItemOpened") change.inbox = [...current.inbox.filter((item) => item.id !== event.item.id), event.item];
+  if (event.type === "InboxItemUpdated") change.inbox = current.inbox.map((item) => (item.id === event.item.id ? event.item : item));
+  if (event.type === "InboxItemResolved") change.inbox = current.inbox.filter((item) => item.id !== event.item.id);
+  if (event.type === "CostUpdated") change.costs = event.report;
+  if (event.type === "SettingsChanged") change.settings = event.settings;
+  const task = "task" in event ? event.task : event.type === "CostUpdated" ? event.assistantTask : undefined;
+  if (task) change.assistantTasks = upsert(current.assistantTasks, task);
+  if (event.type === "AssistantNoticePosted") change.assistantNotices = upsert(current.assistantNotices, event.notice);
+  return change;
+}
+
+function upsert<T extends { readonly id: string }>(items: readonly T[], item: T): readonly T[] {
+  const index = items.findIndex((existing) => existing.id === item.id);
+  return index === -1 ? [...items, item] : items.with(index, item);
+}
+
+/**
+ * The Orders, the Inbox, the Cost totals, the Settings and the Assistant Tasks
+ * as the Foreman reports them, live, plus the stream's status. Every page in
+ * the app shell shares one connection (ForemanProvider in the root layout).
+ */
+export function useForemanOrders(): ForemanState {
+  const state = useContext(ForemanContext);
+  if (!state) throw new Error("useForemanOrders needs the ForemanProvider, which the app shell puts around every page.");
+  return state;
+}

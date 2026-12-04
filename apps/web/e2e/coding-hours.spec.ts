@@ -15,7 +15,7 @@ test("Settings edits Coding Hours", async ({ page }) => {
   await page.getByLabel("Until").fill("16:30");
   await page.getByLabel("Time zone").fill("Europe/London");
   await page.getByRole("button", { name: "Save settings" }).click();
-  await expect(page.getByRole("status")).toHaveText("Settings saved.");
+  await expect(page.getByRole("form", { name: "Settings" }).getByRole("status")).toHaveText("Settings saved.");
 
   await page.reload();
   await expect(page.getByLabel("From")).toHaveValue("10:00");

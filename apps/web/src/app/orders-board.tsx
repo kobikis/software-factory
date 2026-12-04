@@ -4,28 +4,16 @@ import Link from "next/link";
 import { usd } from "./cost-format";
 import { CostTotals } from "./cost-totals";
 import { TargetRepo } from "./target-repo";
-import { useForemanOrders } from "./use-foreman-orders";
+import { useForemanOrders } from "@/hooks/use-foreman";
 
 /** Renders the Orders the Foreman reports, newest first, each linking to its detail, with the Cost totals. */
 export function OrdersBoard() {
-  const { orders, inbox, costs, status } = useForemanOrders();
+  const { orders, costs } = useForemanOrders();
 
   return (
     <>
       <CostTotals report={costs} />
-      <section aria-labelledby="orders-heading">
-        <header>
-          <h2 id="orders-heading">Orders</h2>
-          <Link href="/inbox" data-testid="inbox-link">
-            Inbox ({inbox.length})
-          </Link>
-          <Link href="/assistant">Assistant</Link>
-          <Link href="/brain">Brain</Link>
-          <Link href="/settings">Settings</Link>
-          <span className="status" data-testid="board-status">
-            {status}
-          </span>
-        </header>
+      <section aria-label="Orders">
         {orders.length === 0 ? (
           <p className="status">No Orders yet.</p>
         ) : (
