@@ -77,7 +77,11 @@ function parsePlist(path: string): Record<string, unknown> {
   return JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", path]).toString());
 }
 
-describe("run.sh, the launcher launchd starts", () => {
+// Each test spawns the real shell scripts, and they start node: under a full parallel run that
+// takes far longer than Vitest's 5-second default, which made these tests time out now and then.
+const SCRIPT_TIMEOUT = { timeout: 30_000 };
+
+describe("run.sh, the launcher launchd starts", SCRIPT_TIMEOUT, () => {
   it("starts the production UI server on loopback with the Slack tokens from the owner's env file", () => {
     mkdirSync(join(home, ".config/software-factory"), { recursive: true });
     writeFileSync(envFile(), "SLACK_BOT_TOKEN=xoxb-test\nSLACK_APP_TOKEN=xapp-test\nFACTORY_PORT=3200\n");
@@ -110,7 +114,7 @@ describe("run.sh, the launcher launchd starts", () => {
   });
 });
 
-describe.skipIf(process.platform !== "darwin")("install.sh and uninstall.sh", () => {
+describe.skipIf(process.platform !== "darwin")("install.sh and uninstall.sh", SCRIPT_TIMEOUT, () => {
   it("installs a LaunchAgent for this checkout and loads it into the owner's login session", () => {
     const result = run("install.sh", ["--no-build"]);
 

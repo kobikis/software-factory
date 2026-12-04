@@ -67,7 +67,7 @@ test("Settings edits the caps, the Run limit and the model per Role", async ({ p
   await page.getByLabel("Per-Run budget ($)").fill("6");
   await page.getByLabel("Default Order cap ($)").fill("25");
   await page.getByLabel("Monthly ceiling ($)").fill("400");
-  await page.getByLabel("Run limit").fill("4");
+  await page.getByLabel("Run limit").fill("1001");
   await page.getByLabel("Reviewer model").fill("claude-sonnet-5-5-review");
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByRole("status")).toHaveText("Settings saved.");
@@ -76,7 +76,7 @@ test("Settings edits the caps, the Run limit and the model per Role", async ({ p
   await expect(page.getByLabel("Per-Run budget ($)")).toHaveValue("6");
   await expect(page.getByLabel("Default Order cap ($)")).toHaveValue("25");
   await expect(page.getByLabel("Monthly ceiling ($)")).toHaveValue("400");
-  await expect(page.getByLabel("Run limit")).toHaveValue("4");
+  await expect(page.getByLabel("Run limit")).toHaveValue("1001");
   await expect(page.getByLabel("Reviewer model")).toHaveValue("claude-sonnet-5-5-review");
 
   // A refused change says why.

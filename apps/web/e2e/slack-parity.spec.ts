@@ -96,9 +96,13 @@ test("the same Order is started in the UI and followed from its Slack thread", a
     thread_ts: thread?.ts,
   });
 
-  const { messages } = await fakeSlack(api);
-  const summary = messages.find((message) => message.threadTs === thread?.ts && message.text.startsWith("*Open Orders*"));
-  expect(summary?.text).toMatch(new RegExp(`\\*Grilling\\* \\(\\d+\\)[^*]*${request}`));
+  let summary: PostedMessage | undefined;
+  await expect
+    .poll(async () => {
+      summary = (await fakeSlack(api)).messages.find((message) => message.threadTs === thread?.ts && message.text.startsWith("*Open Orders*"));
+      return summary?.text;
+    })
+    .toMatch(new RegExp(`\\*Grilling\\* \\(\\d+\\)[^*]*${request}`));
   // Other tests share the server, so the count is whatever is waiting now.
   expect(summary?.text).toMatch(/\*Inbox:\* \d+ items? waiting on you/);
 });

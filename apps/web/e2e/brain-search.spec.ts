@@ -40,9 +40,15 @@ test("an agent finds an Order's Dossier through the Brain's MCP server, and can 
   const tools = await mcp(request, "tools/list");
   expect(tools.result.tools?.map((tool) => tool.name)).toEqual(["search_brain", "read_brain_page"]);
 
-  const found = await mcp(request, "tools/call", { name: "search_brain", arguments: { query: marker } });
-  const text = found.result.content![0]!.text;
-  expect(text).toContain(`Dossier: Add a dark mode toggle ${marker}`);
+  // The spec Gate's item resolves before the Dossier's commit lands, so wait for the commit.
+  let text = "";
+  await expect
+    .poll(async () => {
+      const found = await mcp(request, "tools/call", { name: "search_brain", arguments: { query: marker } });
+      text = found.result.content![0]!.text;
+      return text;
+    })
+    .toContain(`Dossier: Add a dark mode toggle ${marker}`);
   const path = /## Brain (dossiers\/\S+\.md):/.exec(text)?.[1];
   expect(path).toBeDefined();
 

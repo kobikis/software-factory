@@ -60,6 +60,9 @@ export default defineConfig({
       FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0.05",
       // Many tests start Orders on the same repo at once; the open-Order limit has its own Foreman tests.
       FACTORY_MAX_OPEN_ORDERS_PER_REPO: "1000",
+      // Likewise the Run limit: parallel tests share this Foreman, and with the default 3 one test's Tickets
+      // waited for another's to finish. The limit has its own Foreman tests.
+      FACTORY_MAX_CONCURRENT_RUNS: "1000",
     },
     command: `npm run build --workspace @software-factory/web && npm run start --workspace @software-factory/web -- --port ${PORT}`,
     url: `http://127.0.0.1:${PORT}`,
