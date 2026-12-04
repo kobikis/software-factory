@@ -76,6 +76,8 @@ export interface SocketModeOptions {
   readonly factoryChannel: string;
   /** Where the Surface keeps which message shows each open Inbox item, across restarts. */
   readonly messageStore?: StateStore;
+  /** The factory UI's address, for links such as the Settings page. */
+  readonly uiUrl?: string;
 }
 
 /** Connects the Slack Surface to Slack over Socket Mode: no public URL needed. */
@@ -91,6 +93,7 @@ export async function startSlackSocketMode(options: SocketModeOptions): Promise<
     slack: webClientSlackApi(app.client),
     factoryChannel: options.factoryChannel,
     ...(options.messageStore !== undefined && { messageStore: options.messageStore }),
+    ...(options.uiUrl !== undefined && { uiUrl: options.uiUrl }),
   });
   attachSlackSurface(app, surface);
   await app.start();

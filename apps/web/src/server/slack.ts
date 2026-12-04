@@ -54,6 +54,7 @@ export async function attachSlack(): Promise<void> {
       appToken: SLACK_APP_TOKEN,
       factoryChannel: SLACK_FACTORY_CHANNEL,
       messageStore: messageStore(),
+      ...(env.FACTORY_UI_URL && { uiUrl: env.FACTORY_UI_URL }),
     });
   } catch (error) {
     // The UI keeps working without Slack.

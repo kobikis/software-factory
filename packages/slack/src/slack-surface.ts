@@ -11,6 +11,10 @@ import {
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
+  CAP_OUTSIDE_THREAD,
+  renderCapRefusal,
+  renderCapSet,
+  renderSettings,
   ASSISTANT_WORKING,
   renderAssistantNotice,
   renderAssistantRefusal,
@@ -49,6 +53,8 @@ export interface SlackSurfaceOptions {
    * Without it the map lives in memory only.
    */
   readonly messageStore?: StateStore;
+  /** The factory UI's address, e.g. `http://localhost:3000`, for links such as the Settings page. */
+  readonly uiUrl?: string;
 }
 
 /** An `app_mention` event, as much of it as the Surface reads. */
@@ -127,10 +133,13 @@ const MENTION = /<@[A-Z0-9]+>/g;
 const TARGET_REPO = /(?:^|\s)repo:(\S+)/i;
 const STATUS = /^\s*status\??\s*$/i;
 const ABANDON = /^\s*abandon\s*$/i;
+/** `cap $40` in an Order's thread sets its cap. */
+const CAP = /^\s*cap\s+\$?\s*(-?\d+(?:\.\d+)?)\s*$/i;
+const SETTINGS = /^\s*settings\??\s*$/i;
 /** A mention that starts with `ask` is an Assistant Task. */
 const ASK = /^\s*ask\b\s*/i;
 
-export function createSlackSurface({ foreman, slack, factoryChannel, messageStore }: SlackSurfaceOptions): SlackSurface {
+export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl }: SlackSurfaceOptions): SlackSurface {
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   const loaded = loadInboxMessages();
@@ -320,6 +329,22 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
           slackThread: { channel: event.channel, threadTs },
         });
         if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderAssistantRefusal(result.error) });
+        return;
+      }
+      if (SETTINGS.test(text)) {
+        await slack.postMessage({ channel: event.channel, threadTs, text: renderSettings(foreman.settings(), uiUrl) });
+        return;
+      }
+      const cap = CAP.exec(text);
+      if (cap) {
+        const order = orderInThread(event.channel, event.thread_ts);
+        if (!order) {
+          await slack.postMessage({ channel: event.channel, threadTs, text: CAP_OUTSIDE_THREAD });
+          return;
+        }
+        const capUsd = Number(cap[1]);
+        const result = await foreman.execute({ type: "SetOrderCap", orderId: order.id, capUsd, from: "slack" });
+        await slack.postMessage({ channel: event.channel, threadTs, text: result.ok ? renderCapSet(capUsd) : renderCapRefusal(result.error) });
         return;
       }
       if (ABANDON.test(text)) {

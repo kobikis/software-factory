@@ -18,6 +18,7 @@ import {
   type MergeGateReturn,
   type OrderPhase,
   type OrderView,
+  type Settings,
   type Surface,
 } from "@software-factory/foreman";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
@@ -83,6 +84,35 @@ export function renderAssistantNotice(notice: AssistantNotice): string {
 }
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";
+
+export const CAP_OUTSIDE_THREAD = "To set an Order's cap, mention me with `cap $<amount>` in that Order's thread.";
+
+export function renderCapSet(capUsd: number): string {
+  return `This Order's cap is now ${usd(capUsd)}.`;
+}
+
+export function renderCapRefusal(error: string): string {
+  return `Couldn't set the cap: ${escapeMrkdwn(error)}`;
+}
+
+/** The current Settings, read-only: they are changed in the UI (ADR-0005). */
+export function renderSettings(settings: Settings, uiUrl?: string): string {
+  const hours = settings.codingHours;
+  const where = uiUrl === undefined ? "`/settings` in the factory UI" : `<${uiUrl.replace(/\/$/, "")}/settings|Settings in the factory UI>`;
+  return [
+    "*Settings*",
+    `Run budget: ${usd(settings.runBudgetUsd)}`,
+    `Order cap: ${usd(settings.orderCapUsd)}`,
+    `Monthly ceiling: ${usd(settings.monthlyCeilingUsd)}`,
+    `Run limit: ${settings.maxConcurrentRuns}`,
+    `Open Orders per Target Repo: ${settings.maxOpenOrdersPerRepo}`,
+    `Models: ${Object.entries(settings.models)
+      .map(([role, model]) => `${role} ${escapeMrkdwn(model)}`)
+      .join(", ")}`,
+    `Coding Hours: ${hours.days.join(", ")} ${hours.start}–${hours.end} (${escapeMrkdwn(hours.timeZone)})`,
+    `Change them in ${where}.`,
+  ].join("\n");
+}
 
 const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
 

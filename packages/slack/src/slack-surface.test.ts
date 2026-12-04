@@ -350,6 +350,51 @@ describe("the Order's conversation in its Slack thread", () => {
     );
   });
 
+  it("sets the Order's cap when the owner mentions the factory with cap $<n> in its thread", async () => {
+    const { commands, foreman, slack, thread, orderId } = await grillingFromSlack();
+
+    await slack.receive(mention(slack.botUserId, "cap $40.50", { channel: thread.channel, thread_ts: thread.threadTs }));
+
+    expect(commands.at(-1)).toEqual({ type: "SetOrderCap", orderId, capUsd: 40.5, from: "slack" });
+    expect(foreman.orders()[0]?.costCapUsd).toBe(40.5);
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toEqual({ ...thread, ts: expect.any(String), text: "This Order's cap is now $40.50." }),
+    );
+  });
+
+  it("refuses a cap outside an Order's thread, or one that isn't a dollar amount", async () => {
+    const { commands, slack, thread } = await grillingFromSlack();
+    const before = commands.length;
+
+    const outside = mention(slack.botUserId, "cap $40");
+    await slack.receive(outside);
+    await slack.receive(mention(slack.botUserId, "cap $-3", { channel: thread.channel, thread_ts: thread.threadTs }));
+
+    expect(commands.slice(before).filter((command) => command.type === "SetOrderCap")).toEqual([
+      { type: "SetOrderCap", orderId: expect.any(String), capUsd: -3, from: "slack" },
+    ]);
+    await vi.waitFor(() => expect(slack.messages().at(-1)?.text).toMatch(/^Couldn't set the cap: /));
+    expect(slack.messages()).toContainEqual(
+      expect.objectContaining({ threadTs: outside.event.ts, text: expect.stringContaining("Order's thread") }),
+    );
+  });
+
+  it("replies to settings with the current Settings and where to change them", async () => {
+    const { slack, foreman } = setup();
+
+    const payload = mention(slack.botUserId, "settings");
+    await slack.receive(payload);
+
+    const settings = foreman.settings();
+    const reply = slack.messages().at(-1)!;
+    expect(reply).toMatchObject({ channel: "CWORK", threadTs: payload.event.ts });
+    expect(reply.text).toContain(`Order cap: $${settings.orderCapUsd.toFixed(2)}`);
+    expect(reply.text).toContain(`Monthly ceiling: $${settings.monthlyCeilingUsd.toFixed(2)}`);
+    expect(reply.text).toContain(`Run limit: ${settings.maxConcurrentRuns}`);
+    expect(reply.text).toContain(settings.models.pm);
+    expect(reply.text).toContain("/settings");
+  });
+
   it("refuses to abandon outside an Order's thread", async () => {
     const { commands, slack } = setup();
 
