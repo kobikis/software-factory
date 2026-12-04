@@ -7,7 +7,6 @@ import type { Tracker } from "./ports/index.ts";
 import { errorText } from "./text.ts";
 
 export interface SpecGateDeps extends ForemanContext {
-  order(orderId: string): OrderView;
   /** The Order's Target Repo's tracker. */
   trackerOf(order: OrderView): Tracker;
   /** Starts the Order's Dossier in the Brain once the spec is approved. */

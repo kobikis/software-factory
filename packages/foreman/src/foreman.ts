@@ -275,7 +275,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** What every module of the Foreman shares (ForemanContext); each adds its own deps. */
   const context: ForemanContext = {
     now: () => now(),
+    order: (orderId) => orders.get(orderId)!,
     save: (order) => save(order),
+    serially,
     emit: (event) => emit(event),
     post: (order, message) => post(order, message),
     openInboxItem: (fields) => openInboxItemReturning(fields),
@@ -467,7 +469,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const specGate = createSpecGate({
     ...context,
-    order: (orderId) => orders.get(orderId)!,
     trackerOf: (order) => trackerOf(order),
     writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
     startTicketing: (order, spec) => budget.startWhenAllowed(order, () => startTicketing(order, spec)),
@@ -544,7 +545,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ...context,
     trackerOf,
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
-    order: (id) => orders.get(id)!,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     async startRun(order, request, view) {
       // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
@@ -577,8 +577,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const setupFailures = createSetupFailures({
     ...context,
     clock: ports.clock,
-    serially,
-    order: (id) => orders.get(id)!,
     changeTicket,
     failRun,
     endReview,
@@ -620,7 +618,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ports,
       orderOfRun: (runId) => orders.get(runOrders.get(runId) ?? ""),
       settings: () => budget.settings(),
-      serially,
       ticket: (order, ticketId) => trackerOf(order).getTicket(ticketId),
       hidden: hiddenFromSupervisor,
       failRun: (runId, reason) => failRun(runId, reason),
@@ -684,25 +681,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const holdout = createVerifying({
     ...context,
     ports,
-    current: (orderId) => orders.get(orderId)!,
     startRun: startOrderRun,
     reconcile: () => reconcile(),
     abandon: (order, from) => abandon(order, from),
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    serially,
     reachedMergeGate: (orderId) => mergeGate.prepare(orderId),
   });
 
   const mergeGate = createMergeGate({
     ...context,
     ports,
-    current: (orderId) => orders.get(orderId)!,
     orders: () => [...orders.values()],
     reconcile: () => reconcile(),
     later: (delayMs, task) => {
       ports.clock.setTimer(delayMs, () => serially(task));
     },
-    serially,
     updateInboxItem,
     ticketFeedback: (order, comment) => budget.startWhenAllowed(order, () => startFeedbackTicketing(order, comment)),
     regrill: (order, comment) =>
@@ -718,7 +711,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ports,
     brain,
     brainChanges,
-    current: (orderId) => orders.get(orderId)!,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     async startRun(order, request) {
       const started = await launchRun(orders.get(order.id)!, request, {}, "pm");
@@ -743,7 +735,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const repoCreation = createRepoCreation({
     ...context,
     repoHost: ports.repoHost,
-    order: (orderId) => orders.get(orderId)!,
     start: async (order) => {
       if (!(await repoQueue.waits(order))) await admit(order);
     },

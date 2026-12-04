@@ -280,8 +280,6 @@ export interface SupervisionDeps extends ForemanContext {
   /** The Order the Run works for. */
   orderOfRun(runId: string): OrderView | undefined;
   settings(): Settings;
-  /** Runs a step in the Foreman's queue, after whatever is in it. */
-  serially<T>(task: () => Promise<T>): Promise<T>;
   /** The Ticket as the tracker holds it. */
   ticket(order: OrderView, ticketId: string): Promise<Ticket | undefined>;
   /** What the Supervisor must never see for the Order. */

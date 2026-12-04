@@ -7,9 +7,8 @@ import { isLocalRepo } from "./target-repos.ts";
 import { errorText } from "./text.ts";
 
 /** What creating missing Target Repos needs from the Foreman it runs in. */
-export interface CreateRepoHost extends Pick<ForemanContext, "now" | "post" | "openInboxItem" | "closeInboxItem"> {
+export interface CreateRepoDeps extends Pick<ForemanContext, "now" | "order" | "post" | "openInboxItem" | "closeInboxItem"> {
   readonly repoHost: RepoHost;
-  order(orderId: string): OrderView;
   /** Starts the Order where a new one starts: queued behind its repo's other Orders, or Onboarding or grilling. */
   start(order: OrderView): Promise<void>;
   abandon(order: OrderView, from: Surface): Promise<void>;
@@ -31,7 +30,7 @@ const GITHUB_REPO = /^(?!\.{1,2}$)[\w.-]{1,100}$/;
  * repo through the RepoHost (never an agent) and the Order starts; Cancel
  * abandons it.
  */
-export function createRepoCreation(host: CreateRepoHost) {
+export function createRepoCreation(deps: CreateRepoDeps) {
   return {
     /** Whether the Order may start on `targetRepo`, and whether the owner must first be asked to create it. */
     async standing(targetRepo: string): Promise<RepoStanding> {
@@ -39,11 +38,11 @@ export function createRepoCreation(host: CreateRepoHost) {
       if (isLocalRepo(targetRepo)) return { ok: true, missing: false };
       const [owner = "", name = ""] = targetRepo.split("/");
       try {
-        if (await host.repoHost.repoExists(targetRepo)) return { ok: true, missing: false };
+        if (await deps.repoHost.repoExists(targetRepo)) return { ok: true, missing: false };
         if (!GITHUB_OWNER.test(owner) || !GITHUB_REPO.test(name)) {
           return { ok: false, error: `${targetRepo} isn't a valid GitHub repo name.` };
         }
-        if (!(await host.repoHost.canCreateRepoIn(owner))) {
+        if (!(await deps.repoHost.canCreateRepoIn(owner))) {
           return {
             ok: false,
             error: `${targetRepo} doesn't exist on GitHub, and the factory's GitHub login can't create repos in ${owner}.`,
@@ -57,43 +56,43 @@ export function createRepoCreation(host: CreateRepoHost) {
 
     /** The new Order's repo is missing: it waits on the owner's Create or Cancel. */
     async ask(order: OrderView): Promise<void> {
-      await host.openInboxItem({
+      await deps.openInboxItem({
         kind: "CreateRepo",
         orderId: order.id,
         targetRepo: order.targetRepo,
         title: `${order.targetRepo} doesn't exist on GitHub. Create it as a private repo?`,
       });
-      await host.post(order, {
+      await deps.post(order, {
         author: "Factory",
         text: `${order.targetRepo} doesn't exist on GitHub, so the Order waits in the Inbox: create it, or cancel the Order.`,
       });
     },
 
     async resolve(item: CreateRepoItem, command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
-      const order = host.order(item.orderId);
+      const order = deps.order(item.orderId);
       if (command.decision === "reject") {
-        await host.closeInboxItem(item, { outcome: "Rejected", from: command.from });
-        const cancelled = await host.post(order, {
+        await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from });
+        const cancelled = await deps.post(order, {
           author: "Factory",
           text: `Cancelled: ${item.targetRepo} doesn't exist on GitHub, and the owner chose not to create it.`,
           from: command.from,
         });
-        await host.abandon(cancelled, command.from);
+        await deps.abandon(cancelled, command.from);
         return { ok: true, orderId: order.id };
       }
       try {
-        await host.repoHost.createRepo({ targetRepo: item.targetRepo, description: oneLine(order.request) });
+        await deps.repoHost.createRepo({ targetRepo: item.targetRepo, description: oneLine(order.request) });
       } catch (error) {
         // The item stays open: the owner can try again, or cancel.
         return { ok: false, error: `Couldn't create ${item.targetRepo}: ${errorText(error)}` };
       }
-      await host.closeInboxItem(item, { outcome: "Approved", from: command.from });
-      const created = await host.post(order, {
+      await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
+      const created = await deps.post(order, {
         author: "Factory",
         text: `Created ${item.targetRepo} on GitHub as a private repo.`,
         from: command.from,
       });
-      await host.start(created);
+      await deps.start(created);
       return { ok: true, orderId: order.id };
     },
   };

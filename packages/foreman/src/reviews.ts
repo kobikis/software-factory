@@ -57,11 +57,10 @@ export interface Review {
   readonly reviewerRunIds: readonly string[];
 }
 
-export interface ReviewsDeps extends Pick<ForemanContext, "now" | "save" | "emit"> {
+export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "save" | "emit"> {
   /** The tracker of an Order's Target Repo. */
   readonly trackerOf: (order: OrderView) => Tracker;
   readonly maxRounds: number;
-  readonly order: (id: string) => OrderView;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
   /**

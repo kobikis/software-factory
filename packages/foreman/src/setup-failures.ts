@@ -27,10 +27,8 @@ export const SETUP_RETRY_BACKOFF_MS = 30_000;
 /** Setup failures in a row (of one Run slot) after which the Ticket is handed to the owner. */
 export const MAX_SETUP_FAILURES = 3;
 
-export interface SetupFailuresDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post"> {
+export interface SetupFailuresDeps extends Pick<ForemanContext, "now" | "order" | "save" | "serially" | "emit" | "post"> {
   readonly clock: Clock;
-  readonly serially: (task: () => Promise<void>) => Promise<void>;
-  readonly order: (id: string) => OrderView;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
   /** Fails the Run as any failure would, or hands its Ticket straight to the owner with `retry: false`, saying `why`. */
   readonly failRun: (runId: string, reason: string, options?: { readonly retry?: false; readonly why?: string }) => Promise<void>;

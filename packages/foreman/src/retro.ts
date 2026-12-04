@@ -44,13 +44,11 @@ function isTestSectionLesson(proposal: { readonly title: string }, path: string)
 }
 
 /** What the Retro needs from the Foreman it runs in. */
-export interface RetroDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "inbox"> {
+export interface RetroDeps extends Pick<ForemanContext, "now" | "order" | "save" | "emit" | "post" | "inbox"> {
   readonly ports: ForemanPorts;
   /** The Brain as the Foreman writes it, with closed Dossiers guarded. */
   readonly brain: BrainStore;
   readonly brainChanges: BrainChanges;
-  /** The Order as it is now. */
-  current(orderId: string): OrderView;
   /** Starts the Retro Run when the Order may start Runs (caps, plan limits, Coding Hours). Undefined if it couldn't start. */
   startRun(order: OrderView, request: { readonly role: string; readonly prompt: string; readonly readOnly: true }): Promise<string | undefined>;
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
@@ -169,8 +167,8 @@ export function createRetro(deps: RetroDeps) {
 
   /** The Order merged: its Retro Run starts as soon as the Order may start Runs. */
   async function start(orderId: string): Promise<void> {
-    await deps.startWhenAllowed(deps.current(orderId), async () => {
-      const order = deps.current(orderId);
+    await deps.startWhenAllowed(deps.order(orderId), async () => {
+      const order = deps.order(orderId);
       if (order.phase !== "Retro") return;
       const asksForTestCommand = lacksTestSection(await runRecipe(order.targetRepo));
       const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt: retroPrompt(order, { asksForTestCommand }), readOnly: true });
@@ -211,7 +209,7 @@ export function createRetro(deps: RetroDeps) {
    * one waits in the Inbox like any repo lesson.
    */
   async function proposeTestSection(orderId: string, runId: string, command: string): Promise<void> {
-    const order = deps.current(orderId);
+    const order = deps.order(orderId);
     const run = order.runs.find((candidate) => candidate.id === runId);
     if (run === undefined || !lacksTestSection(await runRecipe(order.targetRepo))) return;
     if (/```|~~~/.test(command) || command.length > 1000) {
@@ -253,19 +251,19 @@ export function createRetro(deps: RetroDeps) {
 
   /** Ends the Order: the Dossier's final sections, then the Holdout Suite, then the Dossier closes and so does the Order. */
   async function close(orderId: string, retro: string): Promise<void> {
-    const order = deps.current(orderId);
+    const order = deps.order(orderId);
     if (order.phase !== "Retro") return;
     const { own, all } = await scenariosOf(order);
     await finishDossier(order, retro, all);
     const joined = await growSuite(order, own);
     const pullRequest = order.mergeGate?.pullRequest;
     await deps.brainChanges.closeDossierOf(
-      deps.current(orderId),
+      deps.order(orderId),
       !pullRequest
         ? "Closed"
         : `Merged into main from ${pullRequestName(pullRequest, "parenthesized")}; closed`,
     );
-    const closed = deps.save({ ...deps.current(orderId), phase: "Closed" });
+    const closed = deps.save({ ...deps.order(orderId), phase: "Closed" });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: closed });
     const suite = joined > 0 ? ` ${plural(joined, "Holdout Scenario")} joined the Holdout Suite of ${order.targetRepo}.` : "";
     await deps.post(closed, { author: "Factory", text: `Order closed. Its Dossier is final and frozen.${suite}` });
@@ -373,7 +371,7 @@ export function createRetro(deps: RetroDeps) {
   async function proposeRepoLesson(item: BrainChangeItem, approval: { readonly at: string; readonly from: Surface }): Promise<RepoPullRequest> {
     const { proposal } = item;
     if (proposal.kind !== "lesson") throw new Error("Only a lesson goes to a Target Repo.");
-    const order = deps.current(item.orderId);
+    const order = deps.order(item.orderId);
     const path = proposal.path ?? (await instructionsFile(order.targetRepo));
     const existing = (await ports.repoHost.readFile(order.targetRepo, path)) ?? "";
     let content: string;
@@ -399,7 +397,7 @@ export function createRetro(deps: RetroDeps) {
       ].join("\n"),
       deliverAs: lessonDeliveredBranch(item.id),
     });
-    await deps.post(deps.current(order.id), {
+    await deps.post(deps.order(order.id), {
       author: "Factory",
       text: isDelivered(pullRequest)
         ? deliveredText(`the lesson "${proposal.title}"`, pullRequest.delivered)
@@ -419,7 +417,7 @@ export function createRetro(deps: RetroDeps) {
 
   /** After a restart, for an Order in Retro: its Retro Run starts unless one is still at work. */
   async function recover(orderId: string): Promise<void> {
-    const order = deps.current(orderId);
+    const order = deps.order(orderId);
     if (order.phase !== "Retro") return;
     const active = order.runs.some(
       (run) => retroRuns.get(run.id) === orderId && (run.status === "Running" || run.status === "WaitingOnOwner"),
