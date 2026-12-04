@@ -25,6 +25,9 @@ for (const { path, heading } of PAGES) {
 }
 
 test("the Orders Board and the New Order dialog have no serious accessibility violations in either theme", async ({ page }) => {
+  // The Board shows only once there is an Order; on a fresh server this test may run first.
+  const request = `Add a sitemap ${randomUUID()}`;
+  await page.request.post("/api/commands", { data: { type: "StartOrder", request, targetRepo: "kobikis/example-app" } });
   await page.goto("/");
   await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
   await page.getByRole("group", { name: "View" }).getByRole("button", { name: "Board" }).click();
