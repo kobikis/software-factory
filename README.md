@@ -72,6 +72,32 @@ Agents in their sandboxes reach the UI server at `host.docker.internal` for the 
 - Without `FACTORY_OWNER_TOKEN`, the server refuses to start with real agents (`FACTORY_AGENT_RUNNER=sandcastle`) or when it listens beyond loopback. `make dev` on `127.0.0.1` with canned agents needs no login.
 - The end-to-end tests log in once through the login page and reuse the cookie (Playwright `storageState`).
 
+#### Sign in with Google (optional)
+
+With a Google client and an allow-list in the env file, **Sign in with Google** is the login page's main button, and "Use the owner token instead" below it shows the token form. Everyone on the list is a full owner (the factory has no roles), and both ways set the same session cookie. Google login doesn't replace `FACTORY_OWNER_TOKEN`: the session cookie is derived from it, so the startup rules above still hold.
+
+| Variable | What it is |
+| --- | --- |
+| `GOOGLE_LOGIN_CLIENT_ID`, `GOOGLE_LOGIN_CLIENT_SECRET` | A *Web application* OAuth client from a Google Cloud project of your own. Separate from the Assistant's Google connection (ADR-0004): another client, and nothing shared. |
+| `FACTORY_ALLOWED_EMAILS` | Comma-separated Google addresses that may sign in, matched case-insensitively after trimming. Empty or missing turns Google sign-in off, client or not. |
+| `FACTORY_UI_URL` | The address you open the UI at, e.g. your tailnet `https://…ts.net` URL. Google returns to `<FACTORY_UI_URL>/api/auth/google/callback`; without it, to the address the browser used. |
+
+Set up the client once (the env file template from `make env-file` has these lines, commented out):
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project (or pick one of yours).
+2. **APIs & Services → OAuth consent screen**: user type *External*. Leaving it in *Testing* is fine: add your addresses as test users, since only they can sign in anyway. The only scopes the factory asks for are `openid` and `email`.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID**, type *Web application*. Under *Authorized redirect URIs*, add `http://localhost:3000/api/auth/google/callback` and `http://127.0.0.1:3000/api/auth/google/callback` for local use, and `<FACTORY_UI_URL>/api/auth/google/callback` if you set it.
+4. Put the client id and secret and your addresses in the env file, then `make service-restart`.
+
+How it works:
+
+- `GET /api/auth/google/start` sends the browser to Google with a fresh `state`, a PKCE `code_challenge` (S256) and a `nonce`, asking only for `openid email`. They wait in a signed, HttpOnly, SameSite=Lax cookie for 10 minutes, the length of one attempt.
+- `GET /api/auth/google/callback` checks the `state` against that cookie, exchanges the code with the PKCE verifier, and verifies the ID token: its RS256 signature against Google's published keys (cached as long as Google says), `iss`, `aud` (the client id), `exp` and the `nonce`. Google must report the address as verified, and it must be on the list. Then it sets the owner's session and continues to the page you were going to, which must be a path on this server. It continues with a small page rather than a redirect, because a redirect would carry on Google's cross-site navigation and the browser would hold back the SameSite=Strict session.
+- Nothing from Google is kept: the access token in Google's reply is dropped, and no refresh token is asked for.
+- Any failure returns to `/login` with a neutral error. An account that isn't on the list, or isn't verified, gets "This Google account can't sign in to this factory", which never says who may. The server log names the reason (`state-mismatch`, `token-invalid (wrong-nonce)`, `not-allowed`…), never the address, the code or a token.
+- `/api/auth/google/*` is reachable without a session, like `/login` and `/api/login`. `/api/mcp`'s bearer token is unchanged.
+- The end-to-end tests use a fake Google (`FACTORY_FAKE_GOOGLE_LOGIN=1`, test-only, like `FACTORY_FAKE_SLACK`): its consent page at `/api/fake-google/authorize` lets a test pick the account and spoil the ID token, and it signs tokens with a key of its own. The server refuses to start with it alongside real agents or beyond loopback.
+
 ### Before you rely on it
 
 - **Untested against real services.** The default tests use fakes. Real Docker, Claude Code and GitHub have only opt-in contract tests (listed under "Development" and "Real agent runner"). Expect rough edges on the first real Orders.

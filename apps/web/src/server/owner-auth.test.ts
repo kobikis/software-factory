@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasBearerToken, isOwnerSession, onRequestedHost, ownerAuthPolicy, ownerSessionValue } from "./owner-auth";
+import { hasBearerToken, isOwnerSession, onRequestedHost, ownerAuthPolicy, ownerSessionValue, returnPath } from "./owner-auth";
 
 const TOKEN = "a".repeat(64);
 
@@ -26,6 +26,13 @@ describe("ownerAuthPolicy: who may use the UI and its API", () => {
 
   it("refuses a token too short to be a secret", () => {
     expect(ownerAuthPolicy({ FACTORY_OWNER_TOKEN: "hunter2" }).mode).toBe("refuse");
+  });
+
+  it("refuses the test-only fake Google with real agents or beyond loopback, where anyone could sign in through it", () => {
+    const fake = { FACTORY_OWNER_TOKEN: TOKEN, FACTORY_FAKE_GOOGLE_LOGIN: "1" };
+    expect(ownerAuthPolicy(fake)).toEqual({ mode: "token", token: TOKEN });
+    expect(ownerAuthPolicy({ ...fake, FACTORY_AGENT_RUNNER: "sandcastle" }).mode).toBe("refuse");
+    expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
   });
 });
 
@@ -58,5 +65,39 @@ describe("hasBearerToken", () => {
     expect(hasBearerToken("Bearer secret-2", "secret-1")).toBe(false);
     expect(hasBearerToken("secret-1", "secret-1")).toBe(false);
     expect(hasBearerToken(null, "secret-1")).toBe(false);
+  });
+});
+
+describe("returnPath: where a login may send the owner afterwards", () => {
+  it("keeps a path on this server, with its query and fragment", () => {
+    expect(returnPath("/settings")).toBe("/settings");
+    expect(returnPath("/inbox?item=i-1&focus=decision")).toBe("/inbox?item=i-1&focus=decision");
+    expect(returnPath("/orders/o-1#runs")).toBe("/orders/o-1#runs");
+    expect(returnPath("/")).toBe("/");
+  });
+
+  it("sends anything that could leave this server to the home page", () => {
+    for (const next of [
+      "https://evil.example.com/",
+      "//evil.example.com/",
+      "/\\evil.example.com/",
+      "\\evil.example.com",
+      "/\t/evil.example.com",
+      "/\n/evil.example.com",
+      "\t//evil.example.com",
+      " //evil.example.com",
+      "javascript:alert(1)",
+      "evil.example.com",
+      "settings",
+      "",
+    ]) {
+      expect(returnPath(next), JSON.stringify(next)).toBe("/");
+    }
+  });
+
+  it("goes home when there is no path at all", () => {
+    expect(returnPath(undefined)).toBe("/");
+    expect(returnPath(null)).toBe("/");
+    expect(returnPath(42)).toBe("/");
   });
 });
