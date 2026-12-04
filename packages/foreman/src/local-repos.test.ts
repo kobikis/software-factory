@@ -183,6 +183,8 @@ describe("Onboarding a brand-new Local repo through a Delivered branch", () => {
     expect(order().phase).toBe("Grilling");
     expect(ports.repoHost.pullRequests[0]).toMatchObject({ number: "factory/onboarding", state: "open" });
     expect(await ports.brainStore.read("repos/local/tools/offline.md")).toContain("approved via Slack");
+    // The clone fetches the owner's main again, so the Order's Runs and Verifier see the merged Onboarding.
+    expect(ports.localRepos.refreshes).toEqual([REPO, REPO]);
   });
 
   it("deletes the branch on Reject, and onboards again with the owner's comment", async () => {

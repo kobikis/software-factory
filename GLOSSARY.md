@@ -37,12 +37,16 @@ All Holdout Scenarios from a Target Repo's merged Orders. It is re-checked on ev
 _Avoid_: Regression suite, test suite
 
 **Target Repo**:
-The codebase an Order changes. An Order has exactly one. It is either a GitHub repo (`owner/name`) or a Local repo.
+The codebase an Order changes. An Order has exactly one. It is either a GitHub repo (`owner/name`), where work arrives as pull requests, or a Local repo, where it arrives as Delivered branches.
 _Avoid_: Project, workspace
 
 **Local repo**:
-A Target Repo that lives only in a folder on the owner's Mac, under `FACTORY_LOCAL_REPOS_ROOT`, with no GitHub remote. It is named `local/<path under the root>`, and its Tickets live in the factory's data folder.
+A Target Repo that lives only in a folder on the owner's Mac, under `FACTORY_LOCAL_REPOS_ROOT`, with no GitHub remote. It is named `local/<path under the root>`, its Tickets live in the factory's data folder, and its work is delivered as Delivered branches.
 _Avoid_: Offline repo, folder repo
+
+**Delivered branch**:
+The branch the Foreman pushes into a Local repo's folder in place of a pull request, named `factory/<name>` (`factory/onboarding`, `factory/order-<id>`, `factory/lesson-<id>`). It is never a branch checked out there. The owner merges it themselves; the Foreman notices the merge, or the owner presses Done. Rejecting deletes it.
+_Avoid_: Local PR, pushed branch
 
 **Onboarding**:
 The one-time preparation that makes a repo a Target Repo. It is approved by the human before the repo's first Order.

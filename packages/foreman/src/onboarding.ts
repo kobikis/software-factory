@@ -443,6 +443,17 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       }
       pullRequests.delete(order.id);
       const approval = await context.closeInboxItem(item, { outcome: "Approved", ...(from && { from }) });
+      // A Local repo's clone fetches the owner's main again, so what follows sees the merged Onboarding files.
+      if (isLocalRepo(item.targetRepo)) {
+        try {
+          await ports.localRepos.refresh(item.targetRepo);
+        } catch (error) {
+          await context.post(context.order(order.id)!, {
+            author: "Factory",
+            text: `Couldn't refresh the factory's clone of ${item.targetRepo}: ${errorText(error)}`,
+          });
+        }
+      }
       try {
         const page = recordOnboarding(await ports.brainStore.read(repoPagePath(item.targetRepo)), {
           targetRepo: item.targetRepo,

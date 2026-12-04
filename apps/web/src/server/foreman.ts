@@ -4,6 +4,7 @@ import {
   createForeman,
   FileStateStore,
   isLocalRepo,
+  ONBOARDING_FILES,
   SqliteEventLog,
   defaultAssistantHeartbeat,
   defaultCodingHours,
@@ -153,8 +154,10 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; r
 function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
   const host = new InMemoryRepoHost({ repo, localRepos });
   // Comma-separated owner/name repos the fake world treats as never onboarded, so Onboarding can be tried without GitHub.
+  // A new Local repo keeps a Run Recipe on main: in memory, Done on its Delivered Onboarding merges nothing,
+  // so the canned Verifier would otherwise never find how to boot the app.
   for (const newRepo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
-    if (newRepo !== "") host.setFiles(newRepo, []);
+    if (newRepo !== "") host.setFiles(newRepo, isLocalRepo(newRepo) ? [ONBOARDING_FILES.runRecipe] : []);
   }
   // Comma-separated owner/name repos (or `owner/prefix*`) the fake world treats as not on GitHub until the owner says Create.
   for (const missing of (process.env.FACTORY_FAKE_MISSING_REPOS ?? "").split(",").map((name) => name.trim())) {

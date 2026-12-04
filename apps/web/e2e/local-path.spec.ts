@@ -57,7 +57,8 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   const onboarding = items.filter({ hasText: "Merge the Onboarding of local/fresh (branch factory/onboarding)" });
   await expect(onboarding.getByTestId("merge-command")).toHaveText("git merge factory/onboarding", { timeout: 15_000 });
   await expect(onboarding.getByTestId("delivered-stat")).toContainText("docs/agents/run-recipe.md");
-  await expect(onboarding).toContainText(`is in ${path}`);
+  // The owner's folder, as its real path (temp folders sit behind a symlink on macOS).
+  await expect(onboarding).toContainText(/is in \/\S*\/code\/fresh\. Merge it there/);
   await onboarding.getByRole("button", { name: "Done" }).click();
   await expect(onboarding).toHaveCount(0);
 
