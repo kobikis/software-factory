@@ -4,9 +4,5 @@ export const dynamic = "force-dynamic";
 
 export default async function BrainPathPage({ params }: PageProps<"/brain/[...path]">) {
   const { path } = await params;
-  return (
-    <main>
-      <BrainView segments={path} />
-    </main>
-  );
+  return <BrainView segments={path} />;
 }
