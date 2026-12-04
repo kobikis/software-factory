@@ -3,6 +3,7 @@ import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
   FileStateStore,
+  SqliteEventLog,
   defaultAssistantHeartbeat,
   defaultCodingHours,
   hostTimeZone,
@@ -201,6 +202,16 @@ function stateStore(world: Readonly<Record<string, SavableFake>>) {
   return withFakeWorld(new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), file) }), world);
 }
 
+/**
+ * The durable, append-only event log (ADR-0010): `events.sqlite` in
+ * FACTORY_DATA_DIR (`canned-events.sqlite` with canned agents), slim rows
+ * with each Run's activity. History only; recovery never reads it.
+ */
+function eventLog(): SqliteEventLog {
+  const file = process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? "events.sqlite" : "canned-events.sqlite";
+  return new SqliteEventLog({ path: join(factoryDataDirFromEnv(process.env), file) });
+}
+
 export function getForeman(): Foreman {
   if (holder.__softwareFactoryForeman) return holder.__softwareFactoryForeman;
   const fakes = createFakePorts();
@@ -226,6 +237,7 @@ export function getForeman(): Foreman {
       clock: systemClock,
       assistant: assistant(),
       stateStore: stateStore(world),
+      eventLog: eventLog(),
     },
     { settings: startingSettings(), ...assistantHeartbeat() },
   );

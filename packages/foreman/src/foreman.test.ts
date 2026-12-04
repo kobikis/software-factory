@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, type ForemanEvent } from "./index.ts";
+import { createForeman, eventRecord, type ForemanEvent } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
 
 function startedForeman() {
@@ -85,12 +85,13 @@ describe("starting an Order", () => {
     ]);
   });
 
-  it("records every emitted event in the event log", async () => {
+  it("records every emitted event in the event log, as a slim row without its Order view", async () => {
     const { foreman, events, ports } = startedForeman();
 
     await foreman.execute({ type: "StartOrder", request: "First", targetRepo: "kobikis/a" });
 
-    expect(await ports.eventLog.read()).toEqual(events);
+    expect(await ports.eventLog.read()).toEqual(events.map(eventRecord));
+    expect(JSON.stringify(await ports.eventLog.read())).not.toContain('"conversation"');
   });
 
   it("stops delivering events to a Surface that unsubscribes", async () => {

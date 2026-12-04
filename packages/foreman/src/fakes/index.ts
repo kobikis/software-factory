@@ -17,6 +17,7 @@ import type {
   CommitSummary,
   Cost,
   EventLog,
+  EventRecord,
   EvidenceContent,
   EvidenceFile,
   EvidenceStore,
@@ -50,6 +51,7 @@ import type {
   Tracker,
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
+import { eventRecord } from "../ports/event-log.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { PASS_VERDICT } from "../reviews.ts";
@@ -118,12 +120,12 @@ export class InMemoryStateStore implements StateStore {
 }
 
 export class InMemoryEventLog implements EventLog {
-  readonly #events: ForemanEvent[] = [];
+  readonly #records: EventRecord[] = [];
   async append(event: ForemanEvent): Promise<void> {
-    this.#events.push(event);
+    this.#records.push(eventRecord(event));
   }
-  async read(): Promise<readonly ForemanEvent[]> {
-    return [...this.#events];
+  async read(): Promise<readonly EventRecord[]> {
+    return [...this.#records];
   }
 }
 
