@@ -193,6 +193,42 @@ describe("SandcastleAgentRunner", () => {
     });
   });
 
+  describe("the Run's budget", () => {
+    const opus = (usd: number) => ({ "claude-opus-5-5": { input: 1000, output: 100, usd } });
+
+    it("gives each turn what is left of the Run's budget, so Claude Code stops there itself", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      const { runId } = await runner.startRun({ ...PM_REQUEST, budgetUsd: 2 }, onEvent);
+
+      const first = await sandbox.next();
+      expect(first.invocation.maxBudgetUsd).toBe(2);
+      first.stream(line.init("s"), line.result({ text: "Q1?", models: opus(0.75) })).exit();
+      await reported("RunAsked");
+      await runner.resumeRun(runId, "A1");
+
+      expect((await sandbox.next()).invocation.maxBudgetUsd).toBe(1.25);
+    });
+
+    it("sets no limit on a Run without a budget", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      expect((await sandbox.next()).invocation.maxBudgetUsd).toBeUndefined();
+    });
+
+    it("fails the Run, saying so, when Claude Code stops at the budget", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun({ ...PM_REQUEST, budgetUsd: 2 }, onEvent);
+
+      (await sandbox.next())
+        .stream(line.init("s"), line.result({ text: "", isError: true, subtype: "error_max_budget_usd", models: opus(2.1) }))
+        .exit();
+
+      expect(await reported("RunFailed")).toMatchObject({ reason: "It reached its per-Run budget of $2.00." });
+      expect((await reported("RunCostUpdated")).cost.estimatedUsd).toBe(2.1);
+    });
+  });
+
   describe("failures", () => {
     it("fails the Run with Sandcastle's error when the sandbox fails", async () => {
       const { sandbox, runner, onEvent, reported } = harness();
@@ -310,6 +346,14 @@ describe("SandcastleAgentRunner", () => {
       expect(pmTurn.invocation).toMatchObject({ model: "claude-opus-5-5", branch: `factory/order-0c9e4f7a/pm-${pm.runId.slice(0, 8)}` });
       expect(backendTurn.invocation).toMatchObject({ model: "claude-sonnet-test", branch: "factory/order-0c9e4f7a/ticket-34" });
       expect(backend.runId).not.toBe(pm.runId);
+    });
+
+    it("runs the model the Foreman's Settings chose for the Run, over the runner's own default", async () => {
+      const { sandbox, runner, onEvent } = harness();
+
+      await runner.startRun({ ...PM_REQUEST, model: "claude-opus-6" }, onEvent);
+
+      expect((await sandbox.next()).invocation.model).toBe("claude-opus-6");
     });
 
     it("tells the agent how to ask the owner and how to say it's done", async () => {

@@ -32,6 +32,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       const result = await run({
         agent: claudeCode(invocation.model, {
           ...(options.agentEnv && { env: { ...options.agentEnv } }),
+          ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),
           extraArgs: ["--append-system-prompt", invocation.appendSystemPrompt, ...(options.extraArgs ?? [])],
         }),
         sandbox: docker(options.imageName === undefined ? {} : { imageName: options.imageName }),

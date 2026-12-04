@@ -21,7 +21,15 @@ const LIMIT_TEXT = /hit your (?:[\w-]+ )?limit/i;
 export class Transcript {
   sessionId: string | undefined;
   /** The last `result` line's fields the runner needs. */
-  result: { readonly text: string; readonly isError: boolean; readonly totals: SessionTotals } | undefined;
+  result:
+    | {
+        readonly text: string;
+        readonly isError: boolean;
+        /** Claude Code stopped the turn at `--max-budget-usd`. */
+        readonly budgetReached: boolean;
+        readonly totals: SessionTotals;
+      }
+    | undefined;
   #rateLimitRejected: { resetsAt?: string } | undefined;
   #text: string[] = [];
 
@@ -46,6 +54,7 @@ export class Transcript {
       this.result = {
         text: typeof message.result === "string" ? message.result : this.#text.join("\n"),
         isError: message.is_error === true,
+        budgetReached: message.subtype === "error_max_budget_usd",
         totals: totalsOf(message),
       };
     }

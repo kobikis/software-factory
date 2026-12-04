@@ -66,7 +66,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       id,
       request: { ...request, targetRepo },
       branch: branchFor(request, id),
-      model: this.#models[request.role] ?? this.#defaultModel,
+      model: request.model ?? this.#models[request.role] ?? this.#defaultModel,
       onEvent,
       state: "Running",
       cost: NO_COST,
@@ -103,6 +103,14 @@ export class SandcastleAgentRunner implements AgentRunner {
     const transcript = new Transcript();
     const controller = new AbortController();
     run.controller = controller;
+    const { budgetUsd } = run.request;
+    const budgetReason = `It reached its per-Run budget of $${(budgetUsd ?? 0).toFixed(2)}.`;
+    // Claude Code's budget is per invocation, so each turn gets what the Run has left.
+    const maxBudgetUsd = budgetUsd === undefined ? undefined : budgetUsd - run.cost.estimatedUsd;
+    if (maxBudgetUsd !== undefined && maxBudgetUsd <= 0) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
+      return;
+    }
     let result: SandboxResult | undefined;
     let failure: unknown;
     try {
@@ -112,6 +120,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         model: run.model,
         prompt,
         appendSystemPrompt: REPLY_PROTOCOL,
+        ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
         signal: controller.signal,
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
@@ -126,6 +135,10 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (result) run.commits = [...run.commits, ...result.commits.filter((sha) => !run.commits.includes(sha))];
     this.#account(run, transcript);
 
+    if (transcript.result?.budgetReached) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
+      return;
+    }
     if (failure !== undefined || transcript.result?.isError) {
       const errorText = failure === undefined ? "" : messageOf(failure);
       const planLimit = transcript.planLimit(errorText);

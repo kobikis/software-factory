@@ -18,6 +18,8 @@ export interface SandboxInvocation {
   readonly prompt: string;
   /** Appended to Claude Code's system prompt: how to ask the owner and how to say it's done. */
   readonly appendSystemPrompt: string;
+  /** Claude Code stops the turn once its estimate reaches this many dollars (`--max-budget-usd`). */
+  readonly maxBudgetUsd?: number;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
