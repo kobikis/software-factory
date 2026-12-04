@@ -78,7 +78,7 @@ describe("the Order's Integration Branch", () => {
       { subject: "Document the tokens", files: { "docs/theme.md": "tokens" } },
     ]);
 
-    await ports.agentRunner.finish(runId, "Added the tokens.", { branch, commits: shas });
+    await ports.agentRunner.finishReviewed(runId, "Added the tokens.", { branch, commits: shas });
 
     const landed = [
       { sha: shas[0], subject: "Add theme tokens" },
@@ -94,13 +94,13 @@ describe("the Order's Integration Branch", () => {
     const { ports, ticket, cut, work } = await approvedOrder();
     await cut();
     const tokens = await work("Theme tokens", [{ subject: "Add theme tokens", files: { "src/theme.ts": "dark" } }]);
-    await ports.agentRunner.finish(tokens.runId, "", { branch: tokens.branch, commits: tokens.shas });
+    await ports.agentRunner.finishReviewed(tokens.runId, "", { branch: tokens.branch, commits: tokens.shas });
     const persist = await work("Persist the choice", [{ subject: "Save the theme", files: { "src/store.ts": "save" } }]);
-    await ports.agentRunner.finish(persist.runId, "", { branch: persist.branch, commits: persist.shas });
+    await ports.agentRunner.finishReviewed(persist.runId, "", { branch: persist.branch, commits: persist.shas });
 
     // The toggle builds on both: editing the tokens file cleanly needs the tokens to be there.
     const toggle = await work("Header toggle", [{ subject: "Add the toggle", files: { "src/theme.ts": "dark+toggle" } }]);
-    await ports.agentRunner.finish(toggle.runId, "", { branch: toggle.branch, commits: toggle.shas });
+    await ports.agentRunner.finishReviewed(toggle.runId, "", { branch: toggle.branch, commits: toggle.shas });
 
     expect(ticket("Header toggle")).toMatchObject({ state: "Done", commits: [{ subject: "Add the toggle" }] });
   });
@@ -110,10 +110,10 @@ describe("the Order's Integration Branch", () => {
     await cut();
     const tokens = await work("Theme tokens", [{ subject: "Dark tokens", files: { "src/theme.ts": "dark" } }]);
     const persist = await work("Persist the choice", [{ subject: "Light tokens", files: { "src/theme.ts": "light" } }]);
-    await ports.agentRunner.finish(tokens.runId, "", { branch: tokens.branch, commits: tokens.shas });
+    await ports.agentRunner.finishReviewed(tokens.runId, "", { branch: tokens.branch, commits: tokens.shas });
     const before = await ports.repo.log(TARGET_REPO, order().integrationBranch!);
 
-    await ports.agentRunner.finish(persist.runId, "Saved it.", { branch: persist.branch, commits: persist.shas });
+    await ports.agentRunner.finishReviewed(persist.runId, "Saved it.", { branch: persist.branch, commits: persist.shas });
 
     const reason = `Its branch ${persist.branch} conflicts with the Integration Branch ${order().integrationBranch} in src/theme.ts.`;
     expect(events.find((event) => event.type === "RunFailed" && event.runId === persist.runId)).toMatchObject({ reason });
@@ -131,7 +131,7 @@ describe("the Order's Integration Branch", () => {
     await cut();
     const runId = ticket("Theme tokens").runId!;
 
-    await ports.agentRunner.finish(runId, "", { branch: "factory/gone", commits: ["abc"] });
+    await ports.agentRunner.finishReviewed(runId, "", { branch: "factory/gone", commits: ["abc"] });
 
     expect(ticket("Theme tokens").state).toBe("Retrying");
     expect(order().conversation.at(-1)?.text).toMatch(/Couldn't merge factory\/gone into the Integration Branch: .*factory\/gone/);

@@ -250,7 +250,7 @@ describe("a stalled Run", () => {
 
   it("isn't stalled once it has finished", async () => {
     const { ports, ticket } = await orderBuilding();
-    await ports.agentRunner.finish(ticket().runId!, "Done.");
+    await ports.agentRunner.finishReviewed(ticket().runId!, "Done.");
 
     await ports.clock.advance(60 * MINUTE);
 
@@ -291,7 +291,7 @@ describe("the Run drill-down", () => {
     await ports.agentRunner.progress(ticket().runId!, { kind: "toolCall", name: "Bash", args: "npm test" });
     await failAndRetry(context, "Tests would not pass.", MINUTE);
     await ports.agentRunner.progress(ticket().runId!, { kind: "text", text: "Fixed the flaky test." });
-    await ports.agentRunner.finish(ticket().runId!, "Added the tokens.");
+    await ports.agentRunner.finishReviewed(ticket().runId!, "Added the tokens.");
 
     expect(runsOf()).toEqual([
       {
@@ -312,6 +312,15 @@ describe("the Run drill-down", () => {
         status: "Finished",
         lastActivityAt: "2026-12-04T10:01:00.000Z",
         activity: [{ kind: "text", text: "Fixed the flaky test.", at: "2026-12-04T10:01:00.000Z" }],
+      },
+      {
+        id: expect.any(String),
+        role: "frontend",
+        ticketId: ticket().id,
+        attempt: 2,
+        reviewer: true,
+        status: "Finished",
+        verdict: "Passed",
       },
     ]);
   });

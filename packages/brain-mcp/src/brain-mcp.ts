@@ -1,4 +1,10 @@
-import { DEFAULT_SEARCH_LIMIT, isBrainPagePath, type SearchHit, type SearchOptions } from "@software-factory/foreman";
+import {
+  DEFAULT_SEARCH_LIMIT,
+  isBrainPagePath,
+  isHiddenFromAgents,
+  type SearchHit,
+  type SearchOptions,
+} from "@software-factory/foreman";
 
 /**
  * The Brain as an MCP server agents can call: full-text search over the Brain
@@ -78,7 +84,8 @@ export function createBrainMcp(tools: BrainMcpTools): (request: Request) => Prom
       case "read_brain_page": {
         const path = args.path;
         if (!isBrainPagePath(path)) return toolError(`${JSON.stringify(path)} is not a Brain page path.`);
-        const page = await tools.readPage(path as string);
+        // Holdout Scenarios don't exist as far as agents can tell (ADR-0006).
+        const page = isHiddenFromAgents(path as string) ? undefined : await tools.readPage(path as string);
         return page === undefined ? toolError(`There is no Brain page at ${path as string}.`) : toolText(page);
       }
       default:

@@ -11,6 +11,7 @@ import { useForemanOrders } from "../use-foreman-orders";
 const KIND_LABELS: Record<InboxItem["kind"], string> = {
   SpecGate: "Spec Gate",
   Question: "Question",
+  VerifyingEscalation: "Verifying",
   Onboarding: "Onboarding",
   BrainChange: "Brain change",
   OrderCap: "Order cap",
@@ -114,6 +115,13 @@ function Detail({ item }: { item: InboxItem }) {
           </time>
           {item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at
           once; Keep waiting leaves them until then.
+        </p>
+      );
+    case "VerifyingEscalation":
+      return (
+        <p>
+          {item.passed} of {item.scenarioCount} Holdout Scenarios passed in the last round. Its fix Tickets are filed but
+          not built. Try again builds them and verifies once more; Stop abandons the Order.
         </p>
       );
     case "FailedTicket":

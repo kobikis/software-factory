@@ -35,7 +35,7 @@ async function orderBuilding(tickets: unknown[] = DIAMOND) {
 /** The same Order with its first Ticket done, so the middle of the diamond is running side by side. */
 async function middleRunning() {
   const context = await orderBuilding();
-  await context.ports.agentRunner.finish(context.runOf("Theme tokens"), "Added the tokens.");
+  await context.ports.agentRunner.finishReviewed(context.runOf("Theme tokens"), "Added the tokens.");
   return context;
 }
 
@@ -116,7 +116,7 @@ describe("answering a Question", () => {
     const { foreman, ports, ticket, runId, item } = await asked();
     await foreman.execute({ type: "AnswerQuestion", itemId: item.id, text: "Yes.", from: "ui" });
 
-    await ports.agentRunner.finish(runId, "Added the toggle.");
+    await ports.agentRunner.finishReviewed(runId, "Added the toggle.");
 
     expect(ticket("Header toggle").state).toBe("Done");
     expect((await ports.tracker.getTicket(ticket("Header toggle").id))?.state).toBe("closed");
@@ -160,7 +160,7 @@ describe("the rest of the Order while a Question is open", () => {
     expect(order().tickets.map((candidate) => candidate.state)).toEqual(["Running", "Running", "Running", "Ready"]);
 
     await ports.agentRunner.ask(runOf("A"), [QUESTION]);
-    await ports.agentRunner.finish(runOf("B"), "Did B.");
+    await ports.agentRunner.finishReviewed(runOf("B"), "Did B.");
 
     expect(ticket("A").state).toBe("NeedsInfo");
     expect(ticket("B").state).toBe("Done");
@@ -175,7 +175,7 @@ describe("pausing the Order", () => {
     await ports.agentRunner.ask(runOf("Header toggle"), [QUESTION]);
     expect(order().phase).toBe("Building");
 
-    await ports.agentRunner.finish(runOf("Persist the choice"), "Saved it.");
+    await ports.agentRunner.finishReviewed(runOf("Persist the choice"), "Saved it.");
 
     expect(order().phase).toBe("Paused");
     expect(events).toContainEqual(expect.objectContaining({ type: "OrderPhaseChanged", order: expect.objectContaining({ phase: "Paused" }) }));
@@ -188,13 +188,13 @@ describe("pausing the Order", () => {
   it("resumes building when a Question is answered, and goes on to finish the Order", async () => {
     const { foreman, ports, order, runOf, questions } = await middleRunning();
     await ports.agentRunner.ask(runOf("Header toggle"), [QUESTION]);
-    await ports.agentRunner.finish(runOf("Persist the choice"), "Saved it.");
+    await ports.agentRunner.finishReviewed(runOf("Persist the choice"), "Saved it.");
 
     await foreman.execute({ type: "AnswerQuestion", itemId: questions()[0]!.id, text: "Yes.", from: "ui" });
     expect(order().phase).toBe("Building");
 
-    await ports.agentRunner.finish(runOf("Header toggle"), "Added the toggle.");
-    await ports.agentRunner.finish(runOf("End-to-end test"), "Covered it.");
+    await ports.agentRunner.finishReviewed(runOf("Header toggle"), "Added the toggle.");
+    await ports.agentRunner.finishReviewed(runOf("End-to-end test"), "Covered it.");
     expect(order().phase).toBe("Verifying");
   });
 
@@ -221,7 +221,7 @@ describe("pausing the Order", () => {
     const { foreman, ports, order, runOf, ticket, events } = await middleRunning();
     const toggleRun = runOf("Header toggle");
     await ports.agentRunner.ask(toggleRun, [QUESTION]);
-    await ports.agentRunner.finish(runOf("Persist the choice"), "Saved it.");
+    await ports.agentRunner.finishReviewed(runOf("Persist the choice"), "Saved it.");
 
     await foreman.execute({ type: "AbandonOrder", orderId: order().id, from: "slack" });
 

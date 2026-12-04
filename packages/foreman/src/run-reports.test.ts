@@ -27,7 +27,7 @@ describe("skills", () => {
       role: "pm",
       orderId,
       targetRepo: "kobikis/example-app",
-      prompt: "/mattpocock-skills:grill-with-docs Add a dark mode toggle",
+      prompt: expect.stringMatching(/^\/mattpocock-skills:grill-with-docs Add a dark mode toggle\n/),
       model: "claude-opus-5-5",
       budgetUsd: 5,
     });

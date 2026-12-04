@@ -1,4 +1,4 @@
-import { BRAIN_PATHS } from "./brain.ts";
+import { BRAIN_PATHS, isHiddenFromAgents } from "./brain.ts";
 import type { BrainStore, RepoDoc, RepoDocs } from "./ports/index.ts";
 
 /**
@@ -81,6 +81,8 @@ export function createKnowledgeSearch(deps: KnowledgeSearchDeps): (query: string
 
     const hits: SearchHit[] = [];
     for (const path of await deps.brain.list("")) {
+      // Agents search through this, so Holdout Scenarios are never in it.
+      if (isHiddenFromAgents(path)) continue;
       const hit = match(terms, (await deps.brain.read(path)) ?? "", path);
       if (hit) hits.push({ source: "brain", path, ...hit });
     }

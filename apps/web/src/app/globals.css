@@ -529,3 +529,27 @@ fieldset .days label {
   align-items: center;
   gap: 4px;
 }
+
+.holdout-results {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.holdout-results li {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--success);
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+}
+
+.holdout-results li.holdout-fail {
+  border-left-color: var(--danger);
+}
+
+.holdout-results p {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+}

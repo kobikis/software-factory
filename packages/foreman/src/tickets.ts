@@ -67,6 +67,6 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
   return { tickets };
 }
 
-function isTicketRole(value: unknown): value is TicketRole {
+export function isTicketRole(value: unknown): value is TicketRole {
   return (TICKET_ROLES as readonly unknown[]).includes(value);
 }

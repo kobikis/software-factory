@@ -199,3 +199,47 @@ describe("the owner's choice on a plan-limit item", () => {
     expect(order().hold).toBeUndefined();
   });
 });
+
+describe("work cut off by the plan limit", () => {
+  it("starts a Ticket's attempt over when its Reviewer hits the limit, without counting a failure", async () => {
+    const { ports, ticket, latestRun } = await building();
+    await ports.agentRunner.finish("run-4", "Added the tokens.");
+    const reviewer = latestRun();
+    expect(reviewer.request).toMatchObject({ readOnly: true, ticketId: ticket().id });
+
+    await ports.agentRunner.fail(reviewer.runId, LIMIT.message, LIMIT);
+
+    expect(ticket().state).toBe("Ready");
+    expect(ticket().failures).toBeUndefined();
+    await ports.clock.advance(6 * HOUR);
+    expect(ticket().state).toBe("Running");
+    expect(latestRun().request).toMatchObject({ ticketId: ticket().id, role: "frontend" });
+    expect(latestRun().request.readOnly).toBeUndefined();
+  });
+
+  it("verifies the Order again from scratch when its Verifier hits the limit", async () => {
+    const { ports, foreman, startOrder, latestRun } = await factory();
+    const { order } = await startOrder();
+    const scenarios = [
+      "A visitor who switches to dark mode still sees it after reloading.",
+      "A visitor whose system prefers dark colours sees dark mode first.",
+      "Switching themes never loses text typed into a form.",
+    ];
+    await ports.agentRunner.finish("run-1", `Done.\n\n<holdout-scenarios>\n${JSON.stringify(scenarios)}\n</holdout-scenarios>`);
+    await ports.agentRunner.finish("run-2", SPEC);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TWO_TICKETS.slice(0, 1)) + "\n```");
+    await ports.agentRunner.finishReviewed("run-4", "Added the tokens.");
+    const verifier = latestRun();
+    expect(verifier.request.role).toBe("verifier");
+
+    await ports.agentRunner.fail(verifier.runId, LIMIT.message, LIMIT);
+    expect(order().holdout?.rounds).toEqual([]);
+
+    await ports.clock.advance(6 * HOUR);
+
+    expect(latestRun().runId).not.toBe(verifier.runId);
+    expect(latestRun().request.role).toBe("verifier");
+    expect(order().holdout?.rounds).toEqual([{ number: 1, runId: latestRun().runId }]);
+  });
+});
