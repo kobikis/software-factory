@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
+import { usd } from "../../cost-format";
+import { OrderCost } from "./order-cost";
 import { TicketGraph } from "./ticket-graph";
 
 const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
@@ -51,6 +53,13 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         </>
       )}
       {order.tickets.length > 0 && <TicketGraph tickets={order.tickets} />}
+      <OrderCost order={order} />
+      {open && order.paused && (
+        <p className="paused" data-testid="order-paused">
+          Paused: it reached its {usd(order.costCapUsd)} cap. It starts no new Runs until you continue or stop it in the{" "}
+          <Link href="/inbox">Inbox</Link>, or raise its cap.
+        </p>
+      )}
       {order.phase === "SpecGate" && (
         <p data-testid="gate-notice">
           The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.

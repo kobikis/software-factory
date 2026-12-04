@@ -1,12 +1,7 @@
-import {
-  createForeman,
-  DEFAULT_MAX_CONCURRENT_RUNS,
-  systemClock,
-  type AgentRunner,
-  type Foreman,
-} from "@software-factory/foreman";
+import { createForeman, systemClock, type AgentRunner, type Foreman } from "@software-factory/foreman";
 import { CannedGrillingAgentRunner, createFakePorts } from "@software-factory/foreman/fakes";
 import { sandcastleAgentRunnerFromEnv } from "@software-factory/agent-runner-sandcastle";
+import { settingsFromEnv } from "./settings-from-env";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
@@ -14,7 +9,8 @@ import { sandcastleAgentRunnerFromEnv } from "@software-factory/agent-runner-san
 // The agent runner is canned unless FACTORY_AGENT_RUNNER=sandcastle selects the
 // real one (Claude Code in Docker): the canned PM asks two grilling rounds,
 // writes a canned spec and cuts canned Tickets, and each canned Ticket Run
-// finishes after a second.
+// finishes after a second. The Settings start from the env file; the owner
+// edits them on the Settings screen.
 const holder = globalThis as typeof globalThis & { __softwareFactoryForeman?: Foreman };
 
 function agentRunner(): AgentRunner {
@@ -30,16 +26,7 @@ export function getForeman(): Foreman {
       agentRunner: agentRunner(),
       clock: systemClock,
     },
-    { maxConcurrentRuns: maxConcurrentRuns(process.env.FACTORY_MAX_CONCURRENT_RUNS) },
+    { settings: settingsFromEnv(process.env) },
   );
   return holder.__softwareFactoryForeman;
-}
-
-/** FACTORY_MAX_CONCURRENT_RUNS: a positive whole number, or the default when unset or invalid. */
-function maxConcurrentRuns(value: string | undefined): number {
-  if (value === undefined || value.trim() === "") return DEFAULT_MAX_CONCURRENT_RUNS;
-  const parsed = Number(value);
-  if (Number.isInteger(parsed) && parsed > 0) return parsed;
-  console.error(`Ignoring FACTORY_MAX_CONCURRENT_RUNS=${value}: it must be a positive whole number.`);
-  return DEFAULT_MAX_CONCURRENT_RUNS;
 }

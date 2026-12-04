@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./client": "./src/client.ts",
     "./fakes": "./src/fakes/index.ts",
     "./testing": "./src/testing/index.ts"
   },
