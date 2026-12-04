@@ -211,6 +211,15 @@ function link(url: string | undefined, text: string): string {
   return url ? `<${url}|${escapeMrkdwn(text)}>` : escapeMrkdwn(text);
 }
 
+function evidenceCount(files: readonly unknown[] | undefined): string {
+  const count = files?.length ?? 0;
+  return count === 0 ? "" : ` (${count} evidence file${count === 1 ? "" : "s"})`;
+}
+
+function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
+  return (holdout.files?.length ?? 0) > 0 || holdout.results.some((result) => (result.files?.length ?? 0) > 0);
+}
+
 /** The merge Gate as the owner decides it: the PR, its Checks, the Holdout evidence and the Cost. */
 function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
@@ -220,9 +229,14 @@ function mergeGateDetail(item: MergeGateItem): string {
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
     `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.`,
+    ...(holdout.boot
+      ? [`*${holdout.boot.passed ? "Booted" : "Didn't boot"}* from the Run Recipe: ${escapeMrkdwn(holdout.boot.evidence)}`]
+      : []),
     ...holdout.results.map(
-      (result) => `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}`,
+      (result) =>
+        `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}${evidenceCount(result.files)}`,
     ),
+    ...(hasEvidenceFiles(holdout) ? ["Evidence files open from the merge Gate in the factory's Inbox."] : []),
     `*Cost:* ${dollars(cost.estimatedUsd)} estimated.`,
   ].join("\n");
 }

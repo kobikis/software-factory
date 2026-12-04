@@ -688,15 +688,41 @@ export const CANNED_GRILLING_END = [
   "</holdout-scenarios>",
 ].join("\n");
 
-/** The canned Verifier's verdict: every scenario named in its prompt ("H1: …") passes. */
+/** The scenario ids ("H1", …) a Verifier prompt lists. */
+function scenarioIdsIn(prompt: string): string[] {
+  return [...prompt.matchAll(/^(H\d+): /gm)].map((match) => match[1]!);
+}
+
+/** The canned Verifier's verdict: the app booted, and every scenario named in its prompt ("H1: …") passes. */
 export function cannedVerdict(prompt: string): string {
-  const ids = [...prompt.matchAll(/^(H\d+): /gm)].map((match) => match[1]!);
-  const verdicts = ids.map((scenario) => ({
-    scenario,
-    passed: true,
-    evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described.`,
-  }));
+  const verdicts = [
+    { scenario: "boot", passed: true, evidence: "Canned boot: started the app from the Run Recipe and its health check passed." },
+    ...scenarioIdsIn(prompt).map((scenario) => ({
+      scenario,
+      passed: true,
+      evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described (see ${scenario}/screenshot.png).`,
+    })),
+  ];
   return ["Every scenario passes.", "", "```json", JSON.stringify(verdicts, null, 2), "```"].join("\n");
+}
+
+/** A 1×1 PNG, the canned Verifier's screenshot of every scenario. */
+const CANNED_SCREENSHOT = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="),
+  (char) => char.charCodeAt(0),
+);
+
+/** The evidence files the canned Verifier keeps: the boot log, and a script and a screenshot per scenario. */
+function saveCannedEvidence(store: InMemoryEvidenceStore, runId: string, prompt: string): void {
+  store.save(runId, "boot/app.log", "> npm start\nlistening on http://127.0.0.1:3000\nhealth check passed\n");
+  for (const scenario of scenarioIdsIn(prompt)) {
+    store.save(
+      runId,
+      `${scenario}/check.cjs`,
+      `const { chromium } = require("playwright");\n// Canned check of ${scenario}.\n`,
+    );
+    store.save(runId, `${scenario}/screenshot.png`, CANNED_SCREENSHOT);
+  }
 }
 
 /** The spec the canned PM writes when a Run is started with to-spec. */
@@ -790,6 +816,8 @@ export interface CannedAgentRunnerOptions {
   readonly repo?: InMemoryRepo;
   /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
   readonly ticketQuestions?: Readonly<Record<string, CannedRound>>;
+  /** Where a Verifier Run keeps its canned evidence files. Without one, it keeps none. */
+  readonly evidenceStore?: InMemoryEvidenceStore;
 }
 
 /**
@@ -803,7 +831,8 @@ export interface CannedAgentRunnerOptions {
  * on its own branch; every Implementer Run commits one change on its own
  * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
  * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
- * A Verifier Run passes every scenario `verifierRunMs` after it starts. Like a
+ * A Verifier Run keeps a boot log and a script and a screenshot per scenario
+ * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. Like a
  * real agent, each Run reports its Cost before it speaks: every PM turn adds
  * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
  * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
@@ -814,6 +843,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #reviewRunMs: number;
   readonly #verifierRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
+  readonly #evidenceStore: InMemoryEvidenceStore | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
   readonly #pmTurns = new Map<string, number>();
@@ -827,8 +857,10 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     verifierRunMs = ticketRunMs,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
+    evidenceStore,
   }: CannedAgentRunnerOptions = {}) {
     super();
+    this.#evidenceStore = evidenceStore;
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
     this.#reviewRunMs = reviewRunMs;
@@ -857,7 +889,15 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
       }
     } else if (request.role === "verifier") {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_VERIFIER_RUN_USD)));
-      this.#later(runId, () => this.finish(runId, cannedVerdict(request.prompt)), this.#verifierRunMs);
+      this.#later(
+        runId,
+        async () => {
+          const store = this.#evidenceStore;
+          if (store !== undefined && request.collectsEvidence === true) saveCannedEvidence(store, runId, request.prompt);
+          await this.finish(runId, cannedVerdict(request.prompt));
+        },
+        this.#verifierRunMs,
+      );
     } else if (request.prompt.startsWith("/mattpocock-skills:setup-matt-pocock-skills")) {
       const work = { branch: `factory/order-${request.orderId.slice(0, 8)}/${request.role}-${runId}`, commits: [`canned-${runId}`] };
       this.#later(runId, () => this.finish(runId, CANNED_ONBOARDING_SUMMARY, work));

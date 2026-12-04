@@ -5,6 +5,7 @@ import { INBOX_DECISION_LABELS, MERGE_GATE_RETURNS, rejectionNeedsComment } from
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ChecksList } from "../checks-list";
+import { EvidenceFiles } from "../evidence-files";
 import { usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
@@ -154,11 +155,19 @@ function Detail({ item }: { item: InboxItem }) {
           <p data-testid="gate-holdout">
             {item.holdout.passed} of {item.holdout.scenarioCount} Holdout Scenarios pass
           </p>
+          {item.holdout.boot && (
+            <p data-testid="gate-boot">
+              <strong>{item.holdout.boot.passed ? "Booted" : "Didn't boot"}</strong> from the Run Recipe:{" "}
+              {item.holdout.boot.evidence}
+            </p>
+          )}
+          <EvidenceFiles runId={item.holdout.runId} files={item.holdout.files} />
           <ul className="holdout-results" aria-label="Holdout evidence">
             {item.holdout.results.map((result) => (
               <li key={result.scenarioId} className={result.passed ? "holdout-pass" : "holdout-fail"}>
                 <strong>{result.scenarioId}</strong> {result.passed ? "Pass" : "Fail"}
                 <p>{result.evidence}</p>
+                <EvidenceFiles runId={item.holdout.runId} files={result.files} />
               </li>
             ))}
           </ul>

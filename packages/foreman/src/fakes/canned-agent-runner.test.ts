@@ -1,12 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "../index.ts";
-import { CANNED_HOLDOUT_SCENARIOS, CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts, InMemoryRepo } from "./index.ts";
+import {
+  CANNED_HOLDOUT_SCENARIOS,
+  CANNED_TICKETS,
+  CannedGrillingAgentRunner,
+  createFakePorts,
+  InMemoryEvidenceStore,
+  InMemoryRepo,
+} from "./index.ts";
 
 describe("the canned agent runner", () => {
   it("takes an Order from grilling through Ticketing, every Ticket and Verifying to the merge Gate on its own", async () => {
     const repo = new InMemoryRepo();
-    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, repo });
-    const ports = createFakePorts({ agentRunner, repo });
+    const evidenceStore = new InMemoryEvidenceStore();
+    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, repo, evidenceStore });
+    const ports = createFakePorts({ agentRunner, repo, evidenceStore });
     const foreman = createForeman(ports);
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
     if (!started.ok) throw new Error(started.error);
@@ -41,16 +49,23 @@ describe("the canned agent runner", () => {
       expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);
     }
     expect(await repo.log("kobikis/app", order().integrationBranch!)).toHaveLength(CANNED_TICKETS.length);
-    // The canned PM wrote Holdout Scenarios while grilling, and the canned Verifier passed every one.
+    // The canned PM wrote Holdout Scenarios while grilling, and the canned Verifier booted the app and passed every
+    // one, keeping a screenshot and the script it ran for each.
     expect(order().holdout).toMatchObject({ scenarioCount: CANNED_HOLDOUT_SCENARIOS.length });
     expect(order().holdout!.rounds).toEqual([
       {
         number: 1,
         runId: expect.any(String),
+        boot: { passed: true, evidence: expect.stringContaining("health check") },
+        files: [{ path: "boot/app.log", contentType: "text/plain", size: expect.any(Number) }],
         results: CANNED_HOLDOUT_SCENARIOS.map((_, index) => ({
           scenarioId: `H${index + 1}`,
           passed: true,
           evidence: expect.stringContaining("Canned check"),
+          files: [
+            { path: `H${index + 1}/check.cjs`, contentType: "text/javascript", size: expect.any(Number) },
+            { path: `H${index + 1}/screenshot.png`, contentType: "image/png", size: expect.any(Number) },
+          ],
         })),
       },
     ]);

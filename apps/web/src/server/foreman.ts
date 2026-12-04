@@ -16,12 +16,15 @@ import {
   CannedGrillingAgentRunner,
   createFakePorts,
   InMemoryBrainStore,
+  InMemoryEvidenceStore,
   InMemoryRepo,
   InMemoryRepoHost,
   InMemorySecretStore,
 } from "@software-factory/foreman/fakes";
 import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
+  DirectoryEvidenceStore,
+  evidenceStoreFromEnv,
   localClones,
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
@@ -50,6 +53,7 @@ import { settingsFromEnv } from "./settings-from-env";
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
+  __softwareFactoryEvidence?: DirectoryEvidenceStore | InMemoryEvidenceStore;
 };
 
 /** The Brain the Foreman commits to. The Brain browser reads it; only the Foreman writes it. */
@@ -59,17 +63,36 @@ export function getBrainStore(): BrainStore {
   return holder.__softwareFactoryBrain;
 }
 
+/**
+ * Where Verifier Runs keep their evidence files, which the evidence route
+ * serves: folders under FACTORY_EVIDENCE_DIR that the real runner mounts into
+ * each Verifier's sandbox, or in memory, where the canned Verifier saves its files.
+ */
+export function getEvidenceStore(): DirectoryEvidenceStore | InMemoryEvidenceStore {
+  holder.__softwareFactoryEvidence ??=
+    process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? evidenceStoreFromEnv(process.env) : new InMemoryEvidenceStore();
+  return holder.__softwareFactoryEvidence;
+}
+
 function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost: RepoHost } {
+  const evidence = getEvidenceStore();
   if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
     const repoDir = localClones(sandcastleConfigFromEnv(process.env).reposDir);
     return {
-      agentRunner: sandcastleAgentRunnerFromEnv(process.env),
+      agentRunner: sandcastleAgentRunnerFromEnv(
+        process.env,
+        evidence instanceof DirectoryEvidenceStore ? evidence : undefined,
+      ),
       repo: new GitRepo({ repoDir }),
       repoHost: new GitHubRepoHost({ repoDir }),
     };
   }
   const repo = new InMemoryRepo();
-  return { agentRunner: new CannedGrillingAgentRunner({ repo }), repo, repoHost: fakeRepoHost(repo) };
+  return {
+    agentRunner: new CannedGrillingAgentRunner({ repo, ...(evidence instanceof InMemoryEvidenceStore && { evidenceStore: evidence }) }),
+    repo,
+    repoHost: fakeRepoHost(repo),
+  };
 }
 
 /** Merging a pull request on the fake host moves the fake repo's main, as GitHub would. */
@@ -119,6 +142,7 @@ export function getForeman(): Foreman {
       secretStore: secretStore(),
       ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
       brainStore: getBrainStore(),
+      evidenceStore: getEvidenceStore(),
       clock: systemClock,
       assistant: assistant(),
     },

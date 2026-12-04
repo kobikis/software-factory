@@ -50,11 +50,24 @@ test("the Order detail shows the Holdout pass rate and the Verifier's evidence, 
   await expect(page.getByTestId("order-phase")).toHaveText("MergeGate", { timeout: 20_000 });
   await expect(page.getByTestId("holdout-pass-rate")).toHaveText("3 of 3 pass");
   const results = page.getByRole("list", { name: "Verifying round 1" });
-  await expect(results.getByRole("listitem")).toHaveCount(3);
-  await expect(results.getByRole("listitem").first()).toContainText("H1");
+  await expect(results.locator(":scope > li")).toHaveCount(3);
+  await expect(results.locator(":scope > li").first()).toContainText("H1");
   await expect(results.getByTestId("holdout-verdict").first()).toHaveText("Pass");
   await expect(results.getByTestId("holdout-evidence").first()).toContainText("Canned check: exercised H1");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("Verifying round 1: all 3 Holdout Scenarios pass.");
+
+  // The Verifier booted the app from the Run Recipe and kept real evidence: each file opens from the Order.
+  await expect(page.getByTestId("holdout-boot")).toContainText("Booted");
+  await expect(page.getByTestId("holdout-boot")).toContainText("health check passed");
+  const shot = results.locator(":scope > li").first().getByRole("link", { name: "H1/screenshot.png" });
+  await expect(shot).toBeVisible();
+  await expect(results.locator(":scope > li").first().getByRole("img", { name: "H1/screenshot.png" })).toBeVisible();
+  const image = await page.request.get((await shot.getAttribute("href"))!);
+  expect(image.status()).toBe(200);
+  expect(image.headers()["content-type"]).toBe("image/png");
+  const log = await page.request.get((await page.getByRole("link", { name: "boot/app.log" }).getAttribute("href"))!);
+  expect(await log.text()).toContain("health check passed");
+  expect((await page.request.get("/api/evidence/run-none/H1/screenshot.png")).status()).toBe(404);
 
   // The owner can read the scenarios themselves in the Brain.
   await page.getByRole("link", { name: "Scenarios in the Brain" }).click();

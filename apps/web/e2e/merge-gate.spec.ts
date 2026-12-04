@@ -45,7 +45,11 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
   await expect(card.getByRole("link", { name: /^PR #\d+$/ })).toBeVisible();
   await expect(card.getByTestId("checks")).toHaveText("No Checks on this repo.");
   await expect(card.getByTestId("gate-holdout")).toHaveText("3 of 3 Holdout Scenarios pass");
-  await expect(card.getByRole("list", { name: "Holdout evidence" }).getByRole("listitem")).toHaveCount(3);
+  await expect(card.getByRole("list", { name: "Holdout evidence" }).locator(":scope > li")).toHaveCount(3);
+  // The Verifier's evidence files open from the Gate.
+  await expect(card.getByTestId("gate-boot")).toContainText("Booted");
+  const shot = card.getByRole("list", { name: "Holdout evidence" }).getByRole("link", { name: "H2/screenshot.png" });
+  expect((await inbox.request.get((await shot.getAttribute("href"))!)).headers()["content-type"]).toBe("image/png");
   await expect(card.getByTestId("gate-cost")).toHaveText(/^Cost: \$\d+\.\d\d estimated$/);
 
   await card.getByRole("button", { name: "Merge" }).click();
