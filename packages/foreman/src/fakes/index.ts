@@ -13,6 +13,7 @@ import type {
   BrainProposal,
   BrainStore,
   Clock,
+  ChangeSize,
   Check,
   CommitSummary,
   Cost,
@@ -654,6 +655,19 @@ export class InMemoryRepoHost implements RepoHost {
   async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
     this.#require(targetRepo, number);
     return this.#checks.get(`${targetRepo}#${number}`) ?? [];
+  }
+  /**
+   * A pull request's size, as GitHub counts it: what its branch changed since
+   * main in the factory's clone, every line of a changed file added. None for a
+   * Delivered branch (its stat says) or without a clone to read.
+   */
+  async changeSize(targetRepo: string, number: string): Promise<ChangeSize | undefined> {
+    const pr = this.#require(targetRepo, number);
+    if (pr.delivered) return undefined;
+    const changes = this.#repo?.changesOn(targetRepo, pr.branch);
+    if (changes === undefined) return undefined;
+    const lines = Object.values(changes).reduce((count, content) => count + content.split("\n").filter((line, index, all) => line !== "" || index < all.length - 1).length, 0);
+    return { files: Object.keys(changes).length, insertions: lines, deletions: 0 };
   }
   async hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean> {
     const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));

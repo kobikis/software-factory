@@ -1,43 +1,15 @@
-:root {
-  --bg: #f7f7f5;
-  --surface: #ffffff;
-  --text: #1c1c1a;
-  --muted: #6b6b66;
-  --border: #e2e2dc;
-  --accent: #2f5bd3;
-  --danger: #b42318;
-  --success: #067647;
-  color-scheme: light dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #161615;
-    --surface: #1f1f1d;
-    --text: #ececea;
-    --muted: #9a9a94;
-    --border: #33332f;
-    --accent: #7c9cf5;
-    --danger: #f97066;
-    --success: #47cd89;
-  }
-}
-
-* {
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 15px/1.5 system-ui, -apple-system, sans-serif;
-}
-
+/*
+ * The pages' older rules, kept until each page moves to the design system
+ * (spec #48): they apply only inside an element with the `legacy-page` class,
+ * which the app shell puts around every page body, unless the page in it is
+ * marked `redesigned` (a page on the design system alone). theme.css imports
+ * them into the base layer, under Tailwind's utilities. Colours come from its
+ * tokens.
+ */
+.legacy-page:not(:has(.redesigned)) {
 main {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 24px 16px;
+  max-width: 1040px;
+  padding: 24px var(--spacing-gutter, 28px);
 }
 
 header {
@@ -53,7 +25,7 @@ h1 {
 }
 
 .status {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 
@@ -62,7 +34,7 @@ form {
   gap: 8px;
   padding: 16px;
   margin-bottom: 24px;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
 }
@@ -71,7 +43,7 @@ label {
   display: grid;
   gap: 4px;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 input,
@@ -84,7 +56,7 @@ button {
 input,
 textarea {
   padding: 8px;
-  background: var(--bg);
+  background: var(--background);
   border: 1px solid var(--border);
   border-radius: 6px;
 }
@@ -94,8 +66,8 @@ button {
   padding: 8px 14px;
   border: 0;
   border-radius: 6px;
-  background: var(--accent);
-  color: #fff;
+  background: var(--primary);
+  color: var(--primary-foreground);
   cursor: pointer;
 }
 
@@ -105,7 +77,7 @@ button:disabled {
 }
 
 [role="alert"] {
-  color: var(--danger);
+  color: var(--failed);
   margin: 0;
 }
 
@@ -119,7 +91,7 @@ button:disabled {
 
 .order {
   padding: 12px 16px;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
   display: grid;
@@ -130,52 +102,23 @@ button:disabled {
   display: flex;
   gap: 12px;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .phase {
   font-weight: 600;
-  color: var(--accent);
+  color: var(--primary);
 }
 
 a {
-  color: var(--accent);
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
-.order-detail h2 {
-  font-size: 16px;
-  margin: 24px 0 8px;
-}
-
-.conversation {
-  list-style: none;
-  margin: 0 0 16px;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.message {
-  padding: 12px 16px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  display: grid;
-  gap: 4px;
-}
-
-.message-owner {
-  border-left: 3px solid var(--accent);
-}
-
-.message p {
-  margin: 0;
-}
-
-.message-meta,
 .recommended {
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .questions {
@@ -196,18 +139,18 @@ a {
 
 button.secondary {
   background: transparent;
-  color: var(--text);
+  color: var(--foreground);
   border: 1px solid var(--border);
 }
 
 button.danger {
-  background: var(--danger);
+  background: var(--failed);
 }
 
 .spec {
   margin: 8px 0 0;
   padding: 12px;
-  background: var(--bg);
+  background: var(--background);
   border: 1px solid var(--border);
   border-radius: 6px;
   white-space: pre-wrap;
@@ -215,136 +158,10 @@ button.danger {
   overflow-x: auto;
 }
 
-.inbox-item form {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.decision {
-  display: grid;
-  gap: 8px;
-}
-
-.ticket-graph {
-  display: flex;
-  gap: 12px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-
-.ticket-wave {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  align-content: start;
-  gap: 8px;
-  flex: 0 0 220px;
-}
-
-.ticket {
-  padding: 10px 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--border);
-  border-radius: 8px;
-  display: grid;
-  gap: 4px;
-  font-size: 13px;
-}
-
-.ticket-head {
-  display: flex;
-  justify-content: space-between;
-  color: var(--muted);
-}
-
-.ticket-state {
-  font-weight: 600;
-}
-
-.ticket-title {
-  font-size: 14px;
-}
-
-.ticket-roles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.role {
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--muted);
-}
-
-.ticket-blockers {
-  color: var(--muted);
-}
-
-.ticket-ready {
-  border-left-color: var(--accent);
-}
-
-.ticket-running {
-  border-left-color: var(--accent);
-}
-
-.ticket-running .ticket-state,
-.ticket-ready .ticket-state {
-  color: var(--accent);
-}
-
-.ticket-done {
-  border-left-color: var(--success);
-}
-
-.ticket-needsinfo {
-  border-left-color: var(--text);
-  border-left-style: dashed;
-}
-
-.ticket-needsinfo .ticket-state {
-  font-weight: 600;
-}
-
-.ticket-done .ticket-state {
-  color: var(--success);
-}
-
-.ticket-failed,
-.ticket-stopped {
-  border-left-color: var(--danger);
-}
-
-.ticket-failed .ticket-state,
-.ticket-stopped .ticket-state {
-  color: var(--danger);
-}
-
-.on-hold {
-  padding: 8px 12px;
-  border: 1px solid var(--danger);
-  border-radius: 6px;
-  color: var(--danger);
-}
-
-.hold-badge {
-  font-weight: 600;
-  color: var(--danger);
-}
-
-.cost-totals {
-  margin-bottom: 24px;
-}
-
 table {
   border-collapse: collapse;
   width: 100%;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
   font-size: 13px;
@@ -358,37 +175,8 @@ td {
 }
 
 thead th {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-weight: 600;
-}
-
-.runs {
-  list-style: none;
-  margin: 12px 0;
-  padding: 0;
-  display: grid;
-  gap: 4px;
-  font-size: 13px;
-}
-
-.run {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.ticket-cost {
-  color: var(--muted);
-}
-
-form.inline-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 8px;
-  padding: 0;
-  border: 0;
-  background: transparent;
 }
 
 fieldset {
@@ -413,152 +201,6 @@ legend {
   white-space: nowrap;
 }
 
-.ticket-retrying {
-  border-left-color: var(--danger);
-  border-left-style: dashed;
-}
-
-.ticket-retry {
-  color: var(--muted);
-}
-
-.run-group h3 {
-  margin: 12px 0 6px;
-  font-size: 14px;
-}
-
-.run-group .runs,
-.run-activity,
-.attempts {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 6px;
-}
-
-.run-group .run {
-  padding: 8px 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--border);
-  border-radius: 8px;
-  display: grid;
-  gap: 4px;
-  font-size: 13px;
-  min-width: 0;
-}
-
-.run-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.run-status {
-  margin-left: auto;
-  font-weight: 600;
-}
-
-.run-running,
-.run-waitingonowner {
-  border-left-color: var(--accent);
-}
-
-.run-finished {
-  border-left-color: var(--success);
-}
-
-.run-failed,
-.run-stopped {
-  border-left-color: var(--danger);
-}
-
-.run-failure {
-  margin: 0;
-  color: var(--danger);
-}
-
-.run-interrupted,
-.run-sandboxfailed {
-  border-left-color: var(--muted);
-}
-
-.run-interruption {
-  margin: 0;
-  color: var(--muted);
-}
-
-.finish-check p {
-  margin: 0;
-}
-
-.finish-check-failed p {
-  color: var(--danger);
-}
-
-.finish-check pre {
-  max-height: 16rem;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.run-activity li {
-  overflow-wrap: anywhere;
-  color: var(--muted);
-}
-
-.ticket-commits h3 {
-  margin: 12px 0 4px;
-  font-size: 0.95rem;
-}
-
-.commits {
-  margin: 0;
-  padding-left: 0;
-  list-style: none;
-}
-
-.commits li {
-  overflow-wrap: anywhere;
-}
-
-.commits code {
-  color: var(--muted);
-  margin-right: 4px;
-}
-
-.brain-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-bottom: 16px;
-  font-size: 14px;
-}
-
-.brain h2 {
-  font-size: 16px;
-  margin: 24px 0 8px;
-}
-
-fieldset .days {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-fieldset .days label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.assistant-result {
-  white-space: pre-wrap;
-}
-
 .holdout-results {
   list-style: none;
   padding: 0;
@@ -568,33 +210,19 @@ fieldset .days label {
 
 .holdout-results li {
   border: 1px solid var(--border);
-  border-left: 4px solid var(--success);
+  border-left: 4px solid var(--done);
   border-radius: 6px;
-  background: var(--surface);
+  background: var(--card);
   padding: 0.5rem 0.75rem;
 }
 
 .holdout-results li.holdout-fail {
-  border-left-color: var(--danger);
+  border-left-color: var(--failed);
 }
 
 .holdout-results p {
   margin: 0.25rem 0 0;
-  color: var(--muted);
-}
-
-.message-urgent {
-  border-left: 3px solid var(--danger);
-}
-
-.holdout-boot {
-  border-left: 4px solid var(--success);
-  padding-left: 0.75rem;
-  margin-bottom: 0.5rem;
-}
-
-.holdout-boot.holdout-fail {
-  border-left-color: var(--danger);
+  color: var(--muted-foreground);
 }
 
 .evidence-files {
@@ -627,7 +255,4 @@ fieldset .days label {
   image-rendering: pixelated;
 }
 
-.choice-text {
-  margin: 0;
-  color: var(--muted);
 }

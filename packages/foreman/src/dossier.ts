@@ -1,6 +1,6 @@
 import { BRAIN_PATHS } from "./brain.ts";
 import type { OwnerResolution } from "./inbox.ts";
-import type { ConversationMessage, OrderView, SpecView } from "./orders.ts";
+import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type SpecView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
 import { isLocalRepo } from "./target-repos.ts";
 
@@ -51,7 +51,7 @@ export function startDossier(order: OrderView, spec: SpecView, approval: OwnerRe
       `- Order: ${order.id}`,
       `- Target Repo: ${linked(order.targetRepo, repoUrl(order.targetRepo))} (Brain page: [${order.targetRepo}](${relative(path, repoPagePath(order.targetRepo))}))`,
       `- Started: ${order.createdAt}`,
-      `- Spec: [${spec.title}](${spec.url}) (Ticket #${spec.ticketId}), approved ${approval.at} via ${SURFACE_NAMES[approval.from]}`,
+      `- Spec: [${spec.title}](${spec.url}) (Ticket #${spec.ticketId}), approved ${approval.at} via ${ORIGIN_NAMES[approval.from]}`,
       "",
       "## Grilling transcript",
       "",
@@ -62,7 +62,7 @@ export function startDossier(order: OrderView, spec: SpecView, approval: OwnerRe
 
 /** One message as the transcript records it: a heading with who and when, then the text exactly as said. */
 function transcriptEntry(message: ConversationMessage): string[] {
-  const via = message.author === "Owner" && message.from ? ` via ${SURFACE_NAMES[message.from]}` : "";
+  const via = message.author === "Owner" && message.from ? ` via ${ORIGIN_NAMES[message.from]}` : "";
   const lines = [`### ${message.id}. ${message.author}${via}, ${message.at}`, ""];
   if (message.text !== "") lines.push(message.text, "");
   if (message.round) {

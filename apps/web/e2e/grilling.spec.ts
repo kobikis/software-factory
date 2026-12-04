@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's PM is a canned fake (two grilling rounds, then done) and its
 // Slack Surface runs on a fake Slack (FACTORY_FAKE_SLACK=1) reachable at
@@ -40,10 +41,7 @@ async function threadHeadlines(api: APIRequestContext, threadTs: string): Promis
 
 async function startOrderInUi(page: Page, request: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
 }
 

@@ -24,6 +24,7 @@ import { HOLDOUT_REQUEST, readHoldoutPage } from "./holdout.ts";
 import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
+  withRecentlyResolved,
   isDeliveredItem,
   type DeliveredItem,
   type DecisionItemKind,
@@ -45,6 +46,7 @@ import { createRepoQueue } from "./repo-queue.ts";
 import { createRetro } from "./retro.ts";
 import { createOnboarding } from "./onboarding.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
+import { newRunsStatus } from "./factory-summary.ts";
 import { createPauses } from "./pauses.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -54,6 +56,7 @@ import {
   withRun,
   type ConversationMessage,
   type FactoryStatus,
+  type OrderOrigin,
   type OrderView,
   type RunView,
   type SlackThread,
@@ -63,6 +66,7 @@ import {
 } from "./orders.ts";
 import type { CommitSummary, ForemanPorts, PlanLimit, ReattachedRun, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
+import { PM_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { createRunSecrets } from "./secrets.ts";
 import {
@@ -212,6 +216,12 @@ export interface Foreman {
   status(): FactoryStatus;
   /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
   inbox(): readonly InboxItem[];
+  /**
+   * The latest resolved Inbox items, newest first, each with its resolution,
+   * so a Surface can show what was decided and where. Held in memory only: a
+   * restart starts it empty.
+   */
+  resolvedInbox(): readonly InboxItem[];
   /** Full-text search over the Brain and every Target Repo's glossary and ADRs, best hits first. It changes nothing. */
   search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
   /** The factory's Cost today, this month and all time, and whether new Runs are paused. */
@@ -272,6 +282,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const feedback = new Map<string, string>();
   /** Open Inbox items, oldest first. */
   const inbox = new Map<string, InboxItem>();
+  /** The latest resolved Inbox items, newest first. */
+  let resolvedInbox: readonly InboxItem[] = [];
   let queue: Promise<unknown> = Promise.resolve();
   /** Every working Run is watched for stalls; one that stalls is stopped and fails like any other. */
   /** What every module of the Foreman shares (ForemanContext); each adds its own deps. */
@@ -404,7 +416,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
   async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
-    const started = await startPhaseRun(order, "pm", prompt);
+    const started = await startPhaseRun(order, PM_ROLE, prompt);
     if (started) pmSteps.set(started.runs.at(-1)!.id, step);
     return started;
   }
@@ -412,7 +424,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
   async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
     // A phase Run other than the PM's (Onboarding's) builds, so it runs on the implementer model.
-    return launchRun(order, { role, prompt }, {}, role === "pm" ? "pm" : "implementer");
+    return launchRun(order, { role, prompt }, {}, role === PM_ROLE ? "pm" : "implementer");
   }
 
   /**
@@ -491,6 +503,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox.delete(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     const resolution = { ...fields, at };
+    resolvedInbox = withRecentlyResolved(resolvedInbox, { ...item, resolution });
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     if (fields.outcome === "Approved" && isDeliveredItem(item)) await forgetDelivered(item);
     return resolution;
@@ -527,7 +540,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     openInboxItem: openInboxItemReturning,
     closeInboxItem,
     // Called inside the Foreman's queue, while it resolves the owner's decision.
-    startOrder: (command) => startOrder(command),
+    startOrder: (command) => startOrder(command, "assistant"),
   });
 
   /** Where an Order's spec and Tickets live: its Target Repo's tracker. */
@@ -760,7 +773,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
     // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
-    const secrets = request.role === "verifier" ? await runSecrets.devValues(order) : {};
+    const secrets = request.role === VERIFIER_ROLE ? await runSecrets.devValues(order) : {};
     const started = await launchRun(
       orders.get(order.id)!,
       { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
@@ -1427,7 +1440,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const lost: RunView[] = [];
     for (const run of order.runs.filter((candidate) => candidate.status === "Running" || candidate.status === "WaitingOnOwner")) {
       // A waiting Implementer or Verifier gets its dev values again for its later turns; no runner keeps them.
-      const getsSecrets = run.status === "WaitingOnOwner" && ((run.ticketId !== undefined && run.reviewer !== true) || run.role === "verifier");
+      const getsSecrets = run.status === "WaitingOnOwner" && ((run.ticketId !== undefined && run.reviewer !== true) || run.role === VERIFIER_ROLE);
       const secrets = getsSecrets ? await runSecrets.devValues(orders.get(order.id)!) : {};
       let state: ReattachedRun;
       try {
@@ -1591,7 +1604,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "Grilling": {
         if (hasActiveRun(order) || order.awaitingAnswer) return;
-        const last = order.runs.filter((run) => run.role === "pm").at(-1);
+        const last = order.runs.filter((run) => run.role === PM_ROLE).at(-1);
         const grilled = last !== undefined && pmSteps.get(last.id) === "grilling" && last.status === "Finished";
         if (grilled) await budget.startWhenAllowed(order, () => startSpec(orders.get(orderId)!));
         else await budget.startWhenAllowed(order, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(order)));
@@ -1650,7 +1663,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     onboardingResolved: (item, decision) => onboarding.resolve(item, decision),
   });
 
-  async function startOrder(command: StartOrder): Promise<CommandResult> {
+  async function startOrder(command: StartOrder, origin?: OrderOrigin): Promise<CommandResult> {
     if (typeof command.request !== "string" || typeof command.targetRepo !== "string") {
       return { ok: false, error: "StartOrder needs a request and a Target Repo." };
     }
@@ -1674,6 +1687,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ...(chosen.localPath !== undefined && { localPath: chosen.localPath }),
       phase: "Intake",
       createdAt: at,
+      startedFrom: origin ?? (command.slackThread ? "slack" : "ui"),
       ...(command.slackThread && {
         slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
       }),
@@ -1987,10 +2001,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           orders: open.filter((order) => order.phase === phase),
         })).filter((group) => group.orders.length > 0),
         inboxCount: inbox.size,
+        newRuns: newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now() }),
       };
     },
     inbox() {
       return [...inbox.values()];
+    },
+    resolvedInbox() {
+      return resolvedInbox;
     },
     search,
     costs() {

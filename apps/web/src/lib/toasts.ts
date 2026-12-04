@@ -1,0 +1,40 @@
+import type { CommandResult, ForemanCommand, InboxItem } from "@software-factory/foreman";
+import { INBOX_KIND_LABELS, resolutionSummary } from "@software-factory/foreman/client";
+
+/** A toast the shell's Sonner toaster shows. */
+export interface Toast {
+  readonly kind: "success" | "error" | "info";
+  readonly title: string;
+  readonly description?: string;
+}
+
+/** What each command does, as "<done>" on success and "Couldn't <do>" on failure. */
+const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: string; readonly doing: string }>> = {
+  StartOrder: { done: "Order started", doing: "start the Order" },
+  AbandonOrder: { done: "Order abandoned", doing: "abandon the Order" },
+  Answer: { done: "Answer sent", doing: "send the answer" },
+  AnswerQuestion: { done: "Answer sent", doing: "send the answer" },
+  ResolveInboxItem: { done: "Decision sent", doing: "send the decision" },
+  SetOrderCap: { done: "Cap changed", doing: "change the cap" },
+  UpdateSettings: { done: "Settings saved", doing: "save the Settings" },
+  StartAssistantTask: { done: "Sent to the Assistant", doing: "send it to the Assistant" },
+  LinkSlackThread: { done: "Slack thread linked", doing: "link the Slack thread" },
+};
+
+/** The toast for a command the UI posted, once the Foreman answered. */
+export function commandToast(command: ForemanCommand, result: CommandResult): Toast {
+  const words = COMMAND_WORDS[command.type];
+  return result.ok ? { kind: "success", title: words.done } : { kind: "error", title: `Couldn't ${words.doing}`, description: result.error };
+}
+
+/** The toast for the Inbox's selected item once another Surface (or the factory) resolved it: "Resolved in Slack: Stopped". */
+export function resolvedElsewhereToast(item: InboxItem): Toast {
+  const summary = resolutionSummary(item);
+  if (!summary) return { kind: "info", title: "Resolved" };
+  return { kind: "info", title: summary.where === summary.outcome ? summary.where : `${summary.where}: ${summary.outcome}` };
+}
+
+/** The toast for an Inbox item that just opened. It names the kind only: the item's own words live in the Inbox. */
+export function inboxToast(item: InboxItem): Toast {
+  return { kind: "info", title: `New in the Inbox: ${INBOX_KIND_LABELS[item.kind]}` };
+}

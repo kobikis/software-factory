@@ -1,15 +1,14 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { inboxRows, openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // Agents search the Brain through its MCP server at /api/mcp. The canned PM
 // grills two rounds and writes the canned spec; approving it writes the Dossier.
 
 async function orderWithDossier(page: Page, request: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   const conversation = page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
   await expect(conversation.first()).toContainText("Grilling round 1");
   await page.getByLabel("Your answer").fill("1 yes, 2 no");
@@ -17,11 +16,10 @@ async function orderWithDossier(page: Page, request: string) {
   await expect(conversation.nth(2)).toContainText("Grilling round 2");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
   await page.goto("/inbox");
-  const card = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-  await card.getByRole("button", { name: "Approve" }).click();
-  await expect(card).toHaveCount(0);
+  await (await openInboxItem(page, request)).getByRole("button", { name: "Approve" }).click();
+  await expect(inboxRows(page, request)).toHaveCount(0);
 }
 
 async function mcp(request: APIRequestContext, method: string, params?: unknown) {

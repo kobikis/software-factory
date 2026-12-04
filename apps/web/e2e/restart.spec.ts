@@ -5,6 +5,8 @@ import { mkdtempSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { inboxRows, openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // Restarts the factory mid-Order. This test runs a second UI server of its own
 // (the build the main one made), on fakes saved in a temp FACTORY_DATA_DIR,
@@ -88,9 +90,6 @@ function ticket(page: Page, title: string) {
   return page.getByRole("listitem").filter({ hasText: title });
 }
 
-function inboxCard(page: Page, request: string) {
-  return page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-}
 
 let factory: Factory;
 
@@ -107,10 +106,7 @@ test("a crash at the spec Gate and again mid-Building loses nothing: the Order g
   test.setTimeout(240_000);
   const request = `Add a dark mode toggle ${randomUUID()}`;
   await page.goto(factory.url);
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
   const orderUrl = page.url();
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
@@ -118,14 +114,14 @@ test("a crash at the spec Gate and again mid-Building loses nothing: the Order g
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 
   // Crash with the spec Gate open: after the restart the Gate is still in the Inbox.
   factory.crash();
   await factory.start();
   await page.goto(`${factory.url}/inbox`);
-  await inboxCard(page, request).getByRole("button", { name: "Approve" }).click();
-  await expect(inboxCard(page, request)).toHaveCount(0);
+  await (await openInboxItem(page, request)).getByRole("button", { name: "Approve" }).click();
+  await expect(inboxRows(page, request)).toHaveCount(0);
 
   // Crash while the first Ticket's Run is working: it is dispatched again, once.
   await page.goto(orderUrl);
@@ -139,10 +135,12 @@ test("a crash at the spec Gate and again mid-Building loses nothing: the Order g
   // The build goes on; the canned Question comes up and, answered, lets every Ticket finish.
   await expect(ticket(page, "Saved settings").getByTestId("ticket-state")).toHaveText("NeedsInfo", { timeout: 20_000 });
   await page.goto(`${factory.url}/inbox`);
-  await inboxCard(page, request).getByLabel("Your answer").fill("Local storage.");
-  await inboxCard(page, request).getByRole("button", { name: "Send answer" }).click();
+  const question = await openInboxItem(page, request, { kind: "Question" });
+  await question.getByLabel("Your answer").fill("Local storage.");
+  await question.getByRole("button", { name: "Send answer" }).click();
   await page.goto(orderUrl);
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 20_000 });
-  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate|Retro|Done/);
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate|Merged/);
+  await page.getByRole("tab", { name: /^Tickets/ }).click();
   await expect(ticket(page, "Walking skeleton").getByTestId("ticket-state")).toHaveText("Done");
 });

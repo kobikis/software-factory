@@ -13,6 +13,7 @@ export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./c
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";
 export type * from "./inbox.ts";
+export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
@@ -21,13 +22,21 @@ export {
   decisionLabels,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
+  INBOX_KIND_LABELS,
+  INBOX_OUTCOME_WORDS,
   INBOX_RESOLUTION,
   isAnswerItem,
   isDeliveredItem,
+  MERGE_GATE_RETURN_LABELS,
   MERGE_GATE_RETURNS,
+  RECENTLY_RESOLVED_ITEMS,
+  rejectionComment,
+  rejectionConfirmation,
   rejectionNeedsComment,
+  rejectionPrompt,
+  withRecentlyResolved,
 } from "./inbox.ts";
-export { ORDER_PHASES } from "./orders.ts";
+export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";
 export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
@@ -37,7 +46,7 @@ export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failur
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
-export { errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
+export { clockTime, errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 export { eventRecord } from "./ports/event-log.ts";
 export {
@@ -104,3 +113,22 @@ export {
 } from "./supervisor.ts";
 export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";
+export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
+export type { MonthCost, NewRunsStatus, NewRunsToggle, TargetRepoSummary } from "./factory-summary.ts";
+export {
+  brainChangeDestination,
+  changeSize,
+  changeSizeText,
+  checksSummary,
+  holdoutSummary,
+  mergeGateChangeSize,
+  inboxItemSubject,
+  newestFirst,
+  orderInboxItems,
+  resolutionSummary,
+  verifyingRoundSummary,
+} from "./inbox-view.ts";
+export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.ts";
+export { boardColumns, groupOrders, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
+export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
+export * from "./order-page.ts";

@@ -39,7 +39,10 @@ export function ownerTime(at: Date, timeZone: string): string {
 }
 
 /**
- * The two factory-wide pauses on new Runs, as opposed to an Order's cap.
+ * The factory-wide pauses on new Runs, as opposed to an Order's cap.
+ *
+ * The owner's pause (Settings' newRunsPaused): no new Run starts until they
+ * resume, whatever the Coding Hours. What waits starts then.
  *
  * Coding Hours: no new Run starts during them; Runs already working finish.
  * What waits starts when they end.
@@ -112,7 +115,8 @@ export function createPauses(host: PausesHost) {
      * Order's conversation, or undefined when Runs may start.
      */
     newRunsWait(): string | undefined {
-      const { codingHours } = host.settings();
+      const { codingHours, newRunsPaused } = host.settings();
+      if (newRunsPaused) return "New Runs are paused, so the Order's next Run waits until you resume them.";
       if (planLimit) {
         return `Claude's plan limit was reached, so the Order's next Run waits until it resets (${ownerTime(planLimit.resetsAt, codingHours.timeZone)}).`;
       }

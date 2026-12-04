@@ -10,7 +10,7 @@ import { LOCAL_TESTS, localTestsBlock, localTestsCheck, localTestsPhrase, localT
 import { duration } from "./retries.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
-import type { Check, FinishCheckRequest, ForemanPorts, RepoPullRequest, TestRunResult } from "./ports/index.ts";
+import type { ChangeSize, Check, FinishCheckRequest, ForemanPorts, RepoPullRequest, TestRunResult } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 import { errorText, plural, usd } from "./text.ts";
 
@@ -353,6 +353,16 @@ export function createMergeGate(deps: MergeGateDeps) {
     await open(withGate(deps.order(orderId), { ...gate, checks, checking: false }));
   }
 
+  /** How big the PR is, as the host says; the Gate opens without it when the host can't say. */
+  async function sizeOf(targetRepo: string, pullRequest: RepoPullRequest): Promise<ChangeSize | undefined> {
+    try {
+      return await ports.repoHost.changeSize(targetRepo, pullRequest.number);
+    } catch (error) {
+      console.error(`Foreman could not read the size of ${pullRequestName(pullRequest)}`, error);
+      return undefined;
+    }
+  }
+
   /** The Gate opens in the Inbox with everything the owner decides on. */
   async function open(order: OrderView): Promise<void> {
     const { pullRequest, checks } = order.mergeGate!;
@@ -360,11 +370,13 @@ export function createMergeGate(deps: MergeGateDeps) {
       ? `The merge Gate is open: ${pullRequestName(pullRequest)}, ${localTestsPhrase(checks)}. Merge it yourself with \`${pullRequest.delivered.mergeCommand}\`, then press Done (or let the factory notice).`
       : `The merge Gate is open: ${pullRequestName(pullRequest)} has ${checksSummary(checks)}.`;
     const told = await deps.post(order, { author: "Factory", text });
+    const size = await sizeOf(order.targetRepo, pullRequest);
     await deps.openInboxItem({
       kind: "MergeGate",
       orderId: told.id,
       title: `Merge ${titleOf(told)} into main`,
       pullRequest,
+      ...(size && { changeSize: size }),
       checks,
       holdout: lastVerdicts(told),
       cost: told.cost.total,

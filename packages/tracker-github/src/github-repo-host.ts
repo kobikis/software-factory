@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { Check, CheckState, NewRepo, ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
+import type { ChangeSize, Check, CheckState, NewRepo, ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -128,6 +128,16 @@ export class GitHubRepoHost implements RepoHost {
         ...(url && { url }),
       };
     });
+  }
+
+  /** From the pull request's REST fields: `changed_files`, `additions` and `deletions`. */
+  async changeSize(targetRepo: string, number: string): Promise<ChangeSize | undefined> {
+    const pull = await this.#json<{ additions?: number; deletions?: number; changed_files?: number }>([
+      "api",
+      `repos/${checkRepo(targetRepo)}/pulls/${prNumber(number)}`,
+    ]);
+    if (pull.additions === undefined || pull.deletions === undefined || pull.changed_files === undefined) return undefined;
+    return { files: pull.changed_files, insertions: pull.additions, deletions: pull.deletions };
   }
 
   async closePullRequest(targetRepo: string, number: string, comment: string): Promise<void> {

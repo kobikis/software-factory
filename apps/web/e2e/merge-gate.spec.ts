@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { inboxRows, openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned: the PM grills for two rounds and ends with
 // three Holdout Scenarios, writes the canned spec and cuts four canned Tickets
@@ -10,27 +12,22 @@ import { randomUUID } from "node:crypto";
 /** Takes a new Order on its own repo through grilling, the spec Gate and Building to its merge Gate. */
 async function orderAtMergeGate(page: Page, inbox: Page, request: string, targetRepo: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill(targetRepo);
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request, targetRepo);
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
   await page.getByRole("button", { name: "Send answer" }).click();
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 
   await inbox.goto("/inbox");
-  await inboxCard(inbox, request).getByRole("button", { name: "Approve" }).click();
-  await inboxCard(inbox, request).getByLabel("Your answer").fill("Local storage.", { timeout: 15_000 });
-  await inboxCard(inbox, request).getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("MergeGate", { timeout: 20_000 });
+  await (await openInboxItem(inbox, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
+  const question = await openInboxItem(inbox, request, { kind: "Question", timeout: 15_000 });
+  await question.getByLabel("Your answer").fill("Local storage.");
+  await question.getByRole("button", { name: "Send answer" }).click();
+  await expect(page.getByTestId("order-phase")).toHaveText("Merge Gate", { timeout: 20_000 });
 }
 
-function inboxCard(page: Page, request: string) {
-  return page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-}
 
 test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost, and Merge merges it into main", async ({ page, context }) => {
   const request = `Add a dark mode toggle ${randomUUID()}`;
@@ -38,13 +35,15 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
   await orderAtMergeGate(page, inbox, request, `kobikis/merge-e2e-${randomUUID().slice(0, 8)}`);
 
   await expect(page.getByTestId("merge-pr")).toHaveText(/^PR #\d+$/);
-  await expect(page.getByTestId("gate-notice")).toContainText("waiting for you to merge it");
+  await expect(page.getByRole("region", { name: "Waiting on" })).toContainText("Merge it into main, or reject it back to Building or Grilling with a comment.");
 
-  const card = inboxCard(inbox, request);
+  const card = await openInboxItem(inbox, request, { kind: "Merge Gate" });
   await expect(card).toContainText("Merge Gate");
   await expect(card.getByRole("link", { name: /^PR #\d+$/ })).toBeVisible();
   await expect(card.getByTestId("checks")).toHaveText("No Checks on this repo.");
-  await expect(card.getByTestId("gate-holdout")).toHaveText("3 of 3 Holdout Scenarios pass");
+  await expect(card.getByTestId("gate-holdout")).toHaveText("3 of 3 Holdout Scenarios passed");
+  // How big the PR is, from the host (GitHub's additions, deletions and changed files).
+  await expect(card.getByTestId("gate-change")).toHaveText(/^\+\d+ −\d+ · \d+ files?$/);
   await expect(card.getByRole("list", { name: "Holdout evidence" }).locator(":scope > li")).toHaveCount(3);
   // The Verifier's evidence files open from the Gate.
   await expect(card.getByTestId("gate-boot")).toContainText("Booted");
@@ -55,7 +54,7 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
   await card.getByRole("button", { name: "Merge" }).click();
 
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText(/PR #\d+ is merged into main\./);
-  await expect(inboxCard(inbox, request).filter({ hasText: "Merge Gate" })).toHaveCount(0);
+  await expect(inboxRows(inbox, request, "Merge Gate")).toHaveCount(0);
 });
 
 test("after the merge, the Retro's lessons wait in the Inbox, the Order closes into a frozen Dossier, and a repo lesson becomes a PR", async ({
@@ -67,16 +66,16 @@ test("after the merge, the Retro's lessons wait in the Inbox, the Order closes i
   const inbox = await context.newPage();
   await orderAtMergeGate(page, inbox, request, targetRepo);
 
-  await inboxCard(inbox, request).getByRole("button", { name: "Merge" }).click();
+  await (await openInboxItem(inbox, request, { kind: "Merge Gate" })).getByRole("button", { name: "Merge" }).click();
 
-  await expect(page.getByTestId("order-phase")).toHaveText("Closed", { timeout: 15_000 });
+  await expect(page.getByTestId("order-phase")).toHaveAttribute("data-phase", "Closed", { timeout: 15_000 });
   const conversation = page.getByRole("list", { name: "Conversation" });
   await expect(conversation).toContainText(
     `Order closed. Its Dossier is final and frozen. 3 Holdout Scenarios joined the Holdout Suite of ${targetRepo}.`,
   );
-  const lessons = inboxCard(inbox, request).filter({ hasText: "Brain change" });
+  const lessons = inboxRows(inbox, request, "Brain change");
   await expect(lessons).toHaveCount(2);
-  const repoLesson = lessons.filter({ hasText: `Approve a lesson for ${targetRepo}: Point agents at the agent map` });
+  const repoLesson = await openInboxItem(inbox, `Approve a lesson for ${targetRepo}: Point agents at the agent map`);
   await expect(repoLesson.getByTestId("lesson-destination")).toContainText("agent instructions (CLAUDE.md or AGENTS.md)");
 
   await repoLesson.getByRole("button", { name: "Approve" }).click();
@@ -89,7 +88,8 @@ test("after the merge, the Retro's lessons wait in the Inbox, the Order closes i
   await expect(page.getByRole("heading", { level: 1, name: `Dossier: ${request}` })).toBeVisible();
   const dossier = page.getByTestId("brain-page");
   for (const section of ["Grilling transcript", "Tickets", "Decisions", "Run outcomes", "Verifying rounds", "Cost", "Retro", "Closed"]) {
-    await expect(dossier).toContainText(`## ${section}\n`);
+    // The retro's own words may repeat a heading, so the first is the section's.
+    await expect(dossier.getByRole("heading", { level: 2, name: section, exact: true }).first()).toBeVisible();
   }
   await expect(dossier).toContainText("Implementers searched for the test command.");
 });
@@ -99,7 +99,7 @@ test("rejecting the merge Gate asks for a comment and where to go, and back to G
   const inbox = await context.newPage();
   await orderAtMergeGate(page, inbox, request, `kobikis/merge-e2e-${randomUUID().slice(0, 8)}`);
 
-  const card = inboxCard(inbox, request);
+  const card = await openInboxItem(inbox, request, { kind: "Merge Gate" });
   await card.getByRole("button", { name: "Reject…" }).click();
   await card.getByLabel("What should change?").fill("The footer belongs on every page, not just the home page.");
   await card.getByLabel("Back to Grilling: the spec was wrong").check();
@@ -109,5 +109,5 @@ test("rejecting the merge Gate asks for a comment and where to go, and back to G
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText(
     "The footer belongs on every page, not just the home page.",
   );
-  await expect(inboxCard(inbox, request)).toHaveCount(0);
+  await expect(inboxRows(inbox, request)).toHaveCount(0);
 });

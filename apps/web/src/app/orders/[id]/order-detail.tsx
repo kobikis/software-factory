@@ -1,262 +1,225 @@
 "use client";
 
-import type { ConversationMessage, OrderView, Surface } from "@software-factory/foreman";
+import type { OrderView } from "@software-factory/foreman";
+import { isOpenOrder, newRunsStatus, orderOrigin, orderPhaseSteps, tokenCount, usd } from "@software-factory/foreman/client";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
-import { sendCommand } from "../../send-command";
-import { useForemanOrders } from "../../use-foreman-orders";
-import { usd } from "../../cost-format";
-import { ChecksList } from "../../checks-list";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useForemanOrders } from "@/hooks/use-foreman";
+import { showToast } from "@/lib/show-toast";
+import { cn } from "@/lib/utils";
 import { TargetRepo } from "../../target-repo";
-import { OrderCost } from "./order-cost";
-import { HoldoutResults } from "./holdout-results";
-import { InboxWords } from "../../inbox-words";
-import { deliveredBranchText, mergeGateDeliveredText, pullRequestName } from "@software-factory/foreman/client";
-import { RunDrillDown } from "./run-drill-down";
-import { TicketCommits } from "./ticket-commits";
-import { TicketGraph } from "./ticket-graph";
+import { CostTab } from "./cost-tab";
+import { EvidenceTab } from "./evidence-tab";
+import { OrderRail } from "./order-rail";
+import { ORDER_TABS, orderTab, type OrderTab } from "./order-tabs";
+import { OverviewTab } from "./overview-tab";
+import { PhaseBadge, useNow, whenText } from "./parts";
+import { RunsTab } from "./runs-tab";
+import { SetCapButton } from "./set-cap";
+import { TicketsTab } from "./tickets-tab";
 
-const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
-
-/** One Order: its phase, its conversation, and what the owner can do now. */
+/**
+ * One Order (the mockup's Order screen): its header, its phase stepper, its
+ * tabs (the selected one in `?tab=`, else the one its phase calls for), and
+ * the rail saying what it waits on. Every word about the Order comes from the
+ * Foreman's view helpers; everything updates live from the event stream.
+ */
 export function OrderDetail({ orderId }: { orderId: string }) {
   const { orders, status } = useForemanOrders();
   const order = orders.find((candidate) => candidate.id === orderId);
-
   if (!order) {
-    return <p className="status">{status === "Live" ? "There is no such Order." : "Loading…"}</p>;
-  }
-  const open = order.phase !== "Abandoned" && order.phase !== "Closed";
-  // Set when the merge Gate's pull request is a Delivered branch, on a Local repo.
-  const delivered = order.mergeGate?.pullRequest.delivered;
-
-  return (
-    <article className="order-detail">
-      <h1>{order.request}</h1>
-      <p className="order-meta">
-        <span className="phase" data-testid="order-phase">
-          {order.phase}
-        </span>
-        <TargetRepo order={order} />
-        <span className="status">{status}</span>
-      </p>
-      <h2 id="conversation-heading">Conversation</h2>
-      {order.conversation.length === 0 ? (
-        <p className="status">Nothing said yet.</p>
-      ) : (
-        <ol className="conversation" aria-label="Conversation">
-          {order.conversation.map((message) => (
-            <Message key={message.id} message={message} />
-          ))}
-        </ol>
-      )}
-      {order.spec && (
-        <>
-          <h2>Spec</h2>
-          <details open={order.phase === "SpecGate"}>
-            <summary>
-              {order.spec.title} (Ticket #{order.spec.ticketId})
-            </summary>
-            <pre className="spec">{order.spec.body}</pre>
-          </details>
-        </>
-      )}
-      {order.tickets.length > 0 && <TicketGraph tickets={order.tickets} />}
-      {order.integrationBranch !== undefined && (
-        <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />
-      )}
-      {order.holdout && <HoldoutResults holdout={order.holdout} />}
-      {order.mergeGate && (
-        <section aria-labelledby="merge-pr-heading">
-          <h2 id="merge-pr-heading">{delivered ? "Delivered branch" : "Merge PR"}</h2>
-          {delivered ? (
-            <p data-testid="merge-pr">
-              <InboxWords text={mergeGateDeliveredText(delivered)} /> <InboxWords text={deliveredBranchText(delivered)} />{" "}
-              <code>{delivered.mergeCommand}</code>
-              {order.mergeGate.checking && " · waiting for its Checks…"}
-            </p>
-          ) : (
-            <p>
-              <a href={order.mergeGate.pullRequest.url} target="_blank" rel="noreferrer" data-testid="merge-pr">
-                {pullRequestName(order.mergeGate.pullRequest)}
-              </a>{" "}
-              from {order.integrationBranch} to main
-              {order.mergeGate.checking && " · waiting for its Checks…"}
-            </p>
-          )}
-          <ChecksList checks={order.mergeGate.checks} />
-        </section>
-      )}
-      <RunDrillDown order={order} />
-      {order.dossier && (
-        <p>
-          The Order&apos;s record in the Brain: <Link href={`/brain/${order.dossier}`}>Dossier</Link>
-        </p>
-      )}
-      <OrderCost order={order} />
-      {open && order.hold?.reason === "OrderCap" && (
-        <p className="on-hold" data-testid="order-hold">
-          On hold: it reached its {usd(order.costCapUsd)} cap. It starts no new Runs until you continue or stop it in the{" "}
-          <Link href="/inbox">Inbox</Link>, or raise its cap.
-        </p>
-      )}
-      {open && order.hold?.reason === "PlanLimit" && (
-        <p className="on-hold" data-testid="order-hold">
-          On hold: Claude&apos;s plan limit was reached. It starts no new Runs until the limit resets
-          {order.hold.until !== undefined && (
+    return (
+      <main className="redesigned max-w-none min-w-0 p-0">
+        <div className="flex flex-col gap-3 px-4 py-6 md:px-gutter">
+          {status === "Live" ? (
             <>
-              {" "}
-              at <time dateTime={order.hold.until}>{new Date(order.hold.until).toLocaleString()}</time>
-            </>
-          )}
-          , then resumes on its own.
-        </p>
-      )}
-      {order.phase === "SpecGate" && (
-        <p data-testid="gate-notice">
-          The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.
-        </p>
-      )}
-      {order.phase === "MergeGate" && order.mergeGate && !order.mergeGate.checking && (
-        <p data-testid="gate-notice">
-          {delivered ? (
-            <>
-              The branch is waiting for you to merge it in your repo; then press Done in the <Link href="/inbox">Inbox</Link>.
+              <h1 className="m-0 text-xl font-semibold">There is no such Order.</h1>
+              <Link href="/" className="text-link">
+                Back to the Orders
+              </Link>
             </>
           ) : (
             <>
-              The PR is waiting for you to merge it in the <Link href="/inbox">Inbox</Link>.
+              <h1 className="sr-only">Loading the Order…</h1>
+              <Skeleton className="h-4 w-40" />
+              <Skeleton className="h-7 w-2/3" />
+              <Skeleton className="h-4 w-1/2" />
             </>
           )}
-        </p>
-      )}
-      {open && order.queued && (
-        <p data-testid="queued-notice">
-          Waiting: {order.targetRepo} already has as many open Orders as <Link href="/settings">Settings</Link> allow. It
-          starts when one of them merges or is abandoned.
-        </p>
-      )}
-      {open && <QuestionsNotice order={order} />}
-      {open && order.awaitingAnswer && <AnswerForm orderId={order.id} />}
-      {open && !order.awaitingAnswer && order.phase !== "SpecGate" && order.phase !== "MergeGate" && (
-        <p className="status">{working(order)}</p>
-      )}
-      {open && <AbandonButton orderId={order.id} />}
-    </article>
-  );
-}
-
-/** Tickets whose Implementer asked a Question wait on the owner's answer in the Inbox. */
-function QuestionsNotice({ order }: { order: OrderView }) {
-  const waiting = order.tickets.filter((ticket) => ticket.state === "NeedsInfo").length;
-  if (waiting === 0) return null;
-  return (
-    <p data-testid="questions-notice">
-      {waiting === 1 ? "A Ticket's Implementer asks" : `${waiting} Tickets' Implementers ask`} you a Question in the{" "}
-      <Link href="/inbox">Inbox</Link>.
-      {order.phase === "Paused" && " The Order is paused until you answer."}
-    </p>
-  );
-}
-
-function working(order: OrderView): string {
-  const ticketRuns = order.runs.filter((run) => run.ticketId !== undefined && run.status === "Running").length;
-  if (ticketRuns > 0) return `${ticketRuns} Ticket ${ticketRuns === 1 ? "Run is" : "Runs are"} working…`;
-  if (order.runs.some((run) => run.role === "verifier" && run.status === "Running")) return "The Verifier is working…";
-  if (order.runs.some((run) => run.status === "Running")) return "The PM is working…";
-  return order.tickets.some((ticket) => ticket.state === "NeedsInfo") ? "Waiting on your answers." : "Nothing is waiting on you.";
-}
-
-function Message({ message }: { message: ConversationMessage }) {
-  return (
-    <li className={`message message-${message.author.toLowerCase()}`}>
-      <span className="message-meta">
-        <strong data-testid="author">{message.author}</strong>
-        {message.from && message.author === "Owner" && <span> · via {SURFACE_LABELS[message.from]}</span>}
-        <time dateTime={message.at}> · {new Date(message.at).toLocaleString()}</time>
-      </span>
-      {message.round && <strong className="round-title">Grilling round {message.round.number}</strong>}
-      {message.text && <p>{message.text}</p>}
-      {message.round && (
-        <div className="questions">
-          {message.round.questions.map((question) => (
-            <div key={question.number} className="question">
-              <p>
-                <strong>{question.number}.</strong> {question.question}
-              </p>
-              {question.recommendedAnswer !== undefined && (
-                <p className="recommended">Recommended: {question.recommendedAnswer}</p>
-              )}
-            </div>
-          ))}
         </div>
-      )}
-    </li>
+      </main>
+    );
+  }
+  return <OrderPage order={order} />;
+}
+
+function OrderPage({ order }: { order: OrderView }) {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const tab = orderTab(searchParams.get("tab"), order.phase);
+  const selectTab = (next: string) => router.replace(`${pathname}?tab=${next}`, { scroll: false });
+  const counts: Partial<Record<OrderTab, number>> = { tickets: order.tickets.length, runs: order.runs.length };
+
+  return (
+    <main className="redesigned flex max-w-none min-w-0 flex-col p-0">
+      <Tabs value={tab} onValueChange={selectTab} className="gap-0">
+        <header className="flex flex-col gap-3.5 border-b border-border-subtle px-4 pt-4 md:px-gutter">
+          <OrderHeader order={order} />
+          <PhaseStepper order={order} />
+          <TabsList variant="line" aria-label="Order sections" className="-mb-px h-9 gap-1 overflow-x-auto p-0">
+            {ORDER_TABS.map(({ id, label }) => (
+              <TabsTrigger
+                key={id}
+                value={id}
+                className="h-9 flex-none rounded-none border-0 border-b-2 border-transparent px-3 text-sm text-muted-foreground after:hidden data-[state=active]:border-primary data-[state=active]:text-foreground"
+              >
+                {label}
+                {counts[id] !== undefined && counts[id] > 0 && <span className="font-normal text-muted-foreground"> {counts[id]}</span>}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </header>
+        <div className="flex flex-wrap items-start gap-6 px-4 pt-[22px] pb-10 md:px-gutter">
+          <div className="min-w-0 flex-[999_1_520px]">
+            <TabsContent value="overview">
+              <OverviewTab order={order} />
+            </TabsContent>
+            <TabsContent value="tickets">
+              <TicketsTab order={order} />
+            </TabsContent>
+            <TabsContent value="runs">
+              <RunsTab order={order} />
+            </TabsContent>
+            <TabsContent value="cost">
+              <CostTab order={order} />
+            </TabsContent>
+            <TabsContent value="evidence">
+              <EvidenceTab order={order} />
+            </TabsContent>
+          </div>
+          <OrderRail order={order} />
+        </div>
+      </Tabs>
+    </main>
   );
 }
 
-function AnswerForm({ orderId }: { orderId: string }) {
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSending(true);
-    setError(null);
-    const result = await sendCommand({ type: "Answer", orderId, text, from: "ui" });
-    if (result.ok) setText("");
-    else setError(result.error);
-    setSending(false);
-  }
-
+function OrderHeader({ order }: { order: OrderView }) {
+  const now = useNow(60_000);
+  const origin = orderOrigin(order);
   return (
-    <form onSubmit={submit} aria-label="Answer the PM">
-      <label>
-        Your answer
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          rows={3}
-          placeholder="e.g. 1 yes, 2 no"
-        />
-      </label>
-      {error && <p role="alert">{error}</p>}
-      <button type="submit" disabled={sending}>
-        Send answer
-      </button>
-    </form>
+    <>
+      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Link href="/" className="text-muted-foreground no-underline hover:text-foreground">
+          Orders
+        </Link>
+        <span aria-hidden>/</span>
+        <span aria-current="page" className="font-mono text-foreground">
+          #{order.id.slice(0, 8)}
+        </span>
+      </nav>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-2">
+          <h1 className="m-0 text-2xl leading-tight font-semibold tracking-[-0.01em]">{order.request}</h1>
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs text-muted-foreground">
+            <PhaseBadge phase={order.phase} />
+            <span className="font-mono text-foreground">
+              <TargetRepo order={order} />
+            </span>
+            <span data-testid="order-origin">
+              Started {whenText(order.createdAt, now)}
+              {origin && ` from ${origin === "Slack" ? "Slack" : `the ${origin}`}`}
+            </span>
+            <span title={`${tokenCount(order.cost.total)} tokens`}>
+              <strong data-testid="order-cost" className="font-semibold text-foreground">
+                {usd(order.cost.total.estimatedUsd)}
+              </strong>{" "}
+              of <span data-testid="order-cap">{usd(order.costCapUsd)}</span> cap · {tokenCount(order.cost.total)} tokens
+            </span>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <OpenRepo order={order} />
+          {isOpenOrder(order) && <SetCapButton order={order} />}
+        </div>
+      </div>
+    </>
   );
 }
 
-function AbandonButton({ orderId }: { orderId: string }) {
-  const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+const HEADER_ACTION =
+  "flex h-8 items-center rounded-lg border border-input bg-transparent px-3 text-xs font-medium text-foreground no-underline hover:bg-accent";
 
-  async function abandon() {
-    const result = await sendCommand({ type: "AbandonOrder", orderId, from: "ui" });
-    if (!result.ok) setError(result.error);
-    setConfirming(false);
+/** Open on GitHub, or for a Local repo the folder's path to copy. */
+function OpenRepo({ order }: { order: OrderView }) {
+  if (!order.targetRepo.startsWith("local/")) {
+    return (
+      <a href={`https://github.com/${order.targetRepo}`} target="_blank" rel="noreferrer" className={HEADER_ACTION}>
+        Open on GitHub
+      </a>
+    );
   }
-
+  const folder = order.localPath ?? order.mergeGate?.pullRequest.delivered?.folder;
+  if (folder === undefined) return null;
   return (
-    <div className="abandon">
-      {confirming ? (
-        <>
-          <span>Stop this Order and its Runs for good?</span>
-          <button type="button" className="danger" onClick={abandon}>
-            Yes, abandon it
-          </button>
-          <button type="button" className="secondary" onClick={() => setConfirming(false)}>
-            Keep it
-          </button>
-        </>
-      ) : (
-        <button type="button" className="secondary" onClick={() => setConfirming(true)}>
-          Abandon Order
-        </button>
-      )}
-      {error && <p role="alert">{error}</p>}
-    </div>
+    <button type="button" className={HEADER_ACTION} title={folder} onClick={() => void copyPath(folder)}>
+      Copy the folder&apos;s path
+    </button>
+  );
+}
+
+async function copyPath(folder: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(folder);
+    showToast({ kind: "success", title: "Path copied", description: folder });
+  } catch {
+    showToast({ kind: "error", title: "Couldn't copy the path", description: folder });
+  }
+}
+
+const STEP_STYLES = {
+  done: "border-border text-muted-foreground",
+  current: "border-working/35 bg-working/12 text-working",
+  waiting: "border-border-subtle text-muted-foreground",
+  skipped: "border-border-subtle text-muted-foreground line-through",
+} as const;
+const STEP_MARKS = { done: "✓", current: "●", waiting: "○", skipped: "–" } as const;
+const STEP_WORDS = { done: "done", current: "now", waiting: "to come", skipped: "skipped" } as const;
+
+/** Intake to Done (or Abandoned), each step done, current, waiting or skipped; the current one says what holds the Order. */
+function PhaseStepper({ order }: { order: OrderView }) {
+  const { orders, costs, settings } = useForemanOrders();
+  const now = useNow(30_000);
+  const newRuns = costs && settings && isOpenOrder(order) ? newRunsStatus({ settings, orders, costs, now }) : undefined;
+  const steps = orderPhaseSteps(order, newRuns);
+  return (
+    <ol aria-label="Phases" className="m-0 mt-1 flex list-none flex-wrap items-center gap-1.5 p-0">
+      {steps.map((step, index) => (
+        <li key={step.label} aria-current={step.state === "current" ? "step" : undefined} className="flex items-center gap-1.5">
+          <span
+            className={cn(
+              "flex h-[26px] items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium",
+              STEP_STYLES[step.state],
+              step.state === "current" && step.label === "Abandoned" && "border-border bg-muted text-muted-foreground",
+              step.state === "current" && step.note && "border-needs-you/40 bg-needs-you/12 text-needs-you",
+            )}
+          >
+            <span aria-hidden>{STEP_MARKS[step.state]}</span>
+            {step.label}
+            <span className="sr-only"> ({STEP_WORDS[step.state]})</span>
+            {step.note && (
+              <span data-testid="phase-note" className="font-normal">
+                {" "}
+                · {step.note}
+              </span>
+            )}
+          </span>
+          {index < steps.length - 1 && <span aria-hidden className="h-px w-4 bg-input" />}
+        </li>
+      ))}
+    </ol>
   );
 }

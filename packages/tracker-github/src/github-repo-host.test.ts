@@ -125,6 +125,14 @@ describe("GitHubRepoHost", () => {
     ]);
   });
 
+  it("reads a PR's change size from GitHub: files changed, lines added and removed", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    github.setChangeSize(1, { additions: 120, deletions: 14, changed_files: 6 });
+
+    expect(await host.changeSize(REPO, "1")).toEqual({ files: 6, insertions: 120, deletions: 14 });
+  });
+
   it("reads no Checks for a repo without CI", async () => {
     const { host } = setup();
     await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });

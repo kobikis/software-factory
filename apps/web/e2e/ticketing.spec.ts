@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned: the PM grills for two rounds, writes a canned
 // spec and cuts four canned Tickets (a diamond: one, then two, then one), and
@@ -8,10 +10,7 @@ import { randomUUID } from "node:crypto";
 
 async function startOrderInUi(page: Page, request: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
 }
 
@@ -21,7 +20,7 @@ async function grillToSpecGate(page: Page) {
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 }
 
 function ticket(page: Page, title: string) {
@@ -35,20 +34,18 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   const request = `Add a dark mode toggle ${randomUUID()}`;
   await startOrderInUi(page, request);
   await grillToSpecGate(page);
-  await expect(page.getByRole("heading", { name: "Tickets" })).toHaveCount(0);
+  await page.getByRole("tab", { name: /^Tickets/ }).click();
+  await expect(page.getByRole("tabpanel", { name: /^Tickets/ })).toContainText("No Tickets yet.");
+  // Back to following the phase, as an Order opened afresh does.
+  await page.goto(page.url().split("?")[0]!);
 
   // Approve in the Inbox in another tab; the Order detail stays open and updates by itself.
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
-  await inbox
-    .getByRole("list", { name: "Inbox items" })
-    .getByRole("listitem")
-    .filter({ hasText: request })
-    .getByRole("button", { name: "Approve" })
-    .click();
+  await (await openInboxItem(inbox, request)).getByRole("button", { name: "Approve" }).click();
 
-  // The Ticket graph: waves left to right, each Ticket with its Roles, blockers and state.
-  await expect(page.getByRole("heading", { name: "Tickets" })).toBeVisible();
+  // The Ticket graph, in the Tickets tab the page turns to by itself: waves left to right, each Ticket with its Roles, blockers and state.
+  await expect(page.getByRole("tab", { name: /^Tickets/ })).toHaveAttribute("aria-selected", "true");
   const firstWave = page.getByRole("list", { name: "Wave 1" });
   const lastWave = page.getByRole("list", { name: "Wave 3" });
   await expect(firstWave.getByRole("listitem")).toHaveCount(1);
@@ -63,31 +60,34 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   await expect(ticket(page, "End-to-end test").getByTestId("ticket-state")).toHaveText("Blocked");
   await expect(ticket(page, "Main screen").getByTestId("ticket-state")).toHaveText("Running", { timeout: 10_000 });
   await expect(ticket(page, "Walking skeleton").getByTestId("ticket-state")).toHaveText("Done");
+  const skeletonId = (await ticket(page, "Walking skeleton").getAttribute("aria-label"))!.replace("Ticket #", "");
 
   // The canned Implementer of "Saved settings" asks a Question; answer it in the Inbox and the build goes on.
   await expect(ticket(page, "Saved settings").getByTestId("ticket-state")).toHaveText("NeedsInfo", { timeout: 10_000 });
-  const question = inbox.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
+  const question = await openInboxItem(inbox, request, { kind: "Question" });
   await question.getByLabel("Your answer").fill("Local storage.");
   await question.getByRole("button", { name: "Send answer" }).click();
 
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 15_000 });
-  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/);
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate/);
+  await page.getByRole("tab", { name: "Overview" }).click();
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("All 4 Tickets are done.");
-
-  // The Run drill-down lists each Ticket's attempts with their outcome and activity.
-  const skeletonRuns = page.getByRole("list", { name: /^Runs for Ticket #\d+: Walking skeleton$/ });
-  const attempt = skeletonRuns.getByRole("listitem", { name: "Attempt 1", exact: true });
-  await expect(attempt.getByTestId("run-status")).toHaveText("Finished");
-  // Its finish check ran the repo's tests before it could finish.
-  await expect(attempt.getByTestId("run-finish-check")).toHaveText("Finish check passed: the tests pass (npm ci && npm test).");
-  await attempt.getByText(/^Activity \(2/).click();
-  await expect(attempt.getByRole("list", { name: "Attempt 1 activity" })).toContainText(/Working on Ticket #\d+\./);
-  // The canned Supervisor found it drifting once, so it was steered back on course, once, and finished.
-  await expect(attempt.getByTestId("supervisor-intervention")).toHaveCount(1);
-  await expect(attempt.getByTestId("supervisor-intervention")).toContainText(/Supervisor: Steered\. First time over threshold: work_off_track 0\.86/);
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("The Supervisor steered");
+
+  // The Runs tab lists each Ticket's attempts with their outcome, beside the selected one's log.
+  await page.getByRole("tab", { name: /^Runs/ }).click();
+  const runs = page.getByRole("list", { name: "Runs" });
+  await runs.getByRole("link", { name: new RegExp(`^Ticket #${skeletonId} · backend Finished attempt 1( |$)`) }).click();
+  const runLog = page.getByRole("region", { name: "Run log" });
+  await expect(runLog.getByTestId("run-status")).toHaveText("Finished");
+  // Its finish check ran the repo's tests before it could finish.
+  await expect(runLog.getByTestId("run-finish-check")).toHaveText("Finish check passed: the tests pass (npm ci && npm test).");
+  const activity = runLog.getByRole("list", { name: "Activity" });
+  await expect(activity).toContainText(/Working on Ticket #\d+\./);
+  // The canned Supervisor found it drifting once, so it was steered back on course, once, and finished.
+  await expect(activity.getByRole("listitem").filter({ hasText: "Supervisor: Steered." })).toHaveCount(1);
+  await expect(activity).toContainText(/Supervisor: Steered\. First time over threshold: work_off_track 0\.86/);
   // Its Reviewers' Runs are listed with it, each with its verdict.
-  await expect(skeletonRuns.getByRole("listitem", { name: /^Attempt 1, \w+ review$/ }).first().getByTestId("run-verdict")).toHaveText(
-    "Passed review",
-  );
+  await runs.getByRole("link", { name: new RegExp(`^Ticket #${skeletonId} · \\w+ review Finished attempt 1`) }).first().click();
+  await expect(runLog.getByRole("list", { name: "Activity" })).toContainText("Passed review");
 });

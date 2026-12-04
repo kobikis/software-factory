@@ -152,3 +152,37 @@ describe("editing Coding Hours in Settings", () => {
     expect(started()).toBe(1);
   });
 });
+
+describe("pausing new Runs from a Surface", () => {
+  it("starts no new Run while paused, whatever the Coding Hours, leaves them alone, and says why", async () => {
+    // Outside Coding Hours (Friday night), where Runs would otherwise start.
+    const { foreman, startOrder, started } = factory("2026-12-04T21:00:00Z");
+
+    expect(await foreman.execute({ type: "UpdateSettings", settings: { newRunsPaused: true }, from: "slack" })).toEqual({ ok: true });
+    const { order } = await startOrder();
+
+    expect(started()).toBe(0);
+    expect(foreman.settings().codingHours).toEqual(defaultCodingHours("UTC"));
+    expect(order().conversation.at(-1)?.text).toBe("New Runs are paused, so the Order's next Run waits until you resume them.");
+  });
+
+  it("starts what waited once resumed", async () => {
+    const { foreman, startOrder, started } = factory("2026-12-04T21:00:00Z");
+    await foreman.execute({ type: "UpdateSettings", settings: { newRunsPaused: true }, from: "ui" });
+    const { order } = await startOrder();
+
+    await foreman.execute({ type: "UpdateSettings", settings: { newRunsPaused: false }, from: "ui" });
+
+    expect(started()).toBe(1);
+    expect(order().phase).toBe("Grilling");
+  });
+
+  it("is off by default, and refuses anything but on or off", async () => {
+    const { foreman } = factory("2026-12-04T21:00:00Z");
+    expect(foreman.settings().newRunsPaused).toBe(false);
+    expect(await foreman.execute({ type: "UpdateSettings", settings: { newRunsPaused: "yes" } as never, from: "ui" })).toEqual({
+      ok: false,
+      error: "New Runs are either paused or not.",
+    });
+  });
+});

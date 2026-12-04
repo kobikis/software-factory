@@ -42,6 +42,14 @@ if (!repo) {
       expect(await host.repoExists(`${owner}/sf-missing-${randomUUID().slice(0, 8)}`)).toBe(false);
       expect(await host.canCreateRepoIn(owner)).toBe(true);
     });
+
+    // The merge Gate's change size: a pull request adding one one-line file.
+    it("reads a pull request's size: files changed, lines added and removed", { timeout: 120_000 }, async () => {
+      const { head, base } = await pushBranch(repo, `sf-size-${randomUUID().slice(0, 8)}`);
+      const opened = await new GitHubTracker({ repo }).openPullRequest({ head, base, title: "Change size", body: "Contract test" });
+
+      expect(await host.changeSize(repo, opened.id)).toEqual({ files: 1, insertions: 1, deletions: 0 });
+    });
   });
 }
 

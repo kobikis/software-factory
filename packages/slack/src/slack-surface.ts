@@ -1,5 +1,6 @@
 import {
-  rejectionNeedsComment,
+  isAnswerItem,
+  rejectionComment,
   type ConversationMessage,
   type Foreman,
   type ForemanEvent,
@@ -415,13 +416,13 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       };
       if (click.actionId === REJECT_ACTION) {
         const item = foreman.inbox().find((candidate) => candidate.id === click.value);
-        // A rejected spec, Onboarding or Brain change asks for a comment, and taking over a failed Ticket for an
-        // optional note; Stop on a cap pause acts straight away.
-        if (item && item.kind !== "FailedTicket" && !rejectionNeedsComment(item.kind)) {
+        // A rejection takes a comment where the Foreman uses one (a Gate's what-to-change, a failed Ticket's note, a
+        // credentials denial's reason); anything else, such as Stop on a cap pause, acts straight away.
+        if (item && !isAnswerItem(item) && rejectionComment(item.kind) === "none") {
           await decide("reject", click.value, click);
           return;
         }
-        await slack.openModal({ triggerId: click.triggerId, view: rejectModal(context, item?.kind) });
+        await slack.openModal({ triggerId: click.triggerId, view: rejectModal(context, item && !isAnswerItem(item) ? item.kind : undefined) });
       }
       if (click.actionId === ANSWER_ACTION) {
         await slack.openModal({ triggerId: click.triggerId, view: answerModal(context) });

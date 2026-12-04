@@ -88,12 +88,14 @@ function rejectSubmission(view: { callback_id: string; private_metadata: string 
 }
 
 describe("The merge Gate in the Order's Slack thread", () => {
-  it("shows the PR, its Checks, the Holdout pass rate and evidence, and the Cost, with Merge and Reject buttons", async () => {
+  it("shows the PR, its Checks, its size, the Holdout pass rate and evidence, and the Cost, with Merge and Reject buttons", async () => {
     const { slack, item, gateMessage } = await atMergeGate();
 
     expect(gateMessage()).toMatchObject({ ...THREAD, text: expect.stringMatching(/^\*Inbox:\* Merge Dark mode toggle into main/) });
     const detail = JSON.stringify(gateMessage()!.blocks);
     expect(detail).toContain("<memory://kobikis/example-app/pull/1|PR #1>");
+    // This Order's Tickets committed nothing, so the PR changes nothing, as the host reports.
+    expect(detail).toContain("*Change:* +0 −0 · 0 files");
     expect(detail).toContain("<https://ci.example/1|test>: passed");
     expect(detail).toContain("3 of 3 Holdout Scenarios pass");
     expect(detail).toContain("*H1* passed: Canned check");

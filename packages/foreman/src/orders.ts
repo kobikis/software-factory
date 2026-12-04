@@ -4,6 +4,7 @@ import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
+import type { NewRunsStatus } from "./factory-summary.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -28,6 +29,17 @@ export const ORDER_PHASES = [
 
 export type OrderPhase = (typeof ORDER_PHASES)[number];
 
+/** Where an Order was started: on a Surface, or from an Assistant suggestion the owner approved. */
+export type OrderOrigin = Surface | "assistant";
+
+/** What a Surface (or the Assistant, where an Order came from) is called: "UI", "Slack", "Assistant". */
+export const ORIGIN_NAMES: Readonly<Record<OrderOrigin, string>> = { ui: "UI", slack: "Slack", assistant: "Assistant" };
+
+/** A Surface as a place something happened in: "Slack", "the UI". */
+export function surfacePlace(surface: Surface): string {
+  return surface === "ui" ? "the UI" : ORIGIN_NAMES[surface];
+}
+
 /** What every Surface sees of an Order. Plain JSON so it can cross the wire. */
 export interface OrderView {
   readonly id: string;
@@ -39,6 +51,11 @@ export interface OrderView {
   readonly phase: OrderPhase;
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly createdAt: string;
+  /**
+   * Where the Order was started: in the UI, in a Slack thread, or from an
+   * Assistant suggestion the owner approved. Orders saved before it was kept have none.
+   */
+  readonly startedFrom?: OrderOrigin;
   /** The Order's own Slack thread, once it has one. */
   readonly slackThread?: SlackThread;
   /** The conversation between the owner and the Order's agents, oldest first. The Foreman owns it. */
@@ -368,6 +385,8 @@ export interface FactoryStatus {
   readonly openOrdersByPhase: readonly { readonly phase: OrderPhase; readonly orders: readonly OrderView[] }[];
   /** How many items are in the Inbox. */
   readonly inboxCount: number;
+  /** Whether new Runs may start factory-wide, and what holds them if not: newRunsStatus. */
+  readonly newRuns: NewRunsStatus;
 }
 
 /** A Slack thread: the channel and the `ts` of the thread's first message. */

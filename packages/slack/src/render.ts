@@ -7,16 +7,23 @@ import {
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
+  INBOX_OUTCOME_WORDS,
+  MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
   isAnswerItem,
   isDeliveredItem,
-  rejectionNeedsComment,
+  ORIGIN_NAMES,
+  rejectionComment,
+  rejectionPrompt,
+  changeSizeText,
+  mergeGateChangeSize,
+  INBOX_DECISION_LABELS,
+  type DecisionItemKind,
   tokenCount,
   usd,
   type ConversationMessage,
   type DeliveredBranch,
   type FactoryStatus,
-  type DecisionItemKind,
   type InboxDecision,
   type InboxItem,
   type InboxItemKind,
@@ -27,7 +34,6 @@ import {
   type OrderPhase,
   type OrderView,
   type Settings,
-  type Surface,
 } from "@software-factory/foreman";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
 
@@ -52,7 +58,9 @@ export function renderOrderStarted(order: OrderView): string {
 }
 
 export function renderStatus(status: FactoryStatus): string {
-  const inbox = `*Inbox:* ${status.inboxCount} ${status.inboxCount === 1 ? "item" : "items"} waiting on you`;
+  const waiting = `*Inbox:* ${status.inboxCount} ${status.inboxCount === 1 ? "item" : "items"} waiting on you`;
+  // What holds new Runs, as the UI's sidebar says it; nothing when they may start.
+  const inbox = status.newRuns.state === "Open" ? waiting : `${waiting}\n*New Runs:* ${status.newRuns.text}`;
   if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
   const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
     `*${phaseLabel(phase)}* (${orders.length})`,
@@ -128,8 +136,6 @@ export function renderSettings(settings: Settings, uiUrl?: string): string {
   ].join("\n");
 }
 
-const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
-
 /** One conversation message as it reads in the Order's thread. */
 export function renderMessage(message: ConversationMessage): string {
   const text = escapeMrkdwn(message.text);
@@ -150,7 +156,7 @@ export function renderMessage(message: ConversationMessage): string {
     case "PM":
       return `*PM:* ${text}`;
     case "Owner":
-      return message.from ? `*Owner (via ${SURFACE_LABELS[message.from]}):* ${text}` : `*Owner:* ${text}`;
+      return message.from ? `*Owner (via ${ORIGIN_NAMES[message.from]}):* ${text}` : `*Owner:* ${text}`;
     case "Factory":
       return text;
   }
@@ -234,7 +240,16 @@ function inboxDetail(item: InboxItem): string {
         : "the Brain";
       const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
       if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
-      lines.push("", escapeMrkdwn(proposal.text));
+      // A change to a page that exists shows what it adds and removes there, as the UI's diff does; a new page, its text.
+      const changed = item.diff?.lines.some((line) => line.kind !== "added") ? item.diff : undefined;
+      if (changed) {
+        const edits = changed.lines
+          .filter((line) => line.kind !== "same" && line.text.trim() !== "")
+          .map((line) => `${line.kind === "added" ? "+" : "−"} ${escapeMrkdwn(line.text)}`);
+        lines.push("", `Changes to \`${escapeMrkdwn(changed.path)}\`:`, `\`\`\`${edits.join("\n")}\`\`\``);
+      } else {
+        lines.push("", escapeMrkdwn(proposal.text));
+      }
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
     case "OrderCap":
@@ -321,10 +336,12 @@ function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
 /** The merge Gate as the owner decides it: the PR, its Checks, the Holdout evidence and the Cost. */
 function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
+  const size = mergeGateChangeSize(item);
   return [
     pullRequest.delivered
       ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
       : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+    ...(size ? [`*Change:* ${changeSizeText(size)}`] : []),
     checks.length === 0
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
@@ -424,38 +441,19 @@ export function renderResolvedInboxItem(item: InboxItem & { resolution: InboxRes
   return { text: `${headline}\n${outcome}`, blocks: [section(headline), section(outcome)] };
 }
 
-/** How each kind of item reads once the owner chose: "Approved", "Continued", … */
-const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: string; readonly Rejected: string }>> = {
-  SpecGate: { Approved: "Approved", Rejected: "Rejected" },
-  Onboarding: { Approved: "Approved", Rejected: "Rejected" },
-  BrainChange: { Approved: "Approved", Rejected: "Rejected" },
-  OrderCap: { Approved: "Continued", Rejected: "Stopped" },
-  MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
-  VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
-  VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
-  CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
-  FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
-  PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
-  MergeGate: { Approved: "Merged", Rejected: "Rejected" },
-  AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
-  OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
-  CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
-  DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
-};
-
 /** How a Delivered branch's item ended: the owner pressed Done, the factory saw the merge, or it was rejected or withdrawn. */
 function renderDeliveredResolution(resolution: InboxResolution): string {
   if (resolution.outcome !== "Approved") return renderResolution("MergeGate", resolution);
-  return resolution.from === undefined ? "*Merged by you*, seen by the factory." : `*Done* via ${SURFACE_LABELS[resolution.from]}.`;
+  return resolution.from === undefined ? "*Merged by you*, seen by the factory." : `*Done* via ${ORIGIN_NAMES[resolution.from]}.`;
 }
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {
-  const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;
+  const via = from === undefined ? "by the factory" : `via ${ORIGIN_NAMES[from]}`;
   switch (outcome) {
     case "Approved":
-      return `*${kind === "Question" || kind === "SeamCheck" ? "Approved" : OUTCOME_WORDS[kind].Approved}* ${via}.`;
+      return `*${kind === "Question" || kind === "SeamCheck" ? "Approved" : INBOX_OUTCOME_WORDS[kind].Approved}* ${via}.`;
     case "Rejected": {
-      const rejected = kind === "Question" || kind === "SeamCheck" ? "Rejected" : OUTCOME_WORDS[kind].Rejected;
+      const rejected = kind === "Question" || kind === "SeamCheck" ? "Rejected" : INBOX_OUTCOME_WORDS[kind].Rejected;
       const word = backTo === undefined ? rejected : `${rejected}, back to ${backTo},`;
       return comment ? `*${word}* ${via}: ${escapeMrkdwn(comment)}` : `*${word}* ${via}.`;
     }
@@ -474,13 +472,14 @@ export interface RejectContext {
 }
 
 /**
- * Asks for the comment that a rejection needs. Taking over a failed Ticket
- * is a rejection too, where the comment is an optional note for the Ticket.
+ * Asks for a rejection's comment, as rejectionComment says: required where it
+ * says what to change, optional where it is a note (taking over a failed
+ * Ticket, denying credentials). The modal is titled with the kind's reject label.
  */
-export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): SlackModal {
-  const takeOver = kind === "FailedTicket";
+export function rejectModal(context: RejectContext, kind?: DecisionItemKind): SlackModal {
+  const optional = kind !== undefined && rejectionComment(kind) === "optional";
   const option = (value: MergeGateReturn, text: string) => ({ value, text: { type: "plain_text" as const, text } });
-  const action = takeOver ? "Take over" : "Reject";
+  const action = kind === undefined ? "Reject" : INBOX_DECISION_LABELS[kind].reject;
   return {
     type: "modal",
     callback_id: REJECT_MODAL,
@@ -492,8 +491,8 @@ export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): S
       {
         type: "input",
         block_id: REJECT_COMMENT,
-        ...(takeOver && { optional: true }),
-        label: { type: "plain_text", text: takeOver ? "A note for the Ticket (optional)" : "What should change?" },
+        ...(optional && { optional: true }),
+        label: { type: "plain_text", text: kind === undefined ? "What should change?" : rejectionPrompt(kind) },
         element: { type: "plain_text_input", action_id: REJECT_COMMENT, multiline: true },
       },
       ...(kind === "MergeGate"
@@ -506,8 +505,8 @@ export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): S
                 type: "radio_buttons" as const,
                 action_id: REJECT_BACK_TO,
                 options: [
-                  option("Building", "Back to Building: your comment becomes Tickets"),
-                  option("Grilling", "Back to Grilling: the spec was wrong"),
+                  option("Building", MERGE_GATE_RETURN_LABELS.Building),
+                  option("Grilling", MERGE_GATE_RETURN_LABELS.Grilling),
                 ],
               },
             },

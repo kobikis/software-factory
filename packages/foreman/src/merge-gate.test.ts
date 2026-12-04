@@ -101,6 +101,8 @@ describe("The merge Gate", () => {
     });
     expect(gate.holdout.results.map((result) => result.scenarioId)).toEqual(["H1", "H2", "H3"]);
     expect(gate.cost.estimatedUsd).toBeGreaterThan(0);
+    // How big the PR is, as the host reports it: one Ticket's one-line file.
+    expect(gate.changeSize).toEqual({ files: 1, insertions: 1, deletions: 0 });
     // Nothing reached main: only the owner's approval merges.
     expect(pr.state).toBe("open");
   });

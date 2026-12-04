@@ -35,7 +35,18 @@ export function errorText(error: unknown): string {
   return String(error);
 }
 
-/** "1 Ticket", "3 Tickets". */
-export function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+/** "1 Ticket", "3 Tickets"; or, for a noun that doesn't just take an "s", its plural as given ("2 sandbox retries"). */
+export function plural(count: number, noun: string, nouns = `${noun}s`): string {
+  return `${count} ${count === 1 ? noun : nouns}`;
+}
+
+/** "15:45", 24-hour, or "15:45:02" with seconds: in `timeZone`, or the viewer's own when none is given. */
+export function clockTime(at: Date | string, { timeZone, seconds = false }: { readonly timeZone?: string; readonly seconds?: boolean } = {}): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    ...(timeZone !== undefined && { timeZone }),
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(seconds && { second: "2-digit" }),
+    hourCycle: "h23",
+  }).format(new Date(at));
 }

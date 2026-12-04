@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { inboxRows, openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned: after grilling, the canned spec and four
 // canned Tickets, the Implementer of "Saved settings" asks the owner a Question
@@ -35,17 +37,11 @@ function ticket(page: Page, title: string) {
   return page.getByRole("listitem").filter({ hasText: title });
 }
 
-function inboxCard(page: Page, request: string) {
-  return page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-}
 
 /** Starts an Order in the UI, grills it, approves its spec and waits until the canned Question pauses it. */
 async function orderPausedOnQuestion(page: Page, request: string): Promise<string> {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
   const orderUrl = page.url();
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
@@ -53,14 +49,16 @@ async function orderPausedOnQuestion(page: Page, request: string): Promise<strin
   await expect(page.getByLabel("Your answer")).toHaveValue("");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
   await page.goto("/inbox");
-  await inboxCard(page, request).getByRole("button", { name: "Approve" }).click();
+  await (await openInboxItem(page, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
+  await expect(inboxRows(page, request, "Spec Gate")).toHaveCount(0);
   await page.goto(orderUrl);
   await expect(ticket(page, "Saved settings").getByTestId("ticket-state")).toHaveText("NeedsInfo", { timeout: 10_000 });
   // "Main screen" finishes, which leaves only Tickets waiting on the Question: the Order pauses.
   await expect(page.getByTestId("order-phase")).toHaveText("Paused", { timeout: 10_000 });
-  await expect(page.getByTestId("questions-notice")).toContainText("The Order is paused until you answer.");
+  await expect(page.getByTestId("phase-note")).toContainText("Paused for your answers");
+  await expect(page.getByRole("region", { name: "Waiting on" })).toContainText("Answer it to resume the Run.");
   return orderUrl;
 }
 
@@ -94,15 +92,19 @@ test("a Question answered in the UI Inbox resumes the Run, unpauses the Order an
   expect(slackQuestion.text).toContain("Saved settings");
 
   await page.goto("/inbox");
-  await expect(inboxCard(page, request)).toContainText("Where should the choice be saved?");
-  await expect(inboxCard(page, request)).toContainText("Recommended: In the browser's local storage.");
-  await inboxCard(page, request).getByLabel("Your answer").fill("Local storage is fine.");
-  await inboxCard(page, request).getByRole("button", { name: "Send answer" }).click();
-  await expect(inboxCard(page, request)).toHaveCount(0);
+  const question = await openInboxItem(page, request, { kind: "Question" });
+  await expect(question).toContainText("Where should the choice be saved?");
+  await expect(question).toContainText("Recommended: In the browser's local storage.");
+  // E goes to the answer box.
+  await page.keyboard.press("e");
+  await expect(question.getByLabel("Your answer")).toBeFocused();
+  await page.keyboard.type("Local storage is fine.");
+  await question.getByRole("button", { name: "Send answer" }).click();
+  await expect(inboxRows(page, request)).toHaveCount(0);
 
   await expect.poll(async () => (await currentMessage(api, slackQuestion.ts))?.text).toContain("*Answered* via UI: Local storage is fine.");
   await page.goto(orderUrl);
-  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/, { timeout: 15_000 });
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate/, { timeout: 15_000 });
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done");
 });
 
@@ -150,7 +152,7 @@ test("a Question answered from its Slack thread resumes the Run and leaves the U
   await expect.poll(async () => (await currentMessage(api, slackQuestion.ts))?.text).toContain("*Answered* via Slack: A cookie.");
   await page.goto("/inbox");
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
-  await expect(inboxCard(page, request)).toHaveCount(0);
+  await expect(inboxRows(page, request)).toHaveCount(0);
   await page.goto(orderUrl);
-  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/, { timeout: 15_000 });
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate/, { timeout: 15_000 });
 });

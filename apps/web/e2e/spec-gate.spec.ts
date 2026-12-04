@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { inboxRows, openInboxItem, selectedItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's PM is a canned fake (two grilling rounds, then the canned spec)
 // and its Slack Surface runs on a fake Slack (FACTORY_FAKE_SLACK=1) reachable
@@ -36,10 +38,7 @@ async function slackDelivers(api: APIRequestContext, body: Record<string, unknow
 
 async function startOrderInUi(page: Page, request: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request);
   await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
 }
 
@@ -55,7 +54,7 @@ async function grillToSpecGate(page: Page) {
   await expect(conversation(page).nth(2)).toContainText("Grilling round 2");
   await page.getByLabel("Your answer").fill("1 an e2e test");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("SpecGate");
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 }
 
 /** The spec Gate's message in the Order's Slack thread, found by the Order's request. */
@@ -82,9 +81,6 @@ function buttons(message: PostedMessage | undefined) {
   return message?.blocks?.find((block) => block.type === "actions")?.elements ?? [];
 }
 
-function inboxCard(page: Page, request: string) {
-  return page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
-}
 
 test("the spec Gate approved in the UI Inbox is resolved in the Slack thread too", async ({ page, request: api }) => {
   const request = `Add a dark mode toggle ${randomUUID()}`;
@@ -92,19 +88,21 @@ test("the spec Gate approved in the UI Inbox is resolved in the Slack thread too
   await grillToSpecGate(page);
 
   // The Order detail shows the published spec and points to the Inbox.
-  await expect(page.getByText("Canned spec (Ticket #")).toBeVisible();
-  await expect(page.getByTestId("gate-notice")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Spec" })).toContainText(/Canned spec.*Spec #\d+ on the tracker/);
+  await expect(page.getByRole("region", { name: "Waiting on" })).toContainText("Approve the spec: Canned spec");
+  await expect(page.getByRole("region", { name: "Waiting on" }).getByRole("link", { name: "Open in the Inbox" })).toBeVisible();
 
   // Slack: the Gate is in the Order's thread with Approve and Reject.
   const gate = await gateMessage(api, request);
   expect(buttons(gate).map((button) => button.action_id)).toEqual(["inbox_approve", "inbox_reject"]);
 
   // UI: the Gate is in the Inbox; approve it there.
-  await page.getByRole("link", { name: "Inbox" }).click();
-  await expect(inboxCard(page, request)).toContainText("Approve the spec: Canned spec");
-  await expect(inboxCard(page, request)).toContainText("Acceptance criteria");
-  await inboxCard(page, request).getByRole("button", { name: "Approve" }).click();
-  await expect(inboxCard(page, request)).toHaveCount(0);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Inbox" }).click();
+  await expect(inboxRows(page, request)).toContainText("Approve the spec: Canned spec");
+  const item = await openInboxItem(page, request);
+  await expect(item).toContainText("Acceptance criteria");
+  await item.getByRole("button", { name: "Approve" }).click();
+  await expect(inboxRows(page, request)).toHaveCount(0);
 
   // Both Surfaces show it resolved, and the Order moved on past the Gate (Ticketing, then building its Tickets).
   await expect.poll(async () => (await currentGateMessage(api, gate.ts))?.text).toContain("*Approved* via UI.");
@@ -124,7 +122,7 @@ test("rejecting the spec Gate in Slack with a comment resolves it in the UI and 
   const gate = await gateMessage(api, request);
   const itemId = buttons(gate).find((button) => button.action_id === "inbox_reject")!.value;
   await page.goto("/inbox");
-  await expect(inboxCard(page, request)).toBeVisible();
+  await openInboxItem(page, request);
 
   // Slack: click Reject, which asks for a comment in a modal, then submit it.
   const triggerId = `trigger-${randomUUID()}`;
@@ -160,8 +158,11 @@ test("rejecting the spec Gate in Slack with a comment resolves it in the UI and 
     },
   });
 
-  // UI: the item leaves the Inbox, and the Order is back in Grilling with the comment.
-  await expect(inboxCard(page, request)).toHaveCount(0);
+  // UI: the item leaves the Inbox, a toast says Slack rejected it, and the selection moves on. The Order is back in
+  // Grilling with the comment.
+  await expect(inboxRows(page, request)).toHaveCount(0);
+  await expect(page.getByText("Resolved in Slack: Rejected")).toBeVisible();
+  await expect(selectedItem(page)).not.toContainText("Keep the old URL working.");
   await page.goto(orderUrl);
   await expect(page.getByTestId("order-phase")).toHaveText("Grilling");
   await expect(conversation(page).nth(5)).toContainText("Keep the old URL working.");

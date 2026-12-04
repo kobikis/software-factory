@@ -1,5 +1,6 @@
 import type { ForemanContext } from "./context.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
+import { VERIFIER_ROLE } from "./phase-roles.ts";
 import {
   BOOT_ENTRY,
   fixTicket,
@@ -166,7 +167,7 @@ export function createVerifying(deps: VerifyingDeps) {
       return;
     }
     const runId = await deps.startRun(order, {
-      role: "verifier",
+      role: VERIFIER_ROLE,
       prompt: verifierPrompt(order, scenarios, number, steps),
       collectsEvidence: true,
       ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),

@@ -1,9 +1,11 @@
+import type { DiffLine } from "./line-diff.ts";
 import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   BrainProposal,
+  ChangeSize,
   Check,
   Cost,
   DeliveredBranch,
@@ -41,6 +43,27 @@ export type InboxItem =
   | DeliveryRefusedItem;
 
 export type InboxItemKind = InboxItem["kind"];
+
+/** What each kind of item is called in a Surface's list or message, e.g. "Spec Gate". */
+export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
+  SpecGate: "Spec Gate",
+  Question: "Question",
+  SeamCheck: "Seam check",
+  Onboarding: "Onboarding",
+  BrainChange: "Brain change",
+  OrderCap: "Order cap",
+  MonthlyCeiling: "Monthly ceiling",
+  FailedTicket: "Failed Ticket",
+  VerifyingEscalation: "Verifying",
+  VerifierFailed: "Verifier failed",
+  CredentialRequest: "Real credentials",
+  PlanLimit: "Plan limit",
+  MergeGate: "Merge Gate",
+  AssistantAction: "Assistant action",
+  OrderSuggestion: "Order suggestion",
+  CreateRepo: "New repo",
+  DeliveryRefused: "Delivery refused",
+};
 
 /** The kinds of item the owner answers in words, rather than deciding on. */
 export type AnswerItemKind = "Question" | "SeamCheck";
@@ -153,6 +176,8 @@ export interface MergeGateItem extends InboxItemBase {
   readonly kind: "MergeGate";
   readonly orderId: string;
   readonly pullRequest: RepoPullRequest;
+  /** How big the PR is, as the RepoHost said when the Gate opened; none when it couldn't say. */
+  readonly changeSize?: ChangeSize;
   /** The Checks on the PR's latest push when the Gate opened. */
   readonly checks: readonly Check[];
   /** The last Verifying round: how many scenarios passed, and each one's evidence. */
@@ -239,6 +264,18 @@ export interface BrainChangeItem extends InboxItemBase {
   readonly proposal: ApprovableBrainProposal;
   /** The Run that proposed it, and its Role. */
   readonly proposedBy: { readonly runId: string; readonly role: string };
+  /**
+   * What approving changes, read from the Brain when the item opened: the
+   * page as it is and as it would be, line by line (a new page is all added).
+   * Items opened before the Foreman kept it have none.
+   */
+  readonly diff?: BrainChangeDiff;
+}
+
+/** A Brain change's page, before and after. `path` is a folder ("decisions/") where the page's name is given on approval. */
+export interface BrainChangeDiff {
+  readonly path: string;
+  readonly lines: readonly DiffLine[];
 }
 
 /** The Brain proposals that wait for the owner. A Dossier section never does. */
@@ -358,6 +395,14 @@ export interface InboxResolution {
   readonly backTo?: MergeGateReturn;
 }
 
+/** How many resolved items the Foreman keeps for the Surfaces to show (`resolvedInbox()`), newest first. */
+export const RECENTLY_RESOLVED_ITEMS = 20;
+
+/** The recently resolved items once `resolved` joins them: newest first, each item once, at most RECENTLY_RESOLVED_ITEMS. */
+export function withRecentlyResolved(items: readonly InboxItem[], resolved: InboxItem): InboxItem[] {
+  return [resolved, ...items.filter((item) => item.id !== resolved.id)].slice(0, RECENTLY_RESOLVED_ITEMS);
+}
+
 /** A resolution the owner made on a Surface, such as a Gate approval. */
 export type OwnerResolution = InboxResolution & { readonly from: Surface };
 
@@ -383,14 +428,6 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
 };
 
-/**
- * Whether a Surface asks for the owner's comment when they reject this kind of
- * item. A rejected spec, Onboarding or merge Gate needs one: it says what to change, and
- * the Run starts again with it. A rejected Brain change is asked for its
- * reason too, though the Foreman accepts it without one. Stopping or staying
- * paused on a cap pause, and denying real credentials, act straight away,
- * and taking over a failed Ticket takes an optional note.
- */
 /**
  * How the owner resolves each kind of item, so every Surface shows the same
  * controls: an answer in words (a Question, or the seam check), one of two
@@ -496,6 +533,68 @@ export function choiceText(item: InboxItem): string {
     : `${merge} Reject deletes the branch and onboards again with your comment.`;
 }
 
+/**
+ * Whether a Surface asks for the owner's comment when they reject this kind of
+ * item. A rejected spec, Onboarding or merge Gate needs one: it says what to change, and
+ * the Run starts again with it. A rejected Brain change is asked for its
+ * reason too, though the Foreman accepts it without one. Stopping or staying
+ * paused on a cap pause, and denying real credentials, act straight away,
+ * and taking over a failed Ticket takes an optional note.
+ */
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {
   return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange" || kind === "MergeGate";
 }
+
+/**
+ * Whether rejecting this kind of item takes the owner's comment, by whether
+ * the Foreman uses it: `required` where it says what to change (a spec,
+ * Onboarding or merge Gate, a Brain change); `optional` where it goes
+ * somewhere (a note on a Ticket taken over, the reason a Run is told its
+ * credentials were denied); `none` where nothing reads it, so a Surface asks
+ * the owner to confirm instead (rejectionConfirmation). Every Surface asks the same.
+ */
+export function rejectionComment(kind: DecisionItemKind): "required" | "optional" | "none" {
+  if (rejectionNeedsComment(kind)) return "required";
+  return kind === "FailedTicket" || kind === "CredentialRequest" ? "optional" : "none";
+}
+
+/** What a Surface asks for when the owner rejects an item that takes a comment: what should change, or the optional note. */
+export function rejectionPrompt(kind: DecisionItemKind): string {
+  if (rejectionNeedsComment(kind)) return "What should change?";
+  return kind === "FailedTicket" ? "A note for the Ticket (optional)" : "Why? (optional, the Run is told)";
+}
+
+/** What a Surface asks before a rejection that takes no comment: "Stop: Add a dark mode toggle?", confirmed by the reject label. */
+export function rejectionConfirmation(
+  item: InboxItem & { readonly kind: DecisionItemKind },
+  subject: string,
+): { readonly question: string; readonly action: string } {
+  const action = decisionLabels(item).reject;
+  return { question: `${action}: ${subject}?`, action };
+}
+
+/** Where a rejected merge Gate can send the Order, in the words every Surface shows. */
+export const MERGE_GATE_RETURN_LABELS: Readonly<Record<MergeGateReturn, string>> = {
+  Building: "Back to Building: your comment becomes Tickets",
+  Grilling: "Back to Grilling: the spec was wrong",
+};
+
+/** How each kind of item reads once the owner chose: "Approved", "Continued", … Every Surface uses the same words. */
+export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: string; readonly Rejected: string }>> = {
+  SpecGate: { Approved: "Approved", Rejected: "Rejected" },
+  Onboarding: { Approved: "Approved", Rejected: "Rejected" },
+  BrainChange: { Approved: "Approved", Rejected: "Rejected" },
+  OrderCap: { Approved: "Continued", Rejected: "Stopped" },
+  MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
+  VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
+  VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
+  CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
+  FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
+  PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
+  MergeGate: { Approved: "Merged", Rejected: "Rejected" },
+  AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
+  OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
+  CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
+  DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
+};
+

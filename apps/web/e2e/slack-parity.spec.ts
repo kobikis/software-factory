@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { openInboxItem } from "./inbox";
+import { startOrderFromDialog } from "./new-order";
 
 // The server runs the real Slack Surface and Bolt App on a fake Slack
 // (FACTORY_FAKE_SLACK=1): /api/fake-slack delivers Slack payloads and lists
@@ -43,7 +45,7 @@ test("an Order started by mentioning the factory in Slack appears on the UI boar
   const request = `Add a dark mode toggle ${randomUUID()}`;
   const { botUserId } = await fakeSlack(api);
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
   const ts = newTs();
 
   await slackSends(api, {
@@ -71,12 +73,13 @@ test("an Order started in Slack from a local folder path shows what the path res
   const path = `${process.env.SF_E2E_LOCAL_REPOS_ROOT}/turncall`;
   const { botUserId } = await fakeSlack(api);
   await page.goto("/");
-  await expect(page.getByTestId("board-status")).toHaveText("Live");
+  await expect(page.getByRole("status", { name: "Live connection" })).toHaveText("Live");
   const ts = newTs();
 
   await slackSends(api, { type: "app_mention", user: "UOWNER", text: `<@${botUserId}> ${request} repo:${path}`, channel: "CWORK", ts, event_ts: ts });
 
-  await expect(orderCard(page, request).getByTestId("target-repo")).toHaveText(`${path} → kobikis/turncall-e2e`);
+  await expect(orderCard(page, request).getByTestId("target-repo")).toHaveText("kobikis/turncall-e2e");
+  await expect(orderCard(page, request).getByTestId("target-repo")).toHaveAttribute("title", `${path} → kobikis/turncall-e2e`);
   await expect
     .poll(async () => (await fakeSlack(api)).messages.filter((message) => message.text.includes(request)))
     .toContainEqual(expect.objectContaining({ threadTs: ts, text: expect.stringContaining(`\`${path}\` → \`kobikis/turncall-e2e\``) }));
@@ -104,7 +107,7 @@ test("a brand-new Local repo's Onboarding shows in Slack as a Delivered branch, 
   expect(blocks).toContain('"text":"Done"');
 
   await page.goto("/inbox");
-  const card = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
+  const card = await openInboxItem(page, request);
   await expect(card.getByTestId("merge-command")).toHaveText("git merge factory/onboarding");
   await card.getByRole("button", { name: "Done" }).click();
 
@@ -116,9 +119,8 @@ test("the same Order is started in the UI and followed from its Slack thread", a
   await page.goto("/");
 
   // UI side: start the Order.
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill("kobikis/example-app");
-  await page.getByRole("button", { name: "Start Order" }).click();
+  await startOrderFromDialog(page, request);
+  await page.goto("/");
   await expect(orderCard(page, request)).toContainText("Grilling");
 
   // Slack side: the Order has its own thread in the factory channel.
