@@ -2,6 +2,7 @@ import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/ass
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  FileStateStore,
   defaultAssistantHeartbeat,
   defaultCodingHours,
   hostTimeZone,
@@ -23,6 +24,8 @@ import {
   InMemoryRepo,
   InMemoryRepoHost,
   InMemorySecretStore,
+  withFakeWorld,
+  type SavableFake,
 } from "@software-factory/foreman/fakes";
 import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
@@ -35,6 +38,9 @@ import {
 import { GitRepo } from "@software-factory/repo-git";
 import { GitHubRepoDocs, GitHubRepoHost } from "@software-factory/tracker-github";
 import { settingsFromEnv } from "./settings-from-env";
+import { factoryDataDirFromEnv } from "./data-dir";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
@@ -85,6 +91,8 @@ function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost:
       agentRunner: sandcastleAgentRunnerFromEnv(
         process.env,
         evidence instanceof DirectoryEvidenceStore ? evidence : undefined,
+        // Runs waiting on the owner outlive a restart; their secrets don't.
+        new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), "runner.json") }),
       ),
       repo: new GitRepo({ repoDir }),
       repoHost: new GitHubRepoHost({ repoDir }),
@@ -92,7 +100,12 @@ function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost:
   }
   const repo = new InMemoryRepo();
   return {
-    agentRunner: new CannedGrillingAgentRunner({ repo, ...(evidence instanceof InMemoryEvidenceStore && { evidenceStore: evidence }) }),
+    agentRunner: new CannedGrillingAgentRunner({
+      repo,
+      ...(evidence instanceof InMemoryEvidenceStore && { evidenceStore: evidence }),
+      // Canned Runs die with the server, so the ones started after a restart need names of their own.
+      runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
+    }),
     repo,
     repoHost: fakeRepoHost(repo),
   };
@@ -114,6 +127,7 @@ function assistant(): ProcessAssistant {
     forbiddenDirs: [
       sandcastleConfigFromEnv(process.env).reposDir,
       ...(process.env.FACTORY_BRAIN_PATH?.trim() ? [process.env.FACTORY_BRAIN_PATH.trim()] : []),
+      factoryDataDirFromEnv(process.env),
     ],
     env: process.env,
   });
@@ -152,17 +166,41 @@ function startingSettings(): SettingsChange {
   return { ...fromEnv, codingHours: { ...defaultCodingHours(), ...fromEnv.codingHours } };
 }
 
+/**
+ * The Foreman's checkpoint (ADR-0009): `foreman.json` in FACTORY_DATA_DIR,
+ * never in the Brain or a Target Repo. The ports that are still fakes (the
+ * tracker always; the repo and repo host with canned agents; the Brain without
+ * FACTORY_BRAIN_PATH) are saved with it, so a restart finds the same world.
+ * Canned agents keep theirs in `canned-foreman.json`, so a demo's Orders never
+ * turn up when the real agents start.
+ */
+function stateStore(world: Readonly<Record<string, SavableFake>>) {
+  const file = process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? "foreman.json" : "canned-foreman.json";
+  return withFakeWorld(new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), file) }), world);
+}
+
 export function getForeman(): Foreman {
-  holder.__softwareFactoryForeman ??= createForeman(
+  if (holder.__softwareFactoryForeman) return holder.__softwareFactoryForeman;
+  const fakes = createFakePorts();
+  const { agentRunner, repo, repoHost } = agentRunnerAndRepo();
+  const brainStore = getBrainStore();
+  const world: Record<string, SavableFake> = { tracker: fakes.tracker };
+  if (repo instanceof InMemoryRepo) world.repo = repo;
+  if (repoHost instanceof InMemoryRepoHost) world.repoHost = repoHost;
+  if (brainStore instanceof InMemoryBrainStore) world.brain = brainStore;
+  holder.__softwareFactoryForeman = createForeman(
     {
-      ...createFakePorts(),
-      ...agentRunnerAndRepo(),
+      ...fakes,
+      agentRunner,
+      repo,
+      repoHost,
       secretStore: secretStore(),
       ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
-      brainStore: getBrainStore(),
+      brainStore,
       evidenceStore: getEvidenceStore(),
       clock: systemClock,
       assistant: assistant(),
+      stateStore: stateStore(world),
     },
     { settings: startingSettings(), ...assistantHeartbeat() },
   );

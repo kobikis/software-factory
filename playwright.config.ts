@@ -12,6 +12,8 @@ const PORT = Number(process.env.SF_E2E_PORT ?? 3100);
 process.env.SF_E2E_BRAIN_PATH ??= join(mkdtempSync(join(tmpdir(), "sf-e2e-")), "brain");
 // Likewise the Assistant's private data, never the owner's.
 const ASSISTANT_DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-e2e-assistant-")), "assistant");
+// And the factory's checkpoint: each e2e run starts from nothing.
+const FACTORY_DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-e2e-state-")), "state");
 
 export default defineConfig({
   testDir: "apps/web/e2e",
@@ -35,6 +37,7 @@ export default defineConfig({
       FACTORY_CODING_HOURS: "off",
       // The Assistant runs in its own process, canned: no model calls.
       ASSISTANT_DATA_DIR,
+      FACTORY_DATA_DIR,
       ASSISTANT_RUNTIME: "canned",
       // Made-up mail with one urgent message, and a heartbeat every 3 seconds, so urgent news shows up during the run.
       ASSISTANT_CONNECTORS: "demo",
