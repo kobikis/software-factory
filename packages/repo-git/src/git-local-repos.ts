@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { access, mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { LocalRepoResolution, LocalRepos } from "@software-factory/foreman";
+import { LOCAL_REPO_PREFIX, type LocalRepoResolution, type LocalRepos } from "@software-factory/foreman";
 
 /** The setting that names the one folder local paths may point into. */
 const ROOT_SETTING = "FACTORY_LOCAL_REPOS_ROOT";
@@ -180,7 +180,7 @@ export class GitLocalRepos implements LocalRepos {
     const origin = await gitIn(folder, ["remote", "get-url", "origin"]);
     const github = origin.code === 0 ? githubRepoOf(origin.stdout) : undefined;
     if (github !== undefined) return { ok: true, kind: "github", targetRepo: github, folder };
-    return { ok: true, kind: "local", targetRepo: `local/${relative(realRoot, folder).split(sep).join("/")}`, folder };
+    return { ok: true, kind: "local", targetRepo: `${LOCAL_REPO_PREFIX}${relative(realRoot, folder).split(sep).join("/")}`, folder };
   }
 
   #expand(path: string): string {

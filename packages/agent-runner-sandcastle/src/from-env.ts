@@ -3,7 +3,7 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { StateStore } from "@software-factory/foreman";
+import { isLocalRepo, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
 import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
@@ -42,7 +42,7 @@ export function localClones(
   localRepoClones?: LocalRepoClones,
 ): (targetRepo: string) => Promise<string> {
   return async (targetRepo) => {
-    if (targetRepo.startsWith("local/")) {
+    if (isLocalRepo(targetRepo)) {
       if (localRepoClones === undefined) throw new Error(`${targetRepo} is a Local repo, and this runner has no clones of local repos.`);
       return localRepoClones(targetRepo);
     }

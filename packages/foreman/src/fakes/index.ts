@@ -822,7 +822,7 @@ export class InMemoryLocalRepos implements LocalRepos {
     }
     const targetRepo = this.#folders.get(folder);
     if (targetRepo === undefined) return { ok: false, error: `${typed} isn't a git repo: give the top folder of one.` };
-    return { ok: true, kind: targetRepo.startsWith("local/") ? "local" : "github", targetRepo, folder };
+    return { ok: true, kind: isLocalRepo(targetRepo) ? "local" : "github", targetRepo, folder };
   }
 
   async resolveName(targetRepo: string): Promise<LocalRepoResolution> {
