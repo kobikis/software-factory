@@ -6,6 +6,8 @@ import type { ForemanPorts } from "./ports/index.ts";
 
 export type Unsubscribe = () => void;
 
+const TARGET_REPO = /^[\w.-]+\/[\w.-]+$/;
+
 /**
  * The coordinator every Surface talks to: one command interface in, one event
  * stream out. All state and rules live behind it (ADR-0005).
@@ -13,25 +15,44 @@ export type Unsubscribe = () => void;
 export interface Foreman {
   execute(command: ForemanCommand): Promise<CommandResult>;
   subscribe(listener: (event: ForemanEvent) => void): Unsubscribe;
+  /** The Orders that exist now, oldest first, so a Surface can render before the next event. */
+  orders(): readonly OrderView[];
 }
 
 export function createForeman(ports: ForemanPorts): Foreman {
   const listeners = new Set<(event: ForemanEvent) => void>();
+  const orders = new Map<string, OrderView>();
 
-  function emit(event: ForemanEvent): void {
-    for (const listener of listeners) listener(event);
+  async function emit(event: ForemanEvent): Promise<void> {
+    await ports.eventLog.append(event);
+    for (const listener of listeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        // A broken Surface must not stop the Foreman or the other Surfaces.
+        console.error("Foreman event listener failed", error);
+      }
+    }
   }
 
   async function startOrder(command: StartOrder): Promise<CommandResult> {
+    const request = command.request.trim();
+    const targetRepo = command.targetRepo.trim();
+    if (request === "") return { ok: false, error: "An Order needs a request." };
+    if (!TARGET_REPO.test(targetRepo)) {
+      return { ok: false, error: "The Target Repo must look like owner/name." };
+    }
+
     const at = ports.clock.now().toISOString();
     const order: OrderView = {
       id: randomUUID(),
-      request: command.request,
-      targetRepo: command.targetRepo,
+      request,
+      targetRepo,
       phase: "Intake",
       createdAt: at,
     };
-    emit({ type: "OrderCreated", at, order });
+    orders.set(order.id, order);
+    await emit({ type: "OrderCreated", at, order });
     return { ok: true, orderId: order.id };
   }
 
@@ -45,6 +66,9 @@ export function createForeman(ports: ForemanPorts): Foreman {
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    orders() {
+      return [...orders.values()];
     },
   };
 }
