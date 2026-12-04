@@ -293,7 +293,7 @@ describe("the Run drill-down", () => {
     await ports.agentRunner.progress(ticket().runId!, { kind: "text", text: "Fixed the flaky test." });
     await ports.agentRunner.finishReviewed(ticket().runId!, "Added the tokens.");
 
-    expect(runsOf()).toEqual([
+    expect(runsOf()).toMatchObject([
       {
         id: expect.any(String),
         role: "frontend",

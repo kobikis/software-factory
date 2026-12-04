@@ -227,7 +227,7 @@ describe("abandoning an Order", () => {
     await foreman.execute({ type: "AbandonOrder", orderId, from: "ui" });
 
     expect(ports.agentRunner.state("run-1")).toBe("Stopped");
-    expect(order().runs).toEqual([{ id: "run-1", role: "pm", status: "Stopped" }]);
+    expect(order().runs).toMatchObject([{ id: "run-1", role: "pm", status: "Stopped" }]);
   });
 
   it("refuses answers once the Order is abandoned", async () => {

@@ -74,4 +74,14 @@ export {
   skillPackOf,
 } from "./roles.ts";
 export type { PermissionProfile, RolePack } from "./roles.ts";
+export { ACTED_CHECKS, CHECK_QUESTIONS, DEFAULT_SUPERVISOR_SETTINGS, parseScores, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
+export type * from "./supervisor-policy.ts";
+export {
+  DEFAULT_ASSESS_EVERY_MS,
+  DEFAULT_OBSERVATION_LIMITS,
+  MAX_ASSESSMENT_ERRORS,
+  REPO_INSTRUCTION_FILES,
+  SUPERVISOR_INSTRUCTIONS,
+} from "./supervisor.ts";
+export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";

@@ -9,7 +9,10 @@ export const NO_COST: Cost = {
   estimatedUsd: 0,
 };
 
-/** An Order's Cost: every one of its Runs (PM, Implementer, Reviewer, Verifier), in total and by Role. */
+/** The Role the Supervisor's Cost counts under. */
+export const SUPERVISOR_ROLE = "supervisor";
+
+/** An Order's Cost: every one of its Runs (PM, Implementer, Reviewer, Verifier) and the Supervisor's assessments of them, in total and by Role. */
 export interface OrderCost {
   readonly total: Cost;
   /** One entry per Role that has spent anything, in the order the Roles first ran. */
@@ -65,6 +68,12 @@ export function withCostRollup(order: OrderView): OrderView {
   const byRole = new Map<string, Cost>();
   const byTicket = new Map<string, Cost>();
   for (const run of order.runs) {
+    // Assessing a Run counts under the supervisor Role, toward the Order's cap but not its Ticket's Cost.
+    const supervision = run.supervision?.cost;
+    if (supervision) {
+      total = addCost(total, supervision);
+      byRole.set(SUPERVISOR_ROLE, addCost(byRole.get(SUPERVISOR_ROLE) ?? NO_COST, supervision));
+    }
     if (!run.cost) continue;
     total = addCost(total, run.cost);
     byRole.set(run.role, addCost(byRole.get(run.role) ?? NO_COST, run.cost));

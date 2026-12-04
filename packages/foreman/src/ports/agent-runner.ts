@@ -18,6 +18,29 @@ export interface AgentRunner {
   /** Stops a Run, working or waiting. A stopped Run reports nothing more. */
   stopRun(runId: string): Promise<void>;
   /**
+   * Steers a working Run (the Supervisor's one steer): headless Claude can't
+   * take input mid-turn, so the runner ends the current turn, as stopping
+   * would, and at once resumes the same agent session, as an owner's reply
+   * would, with `guidance` as the next prompt. The Run keeps working and
+   * reports as before; nothing about the interrupted turn is reported as an
+   * outcome. Refused for a Run that isn't working.
+   */
+  steerRun(runId: string, guidance: string): Promise<void>;
+  /**
+   * Ends a working Run's current turn and keeps its session waiting on the
+   * owner, as if the agent had asked: the Supervisor's Question for it is in
+   * the Inbox, and a later `resumeRun` continues the same session with the
+   * owner's answer. Refused for a Run that isn't working.
+   */
+  holdRun(runId: string): Promise<void>;
+  /**
+   * What a working Run has done so far, for the Supervisor's observation: the
+   * files it changed and its diff against the branch it started from
+   * (committed or not), and the latest test output and output tail the
+   * runner can find. Whatever the runner can't tell is left out. It changes nothing.
+   */
+  workInProgress(runId: string): Promise<WorkInProgress>;
+  /**
    * After the factory restarts: hands a Run the Foreman still counts as
    * working or waiting back to it, reporting through the new `onEvent`.
    * "working" if the agent is still at it, "waiting" if its saved session
@@ -27,6 +50,18 @@ export interface AgentRunner {
    * keeps across a restart) join its environment again for its later turns.
    */
   reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn?: ResumedTurn): Promise<ReattachedRun>;
+}
+
+/** A working Run's work so far, as the Supervisor sees it. Every field may be missing: missing means unknown. */
+export interface WorkInProgress {
+  /** Paths changed against the Run's base branch, committed or not. */
+  readonly changedFiles?: readonly string[];
+  /** The unified diff against the Run's base branch. */
+  readonly diff?: string;
+  /** The output of the latest test command the agent ran. */
+  readonly testOutput?: string;
+  /** The end of what the agent said and saw lately. */
+  readonly outputTail?: string;
 }
 
 /** What became of a Run across a restart of the factory. */

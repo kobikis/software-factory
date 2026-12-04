@@ -49,7 +49,12 @@ import type {
   TicketFilter,
   Timer,
   Tracker,
+  AssessmentReply,
+  AssessmentRequest,
+  SupervisorModel,
+  WorkInProgress,
 } from "../ports/index.ts";
+import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
@@ -713,6 +718,30 @@ export class ScriptedAgentRunner implements AgentRunner {
     const run = this.#require(runId);
     if (run.state === "Running" || run.state === "WaitingOnOwner") run.state = "Stopped";
   }
+  /** Every steer, in order: the Run's turn ended and its session went on with the guidance. */
+  readonly steers: { readonly runId: string; readonly guidance: string }[] = [];
+  async steerRun(runId: string, guidance: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Running") throw new Error(`Run ${runId} is ${run.state}, not working`);
+    this.steers.push({ runId, guidance });
+  }
+  /** Runs held for the owner by the Supervisor, in order. */
+  readonly held: string[] = [];
+  async holdRun(runId: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Running") throw new Error(`Run ${runId} is ${run.state}, not working`);
+    run.state = "WaitingOnOwner";
+    this.held.push(runId);
+  }
+  readonly #work = new Map<string, WorkInProgress>();
+  /** What the Run has done so far, as `workInProgress` reports it. */
+  setWork(runId: string, work: WorkInProgress): void {
+    this.#work.set(runId, work);
+  }
+  async workInProgress(runId: string): Promise<WorkInProgress> {
+    this.#require(runId);
+    return this.#work.get(runId) ?? {};
+  }
   /** Every Run the Foreman re-attached after a restart, in order, with the secrets its later turns get again. */
   readonly reattached: { readonly runId: string; readonly secrets?: Readonly<Record<string, string>> }[] = [];
   /**
@@ -1144,6 +1173,63 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   }
 }
 
+/** Scores where nothing is wrong: the Supervisor's model would let the Run continue. */
+export const CALM_SCORES: SupervisorScores = {
+  meaningful_progress: 0.9,
+  worker_stuck: 0.05,
+  work_off_track: 0.05,
+  instructions_drift: 0.05,
+  needs_human: 0.05,
+};
+
+/** One scripted answer of the Supervisor's model: scores, raw text (e.g. malformed), or a refusal. */
+export type ScriptedAssessment =
+  | { readonly scores: Partial<SupervisorScores>; readonly cost?: Cost }
+  | { readonly text: string; readonly cost?: Cost }
+  | { readonly refuse: string };
+
+/**
+ * The Supervisor's model as a script: it records every request and answers
+ * with the next scripted answer, or calm scores when the script is empty.
+ * Scripted scores fill the checks they leave out with calm ones.
+ */
+export class ScriptedSupervisor implements SupervisorModel {
+  readonly requests: AssessmentRequest[] = [];
+  readonly #script: ScriptedAssessment[] = [];
+  /** Queues answers, in order. */
+  script(...answers: ScriptedAssessment[]): void {
+    this.#script.push(...answers);
+  }
+  async assess(request: AssessmentRequest): Promise<AssessmentReply> {
+    this.requests.push(request);
+    const next = this.#script.shift() ?? { scores: {} };
+    if ("refuse" in next) throw new Error(next.refuse);
+    const text = "text" in next ? next.text : JSON.stringify({ ...CALM_SCORES, ...next.scores });
+    return { text, ...(next.cost !== undefined && { cost: next.cost }) };
+  }
+}
+
+/** What each canned assessment costs. */
+export const CANNED_ASSESSMENT_USD = 0.002;
+
+/**
+ * The canned demo's Supervisor: the first Implementer Run it assesses is
+ * scored as drifting off its Ticket once, so it is steered once, visibly;
+ * every other assessment is calm.
+ */
+export class CannedSupervisor implements SupervisorModel {
+  #steered: string | undefined;
+  async assess(request: AssessmentRequest): Promise<AssessmentReply> {
+    const observation = JSON.parse(request.observation) as { run?: { reviewer?: boolean } };
+    let scores: SupervisorScores = CALM_SCORES;
+    if (this.#steered === undefined && observation.run?.reviewer === false) {
+      this.#steered = request.runId;
+      scores = { ...CALM_SCORES, meaningful_progress: 0.4, work_off_track: 0.86 };
+    }
+    return { text: JSON.stringify(scores), cost: cannedCost(CANNED_ASSESSMENT_USD) };
+  }
+}
+
 export interface FakePorts extends ForemanPorts {
   readonly agentRunner: ScriptedAgentRunner;
   readonly tracker: InMemoryTracker;
@@ -1157,6 +1243,7 @@ export interface FakePorts extends ForemanPorts {
   readonly secretStore: InMemorySecretStore;
   readonly stateStore: InMemoryStateStore;
   readonly evidenceStore: InMemoryEvidenceStore;
+  readonly supervisor: ScriptedSupervisor;
 }
 
 /**
@@ -1282,6 +1369,7 @@ export function createFakePorts(
     repo?: InMemoryRepo;
     assistant?: ScriptedAssistant;
     evidenceStore?: InMemoryEvidenceStore;
+    supervisor?: ScriptedSupervisor;
   } = {},
 ): FakePorts {
   const repo = options.repo ?? new InMemoryRepo();
@@ -1298,5 +1386,6 @@ export function createFakePorts(
     secretStore: new InMemorySecretStore(),
     evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),
     stateStore: new InMemoryStateStore(),
+    supervisor: options.supervisor ?? new ScriptedSupervisor(),
   };
 }

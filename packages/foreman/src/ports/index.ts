@@ -9,6 +9,7 @@ import type { Repo } from "./repo.ts";
 import type { RepoHost } from "./repo-host.ts";
 import type { SecretStore } from "./secret-store.ts";
 import type { StateStore } from "./state-store.ts";
+import type { SupervisorModel } from "./supervisor.ts";
 import type { Tracker } from "./tracker.ts";
 
 export type * from "./agent-runner.ts";
@@ -22,6 +23,7 @@ export type * from "./repo.ts";
 export type * from "./repo-host.ts";
 export type * from "./secret-store.ts";
 export type * from "./state-store.ts";
+export type * from "./supervisor.ts";
 export type * from "./tracker.ts";
 
 /** Everything the Foreman talks to outside itself. Each has an in-memory fake. */
@@ -49,4 +51,6 @@ export interface ForemanPorts {
   readonly evidenceStore: EvidenceStore;
   /** The factory's checkpoint of what it can't rebuild from the tracker, the Brain and git (ADR-0009). */
   readonly stateStore: StateStore;
+  /** The Supervisor's decision model, which scores working Ticket and Verifier Runs. */
+  readonly supervisor: SupervisorModel;
 }

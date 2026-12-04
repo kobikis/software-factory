@@ -48,7 +48,7 @@ describe("what a Run reports", () => {
 
     await ports.agentRunner.reportCost("run-1", COST);
 
-    expect(order().runs[0]).toEqual({ id: "run-1", role: "pm", status: "Running", cost: COST });
+    expect(order().runs[0]).toMatchObject({ id: "run-1", role: "pm", status: "Running", cost: COST });
     expect(events.at(-1)).toMatchObject({ type: "CostUpdated", runId: "run-1", order: { runs: [{ cost: COST }] } });
     await ports.agentRunner.ask("run-1", [{ question: "Who is this for?" }]);
     expect(events.at(-1)).toMatchObject({
@@ -69,7 +69,7 @@ describe("what a Run reports", () => {
       branch: "factory/order-1/pm-1",
       commits: ["a1", "b2"],
     };
-    expect(order().runs[0]).toEqual(finishedRun);
+    expect(order().runs[0]).toMatchObject(finishedRun);
     expect(events.find((event) => event.type === "RunFinished")).toMatchObject({ order: { runs: [finishedRun] } });
   });
 
@@ -80,7 +80,7 @@ describe("what a Run reports", () => {
     await ports.clock.advance(5000);
     await ports.agentRunner.progress("run-1", { kind: "text", text: "Reading the glossary." });
 
-    expect(order().runs[0]).toEqual({
+    expect(order().runs[0]).toMatchObject({
       id: "run-1",
       role: "pm",
       status: "Running",

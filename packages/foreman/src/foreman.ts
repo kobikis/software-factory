@@ -19,7 +19,8 @@ import { createBrainChanges, guardClosedDossiers, isRepoLesson } from "./brain-c
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import { HOLDOUT_REQUEST } from "./holdout.ts";
+import { HOLDOUT_REQUEST, readHoldoutPage } from "./holdout.ts";
+import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
   type DecisionItemKind,
@@ -76,6 +77,7 @@ import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./sea
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
+import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
 import { errorText } from "./text.ts";
 
 export type Unsubscribe = () => void;
@@ -229,6 +231,8 @@ export interface ForemanOptions {
   readonly maxReviewRounds?: number;
   /** When the Assistant checks the owner's connectors and sends the weekday digest. No heartbeat when not given. */
   readonly assistantHeartbeat?: AssistantHeartbeatSchedule;
+  /** How often the Supervisor assesses a working Run, and its observation limits. Whether it does is in Settings. */
+  readonly supervisor?: SupervisorOptions;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -376,6 +380,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const rolledUp = withCostRollup(order);
     orders.set(order.id, rolledUp);
     watchdog.sync(rolledUp.runs);
+    supervision.sync(rolledUp.runs);
     return rolledUp;
   }
 
@@ -421,7 +426,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running" }] });
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now() }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -543,6 +548,43 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     closeInboxItem,
     failRun,
   });
+
+  /** The Supervisor watches working Ticket and Verifier Runs and steers, stops or asks about them by the policy in Settings. */
+  const supervision = createSupervision(
+    {
+      ...context,
+      ports,
+      orderOfRun: (runId) => orders.get(runOrders.get(runId) ?? ""),
+      settings: () => budget.settings(),
+      serially,
+      ticket: (order, ticketId) => trackerOf(order).getTicket(ticketId),
+      hidden: hiddenFromSupervisor,
+      failRun: (runId, reason) => failRun(runId, reason),
+      askOwner: (order, run, ticketId, asked) => askOwner(order, run, ticketId, asked),
+      onCost: (order, runId, added) => budget.onSupervisorCost(order, runId, added),
+    },
+    options.supervisor,
+  );
+
+  /** What the Supervisor must never see of the Order: its Holdout Scenarios, its repo's Holdout Suite and its Runs' secret values. */
+  async function hiddenFromSupervisor(order: OrderView): Promise<Hidden> {
+    const read = async (path: string) => {
+      try {
+        return await brain.read(path);
+      } catch {
+        return undefined;
+      }
+    };
+    const own = order.holdout === undefined ? [] : readHoldoutPage((await read(order.holdout.path)) ?? "");
+    const suite = readHoldoutSuite(await read(holdoutSuitePath(order.targetRepo)));
+    let secrets: readonly string[] = [];
+    try {
+      secrets = Object.values(await runSecrets.devValues(order));
+    } catch (error) {
+      console.error(`The Supervisor could not read the secret values to withhold for Order ${order.id}`, error);
+    }
+    return { scenarios: [...own, ...suite], secrets };
+  }
 
   /**
    * Starts the Order's Dossier in the Brain with the verbatim grilling
