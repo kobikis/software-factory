@@ -5,14 +5,14 @@ export const dynamic = "force-dynamic";
 // Test-only: exists when the server runs with FACTORY_FAKE_SLACK=1, so
 // end-to-end tests can act and look on the Slack side as Slack would.
 
-/** What the Slack Surface has posted, and the fake bot's user id. */
+/** What the Slack Surface has posted and the modals it opened, and the fake bot's user id. */
 export function GET(): Response {
   const slack = getFakeSlack();
   if (!slack) return new Response(null, { status: 404 });
-  return Response.json({ botUserId: slack.botUserId, messages: slack.messages() });
+  return Response.json({ botUserId: slack.botUserId, messages: slack.messages(), modals: slack.modals() });
 }
 
-/** Delivers one Slack payload (an event envelope) to the Slack Surface. */
+/** Delivers one Slack payload (an event envelope, a button click or a modal submission) to the Slack Surface. */
 export async function POST(request: Request): Promise<Response> {
   const slack = getFakeSlack();
   if (!slack) return new Response(null, { status: 404 });

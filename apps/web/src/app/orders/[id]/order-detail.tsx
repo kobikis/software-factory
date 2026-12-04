@@ -1,6 +1,7 @@
 "use client";
 
 import type { ConversationMessage, OrderView, Surface } from "@software-factory/foreman";
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
@@ -37,8 +38,24 @@ export function OrderDetail({ orderId }: { orderId: string }) {
           ))}
         </ol>
       )}
+      {order.spec && (
+        <>
+          <h2>Spec</h2>
+          <details open={order.phase === "SpecGate"}>
+            <summary>
+              {order.spec.title} (Ticket #{order.spec.ticketId})
+            </summary>
+            <pre className="spec">{order.spec.body}</pre>
+          </details>
+        </>
+      )}
+      {order.phase === "SpecGate" && (
+        <p data-testid="gate-notice">
+          The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.
+        </p>
+      )}
       {open && order.awaitingAnswer && <AnswerForm orderId={order.id} />}
-      {open && !order.awaitingAnswer && <p className="status">{working(order)}</p>}
+      {open && !order.awaitingAnswer && order.phase !== "SpecGate" && <p className="status">{working(order)}</p>}
       {open && <AbandonButton orderId={order.id} />}
     </article>
   );

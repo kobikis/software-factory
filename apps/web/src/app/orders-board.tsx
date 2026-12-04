@@ -5,12 +5,15 @@ import { useForemanOrders } from "./use-foreman-orders";
 
 /** Renders the Orders the Foreman reports, newest first, each linking to its detail. */
 export function OrdersBoard() {
-  const { orders, status } = useForemanOrders();
+  const { orders, inbox, status } = useForemanOrders();
 
   return (
     <section aria-labelledby="orders-heading">
       <header>
         <h2 id="orders-heading">Orders</h2>
+        <Link href="/inbox" data-testid="inbox-link">
+          Inbox ({inbox.length})
+        </Link>
         <span className="status" data-testid="board-status">
           {status}
         </span>
