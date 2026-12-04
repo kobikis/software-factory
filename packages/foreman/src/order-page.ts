@@ -1,5 +1,6 @@
 import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
-import type { OrderView, RunView, TicketView } from "./orders.ts";
+import { ORDER_PHASE_LABELS } from "./order-summary.ts";
+import type { OrderPhase, OrderView, RunView, TicketView } from "./orders.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
 
 /**
@@ -31,21 +32,24 @@ export interface PhaseStep {
   readonly note?: string;
 }
 
-type StepLabel = "Intake" | "Onboarding" | "Grilling" | "Spec Gate" | "Building" | "Verifying" | "Merge Gate" | "Done";
+/** A step: the phase it is named for (ORDER_PHASE_LABELS names it), or the end. */
+type Step = "Intake" | "Onboarding" | "Grilling" | "SpecGate" | "Building" | "Verifying" | "MergeGate" | "Done";
 
-const STEP_OF_PHASE: Readonly<Record<Exclude<OrderView["phase"], "Abandoned">, StepLabel>> = {
+const STEP_OF_PHASE: Readonly<Record<Exclude<OrderPhase, "Abandoned">, Step>> = {
   Intake: "Intake",
   Onboarding: "Onboarding",
   Grilling: "Grilling",
-  SpecGate: "Spec Gate",
+  SpecGate: "SpecGate",
   Ticketing: "Building",
   Building: "Building",
   Paused: "Building",
   Verifying: "Verifying",
-  MergeGate: "Merge Gate",
+  MergeGate: "MergeGate",
   Retro: "Done",
   Closed: "Done",
 };
+
+const stepLabel = (step: Step): string => (step === "Done" ? "Done" : ORDER_PHASE_LABELS[step]);
 
 /**
  * The Order's phases as steps, for its page's stepper: Intake, Onboarding
@@ -57,16 +61,17 @@ const STEP_OF_PHASE: Readonly<Record<Exclude<OrderView["phase"], "Abandoned">, S
  */
 export function orderPhaseSteps(order: OrderView, newRuns?: { readonly state: string; readonly text: string }): PhaseStep[] {
   const onboarded = order.phase === "Onboarding" || order.runs.some((run) => run.role === ONBOARDING_ROLE && run.ticketId === undefined);
-  const labels: StepLabel[] = ["Intake", ...(onboarded ? (["Onboarding"] as const) : []), "Grilling", "Spec Gate", "Building", "Verifying", "Merge Gate", "Done"];
+  const steps: Step[] = ["Intake", ...(onboarded ? (["Onboarding"] as const) : []), "Grilling", "SpecGate", "Building", "Verifying", "MergeGate", "Done"];
   if (order.phase === "Abandoned") {
-    const reached = labels.indexOf(furthestStep(order));
+    const reached = steps.indexOf(furthestStep(order));
     return [
-      ...labels.slice(0, -1).map((label, index): PhaseStep => ({ label, state: index < reached ? "done" : "skipped" })),
-      { label: "Abandoned", state: "current" },
+      ...steps.slice(0, -1).map((step, index): PhaseStep => ({ label: stepLabel(step), state: index < reached ? "done" : "skipped" })),
+      { label: ORDER_PHASE_LABELS.Abandoned, state: "current" },
     ];
   }
-  const current = labels.indexOf(STEP_OF_PHASE[order.phase]);
-  return labels.map((label, index): PhaseStep => {
+  const current = steps.indexOf(STEP_OF_PHASE[order.phase]);
+  return steps.map((step, index): PhaseStep => {
+    const label = stepLabel(step);
     if (order.phase === "Closed" || index < current) return { label, state: "done" };
     if (index > current) return { label, state: "waiting" };
     const note = holdNote(order, newRuns);
@@ -75,11 +80,11 @@ export function orderPhaseSteps(order: OrderView, newRuns?: { readonly state: st
 }
 
 /** How far an abandoned Order got, from what it left behind. */
-function furthestStep(order: OrderView): StepLabel {
-  if (order.mergeGate) return "Merge Gate";
+function furthestStep(order: OrderView): Step {
+  if (order.mergeGate) return "MergeGate";
   if (order.runs.some((run) => run.role === VERIFIER_ROLE)) return "Verifying";
   if (order.tickets.length > 0) return "Building";
-  if (order.spec) return "Spec Gate";
+  if (order.spec) return "SpecGate";
   if (order.runs.some((run) => run.role !== ONBOARDING_ROLE) || order.conversation.some((message) => message.round)) return "Grilling";
   if (order.runs.length > 0) return "Onboarding";
   return "Intake";

@@ -169,15 +169,6 @@ button.danger {
   gap: 8px;
 }
 
-.hold-badge {
-  font-weight: 600;
-  color: var(--failed);
-}
-
-.cost-totals {
-  margin-bottom: 24px;
-}
-
 table {
   border-collapse: collapse;
   width: 100%;

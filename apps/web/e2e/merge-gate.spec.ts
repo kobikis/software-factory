@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { startOrderFromDialog } from "./new-order";
 
 // The server's agents are canned: the PM grills for two rounds and ends with
 // three Holdout Scenarios, writes the canned spec and cuts four canned Tickets
@@ -10,10 +11,7 @@ import { randomUUID } from "node:crypto";
 /** Takes a new Order on its own repo through grilling, the spec Gate and Building to its merge Gate. */
 async function orderAtMergeGate(page: Page, inbox: Page, request: string, targetRepo: string) {
   await page.goto("/");
-  await page.getByLabel("Request").fill(request);
-  await page.getByLabel("Target Repo").fill(targetRepo);
-  await page.getByRole("button", { name: "Start Order" }).click();
-  await page.getByRole("link", { name: request }).click();
+  await startOrderFromDialog(page, request, targetRepo);
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
   await page.getByRole("button", { name: "Send answer" }).click();
   await expect(page.getByLabel("Your answer")).toHaveValue("");
