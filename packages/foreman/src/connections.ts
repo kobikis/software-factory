@@ -57,6 +57,10 @@ export interface AssistantModelConnectionDetails {
   readonly runtime?: AssistantRuntime;
   /** Which credentials of its own the Assistant has: a Claude token, a Console API key, or none. */
   readonly credentials?: "claude-token" | "api-key";
+  /** ISO-8601 time the owner last checked its Claude token with Claude (never by itself: a check costs a little). */
+  readonly tokenCheckedAt?: string;
+  /** Whether Claude took the token at that check. */
+  readonly tokenWorks?: boolean;
 }
 
 export interface ConnectionDetailsByName {
@@ -108,6 +112,9 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
   "assistant-model": {
     runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.join(" or ")}`),
     credentials: (value) => (value === "claude-token" || value === "api-key" ? undefined : "is claude-token or api-key"),
+    tokenCheckedAt: (value) =>
+      typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && !Number.isNaN(Date.parse(value)) ? undefined : "is an ISO-8601 time",
+    tokenWorks: flag,
   },
 };
 

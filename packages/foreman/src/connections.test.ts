@@ -118,6 +118,23 @@ describe("Connections", () => {
     expect(events).toEqual([]);
   });
 
+  it("keeps when the Assistant's Claude token was last checked, and whether it worked; a check is a time", async () => {
+    const { foreman } = await factory();
+    const details = { runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } as const;
+
+    const accepted = await foreman.execute({ type: "SetConnectionState", name: "assistant-model", state: "connected", details });
+    const refused = await foreman.execute({
+      type: "SetConnectionState",
+      name: "assistant-model",
+      state: "connected",
+      details: { ...details, tokenCheckedAt: "yesterday" },
+    });
+
+    expect(accepted).toEqual({ ok: true });
+    expect(foreman.connections()[2]).toMatchObject({ details });
+    expect(refused).toEqual({ ok: false, error: "The Assistant's model's tokenCheckedAt is an ISO-8601 time." });
+  });
+
   it("keeps connection state out of the checkpoint: the server works it out again at each start", async () => {
     const { foreman, ports } = await factory();
     await foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected", details: { workspace: "Acme" } });

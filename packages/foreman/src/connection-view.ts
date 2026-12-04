@@ -1,4 +1,5 @@
 import type { ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
+import { clockTime } from "./text.ts";
 
 /**
  * How the Surfaces name and describe connections: the Connections page's
@@ -38,8 +39,11 @@ export interface ConnectionDetailRow {
   readonly value: string;
 }
 
-/** A connection's non-secret details as label and value rows, in the order a card lists them. */
-export function connectionDetailRows(connection: ConnectionView): readonly ConnectionDetailRow[] {
+/**
+ * A connection's non-secret details as label and value rows, in the order a
+ * card lists them. Times are in `timeZone`, or the viewer's own.
+ */
+export function connectionDetailRows(connection: ConnectionView, { timeZone }: { readonly timeZone?: string } = {}): readonly ConnectionDetailRow[] {
   const rows: ConnectionDetailRow[] = [];
   const add = (label: string, value: string | undefined) => {
     if (value !== undefined) rows.push({ label, value });
@@ -61,18 +65,38 @@ export function connectionDetailRows(connection: ConnectionView): readonly Conne
       break;
     }
     case "assistant-model": {
-      const { runtime, credentials } = connection.details;
+      const { runtime, credentials, tokenCheckedAt, tokenWorks } = connection.details;
       add("Runtime", runtime === undefined ? undefined : runtime === "agent-sdk" ? "Claude on the Agent SDK" : "Canned answers (no model)");
-      if (runtime === "agent-sdk" || credentials !== undefined) {
+      if (runtime !== undefined || credentials !== undefined) {
         add(
           "Credentials",
-          credentials === "claude-token" ? "Its own Claude token" : credentials === "api-key" ? "Its own Console API key" : "None of its own: real Tasks fail",
+          credentials === "claude-token"
+            ? "Its own Claude token"
+            : credentials === "api-key"
+              ? "Its own Console API key"
+              : runtime === "agent-sdk"
+                ? "None of its own: real Tasks fail"
+                : "None (canned answers need none)",
+        );
+      }
+      if (credentials === "claude-token") {
+        add(
+          "Token check",
+          tokenCheckedAt === undefined
+            ? "Not checked since the factory started"
+            : `${tokenWorks ? "Worked" : "Refused"} on ${dayAndTime(tokenCheckedAt, timeZone)}`,
         );
       }
       break;
     }
   }
   return rows;
+}
+
+/** "4 Dec at 09:30", in `timeZone` or the viewer's own. */
+function dayAndTime(at: string, timeZone: string | undefined): string {
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", ...(timeZone !== undefined && { timeZone }) }).format(new Date(at));
+  return `${day} at ${clockTime(at, timeZone === undefined ? {} : { timeZone })}`;
 }
 
 /** The connection in one line, e.g. "Slack: Connected as @factory in Acme, posting in #factory". */

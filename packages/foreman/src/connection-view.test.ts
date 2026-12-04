@@ -34,6 +34,36 @@ describe("connection views", () => {
       { label: "Runtime", value: "Claude on the Agent SDK" },
       { label: "Credentials", value: "None of its own: real Tasks fail" },
     ]);
+    expect(connectionDetailRows({ name: "assistant-model", state: "not-connected", details: { runtime: "canned" } })).toEqual([
+      { label: "Runtime", value: "Canned answers (no model)" },
+      { label: "Credentials", value: "None (canned answers need none)" },
+    ]);
+    expect(
+      connectionDetailRows(
+        {
+          name: "assistant-model",
+          state: "connected",
+          details: { runtime: "canned", credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: false },
+        },
+        { timeZone: "UTC" },
+      ),
+    ).toEqual([
+      { label: "Runtime", value: "Canned answers (no model)" },
+      { label: "Credentials", value: "Its own Claude token" },
+      { label: "Token check", value: "Refused on 4 Dec at 09:30" },
+    ]);
+    expect(
+      connectionDetailRows(
+        { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } },
+        { timeZone: "UTC" },
+      ).at(-1),
+    ).toEqual({ label: "Token check", value: "Not checked since the factory started" });
+    expect(
+      connectionDetailRows(
+        { name: "assistant-model", state: "connected", details: { credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } },
+        { timeZone: "Asia/Jerusalem" },
+      ).at(-1),
+    ).toEqual({ label: "Token check", value: "Worked on 4 Dec at 11:30" });
     expect(connectionDetailRows({ name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" } })).toEqual([
       { label: "Workspace", value: "The fake Slack the end-to-end tests use" },
       { label: "Channel", value: "CFACTORY" },
