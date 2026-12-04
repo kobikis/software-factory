@@ -11,9 +11,10 @@ import {
   type HoldoutScenario,
 } from "./holdout.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
-import type { InboxItem, InboxResolution, VerifyingEscalationItem } from "./inbox.ts";
+import type { InboxItem, InboxResolution, VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
 import type { Surface } from "./orders.ts";
-import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView } from "./orders.ts";
+import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
+import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
 import type { ForemanPorts, RunRequest } from "./ports/index.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
@@ -34,7 +35,11 @@ export interface VerifyingDeps {
   ): Promise<string | undefined>;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
-  openInboxItem(fields: Omit<VerifyingEscalationItem, "id" | "openedAt">): Promise<void>;
+  openInboxItem(fields: Omit<VerifyingEscalationItem, "id" | "openedAt"> | Omit<VerifierFailedItem, "id" | "openedAt">): Promise<void>;
+  /** Runs the task once the Order may start Runs (not while it is held). */
+  startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
+  /** Runs the task after every command and Run event before it, like them, one at a time. */
+  serially(task: () => Promise<void>): Promise<void>;
   closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Stops the Order for good, with its Runs. */
   abandon(order: OrderView, from: Surface): Promise<void>;
@@ -98,7 +103,7 @@ export function createVerifying(deps: VerifyingDeps) {
     }
   }
 
-  /** Every Ticket is done: a Verifier Run checks every Holdout Scenario against the Integration Branch. */
+  /** Every Ticket is done: a new Verifying round checks every Holdout Scenario against the Integration Branch. */
   async function startRound(orderId: string): Promise<void> {
     const order = deps.current(orderId);
     const scenarios = await scenariosOf(order);
@@ -109,22 +114,90 @@ export function createVerifying(deps: VerifyingDeps) {
       });
       return;
     }
-    const holdout = order.holdout!;
-    const number = holdout.rounds.length + 1;
+    const number = order.holdout!.rounds.length + 1;
+    withHoldout(order, { rounds: [...order.holdout!.rounds, { number }] });
+    await attempt(orderId, number);
+  }
+
+  /** Starts a Verifier Run for the round, which checks every Holdout Scenario. */
+  async function attempt(orderId: string, number: number): Promise<void> {
+    const order = deps.current(orderId);
+    const scenarios = await scenariosOf(order);
+    const round = roundOf(order, number);
     const runId = await deps.startRun(order, {
       role: "verifier",
       prompt: verifierPrompt(order, scenarios, number),
       ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
     });
     if (runId === undefined) {
-      await deps.post(deps.current(orderId), { author: "Factory", text: "Couldn't start the Verifier." });
+      await attemptFailed(orderId, number, "Couldn't start the Verifier.", { retry: true });
       return;
     }
-    const started = withHoldout(deps.current(orderId), { rounds: [...holdout.rounds, { number, runId }] });
+    const started = withRound(deps.current(orderId), number, { runId });
+    const attemptNumber = (round.failures ?? 0) + 1;
     await deps.post(started, {
       author: "Factory",
-      text: `Verifying round ${number}: the Verifier checks ${scenarios.length} Holdout Scenarios.`,
+      text: `Verifying round ${number}${attemptNumber > 1 ? ` (attempt ${attemptNumber} of ${MAX_ATTEMPTS})` : ""}: the Verifier checks ${scenarios.length} Holdout Scenarios.`,
     });
+  }
+
+  /**
+   * The round's attempt failed: its Verifier Run failed or stalled, or its
+   * verdict couldn't be used. The round is tried again after a backoff, up to
+   * MAX_ATTEMPTS attempts; then, or at once when a retry can't help, the Order
+   * waits for the owner in the Inbox. It never just stays in Verifying.
+   */
+  async function attemptFailed(
+    orderId: string,
+    number: number,
+    what: string,
+    { retry }: { readonly retry: boolean },
+  ): Promise<void> {
+    const order = deps.current(orderId);
+    const failures = (roundOf(order, number).failures ?? 0) + 1;
+    if (retry && failures < MAX_ATTEMPTS) {
+      const backoff = retryBackoffMs(failures);
+      const retryAt = new Date(ports.clock.now().getTime() + backoff).toISOString();
+      const waiting = withRound(order, number, { failures, retryAt });
+      await deps.post(waiting, {
+        author: "Factory",
+        text: `${what} Retrying Verifying round ${number} in ${duration(backoff)} (attempt ${failures + 1} of ${MAX_ATTEMPTS}).`,
+      });
+      ports.clock.setTimer(backoff, () => deps.serially(() => retryRound(orderId, number)));
+      return;
+    }
+    const stuck = withRound(order, number, { failures });
+    await deps.openInboxItem({
+      kind: "VerifierFailed",
+      orderId,
+      title: `Retry or stop Verifying round ${number}: ${stuck.request}`,
+      round: number,
+      attempts: failures,
+      reason: what,
+    });
+    await deps.post(deps.current(orderId), {
+      author: "Factory",
+      text: `${what} ${retry ? `Verifying round ${number} failed ${plural(failures, "time")}, so the` : "The"} Order waits for you in the Inbox.`,
+    });
+  }
+
+  /** The round's backoff is over: its next attempt starts, unless the Order moved on meanwhile. */
+  async function retryRound(orderId: string, number: number): Promise<void> {
+    const order = deps.current(orderId);
+    const round = order.holdout?.rounds.find((candidate) => candidate.number === number);
+    if (order.phase !== "Verifying" || round?.retryAt === undefined) return;
+    const { retryAt: _, ...rest } = round;
+    const ready = deps.save({
+      ...order,
+      holdout: { ...order.holdout!, rounds: order.holdout!.rounds.map((candidate) => (candidate.number === number ? rest : candidate)) },
+    });
+    await deps.startWhenAllowed(ready, () => attempt(orderId, number));
+  }
+
+  /** A Verifier Run failed or stalled. `retry: false` sends the Order straight to the owner. */
+  async function runFailed(orderId: string, runId: string, reason: string, options: { readonly retry?: boolean } = {}): Promise<void> {
+    const round = deps.current(orderId).holdout!.rounds.find((candidate) => candidate.runId === runId)!;
+    await attemptFailed(orderId, round.number, `The VERIFIER Run failed: ${reason}`, { retry: options.retry !== false });
   }
 
   /** True if the Run is a Verifier Run of the Order. */
@@ -143,7 +216,7 @@ export function createVerifying(deps: VerifyingDeps) {
     const scenarios = await scenariosOf(order);
     const verdict = parseVerdict(summary, scenarios);
     if ("error" in verdict) {
-      await deps.post(order, { author: "Factory", text: `Couldn't read the Verifier's verdict: ${verdict.error}` });
+      await attemptFailed(orderId, round.number, `Couldn't read the Verifier's verdict: ${verdict.error}`, { retry: true });
       return;
     }
     const failed = verdict.verdicts.filter((candidate) => !candidate.passed);
@@ -166,7 +239,7 @@ export function createVerifying(deps: VerifyingDeps) {
         });
       }
     } catch (error) {
-      await deps.post(order, { author: "Factory", text: `Couldn't file the fix Tickets: ${errorText(error)}` });
+      await attemptFailed(orderId, round.number, `Couldn't file the fix Tickets: ${errorText(error)}`, { retry: true });
       return;
     }
     const results = verdict.verdicts.map(({ scenarioId, passed, evidence }): ScenarioResult => {
@@ -230,11 +303,42 @@ export function createVerifying(deps: VerifyingDeps) {
     return { ok: true, orderId: item.orderId };
   }
 
+  /**
+   * The owner decided on a Verifier that failed every attempt: Retry starts the
+   * round again with a fresh round of attempts; Stop abandons the Order.
+   */
+  async function resolveVerifierFailed(item: VerifierFailedItem, command: ResolveInboxItem): Promise<CommandResult> {
+    if (command.decision === "reject") {
+      await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from });
+      await deps.abandon(deps.current(item.orderId), command.from);
+      return { ok: true, orderId: item.orderId };
+    }
+    await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
+    const order = deps.current(item.orderId);
+    const { failures: _, retryAt: __, ...fresh } = roundOf(order, item.round);
+    const again = deps.save({
+      ...order,
+      holdout: { ...order.holdout!, rounds: order.holdout!.rounds.map((round) => (round.number === item.round ? fresh : round)) },
+    });
+    await deps.startWhenAllowed(again, () => attempt(item.orderId, item.round));
+    return { ok: true, orderId: item.orderId };
+  }
+
+  function roundOf(order: OrderView, number: number): VerifyingRound {
+    return order.holdout!.rounds.find((round) => round.number === number)!;
+  }
+
+  function withRound(order: OrderView, number: number, change: Partial<VerifyingRound>): OrderView {
+    return withHoldout(order, {
+      rounds: order.holdout!.rounds.map((round) => (round.number === number ? { ...round, ...change } : round)),
+    });
+  }
+
   function withHoldout(order: OrderView, change: Partial<HoldoutView>): OrderView {
     return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
   }
 
-  return { keepScenarios, startRound, verifies, finishRound, resolveEscalation };
+  return { keepScenarios, startRound, verifies, finishRound, runFailed, resolveEscalation, resolveVerifierFailed };
 }
 
 export type Verifying = ReturnType<typeof createVerifying>;

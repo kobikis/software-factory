@@ -76,11 +76,19 @@ export interface HoldoutView {
   readonly rounds: readonly VerifyingRound[];
 }
 
-/** One Verifier Run over every Holdout Scenario. */
+/**
+ * One Verifier check of every Holdout Scenario. A Verifier Run that fails, or
+ * whose verdict can't be used, is retried with a new Run for the same round.
+ */
 export interface VerifyingRound {
   /** 1 for the Order's first round, then 2, 3, … */
   readonly number: number;
-  readonly runId: string;
+  /** The round's latest Verifier Run, once one started. */
+  readonly runId?: string;
+  /** How many of the round's attempts failed. */
+  readonly failures?: number;
+  /** ISO-8601: when the round's next attempt starts, while it waits out a backoff. */
+  readonly retryAt?: string;
   /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
   readonly results?: readonly ScenarioResult[];
 }

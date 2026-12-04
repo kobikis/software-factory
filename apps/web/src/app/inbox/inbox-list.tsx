@@ -12,6 +12,7 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   SpecGate: "Spec Gate",
   Question: "Question",
   VerifyingEscalation: "Verifying",
+  VerifierFailed: "Verifier failed",
   Onboarding: "Onboarding",
   CredentialRequest: "Real credentials",
   BrainChange: "Brain change",
@@ -111,6 +112,13 @@ function Detail({ item }: { item: InboxItem }) {
         <p>
           {item.passed} of {item.scenarioCount} Holdout Scenarios passed in the last round. Its fix Tickets are filed but
           not built. Try again builds them and verifies once more; Stop abandons the Order.
+        </p>
+      );
+    case "VerifierFailed":
+      return (
+        <p>
+          The Verifier couldn&apos;t judge Verifying round {item.round} ({item.attempts} failed attempts): {item.reason}{" "}
+          Retry starts the round again; Stop abandons the Order.
         </p>
       );
     case "FailedTicket":

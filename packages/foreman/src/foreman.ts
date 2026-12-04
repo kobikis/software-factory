@@ -481,6 +481,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     openInboxItem,
     closeInboxItem,
     abandon: (order, from) => abandon(order, from),
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    serially,
   });
 
   /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
@@ -673,6 +675,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "RunFailed", at: now(), order: failed, runId, reason });
     const run = failed.runs.find((candidate) => candidate.id === runId)!;
     const ticket = failed.tickets.find((candidate) => candidate.id === run.ticketId);
+    if (!ticket && holdout.verifies(failed, runId)) {
+      await holdout.runFailed(order.id, runId, reason, options);
+      return;
+    }
     if (!ticket) {
       await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
       return;
@@ -1078,6 +1084,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
     if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
+    if (item.kind === "VerifierFailed") return holdout.resolveVerifierFailed(item, command);
     if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
     // A Brain change's rejection may come without a comment.
     if (item.kind === "BrainChange") return resolveBrainChange(item, command);

@@ -20,6 +20,7 @@ export type InboxItem =
   | MonthlyCeilingItem
   | FailedTicketItem
   | VerifyingEscalationItem
+  | VerifierFailedItem
   | CredentialRequestItem;
 
 export type InboxItemKind = InboxItem["kind"];
@@ -79,6 +80,24 @@ export interface VerifyingEscalationItem extends InboxItemBase {
   /** How many Holdout Scenarios passed in the last round, of `scenarioCount`. */
   readonly passed: number;
   readonly scenarioCount: number;
+}
+
+/**
+ * The Verifier couldn't give a usable verdict on a Verifying round: its Run
+ * failed or stalled, or its verdict couldn't be read, every attempt; or the
+ * Target Repo's Run Recipe doesn't say how to boot the app. The Order stays in
+ * Verifying until the owner decides. Approving (Retry) starts the round again
+ * with a fresh round of attempts; rejecting (Stop) abandons the Order.
+ */
+export interface VerifierFailedItem extends InboxItemBase {
+  readonly kind: "VerifierFailed";
+  readonly orderId: string;
+  /** The Verifying round's number. */
+  readonly round: number;
+  /** How many attempts failed. */
+  readonly attempts: number;
+  /** Why the last attempt failed. */
+  readonly reason: string;
 }
 
 /**
@@ -193,6 +212,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   OrderCap: { approve: "Continue", reject: "Stop" },
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
   VerifyingEscalation: { approve: "Try again", reject: "Stop" },
+  VerifierFailed: { approve: "Retry", reject: "Stop" },
   CredentialRequest: { approve: "Approve", reject: "Deny" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
 };

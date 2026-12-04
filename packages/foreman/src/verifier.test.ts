@@ -1,0 +1,178 @@
+import { describe, expect, it } from "vitest";
+import { createForeman, type ForemanEvent } from "./index.ts";
+import { createFakePorts } from "./fakes/index.ts";
+
+const MINUTE = 60_000;
+const SECOND = 1000;
+
+const SCENARIOS = [
+  "A visitor who switches to dark mode on the settings page still sees dark mode after reloading the browser tab.",
+  "A visitor whose operating system prefers dark colours sees the dark theme on their very first visit.",
+  "Switching themes never moves the page content around or loses text typed into an open form.",
+];
+
+const TWO_TICKETS = [
+  { key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], blockedBy: [] },
+  { key: "T2", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: ["T1"] },
+];
+
+/** An Order whose two Tickets are built, so its first Verifier Run has just started. */
+async function verifyingOrder() {
+  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  const foreman = createForeman(ports);
+  const events: ForemanEvent[] = [];
+  foreman.subscribe((event) => events.push(event));
+  const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
+  if (!started.ok) throw new Error(started.error);
+  const { orderId } = started;
+  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+  await ports.agentRunner.finish(
+    "run-1",
+    ["That's everything.", "<holdout-scenarios>", JSON.stringify(SCENARIOS), "</holdout-scenarios>"].join("\n"),
+  );
+  await ports.agentRunner.finish("run-2", "# Dark mode toggle\n\nA toggle in the header.");
+  await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+  await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TWO_TICKETS) + "\n```");
+  await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Added the tokens.");
+  await ports.agentRunner.finishReviewed(order().tickets[1]!.runId!, "Added the toggle.");
+  const verifierRun = () => order().holdout!.rounds.at(-1)!.runId!;
+  const verifierRuns = () => ports.agentRunner.runs.filter((run) => run.request.role === "verifier");
+  return { ports, foreman, events, orderId, order, verifierRun, verifierRuns };
+}
+
+/** What a Verifier Run ends with: its verdict on each scenario, as a JSON block. */
+function verdict(entries: unknown[]): string {
+  return ["I checked every scenario.", "", "```json", JSON.stringify(entries, null, 2), "```"].join("\n");
+}
+
+const PASSED = (scenario: string) => ({ scenario, passed: true, evidence: `Tried ${scenario} in a browser; it behaved.` });
+const ALL_PASS = verdict([PASSED("H1"), PASSED("H2"), PASSED("H3")]);
+
+describe("a Verifier Run that fails", () => {
+  it("is retried after a backoff, on a new Verifier Run for the same round", async () => {
+    const { ports, order, verifierRun, verifierRuns } = await verifyingOrder();
+    const first = verifierRun();
+
+    await ports.agentRunner.fail(first, "Docker went away.");
+
+    expect(order().phase).toBe("Verifying");
+    expect(order().runs.find((run) => run.id === first)).toMatchObject({ status: "Failed", failure: "Docker went away." });
+    expect(order().conversation.at(-1)!.text).toBe(
+      "The VERIFIER Run failed: Docker went away. Retrying Verifying round 1 in 1 minute (attempt 2 of 3).",
+    );
+    expect(order().holdout!.rounds).toEqual([
+      { number: 1, runId: first, failures: 1, retryAt: "2026-12-04T10:01:00.000Z" },
+    ]);
+
+    await ports.clock.advance(MINUTE - SECOND);
+    expect(verifierRuns()).toHaveLength(1);
+    await ports.clock.advance(SECOND);
+
+    expect(verifierRuns()).toHaveLength(2);
+    const second = verifierRun();
+    expect(second).not.toBe(first);
+    expect(order().holdout!.rounds).toEqual([{ number: 1, runId: second, failures: 1 }]);
+    expect(verifierRuns()[1]!.request.prompt).toBe(verifierRuns()[0]!.request.prompt);
+
+    await ports.agentRunner.finish(second, ALL_PASS);
+    expect(order().phase).toBe("MergeGate");
+  });
+
+  it("is retried when it stalls, like any other failure", async () => {
+    const { ports, order, verifierRun, verifierRuns } = await verifyingOrder();
+    const first = verifierRun();
+
+    await ports.clock.advance(20 * MINUTE);
+
+    expect(order().runs.find((run) => run.id === first)).toMatchObject({ status: "Failed" });
+    expect(ports.agentRunner.state(first)).toBe("Stopped");
+    expect(order().conversation.at(-1)!.text).toMatch(/^The VERIFIER Run failed: No activity for 20 minutes.*Retrying Verifying round 1 in 1 minute/);
+    await ports.clock.advance(MINUTE);
+    expect(verifierRuns()).toHaveLength(2);
+  });
+
+  it("is retried when its verdict can't be read, rather than leaving the Order in Verifying", async () => {
+    const { ports, order, verifierRun, verifierRuns } = await verifyingOrder();
+
+    await ports.agentRunner.finish(verifierRun(), "I looked around and it seemed fine.");
+
+    expect(order().phase).toBe("Verifying");
+    expect(order().conversation.at(-1)!.text).toBe(
+      "Couldn't read the Verifier's verdict: it didn't end with a JSON array of verdicts. Retrying Verifying round 1 in 1 minute (attempt 2 of 3).",
+    );
+    await ports.clock.advance(MINUTE);
+    expect(verifierRuns()).toHaveLength(2);
+  });
+
+  it("goes to the owner in the Inbox after its third failed attempt", async () => {
+    const { ports, foreman, order, orderId, verifierRun, verifierRuns } = await verifyingOrder();
+
+    await ports.agentRunner.fail(verifierRun(), "Docker went away.");
+    await ports.clock.advance(MINUTE);
+    await ports.agentRunner.fail(verifierRun(), "Docker went away.");
+    await ports.clock.advance(2 * MINUTE);
+    await ports.agentRunner.fail(verifierRun(), "The health check never passed.");
+    await ports.clock.advance(60 * MINUTE);
+
+    expect(verifierRuns()).toHaveLength(3);
+    expect(order().phase).toBe("Verifying");
+    expect(order().holdout!.rounds).toEqual([{ number: 1, runId: verifierRun(), failures: 3 }]);
+    expect(foreman.inbox()).toEqual([
+      {
+        id: expect.any(String),
+        openedAt: expect.any(String),
+        kind: "VerifierFailed",
+        orderId,
+        title: "Retry or stop Verifying round 1: Add a dark mode toggle",
+        round: 1,
+        attempts: 3,
+        reason: "The VERIFIER Run failed: The health check never passed.",
+      },
+    ]);
+    expect(order().conversation.at(-1)!.text).toBe(
+      "The VERIFIER Run failed: The health check never passed. Verifying round 1 failed 3 times, so the Order waits for you in the Inbox.",
+    );
+  });
+
+  it("starts the round again with fresh attempts when the owner chooses Retry", async () => {
+    const { ports, foreman, order, verifierRun, verifierRuns } = await verifyingOrder();
+    for (const wait of [MINUTE, 2 * MINUTE, 0]) {
+      await ports.agentRunner.fail(verifierRun(), "Docker went away.");
+      await ports.clock.advance(wait);
+    }
+    const [item] = foreman.inbox();
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "slack" });
+
+    expect(result).toEqual({ ok: true, orderId: order().id });
+    expect(foreman.inbox()).toEqual([]);
+    expect(verifierRuns()).toHaveLength(4);
+    expect(order().holdout!.rounds).toEqual([{ number: 1, runId: verifierRun() }]);
+    await ports.agentRunner.fail(verifierRun(), "Docker went away.");
+    expect(order().conversation.at(-1)!.text).toMatch(/Retrying Verifying round 1 in 1 minute \(attempt 2 of 3\)\.$/);
+  });
+
+  it("abandons the Order when the owner chooses Stop", async () => {
+    const { ports, foreman, order, verifierRun } = await verifyingOrder();
+    for (const wait of [MINUTE, 2 * MINUTE, 0]) {
+      await ports.agentRunner.fail(verifierRun(), "Docker went away.");
+      await ports.clock.advance(wait);
+    }
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "reject", from: "ui" });
+
+    expect(order().phase).toBe("Abandoned");
+    expect(foreman.inbox()).toEqual([]);
+  });
+
+  it("isn't retried once the Order is abandoned", async () => {
+    const { ports, foreman, order, orderId, verifierRun, verifierRuns } = await verifyingOrder();
+    await ports.agentRunner.fail(verifierRun(), "Docker went away.");
+
+    await foreman.execute({ type: "AbandonOrder", orderId, from: "ui" });
+    await ports.clock.advance(MINUTE);
+
+    expect(order().phase).toBe("Abandoned");
+    expect(verifierRuns()).toHaveLength(1);
+  });
+});
