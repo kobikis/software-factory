@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TaskCost } from "../protocol.ts";
-import { AgentSdkRuntime, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
+import { AgentSdkRuntime, isPublicWebUrl, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
 import { InMemoryConnectors } from "./connectors.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 import { assistantTools } from "./tools.ts";
@@ -47,7 +47,11 @@ function runtime(messages: SDKMessage[] = [successResult("Use smol-toml.", 0.04)
     model: "claude-sonnet-5-5",
     taskBudgetUsd: 1,
     path: "/usr/bin:/bin",
-    tools: assistantTools({ connectors: new InMemoryConnectors(), memory: new InMemoryAssistantMemory() }),
+    tools: assistantTools({
+      connectors: new InMemoryConnectors(),
+      memory: new InMemoryAssistantMemory(),
+      web: async (url) => ({ url, status: 200, text: "", truncated: false }),
+    }),
     query: fake.query,
     ...config,
   });
@@ -112,8 +116,10 @@ describe("the Assistant on the Agent SDK", () => {
     it("gets read-only research tools only: no shell, no files, no editing", async () => {
       const options = await optionsFor();
 
-      expect(options.tools).toEqual(["WebSearch", "WebFetch"]);
-      expect(options.disallowedTools).toEqual(expect.arrayContaining(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit"]));
+      expect(options.tools).toEqual(["WebSearch"]);
+      expect(options.disallowedTools).toEqual(
+        expect.arrayContaining(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit", "WebFetch"]),
+      );
       expect(options.allowedTools ?? []).toEqual([]);
       expect(options.permissionMode).toBe("default");
       expect(options.allowDangerouslySkipPermissions).not.toBe(true);
@@ -130,7 +136,7 @@ describe("the Assistant on the Agent SDK", () => {
       expect(options.plugins ?? []).toEqual([]);
     });
 
-    it.each(["gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"])(
+    it.each(["gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall", "web_fetch"])(
       "allows its read-only lookup %s",
       async (name) => {
         expect(await decide(`mcp__assistant__${name}`)).toBe("allow");
@@ -174,9 +180,11 @@ describe("the Assistant on the Agent SDK", () => {
       expect((await optionsFor({ taskBudgetUsd: 0.5 })).maxBudgetUsd).toBe(0.5);
     });
 
-    it("allows web search and fetching public pages", async () => {
+    it("allows web search, and reads pages only with its own web_fetch, never the SDK's WebFetch, which checks names only", async () => {
       expect(await decide("WebSearch", { query: "TOML parser" })).toBe("allow");
-      expect(await decide("WebFetch", { url: "https://nodejs.org/en/blog" })).toBe("allow");
+      expect(await decide("mcp__assistant__web_fetch", { url: "https://nodejs.org/en/blog" })).toBe("allow");
+      expect(await decide("WebFetch", { url: "https://nodejs.org/en/blog" })).toBe("deny");
+      expect(await decide("WebFetch", { url: "http://127.0.0.1.nip.io:3000/api/commands" })).toBe("deny");
     });
 
     it.each(["Bash", "Write", "Edit", "Read", "Glob", "Grep", "NotebookEdit", "Task", "Agent", "mcp__brain__read_brain_page"])(
@@ -201,8 +209,8 @@ describe("the Assistant on the Agent SDK", () => {
       "http://intranet/",
       "file:///Users/owner/.local/share/software-factory/repos/kobikis/example-app/README.md",
       "not a url",
-    ])("denies fetching %s, so it can't reach the factory, its sandboxes or this machine", async (url) => {
-      expect(await decide("WebFetch", { url })).toBe("deny");
+    ])("never counts %s as the public web, so it can't reach the factory, its sandboxes or this machine", (url) => {
+      expect(isPublicWebUrl(url)).toBe(false);
     });
   });
 });

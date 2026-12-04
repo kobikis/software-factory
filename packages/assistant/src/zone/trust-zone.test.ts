@@ -26,13 +26,19 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     expect(factory).toEqual([]);
   });
 
-  it("has no way to run commands or open connections of its own; only the Agent SDK reaches out", () => {
+  it("has no way to run commands or open connections of its own, except main.ts's transport for web_fetch", () => {
     // zod only describes the Assistant's tool inputs.
     const allowed = new Set(["node:fs/promises", "node:path", "@anthropic-ai/claude-agent-sdk", "zod"]);
+    // main.ts alone resolves names and opens connections, for web_fetch, which checks every address first (web-fetch.ts).
+    const webTransport = new Set(["node:dns/promises", "node:http", "node:https"]);
     const outside = zoneImports()
+      .filter(({ file, specifier }) => !(file.endsWith("/main.ts") && webTransport.has(specifier)))
       .map(({ specifier }) => specifier)
       .filter((specifier) => !specifier.startsWith(".") && !allowed.has(specifier));
     expect(outside).toEqual([]);
+    const main = readFileSync(join(ZONE, "main.ts"), "utf8");
+    expect(main).toContain("fetchPublicPage(url, { transport: pinnedWebTransport })");
+    expect(main.match(/\brequest\(/g)).toHaveLength(1);
   });
 
   it("reaches the network itself only through the Google connectors' read-only fetch", () => {

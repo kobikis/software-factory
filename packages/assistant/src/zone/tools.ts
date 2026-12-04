@@ -2,6 +2,7 @@ import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk"
 import { z, type ZodRawShape } from "zod";
 import type { Connectors } from "./connectors.ts";
 import { recall, type AssistantMemory } from "./memory.ts";
+import type { WebPage } from "./web-fetch.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AssistantTool = SdkMcpToolDefinition<any>;
@@ -12,6 +13,8 @@ export const ASSISTANT_TOOL_SERVER = "assistant";
 export interface AssistantToolbox {
   readonly connectors: Connectors;
   readonly memory: AssistantMemory;
+  /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */
+  readonly web?: (url: string) => Promise<WebPage>;
 }
 
 /** A tool that only looks things up (ADR-0004), as the Agent SDK serves it. */
@@ -46,8 +49,18 @@ async function lookup(run: () => Promise<unknown>) {
  * lookups in the owner's Gmail, Calendar and Drive, and recall from its own
  * private memory. None of them sends, creates or changes anything.
  */
-export function assistantTools({ connectors, memory }: AssistantToolbox): readonly AssistantTool[] {
+export function assistantTools({ connectors, memory, web }: AssistantToolbox): readonly AssistantTool[] {
   return [
+    ...(web === undefined
+      ? []
+      : [
+          lookupTool(
+            "web_fetch",
+            "Read one page on the public web (read-only) by its http(s) URL. Pages on this machine, the local network or the tailnet are refused.",
+            { url: z.string().describe("The page's http or https URL.") },
+            (args) => lookup(() => web(args.url)),
+          ),
+        ]),
     lookupTool(
       "gmail_search",
       "Search the owner's Gmail (read-only). Returns sender, subject, snippet and time of each match, newest first.",
