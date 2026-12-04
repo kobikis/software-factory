@@ -5,10 +5,10 @@ import type { AgentQuestion } from "./ports/agent-runner.ts";
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
- * So far: the spec Gate and agent Questions. Brain changes, Assistant actions,
+ * So far: the spec Gate, agent Questions and Verifying escalations. Brain changes, Assistant actions,
  * cap pauses and the merge Gate join as further members of the union.
  */
-export type InboxItem = SpecGateItem | QuestionItem;
+export type InboxItem = SpecGateItem | QuestionItem | VerifyingEscalationItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -45,6 +45,21 @@ export interface QuestionItem extends InboxItemBase {
   readonly preamble?: string;
   /** Answered together, in one reply. */
   readonly questions: readonly AgentQuestion[];
+}
+
+/**
+ * Verifying failed round after round (ADR-0006): the Order stops going back to
+ * Building on its own and waits for the owner. Approving builds the last
+ * round's fix Tickets and verifies again; to stop, the owner abandons the Order.
+ */
+export interface VerifyingEscalationItem extends InboxItemBase {
+  readonly kind: "VerifyingEscalation";
+  readonly orderId: string;
+  /** How many Verifying rounds failed in a row. */
+  readonly failedRounds: number;
+  /** How many Holdout Scenarios passed in the last round, of `scenarioCount`. */
+  readonly passed: number;
+  readonly scenarioCount: number;
 }
 
 export interface InboxResolution {

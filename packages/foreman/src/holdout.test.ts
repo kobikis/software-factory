@@ -221,3 +221,136 @@ describe("the Verifier's verdict", () => {
     expect(order().phase).toBe("MergeGate");
   });
 });
+
+/** Every six-word stretch of every scenario, lowercased: any of them in a text means it quotes a scenario. */
+const SCENARIO_QUOTES = SCENARIOS.flatMap((scenario) => {
+  const words = scenario.toLowerCase().replace(/[^a-z0-9' ]/g, "").split(" ");
+  return words.slice(0, -5).map((_, index) => words.slice(index, index + 6).join(" "));
+});
+
+function quotesAScenario(text: string): boolean {
+  const plain = text.toLowerCase().replace(/[^a-z0-9' ]/g, " ").replace(/\s+/g, " ");
+  return SCENARIO_QUOTES.some((quote) => plain.includes(quote));
+}
+
+describe("keeping Holdout Scenarios hidden", () => {
+  it("never puts them, or where they are, in any Implementer's or Reviewer's Run or anywhere on the tracker", async () => {
+    const context = await builtOrder();
+    const { ports, order } = context;
+    const buildFixes = async () => {
+      for (const ticket of order().tickets.filter((candidate) => candidate.state === "Running")) {
+        await ports.agentRunner.finish(ticket.runId!, "Fixed it.");
+      }
+    };
+    // Two failed rounds, each quoting scenarios in its evidence and fixes, then a clean pass.
+    const h2Failed = { ...H1_FAILED, scenario: "H2", fix: { body: SCENARIOS[1] } };
+    await ports.agentRunner.finish(context.verifierRun(), verdict([H1_FAILED, h2Failed, PASSED("H3")]));
+    await buildFixes();
+    await ports.agentRunner.finish(context.verifierRun(), verdict([H1_FAILED, h2Failed, PASSED("H3")]));
+    await buildFixes();
+    await ports.agentRunner.finish(context.verifierRun(), verdict([PASSED("H1"), PASSED("H2"), PASSED("H3")]));
+    expect(order().phase).toBe("MergeGate");
+
+    const verifierRuns = order().holdout!.rounds.map((round) => round.runId);
+    expect(verifierRuns).toHaveLength(3);
+    const others = ports.agentRunner.runs.filter((run) => !verifierRuns.includes(run.runId));
+    expect(others.filter((run) => run.request.ticketId !== undefined).length).toBeGreaterThan(2);
+    for (const { request } of others) {
+      expect(quotesAScenario(JSON.stringify(request))).toBe(false);
+      expect(JSON.stringify(request)).not.toContain(order().holdout!.path);
+      // Only the PM, who writes them, is even told they exist.
+      if (request.role !== "pm") expect(JSON.stringify(request)).not.toMatch(/holdout/i);
+    }
+    expect(quotesAScenario(ports.agentRunner.runs.find((run) => run.runId === verifierRuns[0])!.request.prompt)).toBe(true);
+
+    const tickets = await ports.tracker.listTickets();
+    expect(tickets.filter((ticket) => ticket.labels.includes("holdout-fix"))).toHaveLength(4);
+    for (const ticket of tickets) {
+      expect(quotesAScenario(`${ticket.title}\n${ticket.body}`)).toBe(false);
+      for (const comment of await ports.tracker.listComments(ticket.id)) expect(quotesAScenario(comment.body)).toBe(false);
+    }
+  });
+});
+
+describe("escalating Verifying", () => {
+  /** Fails H1 in `rounds` Verifying rounds, building each round's fix Ticket in between. */
+  async function failRounds(context: Awaited<ReturnType<typeof builtOrder>>, rounds: number) {
+    for (let round = 1; round <= rounds; round++) {
+      if (round > 1) await context.ports.agentRunner.finish(context.order().tickets.at(-1)!.runId!, "Fixed it.");
+      await context.ports.agentRunner.finish(context.verifierRun(), verdict([H1_FAILED, PASSED("H2"), PASSED("H3")]));
+    }
+  }
+
+  it("goes back to Building after each of the first two failed rounds", async () => {
+    const context = await builtOrder();
+
+    await failRounds(context, 2);
+
+    expect(context.order().phase).toBe("Building");
+    expect(context.foreman.inbox()).toEqual([]);
+  });
+
+  it("opens an Inbox item after the third failed round instead of building again", async () => {
+    const context = await builtOrder();
+    const { foreman, order, orderId, events } = context;
+
+    await failRounds(context, 3);
+
+    expect(order().phase).toBe("Verifying");
+    const fix = order().tickets.at(-1)!;
+    expect(fix).toMatchObject({ fixesVerifyingRound: 3, state: "Blocked" });
+    expect(fix.runId).toBeUndefined();
+    expect(foreman.inbox()).toEqual([
+      {
+        id: expect.any(String),
+        openedAt: expect.any(String),
+        kind: "VerifyingEscalation",
+        orderId,
+        title: "Verifying failed 3 rounds in a row: Add a dark mode toggle",
+        failedRounds: 3,
+        passed: 2,
+        scenarioCount: 3,
+      },
+    ]);
+    expect(events.filter((event) => event.type === "InboxItemOpened").at(-1)).toMatchObject({ item: { kind: "VerifyingEscalation" } });
+    expect(order().conversation.at(-1)!.text).toBe(
+      "Verifying round 3: 2 of 3 Holdout Scenarios pass. Filed 1 fix Ticket. After 3 failed rounds in a row, the Order waits for you in the Inbox.",
+    );
+  });
+
+  it("builds the fix Tickets and verifies again when the owner approves, escalating again only after three more failures", async () => {
+    const context = await builtOrder();
+    const { foreman, order, ports } = context;
+    await failRounds(context, 3);
+    const [item] = foreman.inbox();
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "slack" });
+
+    expect(result).toEqual({ ok: true, orderId: order().id });
+    expect(foreman.inbox()).toEqual([]);
+    expect(order().phase).toBe("Building");
+    expect(order().tickets.at(-1)).toMatchObject({ fixesVerifyingRound: 3, state: "Running" });
+
+    await ports.agentRunner.finish(order().tickets.at(-1)!.runId!, "Fixed it.");
+    await ports.agentRunner.finish(context.verifierRun(), verdict([H1_FAILED, PASSED("H2"), PASSED("H3")]));
+    expect(order().phase).toBe("Building");
+    expect(foreman.inbox()).toEqual([]);
+  });
+
+  it("can't be rejected: the owner retries it or abandons the Order", async () => {
+    const context = await builtOrder();
+    await failRounds(context, 3);
+    const [item] = context.foreman.inbox();
+
+    const result = await context.foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: item!.id,
+      decision: "reject",
+      comment: "Stop",
+      from: "ui",
+    });
+
+    expect(result).toEqual({ ok: false, error: "Verifying can only be tried again. To stop, abandon the Order." });
+    expect(context.foreman.inbox()).toHaveLength(1);
+  });
+});

@@ -10,6 +10,8 @@ import {
   verifierPrompt,
   type HoldoutScenario,
 } from "./holdout.ts";
+import type { CommandResult, ResolveInboxItem } from "./commands.ts";
+import type { InboxItem, InboxResolution, VerifyingEscalationItem } from "./inbox.ts";
 import type { ConversationMessage, HoldoutView, OrderView, ScenarioResult, TicketView } from "./orders.ts";
 import type { ForemanPorts, RunRequest } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
@@ -27,7 +29,12 @@ export interface VerifyingDeps {
   startRun(order: OrderView, request: Pick<RunRequest, "role" | "prompt" | "baseBranch">): Promise<string | undefined>;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
+  openInboxItem(fields: Omit<VerifyingEscalationItem, "id" | "openedAt">): Promise<void>;
+  closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
 }
+
+/** After this many failed Verifying rounds in a row, the Order waits for the owner instead of building again. */
+export const MAX_VERIFYING_ROUNDS = 3;
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -174,20 +181,48 @@ export function createVerifying(deps: VerifyingDeps) {
       });
       return;
     }
-    const building = deps.save({ ...judged, phase: "Building" });
+    const outcome = `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")}`;
+    if (round.number % MAX_VERIFYING_ROUNDS === 0) {
+      await deps.openInboxItem({
+        kind: "VerifyingEscalation",
+        orderId,
+        title: `Verifying failed ${MAX_VERIFYING_ROUNDS} rounds in a row: ${judged.request}`,
+        failedRounds: MAX_VERIFYING_ROUNDS,
+        passed,
+        scenarioCount: results.length,
+      });
+      await deps.post(deps.current(orderId), {
+        author: "Factory",
+        text: `${outcome}. After ${MAX_VERIFYING_ROUNDS} failed rounds in a row, the Order waits for you in the Inbox.`,
+      });
+      return;
+    }
+    await buildFixes(orderId, `${outcome} and went back to Building.`);
+  }
+
+  /** Back to Building, where the reconcile loop dispatches the fix Tickets. */
+  async function buildFixes(orderId: string, text: string): Promise<void> {
+    const building = deps.save({ ...deps.current(orderId), phase: "Building" });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: building });
-    await deps.post(building, {
-      author: "Factory",
-      text: `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")} and went back to Building.`,
-    });
+    await deps.post(building, { author: "Factory", text });
     await deps.reconcile();
+  }
+
+  /** The owner decided on an escalation: approving builds the last round's fix Tickets and verifies again. */
+  async function resolveEscalation(item: VerifyingEscalationItem, command: ResolveInboxItem): Promise<CommandResult> {
+    if (command.decision !== "approve") {
+      return { ok: false, error: "Verifying can only be tried again. To stop, abandon the Order." };
+    }
+    await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
+    await buildFixes(item.orderId, "Trying again: building the fix Tickets, then verifying again.");
+    return { ok: true, orderId: item.orderId };
   }
 
   function withHoldout(order: OrderView, change: Partial<HoldoutView>): OrderView {
     return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
   }
 
-  return { keepScenarios, startRound, verifies, finishRound };
+  return { keepScenarios, startRound, verifies, finishRound, resolveEscalation };
 }
 
 export type Verifying = ReturnType<typeof createVerifying>;

@@ -331,6 +331,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     post,
     startRun: startOrderRun,
     reconcile: () => reconcile(),
+    openInboxItem,
+    closeInboxItem,
   });
 
   /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's. */
@@ -790,6 +792,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (command.decision === "reject" && comment === "") {
       return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
