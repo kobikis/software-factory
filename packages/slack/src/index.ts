@@ -10,5 +10,7 @@ export type {
   SlackSurface,
   SlackSurfaceOptions,
 } from "./slack-surface.ts";
+export { checkSlackTokens, listSlackChannels, slackChannelName, slackWebCalls } from "./slack-connection.ts";
+export type { SlackChannel, SlackChannelList, SlackTokenCheck, SlackTokens, SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
 export { webClientSlackApi } from "./slack-api.ts";
 export type { SlackApi, SlackBlock, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { ConnectionCard } from "./connection-card";
+import { SlackCard } from "./slack-card";
 
 /** The connections' cards, live from the Foreman's event stream. */
 export function Connections() {
@@ -20,9 +21,13 @@ export function Connections() {
   }
   return (
     <div className="flex flex-col gap-4">
-      {connections.map((connection) => (
-        <ConnectionCard key={connection.name} connection={connection} controls={controlsFor(connection)} />
-      ))}
+      {connections.map((connection) =>
+        connection.name === "slack" ? (
+          <SlackCard key={connection.name} connection={connection} />
+        ) : (
+          <ConnectionCard key={connection.name} connection={connection} controls={controlsFor(connection)} />
+        ),
+      )}
     </div>
   );
 }

@@ -140,6 +140,17 @@ describe("where each connection's values come from", () => {
     expect(connectionStates(fromKeychain, refused)[0]).toMatchObject({ state: "needs-attention", problem: refused.slackProblem });
   });
 
+  it("shows who Slack is connected as when the server asked Slack at start", async () => {
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ "slack-bot": "xoxb-1", "slack-app": "xapp-1", "slack-channel": "C1" }));
+
+    expect(connectionStates(resolved, { slackDetails: { workspace: "Acme", bot: "factory", channel: "#factory" } })[0]).toEqual({
+      type: "SetConnectionState",
+      name: "slack",
+      state: "connected",
+      details: { workspace: "Acme", bot: "factory", channel: "#factory" },
+    });
+  });
+
   it("gives the Assistant's process its Keychain values, and nothing of Slack's", async () => {
     const secrets = new InMemoryConnectionSecrets({
       "slack-bot": "xoxb-keychain-bot",

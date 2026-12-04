@@ -34,6 +34,17 @@ export {
   connectionDetailRows,
   connectionSummary,
 } from "./connection-view.ts";
+export {
+  SLACK_APP_MANIFEST,
+  SLACK_APPS_URL,
+  SLACK_BOT_SCOPES,
+  SLACK_CHANNEL_LIST_SCOPES,
+  slackAppIdFromToken,
+  slackAppInstallUrl,
+  slackAppSettingsUrl,
+  slackManifestJson,
+  slackNewAppUrl,
+} from "./slack-app.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
