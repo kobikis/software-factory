@@ -8,10 +8,13 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from 
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ForemanProvider } from "@/hooks/use-foreman";
+import { PANELS } from "@/lib/panels";
+import { SHORTCUTS } from "@/lib/shortcuts";
 import { CommandMenu } from "../command-menu";
 import { NewOrderDialog } from "../new-order-dialog";
+import { ResizeHandle, usePanelShortcut } from "../resizable-panel";
 import { Keyboard } from "./keyboard";
-import { FactoryName, Sidebar } from "./sidebar";
+import { FactoryName, Sidebar, SIDEBAR_ID } from "./sidebar";
 
 /** Pages drawn without the shell: the login, which comes before the owner's session. */
 const BARE_PAGES = ["/login"];
@@ -33,12 +36,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     <ForemanProvider>
       <TooltipProvider>
         <div className="flex min-h-dvh flex-col md:flex-row">
-          <aside
-            aria-label="Factory"
-            className="sticky top-0 hidden h-dvh w-sidebar shrink-0 border-r border-border bg-sidebar md:block"
-          >
-            <Sidebar />
-          </aside>
+          <DesktopSidebar />
           <MobileBar />
           <div className="legacy-page min-w-0 flex-1">{children}</div>
         </div>
@@ -48,6 +46,25 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Toaster position="bottom-right" />
       </TooltipProvider>
     </ForemanProvider>
+  );
+}
+
+/**
+ * The sidebar on wider screens: as wide as the owner dragged it (the variable
+ * the head script sets before the first paint), or collapsed to an icon rail
+ * by its button, **[** or its handle.
+ */
+function DesktopSidebar() {
+  usePanelShortcut(PANELS.sidebar, SHORTCUTS.sidebarToggle);
+  return (
+    <aside
+      id={SIDEBAR_ID}
+      aria-label="Factory"
+      className="sticky top-0 hidden h-dvh shrink-0 border-r border-border bg-sidebar md:block md:w-(--panel-sidebar-width) sidebar-collapsed:w-14"
+    >
+      <Sidebar collapsible />
+      <ResizeHandle panel={PANELS.sidebar} controls={SIDEBAR_ID} className="-right-1" />
+    </aside>
   );
 }
 

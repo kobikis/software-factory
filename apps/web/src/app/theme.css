@@ -24,6 +24,34 @@
   }
 }
 
+/*
+ * A collapsed panel (ticket #56): src/lib/panels.ts and its <head> script set
+ * `data-panel-<id>="collapsed"` on <html>, and these variants style the panel
+ * from it, so the first paint is right. Each applies only from the width the
+ * panel resizes at (PANELS' `media`); narrower, the phone layouts stay.
+ */
+@custom-variant sidebar-collapsed {
+  @media (width >= 48rem) {
+    &:where(:root[data-panel-sidebar="collapsed"] *) {
+      @slot;
+    }
+  }
+}
+@custom-variant order-rail-collapsed {
+  @media (width >= 64rem) {
+    &:where(:root[data-panel-order-rail="collapsed"] *) {
+      @slot;
+    }
+  }
+}
+@custom-variant assistant-side-collapsed {
+  @media (width >= 64rem) {
+    &:where(:root[data-panel-assistant-side="collapsed"] *) {
+      @slot;
+    }
+  }
+}
+
 /* Dark: the default. */
 :root {
   color-scheme: dark;

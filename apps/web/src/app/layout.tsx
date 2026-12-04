@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { AppShell } from "@/components/shell/app-shell";
+import { PANEL_SCRIPT } from "@/lib/panels";
 import { THEME_SCRIPT } from "@/lib/theme-script";
 import { inter, jetbrainsMono } from "./fonts";
 import "./theme.css";
@@ -20,10 +21,11 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    // The theme script sets data-theme before React hydrates.
+    // The theme script sets data-theme, and the panel script the panels' saved widths and collapsed states, before React hydrates.
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: PANEL_SCRIPT }} />
       </head>
       <body>
         <AppShell>{children}</AppShell>
