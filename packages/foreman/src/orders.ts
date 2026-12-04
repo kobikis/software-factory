@@ -59,6 +59,41 @@ export interface OrderView {
    * remaining Ticket waits on a Question), a hold keeps the Order's phase.
    */
   readonly hold?: OrderHold;
+  /** The Order's Holdout Scenarios and how each Verifying round judged them, once grilling wrote them. */
+  readonly holdout?: HoldoutView;
+}
+
+/**
+ * Where an Order's Holdout Scenarios are kept and how they fared (ADR-0006).
+ * Their text stays in the Brain, which only the Verifier reads; Surfaces see
+ * scenario ids, verdicts and evidence.
+ */
+export interface HoldoutView {
+  /** The Brain page that holds the scenarios. */
+  readonly path: string;
+  readonly scenarioCount: number;
+  /** Every Verifying round so far, oldest first. */
+  readonly rounds: readonly VerifyingRound[];
+}
+
+/** One Verifier Run over every Holdout Scenario. */
+export interface VerifyingRound {
+  /** 1 for the Order's first round, then 2, 3, … */
+  readonly number: number;
+  readonly runId: string;
+  /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
+  readonly results?: readonly ScenarioResult[];
+}
+
+/** The Verifier's verdict on one Holdout Scenario. */
+export interface ScenarioResult {
+  /** "H1", "H2", … in the order the PM wrote them. */
+  readonly scenarioId: string;
+  readonly passed: boolean;
+  /** What the Verifier did and saw. */
+  readonly evidence: string;
+  /** The fix Ticket filed for a failed scenario. */
+  readonly fixTicketId?: string;
 }
 
 /** Why an Order is on hold, and since when. */
@@ -114,6 +149,8 @@ export interface TicketView {
   readonly retryAt?: string;
   /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */
   readonly commits?: readonly CommitSummary[];
+  /** Set on a fix Ticket: the Verifying round whose failure it fixes. */
+  readonly fixesVerifyingRound?: number;
   /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
   readonly cost?: Cost;
 }

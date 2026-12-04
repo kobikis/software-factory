@@ -6,8 +6,9 @@ import type { AgentQuestion, BrainProposal, RepoPullRequest } from "./ports/inde
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
  * So far: the spec Gate, agent Questions, a Target Repo's Onboarding, Brain
- * changes, cap pauses and Tickets that failed every attempt. Assistant
- * actions, plan-limit pauses and the merge Gate join as further members of the union.
+ * changes, cap pauses, Tickets that failed every attempt and Verifying
+ * escalations. Assistant actions, plan-limit pauses and the merge Gate join
+ * as further members of the union.
  */
 export type InboxItem =
   | SpecGateItem
@@ -16,7 +17,8 @@ export type InboxItem =
   | BrainChangeItem
   | OrderCapItem
   | MonthlyCeilingItem
-  | FailedTicketItem;
+  | FailedTicketItem
+  | VerifyingEscalationItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -59,6 +61,22 @@ export interface QuestionItem extends InboxItemBase {
   readonly preamble?: string;
   /** Answered together, in one reply. */
   readonly questions: readonly AgentQuestion[];
+}
+
+/**
+ * Verifying failed round after round (ADR-0006): the Order stops going back to
+ * Building on its own and waits for the owner. Approving (Try again) builds
+ * the last round's fix Tickets and verifies again; rejecting (Stop) abandons
+ * the Order.
+ */
+export interface VerifyingEscalationItem extends InboxItemBase {
+  readonly kind: "VerifyingEscalation";
+  readonly orderId: string;
+  /** How many Verifying rounds failed in a row. */
+  readonly failedRounds: number;
+  /** How many Holdout Scenarios passed in the last round, of `scenarioCount`. */
+  readonly passed: number;
+  readonly scenarioCount: number;
 }
 
 /**
@@ -151,6 +169,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   BrainChange: { approve: "Approve", reject: "Reject" },
   OrderCap: { approve: "Continue", reject: "Stop" },
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
+  VerifyingEscalation: { approve: "Try again", reject: "Stop" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
 };
 

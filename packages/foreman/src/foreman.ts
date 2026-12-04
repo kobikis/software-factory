@@ -16,6 +16,7 @@ import { createBrainChanges, guardClosedDossiers } from "./brain-changes.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
+import { HOLDOUT_REQUEST } from "./holdout.ts";
 import {
   rejectionNeedsComment,
   type BrainChangeItem,
@@ -59,6 +60,7 @@ import { implementerPrompt } from "./roles.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
+import { createVerifying } from "./verifying.ts";
 
 export type Unsubscribe = () => void;
 
@@ -85,7 +87,7 @@ type PmStep = "grilling" | "spec" | "tickets";
 
 /** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
-  const prompt = skillPrompt("grill-with-docs", order.request);
+  const prompt = `${skillPrompt("grill-with-docs", order.request)}\n\n${HOLDOUT_REQUEST}`;
   if (!rejection) return prompt;
   return [
     prompt,
@@ -454,6 +456,32 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return updated;
   }
 
+  const holdout = createVerifying({
+    ports,
+    current: (orderId) => orders.get(orderId)!,
+    save,
+    emit,
+    now,
+    post,
+    startRun: startOrderRun,
+    reconcile: () => reconcile(),
+    openInboxItem,
+    closeInboxItem,
+    abandon: (order, from) => abandon(order, from),
+  });
+
+  /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
+  async function startOrderRun(
+    order: OrderView,
+    request: Pick<RunRequest, "prompt" | "baseBranch"> & { readonly role: ModelRole },
+  ): Promise<string | undefined> {
+    const started = await launchRun(order, request, {}, request.role);
+    if (!started) return undefined;
+    const runId = started.runs.at(-1)!.id;
+    await emit({ type: "RunStarted", at: now(), order: started, runId });
+    return runId;
+  }
+
   async function onRunEvent(event: RunEvent): Promise<void> {
     const orderId = runOrders.get(event.runId);
     const order = orderId === undefined ? undefined : orders.get(orderId);
@@ -467,10 +495,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await askOwner(order, run, run.ticketId, event);
           return;
         }
-        const rounds = order.conversation.filter((message) => message.round).length;
-        await post(withRun({ ...order, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
+        // Holdout Scenarios written early are kept all the same, and never said.
+        const { order: asking, rest: preamble } = await holdout.keepScenarios(order, event.preamble ?? "");
+        const rounds = asking.conversation.filter((message) => message.round).length;
+        await post(withRun({ ...asking, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
           author: "PM",
-          text: event.preamble ?? "",
+          text: preamble,
           round: {
             number: rounds + 1,
             questions: event.questions.map(({ question, recommendedAnswer }, index) => ({
@@ -499,6 +529,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             ...(event.commits !== undefined && { commits: [...event.commits] }),
           }),
         );
+        if (holdout.verifies(finished, run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await holdout.finishRound(order.id, run.id, summary);
+          return;
+        }
         if (onboarding.owns(run.id)) {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           await onboarding.runFinished(finished, event);
@@ -515,7 +550,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await cutTickets(finished, summary);
           return;
         }
-        if (summary !== "") finished = await post(finished, { author: "PM", text: summary });
+        let said = summary;
+        if (pmSteps.get(run.id) === "grilling") ({ order: finished, rest: said } = await holdout.keepScenarios(finished, summary));
+        if (said !== "") finished = await post(finished, { author: "PM", text: said });
         await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
         if (pmSteps.get(run.id) === "grilling") await budget.startWhenAllowed(finished, () => startSpec(finished));
         return;
@@ -777,6 +814,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const verifying = save({ ...done, phase: "Verifying" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: verifying });
       await post(verifying, { author: "Factory", text: `All ${done.tickets.length} Tickets are done.` });
+      await budget.startWhenAllowed(orders.get(order.id)!, () => holdout.startRound(order.id));
     }
     await reconcile();
   }
@@ -1003,6 +1041,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
     if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
     // A Brain change's rejection may come without a comment.
     if (item.kind === "BrainChange") return resolveBrainChange(item, command);

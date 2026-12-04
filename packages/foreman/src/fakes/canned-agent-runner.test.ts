@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "../index.ts";
-import { CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts, InMemoryRepo } from "./index.ts";
+import { CANNED_HOLDOUT_SCENARIOS, CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts, InMemoryRepo } from "./index.ts";
 
 describe("the canned agent runner", () => {
-  it("takes an Order from grilling through Ticketing and every Ticket to Verifying on its own", async () => {
+  it("takes an Order from grilling through Ticketing, every Ticket and Verifying to the merge Gate on its own", async () => {
     const repo = new InMemoryRepo();
     const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, repo });
     const ports = createFakePorts({ agentRunner, repo });
@@ -25,7 +25,7 @@ describe("the canned agent runner", () => {
     expect(question).toMatchObject({ kind: "Question", ticketId: order().tickets.find((ticket) => ticket.title === "Saved settings")!.id });
     await foreman.execute({ type: "AnswerQuestion", itemId: question!.id, text: "Local storage.", from: "ui" });
 
-    await vi.waitFor(() => expect(order().phase).toBe("Verifying"));
+    await vi.waitFor(() => expect(order().phase).toBe("MergeGate"));
     expect(order().tickets.map((ticket) => ticket.title)).toEqual(CANNED_TICKETS.map((ticket) => ticket.title));
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
     const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined && !run.request.readOnly);
@@ -41,6 +41,19 @@ describe("the canned agent runner", () => {
       expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);
     }
     expect(await repo.log("kobikis/app", order().integrationBranch!)).toHaveLength(CANNED_TICKETS.length);
+    // The canned PM wrote Holdout Scenarios while grilling, and the canned Verifier passed every one.
+    expect(order().holdout).toMatchObject({ scenarioCount: CANNED_HOLDOUT_SCENARIOS.length });
+    expect(order().holdout!.rounds).toEqual([
+      {
+        number: 1,
+        runId: expect.any(String),
+        results: CANNED_HOLDOUT_SCENARIOS.map((_, index) => ({
+          scenarioId: `H${index + 1}`,
+          passed: true,
+          evidence: expect.stringContaining("Canned check"),
+        })),
+      },
+    ]);
     // Every canned Run reports a small Cost, so the UI has spend to show.
     expect(order().runs.every((run) => (run.cost?.estimatedUsd ?? 0) > 0)).toBe(true);
     expect(foreman.costs().today.factory.estimatedUsd).toBeCloseTo(order().cost.total.estimatedUsd);

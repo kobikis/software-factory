@@ -102,7 +102,7 @@ test("a Question answered in the UI Inbox resumes the Run, unpauses the Order an
 
   await expect.poll(async () => (await currentMessage(api, slackQuestion.ts))?.text).toContain("*Answered* via UI: Local storage is fine.");
   await page.goto(orderUrl);
-  await expect(page.getByTestId("order-phase")).toHaveText("Verifying", { timeout: 15_000 });
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/, { timeout: 15_000 });
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done");
 });
 
@@ -152,5 +152,5 @@ test("a Question answered from its Slack thread resumes the Run and leaves the U
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
   await expect(inboxCard(page, request)).toHaveCount(0);
   await page.goto(orderUrl);
-  await expect(page.getByTestId("order-phase")).toHaveText("Verifying", { timeout: 15_000 });
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/, { timeout: 15_000 });
 });

@@ -121,6 +121,7 @@ function inboxHeadline(item: InboxItem): string {
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
     case "BrainChange":
     case "Question":
+    case "VerifyingEscalation":
     case "Onboarding":
     case "OrderCap":
     case "MonthlyCeiling":
@@ -160,6 +161,8 @@ function inboxDetail(item: InboxItem): string {
       ];
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
+    case "VerifyingEscalation":
+      return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. The last round's fix Tickets are filed but not built.`;
     case "FailedTicket": {
       const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);
       return truncate(lines.join("\n"), SECTION_LIMIT);
@@ -212,6 +215,7 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   BrainChange: { Approved: "Approved", Rejected: "Rejected" },
   OrderCap: { Approved: "Continued", Rejected: "Stopped" },
   MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
+  VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
 };
 

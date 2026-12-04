@@ -74,6 +74,21 @@ describe("the Brain's MCP server: the search tool agents call", () => {
     expect(outside.body.result.isError).toBe(true);
   });
 
+  it("never lets an agent find or read Holdout Scenarios (ADR-0006)", async () => {
+    const { rpc, ports } = await setup();
+    const path = "holdout/orders/2026-12-04-add-a-dark-mode-toggle-12345678.md";
+    await ports.brainStore.commit({
+      message: "Hold out scenarios",
+      pages: [{ path, content: "# Holdout Scenarios: Add a dark mode toggle\n\n## H1\n\nA visitor sees zebra stripes.\n" }],
+    });
+
+    const search = await rpc("tools/call", { name: "search_brain", arguments: { query: "zebra stripes" } });
+    expect(search.body.result.content[0].text).toBe('Nothing in the Brain or the Target Repos\' glossaries and ADRs matches "zebra stripes".');
+
+    const read = await rpc("tools/call", { name: "read_brain_page", arguments: { path } });
+    expect(read.body.result).toMatchObject({ isError: true, content: [{ text: `There is no Brain page at ${path}.` }] });
+  });
+
   it("offers no way to write the Brain", async () => {
     const { rpc, ports } = await setup();
     const commits = ports.brainStore.commits.length;

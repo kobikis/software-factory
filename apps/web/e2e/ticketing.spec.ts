@@ -71,7 +71,7 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   await question.getByRole("button", { name: "Send answer" }).click();
 
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 15_000 });
-  await expect(page.getByTestId("order-phase")).toHaveText("Verifying");
+  await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|MergeGate/);
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("All 4 Tickets are done.");
 
   // The Run drill-down lists each Ticket's attempts with their outcome and activity.

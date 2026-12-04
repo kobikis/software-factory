@@ -23,6 +23,7 @@ export {
   brainFolder,
   isBrainFolder,
   isBrainPagePath,
+  isHiddenFromAgents,
   isInBrainFolder,
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";

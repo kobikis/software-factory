@@ -528,6 +528,33 @@ export const CANNED_GRILLING: readonly CannedRound[] = [
   },
 ];
 
+/** The Holdout Scenarios the canned PM writes at the end of grilling. */
+export const CANNED_HOLDOUT_SCENARIOS = [
+  "A signed-in user who makes the change sees it straight away, without reloading the page.",
+  "A signed-in user who makes the change still sees it after signing out and back in.",
+  "Someone who isn't signed in sees the page exactly as it was before the Order.",
+] as const;
+
+/** How the canned PM ends grilling: its last words, then its Holdout Scenarios, which the Foreman keeps hidden. */
+export const CANNED_GRILLING_END = [
+  "That's everything I need to write the spec.",
+  "",
+  "<holdout-scenarios>",
+  JSON.stringify(CANNED_HOLDOUT_SCENARIOS),
+  "</holdout-scenarios>",
+].join("\n");
+
+/** The canned Verifier's verdict: every scenario named in its prompt ("H1: …") passes. */
+export function cannedVerdict(prompt: string): string {
+  const ids = [...prompt.matchAll(/^(H\d+): /gm)].map((match) => match[1]!);
+  const verdicts = ids.map((scenario) => ({
+    scenario,
+    passed: true,
+    evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described.`,
+  }));
+  return ["Every scenario passes.", "", "```json", JSON.stringify(verdicts, null, 2), "```"].join("\n");
+}
+
 /** The spec the canned PM writes when a Run is started with to-spec. */
 export const CANNED_SPEC = [
   "# Canned spec",
@@ -566,6 +593,8 @@ export const CANNED_ONBOARDING_SUMMARY =
 export const CANNED_PM_TURN_USD = 0.02;
 export const CANNED_TICKET_RUN_USD = 0.25;
 export const CANNED_REVIEW_RUN_USD = 0.05;
+/** What a canned Verifier Run spends as it starts. */
+export const CANNED_VERIFIER_RUN_USD = 0.1;
 
 /** A canned Cost: `usd` dollars, with tokens in a plausible proportion. */
 export function cannedCost(usd: number): Cost {
@@ -585,6 +614,8 @@ export interface CannedAgentRunnerOptions {
   readonly ticketRunMs?: number;
   /** How long each Reviewer Run takes to pass its Ticket's work. Defaults to half a second. */
   readonly reviewRunMs?: number;
+  /** How long a Verifier Run works before it gives its verdict. Defaults to `ticketRunMs`. */
+  readonly verifierRunMs?: number;
   /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
   readonly repo?: InMemoryRepo;
   /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
@@ -596,20 +627,22 @@ export interface CannedAgentRunnerOptions {
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. Every Implementer Run reports one activity at once. A
- * Ticket Run whose Ticket has a canned Question then asks it; an Onboarding
- * Run finishes with one commit on its own branch; every Implementer Run
- * commits one change on its own branch, cut from its base branch, and
- * finishes `ticketRunMs` after it starts or is resumed; and every Reviewer
- * passes the work `reviewRunMs` after it starts. Like a real agent, each Run
- * reports its Cost before it speaks: every PM turn adds CANNED_PM_TURN_USD,
- * an Implementer Run spends CANNED_TICKET_RUN_USD as it starts, and a
- * Reviewer CANNED_REVIEW_RUN_USD.
+ * canned Tickets. Grilling ends with canned Holdout Scenarios. Every
+ * Implementer Run reports one activity at once. A Ticket Run whose Ticket has
+ * a canned Question then asks it; an Onboarding Run finishes with one commit
+ * on its own branch; every Implementer Run commits one change on its own
+ * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
+ * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
+ * A Verifier Run passes every scenario `verifierRunMs` after it starts. Like a
+ * real agent, each Run reports its Cost before it speaks: every PM turn adds
+ * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
+ * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
   readonly #ticketRunMs: number;
   readonly #reviewRunMs: number;
+  readonly #verifierRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
@@ -621,6 +654,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     rounds = CANNED_GRILLING,
     ticketRunMs = 1000,
     reviewRunMs = 500,
+    verifierRunMs = ticketRunMs,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
   }: CannedAgentRunnerOptions = {}) {
@@ -628,6 +662,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
     this.#reviewRunMs = reviewRunMs;
+    this.#verifierRunMs = verifierRunMs;
     this.#ticketQuestions = ticketQuestions;
     this.#repo = repo;
   }
@@ -650,6 +685,9 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
         this.#ticketRunsAsking.set(runId, finish);
         this.#later(runId, () => this.ask(runId, questions, preamble));
       }
+    } else if (request.role === "verifier") {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_VERIFIER_RUN_USD)));
+      this.#later(runId, () => this.finish(runId, cannedVerdict(request.prompt)), this.#verifierRunMs);
     } else if (request.prompt.startsWith("/mattpocock-skills:setup-matt-pocock-skills")) {
       const work = { branch: `factory/order-${request.orderId.slice(0, 8)}/${request.role}-${runId}`, commits: [`canned-${runId}`] };
       this.#later(runId, () => this.finish(runId, CANNED_ONBOARDING_SUMMARY, work));
@@ -691,7 +729,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     this.#laterPmTurn(runId, () =>
       round
         ? this.ask(runId, round.questions, round.preamble)
-        : this.finish(runId, "That's everything I need to write the spec."),
+        : this.finish(runId, CANNED_GRILLING_END),
     );
   }
   /** Ends a PM turn: the Run reports its Cost so far, then speaks unless that stopped it. */
