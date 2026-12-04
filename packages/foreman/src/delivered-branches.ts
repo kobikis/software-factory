@@ -1,4 +1,4 @@
-import type { InboxItem, MergeGateItem, OnboardingItem } from "./inbox.ts";
+import { isDeliveredItem, type DeliveredItem, type InboxItem } from "./inbox.ts";
 import type { DeliveredBranch, RepoHost, RepoPullRequest } from "./ports/index.ts";
 
 /**
@@ -38,15 +38,8 @@ export function deliveredText(what: string, delivered: DeliveredBranch): string 
   return `Delivered ${what} as branch ${delivered.branch} in ${delivered.folder}. Merge it yourself with \`${delivered.mergeCommand}\`.`;
 }
 
-/** The open Inbox items whose Delivered branch the Foreman watches for the owner's merge. */
-export type WatchedItem = (OnboardingItem | MergeGateItem) & { readonly pullRequest: DeliveredPullRequest };
-
-function isWatched(item: InboxItem): item is WatchedItem {
-  return (item.kind === "Onboarding" || item.kind === "MergeGate") && isDelivered(item.pullRequest);
-}
-
-/** The Target Repo a watched item's branch was delivered into. */
-function targetRepoOf(item: WatchedItem, orderTargetRepo: (orderId: string) => string): string {
+/** The Target Repo a Delivered branch's item delivered it into. */
+export function deliveredTargetRepo(item: DeliveredItem, orderTargetRepo: (orderId: string) => string): string {
   return item.kind === "Onboarding" ? item.targetRepo : orderTargetRepo(item.orderId);
 }
 
@@ -57,7 +50,7 @@ export interface MergeDetectionDeps {
   /** The Target Repo of the Order. */
   targetRepoOf(orderId: string): string;
   /** The owner merged the item's branch: it closes as approved, and what follows a merge runs. */
-  merged(item: WatchedItem): Promise<void>;
+  merged(item: DeliveredItem): Promise<void>;
 }
 
 /**
@@ -68,10 +61,10 @@ export interface MergeDetectionDeps {
 export function createMergeDetection(deps: MergeDetectionDeps) {
   return {
     async detect(): Promise<void> {
-      for (const item of deps.inbox().filter(isWatched)) {
+      for (const item of deps.inbox().filter(isDeliveredItem)) {
         let merged: boolean;
         try {
-          merged = await deps.repoHost.isMerged(targetRepoOf(item, deps.targetRepoOf), item.pullRequest.number);
+          merged = await deps.repoHost.isMerged(deliveredTargetRepo(item, deps.targetRepoOf), item.pullRequest.number);
         } catch (error) {
           console.error(`Foreman could not tell whether ${item.pullRequest.delivered.branch} is merged`, error);
           continue;

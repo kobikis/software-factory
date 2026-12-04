@@ -470,7 +470,7 @@ export function mergeGateDeliveredText(delivered: DeliveredBranch): InboxText {
 }
 
 /** An Onboarding or merge Gate item whose pull request is a Delivered branch. */
-export type DeliveredItem = (OnboardingItem | MergeGateItem) & { readonly pullRequest: RepoPullRequest };
+export type DeliveredItem = (OnboardingItem | MergeGateItem) & { readonly pullRequest: RepoPullRequest & { readonly delivered: DeliveredBranch } };
 
 /**
  * True for an Onboarding or merge Gate item whose pull request is a Delivered

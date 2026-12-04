@@ -43,7 +43,7 @@ import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
 import { createRetro } from "./retro.ts";
 import { createOnboarding } from "./onboarding.ts";
-import { createMergeDetection } from "./delivered-branches.ts";
+import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
 import { createPauses } from "./pauses.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -502,7 +502,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * itself stays the owner's.
    */
   async function forgetDelivered(item: DeliveredItem): Promise<void> {
-    const targetRepo = item.kind === "Onboarding" ? item.targetRepo : orders.get(item.orderId)!.targetRepo;
+    const targetRepo = deliveredTargetRepo(item, (orderId) => orders.get(orderId)!.targetRepo);
     try {
       await ports.repoHost.forgetPullRequest(targetRepo, item.pullRequest.number);
     } catch (error) {

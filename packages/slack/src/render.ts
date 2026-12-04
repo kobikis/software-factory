@@ -375,7 +375,7 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
     blocks: [
       section(headline),
       section(inboxDetail(item)),
-      ...(isDeliveredItem(item) && item.pullRequest.delivered ? deliveredBlocks(item.pullRequest.delivered) : []),
+      ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       section(`_${prompt}_`),
       buttons,
