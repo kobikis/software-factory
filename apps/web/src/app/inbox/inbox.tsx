@@ -72,9 +72,12 @@ export function Inbox() {
   }
 
   function move(by: 1 | -1) {
-    const listed = selectedId !== undefined && ids.includes(selectedId);
-    if (!listed && selectedId !== undefined && listWithSelected.current.includes(selectedId)) return selectItem(following(selectedId, by), "replace");
-    selectItem(step(ids, selectedId, by), "replace");
+    // The URL is the selection: a key pressed straight after the last one must step from where that one went, even
+    // before this page has drawn it.
+    const from = new URLSearchParams(window.location.search).get("item") ?? selectedId;
+    const listed = from !== undefined && ids.includes(from);
+    if (!listed && from !== undefined && listWithSelected.current.includes(from)) return selectItem(following(from, by), "replace");
+    selectItem(step(ids, from, by), "replace");
   }
 
   function openDetail() {
