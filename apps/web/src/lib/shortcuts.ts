@@ -15,7 +15,7 @@
  * typed in (`field`: the field handles it itself, see `@/lib/field-submit`; the
  * registry never fires while typing).
  */
-export type ShortcutScope = "global" | "orders" | "inbox" | "field";
+export type ShortcutScope = "global" | "orders" | "inbox" | "order" | "assistant" | "field";
 /** The page the owner is on, as far as shortcuts care. */
 export type PageScope = Exclude<ShortcutScope, "global" | "field">;
 
@@ -24,6 +24,8 @@ const SCOPE_TITLES: Readonly<Record<ShortcutScope, string>> = {
   global: "Everywhere",
   orders: "Orders",
   inbox: "Inbox",
+  order: "An Order",
+  assistant: "Assistant",
   field: "In a field",
 };
 
@@ -47,6 +49,7 @@ export const SHORTCUTS = {
   },
   help: { keys: ["?"], scope: "global", label: "Show keyboard shortcuts" },
   newOrder: { keys: ["N"], scope: "global", label: "New Order" },
+  sidebarToggle: { keys: ["["], scope: "global", label: "Collapse or expand the sidebar" },
   ordersNext: { keys: ["J"], scope: "orders", label: "Next Order in the list" },
   ordersPrevious: { keys: ["K"], scope: "orders", label: "Previous Order in the list" },
   ordersOpen: { keys: ["Enter"], scope: "orders", label: "Open the selected Order" },
@@ -64,6 +67,8 @@ export const SHORTCUTS = {
   },
   inboxReject: { keys: ["R"], scope: "inbox", label: "Reject (with a comment where it's used)" },
   inboxAnswer: { keys: ["E"], scope: "inbox", label: "Answer" },
+  orderRailToggle: { keys: ["]"], scope: "order", label: "Collapse or expand the side panel" },
+  assistantSideToggle: { keys: ["]"], scope: "assistant", label: "Collapse or expand the side panel" },
   fieldSubmit: { keys: ["Mod+Enter"], scope: "field", label: "Send what you typed (an answer, a comment, a new Order)" },
 } as const satisfies Record<string, ShortcutDefinition>;
 
@@ -95,6 +100,8 @@ export function goToShortcut(place: { readonly label: string; readonly goKey: st
 export function pageScope(pathname: string): PageScope | undefined {
   if (pathname === "/inbox") return "inbox";
   if (pathname === "/") return "orders";
+  if (pathname === "/assistant") return "assistant";
+  if (/^\/orders\/[^/]+$/.test(pathname)) return "order";
   return undefined;
 }
 

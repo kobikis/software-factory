@@ -82,7 +82,7 @@ function OrderPage({ order }: { order: OrderView }) {
             ))}
           </TabsList>
         </header>
-        <div className="flex flex-wrap items-start gap-6 px-4 pt-[22px] pb-10 md:px-gutter">
+        <div className="flex flex-wrap items-start gap-6 px-4 pt-[22px] pb-10 md:px-gutter lg:flex-nowrap">
           <div className="min-w-0 flex-[999_1_520px]">
             <TabsContent value="overview">
               <OverviewTab order={order} />

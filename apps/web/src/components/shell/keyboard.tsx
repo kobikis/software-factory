@@ -12,7 +12,8 @@ import { NAV_ITEMS, type NavItem } from "./nav-items";
  * The app's keyboard, mounted once by the shell: the one keydown listener,
  * the G-then-letter jumps to each place, and the **?** overlay. Other
  * shortcuts are registered by what they do (N by the New Order dialog, ⌘K by
- * the command menu, the Inbox's keys by the Inbox).
+ * the command menu, the Inbox's keys by the Inbox, [ and ] by the panels they
+ * collapse).
  */
 export function Keyboard() {
   useShortcutKeys();

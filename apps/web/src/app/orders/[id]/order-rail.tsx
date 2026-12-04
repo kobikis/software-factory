@@ -8,20 +8,52 @@ import { useState } from "react";
 import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { SidePanel } from "@/components/resizable-panel";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { inboxItemHref } from "@/lib/inbox-href";
+import { PANELS } from "@/lib/panels";
+import { SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../../send-command";
 import { Card, Meter } from "./parts";
 
-/** The right rail: what the Order waits on (with the owner's action), its progress, and Abandon. */
+/**
+ * The right rail: what the Order waits on (with the owner's action), its
+ * progress, and Abandon. Resizable and collapsible on wide screens; collapsed,
+ * its strip still shows when the owner is needed.
+ */
 export function OrderRail({ order }: { order: OrderView }) {
   return (
-    <aside aria-label="What happens next" className="flex max-w-full flex-[1_1_280px] flex-col gap-3.5 md:max-w-[340px]">
+    <SidePanel
+      panel={PANELS.orderRail}
+      shortcut={SHORTCUTS.orderRailToggle}
+      label="What happens next"
+      className="max-w-full flex-[1_1_280px] md:max-w-[340px]"
+      contentClassName="gap-3.5"
+      strip={<NeededBadge order={order} />}
+    >
       <WaitingOn order={order} />
       <Progress order={order} />
       {isOpenOrder(order) && <AbandonButton orderId={order.id} />}
-    </aside>
+    </SidePanel>
+  );
+}
+
+/** On the collapsed rail's strip: a badge when the Order waits on the owner, leading to where they answer. */
+function NeededBadge({ order }: { order: OrderView }) {
+  const { inbox } = useForemanOrders();
+  const pathname = usePathname();
+  const waiting = orderWaitingOn(order, inbox);
+  if (waiting.on !== "owner") return null;
+  return (
+    <Link
+      href={waiting.item ? inboxItemHref(waiting.item.id) : `${pathname}?tab=overview#reply`}
+      title={waiting.title}
+      className="flex h-5 min-w-5 items-center justify-center rounded-full bg-needs-you px-1.5 text-2xs font-bold text-on-state no-underline"
+    >
+      <span aria-hidden>{waiting.more + 1}</span>
+      <span className="sr-only">Needs you: {waiting.title}</span>
+    </Link>
   );
 }
 

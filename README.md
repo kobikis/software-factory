@@ -125,6 +125,8 @@ Every page but `/login` sits in one app shell (`apps/web/src/components/shell`, 
 
 At phone width the sidebar is a menu button that opens it as a sheet. Toasts say when a new Inbox item opens and when a command sent from the UI worked or failed.
 
+**Resizing and collapsing.** On wider screens, drag the sidebar's right edge to make it 200–360 px wide, and double-click the edge for the default 240 px. Its button at the bottom, **[**, or Enter on the focused edge collapses it to a 56 px icon rail: the places' icons (named in their tooltips), the Inbox count as a dot, ⌘K as an icon and the live dot stay; the Target Repos and the Cost card hide. The Order page's rail (Waiting on, Progress, Abandon) and the Assistant's Digest and urgent news column work the same way from 1024 px wide: drag their left edge (240–480 px), and collapse them with the button in their header or **]**, to a slim strip with an expand button. A collapsed Order rail still shows a badge when the Order waits on you, linking to its Inbox item. Each edge is a focusable separator ("Resize the sidebar", "Resize the side panel"): ←/→ move it in 16 px steps, Home and End go to the limits, Enter collapses or expands. Each panel's width and collapsed state are remembered in the browser (localStorage, per panel), and a script in the page's `<head>` puts them on `<html>` before the first paint, so nothing jumps on load. Narrower screens keep the phone layouts: the sidebar's sheet, and the side panels under the page. The arithmetic and the head script are in `apps/web/src/lib/panels.ts`; the handle, the buttons and `SidePanel` in `apps/web/src/components/resizable-panel.tsx`.
+
 The look comes from Tailwind CSS and shadcn/ui components (`apps/web/src/components/ui`, copied into the repo), with every colour, font size, radius and spacing a token in `apps/web/src/app/theme.css`. It is dark first. The light set follows the system's `prefers-color-scheme`, and Settings → Appearance overrides it (System, Dark or Light), remembered in the browser. Inter and JetBrains Mono are served by the factory itself (`next/font/local`, files in `apps/web/src/app/fonts`), so the UI makes no request to Google. The end-to-end tests run axe on every main page in both themes and fail on any serious or critical violation (`apps/web/e2e/axe.ts`).
 
 ### The command menu and keyboard shortcuts
@@ -141,8 +143,10 @@ Shortcuts, which do nothing while a dialog is open, nor while you type in a fiel
 | Keys | Does |
 | --- | --- |
 | ⌘K / Ctrl+K | Open the command menu (⌘K works in a field too) |
-| ? | List every shortcut, grouped by where it works: Everywhere, Orders, Inbox, In a field |
+| ? | List every shortcut, grouped by where it works: Everywhere, Orders, Inbox, An Order, Assistant, In a field |
 | N | New Order |
+| [ | Collapse or expand the sidebar |
+| ] | On an Order's page or the Assistant: collapse or expand the side panel |
 | G then I, O, A, B or S | Go to Inbox, Orders, Assistant, Brain or Settings |
 | J / K, Enter | On the Orders List: move the selection, open the selected Order |
 | J / K, Enter, A, R, E | On the Inbox (see "The Inbox") |
