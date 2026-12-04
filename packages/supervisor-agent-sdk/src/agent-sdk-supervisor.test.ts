@@ -34,7 +34,7 @@ function supervisor(messages: readonly SDKMessage[]) {
   return { model, calls };
 }
 
-const REQUEST = { runId: "run-4", model: "claude-haiku-5-5", instructions: SUPERVISOR_INSTRUCTIONS, observation: '{"run":{}}' };
+const REQUEST = { runId: "run-4", orderId: "order-1", model: "claude-haiku-5-5", instructions: SUPERVISOR_INSTRUCTIONS, observation: '{"run":{}}' };
 
 describe("the Agent SDK Supervisor", () => {
   it("asks the model once, with no tools, settings, MCP servers or session, and returns its answer and Cost", async () => {

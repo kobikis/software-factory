@@ -1229,17 +1229,17 @@ export class ScriptedSupervisor implements SupervisorModel {
 export const CANNED_ASSESSMENT_USD = 0.002;
 
 /**
- * The canned demo's Supervisor: the first Implementer Run it assesses is
- * scored as drifting off its Ticket once, so it is steered once, visibly;
- * every other assessment is calm.
+ * The canned demo's Supervisor: in each Order, the first Implementer Run it
+ * assesses is scored as drifting off its Ticket once, so it is steered once,
+ * visibly; every other assessment is calm.
  */
 export class CannedSupervisor implements SupervisorModel {
-  #steered: string | undefined;
+  readonly #steered = new Set<string>();
   async assess(request: AssessmentRequest): Promise<AssessmentReply> {
     const observation = JSON.parse(request.observation) as { run?: { reviewer?: boolean } };
     let scores: SupervisorScores = CALM_SCORES;
-    if (this.#steered === undefined && observation.run?.reviewer === false) {
-      this.#steered = request.runId;
+    if (!this.#steered.has(request.orderId) && observation.run?.reviewer === false) {
+      this.#steered.add(request.orderId);
       scores = { ...CALM_SCORES, meaningful_progress: 0.4, work_off_track: 0.86 };
     }
     return { text: JSON.stringify(scores), cost: cannedCost(CANNED_ASSESSMENT_USD) };

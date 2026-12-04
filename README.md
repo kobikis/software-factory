@@ -220,6 +220,53 @@ SF_FINISH_CHECK_IMAGE=software-factory-sandbox \
   npx vitest run packages/agent-runner-sandcastle/src/finish-check.contract.test.ts
 ```
 
+### Supervisor
+
+While a Ticket's Implementer, Reviewer or Verifier Run is working, the Supervisor (packages/foreman/src/supervisor.ts) assesses it at most once every 3 minutes. Waiting, finished, failed and PM Runs are never assessed. Each assessment sends the `supervisor` model (`claude-haiku-5-5` by default) one bounded observation of the Run:
+
+- the Ticket and the Run's Role, attempt and time so far;
+- its recent activity, output tail and latest test output;
+- its latest finish check;
+- its branch's diff and changed files;
+- the Target Repo's `CLAUDE.md`/`AGENTS.md`, as evidence only;
+- earlier assessments.
+
+A Verifier's observation has only tool names, never output. Holdout Scenario text, the Run's secrets and the Brain's holdout pages are scrubbed out, and the model has no tools.
+
+**Budget.** The observation aims for 16 KB and never exceeds 32 KB. When it is too big, the Foreman trims it deterministically in this order:
+
+1. the oldest history;
+2. the middle of long transcripts, keeping their start and end;
+3. optional fields.
+
+Everything left out is listed in the observation, and the model is told that missing evidence means "unknown". If the essentials alone don't fit, the assessment is skipped and nothing is sent.
+
+**Scoring and policy.** The model answers five probabilities: `meaningful_progress`, `worker_stuck`, `work_off_track`, `instructions_drift` and `needs_human`. Code alone decides what to do (packages/foreman/src/supervisor-policy.ts), safety first:
+
+1. `needs_human` over its threshold holds the Run and asks the Owner a Question in the Inbox. Answering it resumes the same session.
+2. The first time stuck, off-track or drift is over its threshold, the Supervisor steers the Run. It ends the agent's turn and resumes the same Claude Code session with guidance written by code. This is not an attempt.
+3. If a check is still over its threshold once the grace period after the steer (5 minutes) has passed, the Supervisor stops the Run. That is a failed attempt, retried like any other.
+4. Otherwise the Run continues.
+
+Each Run is steered at most once and asked about at most once. Thresholds default to 0.80. The 20-minute stall rule still applies. A malformed or refused answer is an error; after 3 in a row the Supervisor stops assessing that Run and says so, and leaves the Run alone.
+
+**Visibility.** Each assessment (`SupervisorAssessed`) and each steer, stop or Question (`SupervisorIntervened`) goes in the event log. The Run drill-down shows the latest scores and each intervention with its reason. Steers and stops are posted in the Order's conversation, so Slack threads get them too. The Supervisor's Cost counts under the `supervisor` Role (`OrderView.cost.byRole`), toward the Order cap and the monthly ceiling, but not toward a Ticket's or a Run's budget. Supervisor state is saved in the checkpoint and its timers start again after a restart.
+
+**Model.** With real agents (`FACTORY_AGENT_RUNNER=sandcastle`), the model runs through the Claude Agent SDK (packages/supervisor-agent-sdk) on the factory's subscription token, `CLAUDE_CODE_OAUTH_TOKEN`, the same token the runner uses. It runs one turn, with no tools, no MCP servers, no settings or CLAUDE.md files, no saved session, and its own empty folder under `FACTORY_DATA_DIR/supervisor`. The SDK was chosen over `claude -p` because it is already the factory's pinned way to run Claude outside a sandbox, needs no `claude` CLI on the host, and reports each call's tokens and Cost. With canned agents, a canned Supervisor scores the first Implementer Run of each Order as off track once, so the demo shows one steer. No default test calls a model. The opt-in contract test spends a few cents:
+
+```sh
+SF_SUPERVISOR_CONTRACT=1 CLAUDE_CODE_OAUTH_TOKEN=… \
+  npx vitest run packages/supervisor-agent-sdk/src/agent-sdk-supervisor.contract.test.ts
+```
+
+**Settings.** On `/settings`, under Supervisor: on/off, each threshold, and the grace period. The `supervisor` model is listed with the other models.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FACTORY_SUPERVISOR` | `on` | `off` starts the factory with the Supervisor off |
+| `FACTORY_MODEL_SUPERVISOR` | `claude-haiku-5-5` | The Supervisor's model |
+| `FACTORY_SUPERVISOR_EVERY_SECONDS` | `180` (`0.4` with canned agents) | The shortest time between two assessments of one Run; `0` never assesses |
+
 ### Cost, caps and Settings
 
 Every Run reports its Cost (tokens and Claude Code's API-equivalent dollar estimate). The Foreman rolls it up onto the Run, its Ticket (all of the Ticket's Runs), its Order (`OrderView.cost`: total and by Role, covering PM, Implementer, Reviewer and Verifier Runs), and the factory's totals for today, this month and all time, split between the factory and the Assistant (`foreman.costs()`; days and months are UTC). Each report emits `CostUpdated`, so the UI updates live. An Assistant Task's Cost counts in the Assistant's column only, and toward the monthly ceiling. Three limits act on the estimate:
@@ -233,7 +280,7 @@ Two more pauses act on time rather than spend (packages/foreman/src/pauses.ts):
 - **Plan limit.** When a Run fails with `planLimit` (Claude's plan hit its usage limit), every open Order goes on hold with `hold.reason` `PlanLimit` and `hold.until` the reset time, and a `PlanLimit` Inbox item (no Order of its own; in Slack it goes to the factory channel) shows the reset time and the agent's message. At the reset the holds lift, the item is withdrawn, and the Orders resume on their own. If the agent didn't say when the limit resets, the factory tries again after an hour. Resume now (approve) lifts the pause at once; Keep waiting (reject) only closes the item. The Run that hit the limit isn't a failed attempt: its Ticket goes back to Ready, and an interrupted PM or Onboarding step starts afresh after the reset (a cut-off grilling carries on from its transcript). An Order on hold at its cap stays held after the reset, since only the owner can lift that.
 - **Coding Hours** (default weekdays 09:00–19:00 in the host's time zone). No new Run starts during them; Runs already working finish, and an answered Question still resumes its Run. What waited starts when they end. They are `Settings.codingHours` (days, start, end, time zone), edited on `/settings`. The Foreman on its own keeps none (`NO_CODING_HOURS`); the UI server starts with the default unless `FACTORY_CODING_HOURS` says otherwise.
 
-The Settings screen (`/settings`, the `UpdateSettings` command, `SettingsChanged` event) edits the three limits, the Run limit, the open-Order limit per Target Repo, the model for each kind of Run, and Coding Hours. It saves only the fields you changed. The defaults are `claude-opus-5-5` for PM and Verifier and `claude-sonnet-5-5` for Implementer and Reviewer. Every Ticket Role's Implementer Run uses the Implementer model, and so does the Onboarding Run. Onboarding Runs, like every other Run, wait while their Order is on hold or new Runs are paused. Settings you change are saved with the checkpoint and outlive a restart (see "Restarts"); the env file gives the values you haven't changed:
+The Settings screen (`/settings`, the `UpdateSettings` command, `SettingsChanged` event) edits the three limits, the Run limit, the open-Order limit per Target Repo, the model for each kind of Run, and Coding Hours. It saves only the fields you changed. The defaults are `claude-opus-5-5` for PM and Verifier, `claude-sonnet-5-5` for Implementer and Reviewer, and `claude-haiku-5-5` for the Supervisor (see "Supervisor"). Every Ticket Role's Implementer Run uses the Implementer model, and so does the Onboarding Run. Onboarding Runs, like every other Run, wait while their Order is on hold or new Runs are paused. Settings you change are saved with the checkpoint and outlive a restart (see "Restarts"); the env file gives the values you haven't changed:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -242,7 +289,7 @@ The Settings screen (`/settings`, the `UpdateSettings` command, `SettingsChanged
 | `FACTORY_MONTHLY_CEILING_USD` | `300` | Monthly ceiling |
 | `FACTORY_MAX_CONCURRENT_RUNS` | `3` | Run limit: Ticket Runs working at once |
 | `FACTORY_MAX_OPEN_ORDERS_PER_REPO` | `2` | Open Orders one Target Repo may have; a further Order waits in Intake until one merges |
-| `FACTORY_MODEL_PM`, `_IMPLEMENTER`, `_REVIEWER`, `_VERIFIER` | see above | Model per Role |
+| `FACTORY_MODEL_PM`, `_IMPLEMENTER`, `_REVIEWER`, `_VERIFIER`, `_SUPERVISOR` | see above | Model per Role |
 | `FACTORY_CODING_HOURS` | `mon-fri 09:00-19:00` | Coding Hours in the host's time zone, e.g. `mon,wed,fri 10:00-16:00`, or `off`. The end-to-end tests set `off`. |
 
 ### Secrets per Run

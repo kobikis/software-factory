@@ -16,10 +16,13 @@ import {
   type RepoHost,
   type SecretStore,
   type SettingsChange,
+  type SupervisorModel,
+  type SupervisorOptions,
   type Tracker,
 } from "@software-factory/foreman";
 import {
   CannedAgentRunner,
+  CannedSupervisor,
   createFakePorts,
   InMemoryBrainStore,
   InMemoryEvidenceStore,
@@ -38,6 +41,7 @@ import {
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
 import { GitRepo } from "@software-factory/repo-git";
+import { agentSdkSupervisorFromEnv } from "@software-factory/supervisor-agent-sdk";
 import { GitHubRepoDocs, GitHubRepoHost, GitHubTracker } from "@software-factory/tracker-github";
 import { settingsFromEnv } from "./settings-from-env";
 import { brainMcpToken } from "./brain-mcp-token";
@@ -125,6 +129,33 @@ function fakeRepoHost(repo: InMemoryRepo): RepoHost {
     if (newRepo !== "") host.setFiles(newRepo, []);
   }
   return host;
+}
+
+/**
+ * The Supervisor's decision model: Claude (Haiku by default, the supervisor
+ * model in Settings) on the factory's subscription with real agents, the
+ * canned Supervisor with canned ones, which steers one Run in each Order.
+ */
+function supervisor(): SupervisorModel {
+  if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") return agentSdkSupervisorFromEnv(process.env, factoryDataDirFromEnv(process.env));
+  return new CannedSupervisor();
+}
+
+/**
+ * How often the Supervisor assesses a working Run: every
+ * FACTORY_SUPERVISOR_EVERY_SECONDS (0 for never). By default every 3 minutes
+ * with real agents, and every 0.4 seconds with canned ones, whose Ticket Runs
+ * last a second.
+ */
+function supervisorOptions(): SupervisorOptions {
+  const raw = process.env.FACTORY_SUPERVISOR_EVERY_SECONDS?.trim();
+  const fallback = process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? 180 : 0.4;
+  const seconds = raw ? Number(raw) : fallback;
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    console.error(`Ignoring FACTORY_SUPERVISOR_EVERY_SECONDS=${raw}: it must be a number of seconds, or 0 for never.`);
+    return { assessEveryMs: fallback * 1000 };
+  }
+  return { assessEveryMs: seconds * 1000 };
 }
 
 function assistant(): ProcessAssistant {
@@ -238,8 +269,9 @@ export function getForeman(): Foreman {
       assistant: assistant(),
       stateStore: stateStore(world),
       eventLog: eventLog(),
+      supervisor: supervisor(),
     },
-    { settings: startingSettings(), ...assistantHeartbeat() },
+    { settings: startingSettings(), ...assistantHeartbeat(), supervisor: supervisorOptions() },
   );
   return holder.__softwareFactoryForeman;
 }

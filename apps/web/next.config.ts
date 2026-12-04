@@ -12,9 +12,10 @@ const config: NextConfig = {
     "@software-factory/secret-store-keychain",
     "@software-factory/brain-mcp",
     "@software-factory/tracker-github",
+    "@software-factory/supervisor-agent-sdk",
   ],
-  // Bolt (and the Socket Mode client under it) and Sandcastle run as plain Node, unbundled.
-  serverExternalPackages: ["@slack/bolt", "@ai-hero/sandcastle"],
+  // Bolt (and the Socket Mode client under it), Sandcastle and the Agent SDK (the Supervisor's) run as plain Node, unbundled.
+  serverExternalPackages: ["@slack/bolt", "@ai-hero/sandcastle", "@anthropic-ai/claude-agent-sdk"],
 };
 
 export default config;

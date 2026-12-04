@@ -12,8 +12,9 @@ export interface SupervisorModel {
 }
 
 export interface AssessmentRequest {
-  /** The Run being assessed, for the adapter's logs. */
+  /** The Run being assessed and its Order, for the adapter's logs. */
   readonly runId: string;
+  readonly orderId: string;
   /** The model to ask, from Settings. */
   readonly model: string;
   /** The factory's fixed instructions and questions. Nothing in them comes from a Target Repo. */

@@ -295,7 +295,7 @@ export interface SupervisionDeps extends ForemanContext {
 }
 
 export interface SupervisorOptions {
-  /** How often a working Run is assessed, at most. Defaults to 3 minutes. */
+  /** How often a working Run is assessed, at most. Defaults to 3 minutes; 0 never assesses, whatever the Settings say. */
   readonly assessEveryMs?: number;
   readonly limits?: ObservationLimits;
 }
@@ -382,6 +382,7 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
     return {
       request: {
         runId: run.id,
+        orderId: order.id,
         model: deps.settings().models.supervisor,
         instructions: SUPERVISOR_INSTRUCTIONS,
         observation: JSON.stringify(bounded.observation),
@@ -522,6 +523,7 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
   return {
     /** Brings the assessment timers in line with which Runs are working now. */
     sync(runs: readonly RunView[]): void {
+      if (every <= 0) return;
       for (const run of runs) {
         if (busy.has(run.id)) continue;
         const armed = timers.has(run.id);

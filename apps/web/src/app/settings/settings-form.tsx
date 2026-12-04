@@ -1,7 +1,7 @@
 "use client";
 
-import type { CodingHours, ModelRole, Settings, Weekday } from "@software-factory/foreman";
-import { MODEL_ROLES, WEEKDAYS } from "@software-factory/foreman/client";
+import type { ActedCheck, CodingHours, ModelRole, Settings, Weekday } from "@software-factory/foreman";
+import { ACTED_CHECKS, MODEL_ROLES, WEEKDAYS } from "@software-factory/foreman/client";
 import { useEffect, useState, type FormEvent } from "react";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
@@ -11,6 +11,14 @@ const MODEL_LABELS: Record<ModelRole, string> = {
   implementer: "Implementer model",
   reviewer: "Reviewer model",
   verifier: "Verifier model",
+  supervisor: "Supervisor model",
+};
+
+const CHECK_LABELS: Record<ActedCheck, string> = {
+  needs_human: "Needs the owner (asks a Question)",
+  worker_stuck: "Stuck",
+  work_off_track: "Off track",
+  instructions_drift: "Ignoring the repo's agent instructions",
 };
 
 const DAY_LABELS: Record<Weekday, string> = {
@@ -32,6 +40,7 @@ interface Draft {
   maxOpenOrdersPerRepo: string;
   models: Record<ModelRole, string>;
   codingHours: { days: Weekday[]; start: string; end: string; timeZone: string };
+  supervisor: { enabled: boolean; thresholds: Record<ActedCheck, string>; graceMinutes: string };
 }
 
 function draftOf(settings: Settings): Draft {
@@ -43,6 +52,14 @@ function draftOf(settings: Settings): Draft {
     maxOpenOrdersPerRepo: String(settings.maxOpenOrdersPerRepo),
     models: { ...settings.models },
     codingHours: { ...settings.codingHours, days: [...settings.codingHours.days] },
+    supervisor: {
+      enabled: settings.supervisor.enabled,
+      thresholds: Object.fromEntries(ACTED_CHECKS.map((check) => [check, String(settings.supervisor.thresholds[check])])) as Record<
+        ActedCheck,
+        string
+      >,
+      graceMinutes: String(settings.supervisor.graceMinutes),
+    },
   };
 }
 
@@ -63,10 +80,21 @@ function edits(base: Draft, draft: Draft): Record<string, unknown> {
     if (draft.codingHours[name] !== base.codingHours[name]) hours[name] = draft.codingHours[name];
   }
   if (Object.keys(hours).length > 0) change.codingHours = hours;
+  const supervisor: Record<string, unknown> = {};
+  if (draft.supervisor.enabled !== base.supervisor.enabled) supervisor.enabled = draft.supervisor.enabled;
+  if (draft.supervisor.graceMinutes !== base.supervisor.graceMinutes) supervisor.graceMinutes = Number(draft.supervisor.graceMinutes);
+  const thresholds = Object.fromEntries(
+    ACTED_CHECKS.filter((check) => draft.supervisor.thresholds[check] !== base.supervisor.thresholds[check]).map((check) => [
+      check,
+      Number(draft.supervisor.thresholds[check]),
+    ]),
+  );
+  if (Object.keys(thresholds).length > 0) supervisor.thresholds = thresholds;
+  if (Object.keys(supervisor).length > 0) change.supervisor = supervisor;
   return change;
 }
 
-/** Edits the caps, the Run limit, the open-Order limit per Target Repo, the model per Role and Coding Hours, starting from the Foreman's current Settings. */
+/** Edits the caps, the Run limit, the open-Order limit per Target Repo, the model per Role, Coding Hours and the Supervisor, starting from the Foreman's current Settings. */
 export function SettingsForm() {
   const { settings, status } = useForemanOrders();
   const [draft, setDraft] = useState<Draft | undefined>(undefined);
@@ -85,7 +113,12 @@ export function SettingsForm() {
 
   if (!draft) return <p className="status">{status === "Live" ? "No Settings." : "Loading…"}</p>;
 
-  function field(name: Exclude<keyof Draft, "models" | "codingHours">, value: string) {
+  function supervise(change: Partial<Draft["supervisor"]>) {
+    setDraft((current) => current && { ...current, supervisor: { ...current.supervisor, ...change } });
+    setSaved(false);
+  }
+
+  function field(name: Exclude<keyof Draft, "models" | "codingHours" | "supervisor">, value: string) {
     setDraft((current) => current && { ...current, [name]: value });
     setSaved(false);
   }
@@ -197,6 +230,37 @@ export function SettingsForm() {
         <label>
           Time zone
           <input value={draft.codingHours.timeZone} onChange={(e) => hours({ timeZone: e.target.value })} autoComplete="off" />
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Supervisor</legend>
+        <p className="status">
+          Every few minutes the Supervisor scores each working Run. Over a threshold, it steers the Run once, stops it if it is
+          still over after the grace period, or asks you a Question.
+        </p>
+        <label>
+          <input type="checkbox" checked={draft.supervisor.enabled} onChange={(e) => supervise({ enabled: e.target.checked })} />
+          Supervisor on
+        </label>
+        {ACTED_CHECKS.map((check) => (
+          <label key={check}>
+            {CHECK_LABELS[check]} threshold
+            <input
+              type="number"
+              step="0.05"
+              value={draft.supervisor.thresholds[check]}
+              onChange={(e) => supervise({ thresholds: { ...draft.supervisor.thresholds, [check]: e.target.value } })}
+            />
+          </label>
+        ))}
+        <label>
+          Grace period after a steer (minutes)
+          <input
+            type="number"
+            step="any"
+            value={draft.supervisor.graceMinutes}
+            onChange={(e) => supervise({ graceMinutes: e.target.value })}
+          />
         </label>
       </fieldset>
       {error && <p role="alert">{error}</p>}

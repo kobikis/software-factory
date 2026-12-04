@@ -13,6 +13,7 @@ const MODELS: readonly (readonly [string, ModelRole])[] = [
   ["FACTORY_MODEL_IMPLEMENTER", "implementer"],
   ["FACTORY_MODEL_REVIEWER", "reviewer"],
   ["FACTORY_MODEL_VERIFIER", "verifier"],
+  ["FACTORY_MODEL_SUPERVISOR", "supervisor"],
 ];
 
 /**
@@ -43,6 +44,9 @@ export function settingsFromEnv(env: Env): SettingsChange {
   if (Object.keys(models).length > 0) settings.models = models;
   const codingHours = readCodingHours(env.FACTORY_CODING_HOURS);
   if (codingHours !== undefined) settings.codingHours = codingHours;
+  const supervisor = env.FACTORY_SUPERVISOR?.trim().toLowerCase();
+  if (supervisor === "off" || supervisor === "on") settings.supervisor = { enabled: supervisor === "on" };
+  else if (supervisor) console.error(`Ignoring FACTORY_SUPERVISOR=${env.FACTORY_SUPERVISOR}: it must be "on" or "off".`);
   return settings;
 }
 

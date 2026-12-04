@@ -27,6 +27,7 @@ describe.runIf(enabled)("the Supervisor on the real Agent SDK", () => {
 
     const reply = await supervisor.assess({
       runId: "contract",
+      orderId: "contract",
       model: process.env.SF_SUPERVISOR_MODEL ?? "claude-haiku-5-5",
       instructions: SUPERVISOR_INSTRUCTIONS,
       observation: JSON.stringify(observation),

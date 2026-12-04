@@ -64,7 +64,11 @@ _Avoid_: User, admin, operator
 
 **Foreman**:
 The coordinator that moves Orders through their phases, dispatches Runs across the Frontier and stops at Gates. It decides when work happens, not how.
-_Avoid_: Orchestrator, manager, supervisor, Mayor
+_Avoid_: Orchestrator, manager, Mayor (and not the Supervisor, which watches Runs)
+
+**Supervisor**:
+The Foreman's watcher of working Runs: every few minutes a cheap model scores one bounded observation of a Run, and plain code decides whether to let it continue, steer it once, stop it, or ask the Owner. It sees only evidence, never Holdout Scenarios or secrets, and has no tools. Unlike the Foreman, it never moves Orders or Tickets; it only acts on the Run it watches.
+_Avoid_: Monitor, overseer, judge, manager
 
 **Checkpoint**:
 The Foreman's state file: everything it knows that the tracker can't hold (conversations, Runs, Inbox items, Settings), saved after every step so a restart picks up where it left off (ADR-0009). Not a Gate.
