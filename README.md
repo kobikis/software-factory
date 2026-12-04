@@ -10,7 +10,7 @@ Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
 - `packages/slack`: the Slack Surface (Bolt, Socket Mode). It turns mentions, "status?" messages and replies in an Order's thread into Foreman calls, and Foreman events into thread messages. Every conversation message is posted in the Order's thread, except the owner's own Slack replies, which are already there. Inbox items are posted there with Approve and Reject buttons (Reject asks for a comment in a modal), and each is updated in place when it is resolved on either Surface. `@software-factory/slack/fakes` runs the same Bolt wiring against an in-memory Slack.
 - `packages/agent-runner-sandcastle`: the real agent runner. Each Run is Claude Code in a Sandcastle Docker sandbox, on its own named branch of a host clone of the Target Repo. See "Real agent runner" below.
 - `packages/brain-git`: the real Brain store (ADR-0003), a git repo of markdown on this machine. A new Brain starts with an index, `decisions/`, `repos/` (one page per Target Repo), `dossiers/` (one page per Order) and `preferences.md`. Every change is one commit by the Foreman; it never pushes. The Brain contract (`@software-factory/foreman/testing`) runs against it in a real git repo in a temp folder, and against the in-memory fake.
-- `packages/tracker-github`: the real Tracker, on GitHub Issues through the `gh` CLI. Native issue dependencies for blocking, with a `Blocked by: #n` body line as the fallback. The Tracker contract (`@software-factory/foreman/testing`) runs against it with a fake GitHub by default.
+- `packages/tracker-github`: the real Tracker, on GitHub Issues through the `gh` CLI. Native issue dependencies for blocking, with a `Blocked by: #n` body line as the fallback. The Tracker contract (`@software-factory/foreman/testing`) runs against it with a fake GitHub by default. It also holds `GitHubRepoHost`, the repo host: it pushes a Run's branch from the factory's clone of a Target Repo with host git, and opens, merges and closes its pull request with `gh`.
 - `packages/service`: runs the factory as an always-on launchd service on the owner's Mac (see "Always-on service" below). It picks the UI's bind address and renders the LaunchAgent; `bin/` holds the scripts the owner runs.
 - `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. Each Order's detail page (`/orders/<id>`) shows the conversation, the spec and the Ticket graph (one column per wave of blockers, each Ticket with its Roles, blockers and live state), takes answers and abandons the Order. The Inbox (`/inbox`) lists everything waiting on the owner, with Approve and Reject. The Brain browser (`/brain`) shows the Brain's index, decisions, Target Repo pages, Dossiers and preferences, read-only; an Order's detail page links to its Dossier once it has one. It holds no business logic. By default its agents are canned fakes: the PM asks two grilling rounds, writes a canned spec and cuts four canned Tickets, and each Ticket Run finishes after a second. `FACTORY_AGENT_RUNNER=sandcastle` switches to the real agent runner. `FACTORY_MAX_CONCURRENT_RUNS` (default `3`) sets how many Ticket Runs work at once.
 
@@ -56,7 +56,7 @@ Settings (in the env file):
 | `FACTORY_SANDBOX_IMAGE` | `sandcastle:<repo-dir-name>` | Docker image for every Run |
 | `FACTORY_MODEL_<ROLE>` | `claude-opus-5-5` for PM and Verifier, `claude-sonnet-5-5` for other Roles | Model per Role, e.g. `FACTORY_MODEL_PM` |
 
-The image must contain git, gh, Claude Code and Matt Pocock's skills plugin. Build it with `npx sandcastle docker build-image` in the clone. Onboarding will produce this image later. The runner keeps captured sessions in memory, so a server restart loses the link to Runs that are waiting on the owner.
+The image must contain git, gh, Claude Code and Matt Pocock's skills plugin; see "Onboarding" below for how it gets the plugin. The runner keeps captured sessions in memory, so a server restart loses the link to Runs that are waiting on the owner.
 
 The contract test against real Claude Code is off by default. It spends real tokens (two short Opus turns), so point it at a throwaway repo. The steps are in `packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts`:
 
@@ -64,6 +64,26 @@ The contract test against real Claude Code is off by default. It spends real tok
 CLAUDE_CODE_OAUTH_TOKEN=… SF_SANDCASTLE_CONTRACT_REPO=<you>/sf-runner-test \
   npx vitest run packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts
 ```
+
+### Onboarding
+
+An Order on a repo that isn't onboarded yet waits in the Onboarding phase. A repo counts as onboarded when either:
+
+- its Brain page (`repos/<owner>/<name>.md`) has an `## Onboarding` section, which the Foreman writes when an Onboarding is approved, or
+- its default branch already has all four Onboarding files (a repo onboarded by hand): `docs/agents/issue-tracker.md` (the skills config), `.sandcastle/Dockerfile` (the sandbox image definition), `docs/agents/agent-map.md` and `docs/agents/run-recipe.md` (the Run Recipe: Boot, Seed, Health check, Required secrets).
+
+Otherwise one `devops` Run starts with `/mattpocock-skills:setup-matt-pocock-skills`, with the answers given up front (GitHub Issues, default triage labels, single-context docs). It also writes the other three files and commits them. The Foreman pushes the Run's branch from the factory's clone (agents never push) and opens one pull request into the default branch. The pull request waits in the Inbox as an Onboarding item on both Surfaces. Approve merges it, records the Onboarding on the repo's Brain page (with links to the files in the repo, not copies), and sends every Order waiting on that repo on to grilling. If GitHub won't merge the pull request, the item stays open and the reason is shown. Reject (with a comment) closes the pull request and starts a fresh Onboarding Run with the comment. If the Run finds nothing to change, the item asks you to confirm the repo as it is, with no pull request. Other Orders on the same repo wait for the Onboarding already in progress. If its Order is abandoned, the oldest waiting Order takes it over. A failed Onboarding Run is not retried: the next new Order on the repo starts a fresh one.
+
+**The skills plugin in the sandbox.** Every Run's prompt is a `/mattpocock-skills:<skill>` slash command, so Claude Code in the sandbox must load the plugin. The image installs it at build time for the `agent` user (`claude plugin marketplace add mattpocock/skills && claude plugin install mattpocock-skills@mattpocock`). The factory's own image definition is `packages/agent-runner-sandcastle/sandbox/Dockerfile`. It is the same template Onboarding gives each Target Repo as `.sandcastle/Dockerfile`, which a test keeps in step with `SANDBOX_DOCKERFILE`. Before a repo has its own image, build the factory's image and point `FACTORY_SANDBOX_IMAGE` at it:
+
+```sh
+npx sandcastle docker build-image --image-name software-factory-sandbox \
+  --dockerfile packages/agent-runner-sandcastle/sandbox/Dockerfile
+```
+
+Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. Build that image from the repo's own `.sandcastle/Dockerfile` in its clone (`npx sandcastle docker build-image` in `FACTORY_REPOS_DIR/<owner>/<name>`). If Claude Code's init line shows the plugin missing, a skill Run fails straight away with a reason that says to rebuild the image.
+
+The repo host pushes with your host git credentials and uses your `gh` auth. With the canned runner (the default), the repo host is in memory and every repo counts as onboarded. List repos in `FACTORY_FAKE_NEW_REPOS` (comma-separated `owner/name`) to see Onboarding with fakes. The canned Onboarding Run finishes with one commit.
 
 ### Slack
 
