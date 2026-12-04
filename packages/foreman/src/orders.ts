@@ -1,3 +1,5 @@
+import type { Cost } from "./ports/agent-runner.ts";
+
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
  * owned by the Foreman. Abandoned is a side state, reachable from any open phase.
@@ -77,6 +79,12 @@ export interface RunView {
   /** The Role applied to the agent, e.g. "pm". */
   readonly role: string;
   readonly status: RunStatus;
+  /** The Run's tokens and cost estimate so far, once the agent has reported any. */
+  readonly cost?: Cost;
+  /** The branch a finished Run's commits landed on. */
+  readonly branch?: string;
+  /** A finished Run's commits, oldest first, by sha. */
+  readonly commits?: readonly string[];
 }
 
 /** A summary of what is in flight and what is waiting on the owner. */

@@ -26,7 +26,12 @@ describe("grilling", () => {
     expect(ports.agentRunner.runs).toEqual([
       {
         runId: "run-1",
-        request: { role: "pm", orderId, prompt: expect.stringContaining("Add a dark mode toggle") },
+        request: {
+          role: "pm",
+          orderId,
+          targetRepo: "kobikis/example-app",
+          prompt: expect.stringContaining("Add a dark mode toggle"),
+        },
       },
     ]);
     expect(order()).toMatchObject({

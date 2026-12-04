@@ -11,6 +11,7 @@ import {
   type Surface,
 } from "./orders.ts";
 import type { ForemanPorts, RunEvent } from "./ports/index.ts";
+import { skillPrompt } from "./skills.ts";
 
 export type Unsubscribe = () => void;
 
@@ -26,9 +27,9 @@ function isSurface(value: unknown): value is Surface {
   return value === "slack" || value === "ui";
 }
 
-/** The prompt that starts an Order's PM Run: grill-with-docs is user-invocable only, so it's sent as a slash command. */
+/** The prompt that starts an Order's PM Run: grill-with-docs, sent as its slash command. */
 function grillingPrompt(order: OrderView): string {
-  return `/grill-with-docs ${order.request}`;
+  return skillPrompt("grill-with-docs", order.request);
 }
 
 /**
@@ -88,7 +89,7 @@ export function createForeman(ports: ForemanPorts): Foreman {
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt: grillingPrompt(created), orderId: created.id },
+        { role: "pm", prompt: grillingPrompt(created), orderId: created.id, targetRepo: created.targetRepo },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -142,13 +143,26 @@ export function createForeman(ports: ForemanPorts): Foreman {
         return;
       }
       case "RunFinished": {
-        let finished = save(withRun(order, run.id, { status: "Finished" }));
+        let finished = save(
+          withRun(order, run.id, {
+            status: "Finished",
+            ...(event.branch !== undefined && { branch: event.branch }),
+            ...(event.commits !== undefined && { commits: [...event.commits] }),
+          }),
+        );
         if (event.summary?.trim()) finished = await post(finished, { author: "PM", text: event.summary.trim() });
         await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
         return;
       }
       case "RunFailed":
         await failRun(run.id, event.reason);
+        return;
+      case "RunCostUpdated":
+        // Kept on the Run's view; the next event carries it. Rollups and caps come with Cost tracking.
+        save(withRun(order, run.id, { cost: event.cost }));
+        return;
+      case "RunProgressed":
+        // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
         return;
     }
   }

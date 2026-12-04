@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import { createForeman, skillPrompt, type ForemanEvent } from "./index.ts";
+import { createFakePorts } from "./fakes/index.ts";
+
+async function grillingOrder() {
+  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  const foreman = createForeman(ports);
+  const events: ForemanEvent[] = [];
+  foreman.subscribe((event) => events.push(event));
+  const started = await foreman.execute({
+    type: "StartOrder",
+    request: "Add a dark mode toggle",
+    targetRepo: "kobikis/example-app",
+  });
+  if (!started.ok) throw new Error(started.error);
+  const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+  return { foreman, ports, events, orderId: started.orderId, order };
+}
+
+const COST = { inputTokens: 1200, outputTokens: 300, cacheCreationInputTokens: 0, cacheReadInputTokens: 8000, estimatedUsd: 0.37 };
+
+describe("skills", () => {
+  it("starts grilling with grill-with-docs as a plugin slash command, in the Order's Target Repo", async () => {
+    const { ports, orderId } = await grillingOrder();
+
+    expect(ports.agentRunner.runs[0]!.request).toEqual({
+      role: "pm",
+      orderId,
+      targetRepo: "kobikis/example-app",
+      prompt: "/mattpocock-skills:grill-with-docs Add a dark mode toggle",
+    });
+  });
+
+  it.each([
+    ["to-spec", "Order 12", "/mattpocock-skills:to-spec Order 12"],
+    ["to-tickets", "#41", "/mattpocock-skills:to-tickets #41"],
+    ["retro", "", "/mattpocock-skills:retro"],
+  ])("invokes %s by its slash command rather than leaving it to the model", (skill, args, prompt) => {
+    expect(skillPrompt(skill, args)).toBe(prompt);
+  });
+});
+
+describe("what a Run reports", () => {
+  it("keeps the Run's latest Cost on its view, which the next event carries", async () => {
+    const { ports, order, events } = await grillingOrder();
+    const before = events.length;
+
+    await ports.agentRunner.reportCost("run-1", COST);
+
+    expect(order().runs[0]).toEqual({ id: "run-1", role: "pm", status: "Running", cost: COST });
+    expect(events).toHaveLength(before);
+    await ports.agentRunner.ask("run-1", [{ question: "Who is this for?" }]);
+    expect(events.at(-1)!.order.runs[0]).toMatchObject({ status: "WaitingOnOwner", cost: COST });
+  });
+
+  it("records the branch and commits a finished Run made", async () => {
+    const { ports, order, events } = await grillingOrder();
+
+    await ports.agentRunner.finish("run-1", undefined, { branch: "factory/order-1/pm-1", commits: ["a1", "b2"] });
+
+    expect(order().runs[0]).toEqual({
+      id: "run-1",
+      role: "pm",
+      status: "Finished",
+      branch: "factory/order-1/pm-1",
+      commits: ["a1", "b2"],
+    });
+    expect(events.at(-1)).toMatchObject({ type: "RunFinished", order: order() });
+  });
+
+  it("changes nothing when a Run reports activity", async () => {
+    const { ports, order, events } = await grillingOrder();
+    const [before, view] = [events.length, order()];
+
+    await ports.agentRunner.progress("run-1", { kind: "toolCall", name: "Read", args: "GLOSSARY.md" });
+
+    expect(events).toHaveLength(before);
+    expect(order()).toEqual(view);
+  });
+});
