@@ -7,6 +7,7 @@ import {
   type InboxItem,
   type MergeGateReturn,
   type OrderView,
+  type StateStore,
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
@@ -42,6 +43,12 @@ export interface SlackSurfaceOptions {
   readonly slack: SlackApi;
   /** Where Orders started on another Surface get their Slack thread. */
   readonly factoryChannel: string;
+  /**
+   * Where the Surface keeps which Slack message shows each open Inbox item,
+   * so after a restart a resolved item still updates its message in place.
+   * Without it the map lives in memory only.
+   */
+  readonly messageStore?: StateStore;
 }
 
 /** An `app_mention` event, as much of it as the Surface reads. */
@@ -123,9 +130,31 @@ const ABANDON = /^\s*abandon\s*$/i;
 /** A mention that starts with `ask` is an Assistant Task. */
 const ASK = /^\s*ask\b\s*/i;
 
-export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurfaceOptions): SlackSurface {
+export function createSlackSurface({ foreman, slack, factoryChannel, messageStore }: SlackSurfaceOptions): SlackSurface {
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
+  const loaded = loadInboxMessages();
+
+  async function loadInboxMessages(): Promise<void> {
+    if (!messageStore) return;
+    try {
+      const saved = (await messageStore.load()) as { inboxMessages?: Record<string, { channel: string; ts: string }> } | undefined;
+      for (const [itemId, posted] of Object.entries(saved?.inboxMessages ?? {})) {
+        if (typeof posted?.channel === "string" && typeof posted.ts === "string") inboxMessages.set(itemId, posted);
+      }
+    } catch (error) {
+      console.error("Slack Surface could not read where its Inbox messages are; resolved items will be posted anew", error);
+    }
+  }
+
+  async function saveInboxMessages(): Promise<void> {
+    if (!messageStore) return;
+    try {
+      await messageStore.save({ inboxMessages: Object.fromEntries(inboxMessages) });
+    } catch (error) {
+      console.error("Slack Surface could not save where its Inbox messages are", error);
+    }
+  }
 
   async function render(event: ForemanEvent): Promise<void> {
     switch (event.type) {
@@ -162,6 +191,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         const posted = inboxMessages.get(item.id);
         if (!posted || !item.resolution) return;
         inboxMessages.delete(item.id);
+        await saveInboxMessages();
         await slack.updateMessage({ ...posted, ...renderResolvedInboxItem({ ...item, resolution: item.resolution }) });
         return;
       }
@@ -222,6 +252,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
     const where = order?.slackThread ?? assistantThread(item) ?? { channel: factoryChannel };
     const { ts } = await slack.postMessage({ ...where, ...renderInboxItem(item) });
     inboxMessages.set(item.id, { channel: where.channel, ts });
+    await saveInboxMessages();
   }
 
   async function decide(
@@ -267,6 +298,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
   let rendering: Promise<void> = Promise.resolve();
   const unsubscribe = foreman.subscribe((event) => {
     rendering = rendering
+      .then(() => loaded)
       .then(() => render(event))
       // The Foreman doesn't wait for Surfaces; a failed post must not reach it.
       .catch((error: unknown) => console.error("Slack Surface failed to render an event", error));

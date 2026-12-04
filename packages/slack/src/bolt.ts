@@ -1,5 +1,5 @@
 import { App, LogLevel, type BlockAction, type ButtonAction } from "@slack/bolt";
-import type { Foreman } from "@software-factory/foreman";
+import type { Foreman, StateStore } from "@software-factory/foreman";
 import {
   ANSWER_ACTION,
   ANSWER_INPUT,
@@ -74,6 +74,8 @@ export interface SocketModeOptions {
   readonly appToken: string;
   /** Channel id where Orders started on another Surface get their thread. */
   readonly factoryChannel: string;
+  /** Where the Surface keeps which message shows each open Inbox item, across restarts. */
+  readonly messageStore?: StateStore;
 }
 
 /** Connects the Slack Surface to Slack over Socket Mode: no public URL needed. */
@@ -88,6 +90,7 @@ export async function startSlackSocketMode(options: SocketModeOptions): Promise<
     foreman: options.foreman,
     slack: webClientSlackApi(app.client),
     factoryChannel: options.factoryChannel,
+    ...(options.messageStore !== undefined && { messageStore: options.messageStore }),
   });
   attachSlackSurface(app, surface);
   await app.start();

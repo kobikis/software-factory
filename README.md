@@ -236,6 +236,8 @@ The UI server connects to Slack over Socket Mode (no public URL) when all three 
 
 Subscribe the app to the `app_mention`, `message.channels`, `message.groups` and `message.im` bot events, and turn on Interactivity (Socket Mode delivers button clicks and modal submissions, so no request URL is needed). Then mention the bot with a request and `repo:owner/name` to start an Order, or say `status?`. In an Order's thread, reply without mentioning the bot to answer a grilling round, or mention it with `abandon` to abandon the Order. Approve or Reject the spec Gate with the buttons on its message. Mention the bot with `ask` and a question to give the Assistant a Task; it answers in that thread. Tasks asked in the UI stay out of Slack.
 
+Which Slack message shows each open Inbox item is kept in `slack.json` beside the checkpoint in `FACTORY_DATA_DIR` (`canned-slack.json` with canned agents), so after a restart an item resolved on either Surface still updates its Slack message in place.
+
 The end-to-end tests set `FACTORY_FAKE_SLACK=1` instead, which runs the same Slack Surface on a fake Slack reachable at `/api/fake-slack`.
 
 ### Assistant

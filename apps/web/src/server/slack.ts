@@ -1,6 +1,19 @@
 import { startSlackSocketMode } from "@software-factory/slack";
 import { createFakeSlack, type FakeSlack } from "@software-factory/slack/fakes";
+import { FileStateStore } from "@software-factory/foreman";
+import { join } from "node:path";
+import { factoryDataDirFromEnv } from "./data-dir";
 import { getForeman } from "./foreman";
+
+/**
+ * Which Slack message shows each open Inbox item, beside the Foreman's
+ * checkpoint, so a restart still resolves items in place. Canned agents keep
+ * theirs apart, like the checkpoint.
+ */
+function messageStore(): FileStateStore {
+  const file = process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? "slack.json" : "canned-slack.json";
+  return new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), file) });
+}
 
 /** The channel the fake Slack treats as the factory channel. */
 export const FAKE_FACTORY_CHANNEL = "CFACTORY";
@@ -22,7 +35,7 @@ export async function attachSlack(): Promise<void> {
   const env = process.env;
   if (env.FACTORY_FAKE_SLACK === "1") {
     holder.__softwareFactorySlack = {
-      fake: createFakeSlack({ foreman: getForeman(), factoryChannel: FAKE_FACTORY_CHANNEL }),
+      fake: createFakeSlack({ foreman: getForeman(), factoryChannel: FAKE_FACTORY_CHANNEL, messageStore: messageStore() }),
     };
     return;
   }
@@ -40,6 +53,7 @@ export async function attachSlack(): Promise<void> {
       botToken: SLACK_BOT_TOKEN,
       appToken: SLACK_APP_TOKEN,
       factoryChannel: SLACK_FACTORY_CHANNEL,
+      messageStore: messageStore(),
     });
   } catch (error) {
     // The UI keeps working without Slack.

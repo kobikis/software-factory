@@ -1,5 +1,5 @@
 import { App, LogLevel, type Receiver, type ReceiverEvent } from "@slack/bolt";
-import type { Foreman } from "@software-factory/foreman";
+import type { Foreman, StateStore } from "@software-factory/foreman";
 import { attachSlackSurface } from "./bolt.ts";
 import type { SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
 import { createSlackSurface } from "./slack-surface.ts";
@@ -68,7 +68,7 @@ export interface FakeSlack {
  * The real Slack Surface and Bolt App, with Socket Mode replaced by direct
  * delivery and the Web API replaced by an in-memory recorder.
  */
-export function createFakeSlack(options: { foreman: Foreman; factoryChannel: string }): FakeSlack {
+export function createFakeSlack(options: { foreman: Foreman; factoryChannel: string; messageStore?: StateStore }): FakeSlack {
   const botUserId = "UFACTORY";
   const receiver = new DirectReceiver();
   const app = new App({
