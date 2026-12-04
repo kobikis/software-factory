@@ -2,9 +2,15 @@
 
 import type { ActedCheck, CodingHours, ModelRole, Settings, Weekday } from "@software-factory/foreman";
 import { ACTED_CHECKS, MODEL_ROLES, WEEKDAYS } from "@software-factory/foreman/client";
+import { Check, CircleAlert } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { sendCommand } from "../send-command";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { sendCommand } from "../send-command";
+import { SettingsSection } from "./settings-section";
 
 const MODEL_LABELS: Record<ModelRole, string> = {
   pm: "PM model",
@@ -111,7 +117,17 @@ export function SettingsForm() {
     }
   }, [settings, draft]);
 
-  if (!draft) return <p className="status">{status === "Live" ? "No Settings." : "Loading…"}</p>;
+  if (!draft || !base) {
+    return status === "Live" ? (
+      <p className="m-0 text-sm text-muted-foreground">No Settings.</p>
+    ) : (
+      <div aria-hidden className="flex flex-col gap-5">
+        {[0, 1, 2].map((index) => (
+          <Skeleton key={index} className="h-40 rounded-xl" />
+        ))}
+      </div>
+    );
+  }
 
   function supervise(change: Partial<Draft["supervisor"]>) {
     setDraft((current) => current && { ...current, supervisor: { ...current.supervisor, ...change } });
@@ -152,122 +168,136 @@ export function SettingsForm() {
     setSending(false);
   }
 
+  const unsaved = Object.keys(edits(base, draft)).length > 0;
+
   return (
-    <form onSubmit={submit} aria-label="Settings" className="settings">
-      <fieldset>
-        <legend>Caps</legend>
-        <label>
-          Per-Run budget ($)
-          <input type="number" step="any" value={draft.runBudgetUsd} onChange={(e) => field("runBudgetUsd", e.target.value)} />
-        </label>
-        <label>
-          Default Order cap ($)
-          <input type="number" step="any" value={draft.orderCapUsd} onChange={(e) => field("orderCapUsd", e.target.value)} />
-        </label>
-        <label>
-          Monthly ceiling ($)
-          <input
-            type="number"
-            step="any"
-            value={draft.monthlyCeilingUsd}
-            onChange={(e) => field("monthlyCeilingUsd", e.target.value)}
-          />
-        </label>
-      </fieldset>
-      <fieldset>
-        <legend>Concurrency</legend>
-        <label>
-          Run limit
-          <input
-            type="number"
-            step="1"
-            value={draft.maxConcurrentRuns}
-            onChange={(e) => field("maxConcurrentRuns", e.target.value)}
-          />
-        </label>
-        <label>
-          Open Orders per Target Repo
-          <input
-            type="number"
+    <form onSubmit={submit} aria-label="Settings" className="flex flex-col gap-5">
+      <SettingsSection
+        id="limits"
+        title="Limits and Cost"
+        description="What a Run, an Order and the month may cost, and how much the factory does at once."
+      >
+        <div className="grid gap-4 sm:grid-cols-3">
+          <NumberField label="Per-Run budget ($)" step="any" value={draft.runBudgetUsd} onChange={(value) => field("runBudgetUsd", value)} />
+          <NumberField label="Default Order cap ($)" step="any" value={draft.orderCapUsd} onChange={(value) => field("orderCapUsd", value)} />
+          <NumberField label="Monthly ceiling ($)" step="any" value={draft.monthlyCeilingUsd} onChange={(value) => field("monthlyCeilingUsd", value)} />
+        </div>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <NumberField label="Run limit" step="1" value={draft.maxConcurrentRuns} onChange={(value) => field("maxConcurrentRuns", value)} />
+          <NumberField
+            label="Open Orders per Target Repo"
             step="1"
             value={draft.maxOpenOrdersPerRepo}
-            onChange={(e) => field("maxOpenOrdersPerRepo", e.target.value)}
+            onChange={(value) => field("maxOpenOrdersPerRepo", value)}
           />
-        </label>
-      </fieldset>
-      <fieldset>
-        <legend>Model per Role</legend>
-        {MODEL_ROLES.map((role) => (
-          <label key={role}>
-            {MODEL_LABELS[role]}
-            <input value={draft.models[role]} onChange={(e) => model(role, e.target.value)} autoComplete="off" />
-          </label>
-        ))}
-      </fieldset>
-      <fieldset>
-        <legend>Coding Hours</legend>
-        <p className="status">No new Run starts during Coding Hours; Runs already working finish.</p>
-        <div className="days" role="group" aria-label="Coding Hours days">
+        </div>
+      </SettingsSection>
+
+      <SettingsSection id="models" title="Models per Role" description="The Claude model each Role's Runs use.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          {MODEL_ROLES.map((role) => (
+            <Label key={role}>
+              {MODEL_LABELS[role]}
+              <Input className="font-mono text-xs" value={draft.models[role]} onChange={(e) => model(role, e.target.value)} autoComplete="off" />
+            </Label>
+          ))}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection id="coding-hours" title="Coding Hours" description="No new Run starts during Coding Hours; Runs already working finish.">
+        <div role="group" aria-label="Coding Hours days" className="flex flex-wrap gap-1.5">
           {WEEKDAYS.map((weekday) => (
-            <label key={weekday}>
+            <label
+              key={weekday}
+              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-sm text-muted-foreground select-none hover:text-foreground has-checked:border-primary has-checked:bg-primary/15 has-checked:font-medium has-checked:text-foreground has-focus-visible:ring-[3px] has-focus-visible:ring-ring/50"
+            >
               <input
                 type="checkbox"
+                className="peer sr-only"
                 checked={draft.codingHours.days.includes(weekday)}
                 onChange={(e) => day(weekday, e.target.checked)}
               />
+              <Check aria-hidden className="hidden size-3.5 peer-checked:block" />
               {DAY_LABELS[weekday]}
             </label>
           ))}
         </div>
-        <label>
-          From
-          <input type="time" value={draft.codingHours.start} onChange={(e) => hours({ start: e.target.value })} />
-        </label>
-        <label>
-          Until
-          <input type="time" value={draft.codingHours.end} onChange={(e) => hours({ end: e.target.value })} />
-        </label>
-        <label>
-          Time zone
-          <input value={draft.codingHours.timeZone} onChange={(e) => hours({ timeZone: e.target.value })} autoComplete="off" />
-        </label>
-      </fieldset>
-      <fieldset>
-        <legend>Supervisor</legend>
-        <p className="status">
-          Every few minutes the Supervisor scores each working Run. Over a threshold, it steers the Run once, stops it if it is
-          still over after the grace period, or asks you a Question.
-        </p>
-        <label>
-          <input type="checkbox" checked={draft.supervisor.enabled} onChange={(e) => supervise({ enabled: e.target.checked })} />
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Label>
+            From
+            <Input type="time" value={draft.codingHours.start} onChange={(e) => hours({ start: e.target.value })} />
+          </Label>
+          <Label>
+            Until
+            <Input type="time" value={draft.codingHours.end} onChange={(e) => hours({ end: e.target.value })} />
+          </Label>
+          <Label>
+            Time zone
+            <Input value={draft.codingHours.timeZone} onChange={(e) => hours({ timeZone: e.target.value })} autoComplete="off" />
+          </Label>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        id="supervisor"
+        title="Supervisor"
+        description="Every few minutes the Supervisor scores each working Run. Over a threshold, it steers the Run once, stops it if it is still over after the grace period, or asks you a Question."
+      >
+        <label className="flex w-fit cursor-pointer items-center gap-2.5 text-sm font-medium">
+          <input
+            type="checkbox"
+            className="size-4 accent-primary"
+            checked={draft.supervisor.enabled}
+            onChange={(e) => supervise({ enabled: e.target.checked })}
+          />
           Supervisor on
         </label>
-        {ACTED_CHECKS.map((check) => (
-          <label key={check}>
-            {CHECK_LABELS[check]} threshold
-            <input
-              type="number"
+        <div className="grid gap-4 sm:grid-cols-2">
+          {ACTED_CHECKS.map((check) => (
+            <NumberField
+              key={check}
+              label={`${CHECK_LABELS[check]} threshold`}
               step="0.05"
               value={draft.supervisor.thresholds[check]}
-              onChange={(e) => supervise({ thresholds: { ...draft.supervisor.thresholds, [check]: e.target.value } })}
+              onChange={(value) => supervise({ thresholds: { ...draft.supervisor.thresholds, [check]: value } })}
             />
-          </label>
-        ))}
-        <label>
-          Grace period after a steer (minutes)
-          <input
-            type="number"
+          ))}
+          <NumberField
+            label="Grace period after a steer (minutes)"
             step="any"
             value={draft.supervisor.graceMinutes}
-            onChange={(e) => supervise({ graceMinutes: e.target.value })}
+            onChange={(value) => supervise({ graceMinutes: value })}
           />
-        </label>
-      </fieldset>
-      {error && <p role="alert">{error}</p>}
-      {saved && <p role="status">Settings saved.</p>}
-      <button type="submit" disabled={sending}>
-        Save settings
-      </button>
+        </div>
+      </SettingsSection>
+
+      <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border-subtle bg-background py-3">
+        <Button type="submit" disabled={sending}>
+          Save settings
+        </Button>
+        {error ? (
+          <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
+            <CircleAlert aria-hidden className="size-4 shrink-0" />
+            {error}
+          </p>
+        ) : saved ? (
+          <p role="status" className="m-0 flex items-center gap-1.5 text-sm text-done">
+            <Check aria-hidden className="size-4 shrink-0" />
+            Settings saved.
+          </p>
+        ) : (
+          unsaved && <p className="m-0 text-sm text-muted-foreground">Unsaved changes. Saving sends only what you changed.</p>
+        )}
+      </div>
     </form>
+  );
+}
+
+function NumberField({ label, step, value, onChange }: { label: string; step: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <Label>
+      {label}
+      <Input type="number" step={step} value={value} onChange={(e) => onChange(e.target.value)} className="tabular-nums" />
+    </Label>
   );
 }

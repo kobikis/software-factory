@@ -10,6 +10,8 @@ const PAGES = [
   { path: "/inbox", heading: "Inbox" },
   { path: "/assistant", heading: "Assistant" },
   { path: "/brain", heading: "Brain" },
+  { path: "/brain/dossiers", heading: "Dossiers" },
+  { path: "/brain?q=Dossier", heading: "Brain" },
   { path: "/settings", heading: "Settings" },
 ];
 
@@ -37,6 +39,10 @@ test("the login page has no serious accessibility violations in either theme", a
   const page = await context.newPage();
   await page.goto("/login");
   await expect(page.getByRole("heading", { level: 1, name: "Log in" })).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+  // And with the error a wrong token brings.
+  await page.goto("/login?error=1");
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText("That is not the owner token.");
   await expectAccessibleInBothThemes(page);
   await context.close();
 });

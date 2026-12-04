@@ -1,10 +1,12 @@
 /*
  * The pages' older rules, kept until each page moves to the design system
  * (spec #48): they apply only inside an element with the `legacy-page` class,
- * which the app shell puts around every page body. theme.css imports them into
- * the base layer, under Tailwind's utilities. Colours come from its tokens.
+ * which the app shell puts around every page body, unless the page in it is
+ * marked `redesigned` (a page on the design system alone). theme.css imports
+ * them into the base layer, under Tailwind's utilities. Colours come from its
+ * tokens.
  */
-.legacy-page {
+.legacy-page:not(:has(.redesigned)) {
 main {
   max-width: 1040px;
   padding: 24px var(--spacing-gutter, 28px);
@@ -502,35 +504,6 @@ legend {
   margin-right: 4px;
 }
 
-.brain-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-bottom: 16px;
-  font-size: 14px;
-}
-
-.brain h2 {
-  font-size: 16px;
-  margin: 24px 0 8px;
-}
-
-fieldset .days {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-fieldset .days label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.assistant-result {
-  white-space: pre-wrap;
-}
-
 .holdout-results {
   list-style: none;
   padding: 0;
@@ -553,10 +526,6 @@ fieldset .days label {
 .holdout-results p {
   margin: 0.25rem 0 0;
   color: var(--muted-foreground);
-}
-
-.message-urgent {
-  border-left: 3px solid var(--failed);
 }
 
 .holdout-boot {
