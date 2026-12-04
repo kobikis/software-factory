@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, MAX_SETUP_FAILURES, SETUP_RETRY_BACKOFF_MS } from "./index.ts";
+import { createForeman, MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./index.ts";
 import { cannedVerdict, createFakePorts } from "./fakes/index.ts";
 
 const TARGET_REPO = "kobikis/demo-factory";
 const PASS = "No findings.\n\n<verdict>pass</verdict>";
-const SETUP =
-  "The Run failed during sandbox setup, before its agent started: error: failed to delete '…/.git/worktrees/x': Permission denied";
+const SANDBOX_ERROR =
+  "The sandbox failed to start, before the agent started: error: failed to delete '…/.git/worktrees/x': Permission denied";
 const SECOND = 1000;
 
 /** An Order building one Ticket with these Roles, whose first Implementer Run is working. */
@@ -59,22 +59,22 @@ async function building(roles: readonly string[] = ["frontend"]) {
   return { foreman, ports, order, ticket, run, reviewers, implement };
 }
 
-describe("an Implementer Run that fails during sandbox setup", () => {
-  it("shows as a setup failure, not Failed, and isn't a failed attempt: the same attempt starts again after a short backoff", async () => {
+describe("an Implementer Run that fails to start its sandbox", () => {
+  it("shows as a sandbox start failure, not Failed, and isn't a failed attempt: the same attempt starts again after a short backoff", async () => {
     const { ports, ticket, run, order } = await building();
     const first = ticket().runId!;
 
-    await ports.agentRunner.failSetup(first, SETUP);
+    await ports.agentRunner.failSandbox(first, SANDBOX_ERROR);
 
     expect(run(first)).toMatchObject({
-      status: "SetupFailed",
-      failure: SETUP,
+      status: "SandboxFailed",
+      failure: SANDBOX_ERROR,
       attempt: 1,
     });
     expect(ticket().state).toBe("Retrying");
     expect(ticket().failures ?? 0).toBe(0);
     expect(order().conversation.at(-1)?.text).toContain("not a failed attempt");
-    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS - SECOND);
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS - SECOND);
     expect(ticket().runId).toBe(first);
 
     await ports.clock.advance(SECOND);
@@ -85,29 +85,29 @@ describe("an Implementer Run that fails during sandbox setup", () => {
     expect(ticket().state).toBe("Running");
   });
 
-  it(`reaches the Inbox as a Failed Ticket, with the setup error as the reason, after ${MAX_SETUP_FAILURES} in a row`, async () => {
+  it(`reaches the Inbox as a Failed Ticket, with the sandbox error as the reason, after ${MAX_SANDBOX_FAILURES} in a row`, async () => {
     const { foreman, ports, ticket } = await building();
-    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
-      await ports.agentRunner.failSetup(ticket().runId!, SETUP);
-      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    for (let failure = 1; failure < MAX_SANDBOX_FAILURES; failure++) {
+      await ports.agentRunner.failSandbox(ticket().runId!, SANDBOX_ERROR);
+      await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
     }
     const last = ticket().runId!;
 
-    await ports.agentRunner.failSetup(last, SETUP);
+    await ports.agentRunner.failSandbox(last, SANDBOX_ERROR);
     await ports.clock.advance(60 * 60 * SECOND);
 
     expect(ticket().state).toBe("Failed");
     const item = foreman.inbox().find((candidate) => candidate.kind === "FailedTicket");
     expect(item).toMatchObject({ ticketId: ticket().id });
-    expect(item?.kind === "FailedTicket" && item.attempts.map((attempt) => attempt.reason)).toEqual([expect.stringContaining(SETUP)]);
+    expect(item?.kind === "FailedTicket" && item.attempts.map((attempt) => attempt.reason)).toEqual([expect.stringContaining(SANDBOX_ERROR)]);
     expect((await ports.tracker.getTicket(ticket().id))?.labels).toContain("ready-for-human");
   });
 
-  it("counts only setup failures in a row: a Run whose agent got going starts the count again", async () => {
+  it("counts only sandbox start failures in a row: a Run whose agent got going starts the count again", async () => {
     const { ports, ticket } = await building();
-    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
-      await ports.agentRunner.failSetup(ticket().runId!, SETUP);
-      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    for (let failure = 1; failure < MAX_SANDBOX_FAILURES; failure++) {
+      await ports.agentRunner.failSandbox(ticket().runId!, SANDBOX_ERROR);
+      await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
     }
 
     await ports.agentRunner.progress(ticket().runId!, {
@@ -116,26 +116,26 @@ describe("an Implementer Run that fails during sandbox setup", () => {
     });
     await ports.agentRunner.fail(ticket().runId!, "The tests would not pass.");
     await ports.clock.advance(60 * SECOND);
-    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
-      await ports.agentRunner.failSetup(ticket().runId!, SETUP);
+    for (let failure = 1; failure < MAX_SANDBOX_FAILURES; failure++) {
+      await ports.agentRunner.failSandbox(ticket().runId!, SANDBOX_ERROR);
       expect(ticket()).toMatchObject({ state: "Retrying", failures: 1 });
-      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+      await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
     }
   });
 });
 
-describe("a Reviewer Run that fails during sandbox setup", () => {
+describe("a Reviewer Run that fails to start its sandbox", () => {
   it("doesn't stop the other Reviewers or fail the Implementer's attempt: that Reviewer alone starts again, and the work lands", async () => {
     const { ports, ticket, run, reviewers, implement } = await building(["backend", "frontend", "devops"]);
     const implementer = ticket().runId!;
     await implement();
     const { backend, frontend, devops } = reviewers();
 
-    await ports.agentRunner.failSetup(devops!, SETUP);
+    await ports.agentRunner.failSandbox(devops!, SANDBOX_ERROR);
 
     expect(run(devops!)).toMatchObject({
-      status: "SetupFailed",
-      failure: SETUP,
+      status: "SandboxFailed",
+      failure: SANDBOX_ERROR,
     });
     expect(ports.agentRunner.state(backend!)).toBe("Running");
     expect(ports.agentRunner.state(frontend!)).toBe("Running");
@@ -148,7 +148,7 @@ describe("a Reviewer Run that fails during sandbox setup", () => {
     await ports.agentRunner.finish(frontend!, PASS);
     expect(ticket().state).toBe("InReview");
 
-    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
     const again = reviewers().devops!;
     expect(again).not.toBe(devops);
     expect(run(again)).toMatchObject({
@@ -168,9 +168,9 @@ describe("a Reviewer Run that fails during sandbox setup", () => {
     await implement();
 
     for (let together = 1; together <= 2; together++) {
-      for (const runId of Object.values(reviewers())) await ports.agentRunner.failSetup(runId, SETUP);
+      for (const runId of Object.values(reviewers())) await ports.agentRunner.failSandbox(runId, SANDBOX_ERROR);
       expect(ticket().state).toBe("InReview");
-      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+      await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
     }
 
     expect(Object.keys(reviewers()).sort()).toEqual(["backend", "devops", "frontend"]);
@@ -180,15 +180,15 @@ describe("a Reviewer Run that fails during sandbox setup", () => {
     expect(foreman.inbox().some((item) => item.kind === "FailedTicket")).toBe(false);
   });
 
-  it(`fails the Ticket once one Reviewer fails ${MAX_SETUP_FAILURES} times in a row`, async () => {
+  it(`fails the Ticket once one Reviewer fails ${MAX_SANDBOX_FAILURES} times in a row`, async () => {
     const { foreman, ports, ticket, reviewers, implement } = await building(["backend", "frontend"]);
     await implement();
 
-    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
-      await ports.agentRunner.failSetup(reviewers().frontend!, SETUP);
-      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    for (let failure = 1; failure < MAX_SANDBOX_FAILURES; failure++) {
+      await ports.agentRunner.failSandbox(reviewers().frontend!, SANDBOX_ERROR);
+      await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
     }
-    await ports.agentRunner.failSetup(reviewers().frontend!, SETUP);
+    await ports.agentRunner.failSandbox(reviewers().frontend!, SANDBOX_ERROR);
 
     expect(ticket().state).toBe("Failed");
     expect(foreman.inbox().find((item) => item.kind === "FailedTicket")).toMatchObject({ ticketId: ticket().id });
@@ -225,17 +225,17 @@ function factory() {
   return { ports, foreman, latest, order, run, start, verifying };
 }
 
-describe("a Run of no Ticket that fails during sandbox setup", () => {
-  it(`is a grilling PM Run that starts again after the backoff, and fails as any Run would only after ${MAX_SETUP_FAILURES} in a row`, async () => {
+describe("a Run of no Ticket that fails to start its sandbox", () => {
+  it(`is a grilling PM Run that starts again after the backoff, and fails as any Run would only after ${MAX_SANDBOX_FAILURES} in a row`, async () => {
     const { ports, latest, order, run, start } = factory();
     await start();
 
-    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
+    for (let failure = 1; failure < MAX_SANDBOX_FAILURES; failure++) {
       const failed = latest().runId;
-      await ports.agentRunner.failSetup(failed, SETUP);
-      expect(run(failed)).toMatchObject({ status: "SetupFailed", failure: SETUP });
+      await ports.agentRunner.failSandbox(failed, SANDBOX_ERROR);
+      expect(run(failed)).toMatchObject({ status: "SandboxFailed", failure: SANDBOX_ERROR });
       expect(order().conversation.at(-1)?.text).toContain("not a failed attempt");
-      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS - SECOND);
+      await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS - SECOND);
       expect(latest().runId).toBe(failed);
       await ports.clock.advance(SECOND);
       expect(latest()).toMatchObject({ request: { role: "pm" } });
@@ -243,10 +243,10 @@ describe("a Run of no Ticket that fails during sandbox setup", () => {
     }
     const last = latest().runId;
 
-    await ports.agentRunner.failSetup(last, SETUP);
+    await ports.agentRunner.failSandbox(last, SANDBOX_ERROR);
     await ports.clock.advance(60 * 60 * SECOND);
 
-    expect(run(last)).toMatchObject({ status: "Failed", failure: SETUP });
+    expect(run(last)).toMatchObject({ status: "Failed", failure: SANDBOX_ERROR });
     expect(latest().runId).toBe(last);
     expect(order().phase).toBe("Grilling");
   });
@@ -256,8 +256,8 @@ describe("a Run of no Ticket that fails during sandbox setup", () => {
     await verifying();
     const first = latest("verifier").runId;
 
-    await ports.agentRunner.failSetup(first, SETUP);
-    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    await ports.agentRunner.failSandbox(first, SANDBOX_ERROR);
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
 
     const again = latest("verifier").runId;
     expect(again).not.toBe(first);
@@ -274,8 +274,8 @@ describe("a Run of no Ticket that fails during sandbox setup", () => {
     const first = latest().runId;
     expect(order().phase).toBe("Onboarding");
 
-    await ports.agentRunner.failSetup(first, SETUP);
-    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    await ports.agentRunner.failSandbox(first, SANDBOX_ERROR);
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
 
     expect(latest().runId).not.toBe(first);
     expect(latest().request.role).toBe("devops");
@@ -291,9 +291,9 @@ describe("a Run of no Ticket that fails during sandbox setup", () => {
     const first = latest("retro").runId;
     expect(latest("retro").request.role).toBe("retro");
 
-    await ports.agentRunner.failSetup(first, SETUP);
+    await ports.agentRunner.failSandbox(first, SANDBOX_ERROR);
     expect(order().phase).toBe("Retro");
-    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
 
     expect(latest("retro").runId).not.toBe(first);
     expect(latest("retro").request.role).toBe("retro");
@@ -305,9 +305,9 @@ describe("a Run of no Ticket that fails during sandbox setup", () => {
     await start();
     const failed = latest().runId;
 
-    await ports.agentRunner.failSetup(failed, SETUP);
+    await ports.agentRunner.failSandbox(failed, SANDBOX_ERROR);
     await foreman.execute({ type: "AbandonOrder", orderId: order().id, from: "ui" });
-    await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
 
     expect(latest().runId).toBe(failed);
   });

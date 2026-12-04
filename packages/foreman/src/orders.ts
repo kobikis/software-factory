@@ -267,11 +267,11 @@ export type ReviewVerdict = "Passed" | "ChangesRequested";
  * Interrupted: cut off through no fault of its own (Claude's plan limit, a
  * restart of the factory). Its work starts again, and it never counts as a
  * failed attempt; `failure` says what cut it off.
- * SetupFailed: it failed before its agent started, while its worktree or
- * sandbox was set up (see setup-failures.ts). It starts again after a short
- * backoff and isn't a failed attempt either; `failure` gives the setup error.
+ * SandboxFailed: it failed before its agent started, while its worktree or
+ * sandbox was set up (see sandbox-failures.ts). It starts again after a short
+ * backoff and isn't a failed attempt either; `failure` gives the sandbox error.
  */
-export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Interrupted" | "SetupFailed" | "Stopped";
+export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Interrupted" | "SandboxFailed" | "Stopped";
 
 /** What every Surface sees of a Run. */
 export interface RunView {

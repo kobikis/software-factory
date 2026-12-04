@@ -272,7 +272,7 @@ export function createReviews(deps: ReviewsDeps) {
     },
 
     /**
-     * A Reviewer Run failed during sandbox setup (see setup-failures.ts): the
+     * A Reviewer Run failed to start its sandbox (see sandbox-failures.ts): the
      * same Role's Reviewer starts again for the same round, unless the
      * attempt's review ended meanwhile. The other Reviewers go on.
      */
@@ -347,8 +347,8 @@ export function createReviews(deps: ReviewsDeps) {
       const latest = deps.order(order.id);
       const pending = current.reviewerRunIds.some((runId) => {
         const status = latest.runs.find((candidate) => candidate.id === runId)?.status;
-        // A Reviewer that failed during setup starts again (see `retryReviewer`).
-        return status === "Running" || status === "WaitingOnOwner" || status === "SetupFailed";
+        // A Reviewer that failed to start its sandbox starts again (see `retryReviewer`).
+        return status === "Running" || status === "WaitingOnOwner" || status === "SandboxFailed";
       });
       if (!pending) await endRound(latest, ticketId, current);
     },

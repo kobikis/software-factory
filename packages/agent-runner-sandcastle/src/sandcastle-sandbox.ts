@@ -19,7 +19,7 @@ import { errorText, EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIM
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import {
   SandboxRefused,
-  SandboxSetupFailed,
+  SandboxStartFailed,
   type BranchWork,
   type Sandbox,
   type SandboxCommand,
@@ -217,7 +217,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
           cwd,
         });
       } catch (error) {
-        throw new SandboxSetupFailed(`The command failed during sandbox setup: ${errorText(error)}`, { cause: error });
+        throw new SandboxStartFailed(`The sandbox failed to start, before the command ran: ${errorText(error)}`, { cause: error });
       }
       try {
         const limit = Math.max(1, Math.round(command.timeoutSeconds));
@@ -312,7 +312,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       });
     } catch (error) {
       if (agentStarted || invocation.signal.aborted) throw error;
-      throw new SandboxSetupFailed(`The Run failed during sandbox setup, before its agent started: ${errorText(error)}`, { cause: error });
+      throw new SandboxStartFailed(`The sandbox failed to start, before the agent started: ${errorText(error)}`, { cause: error });
     } finally {
       lock.release();
     }

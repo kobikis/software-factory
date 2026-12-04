@@ -8,7 +8,7 @@ import { readTestCommand } from "./finish-checks.ts";
 import { MERGE_GATE_RETURNS, type DeliveryRefusedItem, type InboxItem, type MergeGateItem } from "./inbox.ts";
 import { LOCAL_TESTS, localTestsBlock, localTestsCheck, localTestsPhrase, localTestsText, PENDING_LOCAL_TESTS, unrunnableLocalTests } from "./local-tests.ts";
 import { duration } from "./retries.ts";
-import { MAX_SETUP_FAILURES, SETUP_RETRY_BACKOFF_MS } from "./setup-failures.ts";
+import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
 import type { Check, FinishCheckRequest, ForemanPorts, RepoPullRequest, TestRunResult } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
@@ -125,7 +125,7 @@ export function createMergeGate(deps: MergeGateDeps) {
   const generations = new Map<string, number>();
   const startedChecking = new Map<string, number>();
   /** Each Order's local tests' sandbox failures in a row, while they run again. */
-  const testSetupFailures = new Map<string, number>();
+  const testSandboxFailures = new Map<string, number>();
 
   /**
    * Why the Gate couldn't be prepared. It is tried again after a restart, and
@@ -148,7 +148,7 @@ export function createMergeGate(deps: MergeGateDeps) {
   async function prepare(orderId: string): Promise<void> {
     const generation = (generations.get(orderId) ?? 0) + 1;
     generations.set(orderId, generation);
-    testSetupFailures.delete(orderId);
+    testSandboxFailures.delete(orderId);
     const order = deps.order(orderId);
     if (order.phase !== "MergeGate") return;
     const branch = order.integrationBranch;
@@ -232,18 +232,18 @@ export function createMergeGate(deps: MergeGateDeps) {
    * The local tests ended: the Order's Gate and its open item show how, with
    * the end of their output. A sandbox that failed to start isn't the tests'
    * doing: they stay pending and run again after a backoff, up to
-   * MAX_SETUP_FAILURES times in a row.
+   * MAX_SANDBOX_FAILURES times in a row.
    */
   async function localTestsEnded(orderId: string, generation: number, test: FinishCheckRequest, result: TestRunResult): Promise<void> {
     const current = () => generations.get(orderId) === generation && deps.order(orderId).phase === "MergeGate" && !!deps.order(orderId).mergeGate;
     if (!current()) return;
-    const failures = result.setup === true ? (testSetupFailures.get(orderId) ?? 0) + 1 : 0;
-    testSetupFailures.set(orderId, failures);
-    if (failures > 0 && failures < MAX_SETUP_FAILURES) {
-      const reason = `The sandbox failed to start, retrying in ${duration(SETUP_RETRY_BACKOFF_MS)}: ${result.error ?? "no reason given."}`;
+    const failures = result.sandbox === true ? (testSandboxFailures.get(orderId) ?? 0) + 1 : 0;
+    testSandboxFailures.set(orderId, failures);
+    if (failures > 0 && failures < MAX_SANDBOX_FAILURES) {
+      const reason = `The sandbox failed to start, retrying in ${duration(SANDBOX_RETRY_BACKOFF_MS)}: ${result.error ?? "no reason given."}`;
       await showLocalTests(orderId, { name: LOCAL_TESTS, state: "pending", reason });
-      await sayOnce(orderId, `The local tests' sandbox failed to start, which isn't the tests' doing: they run again in ${duration(SETUP_RETRY_BACKOFF_MS)}.`);
-      deps.later(SETUP_RETRY_BACKOFF_MS, async () => {
+      await sayOnce(orderId, `The local tests' sandbox failed to start, which isn't the tests' doing: they run again in ${duration(SANDBOX_RETRY_BACKOFF_MS)}.`);
+      deps.later(SANDBOX_RETRY_BACKOFF_MS, async () => {
         if (current()) await runLocalTests(orderId, generation, test);
       });
       return;
@@ -265,7 +265,7 @@ export function createMergeGate(deps: MergeGateDeps) {
   async function rerunLocalTests(orderId: string, item: MergeGateItem): Promise<void> {
     const generation = (generations.get(orderId) ?? 0) + 1;
     generations.set(orderId, generation);
-    testSetupFailures.delete(orderId);
+    testSandboxFailures.delete(orderId);
     const test = await readTestCommand(ports.repoHost, deps.order(orderId).targetRepo);
     if (test.request) {
       await runLocalTests(orderId, generation, test.request);

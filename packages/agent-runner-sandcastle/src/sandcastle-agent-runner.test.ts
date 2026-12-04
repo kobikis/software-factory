@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RunEvent, RunRequest } from "@software-factory/foreman";
 import { SandcastleAgentRunner } from "./index.ts";
-import { SandboxSetupFailed } from "./sandbox.ts";
+import { SandboxStartFailed } from "./sandbox.ts";
 import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
 
 const PM_REQUEST: RunRequest = {
@@ -244,14 +244,14 @@ describe("SandcastleAgentRunner", () => {
       });
     });
 
-    it("reports a failure before the agent started as a setup failure, with the sandbox's reason", async () => {
+    it("reports a failure before the agent started as a sandbox start failure, with the sandbox's reason", async () => {
       const { sandbox, runner, onEvent, reported } = harness();
       const { runId } = await runner.startRun(PM_REQUEST, onEvent);
-      const reason = "The Run failed during sandbox setup, before its agent started: error: failed to delete 'x': Permission denied";
+      const reason = "The sandbox failed to start, before the agent started: error: failed to delete 'x': Permission denied";
 
-      (await sandbox.next()).crash(new SandboxSetupFailed(reason));
+      (await sandbox.next()).crash(new SandboxStartFailed(reason));
 
-      expect(await reported("RunFailed")).toEqual({ type: "RunFailed", runId, reason, setup: true });
+      expect(await reported("RunFailed")).toEqual({ type: "RunFailed", runId, reason, sandbox: true });
     });
 
     it("signals a plan limit, with the reset time, when Claude Code's rate limit is rejected", async () => {

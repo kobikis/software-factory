@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, DEFAULT_RECONCILE_EVERY_MS, MAX_SETUP_FAILURES, ONBOARDING_FILES, SETUP_RETRY_BACKOFF_MS, type ForemanEvent, type MergeGateItem } from "./index.ts";
+import { createForeman, DEFAULT_RECONCILE_EVERY_MS, MAX_SANDBOX_FAILURES, ONBOARDING_FILES, SANDBOX_RETRY_BACKOFF_MS, type ForemanEvent, type MergeGateItem } from "./index.ts";
 import { CANNED_RUN_RECIPE, cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryTracker, ScriptedAgentRunner } from "./fakes/index.ts";
 
 /** The owner's repos folder, as FACTORY_LOCAL_REPOS_ROOT would name it. */
@@ -501,25 +501,25 @@ describe("the merge Gate's local tests on a Local repo", () => {
   it("runs them again after a backoff when their sandbox fails to start, pending meanwhile, and fails them only after 3 in a row", async () => {
     const context = factory();
     const order = await toMergeGate(context);
-    const setup = "The command failed during sandbox setup: Cannot connect to the Docker daemon.";
+    const sandboxError = "The sandbox failed to start, before the command ran: Cannot connect to the Docker daemon.";
 
-    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
-      await context.ports.agentRunner.finishTests({ outcome: "failed", error: setup, setup: true });
+    for (let failure = 1; failure < MAX_SANDBOX_FAILURES; failure++) {
+      await context.ports.agentRunner.finishTests({ outcome: "failed", error: sandboxError, sandbox: true });
       const retrying = { name: "local tests", state: "pending", reason: expect.stringContaining("sandbox failed to start, retrying") };
       expect(gateOf(context)?.checks).toEqual([retrying]);
       expect(order().mergeGate?.checks).toEqual([retrying]);
       expect(await done(context)).toEqual({ ok: false, error: expect.stringContaining("still running") });
-      await context.ports.clock.advance(SETUP_RETRY_BACKOFF_MS - 1000);
+      await context.ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS - 1000);
       expect(context.ports.agentRunner.testRuns).toHaveLength(failure);
       await context.ports.clock.advance(1000);
       expect(context.ports.agentRunner.testRuns).toHaveLength(failure + 1);
     }
 
-    await context.ports.agentRunner.finishTests({ outcome: "failed", error: setup, setup: true });
+    await context.ports.agentRunner.finishTests({ outcome: "failed", error: sandboxError, sandbox: true });
 
-    expect(gateOf(context)?.checks).toEqual([{ name: "local tests", state: "failed", reason: expect.stringContaining(setup) }]);
+    expect(gateOf(context)?.checks).toEqual([{ name: "local tests", state: "failed", reason: expect.stringContaining(sandboxError) }]);
     await context.ports.clock.advance(60 * 60_000);
-    expect(context.ports.agentRunner.testRuns).toHaveLength(MAX_SETUP_FAILURES);
+    expect(context.ports.agentRunner.testRuns).toHaveLength(MAX_SANDBOX_FAILURES);
   });
 
   it("counts tests past their time limit as failed", async () => {

@@ -89,7 +89,7 @@ export interface TestRunResult {
    * Set with `error` when the sandbox failed to start, before the command
    * ran: not the tests' doing, so the Foreman runs them again after a backoff.
    */
-  readonly setup?: true;
+  readonly sandbox?: true;
 }
 
 /** A working Run's work so far, as the Supervisor sees it. Every field may be missing: missing means unknown. */
@@ -279,9 +279,9 @@ export type RunEvent =
       /**
        * Set when the Run failed before its agent started, while its worktree
        * was made or its sandbox started: never the agent's doing, so it isn't
-       * a failed attempt (see setup-failures.ts).
+       * a failed attempt (see sandbox-failures.ts).
        */
-      readonly setup?: true;
+      readonly sandbox?: true;
     }
   | {
       /** The agent did something. It changes nothing about the Run; it feeds the Run's activity stream. */

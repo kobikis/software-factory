@@ -33,7 +33,7 @@ export type * from "./orders.ts";
 export type * from "./ports/index.ts";
 export { orderLabel, roleLabel, TICKET_ROLES } from "./tickets.ts";
 export { MAX_ATTEMPTS, STALL_TIMEOUT_MS } from "./retries.ts";
-export { MAX_SETUP_FAILURES, SETUP_RETRY_BACKOFF_MS } from "./setup-failures.ts";
+export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";

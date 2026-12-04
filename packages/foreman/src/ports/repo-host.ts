@@ -11,9 +11,10 @@ export interface RepoHost {
   /**
    * Pushes `branch` from the factory's clone of the Target Repo and opens a pull
    * request from it into the repo's default branch, or returns the open one
-   * for that branch, which the push has just updated. For a Local repo the
-   * "pull request" is a Delivered branch: the branch pushed into the owner's
-   * folder as `factory/…`, which the owner merges themselves.
+   * for that branch, which the push has just updated. A Local repo gets no
+   * pull request: the branch is delivered into the owner's folder as
+   * `factory/…` instead, a Delivered branch the owner merges themselves,
+   * returned in the same shape with `delivered` set.
    */
   proposeBranch(input: ProposedBranch): Promise<RepoPullRequest>;
   /**
@@ -78,13 +79,13 @@ export interface ProposedBranch {
   readonly deliverAs?: string;
 }
 
-/** A pull request on a Target Repo. */
+/** A pull request on a Target Repo, or, on a Local repo, the Delivered branch in its place. */
 export interface RepoPullRequest {
-  /** The pull request's number on the host, e.g. "12". */
+  /** The pull request's number on the host, e.g. "12"; a Delivered branch's name, e.g. `factory/onboarding`. */
   readonly number: string;
   /** Where the owner can open it. */
   readonly url: string;
-  /** Set for a Local repo, where the pull request is a Delivered branch the owner merges themselves. */
+  /** Set for a Local repo, which has no pull requests: this is a Delivered branch the owner merges themselves. */
   readonly delivered?: DeliveredBranch;
 }
 

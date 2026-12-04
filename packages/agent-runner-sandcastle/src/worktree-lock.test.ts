@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunOptions, RunResult, SandboxProvider } from "@ai-hero/sandcastle";
 import { cloneLocks, sandcastleSandbox, type CloneLocks } from "./index.ts";
-import { SandboxSetupFailed, type SandboxInvocation } from "./sandbox.ts";
+import { SandboxStartFailed, type SandboxInvocation } from "./sandbox.ts";
 
 const exec = promisify(execFile);
 const git = async (cwd: string, args: readonly string[]) =>
@@ -247,8 +247,8 @@ describe("one worktree setup at a time per clone", () => {
   });
 });
 
-describe("a setup failure", () => {
-  it("says the Run failed during sandbox setup, with git's message, and frees the clone for the next Run", async () => {
+describe("a sandbox start failure", () => {
+  it("says the Run failed to start its sandbox, with git's message, and frees the clone for the next Run", async () => {
     const dir = await clone();
     const locks = cloneLocks();
     const failing = sandcastleSandbox({
@@ -262,8 +262,8 @@ describe("a setup failure", () => {
 
     const failure = await failing.invoke(invocation(reviewers[0]!)).catch((error: unknown) => error);
 
-    expect(failure).toBeInstanceOf(SandboxSetupFailed);
-    expect((failure as Error).message).toMatch(/sandbox setup/);
+    expect(failure).toBeInstanceOf(SandboxStartFailed);
+    expect((failure as Error).message).toMatch(/sandbox failed to start/);
     expect((failure as Error).message).toContain("error: failed to delete '/repos/.git/worktrees/x': Permission denied");
     const next = fakeSandcastle();
     await sandcastleSandbox({
@@ -292,7 +292,7 @@ describe("a setup failure", () => {
 
     const failure = await sandbox.invoke(invocation(reviewers[0]!)).catch((error: unknown) => error);
 
-    expect(failure).not.toBeInstanceOf(SandboxSetupFailed);
+    expect(failure).not.toBeInstanceOf(SandboxStartFailed);
     expect((failure as Error).message).toBe("Agent idle for 1200 seconds");
   });
 });

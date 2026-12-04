@@ -119,10 +119,10 @@ export class SandboxRefused extends Error {
 /**
  * The invocation failed before its agent started: while its worktree was made
  * or its sandbox started. That is never the agent's doing, so the runner
- * reports it as a setup failure, which the Foreman retries without counting
+ * reports it as a sandbox start failure, which the Foreman retries without counting
  * it as a failed attempt. The message says so and gives the underlying
  * error's, e.g. git's.
  */
-export class SandboxSetupFailed extends Error {
-  override readonly name = "SandboxSetupFailed";
+export class SandboxStartFailed extends Error {
+  override readonly name = "SandboxStartFailed";
 }

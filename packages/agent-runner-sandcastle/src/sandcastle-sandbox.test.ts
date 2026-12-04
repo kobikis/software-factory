@@ -350,7 +350,7 @@ describe("sandcastleSandbox's commands", () => {
     expect(fake.execs[0]).toBe(`timeout --kill-after=10 600 sh -c 'it'\\''s slow' 2>&1`);
   });
 
-  it("fails as a setup failure when the sandbox can't start, and still removes the throwaway branch", async () => {
+  it("fails as a sandbox start failure when the sandbox can't start, and still removes the throwaway branch", async () => {
     const fake = fakeCreateSandbox(new Error("no such image"));
     const discarded: unknown[] = [];
     const sandbox = sandcastleSandbox({
@@ -359,7 +359,7 @@ describe("sandcastleSandbox's commands", () => {
       discardBranch: async (...args) => void discarded.push(args),
     });
 
-    await expect(sandbox.runCommand!(COMMAND)).rejects.toThrow(/sandbox setup.*no such image/);
+    await expect(sandbox.runCommand!(COMMAND)).rejects.toThrow(/sandbox failed to start.*no such image/);
     expect(discarded).toEqual([["/repo", COMMAND.branch, undefined]]);
   });
 });

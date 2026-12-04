@@ -77,7 +77,7 @@ import {
   withActivity,
 } from "./retries.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
-import { createSetupFailures, nextAttempt } from "./setup-failures.ts";
+import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { implementerPermissions, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
@@ -572,7 +572,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     land: landTicket,
   });
 
-  const setupFailures = createSetupFailures({
+  const sandboxFailures = createSandboxFailures({
     ...context,
     clock: ports.clock,
     changeTicket,
@@ -862,7 +862,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "RunFailed":
         if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
-        else if (event.setup) await setupFailures.failed(order, run, event.reason);
+        else if (event.sandbox) await sandboxFailures.failed(order, run, event.reason);
         else await failRun(run.id, event.reason, event.retry === false ? { retry: false } : {});
         return;
       case "RunCostUpdated":

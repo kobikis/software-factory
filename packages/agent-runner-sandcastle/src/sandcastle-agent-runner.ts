@@ -23,7 +23,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
-import { SandboxRefused, SandboxSetupFailed, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
 
@@ -294,7 +294,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output };
       } catch (error) {
         const failed = { outcome: "failed", error: errorText(error) } as const;
-        return error instanceof SandboxSetupFailed ? { ...failed, setup: true } : failed;
+        return error instanceof SandboxStartFailed ? { ...failed, sandbox: true } : failed;
       }
     };
     runInSandbox()
@@ -356,8 +356,8 @@ export class SandcastleAgentRunner implements AgentRunner {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, retry: false });
       return;
     }
-    if (failure instanceof SandboxSetupFailed && run.interruption === undefined) {
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, setup: true });
+    if (failure instanceof SandboxStartFailed && run.interruption === undefined) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, sandbox: true });
       return;
     }
 

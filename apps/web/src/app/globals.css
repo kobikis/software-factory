@@ -481,7 +481,7 @@ legend {
 }
 
 .run-interrupted,
-.run-setupfailed {
+.run-sandboxfailed {
   border-left-color: var(--muted);
 }
 
