@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
 import { usd } from "../../cost-format";
+import { ChecksList } from "../../checks-list";
 import { OrderCost } from "./order-cost";
 import { HoldoutResults } from "./holdout-results";
 import { RunDrillDown } from "./run-drill-down";
@@ -60,6 +61,19 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />
       )}
       {order.holdout && <HoldoutResults holdout={order.holdout} />}
+      {order.mergeGate && (
+        <section aria-labelledby="merge-pr-heading">
+          <h2 id="merge-pr-heading">Merge PR</h2>
+          <p>
+            <a href={order.mergeGate.pullRequest.url} target="_blank" rel="noreferrer" data-testid="merge-pr">
+              PR #{order.mergeGate.pullRequest.number}
+            </a>{" "}
+            from {order.integrationBranch} to main
+            {order.mergeGate.checking && " · waiting for its Checks…"}
+          </p>
+          <ChecksList checks={order.mergeGate.checks} />
+        </section>
+      )}
       <RunDrillDown order={order} />
       {order.dossier && (
         <p>
@@ -78,9 +92,22 @@ export function OrderDetail({ orderId }: { orderId: string }) {
           The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.
         </p>
       )}
+      {order.phase === "MergeGate" && order.mergeGate && !order.mergeGate.checking && (
+        <p data-testid="gate-notice">
+          The PR is waiting for you to merge it in the <Link href="/inbox">Inbox</Link>.
+        </p>
+      )}
+      {open && order.queued && (
+        <p data-testid="queued-notice">
+          Waiting: {order.targetRepo} already has as many open Orders as <Link href="/settings">Settings</Link> allow. It
+          starts when one of them merges or is abandoned.
+        </p>
+      )}
       {open && <QuestionsNotice order={order} />}
       {open && order.awaitingAnswer && <AnswerForm orderId={order.id} />}
-      {open && !order.awaitingAnswer && order.phase !== "SpecGate" && <p className="status">{working(order)}</p>}
+      {open && !order.awaitingAnswer && order.phase !== "SpecGate" && order.phase !== "MergeGate" && (
+        <p className="status">{working(order)}</p>
+      )}
       {open && <AbandonButton orderId={order.id} />}
     </article>
   );
