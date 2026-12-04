@@ -15,7 +15,9 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
-    "dev": "npm run dev --workspace @software-factory/web"
+    "dev": "npm run dev --workspace @software-factory/web",
+    "service:install": "packages/service/bin/install.sh",
+    "service:uninstall": "packages/service/bin/uninstall.sh"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

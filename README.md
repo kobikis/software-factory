@@ -9,6 +9,7 @@ Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
 - `packages/foreman`: the Foreman. One command interface (`execute`) and one event stream (`subscribe`), plus the ports it depends on (agent runner, tracker, Brain store, clock, event log) and an in-memory fake for each (`@software-factory/foreman/fakes`).
 - `packages/slack`: the Slack Surface (Bolt, Socket Mode). It turns mentions and "status?" messages into Foreman calls and Foreman events into thread messages. `@software-factory/slack/fakes` runs the same Bolt wiring against an in-memory Slack.
 - `packages/tracker-github`: the real Tracker, on GitHub Issues through the `gh` CLI. Native issue dependencies for blocking, with a `Blocked by: #n` body line as the fallback. The Tracker contract (`@software-factory/foreman/testing`) runs against it with a fake GitHub by default.
+- `packages/service`: runs the factory as an always-on launchd service on the owner's Mac (see "Always-on service" below). It picks the UI's bind address and renders the LaunchAgent; `bin/` holds the scripts the owner runs.
 - `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. It holds no business logic.
 
 ```sh
@@ -19,7 +20,7 @@ npm run check       # typecheck + unit tests (Vitest) + end-to-end tests (Playwr
 npm run typecheck   # every workspace
 npm run test:unit   # Vitest, through the Foreman's command/event seam
 npm run test:e2e    # Playwright: builds and starts the UI on port 3100 against a Foreman wired to fakes
-npm run dev         # the UI at http://localhost:3000, with in-memory fakes behind the Foreman
+npm run dev         # the UI at http://127.0.0.1:3000 (loopback only), with in-memory fakes behind the Foreman
 ```
 
 The GitHub tracker's contract test against real GitHub is off by default. It creates issues, labels, a branch and a pull request, so give it a throwaway repo (never this one):
@@ -41,3 +42,66 @@ The UI server connects to Slack over Socket Mode (no public URL) when all three 
 Subscribe the app to the `app_mention`, `message.channels`, `message.groups` and `message.im` bot events. Then mention the bot with a request and `repo:owner/name` to start an Order, or say `status?`.
 
 The end-to-end tests set `FACTORY_FAKE_SLACK=1` instead, which runs the same Slack Surface on a fake Slack reachable at `/api/fake-slack`.
+
+## Always-on service
+
+On the owner's Mac the factory (the UI server, the Foreman inside it and the Slack Surface) runs as a per-user launchd service, a LaunchAgent. It starts at login, launchd restarts it whenever it exits (at most once every 10 seconds), and it is reachable only from this Mac and over Tailscale. Nothing in the repo installs it. The owner runs these steps by hand.
+
+### What it does
+
+- `packages/service/bin/install.sh` builds the UI, then writes `~/Library/LaunchAgents/local.software-factory.plist` (`RunAtLoad`, `KeepAlive`) and loads it with `launchctl bootstrap gui/$UID`. The plist runs `packages/service/bin/run.sh` from this checkout, with `NODE_ENV=production` and a PATH that includes the directories where your shell finds `node`, `npm`, `git`, `gh`, `claude` and `docker`. If you run it again, it reinstalls.
+- `run.sh` reads `~/.config/software-factory/env`, chooses the bind address, and runs `exec next start -H <address> -p <port>`. Logs go to `~/Library/Logs/software-factory/service.log`.
+- Secrets such as Slack tokens go only in the env file. The installer creates it once with mode 600 and never overwrites it. They are never written to the plist.
+- `uninstall.sh` stops the service and removes the plist. It keeps the env file and the logs.
+
+### Where the UI listens
+
+`FACTORY_BIND` in the env file decides, and the UI never listens on all interfaces. `run.sh` refuses `0.0.0.0`, `::`, LAN and public addresses and hostnames, and exits with the reason in the log. `npm run dev` and `npm run start` also bind to `127.0.0.1`.
+
+| `FACTORY_BIND` | Listens on | Reach it from the tailnet |
+| --- | --- | --- |
+| `localhost` (default) | `127.0.0.1` | `tailscale serve` (recommended, below) |
+| `tailscale` | this Mac's Tailscale IPv4 (`100.64.0.0/10`) | `http://<mac-name>:3000` directly. Not reachable on `localhost` from the Mac itself |
+| an IP | a loopback address, or a Tailscale address on this Mac | as above |
+
+`FACTORY_PORT` sets the port (default `3000`). With `tailscale`, if Tailscale isn't up yet at login, `run.sh` exits and launchd retries every 10 seconds until it is.
+
+### Install (manual steps)
+
+1. Prerequisites: Node 26 on your PATH (the service keeps using the one in that directory, so reinstall after switching Node versions), `npm install` in this checkout, and Tailscale installed and signed in on the Mac and on every device you want to use the UI from. Keep the checkout outside `~/Documents`, `~/Desktop` and `~/Downloads`, because macOS privacy controls block launchd jobs from those folders.
+2. Preview, then install:
+   ```sh
+   npm run service:install -- --dry-run   # shows the plist and every step; changes nothing
+   npm run service:install                # add `-- --no-build` if the UI is already built
+   ```
+3. Add the Slack tokens and settings to `~/.config/software-factory/env` (shell `KEY=value` lines: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_FACTORY_CHANNEL`, `FACTORY_BIND`, `FACTORY_PORT`), then restart:
+   ```sh
+   launchctl kickstart -k gui/$(id -u)/local.software-factory
+   ```
+4. Expose the UI to your tailnet only. With the default `FACTORY_BIND=localhost`:
+   ```sh
+   tailscale serve --bg 3000     # https://<mac-name>.<tailnet>.ts.net, tailnet members only
+   tailscale serve status
+   ```
+   The App Store build's CLI is `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. Never use `tailscale funnel`, which publishes to the public internet. To skip `serve`, set `FACTORY_BIND=tailscale` instead and open `http://<mac-name>:3000` from the tailnet. macOS may ask once whether `node` may accept incoming connections.
+
+### Check it
+
+```sh
+launchctl print gui/$(id -u)/local.software-factory | grep -E 'state|pid'
+lsof -nP -iTCP:3000 -sTCP:LISTEN                          # 127.0.0.1:3000 or 100.x.y.z:3000, never *:3000
+tail -f ~/Library/Logs/software-factory/service.log
+launchctl kill SIGKILL gui/$(id -u)/local.software-factory # crash it: a new pid appears within ~10 s
+```
+
+Slack keeps working with no public URL. The Slack Surface uses Socket Mode, an outbound WebSocket from the Mac to Slack, so it needs no open port, no `serve` and no Funnel. To test it, mention the bot with `status?` in the factory channel.
+
+The service runs while you're logged in and the Mac is awake. To keep it available with the display off, turn on "Prevent automatic sleeping when the display is off" in System Settings, under Battery or Energy.
+
+### Update and remove
+
+```sh
+git pull && npm install && npm run service:install   # rebuilds and reloads
+npm run service:uninstall                            # stops it and removes the LaunchAgent; keeps env file and logs
+tailscale serve --https=443 off                      # if you set up serve
+```
