@@ -8,6 +8,7 @@ const config: NextConfig = {
     "@software-factory/agent-runner-sandcastle",
     "@software-factory/repo-git",
     "@software-factory/brain-git",
+    "@software-factory/secret-store-keychain",
     "@software-factory/tracker-github",
   ],
   // Bolt (and the Socket Mode client under it) and Sandcastle run as plain Node, unbundled.

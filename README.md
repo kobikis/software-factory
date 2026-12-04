@@ -12,6 +12,7 @@ Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
 - `packages/brain-git`: the real Brain store (ADR-0003), a git repo of markdown on this machine. A new Brain starts with an index, `decisions/`, `repos/` (one page per Target Repo), `dossiers/` (one page per Order) and `preferences.md`. Every change is one commit by the Foreman; it never pushes. The Brain contract (`@software-factory/foreman/testing`) runs against it in a real git repo in a temp folder, and against the in-memory fake.
 - `packages/repo-git`: the real Repo port. Plain git on the host clone of the Target Repo (the same clone the agent runner uses). Merges are computed with `git merge-tree` and recorded with `commit-tree` and `update-ref`, so nothing checked out is touched and parallel Runs are safe. It never pushes, and it refuses the default branch. The Repo contract (`@software-factory/foreman/testing`) runs against it with real git in temp dirs, and against the in-memory fake.
 - `packages/tracker-github`: the real Tracker, on GitHub Issues through the `gh` CLI. Native issue dependencies for blocking, with a `Blocked by: #n` body line as the fallback. The Tracker contract (`@software-factory/foreman/testing`) runs against it with a fake GitHub by default. It also holds `GitHubRepoHost`, the repo host: it pushes a Run's branch from the factory's clone of a Target Repo with host git, and opens, merges and closes its pull request with `gh`.
+- `packages/secret-store-keychain`: the real secret store, reading Run Recipe secrets from the macOS Keychain with the `security` CLI (see "Secrets per Run" below). The SecretStore contract runs against it with a fake `security` by default.
 - `packages/service`: runs the factory as an always-on launchd service on the owner's Mac (see "Always-on service" below). It picks the UI's bind address and renders the LaunchAgent; `bin/` holds the scripts the owner runs.
 - `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. Each Order's detail page (`/orders/<id>`) shows the conversation, the spec, the Ticket graph (one column per wave of blockers, each Ticket with its Roles, blockers and live state) and the commits each Ticket landed on the Integration Branch, takes answers and abandons the Order. The Inbox (`/inbox`) lists everything waiting on the owner, with Approve and Reject, or an answer box for an agent's Question. The Brain browser (`/brain`) shows the Brain's index, decisions, Target Repo pages, Dossiers and preferences, read-only; an Order's detail page links to its Dossier once it has one. It holds no business logic. By default its agents are canned fakes: the PM asks two grilling rounds, writes a canned spec and cuts four canned Tickets, and each Ticket Run commits one change to an in-memory repo and finishes after a second, except that the Implementer of "Saved settings" first asks a Question. `FACTORY_AGENT_RUNNER=sandcastle` switches to the real agent runner. `FACTORY_MAX_CONCURRENT_RUNS` (default `3`) sets how many Ticket Runs work at once.
 
@@ -86,6 +87,24 @@ Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. B
 
 The repo host pushes with your host git credentials and uses your `gh` auth. With the canned runner (the default), the repo host is in memory and every repo counts as onboarded. List repos in `FACTORY_FAKE_NEW_REPOS` (comma-separated `owner/name`) to see Onboarding with fakes. The canned Onboarding Run finishes with one commit.
 
+### Secrets per Run
+
+Production credentials never enter a sandbox by default (ADR-0007). A Target Repo's Run Recipe (`docs/agents/run-recipe.md`) lists the environment variables its app needs under `## Required secrets`, one per bullet or table row, starting with the variable's name. The values live in the host's secret store, never in the repo or an image:
+
+- **Dev and test values.** Every Implementer Run (and the Verifier, when it exists) gets the dev value of each Required secret in its agent's environment, read fresh from the store for that Run. If the store has none for a variable, the Run starts without it and the Order's conversation says which. PM and Onboarding Runs get none.
+- **Real credentials.** Only a devops Run may ask for production values, by ending a turn with a `<credentials>` block naming them. Each request opens a "Real credentials" item in the Inbox. Approving reads the production values and gives them to the Run's next turn only; it must ask again for any later turn. Denying (Reject, with a reason) stops and fails the Run. A request from any other Role, or for a variable the Run Recipe doesn't declare, fails the Run without asking. Approvals are never remembered.
+
+Only secret names appear in events, the Inbox, the conversation, the tracker and the Brain. The Sandcastle runner hands values to Docker as the agent container's environment (`docker run -e`), so they exist only while that Run's turn runs.
+
+Set `FACTORY_SECRET_STORE=keychain` to read them from the macOS Keychain. Without it the store is empty, so Runs get no secrets. Each secret is a generic password whose service is `software-factory:<tier>:<owner>/<name>` (tier `dev` or `production`) and whose account is the variable's name. Add one with (`-w` last, so `security` prompts for the value instead of taking it on the command line):
+
+```sh
+security add-generic-password -s 'software-factory:dev:octo/app' -a DATABASE_URL -w
+security add-generic-password -s 'software-factory:production:octo/app' -a STRIPE_API_KEY -w
+```
+
+An item added another way (e.g. in Keychain Access) may make macOS ask whether `security` may read it, and the factory waits for that answer. The default tests use a fake `security`. To run the store's contract against the real CLI (it creates and deletes a throwaway keychain file and never reads yours): `SF_KEYCHAIN_CONTRACT=1 npx vitest run packages/secret-store-keychain`.
+
 ### Slack
 
 The UI server connects to Slack over Socket Mode (no public URL) when all three variables are set:
@@ -129,7 +148,7 @@ On the owner's Mac the factory (the UI server, the Foreman inside it and the Sla
    npm run service:install -- --dry-run   # shows the plist and every step; changes nothing
    npm run service:install                # add `-- --no-build` if the UI is already built
    ```
-3. Add the Slack tokens and settings to `~/.config/software-factory/env` (shell `KEY=value` lines: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_FACTORY_CHANNEL`, `FACTORY_BIND`, `FACTORY_PORT`, `FACTORY_BRAIN_PATH`, and optionally `FACTORY_MAX_CONCURRENT_RUNS`), then restart:
+3. Add the Slack tokens and settings to `~/.config/software-factory/env` (shell `KEY=value` lines: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_FACTORY_CHANNEL`, `FACTORY_BIND`, `FACTORY_PORT`, `FACTORY_BRAIN_PATH`, and optionally `FACTORY_MAX_CONCURRENT_RUNS` and `FACTORY_SECRET_STORE`), then restart:
    ```sh
    launchctl kickstart -k gui/$(id -u)/local.software-factory
    ```

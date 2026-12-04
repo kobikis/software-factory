@@ -8,6 +8,7 @@ import {
   type Foreman,
   type Repo,
   type RepoHost,
+  type SecretStore,
 } from "@software-factory/foreman";
 import {
   CannedGrillingAgentRunner,
@@ -15,7 +16,9 @@ import {
   InMemoryBrainStore,
   InMemoryRepo,
   InMemoryRepoHost,
+  InMemorySecretStore,
 } from "@software-factory/foreman/fakes";
+import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
   localClones,
   sandcastleAgentRunnerFromEnv,
@@ -26,8 +29,8 @@ import { GitHubRepoHost } from "@software-factory/tracker-github";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
-// Every port except the clock, the agent runner, the repo, the repo host and
-// the Brain is still an in-memory fake. The agent runner is canned unless
+// Every port except the clock, the agent runner, the repo, the repo host, the
+// secret store (FACTORY_SECRET_STORE) and the Brain is still an in-memory fake. The agent runner is canned unless
 // FACTORY_AGENT_RUNNER=sandcastle selects the real one (Claude Code in Docker),
 // which comes with the real repo (git on the same host clones the Runs work in)
 // and the real repo host (GitHub, for Onboarding pull requests):
@@ -71,12 +74,25 @@ function repoHost(): RepoHost {
   return host;
 }
 
+/**
+ * Where Run Recipe secrets come from: the macOS Keychain with
+ * FACTORY_SECRET_STORE=keychain, otherwise an empty in-memory store, so Runs
+ * get no secrets (README "Secrets per Run").
+ */
+function secretStore(): SecretStore {
+  const choice = process.env.FACTORY_SECRET_STORE?.trim();
+  if (choice === "keychain") return new KeychainSecretStore();
+  if (choice) console.error(`Ignoring FACTORY_SECRET_STORE=${choice}: the only secret store is keychain.`);
+  return new InMemorySecretStore();
+}
+
 export function getForeman(): Foreman {
   holder.__softwareFactoryForeman ??= createForeman(
     {
       ...createFakePorts(),
       ...agentRunnerAndRepo(),
       repoHost: repoHost(),
+      secretStore: secretStore(),
       brainStore: getBrainStore(),
       clock: systemClock,
     },

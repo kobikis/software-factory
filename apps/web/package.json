@@ -13,6 +13,7 @@
     "@software-factory/brain-git": "*",
     "@software-factory/foreman": "*",
     "@software-factory/repo-git": "*",
+    "@software-factory/secret-store-keychain": "*",
     "@software-factory/slack": "*",
     "@software-factory/tracker-github": "*",
     "next": "16.5.0",
