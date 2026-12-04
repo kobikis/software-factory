@@ -461,7 +461,8 @@ export function createMergeGate(deps: MergeGateDeps) {
     await deps.closeInboxItem(item, { outcome: "Approved", ...surface });
     const merged = deps.save({ ...deps.current(order.id), phase: "Retro" });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: merged });
-    const text = delivered ? `Branch ${item.pullRequest.delivered.branch} is merged into main.` : `Merged PR #${item.pullRequest.number} into main.`;
+    const name = pullRequestName(item.pullRequest);
+    const text = `${name[0]!.toUpperCase()}${name.slice(1)} is merged into main.`;
     await deps.post(merged, { author: "Factory", text, ...surface });
     await mainMoved(merged, from);
     await deps.repoFreed(merged.targetRepo);

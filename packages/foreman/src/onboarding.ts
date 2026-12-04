@@ -1,7 +1,7 @@
 import type { ForemanContext } from "./context.ts";
 import { FINISH_CHECK_HOOK, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS, FINISH_CHECK_SETTINGS_PATH } from "./finish-check-hook.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
-import { deliveredText, isDelivered, ONBOARDING_DELIVERED_BRANCH } from "./delivered-branches.ts";
+import { deliveredText, isDelivered, ONBOARDING_DELIVERED_BRANCH, pullRequestName } from "./delivered-branches.ts";
 import type { InboxResolution, OnboardingItem } from "./inbox.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import type { OrderView, Surface } from "./orders.ts";
@@ -191,11 +191,7 @@ export function recordOnboarding(existing: string | undefined, record: Onboardin
   const local = isLocalRepo(targetRepo);
   const file = (label: string, path: string, kind = "blob") =>
     local ? `\`${path}\`` : `[${label}](https://github.com/${targetRepo}/${kind}/HEAD/${path})`;
-  const how = !pullRequest
-    ? "as it already was"
-    : isDelivered(pullRequest)
-      ? `through branch ${pullRequest.delivered.branch}`
-      : `through [PR #${pullRequest.number}](${pullRequest.url})`;
+  const how = pullRequest ? `through ${pullRequestName(pullRequest, "markdown")}` : "as it already was";
   const by = approval.from === undefined ? "merged by the owner" : `approved via ${SURFACE_NAMES[approval.from]}`;
   const section = [
     ONBOARDING_HEADING,
@@ -432,8 +428,8 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         title: !pullRequest
           ? `Confirm ${order.targetRepo} is onboarded as it is`
           : isDelivered(pullRequest)
-            ? `Merge the Onboarding of ${order.targetRepo} (branch ${pullRequest.delivered.branch}) into ${pullRequest.delivered.defaultBranch}`
-            : `Approve onboarding ${order.targetRepo} (merges PR #${pullRequest.number})`,
+            ? `Merge the Onboarding of ${order.targetRepo} (${pullRequestName(pullRequest)}) into ${pullRequest.delivered.defaultBranch}`
+            : `Approve onboarding ${order.targetRepo} (merges ${pullRequestName(pullRequest)})`,
         targetRepo: order.targetRepo,
         summary,
         ...(pullRequest && { pullRequest }),

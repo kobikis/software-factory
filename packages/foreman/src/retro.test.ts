@@ -200,7 +200,7 @@ describe("Retro", () => {
     expect(dossier).toContain("- H1: passed. Canned check: exercised H1 against the Integration Branch and it behaved as described (see H1/screenshot.png).");
     expect(dossier).toContain(`- Total: $${order().cost.total.estimatedUsd.toFixed(2)} estimated`);
     expect(dossier).toContain("The Implementer spent long finding the theme tokens.");
-    expect(dossier).toContain("Merged into main with PR #1 (memory://kobikis/example-app/pull/1); closed 2026-12-04");
+    expect(dossier).toContain("Merged into main from PR #1 (memory://kobikis/example-app/pull/1); closed 2026-12-04");
     for (const scenario of SCENARIOS) expect(dossier).not.toContain(scenario);
 
     // Frozen: a later Dossier section becomes a correction for the owner, and the page never changes.

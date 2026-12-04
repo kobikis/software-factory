@@ -54,7 +54,7 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
 
   await card.getByRole("button", { name: "Merge" }).click();
 
-  await expect(page.getByRole("list", { name: "Conversation" })).toContainText(/Merged PR #\d+ into main\./);
+  await expect(page.getByRole("list", { name: "Conversation" })).toContainText(/PR #\d+ is merged into main\./);
   await expect(inboxCard(inbox, request).filter({ hasText: "Merge Gate" })).toHaveCount(0);
 });
 

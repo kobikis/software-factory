@@ -262,9 +262,7 @@ export function createRetro(deps: RetroDeps) {
       deps.current(orderId),
       !pullRequest
         ? "Closed"
-        : isDelivered(pullRequest)
-          ? `Merged into main from ${pullRequestName(pullRequest)}; closed`
-          : `Merged into main with PR #${pullRequest.number} (${pullRequest.url}); closed`,
+        : `Merged into main from ${pullRequestName(pullRequest, "parenthesized")}; closed`,
     );
     const closed = deps.save({ ...deps.current(orderId), phase: "Closed" });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: closed });

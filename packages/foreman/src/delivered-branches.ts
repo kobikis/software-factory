@@ -28,9 +28,18 @@ export function lessonDeliveredBranch(itemId: string): string {
   return `factory/lesson-${itemId.slice(0, 8)}`;
 }
 
-/** How a message names it: "PR #12", or "branch factory/order-1a2b3c4d". */
-export function pullRequestName(pullRequest: RepoPullRequest): string {
-  return isDelivered(pullRequest) ? `branch ${pullRequest.delivered.branch}` : `PR #${pullRequest.number}`;
+/**
+ * How a message names it: "PR #12", or "branch factory/order-1a2b3c4d". With
+ * `withUrl`, a PR's address follows its name: as a Markdown link
+ * ("[PR #12](https://…)") or in parentheses ("PR #12 (https://…)"). A
+ * Delivered branch has no address, so it is named the same either way.
+ */
+export function pullRequestName(pullRequest: RepoPullRequest, withUrl?: "markdown" | "parenthesized"): string {
+  if (isDelivered(pullRequest)) return `branch ${pullRequest.delivered.branch}`;
+  const name = `PR #${pullRequest.number}`;
+  if (withUrl === "markdown") return `[${name}](${pullRequest.url})`;
+  if (withUrl === "parenthesized") return `${name} (${pullRequest.url})`;
+  return name;
 }
 
 /** What the conversation says once `what` is delivered: where the branch is, and how to merge it. */

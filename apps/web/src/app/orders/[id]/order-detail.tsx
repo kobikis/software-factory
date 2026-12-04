@@ -11,7 +11,7 @@ import { TargetRepo } from "../../target-repo";
 import { OrderCost } from "./order-cost";
 import { HoldoutResults } from "./holdout-results";
 import { InboxWords } from "../../inbox-words";
-import { deliveredBranchText, mergeGateDeliveredText } from "@software-factory/foreman/client";
+import { deliveredBranchText, mergeGateDeliveredText, pullRequestName } from "@software-factory/foreman/client";
 import { RunDrillDown } from "./run-drill-down";
 import { TicketCommits } from "./ticket-commits";
 import { TicketGraph } from "./ticket-graph";
@@ -78,7 +78,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
           ) : (
             <p>
               <a href={order.mergeGate.pullRequest.url} target="_blank" rel="noreferrer" data-testid="merge-pr">
-                PR #{order.mergeGate.pullRequest.number}
+                {pullRequestName(order.mergeGate.pullRequest)}
               </a>{" "}
               from {order.integrationBranch} to main
               {order.mergeGate.checking && " · waiting for its Checks…"}
