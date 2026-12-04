@@ -521,6 +521,10 @@ export class InMemoryRepoHost implements RepoHost {
   checkOut(targetRepo: string, branch: string): void {
     this.#checkedOut.add(`${targetRepo}#${branch}`);
   }
+  /** The owner switches away from `branch` in the Local repo's folder. */
+  switchAway(targetRepo: string, branch: string): void {
+    this.#checkedOut.delete(`${targetRepo}#${branch}`);
+  }
   #refuseCheckedOut(targetRepo: string, branch: string, doing: string): void {
     if (this.#checkedOut.has(`${targetRepo}#${branch}`)) {
       throw new Error(`${branch} is checked out in your folder, so the factory won't ${doing} it: it never changes a branch checked out in your repo.`);

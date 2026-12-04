@@ -213,8 +213,12 @@ describe("Onboarding a brand-new Local repo through a Delivered branch", () => {
 
 describe("an Order on a hand-onboarded Local repo", () => {
   async function toMergeGate(context: Factory) {
+    return toMergeGateFrom(context, await start(context, REPO));
+  }
+
+  /** Takes the started Order through grilling, the spec Gate, one Ticket and Verifying to its merge Gate. */
+  async function toMergeGateFrom(context: Factory, orderId: string) {
     const { ports, foreman } = context;
-    const orderId = await start(context, REPO);
     const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
     await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
     await ports.agentRunner.finish(lastRunOf(context, orderId).runId, SPEC);
@@ -330,6 +334,27 @@ describe("an Order on a hand-onboarded Local repo", () => {
     expect(order().conversation.at(-1)?.text).toBe(
       `Delivered the lesson "Add a Test section to the Run Recipe" as branch ${branch} in ${ROOT}/tools/offline. Merge it yourself with \`git merge ${branch}\`.`,
     );
+  });
+
+  it("says once why it can't deliver a branch the owner has checked out, and delivers it on its timer once they switch away", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const started = await start(context, REPO);
+    const branch = `factory/order-${started.slice(0, 8)}`;
+    ports.repoHost.checkOut(REPO, branch);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started)!;
+    await toMergeGateFrom(context, started);
+    const refusals = () => order().conversation.filter((message) => message.text.startsWith("Couldn't deliver the Integration Branch"));
+
+    expect(refusals()).toEqual([expect.objectContaining({ text: expect.stringContaining(`${branch} is checked out`) })]);
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+    expect(refusals()).toHaveLength(1);
+
+    ports.repoHost.switchAway(REPO, branch);
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+
+    expect(foreman.inbox().filter((item) => item.kind === "MergeGate")).toHaveLength(1);
+    expect(refusals()).toHaveLength(1);
   });
 
   it("posts nothing again at an open merge Gate when the factory restarts", async () => {

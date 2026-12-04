@@ -1614,6 +1614,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         armReconcileTick();
         await reconcile();
         await mergeDetection.detect();
+        await mergeGate.retryDeliveries();
       }),
     );
   }

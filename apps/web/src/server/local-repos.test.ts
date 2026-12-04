@@ -16,6 +16,8 @@ describe("localOrGitHubRepoHost", () => {
     await host.proposeBranch({ targetRepo: "kobikis/app", branch: "factory/y", title: "T", body: "B" });
     expect(local.pullRequests.map((pr) => pr.targetRepo)).toEqual(["local/notes"]);
     expect(github.pullRequests.map((pr) => pr.targetRepo)).toEqual(["kobikis/app"]);
+    local.ownerMerges("local/notes", "factory/x");
+    expect(await host.isMerged("local/notes", "factory/x")).toBe(true);
     expect(await host.canCreateRepoIn("local")).toBe(false);
   });
 });

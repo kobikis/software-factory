@@ -110,6 +110,15 @@ export function createMergeGate(deps: MergeGateDeps) {
   const generations = new Map<string, number>();
   const startedChecking = new Map<string, number>();
 
+  /**
+   * Why the Gate couldn't be prepared. It is tried again after a restart, and
+   * a Local repo's on the timer too, so the same reason is said only once.
+   */
+  async function sayOnce(orderId: string, text: string): Promise<void> {
+    const order = deps.current(orderId);
+    if (order.conversation.at(-1)?.text !== text) await deps.post(order, { author: "Factory", text });
+  }
+
   function withGate(order: OrderView, gate: MergeGateView): OrderView {
     return deps.save({ ...order, mergeGate: gate });
   }
@@ -126,7 +135,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     if (order.phase !== "MergeGate") return;
     const branch = order.integrationBranch;
     if (branch === undefined) {
-      await deps.post(order, { author: "Factory", text: "There is no Integration Branch to merge." });
+      await sayOnce(orderId, "There is no Integration Branch to merge.");
       return;
     }
     let brought: number;
@@ -138,7 +147,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       }
       brought = outcome.commits.length;
     } catch (error) {
-      await deps.post(order, { author: "Factory", text: `Couldn't merge main into the Integration Branch: ${errorText(error)}` });
+      await sayOnce(orderId, `Couldn't merge main into the Integration Branch: ${errorText(error)}`);
       return;
     }
     let pullRequest: RepoPullRequest;
@@ -152,7 +161,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       });
     } catch (error) {
       const what = isLocalRepo(order.targetRepo) ? "deliver the Integration Branch" : "open the merge PR";
-      await deps.post(deps.current(orderId), { author: "Factory", text: `Couldn't ${what}: ${errorText(error)}` });
+      await sayOnce(orderId, `Couldn't ${what}: ${errorText(error)}`);
       return;
     }
     const pushed = withGate(deps.current(orderId), { pullRequest, checks: [], checking: true });
@@ -343,10 +352,23 @@ export function createMergeGate(deps: MergeGateDeps) {
     await readChecks(orderId, generation);
   }
 
+  /**
+   * On the Foreman's timer: a Local repo's Order at its merge Gate whose
+   * branch couldn't be delivered (the owner had it checked out) tries again.
+   */
+  async function retryDeliveries(): Promise<void> {
+    for (const order of deps.orders()) {
+      if (order.phase !== "MergeGate" || !isLocalRepo(order.targetRepo) || order.mergeGate?.checking) continue;
+      if (deps.inbox().some((item) => item.kind === "MergeGate" && item.orderId === order.id)) continue;
+      await prepare(order.id);
+    }
+  }
+
   return {
     prepare,
     resolve,
     approved,
+    retryDeliveries,
     abandoned,
     recover,
     /** What to keep across a restart: when each Order started waiting for its Checks. */
