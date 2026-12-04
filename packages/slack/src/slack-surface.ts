@@ -5,6 +5,7 @@ import {
   type ForemanEvent,
   type InboxDecision,
   type InboxItem,
+  type MergeGateReturn,
   type OrderView,
 } from "@software-factory/foreman";
 import {
@@ -75,6 +76,8 @@ export interface RejectSubmission {
   /** The modal's `private_metadata`, as the Surface set it. */
   readonly privateMetadata: string;
   readonly comment: string;
+  /** On a rejected merge Gate: where the owner chose to send the Order, "Building" or "Grilling". */
+  readonly backTo?: string;
 }
 
 /** The owner submitted the answer modal for a Question. */
@@ -196,12 +199,15 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
     itemId: string,
     where: { channel?: string | undefined; threadTs?: string | undefined },
     comment?: string,
+    backTo?: string,
   ): Promise<void> {
     const result = await foreman.execute({
       type: "ResolveInboxItem",
       itemId,
       decision,
       ...(comment !== undefined && { comment }),
+      // The Foreman judges the choice; Slack passes on whatever the owner picked.
+      ...(backTo !== undefined && { backTo: backTo as MergeGateReturn }),
       from: "slack",
     });
     if (result.ok || where.channel === undefined) return;
@@ -326,7 +332,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         await slack.openModal({ triggerId: click.triggerId, view: answerModal(context) });
       }
     },
-    async onRejectSubmitted({ privateMetadata, comment }) {
+    async onRejectSubmitted({ privateMetadata, comment, backTo }) {
       let context: RejectContext;
       try {
         context = JSON.parse(privateMetadata) as RejectContext;
@@ -334,7 +340,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         console.error("Slack Surface got a reject modal it didn't open");
         return;
       }
-      await decide("reject", context.itemId, context, comment);
+      await decide("reject", context.itemId, context, comment, backTo);
     },
     async onAnswerSubmitted({ privateMetadata, answer }) {
       let context: AnswerContext;

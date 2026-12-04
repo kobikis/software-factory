@@ -39,6 +39,8 @@ export default defineConfig({
       // Made-up mail with one urgent message, and a heartbeat every 3 seconds, so urgent news shows up during the run.
       ASSISTANT_CONNECTORS: "demo",
       FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0.05",
+      // Many tests start Orders on the same repo at once; the open-Order limit has its own Foreman tests.
+      FACTORY_MAX_OPEN_ORDERS_PER_REPO: "1000",
     },
     command: `npm run build --workspace @software-factory/web && npm run start --workspace @software-factory/web -- --port ${PORT}`,
     url: `http://127.0.0.1:${PORT}`,

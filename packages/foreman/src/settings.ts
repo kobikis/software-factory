@@ -18,6 +18,11 @@ export interface Settings {
   readonly monthlyCeilingUsd: number;
   /** The most Ticket Runs working at once, across every Order. */
   readonly maxConcurrentRuns: number;
+  /**
+   * The most open Orders on one Target Repo, so Integration Branches don't
+   * drift far apart. A further Order waits in Intake until one merges.
+   */
+  readonly maxOpenOrdersPerRepo: number;
   /** The model each kind of Run uses. */
   readonly models: Readonly<Record<ModelRole, string>>;
   /** When no new Run starts, so the owner's own work keeps its share of the plan. */
@@ -30,6 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   orderCapUsd: 20,
   monthlyCeilingUsd: 300,
   maxConcurrentRuns: 3,
+  maxOpenOrdersPerRepo: 2,
   models: {
     pm: "claude-opus-5-5",
     implementer: "claude-sonnet-5-5",
@@ -53,7 +59,8 @@ export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours">> &
  */
 export function applySettings(current: Settings, change: unknown): { settings: Settings } | { error: string } {
   if (typeof change !== "object" || change === null) return { error: "Settings must be an object." };
-  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, models, codingHours } = change as Record<
+  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours } =
+    change as Record<
     string,
     unknown
   >;
@@ -66,6 +73,9 @@ export function applySettings(current: Settings, change: unknown): { settings: S
   }
   if (maxConcurrentRuns !== undefined && !(Number.isInteger(maxConcurrentRuns) && (maxConcurrentRuns as number) > 0)) {
     return { error: "The Run limit must be a positive whole number." };
+  }
+  if (maxOpenOrdersPerRepo !== undefined && !(Number.isInteger(maxOpenOrdersPerRepo) && (maxOpenOrdersPerRepo as number) > 0)) {
+    return { error: "The open-Order limit per Target Repo must be a positive whole number." };
   }
   const nextModels: Record<ModelRole, string> = { ...current.models };
   if (models !== undefined) {
@@ -90,6 +100,7 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       orderCapUsd: (orderCapUsd as number | undefined) ?? current.orderCapUsd,
       monthlyCeilingUsd: (monthlyCeilingUsd as number | undefined) ?? current.monthlyCeilingUsd,
       maxConcurrentRuns: (maxConcurrentRuns as number | undefined) ?? current.maxConcurrentRuns,
+      maxOpenOrdersPerRepo: (maxOpenOrdersPerRepo as number | undefined) ?? current.maxOpenOrdersPerRepo,
       models: nextModels,
       codingHours: nextCodingHours,
     },

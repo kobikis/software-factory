@@ -9,6 +9,7 @@ import type {
   BrainProposal,
   BrainStore,
   Clock,
+  Check,
   CommitSummary,
   Cost,
   EventLog,
@@ -207,6 +208,28 @@ export class InMemoryRepo implements Repo {
   }
 
   async merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
+    return this.#merge(targetRepo, request);
+  }
+
+  async mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome> {
+    return this.#merge(targetRepo, { from: this.defaultBranch, into, message });
+  }
+
+  /**
+   * Lands `branch` on the default branch, as the host does when a pull request
+   * from it is merged. A branch this repo doesn't have (e.g. an Onboarding
+   * Run's, which the fake never committed) changes nothing.
+   */
+  landOnDefault(targetRepo: string, branch: string): void {
+    const repo = this.#repo(targetRepo);
+    const from = repo.branches.get(branch);
+    if (from === undefined) return;
+    const main = this.#tip(targetRepo, this.defaultBranch);
+    if (this.#ancestors(targetRepo, main).has(from)) return;
+    repo.branches.set(this.defaultBranch, this.#add(targetRepo, `Merge ${branch}`, [main, from], {}));
+  }
+
+  async #merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
     this.#refuseDefault(request.into);
     const repo = this.#repo(targetRepo);
     const into = this.#tip(targetRepo, request.into);
@@ -334,10 +357,12 @@ export interface FakePullRequest extends RepoPullRequest {
   readonly targetRepo: string;
   readonly branch: string;
   readonly title: string;
-  readonly body: string;
+  body: string;
   state: "open" | "merged" | "closed";
   /** Why it was closed, if it was. */
   closingComment?: string;
+  /** How many times its branch was pushed: 1 when it was opened, then once per update. */
+  pushes: number;
 }
 
 /**
@@ -352,7 +377,19 @@ export class InMemoryRepoHost implements RepoHost {
   /** File contents by repo, then path. A file listed by `setFiles` alone reads as empty. */
   readonly #contents = new Map<string, Map<string, string>>();
   readonly #unmergeable = new Map<string, string>();
+  readonly #checks = new Map<string, readonly Check[]>();
+  readonly #ci = new Map<string, readonly Check[]>();
+  readonly #repo: InMemoryRepo | undefined;
   readonly pullRequests: FakePullRequest[] = [];
+
+  /**
+   * With `repo`, the factory's clone of each Target Repo: merging a pull
+   * request lands its branch on that repo's default branch, as merging on
+   * GitHub moves main.
+   */
+  constructor(options: { readonly repo?: InMemoryRepo } = {}) {
+    this.#repo = options.repo;
+  }
 
   /** Sets the files on the repo's default branch. */
   setFiles(targetRepo: string, paths: readonly string[]): void {
@@ -374,6 +411,22 @@ export class InMemoryRepoHost implements RepoHost {
   refuseMerge(number: string, reason: string): void {
     this.#unmergeable.set(number, reason);
   }
+  /**
+   * Gives the repo CI: every push to a pull request starts its Checks over as
+   * `checks` (typically pending). A repo without CI reports none.
+   */
+  setCi(targetRepo: string, checks: readonly Check[]): void {
+    this.#ci.set(targetRepo, checks);
+  }
+  /** Sets the Checks the host reports on the pull request's latest push, e.g. once CI has finished. */
+  setChecks(targetRepo: string, number: string, checks: readonly Check[]): void {
+    this.#require(targetRepo, number);
+    this.#checks.set(`${targetRepo}#${number}`, checks);
+  }
+  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+    this.#require(targetRepo, number);
+    return this.#checks.get(`${targetRepo}#${number}`) ?? [];
+  }
   async hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean> {
     const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));
     return paths.every((path) => files.has(path));
@@ -382,10 +435,17 @@ export class InMemoryRepoHost implements RepoHost {
     const open = this.pullRequests.find(
       (pr) => pr.targetRepo === input.targetRepo && pr.branch === input.branch && pr.state === "open",
     );
-    if (open) return { number: open.number, url: open.url };
+    const ci = this.#ci.get(input.targetRepo) ?? [];
+    if (open) {
+      open.pushes += 1;
+      open.body = input.body;
+      this.#checks.set(`${input.targetRepo}#${open.number}`, ci);
+      return { number: open.number, url: open.url };
+    }
     const number = String(this.pullRequests.length + 1);
     const url = `memory://${input.targetRepo}/pull/${number}`;
-    this.pullRequests.push({ ...input, number, url, state: "open" });
+    this.pullRequests.push({ ...input, number, url, state: "open", pushes: 1 });
+    this.#checks.set(`${input.targetRepo}#${number}`, ci);
     return { number, url };
   }
   async mergePullRequest(targetRepo: string, number: string): Promise<void> {
@@ -395,6 +455,7 @@ export class InMemoryRepoHost implements RepoHost {
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) throw new Error(refusal);
     pr.state = "merged";
+    this.#repo?.landOnDefault(targetRepo, pr.branch);
   }
   async closePullRequest(targetRepo: string, number: string, comment: string): Promise<void> {
     const pr = this.#require(targetRepo, number);
@@ -871,15 +932,16 @@ export class ScriptedAssistant implements AssistantPort {
 export function createFakePorts(
   options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo; assistant?: ScriptedAssistant } = {},
 ): FakePorts {
+  const repo = options.repo ?? new InMemoryRepo();
   return {
     agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
     tracker: new InMemoryTracker(),
-    repo: options.repo ?? new InMemoryRepo(),
+    repo,
     brainStore: new InMemoryBrainStore(),
     repoDocs: new InMemoryRepoDocs(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
-    repoHost: new InMemoryRepoHost(),
+    repoHost: new InMemoryRepoHost({ repo }),
     assistant: options.assistant ?? new ScriptedAssistant(),
     secretStore: new InMemorySecretStore(),
   };

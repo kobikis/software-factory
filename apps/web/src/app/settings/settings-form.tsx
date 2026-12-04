@@ -29,6 +29,7 @@ interface Draft {
   orderCapUsd: string;
   monthlyCeilingUsd: string;
   maxConcurrentRuns: string;
+  maxOpenOrdersPerRepo: string;
   models: Record<ModelRole, string>;
   codingHours: { days: Weekday[]; start: string; end: string; timeZone: string };
 }
@@ -39,12 +40,13 @@ function draftOf(settings: Settings): Draft {
     orderCapUsd: String(settings.orderCapUsd),
     monthlyCeilingUsd: String(settings.monthlyCeilingUsd),
     maxConcurrentRuns: String(settings.maxConcurrentRuns),
+    maxOpenOrdersPerRepo: String(settings.maxOpenOrdersPerRepo),
     models: { ...settings.models },
     codingHours: { ...settings.codingHours, days: [...settings.codingHours.days] },
   };
 }
 
-const AMOUNTS = ["runBudgetUsd", "orderCapUsd", "monthlyCeilingUsd", "maxConcurrentRuns"] as const;
+const AMOUNTS = ["runBudgetUsd", "orderCapUsd", "monthlyCeilingUsd", "maxConcurrentRuns", "maxOpenOrdersPerRepo"] as const;
 
 /**
  * Only what the owner edited since the form was filled or last saved, so
@@ -64,7 +66,7 @@ function edits(base: Draft, draft: Draft): Record<string, unknown> {
   return change;
 }
 
-/** Edits the caps, the Run limit, the model per Role and Coding Hours, starting from the Foreman's current Settings. */
+/** Edits the caps, the Run limit, the open-Order limit per Target Repo, the model per Role and Coding Hours, starting from the Foreman's current Settings. */
 export function SettingsForm() {
   const { settings, status } = useForemanOrders();
   const [draft, setDraft] = useState<Draft | undefined>(undefined);
@@ -148,6 +150,15 @@ export function SettingsForm() {
             step="1"
             value={draft.maxConcurrentRuns}
             onChange={(e) => field("maxConcurrentRuns", e.target.value)}
+          />
+        </label>
+        <label>
+          Open Orders per Target Repo
+          <input
+            type="number"
+            step="1"
+            value={draft.maxOpenOrdersPerRepo}
+            onChange={(e) => field("maxOpenOrdersPerRepo", e.target.value)}
           />
         </label>
       </fieldset>

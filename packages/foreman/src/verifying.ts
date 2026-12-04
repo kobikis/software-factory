@@ -38,6 +38,8 @@ export interface VerifyingDeps {
   closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Stops the Order for good, with its Runs. */
   abandon(order: OrderView, from: Surface): Promise<void>;
+  /** Every Holdout Scenario passed and the Order is at its merge Gate: its PR is opened next. */
+  reachedMergeGate(orderId: string): Promise<void>;
 }
 
 /** After this many failed Verifying rounds in a row, the Order waits for the owner instead of building again. */
@@ -192,6 +194,7 @@ export function createVerifying(deps: VerifyingDeps) {
         author: "Factory",
         text: `Verifying round ${round.number}: all ${results.length} Holdout Scenarios pass.`,
       });
+      await deps.reachedMergeGate(orderId);
       return;
     }
     const outcome = `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")}`;

@@ -10,6 +10,8 @@ import {
   type InboxItem,
   type InboxItemKind,
   type InboxResolution,
+  type MergeGateItem,
+  type MergeGateReturn,
   type OrderPhase,
   type OrderView,
   type Surface,
@@ -118,6 +120,8 @@ export const ANSWER_INPUT = "answer";
 export const REJECT_MODAL = "inbox_reject";
 /** The block and action id of the comment field in the reject modal. */
 export const REJECT_COMMENT = "comment";
+/** The block and action id of the merge Gate reject modal's choice: back to Building or to Grilling. */
+export const REJECT_BACK_TO = "back_to";
 
 /** Slack caps a section's text at 3000 characters. */
 const SECTION_LIMIT = 2900;
@@ -148,6 +152,7 @@ function inboxHeadline(item: InboxItem): string {
     case "MonthlyCeiling":
     case "CredentialRequest":
     case "FailedTicket":
+    case "MergeGate":
     case "PlanLimit":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
@@ -197,7 +202,30 @@ function inboxDetail(item: InboxItem): string {
       const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
+    case "MergeGate":
+      return truncate(mergeGateDetail(item), SECTION_LIMIT);
   }
+}
+
+/** A link in mrkdwn, or the bare text when there is no address. */
+function link(url: string | undefined, text: string): string {
+  return url ? `<${url}|${escapeMrkdwn(text)}>` : escapeMrkdwn(text);
+}
+
+/** The merge Gate as the owner decides it: the PR, its Checks, the Holdout evidence and the Cost. */
+function mergeGateDetail(item: MergeGateItem): string {
+  const { pullRequest, checks, holdout, cost } = item;
+  return [
+    `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+    checks.length === 0
+      ? "*Checks:* none on this repo."
+      : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
+    `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.`,
+    ...holdout.results.map(
+      (result) => `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}`,
+    ),
+    `*Cost:* ${dollars(cost.estimatedUsd)} estimated.`,
+  ].join("\n");
 }
 
 /** What the owner can do about an open item, and the buttons to do it. */
@@ -214,7 +242,9 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
     prompt:
       item.kind === "FailedTicket"
         ? "Retry it with fresh attempts, or take it over yourself."
-        : rejectionNeedsComment(item.kind)
+        : item.kind === "MergeGate"
+          ? "Merge it into main, or reject it back to Building or Grilling with a comment."
+          : rejectionNeedsComment(item.kind)
           ? "Approve it, or reject it with a comment."
           : inboxDetail(item),
     buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject, "danger")),
@@ -249,15 +279,17 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
   PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
+  MergeGate: { Approved: "Merged", Rejected: "Rejected" },
 };
 
-function renderResolution(kind: InboxItemKind, { outcome, from, comment }: InboxResolution): string {
+function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {
   const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;
   switch (outcome) {
     case "Approved":
       return `*${kind === "Question" ? "Approved" : OUTCOME_WORDS[kind].Approved}* ${via}.`;
     case "Rejected": {
-      const word = kind === "Question" ? "Rejected" : OUTCOME_WORDS[kind].Rejected;
+      const rejected = kind === "Question" ? "Rejected" : OUTCOME_WORDS[kind].Rejected;
+      const word = backTo === undefined ? rejected : `${rejected}, back to ${backTo},`;
       return comment ? `*${word}* ${via}: ${escapeMrkdwn(comment)}` : `*${word}* ${via}.`;
     }
     case "Answered":
@@ -280,6 +312,7 @@ export interface RejectContext {
  */
 export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): SlackModal {
   const takeOver = kind === "FailedTicket";
+  const option = (value: MergeGateReturn, text: string) => ({ value, text: { type: "plain_text" as const, text } });
   const action = takeOver ? "Take over" : "Reject";
   return {
     type: "modal",
@@ -296,6 +329,23 @@ export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): S
         label: { type: "plain_text", text: takeOver ? "A note for the Ticket (optional)" : "What should change?" },
         element: { type: "plain_text_input", action_id: REJECT_COMMENT, multiline: true },
       },
+      ...(kind === "MergeGate"
+        ? [
+            {
+              type: "input" as const,
+              block_id: REJECT_BACK_TO,
+              label: { type: "plain_text" as const, text: "Where should the Order go?" },
+              element: {
+                type: "radio_buttons" as const,
+                action_id: REJECT_BACK_TO,
+                options: [
+                  option("Building", "Back to Building: your comment becomes Tickets"),
+                  option("Grilling", "Back to Grilling: the spec was wrong"),
+                ],
+              },
+            },
+          ]
+        : []),
     ],
   };
 }

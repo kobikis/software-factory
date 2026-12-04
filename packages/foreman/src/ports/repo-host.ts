@@ -16,6 +16,11 @@ export interface RepoHost {
   proposeBranch(input: ProposedBranch): Promise<RepoPullRequest>;
   /** Merges the pull request into the default branch. One already merged is left as it is; one that can't merge rejects. */
   mergePullRequest(targetRepo: string, number: string): Promise<void>;
+  /**
+   * The Checks (CI and the like) on the pull request's latest push, in the
+   * host's order. A repo without CI has none, which is not the same as pending.
+   */
+  checks(targetRepo: string, number: string): Promise<readonly Check[]>;
   /** Closes an open pull request without merging it, saying why. */
   closePullRequest(targetRepo: string, number: string, comment: string): Promise<void>;
 }
@@ -37,3 +42,14 @@ export interface RepoPullRequest {
   /** Where the owner can open it. */
   readonly url: string;
 }
+
+/** One Check on a pull request's latest push, such as a CI job. */
+export interface Check {
+  readonly name: string;
+  /** Passed covers a skipped or neutral result; failed covers errors, cancellations and timeouts. */
+  readonly state: CheckState;
+  /** Where its details are, when the host says. */
+  readonly url?: string;
+}
+
+export type CheckState = "pending" | "passed" | "failed";

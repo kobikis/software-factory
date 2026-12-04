@@ -426,6 +426,7 @@ describe("Settings", () => {
       orderCapUsd: 20,
       monthlyCeilingUsd: 300,
       maxConcurrentRuns: 3,
+      maxOpenOrdersPerRepo: 2,
       models: {
         pm: "claude-opus-5-5",
         implementer: "claude-sonnet-5-5",

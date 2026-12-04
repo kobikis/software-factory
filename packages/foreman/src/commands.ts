@@ -1,4 +1,4 @@
-import type { InboxDecision } from "./inbox.ts";
+import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { SettingsChange } from "./settings.ts";
 
@@ -48,6 +48,8 @@ export interface ResolveInboxItem {
   readonly decision: InboxDecision;
   /** The owner's reason. Required to reject. */
   readonly comment?: string;
+  /** Required to reject the merge Gate: back to Building (the comment becomes Tickets) or to Grilling. */
+  readonly backTo?: MergeGateReturn;
   /** The Surface the owner acted on. */
   readonly from: Surface;
 }

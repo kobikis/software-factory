@@ -28,6 +28,13 @@ export function settingsFromEnv(env: Env): SettingsChange {
   }
   const limit = read(env, "FACTORY_MAX_CONCURRENT_RUNS", (number) => Number.isInteger(number) && number > 0, "a positive whole number");
   if (limit !== undefined) settings.maxConcurrentRuns = limit;
+  const perRepo = read(
+    env,
+    "FACTORY_MAX_OPEN_ORDERS_PER_REPO",
+    (number) => Number.isInteger(number) && number > 0,
+    "a positive whole number",
+  );
+  if (perRepo !== undefined) settings.maxOpenOrdersPerRepo = perRepo;
   const models: Partial<Record<ModelRole, string>> = {};
   for (const [name, role] of MODELS) {
     const model = env[name]?.trim();
