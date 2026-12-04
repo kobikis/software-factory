@@ -1,16 +1,15 @@
 import type { SpecView, Surface } from "./orders.ts";
-import type { RepoPullRequest } from "./ports/index.ts";
-import type { AgentQuestion } from "./ports/agent-runner.ts";
+import type { AgentQuestion, BrainProposal, RepoPullRequest } from "./ports/index.ts";
 
 /**
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
- * So far: the spec Gate, agent Questions and a Target Repo's Onboarding.
- * Brain changes, Assistant actions, cap pauses and the merge Gate join as
- * further members of the union.
+ * So far: the spec Gate, agent Questions, a Target Repo's Onboarding and Brain
+ * changes. Assistant actions, cap pauses and the merge Gate join as further
+ * members of the union.
  */
-export type InboxItem = SpecGateItem | QuestionItem | OnboardingItem;
+export type InboxItem = SpecGateItem | QuestionItem | OnboardingItem | BrainChangeItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -65,6 +64,28 @@ export interface OnboardingItem extends InboxItemBase {
   /** What the Onboarding Run said it found and wrote. */
   readonly summary: string;
 }
+
+/**
+ * An agent proposed a new decision, a preference change or a lesson. Nothing
+ * reaches the Brain until the owner approves it (ADR-0003); the Foreman then
+ * commits it.
+ */
+export interface BrainChangeItem extends InboxItemBase {
+  readonly kind: "BrainChange";
+  /** The Order whose Run proposed the change. */
+  readonly orderId: string;
+  readonly proposal: ApprovableBrainProposal;
+  /** The Run that proposed it, and its Role. */
+  readonly proposedBy: { readonly runId: string; readonly role: string };
+}
+
+/** The Brain proposals that wait for the owner. A Dossier section never does. */
+export type ApprovableBrainProposal = Exclude<BrainProposal, { readonly kind: "dossier" }>;
+
+/** An Inbox item before the Foreman gives it an id and an opening time. */
+export type NewInboxItem = {
+  [K in InboxItemKind]: Omit<Extract<InboxItem, { readonly kind: K }>, "id" | "openedAt">;
+}[InboxItemKind];
 
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned. */

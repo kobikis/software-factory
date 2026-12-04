@@ -1,6 +1,7 @@
 import type {
   AgentRunner,
   BrainChange,
+  BrainProposal,
   BrainStore,
   Clock,
   CommitSummary,
@@ -14,6 +15,8 @@ import type {
   PlanLimit,
   ProposedBranch,
   PullRequest,
+  RepoDoc,
+  RepoDocs,
   Repo,
   RepoHost,
   RepoPullRequest,
@@ -359,7 +362,32 @@ export class InMemoryRepoHost implements RepoHost {
   }
 }
 
-export type FakeRunState ="Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+/** Target Repos' glossaries and ADRs in memory. Records every read, so a test can see what was fetched. */
+export class InMemoryRepoDocs implements RepoDocs {
+  readonly #docs = new Map<string, readonly RepoDoc[]>();
+  readonly #failures = new Map<string, Error>();
+  /** Every Target Repo read, in order. */
+  readonly reads: string[] = [];
+  /** Gives the Target Repo these docs, replacing any it had. */
+  set(targetRepo: string, docs: readonly { readonly path: string; readonly content: string }[]): void {
+    this.#docs.set(
+      targetRepo,
+      docs.map((doc) => ({ ...doc, url: `memory://${targetRepo}/${doc.path}` })),
+    );
+  }
+  /** Makes reading the Target Repo fail, as an unreachable repo would. */
+  fail(targetRepo: string, error: Error): void {
+    this.#failures.set(targetRepo, error);
+  }
+  async read(targetRepo: string): Promise<readonly RepoDoc[]> {
+    this.reads.push(targetRepo);
+    const failure = this.#failures.get(targetRepo);
+    if (failure) throw failure;
+    return this.#docs.get(targetRepo) ?? [];
+  }
+}
+
+export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
 
 /**
  * Records every Run it is asked to start, resume or stop; a test then scripts
@@ -415,6 +443,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   /** The working Run reports its Cost so far; it keeps working. */
   reportCost(runId: string, cost: Cost): Promise<void> {
     return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");
+  }
+  /** The working Run proposes a Brain change; it keeps working. */
+  propose(runId: string, proposal: BrainProposal): Promise<void> {
+    return this.#emit({ type: "RunProposedBrainChange", runId, proposal }, "Running");
   }
   /** The working Run reports something it did; it keeps working. */
   progress(runId: string, activity: RunActivity): Promise<void> {
@@ -601,6 +633,7 @@ export interface FakePorts extends ForemanPorts {
   readonly tracker: InMemoryTracker;
   readonly repo: InMemoryRepo;
   readonly brainStore: InMemoryBrainStore;
+  readonly repoDocs: InMemoryRepoDocs;
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
@@ -615,6 +648,7 @@ export function createFakePorts(
     tracker: new InMemoryTracker(),
     repo: options.repo ?? new InMemoryRepo(),
     brainStore: new InMemoryBrainStore(),
+    repoDocs: new InMemoryRepoDocs(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost(),

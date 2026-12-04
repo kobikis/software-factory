@@ -22,7 +22,7 @@ import {
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
 import { GitRepo } from "@software-factory/repo-git";
-import { GitHubRepoHost } from "@software-factory/tracker-github";
+import { GitHubRepoDocs, GitHubRepoHost } from "@software-factory/tracker-github";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
@@ -35,7 +35,8 @@ import { GitHubRepoHost } from "@software-factory/tracker-github";
 // Tickets, and each canned Ticket Run commits to an in-memory repo and finishes
 // after a second. With fakes, every repo counts as onboarded unless
 // FACTORY_FAKE_NEW_REPOS lists it. The Brain is a git repo at FACTORY_BRAIN_PATH,
-// or in memory if that isn't set.
+// or in memory if that isn't set. With real agents, search reads each Target
+// Repo's glossary and ADRs from GitHub through gh; with canned agents there are none.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
@@ -77,6 +78,7 @@ export function getForeman(): Foreman {
       ...createFakePorts(),
       ...agentRunnerAndRepo(),
       repoHost: repoHost(),
+      ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
       brainStore: getBrainStore(),
       clock: systemClock,
     },

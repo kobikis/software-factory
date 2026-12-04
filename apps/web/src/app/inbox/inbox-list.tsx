@@ -6,7 +6,14 @@ import { useState, type FormEvent } from "react";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
 
-const KIND_LABELS: Record<InboxItem["kind"], string> = { SpecGate: "Spec Gate", Question: "Question", Onboarding: "Onboarding" };
+const KIND_LABELS: Record<InboxItem["kind"], string> = {
+  SpecGate: "Spec Gate",
+  Question: "Question",
+  Onboarding: "Onboarding",
+  BrainChange: "Brain change",
+};
+
+const PROPOSAL_LABELS = { decision: "New decision", preference: "Preference change", lesson: "Lesson" } as const;
 
 /** Everything waiting on the owner, oldest first, each with what they can do about it. */
 export function InboxList() {
@@ -88,6 +95,22 @@ function Detail({ item }: { item: InboxItem }) {
           {item.summary !== "" && <pre className="spec">{item.summary}</pre>}
         </details>
       );
+    case "BrainChange": {
+      const { proposal, proposedBy } = item;
+      return (
+        <details open>
+          <summary>
+            {PROPOSAL_LABELS[proposal.kind]}, proposed by the {proposedBy.role.toUpperCase()} Run
+          </summary>
+          {proposal.kind === "decision" && proposal.corrects && (
+            <p>
+              Corrects <Link href={`/brain/${proposal.corrects}`}>{proposal.corrects}</Link>
+            </p>
+          )}
+          <pre className="spec">{proposal.text}</pre>
+        </details>
+      );
+    }
   }
 }
 

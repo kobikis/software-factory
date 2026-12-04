@@ -9,9 +9,10 @@ import type {
   ResolveInboxItem,
   StartOrder,
 } from "./commands.ts";
+import { createBrainChanges, guardClosedDossiers } from "./brain-changes.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import type { InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
+import type { BrainChangeItem, InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
 import { integrationBranchOf, landTicketRun } from "./integration.ts";
 import { createOnboarding } from "./onboarding.ts";
 import {
@@ -27,6 +28,7 @@ import {
 } from "./orders.ts";
 import type { CommitSummary, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
@@ -149,6 +151,8 @@ export interface Foreman {
   status(): FactoryStatus;
   /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
   inbox(): readonly InboxItem[];
+  /** Full-text search over the Brain and every Target Repo's glossary and ADRs, best hits first. It changes nothing. */
+  search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
 }
 
 export interface ForemanOptions {
@@ -181,6 +185,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const now = () => ports.clock.now().toISOString();
+  /** The Brain as the Foreman writes it: a closed Dossier never changes. */
+  const brain = guardClosedDossiers(ports.brainStore);
+  const brainChanges = createBrainChanges({
+    brain,
+    now,
+    orders: () => orders.values(),
+    post: (order, message) => post(order, message),
+    openInboxItem: (fields) => openInboxItem(fields),
+  });
+  const search = createKnowledgeSearch({
+    brain,
+    repoDocs: ports.repoDocs,
+    targetRepos: () => [...orders.values()].map((order) => order.targetRepo),
+    now: () => ports.clock.now().getTime(),
+  });
 
   async function emit(event: ForemanEvent): Promise<void> {
     await ports.eventLog.append(event);
@@ -321,8 +340,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
     const dossier = startDossier(order, spec, approval);
     try {
-      const repoPage = listDossierOnRepoPage(await ports.brainStore.read(repoPagePath(order.targetRepo)), order);
-      await ports.brainStore.commit({
+      const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
+      await brain.commit({
         message: `Start the Dossier for "${order.request}": grilling transcript and spec`,
         pages: [dossier, repoPage],
       });
@@ -410,6 +429,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "RunCostUpdated":
         // Kept on the Run's view; the next event carries it. Rollups and caps come with Cost tracking.
         save(withRun(order, run.id, { cost: event.cost }));
+        return;
+      case "RunProposedBrainChange":
+        await brainChanges.propose(order, run, event.proposal);
         return;
       case "RunProgressed":
         // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
@@ -760,6 +782,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ),
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
+    await brainChanges.closeDossierOf(abandoned, "Abandoned");
     for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
       await closeInboxItem(item, { outcome: "Withdrawn", from: command.from });
     }
@@ -775,6 +798,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (item.kind === "BrainChange") return resolveBrainChange(item, command);
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (command.decision === "reject" && comment === "") {
       return { ok: false, error: "Rejecting needs a comment saying what to change." };
@@ -842,6 +866,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
+  /** Approving a Brain change commits it; rejecting it writes nothing. The item stays open if the Brain can't be written. */
+  async function resolveBrainChange(item: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
+    const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    if (command.decision === "approve") {
+      try {
+        await brainChanges.commitApproved(item, { at: now(), from: command.from });
+      } catch (error) {
+        return { ok: false, error: `Couldn't write the change to the Brain: ${errorText(error)}` };
+      }
+      await closeInboxItem(item, { outcome: "Approved", from: command.from });
+    } else {
+      await closeInboxItem(item, { outcome: "Rejected", from: command.from, ...(comment !== "" && { comment }) });
+    }
+    return { ok: true, orderId: item.orderId };
+  }
+
   async function linkSlackThread(command: LinkSlackThread): Promise<CommandResult> {
     if (!isSlackThread(command.slackThread)) {
       return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
@@ -901,5 +941,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox() {
       return [...inbox.values()];
     },
+    search,
   };
 }
