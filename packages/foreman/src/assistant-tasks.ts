@@ -135,5 +135,27 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     },
     /** The owner's decision on an action the Assistant proposed or an Order it suggested. */
     resolve: approvals.resolve,
+    /** What to keep across a restart: every Task, and what each one proposed. */
+    snapshot(): AssistantTasksState {
+      return { tasks: [...tasks.values()], proposed: approvals.snapshot() };
+    },
+    /**
+     * After a restart. The Assistant's process restarted too, so a Task it was
+     * working on is gone: it fails, and the owner can ask again. Its proposals
+     * waiting in the Inbox stay there.
+     */
+    async restore(state: AssistantTasksState): Promise<void> {
+      for (const task of state.tasks) tasks.set(task.id, task);
+      approvals.restore(state.proposed);
+      for (const task of state.tasks.filter((candidate) => candidate.status === "Working")) {
+        await end(task, { status: "Failed", failure: "The factory restarted while the Assistant was working on it. Ask again." });
+      }
+    },
   };
+}
+
+/** Assistant Tasks' part of the factory's checkpoint. */
+export interface AssistantTasksState {
+  readonly tasks: readonly AssistantTaskView[];
+  readonly proposed: readonly (readonly [string, readonly string[]])[];
 }

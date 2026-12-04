@@ -432,10 +432,37 @@ export function createVerifying(deps: VerifyingDeps) {
     return deps.save({ ...order, holdout: { ...order.holdout!, ...change } });
   }
 
+  /**
+   * After a restart, for an Order in Verifying that waits on nobody: its
+   * round goes on where it stopped. A round waiting out a retry's backoff
+   * retries when it was due (at once if that passed while the factory was
+   * down); a round whose Verifier Run was lost or never started starts that
+   * attempt again, which isn't a failed attempt; and an Order with no round
+   * under way starts one.
+   */
+  async function recover(orderId: string): Promise<void> {
+    const order = deps.current(orderId);
+    if (order.phase !== "Verifying" || order.holdout === undefined) return;
+    const round = order.holdout.rounds.at(-1);
+    if (round === undefined || round.results !== undefined) {
+      await deps.startWhenAllowed(order, () => startRound(orderId));
+      return;
+    }
+    if (round.retryAt !== undefined) {
+      const wait = Math.max(0, new Date(round.retryAt).getTime() - ports.clock.now().getTime());
+      ports.clock.setTimer(wait, () => deps.serially(() => retryRound(orderId, round.number)));
+      return;
+    }
+    const run = order.runs.find((candidate) => candidate.id === round.runId);
+    if (run?.status === "Running" || run?.status === "WaitingOnOwner") return;
+    await deps.startWhenAllowed(order, () => attempt(orderId, round.number));
+  }
+
   return {
     keepScenarios,
     startRound,
     dropRound,
+    recover,
     verifies,
     finishRound,
     runFailed,

@@ -301,7 +301,45 @@ export function createMergeGate(deps: MergeGateDeps) {
     }
   }
 
-  return { prepare, resolve, abandoned };
+  /**
+   * After a restart, for an Order at its merge Gate: reading its Checks goes
+   * on where it stopped, within the same hour; a Gate that never opened, and
+   * isn't waiting on Checks, is prepared again (pushing an unchanged branch
+   * to its open PR changes nothing). An open Gate stays as it was.
+   */
+  async function recover(orderId: string): Promise<void> {
+    const order = deps.current(orderId);
+    if (order.phase !== "MergeGate") return;
+    if (deps.inbox().some((item) => item.kind === "MergeGate" && item.orderId === orderId)) return;
+    if (!order.mergeGate?.checking) {
+      await prepare(orderId);
+      return;
+    }
+    const generation = (generations.get(orderId) ?? 0) + 1;
+    generations.set(orderId, generation);
+    if (!startedChecking.has(orderId)) startedChecking.set(orderId, ports.clock.now().getTime());
+    await readChecks(orderId, generation);
+  }
+
+  return {
+    prepare,
+    resolve,
+    abandoned,
+    recover,
+    /** What to keep across a restart: when each Order started waiting for its Checks. */
+    snapshot(): MergeGateState {
+      return { startedChecking: [...startedChecking] };
+    },
+    restore(state: MergeGateState): void {
+      for (const [orderId, at] of state.startedChecking) startedChecking.set(orderId, at);
+    },
+  };
 }
 
 export type MergeGate = ReturnType<typeof createMergeGate>;
+
+/** The merge Gate's part of the factory's checkpoint. */
+export interface MergeGateState {
+  /** When each Order started waiting for its Checks, in milliseconds. */
+  readonly startedChecking: readonly (readonly [string, number])[];
+}

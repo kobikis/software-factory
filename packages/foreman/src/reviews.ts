@@ -43,7 +43,7 @@ export function reviewerPrompt(role: string, ticket: Ticket, integrationBranch: 
 }
 
 /** A Ticket under review: the round its Reviewers are in and the work they judge. */
-interface Review {
+export interface Review {
   readonly round: number;
   readonly implementerRunId: string;
   readonly branch: string | undefined;
@@ -236,6 +236,23 @@ export function createReviews(deps: ReviewsDeps) {
   return {
     forget,
 
+    /** What to keep across a restart: each review in progress, the findings it has, and the pass each Ticket is on. */
+    snapshot(): ReviewsState {
+      return {
+        reviews: [...reviews],
+        findings: [...findingsOf],
+        passes: [...pass],
+        reviewing: [...reviewing],
+      };
+    },
+
+    restore(state: ReviewsState): void {
+      for (const [key, review] of state.reviews) reviews.set(key, review);
+      for (const [runId, findings] of state.findings) findingsOf.set(runId, findings);
+      for (const [key, round] of state.passes) pass.set(key, round);
+      for (const [key, runId] of state.reviewing) reviewing.set(key, runId);
+    },
+
     /** A Ticket's Implementer finished: its Reviewers start. */
     async implementerFinished(order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string) {
       const round = pass.get(key(order.id, ticketId)) ?? 1;
@@ -289,4 +306,12 @@ export function createReviews(deps: ReviewsDeps) {
       if (!pending) await endRound(latest, ticketId, current);
     },
   };
+}
+
+/** The reviews' part of the factory's checkpoint. */
+export interface ReviewsState {
+  readonly reviews: readonly (readonly [string, Review])[];
+  readonly findings: readonly (readonly [string, string])[];
+  readonly passes: readonly (readonly [string, number])[];
+  readonly reviewing: readonly (readonly [string, string])[];
 }

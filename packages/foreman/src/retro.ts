@@ -345,7 +345,40 @@ export function createRetro(deps: RetroDeps) {
     return AGENT_INSTRUCTIONS[0];
   }
 
-  return { start, owns, finished, failed, restart, proposeRepoLesson };
+  /** After a restart, for an Order in Retro: its Retro Run starts unless one is still at work. */
+  async function recover(orderId: string): Promise<void> {
+    const order = deps.current(orderId);
+    if (order.phase !== "Retro") return;
+    const active = order.runs.some(
+      (run) => retroRuns.get(run.id) === orderId && (run.status === "Running" || run.status === "WaitingOnOwner"),
+    );
+    if (active) return;
+    for (const [runId, owner] of [...retroRuns]) if (owner === orderId) retroRuns.delete(runId);
+    await start(orderId);
+  }
+
+  return {
+    start,
+    owns,
+    finished,
+    failed,
+    restart,
+    recover,
+    proposeRepoLesson,
+    /** What to keep across a restart: which Runs are Retro Runs, and whose. */
+    snapshot(): RetroState {
+      return { runs: [...retroRuns] };
+    },
+    restore(state: RetroState): void {
+      for (const [runId, orderId] of state.runs) retroRuns.set(runId, orderId);
+    },
+  };
 }
 
 export type Retro = ReturnType<typeof createRetro>;
+
+/** The Retro's part of the factory's checkpoint. */
+export interface RetroState {
+  /** Each Retro Run and the Order it works for. */
+  readonly runs: readonly (readonly [string, string])[];
+}

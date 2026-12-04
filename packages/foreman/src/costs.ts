@@ -19,6 +19,13 @@ export interface OrderCost {
 /** Where spend comes from: the factory's Runs, or the Assistant's Tasks. */
 export type CostSource = "factory" | "assistant";
 
+/** What one source spent on one day (UTC). */
+export interface SpendEntry {
+  readonly day: string;
+  readonly source: CostSource;
+  readonly cost: Cost;
+}
+
 export type CostSplit = Readonly<Record<CostSource, Cost>>;
 
 /** The factory-wide totals every Surface shows. Days and months are UTC. */
@@ -84,10 +91,26 @@ function dayOf(date: Date): string {
 
 /** Every bit of spend, by when it happened, so totals can be cut by day and month. */
 export class CostLedger {
-  readonly #entries: { readonly day: string; readonly source: CostSource; readonly cost: Cost }[] = [];
+  #entries: SpendEntry[] = [];
 
   record(at: Date, source: CostSource, cost: Cost): void {
     this.#entries.push({ day: dayOf(at), source, cost });
+  }
+
+  /** The spend so far, one entry per day and source, to keep across a restart. */
+  entries(): readonly SpendEntry[] {
+    const merged = new Map<string, SpendEntry>();
+    for (const entry of this.#entries) {
+      const key = `${entry.day} ${entry.source}`;
+      const before = merged.get(key);
+      merged.set(key, before ? { ...before, cost: addCost(before.cost, entry.cost) } : entry);
+    }
+    return [...merged.values()];
+  }
+
+  /** Starts over from the spend kept before a restart. */
+  load(entries: readonly SpendEntry[]): void {
+    this.#entries = entries.map((entry) => ({ ...entry }));
   }
 
   /** What the factory and the Assistant spent together in the month of `now`. */

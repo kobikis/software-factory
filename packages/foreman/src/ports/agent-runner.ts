@@ -17,7 +17,20 @@ export interface AgentRunner {
   resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void>;
   /** Stops a Run, working or waiting. A stopped Run reports nothing more. */
   stopRun(runId: string): Promise<void>;
+  /**
+   * After the factory restarts: hands a Run the Foreman still counts as
+   * working or waiting back to it, reporting through the new `onEvent`.
+   * "working" if the agent is still at it, "waiting" if its saved session
+   * waits on the owner (a later `resumeRun` continues it), and "lost" if the
+   * runner can't carry the Run on, e.g. its agent process died with the
+   * factory. A waiting Run's `turn.secrets` (its dev values, which no runner
+   * keeps across a restart) join its environment again for its later turns.
+   */
+  reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn?: ResumedTurn): Promise<ReattachedRun>;
 }
+
+/** What became of a Run across a restart of the factory. */
+export type ReattachedRun = "working" | "waiting" | "lost";
 
 export interface RunRequest {
   /** The Role applied to the agent for this Run, e.g. "pm" or "backend". */

@@ -1,4 +1,4 @@
-export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, READY_FOR_AGENT } from "./foreman.ts";
+export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS, READY_FOR_AGENT } from "./foreman.ts";
 export type { Foreman, ForemanOptions, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
 export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
@@ -21,6 +21,7 @@ export { orderLabel, roleLabel, TICKET_ROLES } from "./tickets.ts";
 export { MAX_ATTEMPTS, READY_FOR_HUMAN, STALL_TIMEOUT_MS } from "./retries.ts";
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
+export { FileStateStore } from "./adapters/file-state-store.ts";
 export {
   assertBrainChange,
   assertBrainPagePath,

@@ -34,6 +34,7 @@ import type {
   Repo,
   RepoHost,
   RepoPullRequest,
+  ReattachedRun,
   ResumedTurn,
   RunActivity,
   RunEvent,
@@ -41,6 +42,7 @@ import type {
   RunRequest,
   SecretRef,
   SecretStore,
+  StateStore,
   Ticket,
   TicketComment,
   TicketFilter,
@@ -86,10 +88,32 @@ export class FakeClock implements Clock {
       const due = this.#timers.filter((timer) => timer.at <= until).sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
       if (!due) break;
       this.#timers = this.#timers.filter((timer) => timer !== due);
-      this.#now = new Date(due.at);
+      // Time never goes back: a timer that fell due while the clock was `set` past it runs late, at the current time.
+      this.#now = new Date(Math.max(due.at, this.#now.getTime()));
       await due.task();
     }
     this.#now = new Date(until);
+  }
+}
+
+/**
+ * A checkpoint in memory. Like a file, it keeps only what survives a trip
+ * through JSON, so state that wouldn't persist doesn't seem to.
+ */
+export class InMemoryStateStore implements StateStore {
+  #saved: string | undefined;
+  /** How many times a checkpoint was saved. */
+  saves = 0;
+  async load(): Promise<unknown> {
+    return this.#saved === undefined ? undefined : JSON.parse(this.#saved);
+  }
+  async save(state: unknown): Promise<void> {
+    this.#saved = JSON.stringify(state);
+    this.saves += 1;
+  }
+  /** The checkpoint as saved, for a test to look into. */
+  get text(): string | undefined {
+    return this.#saved;
   }
 }
 
@@ -172,6 +196,22 @@ export class InMemoryTracker implements Tracker {
   }
   async closeTicket(id: string): Promise<void> {
     this.#require(id).state = "closed";
+  }
+  /** Its Tickets, comments and pull requests as plain JSON, so a fake world can outlive a restart of the UI server. */
+  snapshot(): unknown {
+    return { tickets: [...this.#tickets.values()], comments: [...this.#comments], pullRequests: this.#pullRequests };
+  }
+  restore(saved: unknown): void {
+    const { tickets, comments, pullRequests } = saved as {
+      tickets: MutableTicket[];
+      comments: [string, TicketComment[]][];
+      pullRequests: PullRequest[];
+    };
+    this.#tickets.clear();
+    for (const ticket of tickets) this.#tickets.set(ticket.id, ticket);
+    this.#comments.clear();
+    for (const [id, list] of comments) this.#comments.set(id, list);
+    this.#pullRequests.splice(0, this.#pullRequests.length, ...pullRequests);
   }
   #require(id: string): MutableTicket {
     const ticket = this.#tickets.get(id);
@@ -298,6 +338,22 @@ export class InMemoryRepo implements Repo {
     return sha;
   }
 
+  /** Every repo's commit graph as plain JSON, so a fake world can outlive a restart of the UI server. */
+  snapshot(): unknown {
+    return {
+      shas: this.#shas,
+      repos: [...this.#repos].map(([name, repo]) => [name, { commits: [...repo.commits.values()], branches: [...repo.branches] }]),
+    };
+  }
+  restore(saved: unknown): void {
+    const { shas, repos } = saved as { shas: number; repos: [string, { commits: FakeCommit[]; branches: [string, string][] }][] };
+    this.#shas = shas;
+    this.#repos.clear();
+    for (const [name, repo] of repos) {
+      this.#repos.set(name, { commits: new Map(repo.commits.map((commit) => [commit.sha, commit])), branches: new Map(repo.branches) });
+    }
+  }
+
   #repo(targetRepo: string) {
     let repo = this.#repos.get(targetRepo);
     if (!repo) {
@@ -376,6 +432,14 @@ export class InMemoryBrainStore implements BrainStore {
     assertBrainChange(change);
     for (const page of change.pages) this.#pages.set(page.path, page.content);
     this.commits.push(change);
+  }
+  /** Its pages as plain JSON, so a fake world can outlive a restart of the UI server. */
+  snapshot(): unknown {
+    return [...this.#pages];
+  }
+  restore(saved: unknown): void {
+    this.#pages.clear();
+    for (const [path, content] of saved as [string, string][]) this.#pages.set(path, content);
   }
 }
 
@@ -493,6 +557,38 @@ export class InMemoryRepoHost implements RepoHost {
     pr.state = "closed";
     pr.closingComment = comment;
   }
+  /** Its repos' files, CI and pull requests as plain JSON, so a fake world can outlive a restart of the UI server. */
+  snapshot(): unknown {
+    return {
+      files: [...this.#files].map(([repo, paths]) => [repo, [...paths]]),
+      contents: [...this.#contents].map(([repo, files]) => [repo, [...files]]),
+      unmergeable: [...this.#unmergeable],
+      checks: [...this.#checks],
+      ci: [...this.#ci],
+      pullRequests: this.pullRequests,
+    };
+  }
+  restore(saved: unknown): void {
+    const state = saved as {
+      files: [string, string[]][];
+      contents: [string, [string, string][]][];
+      unmergeable: [string, string][];
+      checks: [string, Check[]][];
+      ci: [string, Check[]][];
+      pullRequests: FakePullRequest[];
+    };
+    this.#files.clear();
+    for (const [repo, paths] of state.files) this.#files.set(repo, new Set(paths));
+    this.#contents.clear();
+    for (const [repo, files] of state.contents) this.#contents.set(repo, new Map(files));
+    this.#unmergeable.clear();
+    for (const [number, reason] of state.unmergeable) this.#unmergeable.set(number, reason);
+    this.#checks.clear();
+    for (const [key, checks] of state.checks) this.#checks.set(key, checks);
+    this.#ci.clear();
+    for (const [repo, checks] of state.ci) this.#ci.set(repo, checks);
+    this.pullRequests.splice(0, this.pullRequests.length, ...state.pullRequests);
+  }
   #require(targetRepo: string, number: string): FakePullRequest {
     const pr = this.pullRequests.find((candidate) => candidate.targetRepo === targetRepo && candidate.number === number);
     if (!pr) throw new Error(`No pull request #${number} on ${targetRepo}`);
@@ -525,7 +621,8 @@ export class InMemoryRepoDocs implements RepoDocs {
   }
 }
 
-export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+/** "Lost": the Run was working when the runner's process restarted, so it is gone. */
+export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped" | "Lost";
 /**
  * The host secret store in memory. It starts empty; tests put values in with
  * `set`. It records which secrets were read (never their values), so a test
@@ -590,9 +687,15 @@ export class ScriptedAgentRunner implements AgentRunner {
   /** Every set of secrets a resumed turn was given, in order. */
   readonly turnSecrets: { readonly runId: string; readonly secrets: Readonly<Record<string, string>> }[] = [];
   readonly #runs = new Map<string, { state: FakeRunState; onEvent: (event: RunEvent) => Promise<void> }>();
+  readonly #prefix: string;
+
+  /** Runs are named `<runIdPrefix>-1`, `-2`, …; a runner after a restart needs a prefix of its own. */
+  constructor(options: { readonly runIdPrefix?: string } = {}) {
+    this.#prefix = options.runIdPrefix ?? "run";
+  }
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
-    const runId = `run-${this.runs.length + 1}`;
+    const runId = `${this.#prefix}-${this.runs.length + 1}`;
     this.runs.push({ runId, request });
     this.#runs.set(runId, { state: "Running", onEvent });
     return { runId };
@@ -607,6 +710,28 @@ export class ScriptedAgentRunner implements AgentRunner {
   async stopRun(runId: string): Promise<void> {
     const run = this.#require(runId);
     if (run.state === "Running" || run.state === "WaitingOnOwner") run.state = "Stopped";
+  }
+  /** Every Run the Foreman re-attached after a restart, in order, with the secrets its later turns get again. */
+  readonly reattached: { readonly runId: string; readonly secrets?: Readonly<Record<string, string>> }[] = [];
+  /**
+   * A working Run carries on, reporting to the new `onEvent`; a waiting one
+   * keeps its saved session. A Run the runner lost (see `restart`), never
+   * had, or that already ended is lost.
+   */
+  async reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn: ResumedTurn = {}): Promise<ReattachedRun> {
+    const run = this.#runs.get(runId);
+    if (run?.state !== "Running" && run?.state !== "WaitingOnOwner") return "lost";
+    run.onEvent = onEvent;
+    this.reattached.push({ runId, ...(turn.secrets !== undefined && { secrets: { ...turn.secrets } }) });
+    return run.state === "Running" ? "working" : "waiting";
+  }
+  /**
+   * The runner's process restarted with the factory's: every working Run's
+   * agent died with it and is Lost, while a Run waiting on the owner keeps its
+   * saved session, as the real runner keeps it on disk.
+   */
+  restart(): void {
+    for (const run of this.#runs.values()) if (run.state === "Running") run.state = "Lost";
   }
   /** What the Run is doing now. */
   state(runId: string): FakeRunState {
@@ -864,6 +989,8 @@ export interface CannedAgentRunnerOptions {
   readonly ticketQuestions?: Readonly<Record<string, CannedRound>>;
   /** Where a Verifier Run keeps its canned evidence files. Without one, it keeps none. */
   readonly evidenceStore?: InMemoryEvidenceStore;
+  /** Names Runs `<runIdPrefix>-1`, … (default "run"), so Runs started after a restart don't take an earlier Run's name. */
+  readonly runIdPrefix?: string;
 }
 
 /**
@@ -908,8 +1035,9 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
     evidenceStore,
+    runIdPrefix,
   }: CannedAgentRunnerOptions = {}) {
-    super();
+    super(runIdPrefix === undefined ? {} : { runIdPrefix });
     this.#evidenceStore = evidenceStore;
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
@@ -1025,6 +1153,7 @@ export interface FakePorts extends ForemanPorts {
   readonly repoHost: InMemoryRepoHost;
   readonly assistant: ScriptedAssistant;
   readonly secretStore: InMemorySecretStore;
+  readonly stateStore: InMemoryStateStore;
   readonly evidenceStore: InMemoryEvidenceStore;
 }
 
@@ -1113,6 +1242,36 @@ export class ScriptedAssistant implements AssistantPort {
   }
 }
 
+/** A fake that can be saved as plain JSON and put back. */
+export interface SavableFake {
+  snapshot(): unknown;
+  restore(saved: unknown): void;
+}
+
+/**
+ * A state store that saves the fakes standing in for the outside world (the
+ * tracker, the repo, the repo host) with the Foreman's checkpoint, in the same
+ * save, and puts them back before the Foreman reads it. A UI server running on
+ * fakes then restarts into the same world, as a real one would find GitHub
+ * and git as it left them.
+ */
+export function withFakeWorld(store: StateStore, world: Readonly<Record<string, SavableFake>>): StateStore {
+  return {
+    async load() {
+      const saved = (await store.load()) as { checkpoint?: unknown; fakeWorld?: Record<string, unknown> } | undefined;
+      if (typeof saved !== "object" || saved === null || saved.fakeWorld === undefined) return undefined;
+      for (const [name, fake] of Object.entries(world)) {
+        if (saved.fakeWorld[name] !== undefined) fake.restore(saved.fakeWorld[name]);
+      }
+      return saved.checkpoint;
+    },
+    save(state) {
+      const fakeWorld = Object.fromEntries(Object.entries(world).map(([name, fake]) => [name, fake.snapshot()]));
+      return store.save({ checkpoint: state, fakeWorld });
+    },
+  };
+}
+
 /** A full set of in-memory ports, for tests and for running the UI locally. */
 export function createFakePorts(
   options: {
@@ -1136,5 +1295,6 @@ export function createFakePorts(
     assistant: options.assistant ?? new ScriptedAssistant(),
     secretStore: new InMemorySecretStore(),
     evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),
+    stateStore: new InMemoryStateStore(),
   };
 }

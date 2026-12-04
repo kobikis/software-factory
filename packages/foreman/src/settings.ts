@@ -107,6 +107,18 @@ export function applySettings(current: Settings, change: unknown): { settings: S
   };
 }
 
+/** One Settings change after another, as a single change: later fields win, models and Coding Hours merge field by field. */
+export function mergeSettingsChanges(earlier: SettingsChange, later: SettingsChange): SettingsChange {
+  const models = { ...earlier.models, ...later.models };
+  const codingHours = { ...earlier.codingHours, ...later.codingHours };
+  return {
+    ...earlier,
+    ...later,
+    ...(Object.keys(models).length > 0 && { models }),
+    ...(Object.keys(codingHours).length > 0 && { codingHours }),
+  };
+}
+
 export function isPositiveAmount(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }

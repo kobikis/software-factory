@@ -170,6 +170,13 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
   }
 
   return {
+    /** What to keep across a restart: what each Task already proposed, so a repeat still opens nothing. */
+    snapshot(): readonly (readonly [string, readonly string[]])[] {
+      return [...proposed].map(([taskId, keys]) => [taskId, [...keys]]);
+    },
+    restore(state: readonly (readonly [string, readonly string[]])[]): void {
+      for (const [taskId, keys] of state) proposed.set(taskId, new Set(keys));
+    },
     /** Opens an Inbox item for what a Task proposed, once the report checks out. */
     async propose(task: AssistantTaskView, report: AssistantActionProposal | AssistantOrderSuggestionReport): Promise<void> {
       if (report.type === "ActionProposed") {

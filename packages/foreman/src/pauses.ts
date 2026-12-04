@@ -167,6 +167,29 @@ export function createPauses(host: PausesHost) {
       });
     },
 
+    /** What to keep across a restart: when the plan limit resets, if one holds the Orders. */
+    snapshot(): PausesState {
+      return planLimit ? { planLimitResetsAt: planLimit.resetsAt.toISOString() } : {};
+    },
+
+    /**
+     * After a restart: a plan limit that still holds lifts at its reset, as
+     * before; one whose reset passed while the factory was down lifts now.
+     * Coding Hours need nothing: what waits for them looks at the clock afresh.
+     */
+    async restore(state: PausesState): Promise<void> {
+      if (state.planLimitResetsAt === undefined) return;
+      const resetsAt = new Date(state.planLimitResetsAt);
+      const lifted = { outcome: "Withdrawn", comment: "Claude's plan limit reset, so the paused Orders resumed." } as const;
+      const wait = resetsAt.getTime() - host.now().getTime();
+      if (wait <= 0) {
+        planLimit = { resetsAt, timer: { cancel: () => {} } };
+        await lift(lifted);
+        return;
+      }
+      planLimit = { resetsAt, timer: host.setTimer(wait, () => lift(lifted)) };
+    },
+
     /** The owner's choice: resume now, or leave the Orders to wait for the reset. */
     async resolve(item: PlanLimitItem, decision: InboxDecision, from: Surface): Promise<void> {
       if (decision === "approve") {
@@ -179,3 +202,9 @@ export function createPauses(host: PausesHost) {
 }
 
 export type Pauses = ReturnType<typeof createPauses>;
+
+/** The pauses' part of the factory's checkpoint. */
+export interface PausesState {
+  /** ISO-8601, when the plan limit holding the Orders resets. */
+  readonly planLimitResetsAt?: string;
+}

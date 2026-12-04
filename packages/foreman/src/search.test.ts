@@ -133,7 +133,7 @@ describe("full-text search over the Brain and every Target Repo's glossary and A
     await foreman.search("seat");
     expect(ports.repoDocs.reads).toEqual(["kobikis/example-app"]);
 
-    ports.clock.advance(5 * 60_000 + 1);
+    await ports.clock.advance(5 * 60_000 + 1);
     await foreman.search("seat");
     expect(ports.repoDocs.reads).toEqual(["kobikis/example-app", "kobikis/example-app"]);
   });

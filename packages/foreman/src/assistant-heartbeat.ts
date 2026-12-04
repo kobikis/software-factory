@@ -127,5 +127,9 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
     notices(): readonly AssistantNotice[] {
       return [...notices];
     },
+    /** Puts back the notices kept before a restart, so Surfaces that connect later still see them. */
+    restore(kept: readonly AssistantNotice[]): void {
+      notices.splice(0, notices.length, ...kept.slice(-KEPT_NOTICES));
+    },
   };
 }

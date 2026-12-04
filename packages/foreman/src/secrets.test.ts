@@ -335,7 +335,7 @@ describe("a devops Run's request for real credentials", () => {
 });
 
 describe("secret values", () => {
-  it("never reach an event, the event log, the Brain or the tracker, whichever way a request goes", async () => {
+  it("never reach an event, the event log, the checkpoint, the Brain or the tracker, whichever way a request goes", async () => {
     const { ports, foreman, events, credentialRequests } = await devopsRunning();
     await ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY", "DATABASE_URL"], REASON);
     await foreman.execute({ type: "ResolveInboxItem", itemId: credentialRequests()[0]!.id, decision: "approve", from: "ui" });
@@ -353,6 +353,7 @@ describe("secret values", () => {
     const everything = JSON.stringify({
       events,
       log: await ports.eventLog.read(),
+      checkpoint: ports.stateStore.text,
       orders: foreman.orders(),
       inbox: foreman.inbox(),
       brain: ports.brainStore.commits,
@@ -362,6 +363,7 @@ describe("secret values", () => {
     for (const value of [...Object.values(VALUES.dev), ...Object.values(VALUES.production)]) {
       expect(everything).not.toContain(value);
     }
+    expect(ports.stateStore.text).toContain("run-4");
     // The values did go where they belong: into the Runs.
     expect(ports.agentRunner.runs.find((run) => run.runId === "run-4")?.request.secrets).toEqual(VALUES.dev);
     expect(ports.agentRunner.turnSecrets.at(-1)?.secrets).toEqual(VALUES.production);

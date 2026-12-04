@@ -1,6 +1,6 @@
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, SetOrderCap, UpdateSettings } from "./commands.ts";
-import { CostLedger, costSince, monthOf, NO_COST, type CostReport } from "./costs.ts";
+import { CostLedger, costSince, monthOf, NO_COST, type CostReport, type SpendEntry } from "./costs.ts";
 import type { ForemanEvent } from "./events.ts";
 import type {
   InboxDecision,
@@ -12,7 +12,7 @@ import type {
 } from "./inbox.ts";
 import type { ConversationMessage, OrderView, RunView, Surface } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
-import { applySettings, isPositiveAmount, type ModelRole, type Settings } from "./settings.ts";
+import { applySettings, isPositiveAmount, mergeSettingsChanges, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 
 /** What the budget needs from the Foreman that hosts it. */
 export interface BudgetHost {
@@ -53,6 +53,8 @@ function isOpen(order: OrderView): boolean {
  */
 export function createBudget(host: BudgetHost, initial: Settings) {
   let settings = initial;
+  /** What the owner changed on the Settings screen, over `initial`, so the changes outlive a restart. */
+  let ownerChanges: SettingsChange = {};
   const ledger = new CostLedger();
   /** Run starts waiting for their Order to be allowed to start Runs, by Order, oldest first. */
   const held = new Map<string, (() => Promise<void>)[]>();
@@ -169,6 +171,30 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       return settings;
     },
 
+    /** What to keep across a restart: the owner's Settings, the spend, and what the owner said at the monthly ceiling. */
+    snapshot(): BudgetState {
+      return {
+        ownerSettings: ownerChanges,
+        spend: ledger.entries(),
+        ...(continuedMonth !== undefined && { continuedMonth }),
+        ...(asked !== undefined && { asked }),
+      };
+    },
+
+    /** Picks up where the factory left off before a restart. Owner Settings that no longer apply are dropped. */
+    restore(state: BudgetState): void {
+      const applied = applySettings(initial, state.ownerSettings);
+      if ("settings" in applied) {
+        settings = applied.settings;
+        ownerChanges = state.ownerSettings;
+      } else {
+        console.error(`Foreman dropped the owner's saved Settings: ${applied.error}`);
+      }
+      ledger.load(state.spend);
+      continuedMonth = state.continuedMonth;
+      asked = state.asked;
+    },
+
     /** What a new Run of this kind runs on, and may spend. */
     runLimits(kind: ModelRole): { model: string; budgetUsd: number } {
       return { model: settings.models[kind], budgetUsd: settings.runBudgetUsd };
@@ -246,6 +272,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       if ("error" in applied) return { ok: false, error: applied.error };
       const wasPaused = newRunsPaused();
       settings = applied.settings;
+      ownerChanges = mergeSettingsChanges(ownerChanges, command.settings as SettingsChange);
       host.settingsChanged();
       await host.emit({ type: "SettingsChanged", at: at(), settings });
       await reportPauseChange(wasPaused);
@@ -285,3 +312,11 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 }
 
 export type Budget = ReturnType<typeof createBudget>;
+
+/** The budget's part of the factory's checkpoint. */
+export interface BudgetState {
+  readonly ownerSettings: SettingsChange;
+  readonly spend: readonly SpendEntry[];
+  readonly continuedMonth?: string;
+  readonly asked?: { readonly month: string; readonly ceilingUsd: number };
+}

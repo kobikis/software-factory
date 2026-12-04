@@ -242,6 +242,21 @@ export interface Onboarding {
   restart(order: OrderView): Promise<void>;
   /** The Order was abandoned: its PR closes, and another Order waiting on the repo takes the Onboarding over. */
   abandoned(order: OrderView): Promise<void>;
+  /**
+   * After a restart, for an Order in Onboarding: if nothing onboards its repo
+   * now (no Onboarding Run at work, no Onboarding PR in the Inbox), its
+   * Onboarding Run starts again.
+   */
+  recover(order: OrderView): Promise<void>;
+  /** What to keep across a restart: which Runs are Onboarding Runs, and each Order's open Onboarding PR. */
+  snapshot(): OnboardingState;
+  restore(state: OnboardingState): void;
+}
+
+/** Onboarding's part of the factory's checkpoint. */
+export interface OnboardingState {
+  readonly runs: readonly string[];
+  readonly pullRequests: readonly (readonly [string, RepoPullRequest])[];
 }
 
 export function createOnboarding(context: OnboardingContext): Onboarding {
@@ -414,6 +429,20 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         await context.startGrilling(posted);
       }
       return {};
+    },
+
+    async recover(order) {
+      if (order.phase !== "Onboarding" || inProgress(order.targetRepo)) return;
+      await startOnboardingRunWhenAllowed(order);
+    },
+
+    snapshot() {
+      return { runs: [...runs], pullRequests: [...pullRequests] };
+    },
+
+    restore(state) {
+      for (const runId of state.runs) runs.add(runId);
+      for (const [orderId, pullRequest] of state.pullRequests) pullRequests.set(orderId, pullRequest);
     },
 
     async abandoned(order) {
