@@ -28,6 +28,12 @@ export interface RunRequest {
    * Order's Integration Branch for a Ticket Run. Otherwise the default branch.
    */
   readonly baseBranch?: string;
+  /**
+   * A read-only Run, such as a Reviewer's, may read the Target Repo but not
+   * change it: the runner forbids editing and committing, and fails the Run
+   * if it commits anyway.
+   */
+  readonly readOnly?: boolean;
 }
 
 export interface RunHandle {

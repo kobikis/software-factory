@@ -141,16 +141,18 @@ describe("dispatching the Frontier", () => {
   it("closes a Ticket whose Run finishes and dispatches the Tickets it was blocking", async () => {
     const { ports, order, ticketId } = await orderBuilding();
 
-    await ports.agentRunner.finish("run-4", "Added the tokens.");
+    await ports.agentRunner.finishReviewed("run-4", "Added the tokens.");
 
     expect(await ports.tracker.getTicket(ticketId("Theme tokens"))).toMatchObject({ state: "closed" });
     expect(await ports.tracker.listComments(ticketId("Theme tokens"))).toEqual([
+      { author: "factory", body: expect.stringMatching(/^The frontend Reviewer passed this Ticket/) },
       { author: "factory", body: "Added the tokens." },
     ]);
+    // run-5 is the Ticket's frontend Reviewer.
     expect(order().tickets.map(({ title, state, runId }) => ({ title, state, runId }))).toEqual([
       { title: "Theme tokens", state: "Done", runId: "run-4" },
-      { title: "Persist the choice", state: "Running", runId: "run-5" },
-      { title: "Header toggle", state: "Running", runId: "run-6" },
+      { title: "Persist the choice", state: "Running", runId: "run-6" },
+      { title: "Header toggle", state: "Running", runId: "run-7" },
     ]);
     expect(order()).toMatchObject({ phase: "Building" });
   });
@@ -163,10 +165,10 @@ describe("dispatching the Frontier", () => {
     ]);
     const state = (title: string) => order().tickets.find((ticket) => ticket.title === title)!.state;
 
-    await ports.agentRunner.finish("run-4");
+    await ports.agentRunner.finishReviewed("run-4");
     expect(state("C")).toBe("Blocked");
 
-    await ports.agentRunner.finish("run-5");
+    await ports.agentRunner.finishReviewed("run-5");
     expect(state("C")).toBe("Running");
   });
 
@@ -176,7 +178,7 @@ describe("dispatching the Frontier", () => {
 
     expect(states()).toEqual(["Running", "Running", "Running", "Ready", "Ready"]);
 
-    await ports.agentRunner.finish("run-5");
+    await ports.agentRunner.finishReviewed("run-5");
     expect(states()).toEqual(["Running", "Done", "Running", "Running", "Ready"]);
 
     await ports.agentRunner.fail("run-4", "Out of ideas.");
@@ -212,7 +214,7 @@ describe("dispatching the Frontier", () => {
 
     expect(second().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Ready"]);
 
-    await ports.agentRunner.finish(first.runOf("Ticket 1"));
+    await ports.agentRunner.finishReviewed(first.runOf("Ticket 1"));
     expect(second().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Running"]);
   });
 });
@@ -222,9 +224,9 @@ describe("one Implementer per Ticket", () => {
     const { ports, order } = await orderBuilding(independent(3));
 
     await ports.agentRunner.fail("run-4", "Broke the build.");
-    await ports.agentRunner.finish("run-5");
+    await ports.agentRunner.finishReviewed("run-5");
 
-    const ticketRuns = ports.agentRunner.runs.filter((run) => run.request.ticketId !== undefined);
+    const ticketRuns = ports.agentRunner.runs.filter((run) => run.request.ticketId !== undefined && !run.request.readOnly);
     expect(ticketRuns.map((run) => run.request.ticketId)).toEqual(order().tickets.map((ticket) => ticket.id));
     expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Failed", "Done", "Running"]);
     expect(order().conversation.at(-1)).toMatchObject({
@@ -245,7 +247,7 @@ describe("one Implementer per Ticket", () => {
     await ports.agentRunner.finish("run-3", ticketsMessage(independent(2)));
     expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Ready", "Running"]);
 
-    await ports.agentRunner.finish(order().tickets[1]!.runId!);
+    await ports.agentRunner.finishReviewed(order().tickets[1]!.runId!);
     expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Done"]);
   });
 });
@@ -253,11 +255,11 @@ describe("one Implementer per Ticket", () => {
 describe("finishing the Tickets", () => {
   it("moves the Order to Verifying when every Ticket is done", async () => {
     const { ports, order, runOf, events } = await orderBuilding();
-    await ports.agentRunner.finish(runOf("Theme tokens"));
-    await ports.agentRunner.finish(runOf("Persist the choice"));
+    await ports.agentRunner.finishReviewed(runOf("Theme tokens"));
+    await ports.agentRunner.finishReviewed(runOf("Persist the choice"));
     expect(order().phase).toBe("Building");
 
-    await ports.agentRunner.finish(runOf("Header toggle"));
+    await ports.agentRunner.finishReviewed(runOf("Header toggle"));
 
     expect(order().phase).toBe("Verifying");
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
@@ -268,9 +270,9 @@ describe("finishing the Tickets", () => {
 
   it("doesn't move to Verifying while a Ticket has failed", async () => {
     const { ports, order, runOf } = await orderBuilding();
-    await ports.agentRunner.finish(runOf("Theme tokens"));
+    await ports.agentRunner.finishReviewed(runOf("Theme tokens"));
     await ports.agentRunner.fail(runOf("Persist the choice"), "Tests fail.");
-    await ports.agentRunner.finish(runOf("Header toggle"));
+    await ports.agentRunner.finishReviewed(runOf("Header toggle"));
 
     expect(order().phase).toBe("Building");
   });

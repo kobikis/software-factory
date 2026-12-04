@@ -31,6 +31,7 @@ import type {
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
+import { PASS_VERDICT } from "../reviews.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
 /** A clock that only moves when told to. */
@@ -437,6 +438,22 @@ export class ScriptedAgentRunner implements AgentRunner {
       "Finished",
     );
   }
+  /** Every working read-only Reviewer Run (of the one Ticket, if given) finishes, passing the work. */
+  async passReviews(ticketId?: string): Promise<void> {
+    const reviewers = this.runs.filter(
+      ({ runId, request }) =>
+        request.readOnly === true &&
+        (ticketId === undefined || request.ticketId === ticketId) &&
+        this.#runs.get(runId)?.state === "Running",
+    );
+    for (const { runId } of reviewers) await this.finish(runId, `No findings.\n\n${PASS_VERDICT}`);
+  }
+  /** The Implementer Run finishes, and then every Reviewer of its Ticket passes the work. */
+  async finishReviewed(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+    const ticketId = this.runs.find((run) => run.runId === runId)?.request.ticketId;
+    await this.finish(runId, summary, work);
+    await this.passReviews(ticketId);
+  }
   fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
   }
@@ -525,6 +542,8 @@ export interface CannedAgentRunnerOptions {
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
   readonly ticketRunMs?: number;
+  /** How long each Reviewer Run takes to pass its Ticket's work. Defaults to half a second. */
+  readonly reviewRunMs?: number;
   /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
   readonly repo?: InMemoryRepo;
   /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
@@ -538,12 +557,14 @@ export interface CannedAgentRunnerOptions {
  * finishes with the canned spec, and one started with to-tickets with the
  * canned Tickets. A Ticket Run whose Ticket has a canned Question asks it at
  * once; an Onboarding Run finishes with one commit on its own branch; every
- * Ticket Run commits one change on its own branch, cut from its
- * base branch, and finishes `ticketRunMs` after it starts or is resumed.
+ * Implementer Run commits one change on its own branch, cut from its
+ * base branch, and finishes `ticketRunMs` after it starts or is resumed; and
+ * every Reviewer passes the work `reviewRunMs` after it starts.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
   readonly #ticketRunMs: number;
+  readonly #reviewRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
@@ -553,19 +574,23 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   constructor({
     rounds = CANNED_GRILLING,
     ticketRunMs = 1000,
+    reviewRunMs = 500,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
   }: CannedAgentRunnerOptions = {}) {
     super();
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
+    this.#reviewRunMs = reviewRunMs;
     this.#ticketQuestions = ticketQuestions;
     this.#repo = repo;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
-    if (request.ticketId !== undefined) {
+    if (request.readOnly === true) {
+      this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);
+    } else if (request.ticketId !== undefined) {
       const ticketId = request.ticketId;
       const finish = async () => this.finish(runId, `Canned work on Ticket #${ticketId}.`, await this.#work(request, ticketId));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));

@@ -26,8 +26,10 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { CommitSummary, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
+import { implementerPrompt } from "./roles.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
@@ -103,18 +105,6 @@ function ticketingPrompt(order: OrderView, spec: SpecView): string {
   ].join("\n");
 }
 
-/** The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds it. */
-function implementerPrompt(ticket: Ticket): string {
-  return [
-    skillPrompt("tdd", `Implement Ticket #${ticket.id}: ${ticket.title}`),
-    "",
-    ticket.body,
-    "",
-    "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
-    "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
-  ].join("\n");
-}
-
 /** The Order's conversation as plain text, oldest first. */
 function transcript(order: OrderView): string {
   return order.conversation
@@ -158,6 +148,8 @@ export interface Foreman {
 export interface ForemanOptions {
   /** The most Ticket Runs working at once, across every Order. Defaults to 3. */
   readonly maxConcurrentRuns?: number;
+  /** How many times a Ticket's Reviewers may send its work back to the Implementer before the Ticket fails. Defaults to 3. */
+  readonly maxReviewRounds?: number;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = 3;
@@ -231,20 +223,29 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
   async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
+    return launchRun(order, { role, prompt }, {});
+  }
+
+  /** Starts a Run for the Order and records it, with `view`'s fields, last on the Order. Undefined if it couldn't start. */
+  async function launchRun(
+    order: OrderView,
+    request: Omit<RunRequest, "orderId" | "targetRepo">,
+    view: Partial<RunView>,
+  ): Promise<OrderView | undefined> {
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role, prompt, orderId: order.id, targetRepo: order.targetRepo },
+        { ...request, orderId: order.id, targetRepo: order.targetRepo },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
       // Retry policy comes with the reconcile loop.
-      console.error(`Foreman could not start a ${role} Run`, error);
+      console.error(`Foreman could not start a ${request.role} Run`, error);
       return undefined;
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { id: runId, role, status: "Running" }] });
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running" }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -314,6 +315,27 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     return resolution;
   }
+
+  const reviews = createReviews({
+    tracker: ports.tracker,
+    maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
+    order: (id) => orders.get(id)!,
+    save,
+    now,
+    emit,
+    post,
+    async startRun(order, request, view) {
+      const started = await launchRun(order, request, view);
+      if (!started) return undefined;
+      const runId = started.runs.at(-1)!.id;
+      await emit({ type: "RunStarted", at: now(), order: started, runId });
+      return runId;
+    },
+    changeTicket,
+    failRun,
+    land: landTicket,
+    reconcile,
+  });
 
   const onboarding = createOnboarding({
     ports,
@@ -391,6 +413,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       case "RunFinished": {
         const summary = event.summary?.trim() ?? "";
+        if (run.ticketId !== undefined && run.reviewer) {
+          await reviews.reviewerFinished(order, run, event, summary);
+          return;
+        }
         if (run.ticketId !== undefined) {
           await finishTicketRun(order, run.id, run.ticketId, event, summary);
           return;
@@ -440,8 +466,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * A Ticket Run finished: its branch lands on the Order's Integration Branch,
-   * and then its Ticket is done. If the branch can't land, the Run fails instead.
+   * A Ticket's Implementer Run finished: its Reviewers judge the work before
+   * anything lands (see reviews.ts).
    */
   async function finishTicketRun(
     order: OrderView,
@@ -450,20 +476,36 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     event: Extract<RunEvent, { type: "RunFinished" }>,
     summary: string,
   ): Promise<void> {
-    const work = {
-      ...(event.branch !== undefined && { branch: event.branch }),
-      ...(event.commits !== undefined && { commits: [...event.commits] }),
-    };
+    const finished = save(
+      withRun(order, runId, {
+        status: "Finished",
+        ...(event.branch !== undefined && { branch: event.branch }),
+        ...(event.commits !== undefined && { commits: [...event.commits] }),
+      }),
+    );
+    await emit({ type: "RunFinished", at: now(), order: finished, runId });
+    await reviews.implementerFinished(finished, runId, ticketId, event.branch, summary);
+  }
+
+  /**
+   * The Ticket's Reviewers passed: its branch lands on the Order's Integration
+   * Branch, and then the Ticket is done. If the branch can't land, its
+   * Implementer Run fails instead.
+   */
+  async function landTicket(
+    order: OrderView,
+    ticketId: string,
+    implementerRunId: string,
+    branch: string | undefined,
+    summary: string,
+  ): Promise<void> {
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    const landing = await landTicketRun(ports.repo, order, ticket, event.branch);
+    const landing = await landTicketRun(ports.repo, order, ticket, branch);
     if (!landing.landed) {
-      save(withRun(orders.get(order.id)!, runId, work));
-      await failRun(runId, landing.reason);
+      await failRun(implementerRunId, landing.reason);
       return;
     }
-    const finished = save(withRun(orders.get(order.id)!, runId, { status: "Finished", ...work }));
-    await emit({ type: "RunFinished", at: now(), order: finished, runId });
-    await completeTicket(finished, ticketId, summary, landing.commits);
+    await completeTicket(orders.get(order.id)!, ticketId, summary, landing.commits);
   }
 
   /** Marks a Run failed and tells the owner in the Order's conversation. A failed Ticket Run fails its Ticket. */
@@ -555,7 +597,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return changed;
   }
 
-  /** A Ticket's Implementer Run finished: the Ticket is done, which may free its dependents and the Order. */
+  /** A Ticket's reviewed work landed: the Ticket is done, which may free its dependents and the Order. */
   async function completeTicket(
     order: OrderView,
     ticketId: string,
@@ -649,7 +691,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ({ runId } = await ports.agentRunner.startRun(
         {
           role,
-          prompt: implementerPrompt(published),
+          prompt: implementerPrompt(published, ticket.roles),
           orderId: order.id,
           ticketId: ticket.id,
           targetRepo: order.targetRepo,

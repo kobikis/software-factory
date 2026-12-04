@@ -53,11 +53,12 @@ export interface OrderView {
 /**
  * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
  * the Frontier, waiting for a free Run. Running: its Implementer Run is working.
- * NeedsInfo: its Run asked the owner a Question and waits for the answer.
- * Done: its Run finished and the Ticket is closed. Failed: its Run failed.
+ * InReview: its Implementer finished and its read-only Reviewers, one per
+ * Role, are judging the work; nothing has landed yet. NeedsInfo: its Run asked the owner a Question and waits for the answer.
+ * Done: its Reviewers passed, its work landed and the Ticket is closed. Failed: its Run failed.
  * Stopped: its Run was stopped with the Order.
  */
-export type TicketProgress = "Blocked" | "Ready" | "Running" | "NeedsInfo" | "Done" | "Failed" | "Stopped";
+export type TicketProgress = "Blocked" | "Ready" | "Running" | "InReview" | "NeedsInfo" | "Done" | "Failed" | "Stopped";
 
 /** What every Surface sees of a Ticket: enough to draw the Order's Ticket graph. */
 export interface TicketView {
@@ -69,7 +70,7 @@ export interface TicketView {
   /** Ids of the Tickets that block this one. */
   readonly blockedBy: readonly string[];
   readonly state: TicketProgress;
-  /** The Ticket's one Implementer Run, once it has been dispatched. */
+  /** The Ticket's latest Implementer Run, once it has been dispatched. Each review round that requests changes starts a new one. */
   readonly runId?: string;
   /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */
   readonly commits?: readonly CommitSummary[];
@@ -119,6 +120,9 @@ export interface GrillingQuestion {
   readonly recommendedAnswer?: string;
 }
 
+/** What a Reviewer decided: the work can land, or the Implementer must address its findings first. */
+export type ReviewVerdict = "Passed" | "ChangesRequested";
+
 export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
 
 /** What every Surface sees of a Run. */
@@ -129,6 +133,10 @@ export interface RunView {
   /** The Role applied to the agent, e.g. "pm". */
   readonly role: string;
   readonly status: RunStatus;
+  /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective. */
+  readonly reviewer?: boolean;
+  /** A finished Reviewer Run's verdict. */
+  readonly verdict?: ReviewVerdict;
   /** The Run's tokens and cost estimate so far, once the agent has reported any. */
   readonly cost?: Cost;
   /** The branch a finished Run's commits landed on. */
