@@ -103,6 +103,12 @@ export class GitHubRepoHost implements RepoHost {
     await this.#run(["pr", "merge", prNumber(number), "--repo", repo, "--merge"]);
   }
 
+  async isMerged(targetRepo: string, number: string): Promise<boolean> {
+    const repo = checkRepo(targetRepo);
+    const { state } = await this.#json<{ state: string }>(["pr", "view", prNumber(number), "--repo", repo, "--json", "state"]);
+    return state === "MERGED";
+  }
+
   async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
     const repo = checkRepo(targetRepo);
     const { statusCheckRollup } = await this.#json<{ statusCheckRollup: RollupEntry[] | null }>([

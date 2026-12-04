@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ONBOARDING_FILES } from "@software-factory/foreman";
-import { git, GitLocalRepos, LocalRepoDocs, LocalRepoHost } from "./index.ts";
+import { git, GitLocalRepos, GitRepo, LocalRepoDocs, LocalRepoHost } from "./index.ts";
 
 // Real git in temp folders: the owner's Local repo `local/notes` under the
 // root, with its onboarding files, glossary and ADRs committed on main, and
@@ -71,13 +71,157 @@ describe("LocalRepoHost", () => {
     await expect(host().createRepo({ targetRepo: "local/new", description: "New" })).rejects.toThrow(/local repos/);
   });
 
-  it("refuses to deliver anything yet: no pull requests, merges or Checks for local repos", async () => {
-    await expect(host().proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "T", body: "B" })).rejects.toThrow(
-      /not yet supported for local repos/,
-    );
-    await expect(host().mergePullRequest(REPO, "1")).rejects.toThrow(/not yet supported for local repos/);
-    await expect(host().checks(REPO, "1")).rejects.toThrow(/not yet supported for local repos/);
-    await expect(host().closePullRequest(REPO, "1", "no")).rejects.toThrow(/not yet supported for local repos/);
+  it("never merges a Delivered branch itself, and has no Checks of its own yet", async () => {
+    await expect(host().mergePullRequest(REPO, "factory/order-x")).rejects.toThrow(/owner merges Delivered branches themselves/);
+    expect(await host().checks(REPO, "factory/order-x")).toEqual([]);
+  });
+});
+
+describe("LocalRepoHost delivering branches", () => {
+  /** Commits `files` on `branch` in the factory's clone, as a Run's work would land there. */
+  async function work(branch: string, files: Readonly<Record<string, string>>): Promise<string> {
+    const repo = new GitRepo({ repoDir: (targetRepo) => localRepos.clone(targetRepo) });
+    return (await repo.commitFiles(REPO, { branch, message: `Work on ${branch}`, files })).sha;
+  }
+
+  async function ownerRef(ref: string): Promise<string | undefined> {
+    return (await git(folder, ["rev-parse", "--verify", "--quiet", ref]).catch(() => "")).trim() || undefined;
+  }
+
+  it("pushes the branch into the owner's folder as factory/…, with its diff and the exact merge command", async () => {
+    const sha = await work("factory/order-1/integration", { "src/toggle.ts": "export const toggle = true;\n" });
+
+    const delivered = await host().proposeBranch({
+      targetRepo: REPO,
+      branch: "factory/order-1/integration",
+      title: "Add a toggle",
+      body: "B",
+      deliverAs: "factory/order-1",
+    });
+
+    expect(delivered).toMatchObject({
+      number: "factory/order-1",
+      delivered: {
+        branch: "factory/order-1",
+        folder: await realpath(folder),
+        defaultBranch: "main",
+        mergeCommand: "git merge factory/order-1",
+        patchTruncated: false,
+      },
+    });
+    expect(delivered.delivered!.stat).toMatch(/src\/toggle\.ts \| 1 \+/);
+    expect(delivered.delivered!.patch).toContain("+export const toggle = true;");
+    expect(await ownerRef("refs/heads/factory/order-1")).toBe(sha);
+  });
+
+  it("never touches the owner's working tree, index or checked-out branch", async () => {
+    await work("factory/order-2/integration", { "GLOSSARY.md": "# Glossary, by the factory\n" });
+
+    await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-2/integration", title: "T", body: "B", deliverAs: "factory/order-2" });
+
+    expect((await git(folder, ["symbolic-ref", "HEAD"])).trim()).toBe("refs/heads/main");
+    expect(await readFile(join(folder, "GLOSSARY.md"), "utf8")).toBe("# Glossary, half edited\n");
+    expect(await git(folder, ["diff", "--cached", "--name-only"])).toBe("");
+  });
+
+  it("pushes again over its earlier delivery, even after the branch was redone from scratch", async () => {
+    await work("factory/order-3/devops-1", { "docs/agents/agent-map.md": "first\n" });
+    const first = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-3/devops-1", title: "T", body: "B", deliverAs: "factory/order-3" });
+    const redone = await work("factory/order-3/devops-2", { "docs/agents/agent-map.md": "second\n" });
+
+    const again = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-3/devops-2", title: "T", body: "B", deliverAs: "factory/order-3" });
+
+    expect(again.number).toBe(first.number);
+    expect(await ownerRef("refs/heads/factory/order-3")).toBe(redone);
+  });
+
+  it("names the Delivered branch one level under factory/ when the caller names none", async () => {
+    await work("factory/order-4/lesson-ab", { "CLAUDE.md": "# Lesson\n" });
+
+    const delivered = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-4/lesson-ab", title: "T", body: "B" });
+
+    expect(delivered.delivered?.branch).toBe("factory/order-4-lesson-ab");
+    expect(await ownerRef("refs/heads/factory/order-4-lesson-ab")).toBeDefined();
+  });
+
+  it("cuts a long patch short, saying so", async () => {
+    await work("factory/order-5/integration", { "big.txt": "a line of text that repeats\n".repeat(5_000) });
+
+    const delivered = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-5/integration", title: "T", body: "B", deliverAs: "factory/order-5" });
+
+    expect(delivered.delivered!.patchTruncated).toBe(true);
+    expect(delivered.delivered!.patch.length).toBeLessThanOrEqual(20_000);
+    expect(delivered.delivered!.stat).toContain("big.txt");
+  });
+
+  it("refuses to push to a branch checked out in the owner's folder, and says so", async () => {
+    await work("factory/order-6/integration", { "src/six.ts": "6\n" });
+    await git(folder, ["branch", "factory/order-6", "main"]);
+    const before = await ownerRef("refs/heads/factory/order-6");
+    await git(folder, ["worktree", "add", "--quiet", join(base, "owner-worktree"), "factory/order-6"]);
+
+    await expect(
+      host().proposeBranch({ targetRepo: REPO, branch: "factory/order-6/integration", title: "T", body: "B", deliverAs: "factory/order-6" }),
+    ).rejects.toThrow(/factory\/order-6 is checked out in .*owner-worktree/);
+    expect(await ownerRef("refs/heads/factory/order-6")).toBe(before);
+  });
+
+  it("refuses to push to the branch checked out in the owner's own folder", async () => {
+    const busy = join(base, "code", "busy");
+    await mkdir(busy, { recursive: true });
+    await git(busy, ["init", "--quiet", "--initial-branch=main"]);
+    await commitAll(busy, { "README.md": "busy\n" }, "Start");
+    await localRepos.refresh("local/busy");
+    await git(busy, ["checkout", "--quiet", "-b", "factory/onboarding"]);
+    const repo = new GitRepo({ repoDir: (targetRepo) => localRepos.clone(targetRepo) });
+    await repo.commitFiles("local/busy", { branch: "factory/order-7/devops-1", message: "Onboard", files: { "x.md": "x\n" } });
+
+    await expect(
+      host().proposeBranch({ targetRepo: "local/busy", branch: "factory/order-7/devops-1", title: "T", body: "B", deliverAs: "factory/onboarding" }),
+    ).rejects.toThrow(/factory\/onboarding is checked out in .*busy/);
+  });
+
+  it("refuses a Delivered branch name that isn't one level under factory/", async () => {
+    await work("factory/order-8/integration", { "src/eight.ts": "8\n" });
+
+    for (const deliverAs of ["main", "factory/a/b", "factory/..", "factory/-x"]) {
+      await expect(
+        host().proposeBranch({ targetRepo: REPO, branch: "factory/order-8/integration", title: "T", body: "B", deliverAs }),
+      ).rejects.toThrow(/Not a Delivered branch/);
+    }
+  });
+
+  it("sees a Delivered branch as merged once the owner merges it into their default branch, even after deleting it", async () => {
+    await work("factory/order-9/integration", { "src/nine.ts": "9\n" });
+    const { number } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-9/integration", title: "T", body: "B", deliverAs: "factory/order-9" });
+    expect(await host().isMerged(REPO, number)).toBe(false);
+
+    await git(folder, [...IDENTITY, "merge", "--quiet", "--no-ff", "--no-edit", "factory/order-9"]);
+    expect(await host().isMerged(REPO, number)).toBe(true);
+
+    await git(folder, ["branch", "--quiet", "-d", "factory/order-9"]);
+    expect(await host().isMerged(REPO, number)).toBe(true);
+  });
+
+  it("deletes the Delivered branch from the owner's folder when it is closed", async () => {
+    await work("factory/order-10/integration", { "src/ten.ts": "10\n" });
+    const { number } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-10/integration", title: "T", body: "B", deliverAs: "factory/order-10" });
+
+    await host().closePullRequest(REPO, number, "Rejected");
+
+    expect(await ownerRef("refs/heads/factory/order-10")).toBeUndefined();
+    expect(await host().isMerged(REPO, number)).toBe(false);
+    // Closing one that is already gone changes nothing.
+    await host().closePullRequest(REPO, number, "Rejected again");
+  });
+
+  it("refuses to delete a Delivered branch the owner has checked out", async () => {
+    await work("factory/order-11/integration", { "src/eleven.ts": "11\n" });
+    const { number } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-11/integration", title: "T", body: "B", deliverAs: "factory/order-11" });
+    await git(folder, ["worktree", "add", "--quiet", join(base, "owner-worktree-11"), "factory/order-11"]);
+
+    await expect(host().closePullRequest(REPO, number, "Rejected")).rejects.toThrow(/factory\/order-11 is checked out in/);
+    expect(await ownerRef("refs/heads/factory/order-11")).toBeDefined();
   });
 });
 
