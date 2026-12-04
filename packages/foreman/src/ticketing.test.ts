@@ -69,6 +69,7 @@ describe("cutting Tickets", () => {
         labels: ["ready-for-agent", orderLabel, "role:frontend"],
         blockedBy: [],
         state: "open",
+        url: expect.any(String),
       },
       {
         id: expect.any(String),
@@ -77,6 +78,7 @@ describe("cutting Tickets", () => {
         labels: ["ready-for-agent", orderLabel, "role:backend", "role:frontend"],
         blockedBy: [published[0]!.id],
         state: "open",
+        url: expect.any(String),
       },
       expect.objectContaining({ title: "Header toggle", blockedBy: [published[0]!.id] }),
     ]);
