@@ -8,6 +8,7 @@ export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
 export { orderLabel, roleLabel, TICKET_ROLES } from "./tickets.ts";
+export { MAX_ATTEMPTS, READY_FOR_HUMAN, STALL_TIMEOUT_MS } from "./retries.ts";
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export {

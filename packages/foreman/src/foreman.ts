@@ -11,7 +11,7 @@ import type {
 } from "./commands.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import type { InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
+import type { FailedTicketItem, InboxDecision, InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
 import {
   ORDER_PHASES,
   type ConversationMessage,
@@ -25,6 +25,18 @@ import {
 } from "./orders.ts";
 import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import {
+  failedAttempts,
+  failedTicketTitle,
+  failureMessage,
+  gaveUpComment,
+  MAX_ATTEMPTS,
+  READY_FOR_HUMAN,
+  retryBackoffMs,
+  RunWatchdog,
+  STALLED_REASON,
+  withActivity,
+} from "./retries.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
@@ -192,8 +204,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
+  /** Every working Run is watched for stalls; one that stalls is stopped and fails like any other. */
+  const watchdog = new RunWatchdog(ports.clock, (runId) => serially(() => stallRun(runId)));
+
   function save(order: OrderView): OrderView {
     orders.set(order.id, order);
+    watchdog.sync(order.runs);
     return order;
   }
 
@@ -382,26 +398,87 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "RunCostUpdated":
         // Kept on the Run's view; the next event carries it. Rollups and caps come with Cost tracking.
+        watchdog.touch(run.id);
         save(withRun(order, run.id, { cost: event.cost }));
         return;
-      case "RunProgressed":
-        // Activity feeds the Run's activity stream, which doesn't exist yet. It changes no state.
+      case "RunProgressed": {
+        watchdog.touch(run.id);
+        const progressed = save(withRun(order, run.id, withActivity(run, event.activity, now())));
+        await emit({ type: "RunProgressed", at: now(), order: progressed, runId: run.id });
         return;
+      }
     }
   }
 
-  /** Marks a Run failed and tells the owner in the Order's conversation. A failed Ticket Run fails its Ticket. */
+  /** A working Run said nothing for too long: it is stopped and fails, which counts as a failed attempt. */
+  async function stallRun(runId: string): Promise<void> {
+    const order = orders.get(runOrders.get(runId) ?? "");
+    if (order?.runs.find((run) => run.id === runId)?.status !== "Running") return;
+    try {
+      await ports.agentRunner.stopRun(runId);
+    } catch (error) {
+      console.error(`Foreman could not stop the stalled Run ${runId}`, error);
+    }
+    await failRun(runId, STALLED_REASON);
+  }
+
+  /**
+   * Marks a Run failed and tells the owner in the Order's conversation. A
+   * failed Ticket Run is retried after a backoff, up to MAX_ATTEMPTS attempts;
+   * then the Ticket fails, is labelled ready-for-human and goes to the Inbox.
+   */
   async function failRun(runId: string, reason: string): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
-    const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed" }));
+    const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason }));
     await emit({ type: "RunFailed", at: now(), order: failed, runId, reason });
-    const posted = await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
-    const ticketId = failed.runs.find((run) => run.id === runId)?.ticketId;
-    if (ticketId === undefined) return;
-    // Retrying a failed Ticket comes with the retry policy; until then it stays Failed.
-    await changeTicket(posted, ticketId, { state: "Failed" });
+    const run = failed.runs.find((candidate) => candidate.id === runId)!;
+    const ticket = failed.tickets.find((candidate) => candidate.id === run.ticketId);
+    if (!ticket) {
+      await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
+      return;
+    }
+    const failures = (ticket.failures ?? 0) + 1;
+    if (failures < MAX_ATTEMPTS) {
+      const backoff = retryBackoffMs(failures);
+      const posted = await post(failed, { author: "Factory", text: failureMessage(run, reason, ticket, backoff) });
+      const retryAt = new Date(ports.clock.now().getTime() + backoff).toISOString();
+      await changeTicket(posted, ticket.id, { state: "Retrying", failures, retryAt });
+      ports.clock.setTimer(backoff, () => serially(() => retryTicket(order.id, ticket.id)));
+    } else {
+      const posted = await post(failed, { author: "Factory", text: failureMessage(run, reason, ticket) });
+      await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
+    }
     await reconcile();
+  }
+
+  /** A Retrying Ticket's backoff is over: it is Ready again, for the reconcile loop to dispatch its next attempt. */
+  async function retryTicket(orderId: string, ticketId: string): Promise<void> {
+    const order = orders.get(orderId);
+    const ticket = order?.tickets.find((candidate) => candidate.id === ticketId);
+    // An Order abandoned meanwhile stopped the Ticket.
+    if (!order || ticket?.state !== "Retrying") return;
+    const { retryAt: _, ...rest } = ticket;
+    await changeTicket(
+      { ...order, tickets: order.tickets.map((candidate) => (candidate.id === ticketId ? rest : candidate)) },
+      ticketId,
+      { state: "Ready" },
+    );
+    await reconcile();
+  }
+
+  /** Every attempt failed: the Ticket is handed to the owner as ready-for-human, with an Inbox item to retry it. */
+  async function handOver(order: OrderView, ticketId: string): Promise<void> {
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const attempts = failedAttempts(order.runs, ticketId);
+    try {
+      await ports.tracker.removeLabels(ticketId, [READY_FOR_AGENT]);
+      await ports.tracker.addLabels(ticketId, [READY_FOR_HUMAN]);
+      await ports.tracker.comment(ticketId, gaveUpComment(attempts));
+    } catch (error) {
+      console.error(`Foreman could not mark Ticket ${ticketId} ready-for-human`, error);
+    }
+    await openInboxItem({ kind: "FailedTicket", title: failedTicketTitle(ticket), orderId: order.id, ticketId, attempts });
   }
 
   /**
@@ -568,9 +645,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
+    const attempt = current.runs.filter((run) => run.ticketId === ticket.id).length + 1;
     const started = save({
       ...current,
-      runs: [...current.runs, { id: runId, role, ticketId: ticket.id, status: "Running" }],
+      runs: [...current.runs, { id: runId, role, ticketId: ticket.id, status: "Running", attempt }],
     });
     await emit({ type: "RunStarted", at: now(), order: started, runId });
     await changeTicket(started, ticket.id, { state: "Running", runId });
@@ -668,7 +746,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       awaitingAnswer: false,
       runs: order.runs.map((run) => (active.includes(run) ? { ...run, status: "Stopped" } : run)),
       tickets: order.tickets.map((ticket) =>
-        ticket.state === "Running" || ticket.state === "NeedsInfo" ? { ...ticket, state: "Stopped" } : ticket,
+        ticket.state === "Running" || ticket.state === "NeedsInfo" || ticket.state === "Retrying"
+          ? { ...ticket, state: "Stopped" }
+          : ticket,
       ),
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
@@ -687,6 +767,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    if (item.kind === "FailedTicket") return resolveFailedTicket(item, command.decision, comment, command.from);
     if (command.decision === "reject" && comment === "") {
       return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
     }
@@ -712,6 +793,41 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const commented = await post(order, { author: "Owner", text: comment, from: command.from });
     await startGrilling(commented, grillingPrompt(commented, { comment, spec: item.spec }));
     return { ok: true, orderId: order.id };
+  }
+
+  /**
+   * The owner decides about a Ticket that failed every attempt. Approve: it
+   * is ready-for-agent again and gets a fresh round of attempts. Reject: the
+   * owner takes it over; it stays Failed and ready-for-human, with their
+   * comment, if any, on the Ticket.
+   */
+  async function resolveFailedTicket(
+    item: FailedTicketItem,
+    decision: InboxDecision,
+    comment: string,
+    from: Surface,
+  ): Promise<CommandResult> {
+    if (decision === "reject") {
+      await closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
+      if (comment !== "") {
+        try {
+          await ports.tracker.comment(item.ticketId, `**The owner took this Ticket over:**\n\n${comment}`);
+        } catch (error) {
+          console.error(`Foreman could not comment on Ticket ${item.ticketId}`, error);
+        }
+      }
+      return { ok: true, orderId: item.orderId };
+    }
+    await closeInboxItem(item, { outcome: "Approved", from });
+    try {
+      await ports.tracker.removeLabels(item.ticketId, [READY_FOR_HUMAN]);
+      await ports.tracker.addLabels(item.ticketId, [READY_FOR_AGENT]);
+    } catch (error) {
+      console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
+    }
+    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
+    await reconcile();
+    return { ok: true, orderId: item.orderId };
   }
 
   async function answerQuestion(command: AnswerQuestion): Promise<CommandResult> {

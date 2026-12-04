@@ -5,10 +5,10 @@ import type { AgentQuestion } from "./ports/agent-runner.ts";
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
- * So far: the spec Gate and agent Questions. Brain changes, Assistant actions,
+ * So far: the spec Gate, agent Questions and Tickets that failed every attempt. Brain changes, Assistant actions,
  * cap pauses and the merge Gate join as further members of the union.
  */
-export type InboxItem = SpecGateItem | QuestionItem;
+export type InboxItem = SpecGateItem | QuestionItem | FailedTicketItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -45,6 +45,19 @@ export interface QuestionItem extends InboxItemBase {
   readonly preamble?: string;
   /** Answered together, in one reply. */
   readonly questions: readonly AgentQuestion[];
+}
+
+/**
+ * A Ticket failed every attempt and is labelled ready-for-human. Approving
+ * retries it with a fresh round of attempts; rejecting leaves it to the owner,
+ * with their comment on the Ticket.
+ */
+export interface FailedTicketItem extends InboxItemBase {
+  readonly kind: "FailedTicket";
+  readonly orderId: string;
+  readonly ticketId: string;
+  /** The failed attempts, oldest first. */
+  readonly attempts: readonly { readonly runId: string; readonly attempt: number; readonly reason: string }[];
 }
 
 export interface InboxResolution {

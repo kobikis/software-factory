@@ -17,14 +17,21 @@ import type {
   Ticket,
   TicketComment,
   TicketFilter,
+  Timer,
   Tracker,
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
-/** A clock that only moves when told to. */
+/**
+ * A clock that only moves when told to. Its timers run as `advance` moves
+ * time past them, earliest first, each with the clock set to its due time;
+ * `advance` resolves once every task it ran has settled.
+ */
 export class FakeClock implements Clock {
   #now: Date;
+  #timers: { readonly at: number; readonly seq: number; readonly task: () => unknown }[] = [];
+  #seq = 0;
   constructor(now: Date = new Date("2026-01-01T00:00:00Z")) {
     this.#now = now;
   }
@@ -34,8 +41,25 @@ export class FakeClock implements Clock {
   set(now: Date): void {
     this.#now = now;
   }
-  advance(ms: number): void {
-    this.#now = new Date(this.#now.getTime() + ms);
+  setTimer(delayMs: number, task: () => unknown): Timer {
+    const timer = { at: this.#now.getTime() + Math.max(0, delayMs), seq: this.#seq++, task };
+    this.#timers.push(timer);
+    return {
+      cancel: () => {
+        this.#timers = this.#timers.filter((candidate) => candidate !== timer);
+      },
+    };
+  }
+  async advance(ms: number): Promise<void> {
+    const until = this.#now.getTime() + ms;
+    for (;;) {
+      const due = this.#timers.filter((timer) => timer.at <= until).sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
+      if (!due) break;
+      this.#timers = this.#timers.filter((timer) => timer !== due);
+      this.#now = new Date(due.at);
+      await due.task();
+    }
+    this.#now = new Date(until);
   }
 }
 
