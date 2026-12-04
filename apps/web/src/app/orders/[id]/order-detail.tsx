@@ -30,7 +30,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
   const order = orders.find((candidate) => candidate.id === orderId);
   if (!order) {
     return (
-      <main className="pro-page max-w-none min-w-0 p-0">
+      <main className="redesigned max-w-none min-w-0 p-0">
         <div className="flex flex-col gap-3 px-4 py-6 md:px-gutter">
           {status === "Live" ? (
             <>
@@ -63,7 +63,7 @@ function OrderPage({ order }: { order: OrderView }) {
   const counts: Partial<Record<OrderTab, number>> = { tickets: order.tickets.length, runs: order.runs.length };
 
   return (
-    <main className="pro-page flex max-w-none min-w-0 flex-col p-0">
+    <main className="redesigned flex max-w-none min-w-0 flex-col p-0">
       <Tabs value={tab} onValueChange={selectTab} className="gap-0">
         <header className="flex flex-col gap-3.5 border-b border-border-subtle px-4 pt-4 md:px-gutter">
           <OrderHeader order={order} />
