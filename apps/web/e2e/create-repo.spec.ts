@@ -20,8 +20,12 @@ async function startOnMissingRepo(page: Page) {
   const orderUrl = page.url();
 
   await page.goto("/inbox");
-  const card = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: repo });
-  await expect(card).toContainText(`${repo} doesn't exist on GitHub. Create it as a private repo?`);
+  // Only the CreateRepo item: once created, the repo's Onboarding item names it too, at once.
+  const card = page
+    .getByRole("list", { name: "Inbox items" })
+    .getByRole("listitem")
+    .filter({ hasText: `${repo} doesn't exist on GitHub. Create it as a private repo?` });
+  await expect(card).toHaveCount(1);
   return { repo, card, orderUrl };
 }
 
