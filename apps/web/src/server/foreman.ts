@@ -19,7 +19,7 @@ import {
   type Tracker,
 } from "@software-factory/foreman";
 import {
-  CannedGrillingAgentRunner,
+  CannedAgentRunner,
   createFakePorts,
   InMemoryBrainStore,
   InMemoryEvidenceStore,
@@ -106,7 +106,7 @@ function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost:
   }
   const repo = new InMemoryRepo();
   return {
-    agentRunner: new CannedGrillingAgentRunner({
+    agentRunner: new CannedAgentRunner({
       repo,
       ...(evidence instanceof InMemoryEvidenceStore && { evidenceStore: evidence }),
       // Canned Runs die with the server, so the ones started after a restart need names of their own.

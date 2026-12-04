@@ -245,7 +245,7 @@ export interface OrderCapItem extends InboxItemBase {
   readonly kind: "OrderCap";
   readonly orderId: string;
   /** What the Order had spent when it paused, in estimated dollars. */
-  readonly spentUsd: number;
+  readonly costUsd: number;
   readonly capUsd: number;
 }
 
@@ -258,7 +258,7 @@ export interface MonthlyCeilingItem extends InboxItemBase {
   readonly kind: "MonthlyCeiling";
   /** The month, as "2026-12" (UTC). */
   readonly month: string;
-  readonly spentUsd: number;
+  readonly costUsd: number;
   readonly ceilingUsd: number;
 }
 

@@ -110,13 +110,13 @@ function Detail({ item }: { item: InboxItem }) {
     case "OrderCap":
       return (
         <p>
-          Spent {usd(item.spentUsd)} of its {usd(item.capUsd)} cap.
+          Cost {usd(item.costUsd)} of its {usd(item.capUsd)} cap.
         </p>
       );
     case "MonthlyCeiling":
       return (
         <p>
-          Spent {usd(item.spentUsd)} this month ({item.month}). Running Runs finish; no new Run starts until you continue,
+          Cost {usd(item.costUsd)} this month ({item.month}). Running Runs finish; no new Run starts until you continue,
           the month ends, or the ceiling is raised in <Link href="/settings">Settings</Link>.
         </p>
       );

@@ -212,7 +212,7 @@ describe("the Order cap", () => {
         kind: "OrderCap",
         orderId: order().id,
         title: "Continue past the $20.00 cap? Add a dark mode toggle",
-        spentUsd: 20,
+        costUsd: 20,
         capUsd: 20,
       }),
     ]);
@@ -312,7 +312,7 @@ describe("the Order cap", () => {
     await foreman.execute({ type: "SetOrderCap", orderId: order().id, capUsd: 5, from: "ui" });
 
     expect(order().hold?.reason).toBe("OrderCap");
-    expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "OrderCap", spentUsd: 6, capUsd: 5 })]);
+    expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "OrderCap", costUsd: 6, capUsd: 5 })]);
   });
 
   it("asks only once while paused", async () => {
@@ -341,7 +341,7 @@ describe("the monthly ceiling", () => {
         kind: "MonthlyCeiling",
         title: "New Runs are paused at the $10.00 monthly ceiling. Continue this month?",
         month: "2026-12",
-        spentUsd: 10,
+        costUsd: 10,
         ceilingUsd: 10,
       },
     });

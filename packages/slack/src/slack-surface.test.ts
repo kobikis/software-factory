@@ -749,7 +749,7 @@ describe("cap pauses in Slack", () => {
         { action_id: "inbox_reject", value: item.id, text: { text: "Stop" } },
       ],
     });
-    expect(JSON.stringify(itemMessage()!.blocks)).toContain("Spent $21.00 of its $20.00 cap.");
+    expect(JSON.stringify(itemMessage()!.blocks)).toContain("Cost $21.00 of its $20.00 cap.");
   });
 
   it("stops the Order straight away when the owner clicks Stop: no comment is needed", async () => {
@@ -779,7 +779,7 @@ describe("cap pauses in Slack", () => {
       channel: FACTORY_CHANNEL,
       text: expect.stringMatching(/^\*Inbox:\* New Runs are paused at the \$10\.00 monthly ceiling\. Continue this month\?/),
     });
-    expect(JSON.stringify(itemMessage()!.blocks)).toContain("Spent $12.00 this month (2026-12).");
+    expect(JSON.stringify(itemMessage()!.blocks)).toContain("Cost $12.00 this month (2026-12).");
   });
 });
 

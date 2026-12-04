@@ -1014,7 +1014,7 @@ export interface CannedAgentRunnerOptions {
  * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
  * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
  */
-export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
+export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
   readonly #ticketRunMs: number;
   readonly #reviewRunMs: number;

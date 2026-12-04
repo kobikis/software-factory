@@ -95,7 +95,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       kind: "MonthlyCeiling",
       title: `New Runs are paused at the ${usd(settings.monthlyCeilingUsd)} monthly ceiling. Continue this month?`,
       month,
-      spentUsd: ledger.monthUsd(now),
+      costUsd: ledger.monthUsd(now),
       ceilingUsd: settings.monthlyCeilingUsd,
     });
   }
@@ -114,15 +114,15 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     const order = host.order(orderId);
     // A plan-limit hold gives way to the cap, which only the owner can lift.
     if (!order || order.hold?.reason === "OrderCap" || !isOpen(order)) return;
-    const spentUsd = order.cost.total.estimatedUsd;
-    if (spentUsd < order.costCapUsd) return;
+    const costUsd = order.cost.total.estimatedUsd;
+    if (costUsd < order.costCapUsd) return;
     const held = host.save({ ...order, hold: { reason: "OrderCap", since: order.hold?.since ?? at() } });
     await host.emit({ type: "OrderHeld", at: at(), order: held });
     await host.openInboxItem({
       kind: "OrderCap",
       orderId,
       title: `Continue past the ${usd(order.costCapUsd)} cap? ${order.request}`,
-      spentUsd,
+      costUsd,
       capUsd: order.costCapUsd,
     });
   }

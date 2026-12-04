@@ -4,7 +4,7 @@ import {
   CANNED_HOLDOUT_SCENARIOS,
   CANNED_RETRO_LESSONS,
   CANNED_TICKETS,
-  CannedGrillingAgentRunner,
+  CannedAgentRunner,
   createFakePorts,
   InMemoryEvidenceStore,
   InMemoryRepo,
@@ -14,7 +14,7 @@ describe("the canned agent runner", () => {
   it("takes an Order from grilling through Ticketing, every Ticket and Verifying to the merge Gate on its own", async () => {
     const repo = new InMemoryRepo();
     const evidenceStore = new InMemoryEvidenceStore();
-    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, repo, evidenceStore });
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, repo, evidenceStore });
     const ports = createFakePorts({ agentRunner, repo, evidenceStore });
     const foreman = createForeman(ports);
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
@@ -84,7 +84,7 @@ describe("the canned agent runner", () => {
   });
 
   it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {
-    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0 });
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 0 });
     const ports = createFakePorts({ agentRunner });
     ports.repoHost.setFiles("kobikis/new-app", []);
     const foreman = createForeman(ports);

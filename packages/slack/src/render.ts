@@ -222,9 +222,9 @@ function inboxDetail(item: InboxItem): string {
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
     case "OrderCap":
-      return `Spent ${usd(item.spentUsd)} of its ${usd(item.capUsd)} cap.`;
+      return `Cost ${usd(item.costUsd)} of its ${usd(item.capUsd)} cap.`;
     case "MonthlyCeiling":
-      return `Spent ${usd(item.spentUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
+      return `Cost ${usd(item.costUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
     case "PlanLimit":
       return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.`;
     case "Question":

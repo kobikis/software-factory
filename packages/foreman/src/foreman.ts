@@ -1267,7 +1267,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       orders.set(order.id, order);
       for (const run of order.runs) runOrders.set(run.id, order.id);
     }
-    for (const item of checkpoint.inbox) inbox.set(item.id, item);
+    for (const saved of checkpoint.inbox) {
+      // Checkpoints from before the Cost rename call a cap item's Cost spentUsd.
+      const { spentUsd, ...rest } = saved as InboxItem & { spentUsd?: number };
+      const item = (spentUsd === undefined ? saved : { ...rest, costUsd: spentUsd }) as InboxItem;
+      inbox.set(item.id, item);
+    }
     for (const [runId, step] of checkpoint.pmSteps) {
       if (typeof step === "object") feedback.set(runId, step.feedback);
       pmSteps.set(runId, typeof step === "object" ? "tickets" : step);
