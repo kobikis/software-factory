@@ -23,6 +23,11 @@ export interface RunRequest {
   readonly ticketId?: string;
   /** The Order's Target Repo, as `owner/name`. A real runner works in a clone of it. */
   readonly targetRepo?: string;
+  /**
+   * Where the Run's branch starts, if the branch doesn't exist yet: the
+   * Order's Integration Branch for a Ticket Run. Otherwise the default branch.
+   */
+  readonly baseBranch?: string;
   /** The model to run the agent on, from Settings. A runner without one picks its own default. */
   readonly model?: string;
   /**

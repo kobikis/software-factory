@@ -18,6 +18,7 @@ export function OrdersBoard() {
           <Link href="/inbox" data-testid="inbox-link">
             Inbox ({inbox.length})
           </Link>
+          <Link href="/brain">Brain</Link>
           <Link href="/settings">Settings</Link>
           <span className="status" data-testid="board-status">
             {status}
@@ -32,7 +33,7 @@ export function OrdersBoard() {
                 <Link href={`/orders/${order.id}`}>{order.request}</Link>
                 <span className="order-meta">
                   <span className="phase">{order.phase}</span>
-                  {order.paused && <span className="paused-badge">Paused</span>}
+                  {order.hold && <span className="hold-badge">On hold</span>}
                   <span>{order.targetRepo}</span>
                   <span title={`Cap ${usd(order.costCapUsd)}`}>{usd(order.cost.total.estimatedUsd)}</span>
                   <time dateTime={order.createdAt}>{new Date(order.createdAt).toLocaleString()}</time>

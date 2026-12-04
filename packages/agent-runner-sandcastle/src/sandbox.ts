@@ -13,6 +13,8 @@ export interface SandboxInvocation {
   readonly targetRepo: string;
   /** The named branch the agent's commits land on. */
   readonly branch: string;
+  /** Where `branch` starts if it doesn't exist yet, e.g. the Order's Integration Branch. Default: the clone's HEAD. */
+  readonly baseBranch?: string;
   readonly model: string;
   /** Sent to Claude Code verbatim, so a leading slash command is expanded as a skill. */
   readonly prompt: string;

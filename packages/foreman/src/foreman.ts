@@ -3,6 +3,7 @@ import { createBudget } from "./budget.ts";
 import type {
   AbandonOrder,
   Answer,
+  AnswerQuestion,
   CommandResult,
   ForemanCommand,
   LinkSlackThread,
@@ -12,9 +13,17 @@ import type {
   UpdateSettings,
 } from "./commands.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
+import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
+import {
+  rejectionNeedsComment,
+  type InboxItem,
+  type InboxResolution,
+  type NewInboxItem,
+  type QuestionItem,
+} from "./inbox.ts";
+import { integrationBranchOf, landTicketRun } from "./integration.ts";
 import { applySettings, DEFAULT_SETTINGS, type Settings, type SettingsChange } from "./settings.ts";
-import { rejectionNeedsComment, type InboxItem, type InboxResolution, type NewInboxItem } from "./inbox.ts";
 import {
   ORDER_PHASES,
   type ConversationMessage,
@@ -26,7 +35,8 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
@@ -106,6 +116,7 @@ function implementerPrompt(ticket: Ticket): string {
     ticket.body,
     "",
     "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
+    "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
   ].join("\n");
 }
 
@@ -273,15 +284,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function publishSpec(order: OrderView, body: string): Promise<void> {
     const title = specTitle(body, order);
     let ticketId: string;
+    let url: string;
     try {
-      ({ id: ticketId } = await ports.tracker.createTicket({ title, body, labels: [READY_FOR_AGENT] }));
+      ({ id: ticketId, url } = await ports.tracker.createTicket({ title, body, labels: [READY_FOR_AGENT] }));
     } catch (error) {
       await post(order, { author: "Factory", text: `Couldn't publish the spec to the tracker: ${errorText(error)}` });
       return;
     }
     if (order.spec) await supersede(order.spec.ticketId, ticketId);
 
-    const spec: SpecView = { ticketId, title, body };
+    const spec: SpecView = { ticketId, url, title, body };
     const atGate = save({ ...orders.get(order.id)!, phase: "SpecGate", spec });
     await emit({ type: "OrderPhaseChanged", at: now(), order: atGate });
     await openInboxItem({ kind: "SpecGate", orderId: atGate.id, title: `Approve the spec: ${title}`, spec });
@@ -305,12 +317,35 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
   }
 
-  async function closeInboxItem(item: InboxItem, resolution: Omit<InboxResolution, "at">): Promise<void> {
+  async function closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution> {
     const at = now();
     inbox.delete(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
-    const resolved: InboxItem = { ...item, resolution: { ...resolution, at } };
-    await emit({ type: "InboxItemResolved", at, item: resolved, ...(order && { order }) });
+    const resolution: InboxResolution = { ...fields, at };
+    await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
+    return resolution;
+  }
+
+  /**
+   * Starts the Order's Dossier in the Brain with the verbatim grilling
+   * transcript and the approved spec's link, and lists it on the Target Repo's
+   * page, in one commit. A Dossier write is mechanical, so it needs no approval
+   * (ADR-0003). If the Brain can't be written the Order still moves on, and the
+   * owner is told.
+   */
+  async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
+    const dossier = startDossier(order, spec, approval);
+    try {
+      const repoPage = listDossierOnRepoPage(await ports.brainStore.read(repoPagePath(order.targetRepo)), order);
+      await ports.brainStore.commit({
+        message: `Start the Dossier for "${order.request}": grilling transcript and spec`,
+        pages: [dossier, repoPage],
+      });
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't write the Order's Dossier to the Brain: ${errorText(error)}` });
+      return;
+    }
+    save({ ...orders.get(order.id)!, dossier: dossier.path });
   }
 
   /** Adds a message to the Order's conversation and tells every Surface. */
@@ -331,6 +366,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
     switch (event.type) {
       case "RunAsked": {
+        if (run.ticketId !== undefined) {
+          await askOwner(order, run, run.ticketId, event);
+          return;
+        }
         const rounds = order.conversation.filter((message) => message.round).length;
         await post(withRun({ ...order, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
           author: "PM",
@@ -348,6 +387,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       case "RunFinished": {
         const summary = event.summary?.trim() ?? "";
+        if (run.ticketId !== undefined) {
+          await finishTicketRun(order, run.id, run.ticketId, event, summary);
+          return;
+        }
         let finished = save(
           withRun(order, run.id, {
             status: "Finished",
@@ -355,11 +398,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             ...(event.commits !== undefined && { commits: [...event.commits] }),
           }),
         );
-        if (run.ticketId !== undefined) {
-          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
-          await completeTicket(finished, run.ticketId, summary);
-          return;
-        }
         if (pmSteps.get(run.id) === "spec") {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           if (summary === "") await post(finished, { author: "Factory", text: "The PM finished without writing a spec." });
@@ -388,6 +426,33 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
+  /**
+   * A Ticket Run finished: its branch lands on the Order's Integration Branch,
+   * and then its Ticket is done. If the branch can't land, the Run fails instead.
+   */
+  async function finishTicketRun(
+    order: OrderView,
+    runId: string,
+    ticketId: string,
+    event: Extract<RunEvent, { type: "RunFinished" }>,
+    summary: string,
+  ): Promise<void> {
+    const work = {
+      ...(event.branch !== undefined && { branch: event.branch }),
+      ...(event.commits !== undefined && { commits: [...event.commits] }),
+    };
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const landing = await landTicketRun(ports.repo, order, ticket, event.branch);
+    if (!landing.landed) {
+      save(withRun(orders.get(order.id)!, runId, work));
+      await failRun(runId, landing.reason);
+      return;
+    }
+    const finished = save(withRun(orders.get(order.id)!, runId, { status: "Finished", ...work }));
+    await emit({ type: "RunFinished", at: now(), order: finished, runId });
+    await completeTicket(finished, ticketId, summary, landing.commits);
+  }
+
   /** Marks a Run failed and tells the owner in the Order's conversation. A failed Ticket Run fails its Ticket. */
   async function failRun(runId: string, reason: string): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
@@ -399,6 +464,39 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (ticketId === undefined) return;
     // Retrying a failed Ticket comes with the retry policy; until then it stays Failed.
     await changeTicket(posted, ticketId, { state: "Failed" });
+    await reconcile();
+  }
+
+  /**
+   * A Ticket's Run is stuck and asks the owner: the Ticket is marked
+   * needs-info and the Question goes to the Inbox. The Run waits in its
+   * session; the Order's other Tickets keep going.
+   */
+  async function askOwner(order: OrderView, run: RunView, ticketId: string, asked: Extract<RunEvent, { type: "RunAsked" }>): Promise<void> {
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const question = {
+      ...(asked.preamble !== undefined && asked.preamble.trim() !== "" && { preamble: asked.preamble }),
+      questions: asked.questions.map(({ question, recommendedAnswer }) => ({
+        question,
+        ...(recommendedAnswer !== undefined && { recommendedAnswer }),
+      })),
+    };
+    try {
+      await ports.tracker.addLabels(ticketId, [NEEDS_INFO]);
+      await ports.tracker.comment(ticketId, questionComment(question));
+    } catch (error) {
+      console.error(`Foreman could not mark Ticket ${ticketId} needs-info`, error);
+    }
+    const waiting = save(withRun(order, run.id, { status: "WaitingOnOwner" }));
+    await changeTicket(waiting, ticketId, { state: "NeedsInfo" });
+    await openInboxItem({
+      kind: "Question",
+      title: questionTitle(run.role, ticket),
+      orderId: order.id,
+      ticketId,
+      runId: run.id,
+      ...question,
+    });
     await reconcile();
   }
 
@@ -445,7 +543,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /** A Ticket's Implementer Run finished: the Ticket is done, which may free its dependents and the Order. */
-  async function completeTicket(order: OrderView, ticketId: string, summary: string): Promise<void> {
+  async function completeTicket(
+    order: OrderView,
+    ticketId: string,
+    summary: string,
+    commits: readonly CommitSummary[],
+  ): Promise<void> {
     try {
       if (summary !== "") await ports.tracker.comment(ticketId, summary);
       await ports.tracker.closeTicket(ticketId);
@@ -458,7 +561,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await reconcile();
       return;
     }
-    const done = await changeTicket(order, ticketId, { state: "Done" });
+    const done = await changeTicket(order, ticketId, { state: "Done", commits });
     if (done.tickets.every((ticket) => ticket.state === "Done")) {
       const verifying = save({ ...done, phase: "Verifying" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: verifying });
@@ -467,13 +570,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await reconcile();
   }
 
-  /** Ticket Runs working now, or waiting on the owner, across every Order. */
+  /**
+   * Ticket Runs working now, across every Order. A Run waiting on the owner's
+   * answer isn't working (its agent session is saved, not running), so it
+   * leaves its place to the next Frontier Ticket. An answered Run resumes at
+   * once, even if that briefly puts one more Run over the limit.
+   */
   function activeTicketRuns(): number {
     let active = 0;
     for (const order of orders.values()) {
-      active += order.runs.filter(
-        (run) => run.ticketId !== undefined && (run.status === "Running" || run.status === "WaitingOnOwner"),
-      ).length;
+      active += order.runs.filter((run) => run.ticketId !== undefined && run.status === "Running").length;
     }
     return active;
   }
@@ -483,6 +589,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * the tracker's Frontier and dispatches Ready Tickets, oldest Order first,
    * while fewer than the maximum Ticket Runs are working. A Ticket only ever
    * leaves Ready by being dispatched, so it gets exactly one Implementer Run.
+   * An Order left with nothing to do but wait on the owner's answers pauses.
    */
   async function reconcile(): Promise<void> {
     for (const { id } of [...orders.values()].filter((order) => order.phase === "Building")) {
@@ -498,18 +605,33 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await changeTicket(orders.get(id)!, ticket.id, { state: "Ready" });
         }
       }
-      // A paused Order's Tickets stay Ready until it may start Runs again.
-      if (!budget.mayStartRuns(id)) continue;
-      for (const ticket of orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready")) {
-        if (activeTicketRuns() >= budget.settings().maxConcurrentRuns) return;
+      // While a cap holds the Order's new Runs, its Tickets stay Ready.
+      const ready = budget.mayStartRuns(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
+      for (const ticket of ready) {
+        if (activeTicketRuns() >= budget.settings().maxConcurrentRuns) break;
         const published = frontier.find((candidate) => candidate.id === ticket.id);
-        if (published) await dispatch(orders.get(id)!, ticket, published);
+        // Without an Integration Branch no Ticket of the Order can start.
+        if (published && !(await dispatch(orders.get(id)!, ticket, published))) break;
+      }
+      if (waitsOnlyOnQuestions(orders.get(id)!)) {
+        const paused = save({ ...orders.get(id)!, phase: "Paused" });
+        await emit({ type: "OrderPhaseChanged", at: now(), order: paused });
+        await post(paused, {
+          author: "Factory",
+          text: "Paused: every remaining Ticket waits on your answer to a Question in the Inbox.",
+        });
       }
     }
   }
 
-  /** Starts the Ticket's one Implementer Run. If it can't start, the Ticket stays Ready for the next reconcile. */
-  async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<void> {
+  /**
+   * Starts the Ticket's one Implementer Run, on a branch cut from the Order's
+   * Integration Branch. If it can't start, the Ticket stays Ready for the next
+   * reconcile. Returns false if the Order has no Integration Branch and can't get one.
+   */
+  async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<boolean> {
+    const baseBranch = await ensureIntegrationBranch(order);
+    if (baseBranch === undefined) return false;
     const role = ticket.roles[0] ?? "implementer";
     let runId: string;
     try {
@@ -520,13 +642,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           orderId: order.id,
           ticketId: ticket.id,
           targetRepo: order.targetRepo,
+          baseBranch,
           ...budget.runLimits("implementer"),
         },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
       console.error(`Foreman could not start a Run for Ticket ${ticket.id}`, error);
-      return;
+      return true;
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
@@ -536,6 +659,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     });
     await emit({ type: "RunStarted", at: now(), order: started, runId });
     await changeTicket(started, ticket.id, { state: "Running", runId });
+    return true;
+  }
+
+  /** The Order's Integration Branch, created before its first Ticket Run. Undefined if it can't be created. */
+  async function ensureIntegrationBranch(order: OrderView): Promise<string | undefined> {
+    if (order.integrationBranch !== undefined) return order.integrationBranch;
+    const branch = integrationBranchOf(order.id);
+    try {
+      await ports.repo.createBranch(order.targetRepo, branch);
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't create the Integration Branch: ${errorText(error)}` });
+      return undefined;
+    }
+    save({ ...orders.get(order.id)!, integrationBranch: branch });
+    return branch;
   }
 
   function roleOf(order: OrderView, runId: string): string {
@@ -585,12 +723,19 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (!isSurface(command.from)) return { ok: false, error: "An answer must say which Surface it came from." };
     const order = typeof command.orderId === "string" ? orders.get(command.orderId) : undefined;
     if (!order) return { ok: false, error: "There is no such Order." };
-    const waiting = order.runs.find((run) => run.status === "WaitingOnOwner");
+    const text = command.text.trim();
+    const waiting = order.runs.find((run) => run.status === "WaitingOnOwner" && run.ticketId === undefined);
     if (!order.awaitingAnswer || !waiting) {
+      const questions = [...inbox.values()].filter(
+        (item): item is QuestionItem => item.kind === "Question" && item.orderId === order.id,
+      );
+      if (questions.length === 1) return resumeAfterQuestion(questions[0]!, text, command.from);
+      if (questions.length > 1) {
+        return { ok: false, error: `${questions.length} Questions are open in this Order. Answer each one from its Inbox item.` };
+      }
       return { ok: false, error: "The Order is not waiting for an answer right now." };
     }
 
-    const text = command.text.trim();
     await post(withRun({ ...order, awaitingAnswer: false }, waiting.id, { status: "Running" }), {
       author: "Owner",
       text,
@@ -625,13 +770,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         console.error(`Foreman could not stop Run ${run.id}`, error);
       }
     }
-    const { paused: _paused, ...unpaused } = order;
+    const { hold: _hold, ...unpaused } = order;
     const abandoned = save({
       ...unpaused,
       phase: "Abandoned",
       awaitingAnswer: false,
       runs: order.runs.map((run) => (active.includes(run) ? { ...run, status: "Stopped" } : run)),
-      tickets: order.tickets.map((ticket) => (ticket.state === "Running" ? { ...ticket, state: "Stopped" } : ticket)),
+      tickets: order.tickets.map((ticket) =>
+        ticket.state === "Running" || ticket.state === "NeedsInfo" ? { ...ticket, state: "Stopped" } : ticket,
+      ),
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
     for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
@@ -647,6 +794,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (command.decision === "reject" && comment === "" && rejectionNeedsComment(item.kind)) {
       return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
@@ -658,7 +806,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const order = orders.get(item.orderId)!;
 
     if (command.decision === "approve") {
-      await closeInboxItem(item, { outcome: "Approved", from: command.from });
+      const approval = await closeInboxItem(item, { outcome: "Approved", from: command.from });
+      await writeDossier(orders.get(order.id)!, item.spec, approval);
       const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
       await budget.startWhenAllowed(ticketing, () => startTicketing(ticketing, item.spec));
@@ -676,6 +825,41 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await budget.startWhenAllowed(commented, () =>
       startGrilling(commented, grillingPrompt(commented, { comment, spec: item.spec })),
     );
+    return { ok: true, orderId: order.id };
+  }
+
+  async function answerQuestion(command: AnswerQuestion): Promise<CommandResult> {
+    if (typeof command.text !== "string" || command.text.trim() === "") {
+      return { ok: false, error: "An answer needs some text." };
+    }
+    if (!isSurface(command.from)) return { ok: false, error: "An answer must say which Surface it came from." };
+    const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
+    if (item?.kind !== "Question") {
+      return { ok: false, error: "That Question is already answered, or there is no such Question." };
+    }
+    return resumeAfterQuestion(item, command.text.trim(), command.from);
+  }
+
+  /** The owner answered a Question: the Ticket loses needs-info and its Run resumes in the same session. */
+  async function resumeAfterQuestion(item: QuestionItem, text: string, from: Surface): Promise<CommandResult> {
+    await closeInboxItem(item, { outcome: "Answered", from, comment: text });
+    try {
+      await ports.tracker.removeLabels(item.ticketId, [NEEDS_INFO]);
+      await ports.tracker.comment(item.ticketId, answerComment(text, from));
+    } catch (error) {
+      console.error(`Foreman could not take needs-info off Ticket ${item.ticketId}`, error);
+    }
+    let order = orders.get(item.orderId)!;
+    if (order.phase === "Paused") {
+      order = save({ ...order, phase: "Building" });
+      await emit({ type: "OrderPhaseChanged", at: now(), order });
+    }
+    await changeTicket(withRun(order, item.runId, { status: "Running" }), item.ticketId, { state: "Running" });
+    try {
+      await ports.agentRunner.resumeRun(item.runId, text);
+    } catch (error) {
+      await failRun(item.runId, `Could not resume the Run: ${errorText(error)}`);
+    }
     return { ok: true, orderId: order.id };
   }
 
@@ -711,6 +895,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return abandonOrder(command as AbandonOrder);
           case "ResolveInboxItem":
             return resolveInboxItem(command as ResolveInboxItem);
+          case "AnswerQuestion":
+            return answerQuestion(command as AnswerQuestion);
           case "SetOrderCap":
             if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
             return budget.setOrderCap(command as SetOrderCap);

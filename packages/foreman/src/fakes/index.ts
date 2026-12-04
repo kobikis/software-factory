@@ -3,13 +3,17 @@ import type {
   BrainChange,
   BrainStore,
   Clock,
+  CommitSummary,
   Cost,
   EventLog,
   ForemanPorts,
+  MergeOutcome,
+  MergeRequest,
   NewPullRequest,
   NewTicket,
   PlanLimit,
   PullRequest,
+  Repo,
   RunActivity,
   RunEvent,
   RunHandle,
@@ -20,6 +24,7 @@ import type {
   Tracker,
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
+import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
 /** A clock that only moves when told to. */
 export class FakeClock implements Clock {
@@ -62,6 +67,7 @@ export class InMemoryTracker implements Tracker {
       labels: [...new Set(input.labels ?? [])],
       blockedBy: [...new Set(input.blockedBy ?? [])],
       state: "open",
+      url: `memory://issues/${this.#tickets.size + 1}`,
     };
     this.#tickets.set(ticket.id, ticket);
     return snapshot(ticket);
@@ -136,14 +142,149 @@ function matches(ticket: Ticket, filter: TicketFilter): boolean {
   return (filter.labels ?? []).every((label) => ticket.labels.includes(label));
 }
 
+interface FakeCommit {
+  readonly sha: string;
+  readonly subject: string;
+  readonly parents: readonly string[];
+  /** The files this commit changed, by path, with their whole new content. */
+  readonly changes: Readonly<Record<string, string>>;
+}
+
+/**
+ * Git history in memory: a commit graph per Target Repo, starting with one
+ * commit on `main`. Like git, a merge conflicts when both sides changed the
+ * same file differently since they forked. `commit` stands in for a Run's work.
+ */
+export class InMemoryRepo implements Repo {
+  readonly defaultBranch = "main";
+  readonly #repos = new Map<string, { commits: Map<string, FakeCommit>; branches: Map<string, string> }>();
+  #shas = 0;
+
+  async createBranch(targetRepo: string, branch: string): Promise<void> {
+    this.#refuseDefault(branch);
+    const { branches } = this.#repo(targetRepo);
+    if (!branches.has(branch)) branches.set(branch, branches.get(this.defaultBranch)!);
+  }
+
+  async merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
+    this.#refuseDefault(request.into);
+    const repo = this.#repo(targetRepo);
+    const into = this.#tip(targetRepo, request.into);
+    const from = this.#tip(targetRepo, request.from);
+    if (this.#ancestors(targetRepo, into).has(from)) return { merged: true, commit: into, commits: [] };
+    const ours = this.#changes(targetRepo, into, from);
+    const theirs = this.#changes(targetRepo, from, into);
+    const conflicts = Object.keys(theirs)
+      .filter((path) => path in ours && ours[path] !== theirs[path])
+      .sort();
+    if (conflicts.length > 0) return { merged: false, conflicts };
+    const commits = this.#only(targetRepo, from, into).filter((commit) => commit.parents.length < 2);
+    const merge = this.#add(targetRepo, request.message, [into, from], {});
+    repo.branches.set(request.into, merge);
+    return { merged: true, commit: merge, commits: commits.map(({ sha, subject }) => ({ sha, subject })) };
+  }
+
+  async log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]> {
+    const { branches } = this.#repo(targetRepo);
+    const tip = branches.get(branch);
+    if (tip === undefined) return [];
+    return this.#only(targetRepo, tip, branches.get(this.defaultBranch)!)
+      .filter((commit) => commit.parents.length < 2)
+      .map(({ sha, subject }) => ({ sha, subject }));
+  }
+
+  /** Commits `files` on `branch`, first creating it from `base` if it doesn't exist. Returns the sha. */
+  async commit(
+    targetRepo: string,
+    branch: string,
+    subject: string,
+    files: Readonly<Record<string, string>>,
+    base: string = this.defaultBranch,
+  ): Promise<string> {
+    const { branches } = this.#repo(targetRepo);
+    const parent = branches.get(branch) ?? this.#tip(targetRepo, base);
+    const sha = this.#add(targetRepo, subject, [parent], files);
+    branches.set(branch, sha);
+    return sha;
+  }
+
+  #repo(targetRepo: string) {
+    let repo = this.#repos.get(targetRepo);
+    if (!repo) {
+      repo = { commits: new Map(), branches: new Map() };
+      this.#repos.set(targetRepo, repo);
+      repo.branches.set(this.defaultBranch, this.#add(targetRepo, "Initial commit", [], {}, repo));
+    }
+    return repo;
+  }
+
+  #add(
+    targetRepo: string,
+    subject: string,
+    parents: readonly string[],
+    changes: Readonly<Record<string, string>>,
+    repo = this.#repo(targetRepo),
+  ): string {
+    const sha = (++this.#shas).toString(16).padStart(7, "0");
+    repo.commits.set(sha, { sha, subject, parents, changes: { ...changes } });
+    return sha;
+  }
+
+  #tip(targetRepo: string, branch: string): string {
+    const tip = this.#repo(targetRepo).branches.get(branch);
+    if (tip === undefined) throw new Error(`There is no branch ${branch} in ${targetRepo}`);
+    return tip;
+  }
+
+  /** Commits reachable from `tip` but not from `other`, oldest first. */
+  #only(targetRepo: string, tip: string, other: string): FakeCommit[] {
+    const excluded = this.#ancestors(targetRepo, other);
+    return [...this.#ancestors(targetRepo, tip)]
+      .filter((sha) => !excluded.has(sha))
+      .map((sha) => this.#repo(targetRepo).commits.get(sha)!)
+      .sort((a, b) => Number.parseInt(a.sha, 16) - Number.parseInt(b.sha, 16));
+  }
+
+  /** What `tip` changed since it forked from `other`: each path's latest content. */
+  #changes(targetRepo: string, tip: string, other: string): Record<string, string> {
+    const changes: Record<string, string> = {};
+    for (const commit of this.#only(targetRepo, tip, other)) Object.assign(changes, commit.changes);
+    return changes;
+  }
+
+  #ancestors(targetRepo: string, sha: string): Set<string> {
+    const { commits } = this.#repo(targetRepo);
+    const seen = new Set<string>();
+    const stack = [sha];
+    while (stack.length > 0) {
+      const next = stack.pop()!;
+      if (seen.has(next)) continue;
+      seen.add(next);
+      stack.push(...commits.get(next)!.parents);
+    }
+    return seen;
+  }
+
+  #refuseDefault(branch: string): void {
+    if (branch === this.defaultBranch) throw new Error(`Refusing to write the default branch ${branch}`);
+  }
+}
+
+/** A Brain in memory. It starts with the skeleton and keeps every commit it was given. */
 export class InMemoryBrainStore implements BrainStore {
-  readonly #pages = new Map<string, string>();
+  readonly #pages = new Map<string, string>(BRAIN_SKELETON.map((page) => [page.path, page.content]));
   readonly commits: BrainChange[] = [];
   async read(path: string): Promise<string | undefined> {
+    assertBrainPagePath(path);
     return this.#pages.get(path);
   }
+  async list(dir: string): Promise<readonly string[]> {
+    const folder = brainFolder(dir);
+    return [...this.#pages.keys()].filter((path) => isInBrainFolder(path, folder)).sort();
+  }
   async commit(change: BrainChange): Promise<void> {
-    this.#pages.set(change.path, change.content);
+    assertBrainChange(change);
+    for (const page of change.pages) this.#pages.set(page.path, page.content);
     this.commits.push(change);
   }
 }
@@ -263,6 +404,14 @@ export const CANNED_TICKETS = [
   { key: "T4", title: "End-to-end test", body: "Cover the main path.", roles: ["frontend"], blockedBy: ["T2", "T3"] },
 ] as const;
 
+/** The Question the canned Implementer of each canned Ticket asks before it works, by Ticket title. */
+export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
+  "Saved settings": {
+    preamble: "Before I save anything:",
+    questions: [{ question: "Where should the choice be saved?", recommendedAnswer: "In the browser's local storage." }],
+  },
+};
+
 /** What the canned PM's Ticketing Run ends with. */
 export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
 
@@ -286,6 +435,10 @@ export interface CannedAgentRunnerOptions {
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
   readonly ticketRunMs?: number;
+  /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
+  readonly repo?: InMemoryRepo;
+  /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
+  readonly ticketQuestions?: Readonly<Record<string, CannedRound>>;
 }
 
 /**
@@ -293,27 +446,49 @@ export interface CannedAgentRunnerOptions {
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. Every Ticket Run finishes after `ticketRunMs`. Like a real
- * agent, each Run reports its Cost before it speaks: every PM turn adds
+ * canned Tickets. A Ticket Run whose Ticket has a canned Question asks it at
+ * once; every Ticket Run commits one change on its own branch, cut from its
+ * base branch, and finishes `ticketRunMs` after it starts or is resumed. Like
+ * a real agent, each Run reports its Cost before it speaks: every PM turn adds
  * CANNED_PM_TURN_USD, and a Ticket Run spends CANNED_TICKET_RUN_USD as it starts.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
   readonly #ticketRunMs: number;
+  readonly #repo: InMemoryRepo | undefined;
+  readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
   readonly #pmTurns = new Map<string, number>();
+  /** Ticket Runs that asked their Question; each finishes once resumed. */
+  readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
 
-  constructor({ rounds = CANNED_GRILLING, ticketRunMs = 1000 }: CannedAgentRunnerOptions = {}) {
+  constructor({
+    rounds = CANNED_GRILLING,
+    ticketRunMs = 1000,
+    ticketQuestions = CANNED_TICKET_QUESTIONS,
+    repo,
+  }: CannedAgentRunnerOptions = {}) {
     super();
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
+    this.#ticketQuestions = ticketQuestions;
+    this.#repo = repo;
   }
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
     if (request.ticketId !== undefined) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_TICKET_RUN_USD)));
-      this.#later(runId, () => this.finish(runId, `Canned work on Ticket #${request.ticketId}.`), this.#ticketRunMs);
+      const ticketId = request.ticketId;
+      const finish = async () => this.finish(runId, `Canned work on Ticket #${ticketId}.`, await this.#work(request, ticketId));
+      const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
+      if (title === undefined) {
+        this.#later(runId, finish, this.#ticketRunMs);
+      } else {
+        const { questions, preamble } = this.#ticketQuestions[title]!;
+        this.#ticketRunsAsking.set(runId, finish);
+        this.#later(runId, () => this.ask(runId, questions, preamble));
+      }
     } else if (request.role !== "pm") {
       return handle;
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
@@ -327,7 +502,22 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   }
   override async resumeRun(runId: string, reply: string): Promise<void> {
     await super.resumeRun(runId, reply);
-    if (this.#asked.has(runId)) this.#next(runId);
+    const finish = this.#ticketRunsAsking.get(runId);
+    if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
+    else if (this.#asked.has(runId)) this.#next(runId);
+  }
+  /** Commits the Ticket's canned change on its branch, named as the real runner names it. */
+  async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
+    if (!this.#repo || request.targetRepo === undefined) return {};
+    const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
+    const sha = await this.#repo.commit(
+      request.targetRepo,
+      branch,
+      `Canned work on Ticket #${ticketId}`,
+      { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` },
+      request.baseBranch,
+    );
+    return { branch, commits: [sha] };
   }
   /** Speaks after the call that prompted it returns, as a real agent would. */
   #next(runId: string): void {
@@ -360,16 +550,20 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
 export interface FakePorts extends ForemanPorts {
   readonly agentRunner: ScriptedAgentRunner;
   readonly tracker: InMemoryTracker;
+  readonly repo: InMemoryRepo;
   readonly brainStore: InMemoryBrainStore;
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
 }
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
-export function createFakePorts(options: { now?: Date; agentRunner?: ScriptedAgentRunner } = {}): FakePorts {
+export function createFakePorts(
+  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo } = {},
+): FakePorts {
   return {
     agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
     tracker: new InMemoryTracker(),
+    repo: options.repo ?? new InMemoryRepo(),
     brainStore: new InMemoryBrainStore(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),

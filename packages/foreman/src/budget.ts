@@ -21,7 +21,7 @@ export interface BudgetHost {
   emit(event: ForemanEvent): Promise<void>;
   post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
   openInboxItem(fields: NewInboxItem): Promise<void>;
-  closeInboxItem(item: InboxItem, resolution: Omit<InboxResolution, "at">): Promise<void>;
+  closeInboxItem(item: InboxItem, resolution: Omit<InboxResolution, "at">): Promise<unknown>;
   inbox(): readonly InboxItem[];
   stopRun(runId: string): Promise<void>;
   failRun(runId: string, reason: string): Promise<void>;
@@ -41,7 +41,7 @@ function isOpen(order: OrderView): boolean {
 
 /**
  * Everything about spend: the Settings, the Cost ledger and the three limits
- * that act on it. A Run stops at its budget. An Order pauses at its cap until
+ * that act on it. A Run stops at its budget. An Order goes on hold at its cap until
  * the owner continues or stops it. New Runs pause at the monthly ceiling.
  * While an Order may not start Runs, the Runs it would start are held, and
  * they start when it may again.
@@ -72,7 +72,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   function mayStartRuns(orderId: string): boolean {
-    return !newRunsPaused() && !host.order(orderId)?.paused;
+    return !newRunsPaused() && !host.order(orderId)?.hold;
   }
 
   function openCeilingItem(): MonthlyCeilingItem | undefined {
@@ -112,14 +112,14 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     return host.inbox().find((item): item is OrderCapItem => item.kind === "OrderCap" && item.orderId === orderId);
   }
 
-  /** Pauses the Order if its Cost has reached its cap, and asks the owner whether to continue. */
+  /** Puts the Order on hold if its Cost has reached its cap, and asks the owner whether to continue. */
   async function checkOrderCap(orderId: string): Promise<void> {
     const order = host.order(orderId);
-    if (!order || order.paused || !isOpen(order)) return;
+    if (!order || order.hold || !isOpen(order)) return;
     const spentUsd = order.cost.total.estimatedUsd;
     if (spentUsd < order.costCapUsd) return;
-    const paused = host.save({ ...order, paused: { reason: "OrderCap", since: at() } });
-    await host.emit({ type: "OrderPaused", at: at(), order: paused });
+    const held = host.save({ ...order, hold: { reason: "OrderCap", since: at() } });
+    await host.emit({ type: "OrderHeld", at: at(), order: held });
     await host.openInboxItem({
       kind: "OrderCap",
       orderId,
@@ -130,12 +130,12 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   /** The Order may start Runs again: its cap item is resolved, and the Runs it held start. */
-  async function resumeOrder(orderId: string, resolution: Omit<InboxResolution, "at">): Promise<void> {
+  async function releaseOrder(orderId: string, resolution: Omit<InboxResolution, "at">): Promise<void> {
     const item = openCapItem(orderId);
     if (item) await host.closeInboxItem(item, resolution);
-    const { paused: _paused, ...order } = host.order(orderId)!;
+    const { hold: _hold, ...order } = host.order(orderId)!;
     const resumed = host.save(order);
-    await host.emit({ type: "OrderResumed", at: at(), order: resumed });
+    await host.emit({ type: "OrderReleased", at: at(), order: resumed });
     await releaseHeld();
   }
 
@@ -150,8 +150,8 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   function heldNotice(order: OrderView): string {
-    if (order.paused) {
-      return `The Order is paused at its ${dollars(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
+    if (order.hold) {
+      return `The Order is on hold at its ${dollars(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
     }
     return `New Runs are paused at the ${dollars(settings.monthlyCeilingUsd)} monthly ceiling, so the Order's next Run waits.`;
   }
@@ -188,7 +188,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     /**
      * A Run reported its Cost so far: what it added counts toward its Ticket,
      * its Order and the factory's totals. A Run that reached its budget stops,
-     * and an Order that reached its cap pauses.
+     * and an Order that reached its cap goes on hold.
      */
     async onRunCost(order: OrderView, run: RunView, cost: Cost): Promise<void> {
       ledger.record(host.now(), "factory", costSince(run.cost ?? NO_COST, cost));
@@ -217,8 +217,8 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
       const changed = host.save({ ...order, costCapUsd: command.capUsd });
       await host.emit({ type: "OrderCapChanged", at: at(), order: changed });
-      if (changed.paused?.reason === "OrderCap" && changed.cost.total.estimatedUsd < changed.costCapUsd) {
-        await resumeOrder(order.id, { outcome: "Withdrawn", from: command.from, comment: "The Order's cap was raised." });
+      if (changed.hold?.reason === "OrderCap" && changed.cost.total.estimatedUsd < changed.costCapUsd) {
+        await releaseOrder(order.id, { outcome: "Withdrawn", from: command.from, comment: "The Order's cap was raised." });
       } else {
         await checkOrderCap(order.id);
       }
@@ -258,7 +258,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
           costCapUsd: Math.max(order.costCapUsd, order.cost.total.estimatedUsd) + settings.orderCapUsd,
         });
         await host.emit({ type: "OrderCapChanged", at: at(), order: raised });
-        await resumeOrder(order.id, { outcome: "Approved", from });
+        await releaseOrder(order.id, { outcome: "Approved", from });
         return;
       }
       await host.closeInboxItem(item, { outcome: "Rejected", from });

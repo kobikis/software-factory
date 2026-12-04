@@ -9,6 +9,9 @@ import {
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
+  ANSWER_ACTION,
+  answerModal,
+  type AnswerContext,
   APPROVE_ACTION,
   REJECT_ACTION,
   rejectModal,
@@ -70,6 +73,13 @@ export interface RejectSubmission {
   readonly comment: string;
 }
 
+/** The owner submitted the answer modal for a Question. */
+export interface AnswerSubmission {
+  /** The modal's `private_metadata`, as the Surface set it. */
+  readonly privateMetadata: string;
+  readonly answer: string;
+}
+
 /**
  * The Slack Surface: translates Slack events into Foreman commands and
  * Foreman events into Slack messages. It holds no rules of its own (ADR-0005).
@@ -78,9 +88,10 @@ export interface SlackSurface {
   onAppMention(event: MentionEvent): Promise<void>;
   /** `botUserId` is the factory bot's own user id, so mentions (handled by `onAppMention`) aren't answered twice. */
   onMessage(event: MessageEvent, botUserId: string | undefined): Promise<void>;
-  /** Approve resolves an Inbox item; Reject first asks for a comment in a modal. */
+  /** Approve resolves an Inbox item; Reject first asks for a comment in a modal, and Answer for the answer. */
   onButtonClick(click: ButtonClick): Promise<void>;
   onRejectSubmitted(submission: RejectSubmission): Promise<void>;
+  onAnswerSubmitted(submission: AnswerSubmission): Promise<void>;
   /** Stops listening to the Foreman. */
   stop(): void;
 }
@@ -142,8 +153,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "TicketStateChanged":
       case "CostUpdated":
       case "OrderCapChanged":
-      case "OrderPaused":
-      case "OrderResumed":
+      case "OrderHeld":
+      case "OrderReleased":
       case "SettingsChanged":
         // Cap pauses reach Slack as Inbox items; the rest is for the UI's live views.
         return;
@@ -266,6 +277,11 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         await decide("approve", click.value, click);
         return;
       }
+      const context: RejectContext = {
+        itemId: click.value,
+        ...(click.channel !== undefined && { channel: click.channel }),
+        ...(click.threadTs !== undefined && { threadTs: click.threadTs }),
+      };
       if (click.actionId === REJECT_ACTION) {
         const item = foreman.inbox().find((candidate) => candidate.id === click.value);
         // Only a rejected spec needs a comment; Stop on a cap pause acts straight away.
@@ -273,12 +289,10 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
           await decide("reject", click.value, click);
           return;
         }
-        const context: RejectContext = {
-          itemId: click.value,
-          ...(click.channel !== undefined && { channel: click.channel }),
-          ...(click.threadTs !== undefined && { threadTs: click.threadTs }),
-        };
         await slack.openModal({ triggerId: click.triggerId, view: rejectModal(context) });
+      }
+      if (click.actionId === ANSWER_ACTION) {
+        await slack.openModal({ triggerId: click.triggerId, view: answerModal(context) });
       }
     },
     async onRejectSubmitted({ privateMetadata, comment }) {
@@ -290,6 +304,22 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         return;
       }
       await decide("reject", context.itemId, context, comment);
+    },
+    async onAnswerSubmitted({ privateMetadata, answer }) {
+      let context: AnswerContext;
+      try {
+        context = JSON.parse(privateMetadata) as AnswerContext;
+      } catch {
+        console.error("Slack Surface got an answer modal it didn't open");
+        return;
+      }
+      const result = await foreman.execute({ type: "AnswerQuestion", itemId: context.itemId, text: answer, from: "slack" });
+      if (result.ok || context.channel === undefined) return;
+      await slack.postMessage({
+        channel: context.channel,
+        ...(context.threadTs !== undefined && { threadTs: context.threadTs }),
+        text: renderAnswerRefusal(result.error),
+      });
     },
     stop: unsubscribe,
   };

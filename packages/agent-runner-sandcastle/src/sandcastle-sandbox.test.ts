@@ -48,6 +48,32 @@ describe("sandcastleSandbox", () => {
     expect(calls[0]!.resumeSession).toBeUndefined();
   });
 
+  it("cuts a new Run branch from the base branch it is given", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ branch: "factory/order-1/ticket-3", baseBranch: "factory/order-1/integration" }));
+
+    expect(calls[0]!.branchStrategy).toEqual({
+      type: "branch",
+      branch: "factory/order-1/ticket-3",
+      baseBranch: "factory/order-1/integration",
+    });
+  });
+
+  it("forbids the agent to push or merge, so no Run can reach main", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation());
+
+    const command = calls[0]!.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true });
+    const settings = JSON.parse(/'--settings' '([^']*)'/.exec(command.command)![1]!) as {
+      permissions: { deny: string[] };
+    };
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Bash(git push:*)", "Bash(gh pr merge:*)"]));
+  });
+
   it("builds a Claude Code command with the model, the reply protocol and the prompt on stdin", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });

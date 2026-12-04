@@ -1,15 +1,20 @@
 import type { SpecView, Surface } from "./orders.ts";
+import type { AgentQuestion } from "./ports/agent-runner.ts";
 
 /**
  * Everything currently waiting on the owner. Each kind of item says what it
  * waits for; every Surface lists and resolves the same items (ADR-0005).
  *
- * Agent questions, Brain changes, Assistant actions, plan-limit pauses and the
- * merge Gate join as further members of the union.
+ * So far: the spec Gate, agent Questions and cap pauses. Brain changes,
+ * Assistant actions, plan-limit pauses and the merge Gate join as further
+ * members of the union.
  */
-export type InboxItem = SpecGateItem | OrderCapItem | MonthlyCeilingItem;
+export type InboxItem = SpecGateItem | QuestionItem | OrderCapItem | MonthlyCeilingItem;
 
 export type InboxItemKind = InboxItem["kind"];
+
+/** The kinds of item the owner decides on (approve or reject), rather than answers. */
+export type DecisionItemKind = Exclude<InboxItemKind, "Question">;
 
 /** An Inbox item's own fields, before the Foreman gives it an id and an opening time. */
 export type NewInboxItem = InboxItem extends infer Item ? (Item extends InboxItem ? Omit<Item, "id" | "openedAt"> : never) : never;
@@ -31,6 +36,22 @@ export interface SpecGateItem extends InboxItemBase {
   readonly kind: "SpecGate";
   readonly orderId: string;
   readonly spec: SpecView;
+}
+
+/**
+ * A Ticket's Implementer is stuck and asks the owner rather than guess. Its Run
+ * waits, in the same agent session, until the owner answers.
+ */
+export interface QuestionItem extends InboxItemBase {
+  readonly kind: "Question";
+  readonly orderId: string;
+  readonly ticketId: string;
+  /** The waiting Run that the answer resumes. */
+  readonly runId: string;
+  /** What the agent says before its questions. */
+  readonly preamble?: string;
+  /** Answered together, in one reply. */
+  readonly questions: readonly AgentQuestion[];
 }
 
 /** The Order's Cost reached its cap, so it is paused. Approve continues it with a higher cap; reject stops it. */
@@ -57,12 +78,12 @@ export interface MonthlyCeilingItem extends InboxItemBase {
 
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
-  readonly outcome: "Approved" | "Rejected" | "Withdrawn";
+  readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
   /** The Surface the owner acted on. */
   readonly from: Surface;
-  /** The owner's reason on a rejection, or why the item was withdrawn. */
+  /** The owner's reason on a rejection, their answer on a Question, or why the item was withdrawn. */
   readonly comment?: string;
 }
 
@@ -70,7 +91,7 @@ export interface InboxResolution {
 export type InboxDecision = "approve" | "reject";
 
 /** What the owner's two choices on an item are called, by kind: a Gate is approved, a pause continued. */
-export const INBOX_DECISION_LABELS: Readonly<Record<InboxItemKind, Readonly<Record<InboxDecision, string>>>> = {
+export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<Record<InboxDecision, string>>>> = {
   SpecGate: { approve: "Approve", reject: "Reject" },
   OrderCap: { approve: "Continue", reject: "Stop" },
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },

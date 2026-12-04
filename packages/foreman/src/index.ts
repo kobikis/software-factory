@@ -14,3 +14,14 @@ export type * from "./ports/index.ts";
 export { orderLabel, roleLabel, TICKET_ROLES } from "./tickets.ts";
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
+export {
+  assertBrainChange,
+  assertBrainPagePath,
+  BRAIN_PATHS,
+  BRAIN_SKELETON,
+  brainFolder,
+  isBrainFolder,
+  isBrainPagePath,
+  isInBrainFolder,
+} from "./brain.ts";
+export { dossierPath, repoPagePath } from "./dossier.ts";

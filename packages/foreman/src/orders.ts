@@ -1,9 +1,12 @@
 import type { OrderCost } from "./costs.ts";
 import type { Cost } from "./ports/agent-runner.ts";
+import type { CommitSummary } from "./ports/repo.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
- * owned by the Foreman. Abandoned is a side state, reachable from any open phase.
+ * owned by the Foreman. Paused and Abandoned are side states: Building pauses
+ * when every remaining Ticket waits on the owner's answer to a Question, and
+ * resumes when one is answered. Abandoned is reachable from any open phase.
  */
 export const ORDER_PHASES = [
   "Onboarding",
@@ -16,6 +19,7 @@ export const ORDER_PHASES = [
   "MergeGate",
   "Retro",
   "Closed",
+  "Paused",
   "Abandoned",
 ] as const;
 
@@ -41,16 +45,24 @@ export interface OrderView {
   readonly spec?: SpecView;
   /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */
   readonly tickets: readonly TicketView[];
+  /** The branch every Ticket Run lands on, created when the Order's first Ticket Run starts. */
+  readonly integrationBranch?: string;
+  /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
+  readonly dossier?: string;
   /** What the Order's Runs have spent so far, in total and by Role. */
   readonly cost: OrderCost;
-  /** The Order's cap in estimated dollars. Reaching it pauses the Order until the owner says to continue. */
+  /** The Order's cap in estimated dollars. Reaching it puts the Order on hold until the owner says to continue. */
   readonly costCapUsd: number;
-  /** Set while the Order is paused: it starts no new Runs. Its phase stays where it was. */
-  readonly paused?: OrderPause;
+  /**
+   * Set while the Order is on hold: it starts no new Runs, in whatever phase
+   * it is in, and its working Runs finish. Unlike the Paused phase (every
+   * remaining Ticket waits on a Question), a hold keeps the Order's phase.
+   */
+  readonly hold?: OrderHold;
 }
 
-/** Why an Order is paused, and since when. */
-export interface OrderPause {
+/** Why an Order is on hold, and since when. */
+export interface OrderHold {
   /** OrderCap: the Order's Cost reached its cap. */
   readonly reason: "OrderCap";
   /** ISO-8601 timestamp from the Foreman's clock. */
@@ -59,11 +71,12 @@ export interface OrderPause {
 
 /**
  * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
- * the Frontier, waiting for a free Run. Running: its Implementer Run is working
- * (or waiting on the owner). Done: its Run finished and the Ticket is closed.
- * Failed: its Run failed. Stopped: its Run was stopped with the Order.
+ * the Frontier, waiting for a free Run. Running: its Implementer Run is working.
+ * NeedsInfo: its Run asked the owner a Question and waits for the answer.
+ * Done: its Run finished and the Ticket is closed. Failed: its Run failed.
+ * Stopped: its Run was stopped with the Order.
  */
-export type TicketProgress = "Blocked" | "Ready" | "Running" | "Done" | "Failed" | "Stopped";
+export type TicketProgress = "Blocked" | "Ready" | "Running" | "NeedsInfo" | "Done" | "Failed" | "Stopped";
 
 /** What every Surface sees of a Ticket: enough to draw the Order's Ticket graph. */
 export interface TicketView {
@@ -77,6 +90,8 @@ export interface TicketView {
   readonly state: TicketProgress;
   /** The Ticket's one Implementer Run, once it has been dispatched. */
   readonly runId?: string;
+  /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */
+  readonly commits?: readonly CommitSummary[];
   /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
   readonly cost?: Cost;
 }
@@ -85,6 +100,8 @@ export interface TicketView {
 export interface SpecView {
   /** The tracker Ticket that holds the spec. */
   readonly ticketId: string;
+  /** Where the owner can open the spec on the tracker. */
+  readonly url: string;
   readonly title: string;
   /** Markdown. */
   readonly body: string;

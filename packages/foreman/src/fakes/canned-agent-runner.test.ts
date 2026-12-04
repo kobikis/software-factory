@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "../index.ts";
-import { CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts } from "./index.ts";
+import { CANNED_TICKETS, CannedGrillingAgentRunner, createFakePorts, InMemoryRepo } from "./index.ts";
 
 describe("the canned agent runner", () => {
   it("takes an Order from grilling through Ticketing and every Ticket to Verifying on its own", async () => {
-    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0 });
-    const ports = createFakePorts({ agentRunner });
+    const repo = new InMemoryRepo();
+    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0, repo });
+    const ports = createFakePorts({ agentRunner, repo });
     const foreman = createForeman(ports);
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
     if (!started.ok) throw new Error(started.error);
@@ -18,11 +19,22 @@ describe("the canned agent runner", () => {
     await vi.waitFor(() => expect(foreman.inbox()).toHaveLength(1));
     await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
 
+    // The canned Implementer of "Saved settings" asks one Question, and the Order pauses behind it.
+    await vi.waitFor(() => expect(order().phase).toBe("Paused"));
+    const [question] = foreman.inbox();
+    expect(question).toMatchObject({ kind: "Question", ticketId: order().tickets.find((ticket) => ticket.title === "Saved settings")!.id });
+    await foreman.execute({ type: "AnswerQuestion", itemId: question!.id, text: "Local storage.", from: "ui" });
+
     await vi.waitFor(() => expect(order().phase).toBe("Verifying"));
     expect(order().tickets.map((ticket) => ticket.title)).toEqual(CANNED_TICKETS.map((ticket) => ticket.title));
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
     const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined);
     expect(ticketRuns).toHaveLength(CANNED_TICKETS.length);
+    // Each canned Implementer commits on its Ticket's branch, which lands on the Integration Branch.
+    for (const ticket of order().tickets) {
+      expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);
+    }
+    expect(await repo.log("kobikis/app", order().integrationBranch!)).toHaveLength(CANNED_TICKETS.length);
     // Every canned Run reports a small Cost, so the UI has spend to show.
     expect(order().runs.every((run) => (run.cost?.estimatedUsd ?? 0) > 0)).toBe(true);
     expect(foreman.costs().today.factory.estimatedUsd).toBeCloseTo(order().cost.total.estimatedUsd);

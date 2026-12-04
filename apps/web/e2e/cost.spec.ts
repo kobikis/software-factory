@@ -34,7 +34,7 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
   // A cap below what the Order has spent pauses it, with an Inbox item to continue or stop.
   await cost.getByLabel("Order cap ($)").fill("0.01");
   await cost.getByRole("button", { name: "Set cap" }).click();
-  await expect(page.getByTestId("order-paused")).toContainText("Paused: it reached its $0.01 cap.");
+  await expect(page.getByTestId("order-hold")).toContainText("On hold: it reached its $0.01 cap.");
 
   const inbox = await context.newPage();
   await inbox.goto("/inbox");
@@ -45,7 +45,7 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
   await item.getByRole("button", { name: "Continue" }).click();
   await expect(item).toHaveCount(0);
 
-  await expect(page.getByTestId("order-paused")).toHaveCount(0);
+  await expect(page.getByTestId("order-hold")).toHaveCount(0);
 
   // The board shows the factory's totals.
   await page.goto("/");

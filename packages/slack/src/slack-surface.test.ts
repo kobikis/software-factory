@@ -575,7 +575,7 @@ describe("cap pauses in Slack", () => {
 
     await slack.receive(buttonClick("inbox_approve", item.id, thread, itemMessage()!.ts));
 
-    expect(foreman.orders()[0]?.paused).toBeUndefined();
+    expect(foreman.orders()[0]?.hold).toBeUndefined();
     await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Continued* via Slack."));
   });
 

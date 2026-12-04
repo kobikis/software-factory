@@ -7,6 +7,7 @@ import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
 import { usd } from "../../cost-format";
 import { OrderCost } from "./order-cost";
+import { TicketCommits } from "./ticket-commits";
 import { TicketGraph } from "./ticket-graph";
 
 const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
@@ -53,10 +54,18 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         </>
       )}
       {order.tickets.length > 0 && <TicketGraph tickets={order.tickets} />}
+      {order.integrationBranch !== undefined && (
+        <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />
+      )}
+      {order.dossier && (
+        <p>
+          The Order&apos;s record in the Brain: <Link href={`/brain/${order.dossier}`}>Dossier</Link>
+        </p>
+      )}
       <OrderCost order={order} />
-      {open && order.paused && (
-        <p className="paused" data-testid="order-paused">
-          Paused: it reached its {usd(order.costCapUsd)} cap. It starts no new Runs until you continue or stop it in the{" "}
+      {open && order.hold && (
+        <p className="on-hold" data-testid="order-hold">
+          On hold: it reached its {usd(order.costCapUsd)} cap. It starts no new Runs until you continue or stop it in the{" "}
           <Link href="/inbox">Inbox</Link>, or raise its cap.
         </p>
       )}
@@ -65,6 +74,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
           The spec is waiting for your approval in the <Link href="/inbox">Inbox</Link>.
         </p>
       )}
+      {open && <QuestionsNotice order={order} />}
       {open && order.awaitingAnswer && <AnswerForm orderId={order.id} />}
       {open && !order.awaitingAnswer && order.phase !== "SpecGate" && <p className="status">{working(order)}</p>}
       {open && <AbandonButton orderId={order.id} />}
@@ -72,10 +82,24 @@ export function OrderDetail({ orderId }: { orderId: string }) {
   );
 }
 
+/** Tickets whose Implementer asked a Question wait on the owner's answer in the Inbox. */
+function QuestionsNotice({ order }: { order: OrderView }) {
+  const waiting = order.tickets.filter((ticket) => ticket.state === "NeedsInfo").length;
+  if (waiting === 0) return null;
+  return (
+    <p data-testid="questions-notice">
+      {waiting === 1 ? "A Ticket's Implementer asks" : `${waiting} Tickets' Implementers ask`} you a Question in the{" "}
+      <Link href="/inbox">Inbox</Link>.
+      {order.phase === "Paused" && " The Order is paused until you answer."}
+    </p>
+  );
+}
+
 function working(order: OrderView): string {
   const ticketRuns = order.runs.filter((run) => run.ticketId !== undefined && run.status === "Running").length;
   if (ticketRuns > 0) return `${ticketRuns} Ticket ${ticketRuns === 1 ? "Run is" : "Runs are"} working…`;
-  return order.runs.some((run) => run.status === "Running") ? "The PM is working…" : "Nothing is waiting on you.";
+  if (order.runs.some((run) => run.status === "Running")) return "The PM is working…";
+  return order.tickets.some((ticket) => ticket.state === "NeedsInfo") ? "Waiting on your answers." : "Nothing is waiting on you.";
 }
 
 function Message({ message }: { message: ConversationMessage }) {

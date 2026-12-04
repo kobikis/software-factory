@@ -21,8 +21,8 @@ export type ForemanEvent =
   | TicketStateChanged
   | CostUpdated
   | OrderCapChanged
-  | OrderPaused
-  | OrderResumed
+  | OrderHeld
+  | OrderReleased
   | SettingsChanged;
 
 /**
@@ -43,14 +43,14 @@ export interface OrderCapChanged extends OrderEvent {
   readonly type: "OrderCapChanged";
 }
 
-/** The Order stopped starting Runs; `order.paused` says why. */
-export interface OrderPaused extends OrderEvent {
-  readonly type: "OrderPaused";
+/** The Order is on hold: it starts no new Runs, and `order.hold` says why. */
+export interface OrderHeld extends OrderEvent {
+  readonly type: "OrderHeld";
 }
 
-/** The Order may start Runs again. */
-export interface OrderResumed extends OrderEvent {
-  readonly type: "OrderResumed";
+/** The Order is off hold and may start Runs again. */
+export interface OrderReleased extends OrderEvent {
+  readonly type: "OrderReleased";
 }
 
 /** The owner changed the factory's Settings. */

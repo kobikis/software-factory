@@ -302,6 +302,15 @@ button.danger {
   border-left-color: var(--success);
 }
 
+.ticket-needsinfo {
+  border-left-color: var(--text);
+  border-left-style: dashed;
+}
+
+.ticket-needsinfo .ticket-state {
+  font-weight: 600;
+}
+
 .ticket-done .ticket-state {
   color: var(--success);
 }
@@ -316,14 +325,14 @@ button.danger {
   color: var(--danger);
 }
 
-.paused {
+.on-hold {
   padding: 8px 12px;
   border: 1px solid var(--danger);
   border-radius: 6px;
   color: var(--danger);
 }
 
-.paused-badge {
+.hold-badge {
   font-weight: 600;
   color: var(--danger);
 }
@@ -402,4 +411,37 @@ legend {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+.ticket-commits h3 {
+  margin: 12px 0 4px;
+  font-size: 0.95rem;
+}
+
+.commits {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.commits li {
+  overflow-wrap: anywhere;
+}
+
+.commits code {
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.brain-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.brain h2 {
+  font-size: 16px;
+  margin: 24px 0 8px;
 }

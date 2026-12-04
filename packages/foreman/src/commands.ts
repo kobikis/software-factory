@@ -12,8 +12,18 @@ export type ForemanCommand =
   | Answer
   | AbandonOrder
   | ResolveInboxItem
+  | AnswerQuestion
   | SetOrderCap
   | UpdateSettings;
+
+/** The owner's reply to an agent's Question in the Inbox. It resumes the waiting Run in its same session. */
+export interface AnswerQuestion {
+  readonly type: "AnswerQuestion";
+  readonly itemId: string;
+  readonly text: string;
+  /** The Surface the owner answered on. */
+  readonly from: Surface;
+}
 
 /**
  * The owner's decision on an open Inbox item. Approving the spec Gate moves the
@@ -30,7 +40,11 @@ export interface ResolveInboxItem {
   readonly from: Surface;
 }
 
-/** The owner's reply to the grilling round the Order is waiting on. It resumes the PM Run. */
+/**
+ * The owner's reply to the grilling round the Order is waiting on. It resumes
+ * the PM Run. When no round is waiting and the Order has exactly one open
+ * Question, it answers that Question instead.
+ */
 export interface Answer {
   readonly type: "Answer";
   readonly orderId: string;

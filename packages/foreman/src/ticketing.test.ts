@@ -76,6 +76,7 @@ describe("cutting Tickets", () => {
         labels: ["ready-for-agent", orderLabel, "role:frontend"],
         blockedBy: [],
         state: "open",
+        url: expect.any(String),
       },
       {
         id: expect.any(String),
@@ -84,6 +85,7 @@ describe("cutting Tickets", () => {
         labels: ["ready-for-agent", orderLabel, "role:backend", "role:frontend"],
         blockedBy: [published[0]!.id],
         state: "open",
+        url: expect.any(String),
       },
       expect.objectContaining({ title: "Header toggle", blockedBy: [published[0]!.id] }),
     ]);
@@ -132,6 +134,7 @@ describe("dispatching the Frontier", () => {
           orderId,
           targetRepo: "kobikis/example-app",
           ticketId: ticketId("Theme tokens"),
+          baseBranch: `factory/order-${orderId.slice(0, 8)}/integration`,
           prompt: expect.stringContaining("Add light and dark tokens."),
           model: "claude-sonnet-5-5",
           budgetUsd: 5,
@@ -195,12 +198,12 @@ describe("dispatching the Frontier", () => {
     expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Ready", "Ready"]);
   });
 
-  it("counts a Run waiting on the owner as running", async () => {
+  it("doesn't count a Run waiting on the owner's answer, since it isn't working, so the next Ready Ticket starts", async () => {
     const { ports, order } = await orderBuilding(independent(4));
 
     await ports.agentRunner.ask("run-4", [{ question: "Which database?" }]);
 
-    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Running", "Running", "Running", "Ready"]);
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["NeedsInfo", "Running", "Running", "Running"]);
   });
 
   it("shares the limit across Orders, oldest Order first", async () => {

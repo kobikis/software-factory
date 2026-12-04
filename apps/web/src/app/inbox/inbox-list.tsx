@@ -10,6 +10,7 @@ import { useForemanOrders } from "../use-foreman-orders";
 
 const KIND_LABELS: Record<InboxItem["kind"], string> = {
   SpecGate: "Spec Gate",
+  Question: "Question",
   OrderCap: "Order cap",
   MonthlyCeiling: "Monthly ceiling",
 };
@@ -49,9 +50,15 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
       </span>
       <strong>{item.title}</strong>
       <Detail item={item} />
-      {rejectionNeedsComment(item.kind) ? <Decision itemId={item.id} /> : <Choice item={item} />}
+      <Action item={item} />
     </li>
   );
+}
+
+/** What the owner can do about the item: answer a Question, decide with a comment on rejection, or simply choose. */
+function Action({ item }: { item: InboxItem }) {
+  if (item.kind === "Question") return <QuestionAnswer itemId={item.id} />;
+  return rejectionNeedsComment(item.kind) ? <Decision itemId={item.id} /> : <Choice item={item} />;
 }
 
 function Detail({ item }: { item: InboxItem }) {
@@ -76,11 +83,27 @@ function Detail({ item }: { item: InboxItem }) {
           the month ends, or the ceiling is raised in <Link href="/settings">Settings</Link>.
         </p>
       );
+    case "Question":
+      return (
+        <div className="questions">
+          {item.preamble && <p>{item.preamble}</p>}
+          <ol>
+            {item.questions.map((question, index) => (
+              <li key={index} className="question">
+                <p>{question.question}</p>
+                {question.recommendedAnswer !== undefined && (
+                  <p className="recommended">Recommended: {question.recommendedAnswer}</p>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      );
   }
 }
 
 /** One of two choices that need no comment, such as Continue or Stop at a cap. */
-function Choice({ item }: { item: InboxItem }) {
+function Choice({ item }: { item: Exclude<InboxItem, { kind: "Question" }> }) {
   const labels = INBOX_DECISION_LABELS[item.kind];
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -105,6 +128,35 @@ function Choice({ item }: { item: InboxItem }) {
       </div>
       {error && <p role="alert">{error}</p>}
     </div>
+  );
+}
+
+/** Answers an agent's Question, which resumes its Run. The item leaves the list when the Foreman says it is answered. */
+function QuestionAnswer({ itemId }: { itemId: string }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSending(true);
+    setError(null);
+    const result = await sendCommand({ type: "AnswerQuestion", itemId, text, from: "ui" });
+    if (!result.ok) setError(result.error);
+    setSending(false);
+  }
+
+  return (
+    <form className="decision" onSubmit={submit} aria-label="Answer the Question">
+      <label>
+        Your answer
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} required />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <button type="submit" disabled={sending}>
+        Send answer
+      </button>
+    </form>
   );
 }
 

@@ -184,9 +184,9 @@ describe("the Order cap", () => {
 
     await ports.agentRunner.reportCost("run-4", usd(20));
 
-    expect(order().paused).toEqual({ reason: "OrderCap", since: "2026-12-04T10:00:00.000Z" });
+    expect(order().hold).toEqual({ reason: "OrderCap", since: "2026-12-04T10:00:00.000Z" });
     expect(order().phase).toBe("Building");
-    expect(events.map((event) => event.type).slice(-3)).toEqual(["CostUpdated", "OrderPaused", "InboxItemOpened"]);
+    expect(events.map((event) => event.type).slice(-3)).toEqual(["CostUpdated", "OrderHeld", "InboxItemOpened"]);
     expect(foreman.inbox()).toEqual([
       expect.objectContaining({
         kind: "OrderCap",
@@ -219,7 +219,7 @@ describe("the Order cap", () => {
     expect(ports.agentRunner.runs).toHaveLength(1);
     expect(order().conversation.at(-1)).toMatchObject({
       author: "Factory",
-      text: "The Order is paused at its $2.00 cap, so its next Run waits until you continue it.",
+      text: "The Order is on hold at its $2.00 cap, so its next Run waits until you continue it.",
     });
 
     await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
@@ -237,9 +237,9 @@ describe("the Order cap", () => {
     const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "slack" });
 
     expect(result.ok).toBe(true);
-    expect(order().paused).toBeUndefined();
+    expect(order().hold).toBeUndefined();
     expect(order().costCapUsd).toBe(41);
-    expect(events).toContainEqual(expect.objectContaining({ type: "OrderResumed" }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "OrderReleased" }));
     expect(events).toContainEqual(
       expect.objectContaining({ type: "InboxItemResolved", item: expect.objectContaining({ resolution: expect.objectContaining({ outcome: "Approved", from: "slack" }) }) }),
     );
@@ -266,7 +266,7 @@ describe("the Order cap", () => {
 
     await foreman.execute({ type: "SetOrderCap", orderId: order().id, capUsd: 50, from: "ui" });
 
-    expect(order().paused).toBeUndefined();
+    expect(order().hold).toBeUndefined();
     expect(foreman.inbox()).toEqual([]);
     expect(events).toContainEqual(
       expect.objectContaining({ type: "InboxItemResolved", item: expect.objectContaining({ resolution: expect.objectContaining({ outcome: "Withdrawn" }) }) }),
@@ -280,7 +280,7 @@ describe("the Order cap", () => {
 
     await foreman.execute({ type: "SetOrderCap", orderId: order().id, capUsd: 5, from: "ui" });
 
-    expect(order().paused?.reason).toBe("OrderCap");
+    expect(order().hold?.reason).toBe("OrderCap");
     expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "OrderCap", spentUsd: 6, capUsd: 5 })]);
   });
 
