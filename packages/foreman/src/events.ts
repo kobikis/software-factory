@@ -4,6 +4,7 @@ import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
+import type { AssistantConnectorState } from "./ports/assistant.ts";
 
 /**
  * The Foreman's single event stream. Surfaces render these; they never derive
@@ -34,7 +35,17 @@ export type ForemanEvent =
   | AssistantTaskFinished
   | AssistantTaskFailed
   | AssistantApprovalChanged
-  | AssistantNoticePosted;
+  | AssistantNoticePosted
+  | AssistantConnectorsReported;
+
+/** The Assistant said whether it reads the owner's Gmail, Calendar and Drive. */
+export interface AssistantConnectorsReported {
+  readonly type: "AssistantConnectorsReported";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly connectors: AssistantConnectorState;
+  readonly order?: undefined;
+}
 
 /** The Assistant tells the owner something unasked: the morning digest, or urgent news from a heartbeat. */
 export interface AssistantNoticePosted {

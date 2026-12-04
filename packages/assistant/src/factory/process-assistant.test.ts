@@ -60,7 +60,7 @@ describe("the Assistant's process", () => {
       async (report) => void reports.push(report),
     );
 
-    // Without Google credentials its connectors find nothing.
+    // Without Google credentials its digest says Gmail, Calendar and Drive aren't connected.
     await vi.waitFor(() =>
       expect(reports).toEqual([
         {
@@ -69,9 +69,10 @@ describe("the Assistant's process", () => {
           urgent: [],
           digest: [
             "Good morning. Your digest for Friday 4 December:",
-            "• Nothing on your calendar today.",
-            "• No unread mail.",
-            "• Nothing changed in Drive since yesterday.",
+            "• Calendar: not connected.",
+            "• Mail: not connected.",
+            "• Drive: not connected.",
+            "Connect Google for the Assistant to see them here (README, Assistant section).",
           ].join("\n"),
         },
       ]),
@@ -80,6 +81,27 @@ describe("the Assistant's process", () => {
     // Private to the owner's user: other users, and sandboxes running as them, can't read it.
     expect(statSync(join(dataDir, "memory", "heartbeats.jsonl")).mode & 0o777).toBe(0o600);
     expect(statSync(join(dataDir, "memory")).mode & 0o777).toBe(0o700);
+  });
+
+  describe("says whether it reads the owner's Gmail, Calendar and Drive", () => {
+    it("not connected, without Google credentials", async () => {
+      expect(await assistant().instance.connectors()).toBe("not-connected");
+    });
+
+    it("demo, with made-up demo data", async () => {
+      expect(await assistant({ ASSISTANT_CONNECTORS: "demo" }).instance.connectors()).toBe("demo");
+    });
+
+    it("connected, with its own Google credentials, and never hands the factory a credential", async () => {
+      const secrets = { ASSISTANT_GOOGLE_CLIENT_ID: "client-id-x1", ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret-x2", ASSISTANT_GOOGLE_REFRESH_TOKEN: "refresh-token-x3" };
+      const { instance } = assistant(secrets);
+
+      const state = await instance.connectors();
+
+      expect(state).toBe("connected");
+      const heard = JSON.stringify({ state, info: instance.processInfo() });
+      for (const secret of Object.values(secrets)) expect(heard).not.toContain(secret);
+    });
   });
 
   it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {

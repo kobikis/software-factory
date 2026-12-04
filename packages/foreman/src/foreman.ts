@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { watchAssistantConnectors } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
@@ -64,7 +65,17 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { CommitSummary, ForemanPorts, PlanLimit, ReattachedRun, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
+import type {
+  AssistantConnectorState,
+  CommitSummary,
+  ForemanPorts,
+  PlanLimit,
+  ReattachedRun,
+  RunEvent,
+  RunRequest,
+  Ticket,
+  Tracker,
+} from "./ports/index.ts";
 import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 import { PM_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
@@ -239,6 +250,8 @@ export interface Foreman {
   assistantTasks(): readonly AssistantTaskView[];
   /** The Assistant's latest digests and urgent notices, oldest first. */
   assistantNotices(): readonly AssistantNotice[];
+  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
+  assistantConnectors(): AssistantConnectorState | undefined;
   /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
@@ -549,6 +562,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
   assistantHeartbeat?.start();
+  const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
 
   const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
 
@@ -2025,6 +2039,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     assistantNotices() {
       return assistantHeartbeat?.notices() ?? [];
+    },
+    assistantConnectors() {
+      return assistantConnectors.current();
     },
     ready() {
       return recovered;
