@@ -23,6 +23,11 @@ export interface RunRequest {
   readonly ticketId?: string;
   /** The Order's Target Repo, as `owner/name`. A real runner works in a clone of it. */
   readonly targetRepo?: string;
+  /**
+   * Where the Run's branch starts, if the branch doesn't exist yet: the
+   * Order's Integration Branch for a Ticket Run. Otherwise the default branch.
+   */
+  readonly baseBranch?: string;
 }
 
 export interface RunHandle {
@@ -93,8 +98,50 @@ export type RunEvent =
       readonly activity: RunActivity;
     }
   | {
+      /**
+       * The agent proposes a change to the Brain. Agents never write the Brain
+       * themselves (ADR-0003): the Foreman commits a Dossier section at once and
+       * puts every other proposal in the Inbox for the owner's approval.
+       */
+      readonly type: "RunProposedBrainChange";
+      readonly runId: string;
+      readonly proposal: BrainProposal;
+    }
+  | {
       /** The Run's Cost so far, over all its turns. Reported before the Run asks, finishes or fails. */
       readonly type: "RunCostUpdated";
       readonly runId: string;
       readonly cost: Cost;
+    };
+
+/**
+ * A change an agent proposes to the Brain. Only the Foreman turns it into
+ * pages and commits it, and only the kinds below exist.
+ */
+export type BrainProposal =
+  | {
+      /** A section for a Dossier: the Run's own Order's, unless `dossier` names another one by path. */
+      readonly kind: "dossier";
+      readonly heading: string;
+      /** Markdown. */
+      readonly text: string;
+      readonly dossier?: string;
+    }
+  | {
+      /** A new cross-repo decision. `corrects` is the Brain path of an earlier page it corrects. */
+      readonly kind: "decision";
+      readonly title: string;
+      readonly text: string;
+      readonly corrects?: string;
+    }
+  | {
+      /** A new line for the owner's working preferences. */
+      readonly kind: "preference";
+      readonly text: string;
+    }
+  | {
+      /** A lesson learned, e.g. in a retro. */
+      readonly kind: "lesson";
+      readonly title: string;
+      readonly text: string;
     };

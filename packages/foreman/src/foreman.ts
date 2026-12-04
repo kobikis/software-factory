@@ -9,9 +9,12 @@ import type {
   ResolveInboxItem,
   StartOrder,
 } from "./commands.ts";
+import { createBrainChanges, guardClosedDossiers } from "./brain-changes.ts";
 import { listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import type { FailedTicketItem, InboxDecision, InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
+import type { BrainChangeItem, FailedTicketItem, InboxDecision, InboxItem, InboxResolution, QuestionItem } from "./inbox.ts";
+import { integrationBranchOf, landTicketRun } from "./integration.ts";
+import { createOnboarding } from "./onboarding.ts";
 import {
   ORDER_PHASES,
   type ConversationMessage,
@@ -23,7 +26,7 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
 import {
   failedAttempts,
@@ -37,6 +40,7 @@ import {
   STALLED_REASON,
   withActivity,
 } from "./retries.ts";
+import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
@@ -159,6 +163,8 @@ export interface Foreman {
   status(): FactoryStatus;
   /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
   inbox(): readonly InboxItem[];
+  /** Full-text search over the Brain and every Target Repo's glossary and ADRs, best hits first. It changes nothing. */
+  search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
 }
 
 export interface ForemanOptions {
@@ -191,6 +197,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const now = () => ports.clock.now().toISOString();
+  /** The Brain as the Foreman writes it: a closed Dossier never changes. */
+  const brain = guardClosedDossiers(ports.brainStore);
+  const brainChanges = createBrainChanges({
+    brain,
+    now,
+    orders: () => orders.values(),
+    post: (order, message) => post(order, message),
+    openInboxItem: (fields) => openInboxItem(fields),
+  });
+  const search = createKnowledgeSearch({
+    brain,
+    repoDocs: ports.repoDocs,
+    targetRepos: () => [...orders.values()].map((order) => order.targetRepo),
+    now: () => ports.clock.now().getTime(),
+  });
 
   async function emit(event: ForemanEvent): Promise<void> {
     await ports.eventLog.append(event);
@@ -219,21 +240,27 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
   async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
+    const started = await startPhaseRun(order, "pm", prompt);
+    if (started) pmSteps.set(started.runs.at(-1)!.id, step);
+    return started;
+  }
+
+  /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
+  async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role: "pm", prompt, orderId: order.id, targetRepo: order.targetRepo },
+        { role, prompt, orderId: order.id, targetRepo: order.targetRepo },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
       // Retry policy comes with the reconcile loop.
-      console.error("Foreman could not start a PM Run", error);
+      console.error(`Foreman could not start a ${role} Run`, error);
       return undefined;
     }
     runOrders.set(runId, order.id);
-    pmSteps.set(runId, step);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { id: runId, role: "pm", status: "Running" }] });
+    return save({ ...current, runs: [...current.runs, { id: runId, role, status: "Running" }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -304,6 +331,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return resolution;
   }
 
+  const onboarding = createOnboarding({
+    ports,
+    order: (id) => orders.get(id),
+    orders: () => [...orders.values()],
+    inbox: () => [...inbox.values()],
+    save,
+    emit,
+    now,
+    post,
+    startRun: startPhaseRun,
+    openInboxItem,
+    closeInboxItem,
+    startGrilling: (order) => startGrilling(order, grillingPrompt(order)),
+  });
+
   /**
    * Starts the Order's Dossier in the Brain with the verbatim grilling
    * transcript and the approved spec's link, and lists it on the Target Repo's
@@ -314,8 +356,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
     const dossier = startDossier(order, spec, approval);
     try {
-      const repoPage = listDossierOnRepoPage(await ports.brainStore.read(repoPagePath(order.targetRepo)), order);
-      await ports.brainStore.commit({
+      const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
+      await brain.commit({
         message: `Start the Dossier for "${order.request}": grilling transcript and spec`,
         pages: [dossier, repoPage],
       });
@@ -365,6 +407,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       case "RunFinished": {
         const summary = event.summary?.trim() ?? "";
+        if (run.ticketId !== undefined) {
+          await finishTicketRun(order, run.id, run.ticketId, event, summary);
+          return;
+        }
         let finished = save(
           withRun(order, run.id, {
             status: "Finished",
@@ -372,9 +418,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             ...(event.commits !== undefined && { commits: [...event.commits] }),
           }),
         );
-        if (run.ticketId !== undefined) {
+        if (onboarding.owns(run.id)) {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
-          await completeTicket(finished, run.ticketId, summary);
+          await onboarding.runFinished(finished, event);
           return;
         }
         if (pmSteps.get(run.id) === "spec") {
@@ -401,6 +447,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         watchdog.touch(run.id);
         save(withRun(order, run.id, { cost: event.cost }));
         return;
+      case "RunProposedBrainChange":
+        watchdog.touch(run.id);
+        await brainChanges.propose(order, run, event.proposal);
+        return;
       case "RunProgressed": {
         watchdog.touch(run.id);
         const progressed = save(withRun(order, run.id, withActivity(run, event.activity, now())));
@@ -423,9 +473,37 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
+   * A Ticket Run finished: its branch lands on the Order's Integration Branch,
+   * and then its Ticket is done. If the branch can't land, the Run fails instead.
+   */
+  async function finishTicketRun(
+    order: OrderView,
+    runId: string,
+    ticketId: string,
+    event: Extract<RunEvent, { type: "RunFinished" }>,
+    summary: string,
+  ): Promise<void> {
+    const work = {
+      ...(event.branch !== undefined && { branch: event.branch }),
+      ...(event.commits !== undefined && { commits: [...event.commits] }),
+    };
+    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
+    const landing = await landTicketRun(ports.repo, order, ticket, event.branch);
+    if (!landing.landed) {
+      save(withRun(orders.get(order.id)!, runId, work));
+      await failRun(runId, landing.reason);
+      return;
+    }
+    const finished = save(withRun(orders.get(order.id)!, runId, { status: "Finished", ...work }));
+    await emit({ type: "RunFinished", at: now(), order: finished, runId });
+    await completeTicket(finished, ticketId, summary, landing.commits);
+  }
+
+  /**
    * Marks a Run failed and tells the owner in the Order's conversation. A
-   * failed Ticket Run is retried after a backoff, up to MAX_ATTEMPTS attempts;
-   * then the Ticket fails, is labelled ready-for-human and goes to the Inbox.
+   * failed Ticket Run (including one whose branch couldn't land) is retried
+   * after a backoff, up to MAX_ATTEMPTS attempts; then the Ticket fails, is
+   * labelled ready-for-human and goes to the Inbox.
    */
   async function failRun(runId: string, reason: string): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
@@ -557,7 +635,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /** A Ticket's Implementer Run finished: the Ticket is done, which may free its dependents and the Order. */
-  async function completeTicket(order: OrderView, ticketId: string, summary: string): Promise<void> {
+  async function completeTicket(
+    order: OrderView,
+    ticketId: string,
+    summary: string,
+    commits: readonly CommitSummary[],
+  ): Promise<void> {
     try {
       if (summary !== "") await ports.tracker.comment(ticketId, summary);
       await ports.tracker.closeTicket(ticketId);
@@ -570,7 +653,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await reconcile();
       return;
     }
-    const done = await changeTicket(order, ticketId, { state: "Done" });
+    const done = await changeTicket(order, ticketId, { state: "Done", commits });
     if (done.tickets.every((ticket) => ticket.state === "Done")) {
       const verifying = save({ ...done, phase: "Verifying" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: verifying });
@@ -617,7 +700,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       for (const ticket of orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready")) {
         if (activeTicketRuns() >= maxConcurrentRuns) break;
         const published = frontier.find((candidate) => candidate.id === ticket.id);
-        if (published) await dispatch(orders.get(id)!, ticket, published);
+        // Without an Integration Branch no Ticket of the Order can start.
+        if (published && !(await dispatch(orders.get(id)!, ticket, published))) break;
       }
       if (waitsOnlyOnQuestions(orders.get(id)!)) {
         const paused = save({ ...orders.get(id)!, phase: "Paused" });
@@ -630,18 +714,31 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
-  /** Starts the Ticket's one Implementer Run. If it can't start, the Ticket stays Ready for the next reconcile. */
-  async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<void> {
+  /**
+   * Starts the Ticket's one Implementer Run, on a branch cut from the Order's
+   * Integration Branch. If it can't start, the Ticket stays Ready for the next
+   * reconcile. Returns false if the Order has no Integration Branch and can't get one.
+   */
+  async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<boolean> {
+    const baseBranch = await ensureIntegrationBranch(order);
+    if (baseBranch === undefined) return false;
     const role = ticket.roles[0] ?? "implementer";
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { role, prompt: implementerPrompt(published), orderId: order.id, ticketId: ticket.id, targetRepo: order.targetRepo },
+        {
+          role,
+          prompt: implementerPrompt(published),
+          orderId: order.id,
+          ticketId: ticket.id,
+          targetRepo: order.targetRepo,
+          baseBranch,
+        },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
       console.error(`Foreman could not start a Run for Ticket ${ticket.id}`, error);
-      return;
+      return true;
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
@@ -652,6 +749,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     });
     await emit({ type: "RunStarted", at: now(), order: started, runId });
     await changeTicket(started, ticket.id, { state: "Running", runId });
+    return true;
+  }
+
+  /** The Order's Integration Branch, created before its first Ticket Run. Undefined if it can't be created. */
+  async function ensureIntegrationBranch(order: OrderView): Promise<string | undefined> {
+    if (order.integrationBranch !== undefined) return order.integrationBranch;
+    const branch = integrationBranchOf(order.id);
+    try {
+      await ports.repo.createBranch(order.targetRepo, branch);
+    } catch (error) {
+      await post(order, { author: "Factory", text: `Couldn't create the Integration Branch: ${errorText(error)}` });
+      return undefined;
+    }
+    save({ ...orders.get(order.id)!, integrationBranch: branch });
+    return branch;
   }
 
   function roleOf(order: OrderView, runId: string): string {
@@ -688,7 +800,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       tickets: [],
     });
     await emit({ type: "OrderCreated", at, order });
-    await startGrilling(order, grillingPrompt(order));
+    if (!(await onboarding.admit(order))) await startGrilling(order, grillingPrompt(order));
     return { ok: true, orderId: order.id };
   }
 
@@ -752,10 +864,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ),
     });
     await emit({ type: "OrderPhaseChanged", at: now(), order: abandoned });
+    await brainChanges.closeDossierOf(abandoned, "Abandoned");
     for (const item of [...inbox.values()].filter((candidate) => candidate.orderId === order.id)) {
       await closeInboxItem(item, { outcome: "Withdrawn", from: command.from });
     }
     await post(abandoned, { author: "Factory", text: "Order abandoned.", from: command.from });
+    await onboarding.abandoned(abandoned);
     return { ok: true, orderId: order.id };
   }
 
@@ -766,13 +880,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (item.kind === "BrainChange") return resolveBrainChange(item, command);
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     if (item.kind === "FailedTicket") return resolveFailedTicket(item, command.decision, comment, command.from);
     if (command.decision === "reject" && comment === "") {
-      return { ok: false, error: "Rejecting the spec needs a comment saying what to change." };
+      return { ok: false, error: "Rejecting needs a comment saying what to change." };
     }
     if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
     const order = orders.get(item.orderId)!;
+    if (item.kind === "Onboarding") {
+      const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
+    }
 
     if (command.decision === "approve") {
       const approval = await closeInboxItem(item, { outcome: "Approved", from: command.from });
@@ -865,6 +984,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
+  /** Approving a Brain change commits it; rejecting it writes nothing. The item stays open if the Brain can't be written. */
+  async function resolveBrainChange(item: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
+    const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    if (command.decision === "approve") {
+      try {
+        await brainChanges.commitApproved(item, { at: now(), from: command.from });
+      } catch (error) {
+        return { ok: false, error: `Couldn't write the change to the Brain: ${errorText(error)}` };
+      }
+      await closeInboxItem(item, { outcome: "Approved", from: command.from });
+    } else {
+      await closeInboxItem(item, { outcome: "Rejected", from: command.from, ...(comment !== "" && { comment }) });
+    }
+    return { ok: true, orderId: item.orderId };
+  }
+
   async function linkSlackThread(command: LinkSlackThread): Promise<CommandResult> {
     if (!isSlackThread(command.slackThread)) {
       return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
@@ -924,5 +1059,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox() {
       return [...inbox.values()];
     },
+    search,
   };
 }

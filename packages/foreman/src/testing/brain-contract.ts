@@ -18,19 +18,20 @@ export function brainContract(
   const timeout = options.timeout ?? 10_000;
 
   describe(`${name} honours the BrainStore contract`, () => {
-    it("starts with an index, decisions, per-repo pages, Dossiers and preferences", { timeout }, async () => {
+    it("starts with an index, decisions, per-repo pages, Dossiers, lessons and preferences", { timeout }, async () => {
       const brain = await makeStore();
 
       expect(await brain.list("")).toEqual([
         "decisions/index.md",
         "dossiers/index.md",
         "index.md",
+        "lessons/index.md",
         "preferences.md",
         "repos/index.md",
       ]);
       const index = await brain.read("index.md");
       expect(index).toMatch(/^# Brain/);
-      for (const link of ["decisions/index.md", "repos/index.md", "dossiers/index.md", "preferences.md"]) {
+      for (const link of ["decisions/index.md", "repos/index.md", "dossiers/index.md", "lessons/index.md", "preferences.md"]) {
         expect(index).toContain(`](${link})`);
       }
     });

@@ -9,8 +9,12 @@ import { useForemanOrders } from "../use-foreman-orders";
 const KIND_LABELS: Record<InboxItem["kind"], string> = {
   SpecGate: "Spec Gate",
   Question: "Question",
+  Onboarding: "Onboarding",
+  BrainChange: "Brain change",
   FailedTicket: "Failed Ticket",
 };
+
+const PROPOSAL_LABELS = { decision: "New decision", preference: "Preference change", lesson: "Lesson" } as const;
 
 /** Everything waiting on the owner, oldest first, each with what they can do about it. */
 export function InboxList() {
@@ -93,6 +97,37 @@ function Detail({ item }: { item: InboxItem }) {
           ))}
         </ol>
       );
+    case "Onboarding":
+      return (
+        <details open>
+          <summary>
+            {item.pullRequest ? (
+              <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
+                Onboarding PR #{item.pullRequest.number}
+              </a>
+            ) : (
+              "Nothing to change: approving records the repo as onboarded"
+            )}
+          </summary>
+          {item.summary !== "" && <pre className="spec">{item.summary}</pre>}
+        </details>
+      );
+    case "BrainChange": {
+      const { proposal, proposedBy } = item;
+      return (
+        <details open>
+          <summary>
+            {PROPOSAL_LABELS[proposal.kind]}, proposed by the {proposedBy.role.toUpperCase()} Run
+          </summary>
+          {proposal.kind === "decision" && proposal.corrects && (
+            <p>
+              Corrects <Link href={`/brain/${proposal.corrects}`}>{proposal.corrects}</Link>
+            </p>
+          )}
+          <pre className="spec">{proposal.text}</pre>
+        </details>
+      );
+    }
   }
 }
 

@@ -47,6 +47,8 @@ export interface SandcastleConfig {
   readonly imageName?: string;
   readonly models: Readonly<Record<string, string>>;
   readonly agentEnv?: Readonly<Record<string, string>>;
+  /** Where agents in their sandboxes reach the Brain's MCP server. */
+  readonly brainMcpUrl: string;
 }
 
 const MODEL_VAR = /^FACTORY_MODEL_([A-Z0-9_]+)$/;
@@ -66,6 +68,8 @@ export function sandcastleConfigFromEnv(
     ...(env.FACTORY_SANDBOX_IMAGE && { imageName: env.FACTORY_SANDBOX_IMAGE }),
     models,
     ...(env.CLAUDE_CODE_OAUTH_TOKEN && { agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN } }),
+    // Docker Desktop forwards host.docker.internal to this Mac's loopback, where the UI server listens.
+    brainMcpUrl: env.FACTORY_BRAIN_MCP_URL || `http://host.docker.internal:${env.FACTORY_PORT || "3000"}/api/mcp`,
   };
 }
 
@@ -78,6 +82,7 @@ export function sandcastleAgentRunnerFromEnv(env: Readonly<Record<string, string
       repoDir: localClones(config.reposDir),
       ...(config.imageName !== undefined && { imageName: config.imageName }),
       ...(config.agentEnv !== undefined && { agentEnv: config.agentEnv }),
+      brainMcpUrl: config.brainMcpUrl,
     }),
   });
 }

@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
 import { RunDrillDown } from "./run-drill-down";
+import { TicketCommits } from "./ticket-commits";
 import { TicketGraph } from "./ticket-graph";
 
 const SURFACE_LABELS: Record<Surface, string> = { slack: "Slack", ui: "UI" };
@@ -52,6 +53,9 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         </>
       )}
       {order.tickets.length > 0 && <TicketGraph tickets={order.tickets} />}
+      {order.integrationBranch !== undefined && (
+        <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />
+      )}
       <RunDrillDown order={order} />
       {order.dossier && (
         <p>

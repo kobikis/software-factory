@@ -1,4 +1,5 @@
 import type { Cost, RunActivity } from "./ports/agent-runner.ts";
+import type { CommitSummary } from "./ports/repo.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -43,6 +44,8 @@ export interface OrderView {
   readonly spec?: SpecView;
   /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */
   readonly tickets: readonly TicketView[];
+  /** The branch every Ticket Run lands on, created when the Order's first Ticket Run starts. */
+  readonly integrationBranch?: string;
   /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
   readonly dossier?: string;
 }
@@ -74,6 +77,8 @@ export interface TicketView {
   readonly failures?: number;
   /** ISO-8601, when a Retrying Ticket's next attempt is due. */
   readonly retryAt?: string;
+  /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */
+  readonly commits?: readonly CommitSummary[];
 }
 
 /** A spec as published to the tracker. */

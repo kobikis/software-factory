@@ -110,7 +110,9 @@ function inboxHeadline(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate":
       return `*Inbox:* ${escapeMrkdwn(item.title)} (Ticket #${escapeMrkdwn(item.spec.ticketId)})`;
+    case "BrainChange":
     case "Question":
+    case "Onboarding":
     case "FailedTicket":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
@@ -120,6 +122,19 @@ function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate":
       return escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT));
+    case "Onboarding": {
+      const lead = item.pullRequest
+        ? `<${item.pullRequest.url}|PR #${escapeMrkdwn(item.pullRequest.number)}> adds the skills config, the sandbox image definition, the agent map and the Run Recipe. Approving merges it.`
+        : "The Onboarding Run found nothing to change. Approving records the repo as onboarded.";
+      return truncate(item.summary === "" ? lead : `${lead}\n\n${escapeMrkdwn(item.summary)}`, SECTION_LIMIT);
+    }
+    case "BrainChange": {
+      const { proposal, proposedBy } = item;
+      const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for the Brain._`];
+      if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
+      lines.push("", escapeMrkdwn(proposal.text));
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
     case "Question": {
       const lines = [
         ...(item.preamble === undefined ? [] : [escapeMrkdwn(item.preamble)]),
@@ -144,6 +159,8 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
   switch (item.kind) {
     case "SpecGate":
+    case "Onboarding":
+    case "BrainChange":
       return {
         prompt: "Approve it, or reject it with a comment.",
         buttons: actions(button(APPROVE_ACTION, "Approve", "primary"), button(REJECT_ACTION, "Reject", "danger")),
@@ -185,7 +202,7 @@ function renderResolution({ outcome, from, comment }: InboxResolution, kind: Inb
     case "Approved":
       return `*Approved* ${via}.`;
     case "Rejected":
-      return `*Rejected* ${via}: ${escapeMrkdwn(comment ?? "")}`;
+      return comment ? `*Rejected* ${via}: ${escapeMrkdwn(comment)}` : `*Rejected* ${via}.`;
     case "Answered":
       return `*Answered* ${via}: ${escapeMrkdwn(comment ?? "")}`;
     case "Withdrawn":

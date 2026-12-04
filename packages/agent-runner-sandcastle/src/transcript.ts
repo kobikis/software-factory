@@ -20,6 +20,8 @@ const LIMIT_TEXT = /hit your (?:[\w-]+ )?limit/i;
  */
 export class Transcript {
   sessionId: string | undefined;
+  /** The plugins Claude Code loaded, by name, if its init line listed them. */
+  plugins: readonly string[] | undefined;
   /** The last `result` line's fields the runner needs. */
   result: { readonly text: string; readonly isError: boolean; readonly totals: SessionTotals } | undefined;
   #rateLimitRejected: { resetsAt?: string } | undefined;
@@ -35,8 +37,15 @@ export class Transcript {
     } catch {
       return;
     }
-    if (typeof message.session_id === "string" && message.type === "system" && message.subtype === "init") {
-      this.sessionId = message.session_id;
+    if (message.type === "system" && message.subtype === "init") {
+      if (typeof message.session_id === "string") this.sessionId = message.session_id;
+      if (Array.isArray(message.plugins)) {
+        this.plugins = (message.plugins as unknown[]).flatMap((plugin) =>
+          typeof plugin === "object" && plugin !== null && typeof (plugin as { name?: unknown }).name === "string"
+            ? [(plugin as { name: string }).name]
+            : [],
+        );
+      }
     }
     if (message.type === "assistant") this.#readAssistant(message);
     if (message.type === "rate_limit_event") this.#readRateLimit(message);

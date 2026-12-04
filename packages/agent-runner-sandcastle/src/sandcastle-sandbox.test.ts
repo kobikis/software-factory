@@ -48,6 +48,32 @@ describe("sandcastleSandbox", () => {
     expect(calls[0]!.resumeSession).toBeUndefined();
   });
 
+  it("cuts a new Run branch from the base branch it is given", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ branch: "factory/order-1/ticket-3", baseBranch: "factory/order-1/integration" }));
+
+    expect(calls[0]!.branchStrategy).toEqual({
+      type: "branch",
+      branch: "factory/order-1/ticket-3",
+      baseBranch: "factory/order-1/integration",
+    });
+  });
+
+  it("forbids the agent to push or merge, so no Run can reach main", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation());
+
+    const command = calls[0]!.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true });
+    const settings = JSON.parse(/'--settings' '([^']*)'/.exec(command.command)![1]!) as {
+      permissions: { deny: string[] };
+    };
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Bash(git push:*)", "Bash(gh pr merge:*)"]));
+  });
+
   it("builds a Claude Code command with the model, the reply protocol and the prompt on stdin", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
@@ -65,6 +91,17 @@ describe("sandcastleSandbox", () => {
     expect(command.command).toContain("--resume 'session-1'");
     expect(command.command).toContain("'--append-system-prompt' 'End with <questions>.'");
     expect(command.stdin).toBe("/mattpocock-skills:grill-with-docs Add dark mode");
+  });
+
+  it("gives Claude Code the Brain's MCP server, so the agent can search the Brain", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, brainMcpUrl: "http://host.docker.internal:3000/api/mcp" });
+
+    await sandbox.invoke(invocation());
+
+    const command = calls[0]!.agent.buildPrintCommand({ prompt: "x", dangerouslySkipPermissions: true });
+    const config = JSON.stringify({ mcpServers: { brain: { type: "http", url: "http://host.docker.internal:3000/api/mcp" } } });
+    expect(command.command).toContain(`'--mcp-config' '${config}'`);
   });
 
   it("forwards every stream event and returns the captured session and commits", async () => {

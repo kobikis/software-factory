@@ -397,6 +397,26 @@ button.danger {
   color: var(--muted);
 }
 
+.ticket-commits h3 {
+  margin: 12px 0 4px;
+  font-size: 0.95rem;
+}
+
+.commits {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.commits li {
+  overflow-wrap: anywhere;
+}
+
+.commits code {
+  color: var(--muted);
+  margin-right: 4px;
+}
+
 .brain-nav {
   display: flex;
   flex-wrap: wrap;

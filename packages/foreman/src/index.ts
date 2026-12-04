@@ -22,3 +22,7 @@ export {
   isInBrainFolder,
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
+export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
+export { closeDossier, isDossierClosed, parseBrainProposal } from "./brain-changes.ts";
+export { DEFAULT_SEARCH_LIMIT } from "./search.ts";
+export type { SearchHit, SearchOptions } from "./search.ts";
