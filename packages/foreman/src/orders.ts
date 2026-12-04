@@ -120,22 +120,41 @@ export interface ScenarioResult {
 
 /** Why an Order is on hold, and since when. */
 export interface OrderHold {
-  /** OrderCap: the Order's Cost reached its cap. */
-  readonly reason: "OrderCap";
+  /**
+   * OrderCap: the Order's Cost reached its cap, until the owner continues it.
+   * PlanLimit: Claude's plan hit its usage limit, until it resets. A cap
+   * outranks a plan limit, since only the owner can lift it.
+   */
+  readonly reason: "OrderCap" | "PlanLimit";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly since: string;
+  /** ISO-8601, when a plan-limit hold lifts on its own. */
+  readonly until?: string;
 }
 
 /**
  * Where a Ticket stands in its Order. Blocked: a blocker isn't done. Ready: on
  * the Frontier, waiting for a free Run. Running: its Implementer Run is working.
+ * InReview: its Implementer finished and its read-only Reviewers, one per
+ * Role, are judging the work; nothing has landed yet.
  * NeedsInfo: its Run asked the owner a Question and waits for the answer.
- * Retrying: its Run failed and the next attempt waits out a backoff.
- * Done: its Run finished and the Ticket is closed. Failed: every attempt
- * failed (or the tracker refused it), and it waits for the owner.
+ * Retrying: an attempt failed (a Run failed or stalled, its work didn't
+ * land, or its Reviewers still requested changes after the last review
+ * round) and the next attempt waits out a backoff.
+ * Done: its Reviewers passed, its work landed and the Ticket is closed.
+ * Failed: every attempt failed (or the tracker refused it), and it waits for the owner.
  * Stopped: its Run was stopped with the Order.
  */
-export type TicketProgress = "Blocked" | "Ready" | "Running" | "NeedsInfo" | "Retrying" | "Done" | "Failed" | "Stopped";
+export type TicketProgress =
+  | "Blocked"
+  | "Ready"
+  | "Running"
+  | "InReview"
+  | "NeedsInfo"
+  | "Retrying"
+  | "Done"
+  | "Failed"
+  | "Stopped";
 
 /** What every Surface sees of a Ticket: enough to draw the Order's Ticket graph. */
 export interface TicketView {
@@ -147,7 +166,10 @@ export interface TicketView {
   /** Ids of the Tickets that block this one. */
   readonly blockedBy: readonly string[];
   readonly state: TicketProgress;
-  /** The Ticket's latest Implementer Run (attempt), once it has been dispatched. */
+  /**
+   * The Ticket's latest Implementer Run, once it has been dispatched. Each
+   * attempt starts a new one, and so does each review round that requests changes.
+   */
   readonly runId?: string;
   /** Failed attempts in a row since the Ticket was cut or the owner last retried it. */
   readonly failures?: number;
@@ -205,6 +227,9 @@ export interface GrillingQuestion {
   readonly recommendedAnswer?: string;
 }
 
+/** What a Reviewer decided: the work can land, or the Implementer must address its findings first. */
+export type ReviewVerdict = "Passed" | "ChangesRequested";
+
 export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
 
 /** What every Surface sees of a Run. */
@@ -215,6 +240,10 @@ export interface RunView {
   /** The Role applied to the agent, e.g. "pm". */
   readonly role: string;
   readonly status: RunStatus;
+  /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective. */
+  readonly reviewer?: boolean;
+  /** A finished Reviewer Run's verdict. */
+  readonly verdict?: ReviewVerdict;
   /** The Run's tokens and cost estimate so far, once the agent has reported any. */
   readonly cost?: Cost;
   /** The branch a finished Run's commits landed on. */

@@ -14,7 +14,19 @@ export type ForemanCommand =
   | ResolveInboxItem
   | AnswerQuestion
   | SetOrderCap
-  | UpdateSettings;
+  | UpdateSettings
+  | StartAssistantTask;
+
+/** The owner gives the Assistant a Task, such as read-only research. */
+export interface StartAssistantTask {
+  readonly type: "StartAssistantTask";
+  /** The owner's request, in their words. */
+  readonly text: string;
+  /** The Surface the owner asked on. */
+  readonly from: Surface;
+  /** Set when the owner asked in Slack: the thread the answer goes to. */
+  readonly slackThread?: SlackThread;
+}
 
 /** The owner's reply to an agent's Question in the Inbox. It resumes the waiting Run in its same session. */
 export interface AnswerQuestion {
@@ -109,5 +121,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
       ? { readonly ok: true }
       : C extends ResolveInboxItem
         ? { readonly ok: true; readonly orderId?: string }
-        : { readonly ok: true; readonly orderId: string })
+        : C extends StartAssistantTask
+          ? { readonly ok: true; readonly taskId: string }
+          : { readonly ok: true; readonly orderId: string })
   | CommandRefusal;

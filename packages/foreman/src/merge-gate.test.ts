@@ -51,7 +51,7 @@ async function buildRunningTickets(context: Factory, orderId: string, files?: Re
     const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticket.id}`;
     const sha = await ports.repo.commit(REPO, branch, `Work on ${ticket.title}`, files ?? { [`src/ticket-${ticket.id}.ts`]: "done\n" }, order().integrationBranch);
     await ports.agentRunner.reportCost(ticket.runId!, cannedCost(0.5));
-    await ports.agentRunner.finish(ticket.runId!, `Built ${ticket.title}.`, { branch, commits: [sha] });
+    await ports.agentRunner.finishReviewed(ticket.runId!, `Built ${ticket.title}.`, { branch, commits: [sha] });
   }
 }
 

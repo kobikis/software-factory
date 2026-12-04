@@ -90,8 +90,8 @@ async function builtOrder(scenarios: readonly string[] = SCENARIOS) {
   await ports.agentRunner.finish("run-2", SPEC);
   await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
   await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TWO_TICKETS) + "\n```");
-  await ports.agentRunner.finish(order().tickets[0]!.runId!, "Added the tokens.");
-  await ports.agentRunner.finish(order().tickets[1]!.runId!, "Added the toggle.");
+  await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Added the tokens.");
+  await ports.agentRunner.finishReviewed(order().tickets[1]!.runId!, "Added the toggle.");
   const verifierRun = () => order().holdout!.rounds.at(-1)!.runId;
   return { ...context, verifierRun };
 }
@@ -119,6 +119,27 @@ describe("Verifying", () => {
       message: { text: "Verifying round 1: the Verifier checks 3 Holdout Scenarios." },
     });
     expect(events.some((event) => event.type === "RunStarted" && event.runId === run.runId)).toBe(true);
+  });
+
+  it("starts only once every Ticket's work has passed review and landed", async () => {
+    const { ports, foreman, order } = await grilledOrder(SCENARIOS);
+    await ports.agentRunner.finish("run-2", SPEC);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TWO_TICKETS) + "\n```");
+    await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Added the tokens.");
+
+    // The last Implementer finished, but its Reviewers haven't passed it yet.
+    const last = order().tickets[1]!;
+    await ports.agentRunner.finish(last.runId!, "Added the toggle.");
+    expect(order().tickets[1]!.state).toBe("InReview");
+    expect(order().phase).toBe("Building");
+    expect(ports.agentRunner.runs.some((run) => run.request.role === "verifier")).toBe(false);
+
+    await ports.agentRunner.passReviews(last.id);
+
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Done", "Done"]);
+    expect(order().phase).toBe("Verifying");
+    expect(ports.agentRunner.runs.at(-1)!.request.role).toBe("verifier");
   });
 
   it("doesn't start without Holdout Scenarios, and says so", async () => {
@@ -228,7 +249,7 @@ describe("the Verifier's verdict", () => {
     const { ports, order, verifierRun } = await builtOrder();
     await ports.agentRunner.finish(verifierRun(), verdict([H1_FAILED, PASSED("H2"), PASSED("H3")]));
 
-    await ports.agentRunner.finish(order().tickets.at(-1)!.runId!, "Saved the theme.");
+    await ports.agentRunner.finishReviewed(order().tickets.at(-1)!.runId!, "Saved the theme.");
 
     expect(order().phase).toBe("Verifying");
     expect(order().holdout!.rounds).toHaveLength(2);
@@ -255,7 +276,7 @@ describe("keeping Holdout Scenarios hidden", () => {
     const { ports, order } = context;
     const buildFixes = async () => {
       for (const ticket of order().tickets.filter((candidate) => candidate.state === "Running")) {
-        await ports.agentRunner.finish(ticket.runId!, "Fixed it.");
+        await ports.agentRunner.finishReviewed(ticket.runId!, "Fixed it.");
       }
     };
     // Two failed rounds, each quoting scenarios in its evidence and fixes, then a clean pass.
@@ -271,6 +292,8 @@ describe("keeping Holdout Scenarios hidden", () => {
     expect(verifierRuns).toHaveLength(3);
     const others = ports.agentRunner.runs.filter((run) => !verifierRuns.includes(run.runId));
     expect(others.filter((run) => run.request.ticketId !== undefined).length).toBeGreaterThan(2);
+    // Every Ticket's work was reviewed, so Reviewer Runs are among them.
+    expect(others.filter((run) => run.request.readOnly === true).length).toBeGreaterThan(2);
     for (const { request } of others) {
       expect(quotesAScenario(JSON.stringify(request))).toBe(false);
       expect(JSON.stringify(request)).not.toContain(order().holdout!.path);
@@ -297,7 +320,7 @@ describe("escalating Verifying", () => {
   /** Fails H1 in `rounds` Verifying rounds, building each round's fix Ticket in between. */
   async function failRounds(context: Awaited<ReturnType<typeof builtOrder>>, rounds: number) {
     for (let round = 1; round <= rounds; round++) {
-      if (round > 1) await context.ports.agentRunner.finish(context.order().tickets.at(-1)!.runId!, "Fixed it.");
+      if (round > 1) await context.ports.agentRunner.finishReviewed(context.order().tickets.at(-1)!.runId!, "Fixed it.");
       await context.ports.agentRunner.finish(context.verifierRun(), verdict([H1_FAILED, PASSED("H2"), PASSED("H3")]));
     }
   }
@@ -352,7 +375,7 @@ describe("escalating Verifying", () => {
     expect(order().phase).toBe("Building");
     expect(order().tickets.at(-1)).toMatchObject({ fixesVerifyingRound: 3, state: "Running" });
 
-    await ports.agentRunner.finish(order().tickets.at(-1)!.runId!, "Fixed it.");
+    await ports.agentRunner.finishReviewed(order().tickets.at(-1)!.runId!, "Fixed it.");
     await ports.agentRunner.finish(context.verifierRun(), verdict([H1_FAILED, PASSED("H2"), PASSED("H3")]));
     expect(order().phase).toBe("Building");
     expect(foreman.inbox()).toEqual([]);

@@ -10,10 +10,12 @@
   },
   "dependencies": {
     "@software-factory/agent-runner-sandcastle": "*",
+    "@software-factory/assistant": "*",
     "@software-factory/brain-git": "*",
     "@software-factory/brain-mcp": "*",
     "@software-factory/foreman": "*",
     "@software-factory/repo-git": "*",
+    "@software-factory/secret-store-keychain": "*",
     "@software-factory/slack": "*",
     "@software-factory/tracker-github": "*",
     "next": "16.5.0",

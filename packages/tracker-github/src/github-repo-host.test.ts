@@ -26,6 +26,15 @@ describe("GitHubRepoHost", () => {
     expect(await host.hasFiles(REPO, ["docs/agents/issue-tracker.md", ".sandcastle/Dockerfile"])).toBe(false);
   });
 
+  it("reads a file's text from the default branch, and nothing for a missing one", async () => {
+    const { github, host } = setup();
+    const recipe = "# Run Recipe\n\n## Required secrets\n\n- `DATABASE_URL`: Postgres — dev value from docker compose.\n".repeat(3);
+    github.addFile("docs/agents/run-recipe.md", recipe);
+
+    expect(await host.readFile(REPO, "docs/agents/run-recipe.md")).toBe(recipe);
+    expect(await host.readFile(REPO, "docs/agents/missing.md")).toBeUndefined();
+  });
+
   it("reports a GitHub failure rather than calling a file missing", async () => {
     const host = new GitHubRepoHost({
       gh: async () => ({ code: 4, stdout: "", stderr: "gh: To get started with GitHub CLI, please run:  gh auth login" }),

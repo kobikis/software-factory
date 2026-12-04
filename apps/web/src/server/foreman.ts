@@ -1,12 +1,16 @@
+import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/assistant";
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  defaultCodingHours,
   systemClock,
   type AgentRunner,
   type BrainStore,
   type Foreman,
   type Repo,
   type RepoHost,
+  type SecretStore,
+  type SettingsChange,
 } from "@software-factory/foreman";
 import {
   CannedGrillingAgentRunner,
@@ -14,7 +18,9 @@ import {
   InMemoryBrainStore,
   InMemoryRepo,
   InMemoryRepoHost,
+  InMemorySecretStore,
 } from "@software-factory/foreman/fakes";
+import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
   localClones,
   sandcastleAgentRunnerFromEnv,
@@ -26,8 +32,8 @@ import { settingsFromEnv } from "./settings-from-env";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
-// Every port except the clock, the agent runner, the repo, the repo host and
-// the Brain is still an in-memory fake. The agent runner is canned unless
+// Every port except the clock, the agent runner, the repo, the repo host, the
+// secret store (FACTORY_SECRET_STORE) and the Brain is still an in-memory fake. The agent runner is canned unless
 // FACTORY_AGENT_RUNNER=sandcastle selects the real one (Claude Code in Docker),
 // which comes with the real repo (git on the same host clones the Runs work in)
 // and the real repo host (GitHub, for Onboarding pull requests):
@@ -38,6 +44,9 @@ import { settingsFromEnv } from "./settings-from-env";
 // or in memory if that isn't set. With real agents, search reads each Target
 // Repo's glossary and ADRs from GitHub through gh; with canned agents there are none.
 // The Settings start from the env file; the owner edits them on the Settings screen.
+// The Assistant is always a separate process (ADR-0004), started on the first
+// Assistant Task, with its data in ASSISTANT_DATA_DIR: canned unless
+// ASSISTANT_RUNTIME=agent-sdk, and never inside the Brain or the Target Repo clones.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
@@ -73,16 +82,47 @@ function fakeRepoHost(repo: InMemoryRepo): RepoHost {
   return host;
 }
 
+function assistant(): ProcessAssistant {
+  return new ProcessAssistant({
+    dataDir: assistantDataDirFromEnv(process.env),
+    forbiddenDirs: [
+      sandcastleConfigFromEnv(process.env).reposDir,
+      ...(process.env.FACTORY_BRAIN_PATH?.trim() ? [process.env.FACTORY_BRAIN_PATH.trim()] : []),
+    ],
+    env: process.env,
+  });
+}
+
+/**
+ * Where Run Recipe secrets come from: the macOS Keychain with
+ * FACTORY_SECRET_STORE=keychain, otherwise an empty in-memory store, so Runs
+ * get no secrets (README "Secrets per Run").
+ */
+function secretStore(): SecretStore {
+  const choice = process.env.FACTORY_SECRET_STORE?.trim();
+  if (choice === "keychain") return new KeychainSecretStore();
+  if (choice) console.error(`Ignoring FACTORY_SECRET_STORE=${choice}: the only secret store is keychain.`);
+  return new InMemorySecretStore();
+}
+
+/** The env file's Settings, over Coding Hours of weekdays 09:00–19:00 in the host's time zone. */
+function startingSettings(): SettingsChange {
+  const fromEnv = settingsFromEnv(process.env);
+  return { ...fromEnv, codingHours: { ...defaultCodingHours(), ...fromEnv.codingHours } };
+}
+
 export function getForeman(): Foreman {
   holder.__softwareFactoryForeman ??= createForeman(
     {
       ...createFakePorts(),
       ...agentRunnerAndRepo(),
+      secretStore: secretStore(),
       ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
       brainStore: getBrainStore(),
       clock: systemClock,
+      assistant: assistant(),
     },
-    { settings: settingsFromEnv(process.env) },
+    { settings: startingSettings() },
   );
   return holder.__softwareFactoryForeman;
 }

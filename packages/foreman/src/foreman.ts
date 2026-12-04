@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
 import type {
   AbandonOrder,
@@ -9,6 +10,7 @@ import type {
   LinkSlackThread,
   ResolveInboxItem,
   SetOrderCap,
+  StartAssistantTask,
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
@@ -25,12 +27,14 @@ import {
   type InboxItem,
   type InboxResolution,
   type NewInboxItem,
+  type OwnerResolution,
   type QuestionItem,
 } from "./inbox.ts";
 import { integrationBranchOf, landTicketRun } from "./integration.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
 import { createOnboarding } from "./onboarding.ts";
+import { createPauses } from "./pauses.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import {
   ORDER_PHASES,
@@ -43,8 +47,9 @@ import {
   type Surface,
   type TicketView,
 } from "./orders.ts";
-import type { CommitSummary, ForemanPorts, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
+import type { CommitSummary, ForemanPorts, PlanLimit, RunEvent, RunRequest, Ticket } from "./ports/index.ts";
 import { answerComment, NEEDS_INFO, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
+import { createRunSecrets } from "./secrets.ts";
 import {
   failedAttempts,
   failedTicketTitle,
@@ -57,6 +62,8 @@ import {
   STALLED_REASON,
   withActivity,
 } from "./retries.ts";
+import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
+import { implementerPrompt } from "./roles.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
@@ -99,6 +106,17 @@ function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: S
     rejection.spec.body,
     "",
     "The grilling so far:",
+    transcript(order),
+  ].join("\n");
+}
+
+/** The prompt that carries on a grilling whose Run was cut off, e.g. by the plan's usage limit. */
+function resumedGrillingPrompt(order: OrderView): string {
+  if (order.conversation.length === 0) return grillingPrompt(order);
+  return [
+    grillingPrompt(order),
+    "",
+    "The grilling was cut off before it finished. Carry on from where it stopped; the grilling so far:",
     transcript(order),
   ].join("\n");
 }
@@ -149,18 +167,6 @@ function feedbackTicketingPrompt(order: OrderView, comment: string): string {
   ].join("\n");
 }
 
-/** The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds it. */
-function implementerPrompt(ticket: Ticket): string {
-  return [
-    skillPrompt("tdd", `Implement Ticket #${ticket.id}: ${ticket.title}`),
-    "",
-    ticket.body,
-    "",
-    "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
-    "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
-  ].join("\n");
-}
-
 /** The Order's conversation as plain text, oldest first. */
 function transcript(order: OrderView): string {
   return order.conversation
@@ -203,6 +209,8 @@ export interface Foreman {
   costs(): CostReport;
   /** The caps, the Run limit and the model per Role, as the owner last set them. */
   settings(): Settings;
+  /** The owner's Assistant Tasks, oldest first, with their answers. */
+  assistantTasks(): readonly AssistantTaskView[];
 }
 
 export interface ForemanOptions {
@@ -210,6 +218,8 @@ export interface ForemanOptions {
   readonly maxConcurrentRuns?: number;
   /** The Settings the Foreman starts with; the rest are DEFAULT_SETTINGS. The owner can change them later. */
   readonly settings?: SettingsChange;
+  /** How many times a Ticket's Reviewers may send its work back to the Implementer before the Ticket fails. Defaults to 3. */
+  readonly maxReviewRounds?: number;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -246,9 +256,24 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       failRun,
       abandon,
       reconcile,
+      newRunsWait: () => pauses.newRunsWait(),
+      settingsChanged: () => pauses.settingsChanged(),
     },
     initial.settings,
   );
+  /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
+  const pauses = createPauses({
+    now: () => ports.clock.now(),
+    setTimer: (delayMs, task) => ports.clock.setTimer(delayMs, () => serially(task)),
+    settings: () => budget.settings(),
+    orders: () => [...orders.values()],
+    save,
+    emit,
+    openInboxItem,
+    closeInboxItem,
+    inbox: () => [...inbox.values()],
+    resume: () => budget.releaseHeld(),
+  });
 
   /**
    * Commands and Run events change state one at a time, in arrival order, so
@@ -310,27 +335,36 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
   async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
+    // A phase Run other than the PM's (Onboarding's) builds, so it runs on the implementer model.
+    return launchRun(order, { role, prompt }, {}, role === "pm" ? "pm" : "implementer");
+  }
+
+  /**
+   * Starts a Run for the Order, on the model `modelRole` runs on and with the
+   * per-Run budget from Settings, and records it, with `view`'s fields, last
+   * on the Order. Undefined if it couldn't start. Callers decide whether the
+   * Order may start Runs (`budget.startWhenAllowed`, `budget.mayStartRuns`).
+   */
+  async function launchRun(
+    order: OrderView,
+    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
+    view: Partial<RunView>,
+    modelRole: ModelRole,
+  ): Promise<OrderView | undefined> {
     let runId: string;
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        {
-          role,
-          prompt,
-          orderId: order.id,
-          targetRepo: order.targetRepo,
-          // A phase Run other than the PM's (Onboarding's) builds, so it runs on the implementer model.
-          ...budget.runLimits(role === "pm" ? "pm" : "implementer"),
-        },
+        { ...request, orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
       // Retry policy comes with the reconcile loop.
-      console.error(`Foreman could not start a ${role} Run`, error);
+      console.error(`Foreman could not start a ${request.role} Run`, error);
       return undefined;
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { id: runId, role, status: "Running" }] });
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running" }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -392,14 +426,52 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
   }
 
-  async function closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution> {
+  async function closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }> {
     const at = now();
     inbox.delete(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
-    const resolution: InboxResolution = { ...fields, at };
+    const resolution = { ...fields, at };
     await emit({ type: "InboxItemResolved", at, item: { ...item, resolution }, ...(order && { order }) });
     return resolution;
   }
+
+  const assistantTasks = createAssistantTasks({
+    assistant: ports.assistant,
+    now,
+    emit,
+    serially,
+    onCost: (task, before) => budget.onAssistantCost(task, before),
+  });
+
+  const reviews = createReviews({
+    tracker: ports.tracker,
+    maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
+    order: (id) => orders.get(id)!,
+    save,
+    now,
+    emit,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    async startRun(order, request, view) {
+      // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
+      // Ticket's current attempt.
+      const attempt = request.ticketId === undefined ? undefined : attemptOf(order, request.ticketId);
+      // Another Implementer pass gets the dev secrets like the first; a read-only Reviewer gets none.
+      const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
+      const started = await launchRun(
+        orders.get(order.id)!,
+        { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
+        { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
+        request.readOnly === true ? "reviewer" : "implementer",
+      );
+      if (!started) return undefined;
+      const runId = started.runs.at(-1)!.id;
+      await emit({ type: "RunStarted", at: now(), order: started, runId });
+      return runId;
+    },
+    changeTicket,
+    failRun,
+    land: landTicket,
+  });
 
   const onboarding = createOnboarding({
     ports,
@@ -417,6 +489,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startGrilling: (order) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order))),
   });
 
+  const runSecrets = createRunSecrets({
+    ports,
+    order: (id) => orders.get(id),
+    save,
+    post,
+    openInboxItem,
+    closeInboxItem,
+    failRun,
+  });
+
   /**
    * Starts the Order's Dossier in the Brain with the verbatim grilling
    * transcript and the approved spec's link, and lists it on the Target Repo's
@@ -424,7 +506,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * (ADR-0003). If the Brain can't be written the Order still moves on, and the
    * owner is told.
    */
-  async function writeDossier(order: OrderView, spec: SpecView, approval: InboxResolution): Promise<void> {
+  async function writeDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): Promise<void> {
     const dossier = startDossier(order, spec, approval);
     try {
       const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
@@ -507,29 +589,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
   }
 
-  /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's. */
+  /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
   async function startOrderRun(
     order: OrderView,
     request: Pick<RunRequest, "prompt" | "baseBranch"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
-    let runId: string;
-    try {
-      ({ runId } = await ports.agentRunner.startRun(
-        {
-          ...request,
-          orderId: order.id,
-          targetRepo: order.targetRepo,
-          ...budget.runLimits(request.role),
-        },
-        (event) => serially(() => onRunEvent(event)),
-      ));
-    } catch (error) {
-      console.error(`Foreman could not start a ${request.role} Run`, error);
-      return undefined;
-    }
-    runOrders.set(runId, order.id);
-    const current = orders.get(order.id)!;
-    const started = save({ ...current, runs: [...current.runs, { id: runId, role: request.role, status: "Running" }] });
+    // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
+    const secrets = request.role === "verifier" ? await runSecrets.devValues(order) : {};
+    const started = await launchRun(
+      orders.get(order.id)!,
+      { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
+      {},
+      request.role,
+    );
+    if (!started) return undefined;
+    const runId = started.runs.at(-1)!.id;
     await emit({ type: "RunStarted", at: now(), order: started, runId });
     return runId;
   }
@@ -566,6 +640,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       case "RunFinished": {
         const summary = event.summary?.trim() ?? "";
+        if (run.ticketId !== undefined && run.reviewer) {
+          await reviews.reviewerFinished(order, run, event, summary);
+          return;
+        }
         if (run.ticketId !== undefined) {
           await finishTicketRun(order, run.id, run.ticketId, event, summary);
           return;
@@ -605,8 +683,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         if (pmSteps.get(run.id) === "grilling") await budget.startWhenAllowed(finished, () => startSpec(finished));
         return;
       }
+      case "RunRequestedCredentials":
+        await runSecrets.requested(order, run, event);
+        return;
       case "RunFailed":
-        await failRun(run.id, event.reason);
+        if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
+        else await failRun(run.id, event.reason);
         return;
       case "RunCostUpdated":
         watchdog.touch(run.id);
@@ -625,6 +707,42 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
   }
 
+  /**
+   * A Run hit the plan's usage limit. That isn't the Run's fault, so it isn't
+   * a failed attempt: the Orders pause until the reset, and then the Run's
+   * work starts again. A Ticket's attempt (Implementer or Reviewer) starts
+   * over from Ready, for the reconcile loop; a PM, Onboarding or Verifying
+   * step starts afresh.
+   */
+  async function pauseAtPlanLimit(order: OrderView, run: RunView, reason: string, limit: PlanLimit): Promise<void> {
+    const failed = save(withRun({ ...order, awaitingAnswer: false }, run.id, { status: "Failed", failure: reason }));
+    await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
+    await post(failed, {
+      author: "Factory",
+      text: `The ${run.role.toUpperCase()} Run stopped at Claude's plan limit (${reason}). Its work starts again after the reset.`,
+    });
+    await pauses.planLimitHit(limit);
+    const current = orders.get(order.id)!;
+    if (run.ticketId !== undefined) {
+      await endReview(order.id, run.ticketId);
+      await changeTicket(orders.get(order.id)!, run.ticketId, { state: "Ready" });
+      await reconcile();
+    } else if (holdout.verifies(current, run.id)) {
+      holdout.dropRound(order.id, run.id);
+      await budget.startWhenAllowed(orders.get(order.id)!, () => holdout.startRound(order.id));
+    } else if (onboarding.owns(run.id)) {
+      await onboarding.restart(current);
+    } else {
+      const step = pmSteps.get(run.id);
+      if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(order.id)!, resumedGrillingPrompt(current)));
+      if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(order.id)!));
+      if (step === "tickets" && current.spec) {
+        const spec = current.spec;
+        await budget.startWhenAllowed(current, () => startTicketing(orders.get(order.id)!, spec));
+      }
+    }
+  }
+
   /** A working Run said nothing for too long: it is stopped and fails, which counts as a failed attempt. */
   async function stallRun(runId: string): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
@@ -638,8 +756,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * A Ticket Run finished: its branch lands on the Order's Integration Branch,
-   * and then its Ticket is done. If the branch can't land, the Run fails instead.
+   * A Ticket's Implementer Run finished: its Reviewers judge the work before
+   * anything lands (see reviews.ts).
    */
   async function finishTicketRun(
     order: OrderView,
@@ -648,29 +766,50 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     event: Extract<RunEvent, { type: "RunFinished" }>,
     summary: string,
   ): Promise<void> {
-    const work = {
-      ...(event.branch !== undefined && { branch: event.branch }),
-      ...(event.commits !== undefined && { commits: [...event.commits] }),
-    };
+    const finished = save(
+      withRun(order, runId, {
+        status: "Finished",
+        ...(event.branch !== undefined && { branch: event.branch }),
+        ...(event.commits !== undefined && { commits: [...event.commits] }),
+      }),
+    );
+    await emit({ type: "RunFinished", at: now(), order: finished, runId });
+    await reviews.implementerFinished(finished, runId, ticketId, event.branch, summary);
+  }
+
+  /**
+   * The Ticket's Reviewers passed: its branch lands on the Order's Integration
+   * Branch, and then the Ticket is done. If the branch can't land, its
+   * Implementer Run fails instead.
+   */
+  async function landTicket(
+    order: OrderView,
+    ticketId: string,
+    implementerRunId: string,
+    branch: string | undefined,
+    summary: string,
+  ): Promise<void> {
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    const landing = await landTicketRun(ports.repo, order, ticket, event.branch);
+    const landing = await landTicketRun(ports.repo, order, ticket, branch);
     if (!landing.landed) {
-      save(withRun(orders.get(order.id)!, runId, work));
-      await failRun(runId, landing.reason);
+      await failRun(implementerRunId, landing.reason);
       return;
     }
-    const finished = save(withRun(orders.get(order.id)!, runId, { status: "Finished", ...work }));
-    await emit({ type: "RunFinished", at: now(), order: finished, runId });
-    await completeTicket(finished, ticketId, summary, landing.commits);
+    await completeTicket(orders.get(order.id)!, ticketId, summary, landing.commits);
   }
 
   /**
    * Marks a Run failed and tells the owner in the Order's conversation. A
-   * failed Ticket Run (including one whose branch couldn't land) is retried
-   * after a backoff, up to MAX_ATTEMPTS attempts; then the Ticket fails, is
-   * labelled ready-for-human and goes to the Inbox.
+   * failed Ticket Run fails its attempt at the Ticket, and so does work that
+   * couldn't land or that its Reviewers still reject after the last review
+   * round (their Implementer Run fails): the attempt's review ends, its
+   * Reviewers stop, and the Ticket is retried after a backoff, up to
+   * MAX_ATTEMPTS attempts; then the Ticket fails, is labelled
+   * ready-for-human and goes to the Inbox. `retry: false` hands a failed
+   * Ticket straight to the owner, for a failure a retry can't fix, such as the
+   * owner denying the Run real credentials.
    */
-  async function failRun(runId: string, reason: string): Promise<void> {
+  async function failRun(runId: string, reason: string, options: { readonly retry?: boolean } = {}): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
     const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason }));
@@ -681,18 +820,42 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
       return;
     }
+    await endReview(order.id, ticket.id);
     const failures = (ticket.failures ?? 0) + 1;
-    if (failures < MAX_ATTEMPTS) {
+    if (options.retry === false) {
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} isn't retried, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text });
+      await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
+    } else if (failures < MAX_ATTEMPTS) {
       const backoff = retryBackoffMs(failures);
-      const posted = await post(failed, { author: "Factory", text: failureMessage(run, reason, ticket, backoff) });
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket, backoff) });
       const retryAt = new Date(ports.clock.now().getTime() + backoff).toISOString();
       await changeTicket(posted, ticket.id, { state: "Retrying", failures, retryAt });
       ports.clock.setTimer(backoff, () => serially(() => retryTicket(order.id, ticket.id)));
     } else {
-      const posted = await post(failed, { author: "Factory", text: failureMessage(run, reason, ticket) });
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket) });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
     }
     await reconcile();
+  }
+
+  /** The Ticket's attempt failed: its review, if any, is over, and Reviewers still working on it stop. */
+  async function endReview(orderId: string, ticketId: string): Promise<void> {
+    reviews.forget(orderId, ticketId);
+    const working = orders
+      .get(orderId)!
+      .runs.filter((run) => run.ticketId === ticketId && run.reviewer === true && run.status === "Running")
+      .map((run) => run.id);
+    if (working.length === 0) return;
+    for (const runId of working) {
+      try {
+        await ports.agentRunner.stopRun(runId);
+      } catch (error) {
+        console.error(`Foreman could not stop the Reviewer Run ${runId}`, error);
+      }
+    }
+    const current = orders.get(orderId)!;
+    save({ ...current, runs: current.runs.map((run) => (working.includes(run.id) ? { ...run, status: "Stopped" } : run)) });
   }
 
   /** A Retrying Ticket's backoff is over: it is Ready again, for the reconcile loop to dispatch its next attempt. */
@@ -805,7 +968,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return changed;
   }
 
-  /** A Ticket's Implementer Run finished: the Ticket is done, which may free its dependents and the Order. */
+  /** A Ticket's reviewed work landed: the Ticket is done, which may free its dependents and the Order. */
   async function completeTicket(
     order: OrderView,
     ticketId: string,
@@ -897,34 +1060,34 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const baseBranch = await ensureIntegrationBranch(order);
     if (baseBranch === undefined) return false;
     const role = ticket.roles[0] ?? "implementer";
-    let runId: string;
-    try {
-      ({ runId } = await ports.agentRunner.startRun(
-        {
-          role,
-          prompt: implementerPrompt(published),
-          orderId: order.id,
-          ticketId: ticket.id,
-          targetRepo: order.targetRepo,
-          baseBranch,
-          ...budget.runLimits("implementer"),
-        },
-        (event) => serially(() => onRunEvent(event)),
-      ));
-    } catch (error) {
-      console.error(`Foreman could not start a Run for Ticket ${ticket.id}`, error);
-      return true;
-    }
-    runOrders.set(runId, order.id);
-    const current = orders.get(order.id)!;
-    const attempt = current.runs.filter((run) => run.ticketId === ticket.id).length + 1;
-    const started = save({
-      ...current,
-      runs: [...current.runs, { id: runId, role, ticketId: ticket.id, status: "Running", attempt }],
-    });
+    const secrets = await runSecrets.devValues(order);
+    const attempt = attemptOf(orders.get(order.id)!, ticket.id) + 1;
+    const started = await launchRun(
+      orders.get(order.id)!,
+      {
+        role,
+        prompt: implementerPrompt(published, ticket.roles),
+        ticketId: ticket.id,
+        baseBranch,
+        ...(Object.keys(secrets).length > 0 && { secrets }),
+      },
+      { ticketId: ticket.id, attempt },
+      "implementer",
+    );
+    if (!started) return true;
+    const runId = started.runs.at(-1)!.id;
     await emit({ type: "RunStarted", at: now(), order: started, runId });
     await changeTicket(started, ticket.id, { state: "Running", runId });
     return true;
+  }
+
+  /**
+   * The Ticket's latest attempt, 0 before its first. An attempt is a fresh
+   * Implementer Run with every Reviewer Run and later Implementer pass of its
+   * review rounds; they all carry its number.
+   */
+  function attemptOf(order: OrderView, ticketId: string): number {
+    return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
   }
 
   /** The Order's Integration Branch, created before its first Ticket Run. Undefined if it can't be created. */
@@ -1042,7 +1205,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       awaitingAnswer: false,
       runs: order.runs.map((run) => (active.includes(run) ? { ...run, status: "Stopped" } : run)),
       tickets: order.tickets.map((ticket) =>
-        ticket.state === "Running" || ticket.state === "NeedsInfo" || ticket.state === "Retrying"
+        ticket.state === "Running" || ticket.state === "InReview" || ticket.state === "NeedsInfo" || ticket.state === "Retrying"
           ? { ...ticket, state: "Stopped" }
           : ticket,
       ),
@@ -1075,6 +1238,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (command.decision === "reject" && comment === "" && rejectionNeedsComment(item.kind)) {
       return { ok: false, error: "Rejecting needs a comment saying what to change." };
     }
+    if (item.kind === "PlanLimit") {
+      await pauses.resolve(item, command.decision, command.from);
+      return { ok: true };
+    }
     if (item.kind === "OrderCap" || item.kind === "MonthlyCeiling") {
       await budget.resolve(item, command.decision, command.from);
       return { ok: true, ...(item.orderId !== undefined && { orderId: item.orderId }) };
@@ -1082,6 +1249,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const order = orders.get(item.orderId)!;
     if (item.kind === "Onboarding") {
       const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
+    }
+    if (item.kind === "CredentialRequest") {
+      const { error } = await runSecrets.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
       return error === undefined ? { ok: true, orderId: order.id } : { ok: false, error };
     }
 
@@ -1240,6 +1411,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
               if (result.ok) await repoQueue.releaseAll();
               return result;
             });
+          case "StartAssistantTask":
+            return assistantTasks.start(command as StartAssistantTask);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -1271,6 +1444,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     settings() {
       return budget.settings();
+    },
+    assistantTasks() {
+      return assistantTasks.tasks();
     },
   };
 }

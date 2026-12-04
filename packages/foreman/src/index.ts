@@ -1,9 +1,12 @@
 export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, READY_FOR_AGENT } from "./foreman.ts";
 export type { Foreman, ForemanOptions, Unsubscribe } from "./foreman.ts";
+export type * from "./assistant-tasks.ts";
 export type * from "./commands.ts";
 export type * from "./costs.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export type * from "./settings.ts";
+export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./coding-hours.ts";
+export type * from "./coding-hours.ts";
 export type * from "./events.ts";
 export type * from "./inbox.ts";
 export { INBOX_DECISION_LABELS, MERGE_GATE_RETURNS, rejectionNeedsComment } from "./inbox.ts";
@@ -28,6 +31,11 @@ export {
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
+export { requiredSecrets } from "./run-recipe.ts";
+export { CREDENTIALS_ROLE } from "./secrets.ts";
 export { closeDossier, isDossierClosed, parseBrainProposal } from "./brain-changes.ts";
 export { DEFAULT_SEARCH_LIMIT } from "./search.ts";
 export type { SearchHit, SearchOptions } from "./search.ts";
+export { IMPLEMENTER_SKILL, REVIEWER_SKILL, ROLE_PACKS, skillPackOf } from "./roles.ts";
+export type { RolePack } from "./roles.ts";
+export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";

@@ -51,13 +51,27 @@ export class GitHubRepoHost implements RepoHost {
   async hasFiles(targetRepo: string, paths: readonly string[]): Promise<boolean> {
     const repo = checkRepo(targetRepo);
     for (const path of paths) {
-      const contents = `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}`;
+      const contents = contentsPath(repo, path);
       const result = await this.#gh(["api", contents]);
       if (result.code === 0) continue;
       if (/HTTP 404/.test(result.stderr)) return false;
       throw new GhError(["api", contents], result);
     }
     return true;
+  }
+
+  async readFile(targetRepo: string, path: string): Promise<string | undefined> {
+    const args = ["api", contentsPath(checkRepo(targetRepo), path)];
+    const result = await this.#gh(args);
+    if (result.code !== 0) {
+      if (/HTTP 404/.test(result.stderr)) return undefined;
+      throw new GhError(args, result);
+    }
+    const file = JSON.parse(result.stdout) as { type?: string; encoding?: string; content?: string };
+    if (file.type !== "file" || file.encoding !== "base64" || file.content === undefined) {
+      throw new Error(`${path} in ${targetRepo} is not a file GitHub returned the content of`);
+    }
+    return Buffer.from(file.content, "base64").toString("utf8");
   }
 
   async proposeBranch(input: ProposedBranch): Promise<RepoPullRequest> {
@@ -149,6 +163,11 @@ function checkState(entry: RollupEntry): CheckState {
 function checkRepo(targetRepo: string): string {
   if (!REPO.test(targetRepo)) throw new Error(`Not an owner/name repo: ${targetRepo}`);
   return targetRepo;
+}
+
+/** The REST path of a file on the repo's default branch. */
+function contentsPath(repo: string, path: string): string {
+  return `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 function prNumber(number: string): string {

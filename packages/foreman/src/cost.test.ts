@@ -219,14 +219,17 @@ describe("the Order cap", () => {
     expect(foreman.status().inboxCount).toBe(1);
   });
 
-  it("lets working Runs finish but starts no new Runs while paused", async () => {
+  it("lets working Runs finish but starts no new Runs, Reviewers included, while paused", async () => {
     const { ports, order } = await building({ settings: ROOMY });
     await ports.agentRunner.reportCost("run-4", usd(25));
 
     await ports.agentRunner.finish("run-4", "Added the tokens.");
 
-    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Done", "Ready"]);
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["InReview", "Blocked"]);
     expect(ports.agentRunner.runs).toHaveLength(4);
+    expect(order().conversation.at(-1)?.text).toBe(
+      "The Order is on hold at its $20.00 cap, so its next Run waits until you continue it.",
+    );
   });
 
   it("holds the Order's next PM Run too", async () => {
@@ -255,6 +258,13 @@ describe("the Order cap", () => {
     const item = foreman.inbox()[0]!;
 
     const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "slack" });
+    // The held Reviewer starts on the reviewer model, with the per-Run budget.
+    expect(ports.agentRunner.runs.at(-1)!.request).toMatchObject({
+      readOnly: true,
+      model: foreman.settings().models.reviewer,
+      budgetUsd: foreman.settings().runBudgetUsd,
+    });
+    await ports.agentRunner.passReviews();
 
     expect(result.ok).toBe(true);
     expect(order().hold).toBeUndefined();
@@ -285,6 +295,7 @@ describe("the Order cap", () => {
     await ports.agentRunner.finish("run-4");
 
     await foreman.execute({ type: "SetOrderCap", orderId: order().id, capUsd: 50, from: "ui" });
+    await ports.agentRunner.passReviews();
 
     expect(order().hold).toBeUndefined();
     expect(foreman.inbox()).toEqual([]);
@@ -344,7 +355,7 @@ describe("the monthly ceiling", () => {
     await ports.agentRunner.finish("run-4");
     const second = await startOrder("Another request");
 
-    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Done", "Ready"]);
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["InReview", "Blocked"]);
     expect(ports.agentRunner.runs).toHaveLength(4);
     expect(second.order()).toMatchObject({ phase: "Intake", runs: [] });
     expect(second.order().conversation.at(-1)?.text).toBe(
@@ -360,6 +371,7 @@ describe("the monthly ceiling", () => {
     const second = await startOrder("Another request");
 
     await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.passReviews();
 
     expect(foreman.costs().newRunsPaused).toBe(false);
     expect(order().tickets.map((ticket) => ticket.state)).toEqual(["Done", "Running"]);
@@ -375,7 +387,7 @@ describe("the monthly ceiling", () => {
 
     expect(foreman.inbox()).toEqual([]);
     expect(foreman.costs().newRunsPaused).toBe(true);
-    expect(order().tickets[1]?.state).toBe("Ready");
+    expect(order().tickets.map((ticket) => ticket.state)).toEqual(["InReview", "Blocked"]);
 
     ports.clock.set(new Date("2027-01-01T00:00:00Z"));
     expect(foreman.costs().newRunsPaused).toBe(false);
@@ -387,6 +399,7 @@ describe("the monthly ceiling", () => {
     await ports.agentRunner.finish("run-4");
 
     await foreman.execute({ type: "UpdateSettings", settings: { monthlyCeilingUsd: 50 }, from: "ui" });
+    await ports.agentRunner.passReviews();
 
     expect(foreman.costs().newRunsPaused).toBe(false);
     expect(foreman.inbox()).toEqual([]);
@@ -420,6 +433,7 @@ describe("Settings", () => {
         reviewer: "claude-sonnet-5-5",
         verifier: "claude-opus-5-5",
       },
+      codingHours: { days: [], start: "09:00", end: "19:00", timeZone: "UTC" },
     });
   });
 

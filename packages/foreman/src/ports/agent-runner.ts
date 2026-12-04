@@ -9,8 +9,12 @@
  */
 export interface AgentRunner {
   startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle>;
-  /** Continues a Run that is waiting on the owner, in its same agent session, with the owner's reply. */
-  resumeRun(runId: string, reply: string): Promise<void>;
+  /**
+   * Continues a Run that is waiting on the owner, in its same agent session,
+   * with the owner's reply. `turn.secrets` join the Run's environment for that
+   * one resumed turn only; the runner keeps nothing of them afterwards.
+   */
+  resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void>;
   /** Stops a Run, working or waiting. A stopped Run reports nothing more. */
   stopRun(runId: string): Promise<void>;
 }
@@ -36,6 +40,25 @@ export interface RunRequest {
    * stop the agent there itself, since Cost is often only reported per turn.
    */
   readonly budgetUsd?: number;
+  /**
+   * A read-only Run, such as a Reviewer's, may read the Target Repo but not
+   * change it: the runner forbids editing and committing, and fails the Run
+   * if it commits anyway.
+   */
+  readonly readOnly?: boolean;
+  /**
+   * Environment variables for this Run's agent process only, by name: the dev
+   * and test values of the Run Recipe's Required secrets. A runner passes them
+   * to the sandbox at run time and never logs, persists or bakes them into an
+   * image (ADR-0007).
+   */
+  readonly secrets?: Readonly<Record<string, string>>;
+}
+
+/** What a resumed turn gets besides the owner's reply. */
+export interface ResumedTurn {
+  /** Production credentials the owner approved, by name, for this turn's environment only (ADR-0007). */
+  readonly secrets?: Readonly<Record<string, string>>;
 }
 
 export interface RunHandle {
@@ -81,6 +104,19 @@ export type RunEvent =
       readonly questions: readonly AgentQuestion[];
       /** What the agent says before its questions. */
       readonly preamble?: string;
+    }
+  | {
+      /**
+       * A devops Run needs real (production) credentials and waits, like a
+       * Run that asked, until the owner approves or denies them. Only the
+       * secrets' names travel; the runner never sees a value it wasn't given.
+       */
+      readonly type: "RunRequestedCredentials";
+      readonly runId: string;
+      /** Names of the Run Recipe's Required secrets it needs. */
+      readonly secrets: readonly string[];
+      /** Why it needs them, in the agent's words. */
+      readonly reason: string;
     }
   | {
       readonly type: "RunFinished";

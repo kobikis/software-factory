@@ -1,4 +1,5 @@
 import {
+  type AssistantTaskView,
   INBOX_DECISION_LABELS,
   rejectionNeedsComment,
   type ConversationMessage,
@@ -55,6 +56,19 @@ export function renderAnswerRefusal(error: string): string {
 
 export function renderAbandonRefusal(error: string): string {
   return `Couldn't abandon: ${escapeMrkdwn(error)}`;
+}
+
+export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
+
+export function renderAssistantRefusal(error: string): string {
+  return `Couldn't ask the Assistant: ${escapeMrkdwn(error)}\nMention me with \`ask\` and what you want to know.`;
+}
+
+/** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
+export function renderAssistantTaskEnded(task: AssistantTaskView): string {
+  if (task.status === "Failed") return `The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`;
+  const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
+  return task.cost ? `${answer}\n_Cost: $${task.cost.estimatedUsd.toFixed(2)}_` : answer;
 }
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";
@@ -129,8 +143,10 @@ function inboxHeadline(item: InboxItem): string {
     case "Onboarding":
     case "OrderCap":
     case "MonthlyCeiling":
+    case "CredentialRequest":
     case "FailedTicket":
     case "MergeGate":
+    case "PlanLimit":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -156,6 +172,8 @@ function inboxDetail(item: InboxItem): string {
       return `Spent ${dollars(item.spentUsd)} of its ${dollars(item.capUsd)} cap. Continue raises the cap; Stop abandons the Order.`;
     case "MonthlyCeiling":
       return `Spent ${dollars(item.spentUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
+    case "PlanLimit":
+      return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at once; Keep waiting leaves them until then.`;
     case "Question": {
       const lines = [
         ...(item.preamble === undefined ? [] : [escapeMrkdwn(item.preamble)]),
@@ -168,6 +186,11 @@ function inboxDetail(item: InboxItem): string {
     }
     case "VerifyingEscalation":
       return `${item.passed} of ${item.scenarioCount} Holdout Scenarios passed in the last round. The last round's fix Tickets are filed but not built.`;
+    case "CredentialRequest": {
+      const names = item.secrets.map((name) => `\`${escapeMrkdwn(name)}\``).join(", ");
+      const lead = `The Run asks for the production values of ${names} from ${escapeMrkdwn(item.targetRepo)}'s secret store. Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.`;
+      return truncate(`${lead}\n\n*Why:* ${escapeMrkdwn(item.reason)}`, SECTION_LIMIT);
+    }
     case "FailedTicket": {
       const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);
       return truncate(lines.join("\n"), SECTION_LIMIT);
@@ -246,12 +269,14 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   OrderCap: { Approved: "Continued", Rejected: "Stopped" },
   MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
   VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
+  CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
+  PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
   MergeGate: { Approved: "Merged", Rejected: "Rejected" },
 };
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {
-  const via = `via ${SURFACE_LABELS[from]}`;
+  const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;
   switch (outcome) {
     case "Approved":
       return `*${kind === "Question" ? "Approved" : OUTCOME_WORDS[kind].Approved}* ${via}.`;

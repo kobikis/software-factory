@@ -48,7 +48,7 @@ async function escalated() {
   await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TICKETS) + "\n```");
   const order = () => foreman.orders()[0]!;
   for (let round = 1; round <= 3; round++) {
-    await ports.agentRunner.finish(order().tickets.at(-1)!.runId!, "Built it.");
+    await ports.agentRunner.finishReviewed(order().tickets.at(-1)!.runId!, "Built it.");
     await ports.agentRunner.finish(order().holdout!.rounds.at(-1)!.runId, FAILED_VERDICT);
   }
   const item = foreman.inbox()[0]!;

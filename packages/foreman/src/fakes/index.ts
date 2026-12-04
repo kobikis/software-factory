@@ -1,5 +1,8 @@
 import type {
   AgentRunner,
+  AssistantPort,
+  AssistantReport,
+  AssistantTaskRequest,
   BrainChange,
   BrainProposal,
   BrainStore,
@@ -21,10 +24,13 @@ import type {
   Repo,
   RepoHost,
   RepoPullRequest,
+  ResumedTurn,
   RunActivity,
   RunEvent,
   RunHandle,
   RunRequest,
+  SecretRef,
+  SecretStore,
   Ticket,
   TicketComment,
   TicketFilter,
@@ -33,6 +39,7 @@ import type {
 } from "../ports/index.ts";
 import type { ForemanEvent } from "../events.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
+import { PASS_VERDICT } from "../reviews.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
 /**
@@ -365,6 +372,8 @@ export interface FakePullRequest extends RepoPullRequest {
  */
 export class InMemoryRepoHost implements RepoHost {
   readonly #files = new Map<string, Set<string>>();
+  /** File contents by repo, then path. A file listed by `setFiles` alone reads as empty. */
+  readonly #contents = new Map<string, Map<string, string>>();
   readonly #unmergeable = new Map<string, string>();
   readonly #checks = new Map<string, readonly Check[]>();
   readonly #ci = new Map<string, readonly Check[]>();
@@ -383,6 +392,18 @@ export class InMemoryRepoHost implements RepoHost {
   /** Sets the files on the repo's default branch. */
   setFiles(targetRepo: string, paths: readonly string[]): void {
     this.#files.set(targetRepo, new Set(paths));
+    this.#contents.delete(targetRepo);
+  }
+  /** Puts a file with `content` on the repo's default branch, keeping its other files. */
+  writeFile(targetRepo: string, path: string, content: string): void {
+    const files = this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES));
+    this.#files.set(targetRepo, files.add(path));
+    const contents = this.#contents.get(targetRepo) ?? new Map<string, string>();
+    this.#contents.set(targetRepo, contents.set(path, content));
+  }
+  async readFile(targetRepo: string, path: string): Promise<string | undefined> {
+    if (!(await this.hasFiles(targetRepo, [path]))) return undefined;
+    return this.#contents.get(targetRepo)?.get(path) ?? "";
   }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
@@ -473,6 +494,28 @@ export class InMemoryRepoDocs implements RepoDocs {
 }
 
 export type FakeRunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped";
+/**
+ * The host secret store in memory. It starts empty; tests put values in with
+ * `set`. It records which secrets were read (never their values), so a test
+ * can tell when a production credential was taken out of it.
+ */
+export class InMemorySecretStore implements SecretStore {
+  readonly #values = new Map<string, string>();
+  readonly reads: SecretRef[] = [];
+
+  set(ref: SecretRef, value: string): void {
+    this.#values.set(secretKey(ref), value);
+  }
+  async read(ref: SecretRef): Promise<string | undefined> {
+    this.reads.push({ targetRepo: ref.targetRepo, name: ref.name, tier: ref.tier });
+    return this.#values.get(secretKey(ref));
+  }
+}
+
+function secretKey({ targetRepo, name, tier }: SecretRef): string {
+  return JSON.stringify([targetRepo, tier, name]);
+}
+
 
 /**
  * Records every Run it is asked to start, resume or stop; a test then scripts
@@ -485,6 +528,8 @@ export class ScriptedAgentRunner implements AgentRunner {
   readonly runs: { readonly runId: string; readonly request: RunRequest }[] = [];
   /** Every reply a Run was resumed with, in order. */
   readonly replies: { readonly runId: string; readonly reply: string }[] = [];
+  /** Every set of secrets a resumed turn was given, in order. */
+  readonly turnSecrets: { readonly runId: string; readonly secrets: Readonly<Record<string, string>> }[] = [];
   readonly #runs = new Map<string, { state: FakeRunState; onEvent: (event: RunEvent) => Promise<void> }>();
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
@@ -493,11 +538,12 @@ export class ScriptedAgentRunner implements AgentRunner {
     this.#runs.set(runId, { state: "Running", onEvent });
     return { runId };
   }
-  async resumeRun(runId: string, reply: string): Promise<void> {
+  async resumeRun(runId: string, reply: string, turn: ResumedTurn = {}): Promise<void> {
     const run = this.#require(runId);
     if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
     run.state = "Running";
     this.replies.push({ runId, reply });
+    if (turn.secrets !== undefined) this.turnSecrets.push({ runId, secrets: { ...turn.secrets } });
   }
   async stopRun(runId: string): Promise<void> {
     const run = this.#require(runId);
@@ -510,6 +556,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   ask(runId: string, questions: RunEventOf<"RunAsked">["questions"], preamble?: string): Promise<void> {
     return this.#emit({ type: "RunAsked", runId, questions, ...(preamble !== undefined && { preamble }) }, "WaitingOnOwner");
   }
+  /** The working devops Run asks for real credentials and waits for the owner. */
+  requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
+    return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
+  }
   finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
     return this.#emit(
       {
@@ -521,6 +571,22 @@ export class ScriptedAgentRunner implements AgentRunner {
       },
       "Finished",
     );
+  }
+  /** Every working read-only Reviewer Run (of the one Ticket, if given) finishes, passing the work. */
+  async passReviews(ticketId?: string): Promise<void> {
+    const reviewers = this.runs.filter(
+      ({ runId, request }) =>
+        request.readOnly === true &&
+        (ticketId === undefined || request.ticketId === ticketId) &&
+        this.#runs.get(runId)?.state === "Running",
+    );
+    for (const { runId } of reviewers) await this.finish(runId, `No findings.\n\n${PASS_VERDICT}`);
+  }
+  /** The Implementer Run finishes, and then every Reviewer of its Ticket passes the work. */
+  async finishReviewed(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+    const ticketId = this.runs.find((run) => run.runId === runId)?.request.ticketId;
+    await this.finish(runId, summary, work);
+    await this.passReviews(ticketId);
   }
   fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
@@ -633,9 +699,10 @@ export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", J
 export const CANNED_ONBOARDING_SUMMARY =
   "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
 
-/** What each canned PM turn adds to its Run's Cost, and what each canned Ticket Run spends. */
+/** What each canned PM turn adds to its Run's Cost, what each canned Implementer Run spends, and each canned Reviewer. */
 export const CANNED_PM_TURN_USD = 0.02;
 export const CANNED_TICKET_RUN_USD = 0.25;
+export const CANNED_REVIEW_RUN_USD = 0.05;
 /** What a canned Verifier Run spends as it starts. */
 export const CANNED_VERIFIER_RUN_USD = 0.1;
 
@@ -655,6 +722,8 @@ export interface CannedAgentRunnerOptions {
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
   readonly ticketRunMs?: number;
+  /** How long each Reviewer Run takes to pass its Ticket's work. Defaults to half a second. */
+  readonly reviewRunMs?: number;
   /** How long a Verifier Run works before it gives its verdict. Defaults to `ticketRunMs`. */
   readonly verifierRunMs?: number;
   /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
@@ -668,19 +737,21 @@ export interface CannedAgentRunnerOptions {
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. Grilling ends with canned Holdout Scenarios. Every Ticket
- * Run reports one activity at once. A Ticket Run whose Ticket has a canned
- * Question then asks it; an Onboarding Run finishes with one commit on its own
- * branch; every Ticket Run commits one change on its own branch, cut from its
- * base branch, and finishes `ticketRunMs` after it starts or is resumed. A
- * Verifier Run passes every scenario `verifierRunMs` after it starts. Like a
+ * canned Tickets. Grilling ends with canned Holdout Scenarios. Every
+ * Implementer Run reports one activity at once. A Ticket Run whose Ticket has
+ * a canned Question then asks it; an Onboarding Run finishes with one commit
+ * on its own branch; every Implementer Run commits one change on its own
+ * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
+ * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts.
+ * A Verifier Run passes every scenario `verifierRunMs` after it starts. Like a
  * real agent, each Run reports its Cost before it speaks: every PM turn adds
- * CANNED_PM_TURN_USD, a Ticket Run spends CANNED_TICKET_RUN_USD as it starts,
- * and a Verifier Run CANNED_VERIFIER_RUN_USD.
+ * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
+ * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
  */
 export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
   readonly #ticketRunMs: number;
+  readonly #reviewRunMs: number;
   readonly #verifierRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
@@ -692,6 +763,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   constructor({
     rounds = CANNED_GRILLING,
     ticketRunMs = 1000,
+    reviewRunMs = 500,
     verifierRunMs = ticketRunMs,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
@@ -699,6 +771,7 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     super();
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
+    this.#reviewRunMs = reviewRunMs;
     this.#verifierRunMs = verifierRunMs;
     this.#ticketQuestions = ticketQuestions;
     this.#repo = repo;
@@ -706,7 +779,10 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
-    if (request.ticketId !== undefined) {
+    if (request.readOnly === true) {
+      this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_REVIEW_RUN_USD)));
+      this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);
+    } else if (request.ticketId !== undefined) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_TICKET_RUN_USD)));
       const ticketId = request.ticketId;
       const finish = async () => this.finish(runId, `Canned work on Ticket #${ticketId}.`, await this.#work(request, ticketId));
@@ -736,8 +812,8 @@ export class CannedGrillingAgentRunner extends ScriptedAgentRunner {
     }
     return handle;
   }
-  override async resumeRun(runId: string, reply: string): Promise<void> {
-    await super.resumeRun(runId, reply);
+  override async resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void> {
+    await super.resumeRun(runId, reply, turn);
     const finish = this.#ticketRunsAsking.get(runId);
     if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
     else if (this.#asked.has(runId)) this.#next(runId);
@@ -792,11 +868,41 @@ export interface FakePorts extends ForemanPorts {
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
+  readonly assistant: ScriptedAssistant;
+  readonly secretStore: InMemorySecretStore;
+}
+
+/**
+ * The Assistant as a script: each Task waits until the test answers it,
+ * fails it or reports its Cost.
+ */
+export class ScriptedAssistant implements AssistantPort {
+  readonly tasks: AssistantTaskRequest[] = [];
+  readonly #reporters = new Map<string, (report: AssistantReport) => Promise<void>>();
+
+  async startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void> {
+    this.tasks.push(request);
+    this.#reporters.set(request.taskId, onReport);
+  }
+  answer(taskId: string, result: string): Promise<void> {
+    return this.#report({ type: "Answered", taskId, result });
+  }
+  fail(taskId: string, reason: string): Promise<void> {
+    return this.#report({ type: "Failed", taskId, reason });
+  }
+  reportCost(taskId: string, cost: Cost): Promise<void> {
+    return this.#report({ type: "CostReported", taskId, cost });
+  }
+  #report(report: AssistantReport): Promise<void> {
+    const onReport = this.#reporters.get(report.taskId);
+    if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);
+    return onReport(report);
+  }
 }
 
 /** A full set of in-memory ports, for tests and for running the UI locally. */
 export function createFakePorts(
-  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo } = {},
+  options: { now?: Date; agentRunner?: ScriptedAgentRunner; repo?: InMemoryRepo; assistant?: ScriptedAssistant } = {},
 ): FakePorts {
   const repo = options.repo ?? new InMemoryRepo();
   return {
@@ -808,5 +914,7 @@ export function createFakePorts(
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost({ repo }),
+    assistant: options.assistant ?? new ScriptedAssistant(),
+    secretStore: new InMemorySecretStore(),
   };
 }

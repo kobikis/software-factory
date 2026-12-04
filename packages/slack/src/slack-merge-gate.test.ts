@@ -40,7 +40,7 @@ async function atMergeGate() {
   await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TICKETS) + "\n```");
   const order = () => foreman.orders()[0]!;
   await ports.agentRunner.reportCost(order().tickets[0]!.runId!, cannedCost(1.25));
-  await ports.agentRunner.finish(order().tickets[0]!.runId!, "Built it.");
+  await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Built it.");
   const verifier = ports.agentRunner.runs.at(-1)!;
   await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
   ports.repoHost.setChecks("kobikis/example-app", "1", [{ name: "test", state: "passed", url: "https://ci.example/1" }]);

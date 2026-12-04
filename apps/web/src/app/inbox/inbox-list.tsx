@@ -14,10 +14,12 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   Question: "Question",
   VerifyingEscalation: "Verifying",
   Onboarding: "Onboarding",
+  CredentialRequest: "Real credentials",
   BrainChange: "Brain change",
   OrderCap: "Order cap",
   MonthlyCeiling: "Monthly ceiling",
   FailedTicket: "Failed Ticket",
+  PlanLimit: "Plan limit",
   MergeGate: "Merge Gate",
 };
 
@@ -113,6 +115,17 @@ function Detail({ item }: { item: InboxItem }) {
           </ol>
         </div>
       );
+    case "PlanLimit":
+      return (
+        <p>
+          <em>{item.message}</em> The paused Orders resume on their own at{" "}
+          <time dateTime={item.resetsAt} data-testid="plan-limit-reset">
+            {new Date(item.resetsAt).toLocaleString()}
+          </time>
+          {item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}. Resume now starts them again at
+          once; Keep waiting leaves them until then.
+        </p>
+      );
     case "VerifyingEscalation":
       return (
         <p>
@@ -168,6 +181,23 @@ function Detail({ item }: { item: InboxItem }) {
           </summary>
           {item.summary !== "" && <pre className="spec">{item.summary}</pre>}
         </details>
+      );
+    case "CredentialRequest":
+      return (
+        <div className="questions">
+          <p>
+            The Run asks for the production values of{" "}
+            {item.secrets.map((name, index) => (
+              <span key={name}>
+                {index > 0 && ", "}
+                <code>{name}</code>
+              </span>
+            ))}{" "}
+            from {item.targetRepo}&apos;s secret store. Approving gives them to the Run for this one turn; it must ask again
+            for any later turn. Denying fails the Run.
+          </p>
+          <p>Why: {item.reason}</p>
+        </div>
       );
     case "BrainChange": {
       const { proposal, proposedBy } = item;

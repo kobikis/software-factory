@@ -61,6 +61,23 @@ describe("sandcastleSandbox", () => {
     });
   });
 
+  it("puts the Run's secrets into the agent's environment at run time, not into the image or the repo", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      imageName: "sandcastle:example-app",
+      agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-token" },
+    });
+
+    await sandbox.invoke(invocation({ env: { DATABASE_URL: "postgres://dev", CLAUDE_CODE_OAUTH_TOKEN: "from-recipe" } }));
+
+    // The factory's own token wins over a Run Recipe secret of the same name.
+    expect(calls[0]!.agent.env).toEqual({ DATABASE_URL: "postgres://dev", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token" });
+    expect(calls[0]!.sandbox.env ?? {}).toEqual({});
+    expect(JSON.stringify(calls[0]!.sandbox)).not.toContain("postgres://dev");
+  });
+
   it("forbids the agent to push or merge, so no Run can reach main", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
@@ -72,6 +89,24 @@ describe("sandcastleSandbox", () => {
       permissions: { deny: string[] };
     };
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Bash(git push:*)", "Bash(gh pr merge:*)"]));
+  });
+
+  it("forbids a read-only Run to edit files or commit, on top of what every Run is forbidden", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ readOnly: true }));
+    await sandbox.invoke(invocation());
+
+    const deny = (index: number) => {
+      const command = calls[index]!.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true });
+      return (JSON.parse(/'--settings' '([^']*)'/.exec(command.command)![1]!) as { permissions: { deny: string[] } }).permissions.deny;
+    };
+    expect(deny(0)).toEqual(
+      expect.arrayContaining(["Bash(git push:*)", "Edit", "Write", "NotebookEdit", "Bash(git commit:*)", "Bash(git merge:*)"]),
+    );
+    expect(deny(1)).not.toContain("Edit");
+    expect(deny(1)).not.toContain("Bash(git commit:*)");
   });
 
   it("builds a Claude Code command with the model, the reply protocol and the prompt on stdin", async () => {

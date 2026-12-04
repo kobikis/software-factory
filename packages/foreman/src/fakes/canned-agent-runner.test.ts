@@ -5,7 +5,7 @@ import { CANNED_HOLDOUT_SCENARIOS, CANNED_TICKETS, CannedGrillingAgentRunner, cr
 describe("the canned agent runner", () => {
   it("takes an Order from grilling through Ticketing, every Ticket and Verifying to the merge Gate on its own", async () => {
     const repo = new InMemoryRepo();
-    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0, repo });
+    const agentRunner = new CannedGrillingAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, repo });
     const ports = createFakePorts({ agentRunner, repo });
     const foreman = createForeman(ports);
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
@@ -28,8 +28,14 @@ describe("the canned agent runner", () => {
     await vi.waitFor(() => expect(order().phase).toBe("MergeGate"));
     expect(order().tickets.map((ticket) => ticket.title)).toEqual(CANNED_TICKETS.map((ticket) => ticket.title));
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
-    const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined);
+    const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined && !run.request.readOnly);
     expect(ticketRuns).toHaveLength(CANNED_TICKETS.length);
+    // Every Ticket was reviewed by one canned Reviewer per Role, and each passed it.
+    const reviews = order().runs.filter((run) => run.reviewer);
+    expect(reviews.map((run) => `${run.ticketId}:${run.role}`).sort()).toEqual(
+      order().tickets.flatMap((ticket) => ticket.roles.map((role) => `${ticket.id}:${role}`)).sort(),
+    );
+    expect(reviews.every((run) => run.verdict === "Passed")).toBe(true);
     // Each canned Implementer commits on its Ticket's branch, which lands on the Integration Branch.
     for (const ticket of order().tickets) {
       expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);

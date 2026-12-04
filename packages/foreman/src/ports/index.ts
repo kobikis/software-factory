@@ -1,19 +1,23 @@
 import type { AgentRunner } from "./agent-runner.ts";
+import type { AssistantPort } from "./assistant.ts";
 import type { BrainStore } from "./brain-store.ts";
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
 import type { RepoDocs } from "./repo-docs.ts";
 import type { Repo } from "./repo.ts";
 import type { RepoHost } from "./repo-host.ts";
+import type { SecretStore } from "./secret-store.ts";
 import type { Tracker } from "./tracker.ts";
 
 export type * from "./agent-runner.ts";
+export type * from "./assistant.ts";
 export type * from "./brain-store.ts";
 export type * from "./clock.ts";
 export type * from "./event-log.ts";
 export type * from "./repo-docs.ts";
 export type * from "./repo.ts";
 export type * from "./repo-host.ts";
+export type * from "./secret-store.ts";
 export type * from "./tracker.ts";
 
 /** Everything the Foreman talks to outside itself. Each has an in-memory fake. */
@@ -27,4 +31,8 @@ export interface ForemanPorts {
   readonly clock: Clock;
   readonly eventLog: EventLog;
   readonly repoHost: RepoHost;
+  /** The Assistant, in its own process and trust zone (ADR-0004). */
+  readonly assistant: AssistantPort;
+  /** Where each Target Repo's Run Recipe secrets are held, by tier (ADR-0007). */
+  readonly secretStore: SecretStore;
 }

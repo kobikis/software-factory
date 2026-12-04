@@ -41,8 +41,8 @@ export class FakeGitHub {
   readonly #options: FakeGitHubOptions;
   readonly #issues = new Map<number, FakeIssue>();
   readonly #pulls = new Map<number, FakePull>();
-  /** Files on the default branch, by path. */
-  readonly #files = new Set<string>();
+  /** Files on the default branch: their content, by path. */
+  readonly #files = new Map<string, string>();
   /** Pull requests GitHub refuses to merge, with why. */
   readonly #unmergeable = new Map<number, string>();
   #nextNumber = 1;
@@ -53,8 +53,8 @@ export class FakeGitHub {
   }
 
   /** Puts a file on the default branch. */
-  addFile(path: string): void {
-    this.#files.add(path);
+  addFile(path: string, content = ""): void {
+    this.#files.set(path, content);
   }
 
   /** Makes GitHub refuse to merge the pull request, e.g. for a conflict. */
@@ -204,7 +204,9 @@ export class FakeGitHub {
     if (method === "GET" && route[0] === "contents") {
       const file = route.slice(1).map(decodeURIComponent).join("/");
       if (!this.#files.has(file)) return fail("gh: Not Found (HTTP 404)");
-      return ok({ type: "file", path: file, name: file.split("/").at(-1) });
+      // Like GitHub, the content comes base64-encoded with a line break every 60 characters.
+      const content = Buffer.from(this.#files.get(file)!, "utf8").toString("base64").replace(/.{60}/g, "$&\n");
+      return ok({ type: "file", path: file, name: file.split("/").at(-1), encoding: "base64", content });
     }
     if (method === "POST" && route.length === 1 && route[0] === "issues") {
       const issue: FakeIssue = {

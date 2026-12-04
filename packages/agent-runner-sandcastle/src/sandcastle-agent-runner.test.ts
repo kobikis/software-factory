@@ -397,6 +397,40 @@ describe("SandcastleAgentRunner", () => {
       expect(pmTurn.invocation.baseBranch).toBeUndefined();
     });
 
+    it("gives a read-only Reviewer Run its own branch, cut from the Implementer's work, and makes the sandbox read-only", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      const implementerBranch = "factory/order-0c9e4f7a/ticket-34";
+
+      const { runId } = await runner.startRun(
+        { ...PM_REQUEST, role: "frontend", ticketId: "34", readOnly: true, baseBranch: implementerBranch },
+        onEvent,
+      );
+      await runner.startRun({ ...PM_REQUEST, role: "backend", ticketId: "34" }, onEvent);
+      const [reviewerTurn, implementerTurn] = [await sandbox.next(), await sandbox.next()];
+
+      expect(reviewerTurn.invocation).toMatchObject({
+        readOnly: true,
+        baseBranch: implementerBranch,
+        branch: `factory/order-0c9e4f7a/ticket-34-review-frontend-${runId.slice(0, 8)}`,
+      });
+      expect(implementerTurn.invocation.readOnly).toBeUndefined();
+    });
+
+    it("rejects a read-only Run that committed anyway: it fails instead of finishing", async () => {
+      const { sandbox, runner, onEvent, reported, events } = harness();
+      const { runId } = await runner.startRun({ ...PM_REQUEST, role: "backend", ticketId: "34", readOnly: true }, onEvent);
+
+      const done = "Fixed it myself.\n<verdict>pass</verdict>\n<promise>COMPLETE</promise>";
+      (await sandbox.next()).stream(line.init("s"), line.result({ text: done })).exit({ commits: ["c0ffee1"] });
+
+      expect(await reported("RunFailed")).toEqual({
+        type: "RunFailed",
+        runId,
+        reason: "The Run is read-only, but it made 1 commit (c0ffee1).",
+      });
+      expect(events.some((event) => event.type === "RunFinished")).toBe(false);
+    });
+
     it("tells the agent how to ask the owner and how to say it's done", async () => {
       const { sandbox, runner, onEvent } = harness();
       await runner.startRun(PM_REQUEST, onEvent);
@@ -462,6 +496,76 @@ describe("SandcastleAgentRunner", () => {
 
       expect((await reported("RunFinished")).summary).toBe("All done.");
       expect(events.some((event) => event.type === "RunProposedBrainChange")).toBe(false);
+    });
+  });
+
+  describe("secrets", () => {
+    const DEVOPS_REQUEST: RunRequest = {
+      ...PM_REQUEST,
+      role: "devops",
+      ticketId: "7",
+      prompt: "/mattpocock-skills:tdd Implement Ticket #7: Rotate the webhook",
+      secrets: { STRIPE_API_KEY: "sk_test_dev" },
+    };
+
+    it("gives every turn the Run's dev secrets, and a resumed turn the approved credentials for that turn only", async () => {
+      const { sandbox, runner, onEvent, events } = harness();
+      const asked = (times: number) =>
+        vi.waitFor(() => expect(events.filter((event) => event.type === "RunAsked")).toHaveLength(times));
+      const { runId } = await runner.startRun(DEVOPS_REQUEST, onEvent);
+      const first = await sandbox.next();
+      first.stream(line.init("s-1"), line.result({ text: "Which account?", sessionId: "s-1" })).exit();
+      await asked(1);
+
+      await runner.resumeRun(runId, "Approved.", { secrets: { STRIPE_API_KEY: "sk_live_prod" } });
+      const second = await sandbox.next();
+      second.stream(line.result({ text: "One more question?", sessionId: "s-1" })).exit();
+      await asked(2);
+      await runner.resumeRun(runId, "Go on.");
+      const third = await sandbox.next();
+
+      expect(first.invocation.env).toEqual({ STRIPE_API_KEY: "sk_test_dev" });
+      expect(second.invocation.env).toEqual({ STRIPE_API_KEY: "sk_live_prod" });
+      expect(third.invocation.env).toEqual({ STRIPE_API_KEY: "sk_test_dev" });
+    });
+
+    it("gives a Run without secrets no environment of its own", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      expect((await sandbox.next()).invocation.env).toBeUndefined();
+    });
+
+    it("turns a credentials block at the end of a devops Run's turn into RunRequestedCredentials, and waits", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      const { runId } = await runner.startRun(DEVOPS_REQUEST, onEvent);
+
+      const reply = [
+        "The webhook only exists in live mode.",
+        "<credentials>",
+        JSON.stringify({ secrets: ["STRIPE_API_KEY"], reason: "Re-point the live webhook." }),
+        "</credentials>",
+      ].join("\n");
+      (await sandbox.next()).stream(line.init("s-1"), line.result({ text: reply, sessionId: "s-1" })).exit();
+
+      expect(await reported("RunRequestedCredentials")).toEqual({
+        type: "RunRequestedCredentials",
+        runId,
+        secrets: ["STRIPE_API_KEY"],
+        reason: "Re-point the live webhook.",
+      });
+      await expect(runner.resumeRun(runId, "Approved.", { secrets: { STRIPE_API_KEY: "sk_live" } })).resolves.toBeUndefined();
+    });
+
+    it("tells only devops Runs how to ask for real credentials", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      await runner.startRun(DEVOPS_REQUEST, onEvent);
+      await runner.startRun({ ...DEVOPS_REQUEST, role: "backend", ticketId: "8" }, onEvent);
+
+      const [devops, backend] = [await sandbox.next(), await sandbox.next()];
+      expect(devops.invocation.appendSystemPrompt).toContain("<credentials>");
+      expect(devops.invocation.appendSystemPrompt).toMatch(/never print, log, commit/i);
+      expect(backend.invocation.appendSystemPrompt).not.toContain("<credentials>");
     });
   });
 });

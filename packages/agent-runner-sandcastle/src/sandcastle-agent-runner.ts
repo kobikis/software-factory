@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
+  CREDENTIALS_ROLE,
   SKILLS_PLUGIN,
   type AgentRunner,
   type BrainProposal,
   type Cost,
+  type ResumedTurn,
   type RunEvent,
   type RunHandle,
   type RunRequest,
 } from "@software-factory/foreman";
-import { extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
+import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
 import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 
@@ -87,11 +89,12 @@ export class SandcastleAgentRunner implements AgentRunner {
     return { runId: id };
   }
 
-  async resumeRun(runId: string, reply: string): Promise<void> {
+  async resumeRun(runId: string, reply: string, turn: ResumedTurn = {}): Promise<void> {
     const run = this.#require(runId);
     if (run.state !== "WaitingOnOwner") throw new Error(`Run ${runId} is ${run.state}, not waiting on the owner`);
     run.state = "Running";
-    this.#turn(run, reply, run.sessionId);
+    // Approved credentials join this one turn's environment and are kept nowhere (ADR-0007).
+    this.#turn(run, reply, run.sessionId, turn.secrets);
   }
 
   async stopRun(runId: string): Promise<void> {
@@ -102,13 +105,19 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 
   /** Starts one agent turn in the background; the Run reports how it went. */
-  #turn(run: Run, prompt: string, resumeSession?: string): void {
-    this.#play(run, prompt, resumeSession).catch((error: unknown) => {
+  #turn(run: Run, prompt: string, resumeSession?: string, turnSecrets?: Readonly<Record<string, string>>): void {
+    const env = { ...run.request.secrets, ...turnSecrets };
+    this.#play(run, prompt, resumeSession, Object.keys(env).length > 0 ? env : undefined).catch((error: unknown) => {
       console.error(`Run ${run.id} could not report its turn`, error);
     });
   }
 
-  async #play(run: Run, prompt: string, resumeSession: string | undefined): Promise<void> {
+  async #play(
+    run: Run,
+    prompt: string,
+    resumeSession: string | undefined,
+    env: Readonly<Record<string, string>> | undefined,
+  ): Promise<void> {
     const transcript = new Transcript();
     const controller = new AbortController();
     run.controller = controller;
@@ -127,9 +136,12 @@ export class SandcastleAgentRunner implements AgentRunner {
         targetRepo: run.request.targetRepo,
         branch: run.branch,
         ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
+        ...(run.request.readOnly === true && { readOnly: true }),
         model: run.model,
         prompt,
-        appendSystemPrompt: REPLY_PROTOCOL,
+        appendSystemPrompt:
+          run.request.role === CREDENTIALS_ROLE ? `${REPLY_PROTOCOL}\n\n${CREDENTIALS_PROTOCOL}` : REPLY_PROTOCOL,
+        ...(env !== undefined && { env }),
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
         signal: controller.signal,
@@ -155,6 +167,16 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
     if (transcript.result?.budgetReached) {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
+      return;
+    }
+
+    if (run.request.readOnly === true && run.commits.length > 0) {
+      const count = run.commits.length;
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `The Run is read-only, but it made ${count} commit${count === 1 ? "" : "s"} (${run.commits.join(", ")}).`,
+      });
       return;
     }
 
@@ -187,6 +209,22 @@ export class SandcastleAgentRunner implements AgentRunner {
           runId: run.id,
           questions: reply.questions,
           ...(reply.preamble !== undefined && { preamble: reply.preamble }),
+        });
+        return;
+      case "credentials":
+        if (run.sessionId === undefined) {
+          this.#end(run, "Failed", {
+            type: "RunFailed",
+            runId: run.id,
+            reason: "The agent asked for credentials, but its session was not captured, so it could not be resumed.",
+          });
+          return;
+        }
+        this.#end(run, "WaitingOnOwner", {
+          type: "RunRequestedCredentials",
+          runId: run.id,
+          secrets: reply.secrets,
+          reason: reply.reason,
         });
         return;
       case "finished":
@@ -260,9 +298,17 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 }
 
-/** One named branch per Run; a Ticket's Runs share the Ticket's branch so a retry continues its work. */
+/**
+ * One named branch per Run; a Ticket's Implementer Runs share the Ticket's
+ * branch so a retry or another review pass continues its work. A read-only
+ * Reviewer Run gets a throwaway branch of its own beside it, cut from the
+ * work it reviews, so it never shares the Implementer's worktree.
+ */
 function branchFor(request: RunRequest, runId: string): string {
   const order = `factory/order-${request.orderId.slice(0, 8)}`;
+  if (request.ticketId !== undefined && request.readOnly === true) {
+    return `${order}/ticket-${request.ticketId}-review-${request.role}-${runId.slice(0, 8)}`;
+  }
   return request.ticketId !== undefined
     ? `${order}/ticket-${request.ticketId}`
     : `${order}/${request.role}-${runId.slice(0, 8)}`;

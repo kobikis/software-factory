@@ -1,6 +1,6 @@
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import type { InboxItem, InboxResolution, OnboardingItem } from "./inbox.ts";
+import type { InboxItem, InboxResolution, OnboardingItem, OwnerResolution } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface } from "./orders.ts";
 import type { BrainPage, ForemanPorts, RepoPullRequest, RunEvent } from "./ports/index.ts";
 import { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
@@ -98,7 +98,7 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     "Then also write:",
     `1. \`${ONBOARDING_FILES.sandboxImage}\`, the sandbox image definition every Run of this repo works in. Start from the template below and add only what this repo needs to build and test it (language runtimes, system packages). Keep the Claude Code and skills plugin steps: every Run starts with a \`/${SKILLS_PLUGIN}:\` prompt, which fails without the plugin. Add \`.sandcastle/.gitignore\` ignoring \`.env\`, \`logs/\` and \`worktrees/\`.`,
     `2. \`${ONBOARDING_FILES.agentMap}\`, a short agent map (under 60 lines): what the repo is, where its main code, tests and docs live, the commands to install, build, test and lint it, and anything an agent must not touch.`,
-    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait) and \`## Required secrets\` (each environment variable the app needs, what it is for and where a dev or test value comes from; never a real value).`,
+    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait) and \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store).`,
     "4. Link the agent map and the Run Recipe from the `## Agent skills` block.",
     "",
     "Commit everything on the current branch. Don't push and don't open a pull request: the factory does both. If the repo already has all of this, change nothing.",
@@ -133,7 +133,7 @@ export function recordsOnboarding(page: string): boolean {
 /** How an Onboarding ended, as the repo's Brain page records it. */
 export interface OnboardingRecord {
   readonly targetRepo: string;
-  readonly approval: InboxResolution;
+  readonly approval: OwnerResolution;
   /** The merged Onboarding PR; none when the repo already had everything. */
   readonly pullRequest?: RepoPullRequest;
 }
@@ -204,7 +204,7 @@ export interface OnboardingContext {
   /** Starts a Run for the Order now, or holds it while the Order may not start Runs (its cap, the monthly ceiling). */
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
   openInboxItem(fields: Omit<OnboardingItem, "id" | "openedAt">): Promise<void>;
-  closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
+  closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }>;
   /** Onboarding is over for this Order: on to grilling. */
   startGrilling(order: OrderView): Promise<void>;
 }
@@ -230,6 +230,8 @@ export interface Onboarding {
   runFinished(order: OrderView, event: Extract<RunEvent, { type: "RunFinished" }>): Promise<void>;
   /** The owner's decision on an Onboarding Inbox item. */
   resolve(item: OnboardingItem, decision: { approve: boolean; from: Surface; comment: string }): Promise<{ error?: string }>;
+  /** The Order's Onboarding Run was cut off (by the plan's usage limit): a fresh one starts once the Order may start Runs. */
+  restart(order: OrderView): Promise<void>;
   /** The Order was abandoned: its PR closes, and another Order waiting on the repo takes the Onboarding over. */
   abandoned(order: OrderView): Promise<void>;
 }
@@ -309,6 +311,10 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
     owns(runId) {
       return runs.has(runId);
+    },
+
+    restart(order) {
+      return startOnboardingRunWhenAllowed(order);
     },
 
     async runFinished(order, event) {
