@@ -1,0 +1,36 @@
+import { describe, expect, it, vi } from "vitest";
+import { settingsFromEnv } from "./settings-from-env";
+
+describe("the Settings the factory starts with, from its env file", () => {
+  it("leaves everything to the Foreman's defaults when nothing is set", () => {
+    expect(settingsFromEnv({})).toEqual({});
+  });
+
+  it("reads the caps, the Run limit and the model per Role", () => {
+    expect(
+      settingsFromEnv({
+        FACTORY_RUN_BUDGET_USD: "7.5",
+        FACTORY_ORDER_CAP_USD: "30",
+        FACTORY_MONTHLY_CEILING_USD: "250",
+        FACTORY_MAX_CONCURRENT_RUNS: "2",
+        FACTORY_MODEL_PM: "claude-opus-6",
+        FACTORY_MODEL_IMPLEMENTER: "claude-sonnet-6",
+        FACTORY_MODEL_BACKEND: "ignored: not a model Role",
+      }),
+    ).toEqual({
+      runBudgetUsd: 7.5,
+      orderCapUsd: 30,
+      monthlyCeilingUsd: 250,
+      maxConcurrentRuns: 2,
+      models: { pm: "claude-opus-6", implementer: "claude-sonnet-6" },
+    });
+  });
+
+  it("ignores a value that isn't valid, and says so", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(settingsFromEnv({ FACTORY_MAX_CONCURRENT_RUNS: "lots", FACTORY_ORDER_CAP_USD: "-1" })).toEqual({});
+    expect(error).toHaveBeenCalledTimes(2);
+    error.mockRestore();
+  });
+});

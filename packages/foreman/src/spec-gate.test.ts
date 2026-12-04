@@ -28,6 +28,7 @@ async function orderAtSpecGate() {
   await ports.agentRunner.finish("run-1", "That's everything I need.");
   await ports.agentRunner.finish("run-2", SPEC);
   const item = foreman.inbox()[0]!;
+  if (item.kind !== "SpecGate") throw new Error(`Expected the spec Gate, got ${item.kind}`);
   return { ...context, item };
 }
 
@@ -46,6 +47,8 @@ describe("writing the spec", () => {
         orderId,
         targetRepo: "kobikis/example-app",
         prompt: expect.stringMatching(/^\/mattpocock-skills:to-spec /),
+        model: "claude-opus-5-5",
+        budgetUsd: 5,
       },
     });
     const prompt = ports.agentRunner.runs[1]!.request.prompt;

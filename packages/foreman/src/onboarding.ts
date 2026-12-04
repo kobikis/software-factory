@@ -201,6 +201,8 @@ export interface OnboardingContext {
   post(order: OrderView, message: Omit<ConversationMessage, "id" | "at">): Promise<OrderView>;
   /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
   startRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined>;
+  /** Starts a Run for the Order now, or holds it while the Order may not start Runs (its cap, the monthly ceiling). */
+  startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
   openInboxItem(fields: Omit<OnboardingItem, "id" | "openedAt">): Promise<void>;
   closeInboxItem(item: InboxItem, fields: Omit<InboxResolution, "at">): Promise<InboxResolution>;
   /** Onboarding is over for this Order: on to grilling. */
@@ -237,6 +239,8 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   const runs = new Set<string>();
   /** Each Order's open Onboarding PR. */
   const pullRequests = new Map<string, RepoPullRequest>();
+  /** Orders whose Onboarding Run waits to start until the Order may start Runs (its cap, the monthly ceiling). */
+  const held = new Set<string>();
 
   async function isOnboarded(targetRepo: string): Promise<boolean> {
     const page = await ports.brainStore.read(repoPagePath(targetRepo));
@@ -244,15 +248,25 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     return ports.repoHost.hasFiles(targetRepo, Object.values(ONBOARDING_FILES));
   }
 
-  /** True while an Order is onboarding the repo: its Onboarding Run is working, or its PR waits in the Inbox. */
+  /** True while an Order is onboarding the repo: its Onboarding Run waits to start or is working, or its PR waits in the Inbox. */
   function inProgress(targetRepo: string): boolean {
     return context.orders().some(
       (order) =>
         order.targetRepo === targetRepo &&
         order.phase === "Onboarding" &&
-        (order.runs.some((run) => runs.has(run.id) && (run.status === "Running" || run.status === "WaitingOnOwner")) ||
+        (held.has(order.id) ||
+          order.runs.some((run) => runs.has(run.id) && (run.status === "Running" || run.status === "WaitingOnOwner")) ||
           context.inbox().some((item) => item.kind === "Onboarding" && item.orderId === order.id)),
     );
+  }
+
+  /** Starts the Order's Onboarding Run once the Order may start Runs. */
+  async function startOnboardingRunWhenAllowed(order: OrderView, rejection?: OnboardingRejection): Promise<void> {
+    held.add(order.id);
+    await context.startWhenAllowed(order, () => {
+      held.delete(order.id);
+      return startOnboardingRun(order, rejection);
+    });
   }
 
   async function startOnboardingRun(order: OrderView, rejection?: OnboardingRejection): Promise<void> {
@@ -288,7 +302,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
           text: `Waiting for ${order.targetRepo}'s Onboarding, which another Order started.`,
         });
       } else {
-        await startOnboardingRun(waiting);
+        await startOnboardingRunWhenAllowed(waiting);
       }
       return true;
     },
@@ -348,7 +362,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
           }
         }
         const commented = await context.post(order, { author: "Owner", text: comment, from });
-        await startOnboardingRun(commented, { comment, ...(item.pullRequest && { pullRequest: item.pullRequest }) });
+        await startOnboardingRunWhenAllowed(commented, { comment, ...(item.pullRequest && { pullRequest: item.pullRequest }) });
         return {};
       }
 
@@ -389,6 +403,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     },
 
     async abandoned(order) {
+      held.delete(order.id);
       const pullRequest = pullRequests.get(order.id);
       if (pullRequest) {
         pullRequests.delete(order.id);
@@ -402,7 +417,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       const next = context
         .orders()
         .find((candidate) => candidate.targetRepo === order.targetRepo && candidate.phase === "Onboarding");
-      if (next) await startOnboardingRun(next);
+      if (next) await startOnboardingRunWhenAllowed(next);
     },
   };
 }

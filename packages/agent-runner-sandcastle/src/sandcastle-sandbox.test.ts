@@ -104,6 +104,16 @@ describe("sandcastleSandbox", () => {
     expect(command.command).toContain(`'--mcp-config' '${config}'`);
   });
 
+  it("passes the turn's budget to Claude Code as --max-budget-usd", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ maxBudgetUsd: 1.25 }));
+
+    const command = calls[0]!.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true });
+    expect(command.command).toContain("--max-budget-usd 1.25");
+  });
+
   it("forwards every stream event and returns the captured session and commits", async () => {
     const at = { iteration: 1, timestamp: new Date() };
     const { run } = fakeRun({ commits: [{ sha: "a1" }, { sha: "b2" }], branch: "factory/order-1/pm-2" }, [

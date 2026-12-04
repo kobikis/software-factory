@@ -1,8 +1,10 @@
 "use client";
 
 import type { InboxItem, OrderView } from "@software-factory/foreman";
+import { INBOX_DECISION_LABELS, rejectionNeedsComment } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
+import { usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { useForemanOrders } from "../use-foreman-orders";
 
@@ -11,6 +13,8 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   Question: "Question",
   Onboarding: "Onboarding",
   BrainChange: "Brain change",
+  OrderCap: "Order cap",
+  MonthlyCeiling: "Monthly ceiling",
 };
 
 const PROPOSAL_LABELS = { decision: "New decision", preference: "Preference change", lesson: "Lesson" } as const;
@@ -50,9 +54,15 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
       </span>
       <strong>{item.title}</strong>
       <Detail item={item} />
-      {item.kind === "Question" ? <QuestionAnswer itemId={item.id} /> : <Decision itemId={item.id} />}
+      <Action item={item} />
     </li>
   );
+}
+
+/** What the owner can do about the item: answer a Question, decide with a comment on rejection, or simply choose. */
+function Action({ item }: { item: InboxItem }) {
+  if (item.kind === "Question") return <QuestionAnswer itemId={item.id} />;
+  return rejectionNeedsComment(item.kind) ? <Decision itemId={item.id} /> : <Choice item={item} />;
 }
 
 function Detail({ item }: { item: InboxItem }) {
@@ -63,6 +73,19 @@ function Detail({ item }: { item: InboxItem }) {
           <summary>Spec (Ticket #{item.spec.ticketId})</summary>
           <pre className="spec">{item.spec.body}</pre>
         </details>
+      );
+    case "OrderCap":
+      return (
+        <p>
+          Spent {usd(item.spentUsd)} of its {usd(item.capUsd)} cap. Continue raises the cap; Stop abandons the Order.
+        </p>
+      );
+    case "MonthlyCeiling":
+      return (
+        <p>
+          Spent {usd(item.spentUsd)} this month ({item.month}). Running Runs finish; no new Run starts until you continue,
+          the month ends, or the ceiling is raised in <Link href="/settings">Settings</Link>.
+        </p>
       );
     case "Question":
       return (
@@ -112,6 +135,35 @@ function Detail({ item }: { item: InboxItem }) {
       );
     }
   }
+}
+
+/** One of two choices that need no comment, such as Continue or Stop at a cap. */
+function Choice({ item }: { item: Exclude<InboxItem, { kind: "Question" }> }) {
+  const labels = INBOX_DECISION_LABELS[item.kind];
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function decide(decision: "approve" | "reject") {
+    setSending(true);
+    setError(null);
+    const result = await sendCommand({ type: "ResolveInboxItem", itemId: item.id, decision, from: "ui" });
+    if (!result.ok) setError(result.error);
+    setSending(false);
+  }
+
+  return (
+    <div className="decision">
+      <div className="abandon">
+        <button type="button" onClick={() => decide("approve")} disabled={sending}>
+          {labels.approve}
+        </button>
+        <button type="button" className="danger" onClick={() => decide("reject")} disabled={sending}>
+          {labels.reject}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
 }
 
 /** Answers an agent's Question, which resumes its Run. The item leaves the list when the Foreman says it is answered. */

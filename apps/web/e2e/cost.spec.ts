@@ -1,0 +1,88 @@
+import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+
+// The server's agents are canned: every PM turn adds $0.02 to its Run's Cost,
+// and every Ticket Run spends $0.25. The tracker is in memory.
+
+async function startOrderInUi(page: Page, request: string) {
+  await page.goto("/");
+  await page.getByLabel("Request").fill(request);
+  await page.getByLabel("Target Repo").fill("kobikis/example-app");
+  await page.getByRole("button", { name: "Start Order" }).click();
+  await page.getByRole("link", { name: request }).click();
+  await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
+}
+
+test("an Order's Cost rolls up by Role and updates live, and its cap pauses it until the owner continues", async ({
+  page,
+  context,
+}) => {
+  const request = `Add a dark mode toggle ${randomUUID()}`;
+  await startOrderInUi(page, request);
+
+  // The first grilling turn's Cost, on the Order, its PM Role and its Run.
+  const cost = page.getByRole("region", { name: "Cost" });
+  await expect(cost.getByTestId("order-cost")).toHaveText("$0.02");
+  await expect(cost.getByRole("row", { name: /pm/ })).toContainText("$0.02");
+  await expect(page.getByRole("list", { name: "Runs" }).getByRole("listitem")).toContainText(["PM"]);
+
+  // Answering starts the next turn, and its Cost arrives live.
+  await page.getByLabel("Your answer").fill("1 yes, 2 yes");
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await expect(cost.getByTestId("order-cost")).toHaveText("$0.04");
+
+  // A cap below what the Order has spent pauses it, with an Inbox item to continue or stop.
+  await cost.getByLabel("Order cap ($)").fill("0.01");
+  await cost.getByRole("button", { name: "Set cap" }).click();
+  await expect(page.getByTestId("order-hold")).toContainText("On hold: it reached its $0.01 cap.");
+
+  const inbox = await context.newPage();
+  await inbox.goto("/inbox");
+  const item = inbox.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: request });
+  await expect(item).toContainText("Order cap");
+  await expect(item).toContainText("Continue past the $0.01 cap?");
+  await expect(item.getByRole("button", { name: "Stop" })).toBeVisible();
+  await item.getByRole("button", { name: "Continue" }).click();
+  await expect(item).toHaveCount(0);
+
+  await expect(page.getByTestId("order-hold")).toHaveCount(0);
+
+  // The board shows the factory's totals.
+  await page.goto("/");
+  const totals = page.getByRole("table", { name: "Cost totals" });
+  await expect(totals.getByTestId("cost-today-factory")).toHaveText(/^\$\d+\.\d\d$/);
+  await expect(totals.getByTestId("cost-today-factory")).not.toHaveText("$0.00");
+  await expect(totals.getByRole("row", { name: /Assistant/ })).toBeVisible();
+});
+
+test("Settings edits the caps, the Run limit and the model per Role", async ({ page }) => {
+  await page.goto("/settings");
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await expect(page.getByLabel("PM model")).toHaveValue("claude-opus-5-5");
+  await expect(page.getByLabel("Verifier model")).toHaveValue("claude-opus-5-5");
+  await expect(page.getByLabel("Implementer model")).toHaveValue("claude-sonnet-5-5");
+  await expect(page.getByLabel("Reviewer model")).toHaveValue("claude-sonnet-5-5");
+
+  // Only raise limits: other end-to-end tests share this Foreman.
+  await page.getByLabel("Per-Run budget ($)").fill("6");
+  await page.getByLabel("Default Order cap ($)").fill("25");
+  await page.getByLabel("Monthly ceiling ($)").fill("400");
+  await page.getByLabel("Run limit").fill("4");
+  await page.getByLabel("Reviewer model").fill("claude-sonnet-5-5-review");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByRole("status")).toHaveText("Settings saved.");
+
+  await page.reload();
+  await expect(page.getByLabel("Per-Run budget ($)")).toHaveValue("6");
+  await expect(page.getByLabel("Default Order cap ($)")).toHaveValue("25");
+  await expect(page.getByLabel("Monthly ceiling ($)")).toHaveValue("400");
+  await expect(page.getByLabel("Run limit")).toHaveValue("4");
+  await expect(page.getByLabel("Reviewer model")).toHaveValue("claude-sonnet-5-5-review");
+
+  // A refused change says why.
+  await page.getByLabel("Run limit").fill("0");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByRole("form", { name: "Settings" }).getByRole("alert")).toHaveText(
+    "The Run limit must be a positive whole number.",
+  );
+});
