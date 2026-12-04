@@ -149,20 +149,9 @@ export function createReviews(deps: ReviewsDeps) {
     if (reviewing.get(key(orderId, ticketId)) !== implementerRunId) return;
     const order = deps.order(orderId);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    const since = order.integrationBranch ?? "the default branch";
     const reviewerRunIds: string[] = [];
     for (const role of ticket.roles) {
-      const runId = await deps.startRun(
-        deps.order(order.id),
-        {
-          role,
-          ticketId,
-          readOnly: REVIEWER_PERMISSIONS.readOnly,
-          prompt: reviewerPrompt(role, tracked, since, summary, order.runs.find((run) => run.id === implementerRunId)?.finishCheck),
-          ...(branch !== undefined && { baseBranch: branch }),
-        },
-        { role, ticketId, reviewer: true },
-      );
+      const runId = await startReviewer(orderId, role, tracked, implementerRunId, branch, summary);
       if (runId === undefined) {
         await failAttempt(deps.order(order.id), ticketId, implementerRunId, `Couldn't start the ${role} Reviewer of Ticket #${ticketId}.`);
         return;
@@ -170,6 +159,35 @@ export function createReviews(deps: ReviewsDeps) {
       reviewerRunIds.push(runId);
     }
     reviews.set(key(order.id, ticketId), { round, implementerRunId, branch, summary, reviewerRunIds });
+  }
+
+  /** One Role's Reviewer of the Implementer's work starts. Returns its Run's id, or undefined if it couldn't start. */
+  function startReviewer(
+    orderId: string,
+    role: string,
+    tracked: Ticket,
+    implementerRunId: string,
+    branch: string | undefined,
+    summary: string,
+  ): Promise<string | undefined> {
+    const order = deps.order(orderId);
+    return deps.startRun(
+      order,
+      {
+        role,
+        ticketId: tracked.id,
+        readOnly: REVIEWER_PERMISSIONS.readOnly,
+        prompt: reviewerPrompt(
+          role,
+          tracked,
+          order.integrationBranch ?? "the default branch",
+          summary,
+          order.runs.find((run) => run.id === implementerRunId)?.finishCheck,
+        ),
+        ...(branch !== undefined && { baseBranch: branch }),
+      },
+      { role, ticketId: tracked.id, reviewer: true },
+    );
   }
 
   /** The attempt's work can't land: its Implementer Run fails, which ends the review (see `forget`). */
@@ -259,6 +277,33 @@ export function createReviews(deps: ReviewsDeps) {
       for (const [key, runId] of state.reviewing) reviewing.set(key, runId);
     },
 
+    /**
+     * A Reviewer Run failed during sandbox setup (see setup-failures.ts): the
+     * same Role's Reviewer starts again for the same round, unless the
+     * attempt's review ended meanwhile. The other Reviewers go on.
+     */
+    async retryReviewer(orderId: string, ticketId: string, failedRunId: string) {
+      const current = () => reviews.get(key(orderId, ticketId));
+      const inReview = () => deps.order(orderId).tickets.find((candidate) => candidate.id === ticketId)?.state === "InReview";
+      if (!current()?.reviewerRunIds.includes(failedRunId) || !inReview()) return;
+      await deps.startWhenAllowed(deps.order(orderId), async () => {
+        const review = current();
+        if (!review?.reviewerRunIds.includes(failedRunId) || !inReview()) return;
+        const role = deps.order(orderId).runs.find((run) => run.id === failedRunId)!.role;
+        const tracked = await published(deps.order(orderId), ticketId);
+        const runId =
+          tracked && (await startReviewer(orderId, role, tracked, review.implementerRunId, review.branch, review.summary));
+        if (!runId) {
+          await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${role} Reviewer of Ticket #${ticketId} again.`);
+          return;
+        }
+        reviews.set(key(orderId, ticketId), {
+          ...review,
+          reviewerRunIds: review.reviewerRunIds.map((id) => (id === failedRunId ? runId : id)),
+        });
+      });
+    },
+
     /** A Ticket's Implementer finished: its Reviewers start. */
     async implementerFinished(order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string) {
       const round = pass.get(key(order.id, ticketId)) ?? 1;
@@ -308,7 +353,8 @@ export function createReviews(deps: ReviewsDeps) {
       const latest = deps.order(order.id);
       const pending = current.reviewerRunIds.some((runId) => {
         const status = latest.runs.find((candidate) => candidate.id === runId)?.status;
-        return status === "Running" || status === "WaitingOnOwner";
+        // A Reviewer that failed during setup starts again (see `retryReviewer`).
+        return status === "Running" || status === "WaitingOnOwner" || status === "SetupFailed";
       });
       if (!pending) await endRound(latest, ticketId, current);
     },

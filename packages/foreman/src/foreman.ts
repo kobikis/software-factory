@@ -71,6 +71,7 @@ import {
   withActivity,
 } from "./retries.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
+import { createSetupFailures, nextAttempt } from "./setup-failures.ts";
 import { implementerPermissions, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
@@ -539,6 +540,19 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     land: landTicket,
   });
 
+  const setupFailures = createSetupFailures({
+    ...context,
+    clock: ports.clock,
+    serially,
+    order: (id) => orders.get(id)!,
+    changeTicket,
+    failRun,
+    endReview,
+    retryTicket,
+    retryReviewer: (orderId, ticketId, failedRunId) => reviews.retryReviewer(orderId, ticketId, failedRunId),
+    reconcile,
+  });
+
   const onboarding = createOnboarding({
     ...context,
     ports,
@@ -816,6 +830,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "RunFailed":
         if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
+        else if (event.setup) await setupFailures.failed(order, run, event.reason);
         else await failRun(run.id, event.reason, event.retry === false ? { retry: false } : {});
         return;
       case "RunCostUpdated":
@@ -828,11 +843,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "RunProgressed": {
         watchdog.touch(run.id);
+        await setupFailures.agentAtWork(order, run);
+        const current = orders.get(order.id)!;
         if (event.activity.kind === "finishCheck") {
-          await finishChecks.reported(order, run, event.activity.check);
+          await finishChecks.reported(current, run, event.activity.check);
           return;
         }
-        const progressed = save(withRun(order, run.id, withActivity(run, event.activity, now())));
+        const progressed = save(withRun(current, run.id, withActivity(run, event.activity, now())));
         await emit({ type: "RunProgressed", at: now(), order: progressed, runId: run.id });
         return;
       }
@@ -965,7 +982,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * Ticket straight to the owner, for a failure a retry can't fix, such as the
    * owner denying the Run real credentials.
    */
-  async function failRun(runId: string, reason: string, options: { readonly retry?: boolean } = {}): Promise<void> {
+  async function failRun(
+    runId: string,
+    reason: string,
+    options: { readonly retry?: boolean; readonly why?: string } = {},
+  ): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
     const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason }));
@@ -984,7 +1005,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await endReview(order.id, ticket.id);
     const failures = (ticket.failures ?? 0) + 1;
     if (options.retry === false) {
-      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} isn't retried, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} ${options.why ?? "isn't retried"}, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
       const posted = await post(orders.get(order.id)!, { author: "Factory", text });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
     } else if (failures < MAX_ATTEMPTS) {
@@ -1258,7 +1279,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const role = ticket.roles[0] ?? "implementer";
     const secrets = await runSecrets.devValues(order);
     const finishCheck = await finishChecks.plan(order);
-    const attempt = attemptOf(orders.get(order.id)!, ticket.id) + 1;
+    const attempt = nextAttempt(orders.get(order.id)!, ticket.id, attemptOf(orders.get(order.id)!, ticket.id));
     const { editablePaths } = implementerPermissions(ticket.roles);
     const started = await launchRun(
       orders.get(order.id)!,
@@ -1796,7 +1817,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
     }
-    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
+    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0, setupFailures: 0 });
     await reconcile();
     return { ok: true, orderId: item.orderId };
   }

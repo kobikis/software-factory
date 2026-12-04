@@ -953,6 +953,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   failWithoutRetry(runId: string, reason: string): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, retry: false }, "Failed");
   }
+  /** The Run fails before its agent started, while its worktree or sandbox was set up (`setup: true`). */
+  failSetup(runId: string, reason: string): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason, setup: true }, "Failed");
+  }
   /** The working Run reports its Cost so far; it keeps working. */
   reportCost(runId: string, cost: Cost): Promise<void> {
     return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");
