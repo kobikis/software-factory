@@ -206,8 +206,6 @@ export interface TicketView {
   readonly runId?: string;
   /** Failed attempts in a row since the Ticket was cut or the owner last retried it. */
   readonly failures?: number;
-  /** Its Runs' setup failures in a row (see setup-failures.ts), which aren't failed attempts. */
-  readonly setupFailures?: number;
   /** ISO-8601, when a Retrying Ticket's next attempt is due. */
   readonly retryAt?: string;
   /** The commits its Run landed on the Integration Branch, oldest first, once it's Done. */

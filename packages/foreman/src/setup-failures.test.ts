@@ -71,7 +71,7 @@ describe("an Implementer Run that fails during sandbox setup", () => {
       failure: SETUP,
       attempt: 1,
     });
-    expect(ticket()).toMatchObject({ state: "Retrying", setupFailures: 1 });
+    expect(ticket().state).toBe("Retrying");
     expect(ticket().failures ?? 0).toBe(0);
     expect(order().conversation.at(-1)?.text).toContain("not a failed attempt");
     await ports.clock.advance(SETUP_RETRY_BACKOFF_MS - SECOND);
@@ -116,13 +116,11 @@ describe("an Implementer Run that fails during sandbox setup", () => {
     });
     await ports.agentRunner.fail(ticket().runId!, "The tests would not pass.");
     await ports.clock.advance(60 * SECOND);
-    await ports.agentRunner.failSetup(ticket().runId!, SETUP);
-
-    expect(ticket()).toMatchObject({
-      state: "Retrying",
-      failures: 1,
-      setupFailures: 1,
-    });
+    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
+      await ports.agentRunner.failSetup(ticket().runId!, SETUP);
+      expect(ticket()).toMatchObject({ state: "Retrying", failures: 1 });
+      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    }
   });
 });
 
@@ -142,7 +140,7 @@ describe("a Reviewer Run that fails during sandbox setup", () => {
     expect(ports.agentRunner.state(backend!)).toBe("Running");
     expect(ports.agentRunner.state(frontend!)).toBe("Running");
     expect(run(implementer).status).toBe("Finished");
-    expect(ticket()).toMatchObject({ state: "InReview", setupFailures: 1 });
+    expect(ticket().state).toBe("InReview");
     expect(ticket().failures ?? 0).toBe(0);
 
     // The others pass while the devops Reviewer waits out its backoff: the round isn't over yet.
@@ -163,5 +161,36 @@ describe("a Reviewer Run that fails during sandbox setup", () => {
     await ports.agentRunner.finish(again, PASS);
 
     expect(ticket().state).toBe("Done");
+  });
+
+  it("counts each Reviewer's failures alone: three that fail together twice, then start, never fail the Ticket", async () => {
+    const { foreman, ports, ticket, reviewers, implement } = await building(["backend", "frontend", "devops"]);
+    await implement();
+
+    for (let together = 1; together <= 2; together++) {
+      for (const runId of Object.values(reviewers())) await ports.agentRunner.failSetup(runId, SETUP);
+      expect(ticket().state).toBe("InReview");
+      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    }
+
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "devops", "frontend"]);
+    for (const runId of Object.values(reviewers())) await ports.agentRunner.finish(runId, PASS);
+
+    expect(ticket().state).toBe("Done");
+    expect(foreman.inbox().some((item) => item.kind === "FailedTicket")).toBe(false);
+  });
+
+  it(`fails the Ticket once one Reviewer fails ${MAX_SETUP_FAILURES} times in a row`, async () => {
+    const { foreman, ports, ticket, reviewers, implement } = await building(["backend", "frontend"]);
+    await implement();
+
+    for (let failure = 1; failure < MAX_SETUP_FAILURES; failure++) {
+      await ports.agentRunner.failSetup(reviewers().frontend!, SETUP);
+      await ports.clock.advance(SETUP_RETRY_BACKOFF_MS);
+    }
+    await ports.agentRunner.failSetup(reviewers().frontend!, SETUP);
+
+    expect(ticket().state).toBe("Failed");
+    expect(foreman.inbox().find((item) => item.kind === "FailedTicket")).toMatchObject({ ticketId: ticket().id });
   });
 });

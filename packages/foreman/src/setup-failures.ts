@@ -10,13 +10,18 @@ import type { Clock } from "./ports/index.ts";
  * other's worktrees, so, like a Run cut off by the plan limit or a restart,
  * it isn't a failed attempt. The Run shows as SetupFailed and starts again
  * after a short backoff: an Implementer's as the same attempt at its Ticket,
- * a Reviewer's alone, while the other Reviewers go on. After
- * MAX_SETUP_FAILURES in a row the Ticket fails and goes to the Inbox, with
- * the setup error as the reason.
+ * a Reviewer's alone, while the other Reviewers go on.
+ *
+ * Failures are counted per Run slot: a Ticket's Implementer, and each of its
+ * Reviewer Roles. Runs that fail together in parallel slots (Docker down)
+ * never add up. A slot's count is its setup failures in a row, so it starts
+ * again once one of its Runs gets its agent going. After MAX_SETUP_FAILURES
+ * in a row in one slot the Ticket fails and goes to the Inbox, with the setup
+ * error as the reason.
  */
 export const SETUP_RETRY_BACKOFF_MS = 30_000;
 
-/** Setup failures in a row (of one Ticket's Runs) after which the Ticket is handed to the owner. */
+/** Setup failures in a row (of one Run slot) after which the Ticket is handed to the owner. */
 export const MAX_SETUP_FAILURES = 3;
 
 export interface SetupFailuresDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post"> {
@@ -44,6 +49,25 @@ export function nextAttempt(order: OrderView, ticketId: string, latestAttempt: n
   return latest?.status === "SetupFailed" ? latestAttempt : latestAttempt + 1;
 }
 
+/** Whether `candidate` takes turns in the same Run slot as `run`: its Ticket's Implementer Runs, or the Ticket's Reviewers of its Role. */
+function sameSlot(run: RunView, candidate: RunView): boolean {
+  if (candidate.ticketId !== run.ticketId) return false;
+  if (run.ticketId === undefined) return candidate.role === run.role;
+  if (run.reviewer === true) return candidate.reviewer === true && candidate.role === run.role;
+  return candidate.reviewer !== true;
+}
+
+/** How many Runs of `run`'s slot just before it failed during setup, in a row. */
+function setupFailuresBefore(order: OrderView, run: RunView): number {
+  const before = order.runs.slice(0, order.runs.findIndex((candidate) => candidate.id === run.id));
+  let count = 0;
+  for (const candidate of before.filter((earlier) => sameSlot(run, earlier)).reverse()) {
+    if (candidate.status !== "SetupFailed") break;
+    count++;
+  }
+  return count;
+}
+
 export function createSetupFailures(deps: SetupFailuresDeps) {
   return {
     /** A Run failed during setup. A Run of no Ticket fails as any Run would. */
@@ -53,9 +77,8 @@ export function createSetupFailures(deps: SetupFailuresDeps) {
         await deps.failRun(run.id, reason);
         return;
       }
-      const setupFailures = (ticket.setupFailures ?? 0) + 1;
+      const setupFailures = setupFailuresBefore(order, run) + 1;
       if (setupFailures >= MAX_SETUP_FAILURES) {
-        await deps.changeTicket(order, ticket.id, { setupFailures });
         await deps.failRun(run.id, reason, {
           retry: false,
           why: `failed sandbox setup ${setupFailures} times in a row`,
@@ -77,31 +100,19 @@ export function createSetupFailures(deps: SetupFailuresDeps) {
       });
       // The Ticket moved on meanwhile, e.g. its Order was abandoned.
       if (ticket.state !== "Running" && ticket.state !== "InReview") return;
-      const posted = await deps.post(failed, {
+      await deps.post(failed, {
         author: "Factory",
         text: `The ${run.role.toUpperCase()} Run of Ticket #${ticket.id} failed during sandbox setup, which is not a failed attempt: ${reason} It starts again in ${duration(SETUP_RETRY_BACKOFF_MS)}.`,
       });
       if (run.reviewer === true) {
-        await deps.changeTicket(posted, ticket.id, { setupFailures });
         deps.clock.setTimer(SETUP_RETRY_BACKOFF_MS, () => deps.serially(() => deps.retryReviewer(order.id, ticket.id, run.id)));
         return;
       }
       await deps.endReview(order.id, ticket.id);
       const retryAt = new Date(deps.clock.now().getTime() + SETUP_RETRY_BACKOFF_MS).toISOString();
-      await deps.changeTicket(deps.order(order.id), ticket.id, {
-        state: "Retrying",
-        setupFailures,
-        retryAt,
-      });
+      await deps.changeTicket(deps.order(order.id), ticket.id, { state: "Retrying", retryAt });
       deps.clock.setTimer(SETUP_RETRY_BACKOFF_MS, () => deps.serially(() => deps.retryTicket(order.id, ticket.id)));
       await deps.reconcile();
-    },
-
-    /** A Ticket Run's agent is at work: the Ticket's setup failures in a row are over. */
-    async agentAtWork(order: OrderView, run: RunView): Promise<void> {
-      const ticket = order.tickets.find((candidate) => candidate.id === run.ticketId);
-      if (!ticket?.setupFailures) return;
-      await deps.changeTicket(order, ticket.id, { setupFailures: 0 });
     },
   };
 }

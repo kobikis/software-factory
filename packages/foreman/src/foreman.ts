@@ -854,7 +854,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "RunProgressed": {
         watchdog.touch(run.id);
-        await setupFailures.agentAtWork(order, run);
         const current = orders.get(order.id)!;
         if (event.activity.kind === "finishCheck") {
           await finishChecks.reported(current, run, event.activity.check);
@@ -1846,7 +1845,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
     }
-    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0, setupFailures: 0 });
+    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
     await reconcile();
     return { ok: true, orderId: item.orderId };
   }
