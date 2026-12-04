@@ -51,6 +51,12 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	  'SLACK_FACTORY_CHANNEL=' \
 	  '# The owner login to the UI: paste it on the login page. Keep it secret.' \
 	  "FACTORY_OWNER_TOKEN=$$(openssl rand -hex 32)" \
+	  '# Sign in with Google (optional; README "Owner login"): your own Web OAuth client, and who may sign in' \
+	  '# GOOGLE_LOGIN_CLIENT_ID=' \
+	  '# GOOGLE_LOGIN_CLIENT_SECRET=' \
+	  '# FACTORY_ALLOWED_EMAILS=you@gmail.com' \
+	  '# The address you open the UI at, e.g. your tailnet https URL (also links Slack to the UI)' \
+	  '# FACTORY_UI_URL=http://localhost:3000' \
 	  '# Where the UI listens: localhost (default) or tailscale' \
 	  'FACTORY_BIND=localhost' \
 	  'FACTORY_PORT=3000' \
