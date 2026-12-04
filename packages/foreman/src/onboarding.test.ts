@@ -143,6 +143,40 @@ describe("Onboarding a Target Repo", () => {
     expect(order(orderId).conversation.at(-1)?.text).toContain(`memory://${NEW_REPO}/pull/1`);
     expect(events.at(-1)?.type).toBe("InboxItemOpened");
   });
+
+  it("asks the Onboarding Run to leave the Test section out of a repo with no tests yet, and to say so", async () => {
+    const { ports, start } = factory();
+    await start();
+
+    const prompt = ports.agentRunner.runs[0]!.request.prompt;
+    expect(prompt).toContain("leave `## Test` out");
+    expect(prompt).toContain("<no-tests/>");
+  });
+
+  it("says in the Inbox item and the PR that a repo with no tests got no Test section, and why", async () => {
+    const { ports, foreman, start } = factory();
+    await start();
+
+    await ports.agentRunner.finish("run-1", "Drafted a Run Recipe. The repo has only a README.\n\n<no-tests/>", {
+      branch: "factory/order-1/devops-1",
+      commits: ["abc123"],
+    });
+
+    const note = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
+    const [item] = foreman.inbox();
+    expect(item).toMatchObject({ kind: "Onboarding", summary: `Drafted a Run Recipe. The repo has only a README.\n\n${note}` });
+    expect(ports.repoHost.pullRequests[0]!.body).toContain(note);
+    expect(ports.repoHost.pullRequests[0]!.body).not.toContain("<no-tests/>");
+  });
+
+  it("says nothing about tests when the Onboarding Run wrote a Test section", async () => {
+    const { ports, foreman, start } = factory();
+    await start();
+
+    await ports.agentRunner.finish("run-1", "Drafted a Run Recipe with its tests.", { branch: "factory/order-1/devops-1", commits: ["abc123"] });
+
+    expect(foreman.inbox()[0]).toMatchObject({ summary: "Drafted a Run Recipe with its tests." });
+  });
 });
 
 /** A new repo's Order whose Onboarding PR waits in the Inbox. */

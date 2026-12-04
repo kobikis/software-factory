@@ -230,7 +230,7 @@ The check is skipped for Local repos (`local/…`). Only the Foreman creates rep
 
 An Implementer can't declare its Ticket done while the Target Repo's tests fail, so fewer broken branches reach the Reviewers. The idea comes from thruwire/foreman's stop-hook completion check (MIT); no code was taken.
 
-**The Test section.** The Run Recipe (`docs/agents/run-recipe.md`) names the command that runs the repo's tests under `## Test`: the section's first code block (or its first inline code, or its first line), plus an optional `Time limit: <n> minutes` line. The default limit is 10 minutes and the most is 15, so the tests finish before the 20-minute stall. Onboarding writes this section for new repos. For a repo onboarded before, add it yourself:
+**The Test section.** The Run Recipe (`docs/agents/run-recipe.md`) names the command that runs the repo's tests under `## Test`: the section's first code block (or its first inline code, or its first line), plus an optional `Time limit: <n> minutes` line. The default limit is 10 minutes and the most is 15, so the tests finish before the 20-minute stall. Onboarding writes this section for new repos that have tests. For a repo onboarded before, add it yourself, or let the Retro propose it (see "A repo with no tests yet" below):
 
 ````md
 ## Test
@@ -242,7 +242,9 @@ npm ci && npm test
 Time limit: 12 minutes
 ````
 
-The Foreman reads the section from the Target Repo's default branch for every Implementer Run (each later pass after review findings too) and passes it as `RunRequest.finishCheck`. A Ticket's own branch can't change or switch off its check. Reviewer, Verifier, PM and Onboarding Runs are never checked. A repo whose Run Recipe has no Test section skips the check: the Run drill-down and a Ticket comment say so.
+The Foreman reads the section from the Target Repo's default branch for every Implementer Run (each later pass after review findings too) and passes it as `RunRequest.finishCheck`. A Ticket's own branch can't change or switch off its check. Reviewer, Verifier, PM and Onboarding Runs are never checked. A repo whose Run Recipe has no Test section (or one that says None) skips the check: the Run drill-down and a Ticket comment say so.
+
+**A repo with no tests yet.** Onboarding leaves the Test section out when the repo has no tests. The Onboarding Run says so with a `<no-tests/>` mark, and the Onboarding item (and its pull request) tells you: "No tests yet, so there's no Test section; the factory will propose one once there are tests." Once an Order's work adds a test command, the Retro proposes the section (see "Retro"). When you approve that proposal and merge its pull request, later Implementer Runs on the repo get a real finish check.
 
 **The hook.** The sandbox image (`packages/agent-runner-sandcastle/sandbox/Dockerfile`, and the Onboarding template kept identical to it) installs a Claude Code Stop hook as root: the script at `/opt/factory/finish-check.mjs` and its entry in Claude Code's managed settings, `/etc/claude-code/managed-settings.json`. Hooks in managed settings can't be turned off by a repo's own `.claude/settings.json` (not even with `disableAllHooks`), which user-level settings could be, and the agent user can't edit root's files. The runner passes the test command in Claude Code's environment (`FACTORY_FINISH_CHECK_COMMAND`, `FACTORY_FINISH_CHECK_TIMEOUT_SECONDS`) and runs Claude Code with `--include-hook-events`. When the agent ends its turn with `<promise>COMPLETE</promise>`, the hook runs the tests in the repo:
 
@@ -260,6 +262,12 @@ The hook runs entirely inside the sandbox. It needs no access to the host, the U
 SF_FINISH_CHECK_IMAGE=software-factory-sandbox \
   npx vitest run packages/agent-runner-sandcastle/src/finish-check.contract.test.ts
 ```
+
+### Retro
+
+After the merge Gate merges an Order, a read-only `retro` Run (`/mattpocock-skills:retro`, on the PM's model) reviews the Order from its record and its Dossier. It proposes lessons in `<brain-proposal>` blocks, which wait in the Inbox as Brain change items on both Surfaces. Its final message is the retro, appended to the Dossier with the Order's Tickets, decisions, Run outcomes, Verifying rounds and Cost. Then the Dossier closes, the Order's passing Holdout Scenarios join its Target Repo's Holdout Suite, and the Order closes. A lesson about the factory goes to the Brain's `lessons/` when you approve it. A lesson about the Target Repo (`"scope": "repo"`) goes to the repo instead: approving it commits it to the repo's `CLAUDE.md` or `AGENTS.md` (or the markdown file it names) on a branch of its own and opens a pull request for you to merge.
+
+**A Test section for the Run Recipe.** If the Run Recipe on the default branch has no Test section when the Retro starts, the Retro Run's prompt asks it for the test command the merged code now has (a `test` script in `package.json`, `pytest`, a Makefile `test` target, …), in a `<test-command>` block. The agent names the command; the Foreman doesn't guess. If the agent names one and the Run Recipe still has no Test section, a Brain change item proposes the Run Recipe change "Add a Test section to the Run Recipe", which adds `## Test` with the command in a `sh` code block (or replaces a Test section that says None). Nothing is proposed when the Run Recipe already has a Test section, or when the agent names no command. Nothing changes the Run Recipe until you approve. Approving delivers it the way every Retro repo change is delivered: on GitHub, a pull request against `docs/agents/run-recipe.md`. Once it's merged, the finish check runs the command (see "Finish check"). The block is taken out of the retro kept in the Dossier.
 
 ### Supervisor
 

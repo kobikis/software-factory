@@ -11,20 +11,43 @@ export interface BootSteps {
   readonly healthCheck: string;
 }
 
+/** Where the recipe's `## <heading>` section is: its heading's line, and the line after its last. Undefined if missing. */
+function sectionBounds(lines: readonly string[], heading: string): { start: number; end: number } | undefined {
+  const start = lines.findIndex((line) => line.trim().toLowerCase() === `## ${heading}`.toLowerCase());
+  if (start === -1) return undefined;
+  let end = start + 1;
+  let fenced = false;
+  for (; end < lines.length; end++) {
+    if (/^\s*(```|~~~)/.test(lines[end]!)) fenced = !fenced;
+    if (!fenced && /^#{1,2}\s/.test(lines[end]!)) break;
+  }
+  return { start, end };
+}
+
 /** The text of the recipe's `## <heading>` section, up to the next heading of its level or above, or undefined if empty or missing. */
 function section(recipe: string, heading: string): string | undefined {
   const lines = recipe.split("\n");
-  const start = lines.findIndex((line) => line.trim().toLowerCase() === `## ${heading}`.toLowerCase());
-  if (start === -1) return undefined;
-  const rest = lines.slice(start + 1);
-  let end = 0;
-  let fenced = false;
-  for (; end < rest.length; end++) {
-    if (/^\s*(```|~~~)/.test(rest[end]!)) fenced = !fenced;
-    if (!fenced && /^#{1,2}\s/.test(rest[end]!)) break;
-  }
-  const text = rest.slice(0, end).join("\n").trim();
+  const bounds = sectionBounds(lines, heading);
+  if (bounds === undefined) return undefined;
+  const text = lines.slice(bounds.start + 1, bounds.end).join("\n").trim();
   return text === "" ? undefined : text;
+}
+
+/** A Run Recipe's Test section that runs `command`. */
+export function testSection(command: string): string {
+  return `## Test\n\n\`\`\`sh\n${command.trim()}\n\`\`\``;
+}
+
+/**
+ * The recipe with `testSectionText` (a whole `## Test` section) as its Test
+ * section: in place of the one it has (one that says None), else at its end.
+ */
+export function withTestSection(recipe: string, testSectionText: string): string {
+  const lines = recipe.split("\n");
+  const bounds = sectionBounds(lines, "Test");
+  if (bounds === undefined) return recipe.trim() === "" ? `${testSectionText}\n` : `${recipe.trimEnd()}\n\n${testSectionText}\n`;
+  const after = lines.slice(bounds.end);
+  return [...lines.slice(0, bounds.start), testSectionText, ...(after.length > 0 ? ["", ...after] : [""])].join("\n");
 }
 
 /** The Run Recipe's Boot, Seed and Health check sections, or undefined if it lacks Boot or Health check. */

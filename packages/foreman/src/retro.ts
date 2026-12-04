@@ -4,8 +4,10 @@ import type { BrainChanges } from "./brain-changes.ts";
 import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
 import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
+import { testCommand, testSection, withTestSection } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { errorText, plural, usd } from "./text.ts";
 
@@ -14,6 +16,30 @@ export const RETRO_ROLE = "retro";
 
 /** The files a repo lesson goes to when it names none: the repo's agent instructions, the first that exists. */
 export const AGENT_INSTRUCTIONS = ["CLAUDE.md", "AGENTS.md"] as const;
+
+/** The title of the Retro's proposal to give a Run Recipe without one a Test section. */
+export const TEST_SECTION_LESSON = "Add a Test section to the Run Recipe";
+
+/** The block in which a Retro Run names the test command the Order's work left the repo with. */
+const TEST_COMMAND_BLOCK = /<test-command>([\s\S]*?)<\/test-command>/g;
+
+/** The test command a Retro Run named, if any, and its retro without the block. */
+function takeTestCommand(summary: string): { retro: string; command?: string } {
+  const named = [...summary.matchAll(TEST_COMMAND_BLOCK)].map((match) => match[1]!.trim());
+  const retro = summary.replace(TEST_COMMAND_BLOCK, "").trim();
+  const command = named.find((candidate) => candidate !== "" && !/^none\.?$/i.test(candidate));
+  return command === undefined ? { retro } : { retro, command };
+}
+
+/** True if the Run Recipe has no Test section that runs a command, so the finish check is skipped on the repo. */
+function lacksTestSection(recipe: string | undefined): recipe is string {
+  return recipe !== undefined && testCommand(recipe) === undefined;
+}
+
+/** True for the Retro's proposal of a Test section, which is written into the Run Recipe as that section, not as a lesson. */
+function isTestSectionLesson(proposal: { readonly title: string }, path: string): boolean {
+  return path === ONBOARDING_FILES.runRecipe && proposal.title === TEST_SECTION_LESSON;
+}
 
 /** What the Retro needs from the Foreman it runs in. */
 export interface RetroDeps extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "inbox"> {
@@ -77,7 +103,7 @@ function roundSummaries(order: OrderView): string[] {
  * which aren't in the sandbox, so the Order's record is given instead, with
  * the Dossier in the Brain for the rest. It never carries a Holdout Scenario.
  */
-export function retroPrompt(order: OrderView): string {
+export function retroPrompt(order: OrderView, options: { readonly asksForTestCommand?: boolean } = {}): string {
   return [
     skillPrompt("retro", `the Software Factory Order "${order.request}" on ${order.targetRepo}`),
     "",
@@ -110,8 +136,22 @@ export function retroPrompt(order: OrderView): string {
     'Use "scope": "factory" for a lesson about how the factory works across repos: it is kept in the Brain.',
     "The owner approves or rejects each one.",
     "",
+    ...(options.asksForTestCommand === true ? testCommandRequest() : []),
     "End with the retro as your final message: the candidates in order of severity, in markdown. It is kept in the Order's Dossier.",
   ].join("\n");
+}
+
+/** Asks the Retro Run for the test command to put in a Run Recipe that has no Test section. */
+function testCommandRequest(): string[] {
+  return [
+    "## The Run Recipe's Test section",
+    "",
+    `The Run Recipe (\`${ONBOARDING_FILES.runRecipe}\`) on main has no Test section, so every Implementer Run on this repo finishes without the factory's finish check.`,
+    "If the merged code now has a way to run its tests (a `test` script in package.json, pytest, a Makefile `test` target, ...), name the one command that runs them from a fresh clone inside the sandbox, installing what it needs, in a block of its own in your final message:",
+    "<test-command>npm ci && npm test</test-command>",
+    "Name only a command the code on main really has, and leave the block out if it has no tests. The owner approves adding it to the Run Recipe as its Test section.",
+    "",
+  ];
 }
 
 /**
@@ -130,7 +170,8 @@ export function createRetro(deps: RetroDeps) {
     await deps.startWhenAllowed(deps.current(orderId), async () => {
       const order = deps.current(orderId);
       if (order.phase !== "Retro") return;
-      const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt: retroPrompt(order), readOnly: true });
+      const asksForTestCommand = lacksTestSection(await runRecipe(order.targetRepo));
+      const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt: retroPrompt(order, { asksForTestCommand }), readOnly: true });
       if (runId === undefined) {
         await close(orderId, "The Retro Run couldn't start, so there is no retro.");
         return;
@@ -144,10 +185,44 @@ export function createRetro(deps: RetroDeps) {
     return retroRuns.has(runId);
   }
 
-  /** The Retro Run finished: what it said is the retro. */
+  /** The Retro Run finished: what it said is the retro, and a test command it named may become a proposal. */
   async function finished(orderId: string, runId: string, summary: string): Promise<void> {
     retroRuns.delete(runId);
-    await close(orderId, summary === "" ? "The Retro Run finished without a retro." : summary);
+    const { retro, command } = takeTestCommand(summary);
+    if (command !== undefined) await proposeTestSection(orderId, runId, command);
+    await close(orderId, retro === "" ? "The Retro Run finished without a retro." : retro);
+  }
+
+  /** The Target Repo's Run Recipe on its default branch, or undefined if it has none or it can't be read. */
+  async function runRecipe(targetRepo: string): Promise<string | undefined> {
+    try {
+      return await ports.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
+    } catch (error) {
+      console.error(`Foreman could not read the Run Recipe of ${targetRepo}`, error);
+      return undefined;
+    }
+  }
+
+  /**
+   * The Retro Run named the test command the Order's work left the repo with.
+   * If the Run Recipe on the default branch still has no Test section, adding
+   * one waits in the Inbox like any repo lesson.
+   */
+  async function proposeTestSection(orderId: string, runId: string, command: string): Promise<void> {
+    const order = deps.current(orderId);
+    const run = order.runs.find((candidate) => candidate.id === runId);
+    if (run === undefined || !lacksTestSection(await runRecipe(order.targetRepo))) return;
+    if (/```|~~~/.test(command) || command.length > 1000) {
+      await deps.post(order, { author: "Factory", text: "Ignored the test command the Retro Run named: it isn't a plain command." });
+      return;
+    }
+    await deps.brainChanges.propose(order, run, {
+      kind: "lesson",
+      scope: "repo",
+      path: ONBOARDING_FILES.runRecipe,
+      title: TEST_SECTION_LESSON,
+      text: testSection(command),
+    });
   }
 
   /** The Retro Run failed or stalled. A retro isn't worth holding the Order open for: it closes without one. */
@@ -297,8 +372,14 @@ export function createRetro(deps: RetroDeps) {
     const order = deps.current(item.orderId);
     const path = proposal.path ?? (await instructionsFile(order.targetRepo));
     const existing = (await ports.repoHost.readFile(order.targetRepo, path)) ?? "";
-    const section = `## Lesson: ${proposal.title}\n\n${proposal.text.trim()}\n`;
-    const content = existing.trim() === "" ? section : `${existing.trimEnd()}\n\n${section}`;
+    let content: string;
+    if (isTestSectionLesson(proposal, path)) {
+      if (!lacksTestSection(existing)) throw new Error("the Run Recipe on the default branch already has a Test section; reject this proposal");
+      content = withTestSection(existing, proposal.text.trim());
+    } else {
+      const section = `## Lesson: ${proposal.title}\n\n${proposal.text.trim()}\n`;
+      content = existing.trim() === "" ? section : `${existing.trimEnd()}\n\n${section}`;
+    }
     const branch = `factory/order-${order.id.slice(0, 8)}/lesson-${item.id.slice(0, 8)}`;
     await ports.repo.commitFiles(order.targetRepo, { branch, message: `Add a lesson: ${proposal.title}`, files: { [path]: content } });
     const pullRequest = await ports.repoHost.proposeBranch({
