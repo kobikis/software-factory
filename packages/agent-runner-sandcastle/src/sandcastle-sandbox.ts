@@ -12,6 +12,8 @@ export interface SandcastleSandboxOptions {
   readonly agentEnv?: Readonly<Record<string, string>>;
   /** More `claude --print` flags, e.g. `["--plugin-dir", "/opt/skills"]`. */
   readonly extraArgs?: readonly string[];
+  /** The Brain's MCP server as the sandbox reaches it, e.g. `http://host.docker.internal:3000/api/mcp`. Agents search the Brain through it. */
+  readonly brainMcpUrl?: string;
   /** A turn with no output for this long fails (the spec's 20-minute stall). */
   readonly idleTimeoutSeconds?: number;
   /** Sandcastle's `run()`; tests stand in a recording one. */
@@ -32,7 +34,12 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       const result = await run({
         agent: claudeCode(invocation.model, {
           ...(options.agentEnv && { env: { ...options.agentEnv } }),
-          extraArgs: ["--append-system-prompt", invocation.appendSystemPrompt, ...(options.extraArgs ?? [])],
+          extraArgs: [
+            "--append-system-prompt",
+            invocation.appendSystemPrompt,
+            ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl)]),
+            ...(options.extraArgs ?? []),
+          ],
         }),
         sandbox: docker(options.imageName === undefined ? {} : { imageName: options.imageName }),
         cwd,
@@ -66,4 +73,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       };
     },
   };
+}
+
+/** Claude Code's `--mcp-config` for the Brain's read-only MCP server, over HTTP. */
+function brainMcpConfig(url: string): string {
+  return JSON.stringify({ mcpServers: { brain: { type: "http", url } } });
 }

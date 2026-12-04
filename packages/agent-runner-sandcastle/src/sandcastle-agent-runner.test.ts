@@ -320,5 +320,63 @@ describe("SandcastleAgentRunner", () => {
       expect(appendSystemPrompt).toContain("<questions>");
       expect(appendSystemPrompt).toContain("<promise>COMPLETE</promise>");
     });
+
+    it("tells the agent it can't write the Brain, only propose changes, and can search it", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      const { appendSystemPrompt } = (await sandbox.next()).invocation;
+      expect(appendSystemPrompt).toContain("<brain-proposal>");
+      expect(appendSystemPrompt).toContain("search_brain");
+    });
+  });
+
+  describe("Brain proposals", () => {
+    const decision = { kind: "decision", title: "Use CSS variables", text: "Every colour is a variable." };
+    const lesson = { kind: "lesson", title: "Grill harder", text: "Ask about flags." };
+
+    it("reports each proposal block in the agent's last words before the Run finishes, and leaves them out of the summary", async () => {
+      const { sandbox, runner, onEvent, events, reported } = harness();
+      const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+      const reply = [
+        "Done.",
+        `<brain-proposal>${JSON.stringify(decision)}</brain-proposal>`,
+        "<brain-proposal>",
+        JSON.stringify(lesson),
+        "</brain-proposal>",
+        "<promise>COMPLETE</promise>",
+      ].join("\n");
+
+      (await sandbox.next()).stream(line.init("s1"), line.result({ text: reply })).exit();
+
+      expect((await reported("RunFinished")).summary).toBe("Done.");
+      expect(events.filter((event) => event.type !== "RunCostUpdated")).toEqual([
+        { type: "RunProposedBrainChange", runId, proposal: decision },
+        { type: "RunProposedBrainChange", runId, proposal: lesson },
+        expect.objectContaining({ type: "RunFinished" }),
+      ]);
+    });
+
+    it("reports proposals from a turn that asks the owner, too", async () => {
+      const { sandbox, runner, onEvent, events, reported } = harness();
+      const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+      const reply = `<brain-proposal>${JSON.stringify(lesson)}</brain-proposal>\nWho is this for?`;
+
+      (await sandbox.next()).stream(line.init("s1"), line.result({ text: reply, sessionId: "s1" })).exit();
+
+      expect(await reported("RunAsked")).toMatchObject({ questions: [{ question: "Who is this for?" }] });
+      expect(events).toContainEqual({ type: "RunProposedBrainChange", runId, proposal: lesson });
+    });
+
+    it("drops a block that isn't a JSON object, and keeps going", async () => {
+      const { sandbox, runner, onEvent, events, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+      const reply = "<brain-proposal>not json</brain-proposal>\nAll done.\n<promise>COMPLETE</promise>";
+
+      (await sandbox.next()).stream(line.init("s1"), line.result({ text: reply })).exit();
+
+      expect((await reported("RunFinished")).summary).toBe("All done.");
+      expect(events.some((event) => event.type === "RunProposedBrainChange")).toBe(false);
+    });
   });
 });

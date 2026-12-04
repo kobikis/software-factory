@@ -17,7 +17,14 @@ When you need the owner's input, end your turn with your questions in one block,
 </questions>
 The block holds a JSON array. Give each question the answer you would pick yourself as "recommendedAnswer". Ask one round at a time.
 
-When your work is completely done, end your turn with ${COMPLETE}`;
+When your work is completely done, end your turn with ${COMPLETE}
+
+The factory's Brain holds cross-repo decisions, Dossiers of past Orders, the owner's preferences and lessons. Search it, and every Target Repo's GLOSSARY.md and docs/adr, with the search_brain tool, and read a page with read_brain_page.
+You can't write the Brain. To propose a change, put one block per change in your final message:
+<brain-proposal>
+{"kind": "decision", "title": "…", "text": "markdown"}
+</brain-proposal>
+Kinds: "decision" (a new cross-repo decision; add "corrects": "<Brain path>" when it corrects an earlier page), "preference" ("text" only: how the owner likes to work), "lesson" ("title" and "text"), and "dossier" ("heading" and "text": a section for this Order's Dossier). A Dossier section is recorded at once; everything else waits for the owner's approval. A closed Dossier never changes: propose a decision that corrects it instead.`;
 
 /** What the agent's last turn means for its Run. */
 export type Reply =
@@ -26,6 +33,27 @@ export type Reply =
   | { readonly kind: "silent" };
 
 const QUESTIONS = /<questions>([\s\S]*?)<\/questions>/;
+const BRAIN_PROPOSAL = /<brain-proposal>([\s\S]*?)<\/brain-proposal>/g;
+
+/**
+ * Takes the Brain proposal blocks out of the agent's final text. Each block
+ * that holds a JSON object is a proposal; the Foreman checks what is in it.
+ * The rest of the text is the agent's reply as usual.
+ */
+export function extractBrainProposals(text: string): { readonly proposals: readonly object[]; readonly rest: string } {
+  const proposals: object[] = [];
+  for (const [, body] of text.matchAll(BRAIN_PROPOSAL)) {
+    try {
+      const parsed: unknown = JSON.parse(body!.trim());
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) proposals.push(parsed);
+      else console.error("Ignoring a Brain proposal that isn't a JSON object");
+    } catch {
+      console.error("Ignoring a Brain proposal that isn't JSON");
+    }
+  }
+  const rest = text.replace(BRAIN_PROPOSAL, "").replace(/\n{3,}/g, "\n\n").trim();
+  return { proposals, rest };
+}
 
 /**
  * Reads the agent's final text. A questions block asks; the completion signal

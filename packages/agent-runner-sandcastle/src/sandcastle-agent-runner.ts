@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { AgentRunner, Cost, RunEvent, RunHandle, RunRequest } from "@software-factory/foreman";
-import { interpretReply, REPLY_PROTOCOL } from "./reply.ts";
+import type { AgentRunner, BrainProposal, Cost, RunEvent, RunHandle, RunRequest } from "@software-factory/foreman";
+import { extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
 import type { AgentStreamEvent, Sandbox, SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 
@@ -42,7 +42,8 @@ interface Run {
  * or with the completion signal (see REPLY_PROTOCOL). Questions leave the Run
  * waiting; the owner's reply resumes the same captured Claude Code session.
  * Each turn's tokens and cost estimate are read from Claude Code's `result`
- * line and reported as the Run's Cost.
+ * line and reported as the Run's Cost. Brain proposal blocks in a turn's last
+ * words are reported to the Foreman, unchecked, before the turn's outcome.
  */
 export class SandcastleAgentRunner implements AgentRunner {
   readonly #sandbox: Sandbox;
@@ -134,7 +135,12 @@ export class SandcastleAgentRunner implements AgentRunner {
       return;
     }
 
-    const reply = interpretReply(transcript.finalText);
+    // Agents never write the Brain; their proposals go to the Foreman, which checks and commits them.
+    const { proposals, rest } = extractBrainProposals(transcript.finalText);
+    for (const proposal of proposals) {
+      this.#report(run, { type: "RunProposedBrainChange", runId: run.id, proposal: proposal as BrainProposal });
+    }
+    const reply = interpretReply(rest);
     switch (reply.kind) {
       case "asked":
         if (run.sessionId === undefined) {

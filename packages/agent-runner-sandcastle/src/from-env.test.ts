@@ -40,7 +40,17 @@ describe("sandcastleConfigFromEnv", () => {
     expect(sandcastleConfigFromEnv({}, "/home/owner")).toEqual({
       reposDir: "/home/owner/.local/share/software-factory/repos",
       models: {},
+      brainMcpUrl: "http://host.docker.internal:3000/api/mcp",
     });
+  });
+
+  it("points agents at the Brain's MCP server on the factory's port, or at FACTORY_BRAIN_MCP_URL", () => {
+    expect(sandcastleConfigFromEnv({ FACTORY_PORT: "3100" }, "/home/owner").brainMcpUrl).toBe(
+      "http://host.docker.internal:3100/api/mcp",
+    );
+    expect(sandcastleConfigFromEnv({ FACTORY_BRAIN_MCP_URL: "http://brain.internal/api/mcp" }, "/home/owner").brainMcpUrl).toBe(
+      "http://brain.internal/api/mcp",
+    );
   });
 
   it("reads the repos directory, image, model per Role and the subscription token", () => {
@@ -61,6 +71,7 @@ describe("sandcastleConfigFromEnv", () => {
       imageName: "sandcastle:factory",
       models: { pm: "claude-opus-5-5", backend: "claude-sonnet-5-5" },
       agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-test" },
+      brainMcpUrl: "http://host.docker.internal:3000/api/mcp",
     });
   });
 });
