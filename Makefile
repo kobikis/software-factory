@@ -37,6 +37,8 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	  'SLACK_BOT_TOKEN=' \
 	  'SLACK_APP_TOKEN=' \
 	  'SLACK_FACTORY_CHANNEL=' \
+	  '# The owner login to the UI: paste it on the login page. Keep it secret.' \
+	  "FACTORY_OWNER_TOKEN=$$(openssl rand -hex 32)" \
 	  '# Where the UI listens: localhost (default) or tailscale' \
 	  'FACTORY_BIND=localhost' \
 	  'FACTORY_PORT=3000' \

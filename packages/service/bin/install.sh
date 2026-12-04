@@ -61,7 +61,11 @@ plist_xml=$(node "$repo/packages/service/src/cli.ts" launch-agent \
 if [ "$dry_run" = 1 ]; then
   [ "$build" = 1 ] && echo "Would build the UI: npm run build --workspace @software-factory/web"
   echo "Would create $log_dir"
-  [ -f "$env_file" ] || echo "Would create $env_file (mode 600) for FACTORY_BIND, FACTORY_PORT and Slack tokens"
+  if [ ! -f "$env_file" ]; then
+    echo "Would create $env_file (mode 600) for FACTORY_BIND, FACTORY_PORT, a fresh FACTORY_OWNER_TOKEN and Slack tokens"
+  elif ! grep -q '^FACTORY_OWNER_TOKEN=.' "$env_file"; then
+    echo "Would add a fresh FACTORY_OWNER_TOKEN to $env_file"
+  fi
   echo "Would write $plist:"
   echo "$plist_xml"
   echo "Would load it: $launchctl bootstrap $domain $plist"
@@ -95,6 +99,17 @@ EOF
   )
   chmod 600 "$env_file"
   echo "Created $env_file: add your Slack tokens there."
+fi
+
+# The owner's login to the UI (README "Owner login"). Agents can reach the server from their sandboxes,
+# so it refuses to serve beyond loopback, or with real agents, without one.
+if ! grep -q '^FACTORY_OWNER_TOKEN=.' "$env_file"; then
+  command -v openssl >/dev/null 2>&1 || die "openssl is needed to generate FACTORY_OWNER_TOKEN"
+  printf '%s\n' \
+    "# The owner's login to the UI: paste it on the login page. Keep it secret." \
+    "FACTORY_OWNER_TOKEN=$(openssl rand -hex 32)" >>"$env_file"
+  chmod 600 "$env_file"
+  echo "Added FACTORY_OWNER_TOKEN to $env_file: paste it on the UI's login page."
 fi
 
 printf '%s\n' "$plist_xml" >"$plist"

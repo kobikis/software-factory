@@ -6,6 +6,7 @@
 # SF_ENV_FILE), read as shell `KEY=value` lines:
 #   FACTORY_BIND   localhost (default) | tailscale | a loopback or this Mac's Tailscale IP
 #   FACTORY_PORT   default 3000
+#   FACTORY_OWNER_TOKEN   the owner's login (install.sh generates it); required beyond loopback
 #   SLACK_BOT_TOKEN, SLACK_APP_TOKEN, SLACK_FACTORY_CHANNEL   the Slack Surface (Socket Mode)
 set -eu
 
@@ -24,6 +25,9 @@ fi
 host=$(node "$repo/packages/service/src/cli.ts" bind-address)
 port=${FACTORY_PORT:-3000}
 next=${SF_NEXT_BIN:-"$repo/node_modules/.bin/next"}
+
+# The server refuses to serve beyond loopback, or with real agents, without FACTORY_OWNER_TOKEN.
+export FACTORY_LISTEN_HOST="$host"
 
 cd "$repo/apps/web"
 case $host in *:*) url_host="[$host]" ;; *) url_host=$host ;; esac

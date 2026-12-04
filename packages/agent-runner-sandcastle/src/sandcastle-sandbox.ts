@@ -15,6 +15,8 @@ export interface SandcastleSandboxOptions {
   readonly extraArgs?: readonly string[];
   /** The Brain's MCP server as the sandbox reaches it, e.g. `http://host.docker.internal:3000/api/mcp`. Agents search the Brain through it. */
   readonly brainMcpUrl?: string;
+  /** The MCP server's bearer token; it opens the read-only MCP server and nothing else. */
+  readonly brainMcpToken?: string;
   /** A turn with no output for this long fails (the spec's 20-minute stall). */
   readonly idleTimeoutSeconds?: number;
   /** Sandcastle's `run()`; tests stand in a recording one. */
@@ -92,7 +94,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
           extraArgs: [
             "--append-system-prompt",
             invocation.appendSystemPrompt,
-            ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl)]),
+            ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl, options.brainMcpToken)]),
             ...(options.extraArgs ?? []),
           ],
         }),
@@ -135,6 +137,8 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
 }
 
 /** Claude Code's `--mcp-config` for the Brain's read-only MCP server, over HTTP. */
-function brainMcpConfig(url: string): string {
-  return JSON.stringify({ mcpServers: { brain: { type: "http", url } } });
+function brainMcpConfig(url: string, token: string | undefined): string {
+  return JSON.stringify({
+    mcpServers: { brain: { type: "http", url, ...(token !== undefined && { headers: { Authorization: `Bearer ${token}` } }) } },
+  });
 }

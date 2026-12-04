@@ -52,6 +52,8 @@ class Factory {
         ASSISTANT_DATA_DIR: join(this.dataDir, "..", "assistant"),
         ASSISTANT_RUNTIME: "canned",
         FACTORY_FAKE_SLACK: "1",
+        // The same owner token as the main server, so the saved login works here too.
+        FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
       },
     });
     await expect

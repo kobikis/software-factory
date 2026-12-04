@@ -83,11 +83,16 @@ export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undef
   return new DirectoryEvidenceStore({ root: sandcastleConfigFromEnv(env).evidenceDir });
 }
 
-/** The real agent runner, configured from the environment. Its Verifier Runs keep evidence in `evidence`; it keeps Runs waiting on the owner in `store`. */
+/**
+ * The real agent runner, configured from the environment. Its Verifier Runs
+ * keep evidence in `evidence`; it keeps Runs waiting on the owner in `store`;
+ * its agents call the Brain's MCP server with `brainMcpToken`.
+ */
 export function sandcastleAgentRunnerFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
   evidence: DirectoryEvidenceStore = evidenceStoreFromEnv(env),
   store?: StateStore,
+  brainMcpToken?: string,
 ): SandcastleAgentRunner {
   const config = sandcastleConfigFromEnv(env);
   return new SandcastleAgentRunner({
@@ -99,6 +104,7 @@ export function sandcastleAgentRunnerFromEnv(
       ...(config.imageName !== undefined && { imageName: config.imageName }),
       ...(config.agentEnv !== undefined && { agentEnv: config.agentEnv }),
       brainMcpUrl: config.brainMcpUrl,
+      ...(brainMcpToken !== undefined && { brainMcpToken }),
     }),
   });
 }

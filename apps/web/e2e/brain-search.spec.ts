@@ -26,7 +26,7 @@ async function orderWithDossier(page: Page, request: string) {
 
 async function mcp(request: APIRequestContext, method: string, params?: unknown) {
   const response = await request.post("/api/mcp", {
-    headers: { accept: "application/json, text/event-stream" },
+    headers: { accept: "application/json, text/event-stream", authorization: `Bearer ${process.env.SF_E2E_MCP_TOKEN}` },
     data: { jsonrpc: "2.0", id: 1, method, ...(params !== undefined && { params }) },
   });
   expect(response.status()).toBe(200);

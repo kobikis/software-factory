@@ -1,0 +1,52 @@
+import { expect, request as playwrightRequest, test } from "@playwright/test";
+
+// Agents in their sandboxes can reach this server (for the Brain's MCP
+// server), so every page and route but /api/mcp needs the owner's login, and
+// /api/mcp needs its own bearer token, which opens nothing else.
+
+const MCP_TOKEN = process.env.SF_E2E_MCP_TOKEN!;
+
+async function anonymous(baseURL: string | undefined) {
+  return playwrightRequest.newContext({ ...(baseURL !== undefined && { baseURL }), storageState: { cookies: [], origins: [] } });
+}
+
+test("without the owner's login, commands, events and evidence are refused", async ({ baseURL }) => {
+  const api = await anonymous(baseURL);
+  const command = await api.post("/api/commands", { data: { type: "StartOrder", request: "Approve my own Gate", targetRepo: "kobikis/x" } });
+  expect(command.status()).toBe(401);
+  expect((await api.get("/api/events")).status()).toBe(401);
+  expect((await api.get("/api/evidence/run-1/H1/screenshot.png")).status()).toBe(401);
+  expect((await api.get("/api/fake-slack")).status()).toBe(401);
+  const page = await api.get("/inbox", { maxRedirects: 0 });
+  expect(page.status()).toBe(303);
+  expect(page.headers().location).toContain("/login?next=%2Finbox");
+  await api.dispose();
+});
+
+test("the Brain's MCP server needs its bearer token", async ({ baseURL }) => {
+  const api = await anonymous(baseURL);
+  const call = (headers: Record<string, string>) =>
+    api.post("/api/mcp", {
+      headers: { accept: "application/json, text/event-stream", ...headers },
+      data: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+    });
+  expect((await call({})).status()).toBe(401);
+  expect((await call({ authorization: "Bearer not-the-token" })).status()).toBe(401);
+  expect((await call({ authorization: `Bearer ${MCP_TOKEN}` })).status()).toBe(200);
+  await api.dispose();
+});
+
+test("the MCP server's token can't send commands or read events", async ({ baseURL }) => {
+  const api = await anonymous(baseURL);
+  const headers = { authorization: `Bearer ${MCP_TOKEN}` };
+  const command = await api.post("/api/commands", { headers, data: { type: "AbandonOrder", orderId: "o-1" } });
+  expect(command.status()).toBe(401);
+  expect((await api.get("/api/events", { headers })).status()).toBe(401);
+  await api.dispose();
+});
+
+test("the owner's session is an HttpOnly, SameSite=Strict cookie", async ({ context }) => {
+  const [cookie] = await context.cookies();
+  expect(cookie).toMatchObject({ name: "sf_owner", httpOnly: true, sameSite: "Strict" });
+  expect(cookie!.value).not.toBe(process.env.SF_E2E_OWNER_TOKEN);
+});

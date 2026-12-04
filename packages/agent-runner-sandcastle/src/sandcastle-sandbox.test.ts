@@ -154,14 +154,23 @@ describe("sandcastleSandbox", () => {
     expect(command.stdin).toBe("/mattpocock-skills:grill-with-docs Add dark mode");
   });
 
-  it("gives Claude Code the Brain's MCP server, so the agent can search the Brain", async () => {
+  it("gives Claude Code the Brain's MCP server with its bearer token, so the agent can search the Brain", async () => {
     const { run, calls } = fakeRun();
-    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, brainMcpUrl: "http://host.docker.internal:3000/api/mcp" });
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      brainMcpUrl: "http://host.docker.internal:3000/api/mcp",
+      brainMcpToken: "mcp-token",
+    });
 
     await sandbox.invoke(invocation());
 
     const command = calls[0]!.agent.buildPrintCommand({ prompt: "x", dangerouslySkipPermissions: true });
-    const config = JSON.stringify({ mcpServers: { brain: { type: "http", url: "http://host.docker.internal:3000/api/mcp" } } });
+    const config = JSON.stringify({
+      mcpServers: {
+        brain: { type: "http", url: "http://host.docker.internal:3000/api/mcp", headers: { Authorization: "Bearer mcp-token" } },
+      },
+    });
     expect(command.command).toContain(`'--mcp-config' '${config}'`);
   });
 

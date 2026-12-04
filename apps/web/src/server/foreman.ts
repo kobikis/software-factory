@@ -38,6 +38,7 @@ import {
 import { GitRepo } from "@software-factory/repo-git";
 import { GitHubRepoDocs, GitHubRepoHost } from "@software-factory/tracker-github";
 import { settingsFromEnv } from "./settings-from-env";
+import { brainMcpToken } from "./brain-mcp-token";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -93,6 +94,7 @@ function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost:
         evidence instanceof DirectoryEvidenceStore ? evidence : undefined,
         // Runs waiting on the owner outlive a restart; their secrets don't.
         new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), "runner.json") }),
+        brainMcpToken(),
       ),
       repo: new GitRepo({ repoDir }),
       repoHost: new GitHubRepoHost({ repoDir }),

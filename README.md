@@ -24,7 +24,7 @@ Then, in the UI:
 5. Watch Verifying collect evidence, then approve the merge Gate in `/inbox`. The Order goes through Retro to Closed.
 6. Look around `/settings` (caps, models per Role, Coding Hours), `/brain` (Dossiers and decisions), `/assistant`, and the Cost totals on the board.
 
-`make demo-onboarding` does the same, but with one fake repo that hasn't been onboarded, so you also see the Onboarding step. Nothing leaves your Mac and nothing is spent.
+`make demo-onboarding` does the same, but with one fake repo that hasn't been onboarded, so you also see the Onboarding step. Nothing leaves your Mac and nothing is spent. With canned agents on `127.0.0.1` there is no login, unless you set `FACTORY_OWNER_TOKEN` (see "Owner login").
 
 ### 2. Run real agents
 
@@ -37,7 +37,7 @@ claude setup-token                              # prints a subscription token fo
 make env-file                                   # creates ~/.config/software-factory/env (mode 600, never overwritten)
 ```
 
-Edit `~/.config/software-factory/env` and set:
+`make env-file` also puts a fresh `FACTORY_OWNER_TOKEN` in the file: the UI asks for it on its login page (see "Owner login"). Edit `~/.config/software-factory/env` and set:
 
 - `CLAUDE_CODE_OAUTH_TOKEN` to the token from `claude setup-token`.
 - `FACTORY_BRAIN_PATH` to a folder for the Brain (the template suggests `~/factory-brain`). Without it, the Brain lives in memory.
@@ -63,6 +63,14 @@ make service-uninstall  # stop and remove it (keeps the env file and logs)
 ```
 
 To reach the UI from your phone, use `tailscale serve --bg 3000` (tailnet only). See "Always-on service" below.
+
+### Owner login
+
+Agents in their sandboxes reach the UI server at `host.docker.internal` for the Brain's MCP server, so every page and every `/api/*` route needs the owner's login, or an agent could approve its own Gates. The login page at `/login` takes `FACTORY_OWNER_TOKEN` from the env file (`make env-file` and the service installer generate one with `openssl rand -hex 32`) and sets an HttpOnly, SameSite=Strict session cookie (Secure over https) that holds an HMAC of the token, never the token itself.
+
+- `/api/mcp` is the one exception. It takes its own bearer token, a fresh one at every server start, which the runner hands to Claude Code in each Run's `--mcp-config`. It opens only the read-only MCP server, never commands, events or evidence.
+- Without `FACTORY_OWNER_TOKEN`, the server refuses to start with real agents (`FACTORY_AGENT_RUNNER=sandcastle`) or when it listens beyond loopback. `make dev` on `127.0.0.1` with canned agents needs no login.
+- The end-to-end tests log in once through the login page and reuse the cookie (Playwright `storageState`).
 
 ### Before you rely on it
 
@@ -281,6 +289,7 @@ On the owner's Mac the factory (the UI server, the Foreman inside it and the Sla
 - `packages/service/bin/install.sh` builds the UI, then writes `~/Library/LaunchAgents/local.software-factory.plist` (`RunAtLoad`, `KeepAlive`) and loads it with `launchctl bootstrap gui/$UID`. The plist runs `packages/service/bin/run.sh` from this checkout, with `NODE_ENV=production` and a PATH that includes the directories where your shell finds `node`, `npm`, `git`, `gh`, `claude` and `docker`. If you run it again, it reinstalls.
 - `run.sh` reads `~/.config/software-factory/env`, chooses the bind address, and runs `exec next start -H <address> -p <port>`. Logs go to `~/Library/Logs/software-factory/service.log`.
 - Secrets such as Slack tokens go only in the env file. The installer creates it once with mode 600 and never overwrites it. They are never written to the plist.
+- The installer adds a fresh `FACTORY_OWNER_TOKEN` to the env file if it has none, and leaves everything else as it is. Paste it on the UI's login page (see "Owner login"). `run.sh` tells the server where it listens (`FACTORY_LISTEN_HOST`), and the server refuses to start beyond loopback without the token.
 - `uninstall.sh` stops the service and removes the plist. It keeps the env file and the logs.
 
 ### Where the UI listens

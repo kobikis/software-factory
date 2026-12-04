@@ -36,6 +36,7 @@ exit 0
     `#!/bin/sh
 echo "next $*"
 echo "SLACK_BOT_TOKEN=\${SLACK_BOT_TOKEN:-unset} SLACK_APP_TOKEN=\${SLACK_APP_TOKEN:-unset} cwd=$(pwd)"
+echo "FACTORY_LISTEN_HOST=\${FACTORY_LISTEN_HOST:-unset}"
 `,
   );
 });
@@ -87,6 +88,8 @@ describe("run.sh, the launcher launchd starts", () => {
     expect(result.stdout).toContain("next start -H 127.0.0.1 -p 3200");
     expect(result.stdout).toContain("SLACK_BOT_TOKEN=xoxb-test SLACK_APP_TOKEN=xapp-test");
     expect(result.stdout).toContain(`cwd=${join(repo, "apps/web")}`);
+    // The server learns where it listens, so it can refuse to serve beyond loopback without the owner token.
+    expect(result.stdout).toContain("FACTORY_LISTEN_HOST=127.0.0.1");
   });
 
   it("defaults to port 3000 on loopback without an env file", () => {
@@ -131,20 +134,34 @@ describe.skipIf(process.platform !== "darwin")("install.sh and uninstall.sh", ()
     expect(env.PATH.split(":")).toContain(nodeDir);
   });
 
-  it("creates a private env file for Slack tokens once, and keeps the owner's edits on reinstall", () => {
+  it("creates a private env file with a fresh owner token once, and keeps the owner's edits on reinstall", () => {
     run("install.sh", ["--no-build"]);
     expect(statSync(envFile()).mode & 0o777).toBe(0o600);
-    expect(readFileSync(envFile(), "utf8")).toContain("SLACK_BOT_TOKEN");
+    const created = readFileSync(envFile(), "utf8");
+    expect(created).toContain("SLACK_BOT_TOKEN");
+    const token = /^FACTORY_OWNER_TOKEN=([0-9a-f]{64})$/m.exec(created)?.[1];
+    expect(token).toBeDefined();
 
-    writeFileSync(envFile(), "SLACK_BOT_TOKEN=xoxb-mine\n");
+    writeFileSync(envFile(), `SLACK_BOT_TOKEN=xoxb-mine\nFACTORY_OWNER_TOKEN=${token}\n`);
     const again = run("install.sh", ["--no-build"]);
 
     expect(again.status, again.stderr).toBe(0);
-    expect(readFileSync(envFile(), "utf8")).toBe("SLACK_BOT_TOKEN=xoxb-mine\n");
+    expect(readFileSync(envFile(), "utf8")).toBe(`SLACK_BOT_TOKEN=xoxb-mine\nFACTORY_OWNER_TOKEN=${token}\n`);
     // The loaded job is unloaded before the new definition is loaded.
     const calls = launchctlCalls();
     expect(calls.lastIndexOf(`bootout gui/${uid()}/${label}`)).toBeGreaterThan(calls.indexOf(`bootstrap gui/${uid()} ${plistPath()}`));
     expect(calls.at(-1)).toBe(`bootstrap gui/${uid()} ${plistPath()}`);
+  });
+
+  it("adds an owner token to an env file that has none, keeping everything else", () => {
+    mkdirSync(join(home, ".config/software-factory"), { recursive: true });
+    writeFileSync(envFile(), "SLACK_BOT_TOKEN=xoxb-mine\n");
+
+    const result = run("install.sh", ["--no-build"]);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(envFile(), "utf8")).toMatch(/^SLACK_BOT_TOKEN=xoxb-mine\n(#.*\n)*FACTORY_OWNER_TOKEN=[0-9a-f]{64}\n$/);
+    expect(result.stdout).toContain("FACTORY_OWNER_TOKEN");
   });
 
   it("dry run shows the plan and the plist but changes nothing", () => {
