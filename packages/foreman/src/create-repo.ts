@@ -3,6 +3,7 @@ import type { ForemanContext } from "./context.ts";
 import type { CreateRepoItem } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { RepoHost } from "./ports/index.ts";
+import { isLocalRepo } from "./target-repos.ts";
 
 /** What creating missing Target Repos needs from the Foreman it runs in. */
 export interface CreateRepoHost extends Pick<ForemanContext, "now" | "post" | "openInboxItem" | "closeInboxItem"> {
@@ -21,11 +22,6 @@ const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 /** A GitHub repo name: letters, digits, `.`, `_` and `-`, at most 100, and not `.` or `..`. */
 const GITHUB_REPO = /^(?!\.{1,2}$)[\w.-]{1,100}$/;
 
-/** True for `local/…`, a Local repo's name, which never lives on GitHub. */
-function isLocalRepoName(targetRepo: string): boolean {
-  return targetRepo.startsWith("local/");
-}
-
 /**
  * A GitHub Target Repo that doesn't exist yet. The Foreman checks before an
  * Order starts: a repo the factory's login couldn't create, or a name GitHub
@@ -38,7 +34,8 @@ export function createRepoCreation(host: CreateRepoHost) {
   return {
     /** Whether the Order may start on `targetRepo`, and whether the owner must first be asked to create it. */
     async standing(targetRepo: string): Promise<RepoStanding> {
-      if (isLocalRepoName(targetRepo)) return { ok: true, missing: false };
+      // A Local repo never lives on GitHub; its folder was checked when its name was chosen.
+      if (isLocalRepo(targetRepo)) return { ok: true, missing: false };
       const [owner = "", name = ""] = targetRepo.split("/");
       try {
         if (await host.repoHost.repoExists(targetRepo)) return { ok: true, missing: false };

@@ -12,6 +12,7 @@ const config: NextConfig = {
     "@software-factory/secret-store-keychain",
     "@software-factory/brain-mcp",
     "@software-factory/tracker-github",
+    "@software-factory/tracker-file",
     "@software-factory/supervisor-agent-sdk",
   ],
   // Bolt (and the Socket Mode client under it), Sandcastle and the Agent SDK (the Supervisor's) run as plain Node, unbundled.

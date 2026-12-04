@@ -19,19 +19,25 @@ process.env.SF_E2E_OWNER_TOKEN ??= randomBytes(32).toString("hex");
 process.env.SF_E2E_MCP_TOKEN ??= randomBytes(32).toString("hex");
 process.env.SF_E2E_STORAGE_STATE ??= join(mkdtempSync(join(tmpdir(), "sf-e2e-auth-")), "owner.json");
 // FACTORY_LOCAL_REPOS_ROOT: a temp folder with one git repo whose origin is on
-// GitHub (never fetched), so an Order can be started from a folder path.
+// GitHub (never fetched), so an Order can be started from a folder path, and
+// one Local repo (`offline`, no origin) with a commit on main.
 if (!process.env.SF_E2E_LOCAL_REPOS_ROOT) {
   const root = join(mkdtempSync(join(tmpdir(), "sf-e2e-local-repos-")), "code");
   const repo = join(root, "turncall");
   mkdirSync(repo, { recursive: true });
   execFileSync("git", ["init", "--quiet", repo]);
   execFileSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:kobikis/turncall-e2e.git"]);
+  const offline = join(root, "offline");
+  mkdirSync(offline, { recursive: true });
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", offline]);
+  execFileSync("git", ["-C", offline, "-c", "user.name=Owner", "-c", "user.email=owner@example.com", "commit", "--quiet", "--allow-empty", "-m", "Start"]);
   process.env.SF_E2E_LOCAL_REPOS_ROOT = root;
 }
 // Likewise the Assistant's private data, never the owner's.
 const ASSISTANT_DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-e2e-assistant-")), "assistant");
 // And the factory's checkpoint: each e2e run starts from nothing.
-const FACTORY_DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-e2e-state-")), "state");
+// Set in the main process, so tests can read the factory's files (a Local repo's Tickets).
+process.env.SF_E2E_DATA_DIR ??= join(mkdtempSync(join(tmpdir(), "sf-e2e-state-")), "state");
 
 export default defineConfig({
   testDir: "apps/web/e2e",
@@ -66,7 +72,7 @@ export default defineConfig({
       FACTORY_CODING_HOURS: "off",
       // The Assistant runs in its own process, canned: no model calls.
       ASSISTANT_DATA_DIR,
-      FACTORY_DATA_DIR,
+      FACTORY_DATA_DIR: process.env.SF_E2E_DATA_DIR,
       ASSISTANT_RUNTIME: "canned",
       // Made-up mail with one urgent message, and a heartbeat every 3 seconds, so urgent news shows up during the run.
       ASSISTANT_CONNECTORS: "demo",

@@ -27,13 +27,25 @@ const realHost: CloneHost = {
   },
 };
 
+/** The factory's clone of a Local repo (`local/…`), made from the owner's folder on first use. */
+export type LocalRepoClones = (targetRepo: string) => Promise<string>;
+
 /**
  * Host clones of Target Repos, one per `owner/name` under `reposDir`, cloned
- * with `gh` on first use. Sandcastle makes each Run's worktree from the clone,
- * so the owner's own working copies are never touched.
+ * with `gh` on first use. A Local repo (`local/…`) is cloned from the owner's
+ * folder by `localRepoClones` instead, never through gh. Sandcastle makes each
+ * Run's worktree from the clone, so the owner's own working copies are never touched.
  */
-export function localClones(reposDir: string, host: CloneHost = realHost): (targetRepo: string) => Promise<string> {
+export function localClones(
+  reposDir: string,
+  host: CloneHost = realHost,
+  localRepoClones?: LocalRepoClones,
+): (targetRepo: string) => Promise<string> {
   return async (targetRepo) => {
+    if (targetRepo.startsWith("local/")) {
+      if (localRepoClones === undefined) throw new Error(`${targetRepo} is a Local repo, and this runner has no clones of local repos.`);
+      return localRepoClones(targetRepo);
+    }
     if (!TARGET_REPO.test(targetRepo) || targetRepo.split("/").some((part) => part === "." || part === "..")) {
       throw new Error(`A Target Repo must look like owner/name, not ${JSON.stringify(targetRepo)}`);
     }
@@ -86,13 +98,15 @@ export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undef
 /**
  * The real agent runner, configured from the environment. Its Verifier Runs
  * keep evidence in `evidence`; it keeps Runs waiting on the owner in `store`;
- * its agents call the Brain's MCP server with `brainMcpToken`.
+ * its agents call the Brain's MCP server with `brainMcpToken`; Local repos'
+ * clones come from `localRepoClones`.
  */
 export function sandcastleAgentRunnerFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
   evidence: DirectoryEvidenceStore = evidenceStoreFromEnv(env),
   store?: StateStore,
   brainMcpToken?: string,
+  localRepoClones?: LocalRepoClones,
 ): SandcastleAgentRunner {
   const config = sandcastleConfigFromEnv(env);
   return new SandcastleAgentRunner({
@@ -100,7 +114,7 @@ export function sandcastleAgentRunnerFromEnv(
     evidenceFolder: (runId) => evidence.folderFor(runId),
     ...(store !== undefined && { store }),
     sandbox: sandcastleSandbox({
-      repoDir: localClones(config.reposDir),
+      repoDir: localClones(config.reposDir, realHost, localRepoClones),
       ...(config.imageName !== undefined && { imageName: config.imageName }),
       ...(config.agentEnv !== undefined && { agentEnv: config.agentEnv }),
       brainMcpUrl: config.brainMcpUrl,

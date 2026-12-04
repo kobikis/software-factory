@@ -55,15 +55,6 @@ describe("starting an Order from a local folder path", () => {
     expect(result).toEqual({ ok: false, error: expect.stringContaining("FACTORY_LOCAL_REPOS_ROOT") });
   });
 
-  it("refuses a folder with no GitHub origin for now: local-only repos aren't supported yet", async () => {
-    const { foreman, events } = factory();
-
-    const result = await foreman.execute({ type: "StartOrder", request: "Add a toggle", targetRepo: "~/PycharmProjects/offline" });
-
-    expect(result).toEqual({ ok: false, error: expect.stringMatching(/no GitHub origin.*local-only repos aren't supported yet/) });
-    expect(events).toEqual([]);
-  });
-
   it("leaves owner/name input as it was: no path is kept", async () => {
     const { foreman } = factory();
 

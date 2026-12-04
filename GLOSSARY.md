@@ -37,8 +37,12 @@ All Holdout Scenarios from a Target Repo's merged Orders. It is re-checked on ev
 _Avoid_: Regression suite, test suite
 
 **Target Repo**:
-The codebase an Order changes. An Order has exactly one.
+The codebase an Order changes. An Order has exactly one. It is either a GitHub repo (`owner/name`) or a Local repo.
 _Avoid_: Project, workspace
+
+**Local repo**:
+A Target Repo that lives only in a folder on the owner's Mac, under `FACTORY_LOCAL_REPOS_ROOT`, with no GitHub remote. It is named `local/<path under the root>`, and its Tickets live in the factory's data folder.
+_Avoid_: Offline repo, folder repo
 
 **Onboarding**:
 The one-time preparation that makes a repo a Target Repo. It is approved by the human before the repo's first Order.

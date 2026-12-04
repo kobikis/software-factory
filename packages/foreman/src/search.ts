@@ -63,12 +63,12 @@ export function createKnowledgeSearch(deps: KnowledgeSearchDeps): (query: string
     return docs;
   }
 
-  /** Target Repos with a Brain page (it starts with `# owner/name`) or a live Order. */
+  /** Target Repos with a Brain page (it starts with `# owner/name`, or `# local/<path>`) or a live Order. */
   async function knownRepos(): Promise<string[]> {
     const repos = new Set(deps.targetRepos());
     for (const path of await deps.brain.list(BRAIN_PATHS.repos)) {
       if (path === `${BRAIN_PATHS.repos}/index.md`) continue;
-      const name = /^#\s+([\w.-]+\/[\w.-]+)\s*$/m.exec((await deps.brain.read(path)) ?? "")?.[1];
+      const name = /^#\s+([\w.-]+(?:\/[\w.-]+)+)\s*$/m.exec((await deps.brain.read(path)) ?? "")?.[1];
       if (name) repos.add(name);
     }
     return [...repos].sort();
