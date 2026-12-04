@@ -6,6 +6,7 @@ import type {
   BrainProposal,
   Check,
   Cost,
+  DeliveredBranch,
   EvidenceFile,
   RepoPullRequest,
 } from "./ports/index.ts";
@@ -439,6 +440,34 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
 };
+
+/**
+ * Words an Inbox item shows on every Surface, kept here once so they say the
+ * same thing: plain text, with the parts a Surface shows as code (Slack in
+ * backticks, the UI in `<code>`).
+ */
+export type InboxText = readonly (string | { readonly code: string })[];
+
+/** A CreateRepo item's detail: what Create does. */
+export function createRepoText(targetRepo: string): InboxText {
+  return [
+    "Create makes ",
+    { code: targetRepo },
+    " a private repo on GitHub, with a README on ",
+    { code: "main" },
+    " and the request as its description, and the Order goes on to Onboarding. Nothing runs until you choose.",
+  ];
+}
+
+/** Where a Delivered branch is, leading up to the command that merges it. */
+export function deliveredBranchText(delivered: DeliveredBranch): InboxText {
+  return ["Branch ", { code: delivered.branch }, " is in ", { code: delivered.folder }, ". Merge it there, on ", { code: delivered.defaultBranch }, ":"];
+}
+
+/** What a merge Gate's Delivered branch holds. */
+export function mergeGateDeliveredText(delivered: DeliveredBranch): InboxText {
+  return ["Branch ", { code: delivered.branch }, " holds the Integration Branch, to merge into ", { code: delivered.defaultBranch }, "."];
+}
 
 /** An Onboarding or merge Gate item whose pull request is a Delivered branch. */
 export type DeliveredItem = (OnboardingItem | MergeGateItem) & { readonly pullRequest: RepoPullRequest };

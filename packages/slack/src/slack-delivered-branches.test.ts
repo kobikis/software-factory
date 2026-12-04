@@ -60,7 +60,7 @@ describe("a Delivered branch's Inbox item in Slack", () => {
     const { itemMessage } = await awaitingDeliveredOnboarding();
 
     const blocks = JSON.stringify(itemMessage()!.blocks);
-    expect(blocks).toContain(`Branch \`factory/onboarding\` is in ${ROOT}/notes.`);
+    expect(blocks).toContain(`Branch \`factory/onboarding\` is in \`${ROOT}/notes\`. Merge it there, on \`main\`:`);
     expect(blocks).toContain("git merge factory/onboarding");
     expect(blocks).toContain(`${ONBOARDING_FILES.runRecipe} | 1 +`);
     expect(blocks).toContain("+# Run Recipe");

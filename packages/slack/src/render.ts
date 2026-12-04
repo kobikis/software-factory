@@ -3,6 +3,9 @@ import {
   type AssistantApprovalView,
   type AssistantTaskView,
   choiceText,
+  createRepoText,
+  deliveredBranchText,
+  mergeGateDeliveredText,
   decisionLabels,
   INBOX_RESOLUTION,
   isAnswerItem,
@@ -18,6 +21,7 @@ import {
   type InboxItem,
   type InboxItemKind,
   type InboxResolution,
+  type InboxText,
   type MergeGateItem,
   type MergeGateReturn,
   type OrderPhase,
@@ -286,13 +290,18 @@ function inboxDetail(item: InboxItem): string {
       );
     }
     case "CreateRepo":
-      return `Create makes \`${escapeMrkdwn(item.targetRepo)}\` a private repo on GitHub, with a README on \`main\` and the request as its description, and the Order goes on to Onboarding. Cancel abandons the Order. Nothing runs until you choose.`;
+      return mrkdwnOf(createRepoText(item.targetRepo));
     case "DeliveryRefused":
       return truncate(
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
         SECTION_LIMIT,
       );
   }
+}
+
+/** Words every Surface shows, in mrkdwn: code parts in backticks. */
+function mrkdwnOf(text: InboxText): string {
+  return text.map((part) => (typeof part === "string" ? escapeMrkdwn(part) : `\`${escapeMrkdwn(part.code)}\``)).join("");
 }
 
 /** A link in mrkdwn, or the bare text when there is no address. */
@@ -314,7 +323,7 @@ function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
   return [
     pullRequest.delivered
-      ? `Branch \`${escapeMrkdwn(pullRequest.delivered.branch)}\` holds the Integration Branch, to merge into ${escapeMrkdwn(pullRequest.delivered.defaultBranch)}.`
+      ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
       : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
     checks.length === 0
       ? "*Checks:* none on this repo."
@@ -399,7 +408,7 @@ function checkOutputBlocks(checks: MergeGateItem["checks"]): SlackBlock[] {
 function deliveredBlocks(delivered: DeliveredBranch): SlackBlock[] {
   const code = (text: string, limit: number) => codeBlock(text, limit);
   const where = [
-    `Branch \`${escapeMrkdwn(delivered.branch)}\` is in ${escapeMrkdwn(delivered.folder)}. Merge it there, on ${escapeMrkdwn(delivered.defaultBranch)}:`,
+    mrkdwnOf(deliveredBranchText(delivered)),
     code(delivered.mergeCommand, 200),
   ].join("\n");
   const stat = delivered.stat === "" ? "No changes." : code(delivered.stat, SECTION_LIMIT - 20);

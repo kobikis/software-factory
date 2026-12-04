@@ -1,7 +1,17 @@
 "use client";
 
 import type { DeliveredBranch, InboxItem, MergeGateReturn, OrderView } from "@software-factory/foreman";
-import { choiceText, decisionLabels, INBOX_DECISION_LABELS, INBOX_RESOLUTION, MERGE_GATE_RETURNS } from "@software-factory/foreman/client";
+import {
+  choiceText,
+  createRepoText,
+  decisionLabels,
+  deliveredBranchText,
+  INBOX_DECISION_LABELS,
+  INBOX_RESOLUTION,
+  MERGE_GATE_RETURNS,
+  mergeGateDeliveredText,
+} from "@software-factory/foreman/client";
+import { InboxWords } from "../inbox-words";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ChecksList } from "../checks-list";
@@ -166,7 +176,12 @@ function Detail({ item }: { item: InboxItem }) {
       return (
         <div className="merge-gate">
           {item.pullRequest.delivered ? (
-            <Delivered delivered={item.pullRequest.delivered} />
+            <>
+              <p>
+                <InboxWords text={mergeGateDeliveredText(item.pullRequest.delivered)} />
+              </p>
+              <Delivered delivered={item.pullRequest.delivered} />
+            </>
           ) : (
             <p>
               <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
@@ -294,8 +309,7 @@ function Detail({ item }: { item: InboxItem }) {
     case "CreateRepo":
       return (
         <p>
-          Create makes <code>{item.targetRepo}</code> a private repo on GitHub, with a README on <code>main</code> and the
-          request as its description. Nothing runs until you choose.
+          <InboxWords text={createRepoText(item.targetRepo)} />
         </p>
       );
     case "DeliveryRefused":
@@ -320,8 +334,7 @@ function Delivered({ delivered }: { delivered: DeliveredBranch }) {
   return (
     <div className="delivered" data-testid="delivered-branch">
       <p>
-        Branch <code>{delivered.branch}</code> is in <code>{delivered.folder}</code>. Merge it there, on{" "}
-        <code>{delivered.defaultBranch}</code>:
+        <InboxWords text={deliveredBranchText(delivered)} />
       </p>
       <pre className="merge-command" data-testid="merge-command">
         {delivered.mergeCommand}

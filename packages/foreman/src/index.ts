@@ -15,6 +15,9 @@ export type * from "./events.ts";
 export type * from "./inbox.ts";
 export {
   choiceText,
+  createRepoText,
+  deliveredBranchText,
+  mergeGateDeliveredText,
   decisionLabels,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,

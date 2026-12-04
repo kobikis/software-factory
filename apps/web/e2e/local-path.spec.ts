@@ -98,7 +98,8 @@ test("a brand-new Local repo is onboarded and its Order delivered as branches th
   // The Integration Branch is delivered as factory/order-<id>, which the owner merges and then marks Done.
   const orderId = page.url().split("/").at(-1)!;
   const branch = `factory/order-${orderId.slice(0, 8)}`;
-  await expect(page.getByTestId("merge-pr")).toHaveText(branch);
+  await expect(page.getByTestId("merge-pr")).toContainText(`Branch ${branch} holds the Integration Branch, to merge into main.`);
+  await expect(page.getByTestId("merge-pr")).toContainText(`git merge ${branch}`);
   const gate = items.filter({ hasText: "Merge Gate" });
   await expect(gate.getByTestId("merge-command")).toHaveText(`git merge ${branch}`);
   await expect(gate.getByTestId("delivered-stat")).toContainText("tickets/");

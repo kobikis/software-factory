@@ -10,6 +10,8 @@ import { ChecksList } from "../../checks-list";
 import { TargetRepo } from "../../target-repo";
 import { OrderCost } from "./order-cost";
 import { HoldoutResults } from "./holdout-results";
+import { InboxWords } from "../../inbox-words";
+import { deliveredBranchText, mergeGateDeliveredText } from "@software-factory/foreman/client";
 import { RunDrillDown } from "./run-drill-down";
 import { TicketCommits } from "./ticket-commits";
 import { TicketGraph } from "./ticket-graph";
@@ -25,6 +27,8 @@ export function OrderDetail({ orderId }: { orderId: string }) {
     return <p className="status">{status === "Live" ? "There is no such Order." : "Loading…"}</p>;
   }
   const open = order.phase !== "Abandoned" && order.phase !== "Closed";
+  // Set when the merge Gate's pull request is a Delivered branch, on a Local repo.
+  const delivered = order.mergeGate?.pullRequest.delivered;
 
   return (
     <article className="order-detail">
@@ -64,12 +68,11 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       {order.holdout && <HoldoutResults holdout={order.holdout} />}
       {order.mergeGate && (
         <section aria-labelledby="merge-pr-heading">
-          <h2 id="merge-pr-heading">{order.mergeGate.pullRequest.delivered ? "Delivered branch" : "Merge PR"}</h2>
-          {order.mergeGate.pullRequest.delivered ? (
-            <p>
-              <code data-testid="merge-pr">{order.mergeGate.pullRequest.delivered.branch}</code> in{" "}
-              <code>{order.mergeGate.pullRequest.delivered.folder}</code>, from {order.integrationBranch}: merge it yourself
-              with <code>{order.mergeGate.pullRequest.delivered.mergeCommand}</code>
+          <h2 id="merge-pr-heading">{delivered ? "Delivered branch" : "Merge PR"}</h2>
+          {delivered ? (
+            <p data-testid="merge-pr">
+              <InboxWords text={mergeGateDeliveredText(delivered)} /> <InboxWords text={deliveredBranchText(delivered)} />{" "}
+              <code>{delivered.mergeCommand}</code>
               {order.mergeGate.checking && " · waiting for its Checks…"}
             </p>
           ) : (
@@ -116,7 +119,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       )}
       {order.phase === "MergeGate" && order.mergeGate && !order.mergeGate.checking && (
         <p data-testid="gate-notice">
-          {order.mergeGate.pullRequest.delivered ? (
+          {delivered ? (
             <>
               The branch is waiting for you to merge it in your repo; then press Done in the <Link href="/inbox">Inbox</Link>.
             </>

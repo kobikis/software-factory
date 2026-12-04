@@ -5,6 +5,9 @@
  */
 export {
   choiceText,
+  createRepoText,
+  deliveredBranchText,
+  mergeGateDeliveredText,
   decisionLabels,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
