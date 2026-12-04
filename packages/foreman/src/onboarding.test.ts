@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, DEFAULT_SETTINGS, repoPagePath, type ForemanEvent, type ForemanOptions } from "./index.ts";
-import { cannedCost, createFakePorts } from "./fakes/index.ts";
+import { CANNED_RUN_RECIPE, cannedCost, createFakePorts } from "./fakes/index.ts";
 
 const NEW_REPO = "kobikis/new-app";
 
@@ -116,10 +116,11 @@ describe("Onboarding a Target Repo", () => {
   it("turns the Onboarding Run's branch into one PR that waits in the Inbox", async () => {
     const { ports, foreman, events, start, order } = factory();
     const orderId = await start();
+    const sha = await ports.repo.commit(NEW_REPO, "factory/order-1/devops-1", "Onboard", { "docs/agents/run-recipe.md": CANNED_RUN_RECIPE });
 
     await ports.agentRunner.finish("run-1", "Configured the skills and drafted a Run Recipe.", {
       branch: "factory/order-1/devops-1",
-      commits: ["abc123"],
+      commits: [sha],
     });
 
     expect(ports.repoHost.pullRequests).toEqual([
@@ -169,13 +170,44 @@ describe("Onboarding a Target Repo", () => {
     expect(ports.repoHost.pullRequests[0]!.body).not.toContain("<no-tests/>");
   });
 
+  /** The Onboarding Run commits a Run Recipe on its branch, then finishes saying `summary`. */
+  async function onboardWithRecipe({ ports }: ReturnType<typeof factory>, recipe: string, summary: string) {
+    const branch = "factory/order-1/devops-1";
+    const sha = await ports.repo.commit(NEW_REPO, branch, "Onboard", { "docs/agents/run-recipe.md": recipe });
+    await ports.agentRunner.finish("run-1", summary, { branch, commits: [sha] });
+  }
+
+  const WITH_TESTS = "# Run Recipe\n\n## Boot\n\n```sh\nnpm start\n```\n\n## Test\n\n```sh\nnpm test\n```\n";
+  const WITHOUT_TESTS = "# Run Recipe\n\n## Boot\n\n```sh\nnpm start\n```\n\n## Test\n\nNone\n";
+  const NOTE = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
+
   it("says nothing about tests when the Onboarding Run wrote a Test section", async () => {
-    const { ports, foreman, start } = factory();
-    await start();
+    const context = factory();
+    await context.start();
 
-    await ports.agentRunner.finish("run-1", "Drafted a Run Recipe with its tests.", { branch: "factory/order-1/devops-1", commits: ["abc123"] });
+    await onboardWithRecipe(context, WITH_TESTS, "Drafted a Run Recipe with its tests.");
 
-    expect(foreman.inbox()[0]).toMatchObject({ summary: "Drafted a Run Recipe with its tests." });
+    expect(context.foreman.inbox()[0]).toMatchObject({ summary: "Drafted a Run Recipe with its tests." });
+  });
+
+  it("reads the Run Recipe on the Onboarding branch itself: one with no runnable Test section gets the note, mark or no mark", async () => {
+    const context = factory();
+    await context.start();
+
+    await onboardWithRecipe(context, WITHOUT_TESTS, "Drafted a Run Recipe.");
+
+    expect(context.foreman.inbox()[0]).toMatchObject({ summary: `Drafted a Run Recipe.\n\n${NOTE}` });
+    expect(context.ports.repoHost.pullRequests[0]!.body).toContain(NOTE);
+  });
+
+  it("takes the no-tests mark as a hint only: a Run Recipe with a runnable Test section gets no note", async () => {
+    const context = factory();
+    await context.start();
+
+    await onboardWithRecipe(context, WITH_TESTS, "Drafted a Run Recipe.\n\n<no-tests/>");
+
+    expect(context.foreman.inbox()[0]).toMatchObject({ summary: "Drafted a Run Recipe." });
+    expect(context.ports.repoHost.pullRequests[0]!.body).not.toContain(NOTE);
   });
 });
 

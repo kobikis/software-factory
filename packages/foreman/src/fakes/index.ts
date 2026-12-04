@@ -326,6 +326,10 @@ export class InMemoryRepo implements Repo {
     return { sha, subject: change.message.split("\n")[0]! };
   }
 
+  async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
+    return this.fileAt(targetRepo, branch, path);
+  }
+
   /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
   fileAt(targetRepo: string, branch: string, path: string): string | undefined {
     const repo = this.#repo(targetRepo);

@@ -32,6 +32,8 @@ export interface Repo {
    * doesn't exist. Nothing checked out is touched. Refuses the default branch.
    */
   commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary>;
+  /** The text of the file at `path` on `branch`'s tip, or undefined if the branch or the file isn't there. Reads only. */
+  readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined>;
 }
 
 export interface FileChange {

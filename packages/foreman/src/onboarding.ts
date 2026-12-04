@@ -6,6 +6,7 @@ import type { InboxResolution, OnboardingItem } from "./inbox.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { BrainPage, ForemanPorts, RepoPullRequest, RunEvent } from "./ports/index.ts";
+import { testCommand } from "./run-recipe.ts";
 import { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 import { errorText } from "./text.ts";
 
@@ -100,10 +101,15 @@ const NO_TESTS_MARK = "<no-tests/>";
 /** What the owner is told when Onboarding wrote no Test section. */
 const NO_TESTS_NOTE = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
 
-/** The Onboarding Run's summary, with its no-tests mark turned into a note for the owner. */
-function withTestsNote(summary: string): string {
-  if (!summary.includes(NO_TESTS_MARK)) return summary;
+/**
+ * The Onboarding Run's summary, without its no-tests mark, and with a note
+ * for the owner when the repo has no tests to run. The Run Recipe on the
+ * Onboarding branch decides (`runnable`); the mark is only a hint, for when
+ * that recipe couldn't be read.
+ */
+function withTestsNote(summary: string, runnable: boolean | undefined): string {
   const said = summary.replaceAll(NO_TESTS_MARK, "").trim();
+  if (runnable ?? !summary.includes(NO_TESTS_MARK)) return said;
   return said === "" ? NO_TESTS_NOTE : `${said}\n\n${NO_TESTS_NOTE}`;
 }
 
@@ -308,6 +314,24 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
   const isOnboarded = (targetRepo: string) => repoIsOnboarded(ports, targetRepo);
 
+  /**
+   * Whether the Run Recipe the Onboarding leaves the repo with has a runnable
+   * Test section: read on the Run's branch, or on the default branch when the
+   * Run changed nothing. Undefined when it couldn't be read.
+   */
+  async function hasRunnableTest(targetRepo: string, event: Extract<RunEvent, { type: "RunFinished" }>): Promise<boolean | undefined> {
+    try {
+      const recipe =
+        event.branch !== undefined && (event.commits?.length ?? 0) > 0
+          ? await ports.repo.readFile(targetRepo, event.branch, ONBOARDING_FILES.runRecipe)
+          : await ports.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
+      return recipe !== undefined && testCommand(recipe) !== undefined;
+    } catch (error) {
+      console.error(`Foreman could not read the Run Recipe the Onboarding of ${targetRepo} leaves`, error);
+      return undefined;
+    }
+  }
+
   /** True while an Order is onboarding the repo: its Onboarding Run waits to start or is working, or its PR waits in the Inbox. */
   function inProgress(targetRepo: string): boolean {
     return context.orders().some(
@@ -376,7 +400,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     },
 
     async runFinished(order, event) {
-      const summary = withTestsNote(event.summary?.trim() ?? "");
+      const summary = withTestsNote(event.summary?.trim() ?? "", await hasRunnableTest(order.targetRepo, event));
       let pullRequest: RepoPullRequest | undefined;
       if (event.branch !== undefined && (event.commits?.length ?? 0) > 0) {
         try {
