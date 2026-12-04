@@ -19,7 +19,17 @@ DEMO_NEW_REPO ?= you/onboarding-demo
 .PHONY: install
 install: ## Install dependencies and the Playwright browser
 	npm install
+	@touch $(DEPS_STAMP)
 	npx playwright install chromium
+
+# Re-run npm install when the lockfile or a package.json changes (a pull can add a workspace package).
+DEPS_STAMP := node_modules/.make-deps-stamp
+$(DEPS_STAMP): package-lock.json package.json $(wildcard apps/*/package.json packages/*/package.json)
+	npm install
+	@touch $@
+
+.PHONY: deps
+deps: $(DEPS_STAMP)
 
 .PHONY: env-file
 env-file: ## Create the env file template (never overwrites an existing one)
@@ -57,18 +67,18 @@ image: ## Build the sandbox Docker image for real agent Runs
 ##@ Run
 
 .PHONY: dev
-dev: ## Run the UI with canned agents at http://127.0.0.1:3000 (no tokens, no GitHub)
+dev: deps ## Run the UI with canned agents at http://127.0.0.1:3000 (no tokens, no GitHub)
 	npm run dev
 
 .PHONY: demo
 demo: dev ## Same as dev
 
 .PHONY: demo-onboarding
-demo-onboarding: ## Canned agents, with one fake repo (DEMO_NEW_REPO) that needs Onboarding
+demo-onboarding: deps ## Canned agents, with one fake repo (DEMO_NEW_REPO) that needs Onboarding
 	FACTORY_FAKE_NEW_REPOS=$(DEMO_NEW_REPO) npm run dev
 
 .PHONY: real
-real: ## Run the UI with real agents, using ~/.config/software-factory/env (spends real tokens)
+real: deps ## Run the UI with real agents, using ~/.config/software-factory/env (spends real tokens)
 	@test -f "$(ENV_FILE)" || { echo "Missing $(ENV_FILE): run 'make env-file' and fill it in"; exit 1; }
 	@set -a; . "$(ENV_FILE)"; set +a; \
 	: "$${CLAUDE_CODE_OAUTH_TOKEN:?is empty in $(ENV_FILE) (get one with: claude setup-token)}"; \
@@ -81,7 +91,7 @@ real: ## Run the UI with real agents, using ~/.config/software-factory/env (spen
 	npm run dev
 
 .PHONY: build
-build: ## Production build of the UI
+build: deps ## Production build of the UI
 	npm run build --workspace $(WEB)
 
 .PHONY: start
@@ -91,19 +101,19 @@ start: build ## Production build, then serve it on 127.0.0.1
 ##@ Test
 
 .PHONY: check
-check: ## Typecheck + unit tests + end-to-end tests (what every ticket must pass)
+check: deps ## Typecheck + unit tests + end-to-end tests (what every ticket must pass)
 	SF_E2E_PORT=$(E2E_PORT) npm run check
 
 .PHONY: typecheck
-typecheck: ## Typecheck every workspace
+typecheck: deps ## Typecheck every workspace
 	npm run typecheck
 
 .PHONY: test
-test: ## Unit tests (Vitest)
+test: deps ## Unit tests (Vitest)
 	npm run test:unit
 
 .PHONY: e2e
-e2e: ## End-to-end tests (Playwright); override the port with E2E_PORT=...
+e2e: deps ## End-to-end tests (Playwright); override the port with E2E_PORT=...
 	SF_E2E_PORT=$(E2E_PORT) npm run test:e2e
 
 ##@ Always-on service (macOS LaunchAgent)
