@@ -9,6 +9,7 @@ import {
 } from "@software-factory/foreman";
 import { CannedGrillingAgentRunner, createFakePorts, InMemoryBrainStore } from "@software-factory/foreman/fakes";
 import { sandcastleAgentRunnerFromEnv } from "@software-factory/agent-runner-sandcastle";
+import { GitHubRepoDocs } from "@software-factory/tracker-github";
 
 // Composition root: the one Foreman for this process, shared by every route.
 // Kept on globalThis so dev-mode module reloads don't fork it.
@@ -17,7 +18,8 @@ import { sandcastleAgentRunnerFromEnv } from "@software-factory/agent-runner-san
 // real one (Claude Code in Docker): the canned PM asks two grilling rounds,
 // writes a canned spec and cuts canned Tickets, and each canned Ticket Run
 // finishes after a second. The Brain is a git repo at FACTORY_BRAIN_PATH, or in
-// memory if that isn't set.
+// memory if that isn't set. With real agents, search reads each Target Repo's
+// glossary and ADRs from GitHub through gh; with canned agents there are none.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
@@ -41,6 +43,7 @@ export function getForeman(): Foreman {
     {
       ...createFakePorts(),
       agentRunner: agentRunner(),
+      ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
       brainStore: getBrainStore(),
       clock: systemClock,
     },

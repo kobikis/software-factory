@@ -1,0 +1,99 @@
+import { createForeman } from "@software-factory/foreman";
+import { createFakePorts } from "@software-factory/foreman/fakes";
+import { describe, expect, it } from "vitest";
+import { createBrainMcp } from "./index.ts";
+
+async function setup() {
+  const ports = createFakePorts();
+  ports.repoDocs.set("kobikis/example-app", [{ path: "GLOSSARY.md", content: "# Glossary\n\n**Seat**: one paid user.\n" }]);
+  await ports.brainStore.commit({
+    message: "A decision",
+    pages: [
+      { path: "decisions/0001-no-inline-styles.md", content: "# 0001. No inline styles\n\nStyles live in stylesheets.\n" },
+      { path: "repos/kobikis/example-app.md", content: "# kobikis/example-app\n" },
+    ],
+  });
+  const foreman = createForeman(ports);
+  const mcp = createBrainMcp({ search: foreman.search, readPage: (path) => ports.brainStore.read(path) });
+  let nextId = 1;
+  async function rpc(method: string, params?: unknown) {
+    const response = await mcp(
+      new Request("http://127.0.0.1/api/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, ...(params !== undefined && { params }) }),
+      }),
+    );
+    return { status: response.status, body: (await response.json()) as Record<string, any> };
+  }
+  return { mcp, rpc, ports };
+}
+
+describe("the Brain's MCP server: the search tool agents call", () => {
+  it("introduces itself on initialize, with only read tools", async () => {
+    const { rpc } = await setup();
+
+    const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "2" } });
+    expect(init.status).toBe(200);
+    expect(init.body.result).toMatchObject({
+      protocolVersion: "2025-06-18",
+      capabilities: { tools: {} },
+      serverInfo: { name: "software-factory-brain" },
+    });
+
+    const list = await rpc("tools/list");
+    expect(list.body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(["search_brain", "read_brain_page"]);
+  });
+
+  it("searches the Brain and Target Repo glossaries and ADRs", async () => {
+    const { rpc } = await setup();
+
+    const brain = await rpc("tools/call", { name: "search_brain", arguments: { query: "stylesheets" } });
+    expect(brain.body.result.isError).toBeFalsy();
+    expect(brain.body.result.content[0].text).toContain("decisions/0001-no-inline-styles.md");
+    expect(brain.body.result.content[0].text).toContain("3: Styles live in stylesheets.");
+
+    const repo = await rpc("tools/call", { name: "search_brain", arguments: { query: "paid user" } });
+    expect(repo.body.result.content[0].text).toContain("kobikis/example-app GLOSSARY.md");
+    expect(repo.body.result.content[0].text).toContain("memory://kobikis/example-app/GLOSSARY.md");
+
+    const none = await rpc("tools/call", { name: "search_brain", arguments: { query: "unicorns" } });
+    expect(none.body.result.content[0].text).toBe('Nothing in the Brain or the Target Repos\' glossaries and ADRs matches "unicorns".');
+  });
+
+  it("reads a whole Brain page, and says so when there is none", async () => {
+    const { rpc } = await setup();
+
+    const page = await rpc("tools/call", { name: "read_brain_page", arguments: { path: "decisions/0001-no-inline-styles.md" } });
+    expect(page.body.result.content[0].text).toBe("# 0001. No inline styles\n\nStyles live in stylesheets.\n");
+
+    const missing = await rpc("tools/call", { name: "read_brain_page", arguments: { path: "decisions/nope.md" } });
+    expect(missing.body.result).toMatchObject({ isError: true, content: [{ text: "There is no Brain page at decisions/nope.md." }] });
+
+    const outside = await rpc("tools/call", { name: "read_brain_page", arguments: { path: "../secrets.md" } });
+    expect(outside.body.result.isError).toBe(true);
+  });
+
+  it("offers no way to write the Brain", async () => {
+    const { rpc, ports } = await setup();
+    const commits = ports.brainStore.commits.length;
+
+    const call = await rpc("tools/call", { name: "write_brain_page", arguments: { path: "preferences.md", content: "x" } });
+
+    expect(call.body.error).toMatchObject({ code: -32602 });
+    expect(ports.brainStore.commits.length).toBe(commits);
+  });
+
+  it("speaks JSON-RPC: notifications get 202, unknown methods and bad JSON get errors, GET is refused", async () => {
+    const { mcp, rpc } = await setup();
+    const post = (body: string) => mcp(new Request("http://127.0.0.1/api/mcp", { method: "POST", body, headers: { "content-type": "application/json" } }));
+
+    expect((await post(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }))).status).toBe(202);
+    expect((await rpc("ping")).body.result).toEqual({});
+    expect((await rpc("resources/list")).body.error).toMatchObject({ code: -32601 });
+    const bad = await post("{not json");
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ error: { code: -32700 } });
+    expect((await mcp(new Request("http://127.0.0.1/api/mcp", { method: "GET" }))).status).toBe(405);
+  });
+});
