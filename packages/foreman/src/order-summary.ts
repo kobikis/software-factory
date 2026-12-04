@@ -1,0 +1,392 @@
+import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
+import type { OrderView, RunView } from "./orders.ts";
+import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
+
+/**
+ * One Order at a glance, as a Surface shows it on the Order's own page: where
+ * it came from, its phases as steps, what it waits on, and its Runs and their
+ * logs in words. Plain values only, so browser code can import them from
+ * `@software-factory/foreman/client` (which is why the Onboarding and Retro
+ * Roles are named here rather than imported from their modules).
+ */
+
+const ONBOARDING_ROLE = "devops";
+const RETRO_ROLE = "retro";
+const VERIFIER_ROLE = "verifier";
+
+const ORIGIN_LABELS = { ui: "UI", slack: "Slack", assistant: "Assistant" } as const;
+
+/** "UI", "Slack" or "Assistant"; undefined for an Order saved before its origin was kept. */
+export function orderOrigin(order: Pick<OrderView, "startedFrom">): "UI" | "Slack" | "Assistant" | undefined {
+  return order.startedFrom === undefined ? undefined : ORIGIN_LABELS[order.startedFrom];
+}
+
+/** done: behind the Order. current: where it is. waiting: still ahead. skipped: an abandoned Order never finished it. */
+export type PhaseStepState = "done" | "current" | "waiting" | "skipped";
+
+export interface PhaseStep {
+  readonly label: string;
+  readonly state: PhaseStepState;
+  /** On the current step: what holds the Order there, e.g. "On hold at its cap" or "Coding Hours until 19:00". */
+  readonly note?: string;
+}
+
+type StepLabel = "Intake" | "Onboarding" | "Grilling" | "Spec Gate" | "Building" | "Verifying" | "Merge Gate" | "Done";
+
+const STEP_OF_PHASE: Readonly<Record<Exclude<OrderView["phase"], "Abandoned">, StepLabel>> = {
+  Intake: "Intake",
+  Onboarding: "Onboarding",
+  Grilling: "Grilling",
+  SpecGate: "Spec Gate",
+  Ticketing: "Building",
+  Building: "Building",
+  Paused: "Building",
+  Verifying: "Verifying",
+  MergeGate: "Merge Gate",
+  Retro: "Done",
+  Closed: "Done",
+};
+
+/**
+ * The Order's phases as steps, for its page's stepper: Intake, Onboarding
+ * (only when the Order onboarded its repo), Grilling, Spec Gate, Building,
+ * Verifying, Merge Gate, then Done or Abandoned. Ticketing and a pause for
+ * answers count as Building, the Retro as Done. The current step says what
+ * holds the Order: its own hold, its queue, or what holds every new Run
+ * (`newRuns`, from `newRunsStatus`: Coding Hours, a plan limit, the monthly ceiling).
+ */
+export function orderPhaseSteps(order: OrderView, newRuns?: { readonly state: string; readonly text: string }): PhaseStep[] {
+  const onboarded = order.phase === "Onboarding" || order.runs.some((run) => run.role === ONBOARDING_ROLE && run.ticketId === undefined);
+  const labels: StepLabel[] = ["Intake", ...(onboarded ? (["Onboarding"] as const) : []), "Grilling", "Spec Gate", "Building", "Verifying", "Merge Gate", "Done"];
+  if (order.phase === "Abandoned") {
+    const reached = labels.indexOf(furthestStep(order));
+    return [
+      ...labels.slice(0, -1).map((label, index): PhaseStep => ({ label, state: index < reached ? "done" : "skipped" })),
+      { label: "Abandoned", state: "current" },
+    ];
+  }
+  const current = labels.indexOf(STEP_OF_PHASE[order.phase]);
+  return labels.map((label, index): PhaseStep => {
+    if (order.phase === "Closed" || index < current) return { label, state: "done" };
+    if (index > current) return { label, state: "waiting" };
+    const note = holdNote(order, newRuns);
+    return note === undefined ? { label, state: "current" } : { label, state: "current", note };
+  });
+}
+
+/** How far an abandoned Order got, from what it left behind. */
+function furthestStep(order: OrderView): StepLabel {
+  if (order.mergeGate) return "Merge Gate";
+  if (order.runs.some((run) => run.role === VERIFIER_ROLE)) return "Verifying";
+  if (order.tickets.length > 0) return "Building";
+  if (order.spec) return "Spec Gate";
+  if (order.runs.some((run) => run.role !== ONBOARDING_ROLE) || order.conversation.some((message) => message.round)) return "Grilling";
+  if (order.runs.length > 0) return "Onboarding";
+  return "Intake";
+}
+
+function holdNote(order: OrderView, newRuns: { readonly state: string; readonly text: string } | undefined): string | undefined {
+  if (order.phase === "Retro") return "Retro";
+  if (order.hold?.reason === "OrderCap") return "On hold at its cap";
+  if (order.hold?.reason === "PlanLimit") return "On hold: plan limit";
+  if (order.queued) return "Queued behind the repo's other Orders";
+  if (order.phase === "Paused") return "Paused for your answers";
+  if (newRuns && newRuns.state !== "Open") return newRuns.text;
+  return undefined;
+}
+
+/** One Run as the Order's Run list shows it. */
+export interface RunSummary {
+  readonly run: RunView;
+  /** "Ticket #3 · backend", "Ticket #3 · frontend review", or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro". */
+  readonly name: string;
+  /** A Ticket Run's attempt: "attempt 2", or "attempt 2, pass 2" for a later pass after its Reviewers' findings. */
+  readonly attempt?: string;
+  /** "Working", "Waiting on you", "Finished", "Failed", "Interrupted", "Sandbox failed to start" or "Stopped". */
+  readonly status: string;
+  /** From its start to now while it works, else to its last activity. */
+  readonly durationMs?: number;
+}
+
+const RUN_STATUS_TEXT: Readonly<Record<RunView["status"], string>> = {
+  Running: "Working",
+  WaitingOnOwner: "Waiting on you",
+  Finished: "Finished",
+  Failed: "Failed",
+  Interrupted: "Interrupted",
+  SandboxFailed: "Sandbox failed to start",
+  Stopped: "Stopped",
+};
+
+const PHASE_RUN_NAMES: Readonly<Record<string, string>> = {
+  pm: "PM",
+  [ONBOARDING_ROLE]: "Onboarding",
+  [VERIFIER_ROLE]: "Verifier",
+  [RETRO_ROLE]: "Retro",
+};
+
+/** Every Run the Order started, newest first. */
+export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary[] {
+  return order.runs
+    .map((run, index): RunSummary => {
+      const earlier = order.runs.slice(0, index);
+      const durationMs = runDuration(run, now);
+      const attempt = run.ticketId === undefined ? undefined : attemptText(run, earlier);
+      return {
+        run,
+        name: runName(run, order.runs, earlier),
+        ...(attempt !== undefined && { attempt }),
+        status: RUN_STATUS_TEXT[run.status],
+        ...(durationMs !== undefined && { durationMs }),
+      };
+    })
+    .toReversed();
+}
+
+function runName(run: RunView, all: readonly RunView[], earlier: readonly RunView[]): string {
+  if (run.ticketId !== undefined) return `Ticket #${run.ticketId} · ${run.role}${run.reviewer ? " review" : ""}`;
+  const name = PHASE_RUN_NAMES[run.role] ?? run.role;
+  const sameRole = (candidate: RunView) => candidate.ticketId === undefined && candidate.role === run.role;
+  if (all.filter(sameRole).length === 1) return name;
+  return `${name} Run ${earlier.filter(sameRole).length + 1}`;
+}
+
+function attemptText(run: RunView, earlier: readonly RunView[]): string {
+  const attempt = run.attempt ?? 1;
+  if (run.reviewer || run.status === "SandboxFailed") return `attempt ${attempt}`;
+  const pass =
+    earlier.filter(
+      (candidate) =>
+        candidate.ticketId === run.ticketId && !candidate.reviewer && candidate.status !== "SandboxFailed" && (candidate.attempt ?? 1) === attempt,
+    ).length + 1;
+  return pass === 1 ? `attempt ${attempt}` : `attempt ${attempt}, pass ${pass}`;
+}
+
+function runDuration(run: RunView, now: Date): number | undefined {
+  if (run.startedAt === undefined) return undefined;
+  const end = run.status === "Running" ? now.getTime() : run.lastActivityAt === undefined ? undefined : Date.parse(run.lastActivityAt);
+  return end === undefined ? undefined : Math.max(0, end - Date.parse(run.startedAt));
+}
+
+/** "45s", "6m", "1h 5m". */
+export function durationText(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** A Ticket's attempts so far, and how often a Run of it failed to start its sandbox (which isn't an attempt). */
+export function ticketAttempts(order: Pick<OrderView, "runs">, ticketId: string): { readonly attempts: number; readonly sandboxRetries: number } {
+  const runs = order.runs.filter((run) => run.ticketId === ticketId);
+  return {
+    attempts: Math.max(0, ...runs.map((run) => run.attempt ?? 1)),
+    sandboxRetries: runs.filter((run) => run.status === "SandboxFailed").length,
+  };
+}
+
+/**
+ * One line of a Run's log. `kind` is a short label (a tool's name, "Says",
+ * "Check", "Supervisor", …); `tone` how to colour it, never the only cue.
+ */
+export interface RunLogEntry {
+  /** ISO-8601; none for a closing note the Run gave no time for. */
+  readonly at?: string;
+  readonly kind: string;
+  readonly text: string;
+  readonly tone: "text" | "tool" | "done" | "failed" | "warning" | "muted";
+}
+
+const INTERVENTION_TEXT = { steer: "Steered", stop: "Stopped", ask: "Asked the owner" } as const;
+
+/**
+ * A Run's log, oldest first: the agent's activity (its words, its tool calls
+ * and its finish checks) and the Supervisor's interventions in time order,
+ * then why it stopped, when it did: a sandbox that failed to start or an
+ * interruption (a plan limit, a restart), neither a failed attempt; a
+ * failure; a Reviewer's verdict; the Supervisor giving up on it.
+ */
+export function runLog(run: RunView): RunLogEntry[] {
+  const timed: RunLogEntry[] = [
+    ...(run.activity ?? []).map((entry): RunLogEntry => {
+      switch (entry.kind) {
+        case "text":
+          return { at: entry.at, kind: "Says", text: entry.text, tone: "text" };
+        case "toolCall":
+          return { at: entry.at, kind: entry.name, text: entry.args, tone: "tool" };
+        case "finishCheck":
+          return { at: entry.at, kind: "Check", text: finishCheckText(entry.check), tone: FINISH_CHECK_TONES[entry.check.outcome] };
+      }
+    }),
+    ...(run.supervision?.interventions ?? []).map(
+      (intervention): RunLogEntry => ({
+        at: intervention.at,
+        kind: "Supervisor",
+        text: `Supervisor: ${INTERVENTION_TEXT[intervention.action]}. ${intervention.reason}`,
+        tone: "warning",
+      }),
+    ),
+  ].toSorted((a, b) => a.at!.localeCompare(b.at!));
+  const at = run.lastActivityAt === undefined ? {} : { at: run.lastActivityAt };
+  const closing: RunLogEntry[] = [];
+  if (run.supervision?.off) closing.push({ kind: "Supervisor", text: `Supervisor: ${run.supervision.off}`, tone: "muted" });
+  if (run.failure !== undefined && run.status === "SandboxFailed") {
+    closing.push({ ...at, kind: "Sandbox", text: `Sandbox failed to start, not a failed attempt: ${run.failure}`, tone: "warning" });
+  } else if (run.failure !== undefined && run.status === "Interrupted") {
+    closing.push({ ...at, kind: "Paused", text: `Interrupted, not a failed attempt: ${run.failure}`, tone: "warning" });
+  } else if (run.failure !== undefined) {
+    closing.push({ ...at, kind: "Failed", text: run.failure, tone: "failed" });
+  }
+  if (run.verdict) {
+    closing.push({
+      ...at,
+      kind: "Review",
+      text: run.verdict === "Passed" ? "Passed review" : "Requested changes",
+      tone: run.verdict === "Passed" ? "done" : "warning",
+    });
+  }
+  return [...timed, ...closing];
+}
+
+const FINISH_CHECK_TONES = { passed: "done", failed: "failed", skipped: "warning" } as const;
+
+/** One line on a finish check: the Target Repo's tests when the Implementer said it was done. */
+export function finishCheckText(check: FinishCheck): string {
+  const command = check.command === undefined ? "" : ` (${check.command})`;
+  switch (check.outcome) {
+    case "passed":
+      return `Finish check passed: the tests pass${command}.`;
+    case "skipped":
+      return `Finish check skipped: ${check.reason ?? "no test command."}`;
+    case "failed": {
+      const how = check.timedOut === true ? "ran past their time limit" : "fail";
+      const next =
+        check.continuation === undefined ? "The tests are still failing." : `The agent keeps working (continuation ${check.continuation} of 2).`;
+      return `Finish check failed: the tests ${how}${command}. ${next}`;
+    }
+  }
+}
+
+/**
+ * What an Order waits on, for its page's "Waiting on" card. `owner`: the
+ * owner must act, on a grilling round or the Order's oldest open Inbox item.
+ * `factory`: nothing from the owner; the reason says what works and what the
+ * next decision is. `nobody`: the Order is closed or abandoned.
+ */
+export interface OrderWaitingOn {
+  readonly on: "owner" | "factory" | "nobody";
+  /** "Nothing from you", or what the owner is asked, e.g. the item's title. */
+  readonly title: string;
+  /** One line on why. For an item, what its choices do (inbox.ts). */
+  readonly reason: string;
+  /** The Order's oldest open Inbox item, when the owner must act on one. */
+  readonly item?: InboxItem;
+  /** How many more of the Order's Inbox items are open. */
+  readonly more: number;
+  /** True when the Order's own reply box answers it (`Answer`): a grilling round, or the Order's one open Question or seam check. */
+  readonly answerHere: boolean;
+}
+
+export function orderWaitingOn(order: OrderView, inbox: readonly InboxItem[]): OrderWaitingOn {
+  if (order.phase === "Closed") return nobody("Nothing: the Order is closed", "Its work is merged and its Dossier is final.");
+  if (order.phase === "Abandoned") return nobody("Nothing: the Order was abandoned", "Its Runs are stopped.");
+  if (order.awaitingAnswer) {
+    const round = order.conversation.findLast((message) => message.round !== undefined)?.round;
+    return {
+      on: "owner",
+      title: round ? `Answer the PM's grilling round ${round.number}` : "Answer the PM",
+      reason: "The PM waits for your answers before it writes the spec.",
+      more: 0,
+      answerHere: true,
+    };
+  }
+  const items = orderInboxItems(order, inbox);
+  const [item] = items;
+  if (item) {
+    return {
+      on: "owner",
+      title: item.title,
+      reason: choiceText(item),
+      item,
+      more: items.length - 1,
+      answerHere: isAnswerItem(item) && items.filter(isAnswerItem).length === 1,
+    };
+  }
+  return { on: "factory", title: "Nothing from you", reason: factoryReason(order), more: 0, answerHere: false };
+}
+
+/** The Order's open Inbox items, oldest first, including a plan-limit pause that holds it. */
+export function orderInboxItems(order: Pick<OrderView, "id">, inbox: readonly InboxItem[]): InboxItem[] {
+  return inbox
+    .filter((item) => item.orderId === order.id || (item.kind === "PlanLimit" && item.orderIds.includes(order.id)))
+    .toSorted((a, b) => a.openedAt.localeCompare(b.openedAt));
+}
+
+function nobody(title: string, reason: string): OrderWaitingOn {
+  return { on: "nobody", title, reason, more: 0, answerHere: false };
+}
+
+function factoryReason(order: OrderView): string {
+  if (order.queued) {
+    return `${order.targetRepo} already has as many open Orders as Settings allow. It starts when one of them merges or is abandoned.`;
+  }
+  if (order.hold?.reason === "PlanLimit") {
+    return "Claude's plan limit was reached. It starts no new Runs until the limit resets, then resumes on its own.";
+  }
+  if (order.hold?.reason === "OrderCap") return "It reached its cap and starts no new Runs until you continue it or raise the cap.";
+  if (order.mergeGate?.checking) return "The PR's Checks are running. The Merge Gate opens when they finish.";
+  return [working(order.runs), nextDecision(order)].filter((part) => part !== "").join(" ");
+}
+
+function working(runs: readonly RunView[]): string {
+  const running = runs.filter((run) => run.status === "Running");
+  const ticketRuns = running.filter((run) => run.ticketId !== undefined).length;
+  if (ticketRuns > 0) return `${ticketRuns} Ticket ${ticketRuns === 1 ? "Run is" : "Runs are"} working.`;
+  if (running.some((run) => run.role === VERIFIER_ROLE)) return "The Verifier is working.";
+  if (running.some((run) => run.role === RETRO_ROLE)) return "The Retro is working.";
+  if (running.some((run) => run.role === ONBOARDING_ROLE)) return "The Onboarding Run is working.";
+  if (running.length > 0) return "The PM is working.";
+  return "";
+}
+
+function nextDecision(order: OrderView): string {
+  switch (order.phase) {
+    case "Intake":
+    case "Onboarding":
+    case "Grilling":
+      return "The next decision is the Spec Gate, after grilling.";
+    case "SpecGate":
+      return "The next decision is the Spec Gate.";
+    case "Ticketing":
+    case "Building":
+    case "Paused":
+      return "The next decision is the Merge Gate, after Verifying.";
+    case "Verifying":
+    case "MergeGate":
+      return "The next decision is the Merge Gate.";
+    default:
+      return "";
+  }
+}
+
+/** One Role's part of an Order's Cost. */
+export interface RoleCost {
+  readonly role: string;
+  /** How many of the Order's Runs had the Role. The Supervisor's assessments have none. */
+  readonly runs: number;
+  readonly cost: Cost;
+  /** Its share of the Order's estimated total, from 0 to 1. */
+  readonly share: number;
+}
+
+/** The Order's Cost by Role, in the order the Roles first ran. */
+export function orderCostByRole(order: Pick<OrderView, "runs" | "cost">): RoleCost[] {
+  const total = order.cost.total.estimatedUsd;
+  return order.cost.byRole.map(({ role, cost }) => ({
+    role,
+    runs: order.runs.filter((run) => run.role === role).length,
+    cost,
+    share: total > 0 ? cost.estimatedUsd / total : 0,
+  }));
+}

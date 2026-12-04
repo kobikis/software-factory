@@ -107,3 +107,4 @@ export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";
 export { isOpenOrder, monthCost, newRunsStatus, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 export type { MonthCost, NewRunsStatus, TargetRepoSummary } from "./factory-summary.ts";
+export * from "./order-summary.ts";

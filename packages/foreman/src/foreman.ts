@@ -54,6 +54,7 @@ import {
   withRun,
   type ConversationMessage,
   type FactoryStatus,
+  type OrderOrigin,
   type OrderView,
   type RunView,
   type SlackThread,
@@ -527,7 +528,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     openInboxItem: openInboxItemReturning,
     closeInboxItem,
     // Called inside the Foreman's queue, while it resolves the owner's decision.
-    startOrder: (command) => startOrder(command),
+    startOrder: (command) => startOrder(command, "assistant"),
   });
 
   /** Where an Order's spec and Tickets live: its Target Repo's tracker. */
@@ -1650,7 +1651,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     onboardingResolved: (item, decision) => onboarding.resolve(item, decision),
   });
 
-  async function startOrder(command: StartOrder): Promise<CommandResult> {
+  async function startOrder(command: StartOrder, origin?: OrderOrigin): Promise<CommandResult> {
     if (typeof command.request !== "string" || typeof command.targetRepo !== "string") {
       return { ok: false, error: "StartOrder needs a request and a Target Repo." };
     }
@@ -1674,6 +1675,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ...(chosen.localPath !== undefined && { localPath: chosen.localPath }),
       phase: "Intake",
       createdAt: at,
+      startedFrom: origin ?? (command.slackThread ? "slack" : "ui"),
       ...(command.slackThread && {
         slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
       }),

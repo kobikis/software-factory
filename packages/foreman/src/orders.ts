@@ -28,6 +28,9 @@ export const ORDER_PHASES = [
 
 export type OrderPhase = (typeof ORDER_PHASES)[number];
 
+/** Where an Order was started. */
+export type OrderOrigin = "ui" | "slack" | "assistant";
+
 /** What every Surface sees of an Order. Plain JSON so it can cross the wire. */
 export interface OrderView {
   readonly id: string;
@@ -39,6 +42,11 @@ export interface OrderView {
   readonly phase: OrderPhase;
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly createdAt: string;
+  /**
+   * Where the Order was started: in the UI, in a Slack thread, or from an
+   * Assistant suggestion the owner approved. Orders saved before it was kept have none.
+   */
+  readonly startedFrom?: OrderOrigin;
   /** The Order's own Slack thread, once it has one. */
   readonly slackThread?: SlackThread;
   /** The conversation between the owner and the Order's agents, oldest first. The Foreman owns it. */
