@@ -1,6 +1,7 @@
 "use client";
 
-import type { AssistantTaskView, Surface } from "@software-factory/foreman";
+import type { AssistantApprovalView, AssistantTaskView, Surface } from "@software-factory/foreman";
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { usd } from "../cost-format";
 import { sendCommand } from "../send-command";
@@ -71,6 +72,44 @@ function AssistantTask({ task }: { task: AssistantTaskView }) {
       </span>
       {task.result !== undefined && <p className="assistant-result">{task.result}</p>}
       {task.failure !== undefined && <p role="status">Couldn&apos;t do that: {task.failure}</p>}
+      {task.approvals && task.approvals.length > 0 && (
+        <ul aria-label="Waiting for your approval or decided">
+          {task.approvals.map((approval) => (
+            <Approval key={approval.itemId} approval={approval} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+const APPROVAL_STATUS: Record<AssistantApprovalView["status"], string> = {
+  Waiting: "waiting for you in the Inbox",
+  Approved: "approved",
+  Rejected: "rejected",
+  Done: "done",
+  Failed: "couldn't be done",
+};
+
+/** An action the Task proposed or an Order it suggested, and where it stands. */
+function Approval({ approval }: { approval: AssistantApprovalView }) {
+  const what = approval.kind === "AssistantAction" ? "Action" : "Order suggestion";
+  const status =
+    approval.kind === "OrderSuggestion" && approval.status === "Approved"
+      ? "Order started"
+      : approval.kind === "OrderSuggestion" && approval.status === "Rejected"
+        ? "dismissed"
+        : APPROVAL_STATUS[approval.status];
+  return (
+    <li>
+      {what}: {approval.summary} ({approval.status === "Waiting" ? <Link href="/inbox">{status}</Link> : status})
+      {approval.orderId && (
+        <>
+          {" "}
+          <Link href={`/orders/${approval.orderId}`}>Open the Order</Link>
+        </>
+      )}
+      {approval.detail && <>. {approval.detail}</>}
     </li>
   );
 }

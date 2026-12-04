@@ -14,6 +14,9 @@ import {
   renderAssistantNotice,
   renderAssistantRefusal,
   renderAssistantTaskEnded,
+  renderAssistantApprovalSettled,
+  REWRITE_ACTION,
+  rewriteModal,
   ANSWER_ACTION,
   answerModal,
   type AnswerContext,
@@ -87,6 +90,14 @@ export interface AnswerSubmission {
   readonly answer: string;
 }
 
+/** The owner submitted the rewrite modal for an Order suggestion. */
+export interface RewriteSubmission {
+  /** The modal's `private_metadata`, as the Surface set it. */
+  readonly privateMetadata: string;
+  readonly request: string;
+  readonly targetRepo: string;
+}
+
 /**
  * The Slack Surface: translates Slack events into Foreman commands and
  * Foreman events into Slack messages. It holds no rules of its own (ADR-0005).
@@ -99,6 +110,8 @@ export interface SlackSurface {
   onButtonClick(click: ButtonClick): Promise<void>;
   onRejectSubmitted(submission: RejectSubmission): Promise<void>;
   onAnswerSubmitted(submission: AnswerSubmission): Promise<void>;
+  /** Starts the Order an Order suggestion's rewrite modal holds. */
+  onRewriteSubmitted(submission: RewriteSubmission): Promise<void>;
   /** Stops listening to the Foreman. */
   stop(): void;
 }
@@ -168,6 +181,14 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       case "AssistantNoticePosted":
         await slack.postMessage({ channel: factoryChannel, text: renderAssistantNotice(event.notice) });
         return;
+      case "AssistantApprovalChanged": {
+        // The decision shows on the item's own message; what came of an approved action goes to the Task's thread.
+        const { task, itemId } = event;
+        const approval = task.approvals?.find((candidate) => candidate.itemId === itemId);
+        if (!task.slackThread || (approval?.status !== "Done" && approval?.status !== "Failed")) return;
+        await slack.postMessage({ ...task.slackThread, text: renderAssistantApprovalSettled(approval) });
+        return;
+      }
       case "OrderPhaseChanged":
       case "RunStarted":
       case "RunFinished":
@@ -184,12 +205,21 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
     }
   }
 
-  /** Posts an open item in its Order's thread, or in the factory channel when it has no Order. */
+  /** The Slack thread of the Assistant Task an item came from, when it was asked in Slack. */
+  function assistantThread(item: InboxItem) {
+    if (item.kind !== "AssistantAction" && item.kind !== "OrderSuggestion") return undefined;
+    return foreman.assistantTasks().find((task) => task.id === item.taskId)?.slackThread;
+  }
+
+  /**
+   * Posts an open item in its Order's thread, an Assistant proposal in the
+   * thread its Task was asked in, and anything else in the factory channel.
+   */
   async function postInboxItem(item: InboxItem, order: OrderView | undefined): Promise<void> {
     if (inboxMessages.has(item.id)) return;
     // An Order without a thread yet gets the item when its thread is linked.
     if (order && !order.slackThread) return;
-    const where = order?.slackThread ?? { channel: factoryChannel };
+    const where = order?.slackThread ?? assistantThread(item) ?? { channel: factoryChannel };
     const { ts } = await slack.postMessage({ ...where, ...renderInboxItem(item) });
     inboxMessages.set(item.id, { channel: where.channel, ts });
   }
@@ -200,6 +230,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
     where: { channel?: string | undefined; threadTs?: string | undefined },
     comment?: string,
     backTo?: string,
+    rewrite?: { readonly request: string; readonly targetRepo: string },
   ): Promise<void> {
     const result = await foreman.execute({
       type: "ResolveInboxItem",
@@ -208,6 +239,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       ...(comment !== undefined && { comment }),
       // The Foreman judges the choice; Slack passes on whatever the owner picked.
       ...(backTo !== undefined && { backTo: backTo as MergeGateReturn }),
+      ...rewrite,
       from: "slack",
     });
     if (result.ok || where.channel === undefined) return;
@@ -331,6 +363,20 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
       if (click.actionId === ANSWER_ACTION) {
         await slack.openModal({ triggerId: click.triggerId, view: answerModal(context) });
       }
+      if (click.actionId === REWRITE_ACTION) {
+        const item = foreman.inbox().find((candidate) => candidate.id === click.value);
+        if (item?.kind !== "OrderSuggestion") {
+          if (click.channel !== undefined) {
+            await slack.postMessage({
+              channel: click.channel,
+              ...(click.threadTs !== undefined && { threadTs: click.threadTs }),
+              text: renderDecisionRefusal("approve", "That suggestion is already decided, or there is no such suggestion."),
+            });
+          }
+          return;
+        }
+        await slack.openModal({ triggerId: click.triggerId, view: rewriteModal(context, item.suggestion) });
+      }
     },
     async onRejectSubmitted({ privateMetadata, comment, backTo }) {
       let context: RejectContext;
@@ -357,6 +403,16 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         ...(context.threadTs !== undefined && { threadTs: context.threadTs }),
         text: renderAnswerRefusal(result.error),
       });
+    },
+    async onRewriteSubmitted({ privateMetadata, request, targetRepo }) {
+      let context: RejectContext;
+      try {
+        context = JSON.parse(privateMetadata) as RejectContext;
+      } catch {
+        console.error("Slack Surface got a rewrite modal it didn't open");
+        return;
+      }
+      await decide("approve", context.itemId, context, undefined, undefined, { request, targetRepo });
     },
     stop: unsubscribe,
   };

@@ -30,6 +30,7 @@ export type ForemanEvent =
   | AssistantTaskStarted
   | AssistantTaskFinished
   | AssistantTaskFailed
+  | AssistantApprovalChanged
   | AssistantNoticePosted;
 
 /** The Assistant tells the owner something unasked: the morning digest, or urgent news from a heartbeat. */
@@ -39,6 +40,16 @@ export interface AssistantNoticePosted {
   readonly at: string;
   readonly notice: AssistantNotice;
   readonly order?: undefined;
+}
+
+/**
+ * Something the Assistant proposed changed state: it opened in the Inbox, the
+ * owner decided on it, or an approved action was carried out or failed.
+ * `itemId` names it among `task.approvals`.
+ */
+export interface AssistantApprovalChanged extends AssistantTaskEvent {
+  readonly type: "AssistantApprovalChanged";
+  readonly itemId: string;
 }
 
 interface AssistantTaskEvent {

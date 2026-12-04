@@ -23,6 +23,7 @@ import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { GoogleConnectors, readOnlyFetch, type FetchFn } from "./google-connectors.ts";
 import { FileAssistantMemory } from "./memory.ts";
+import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 
 const env = process.env;
@@ -70,6 +71,8 @@ const assistant = createAssistant({
   connectors,
   now: () => new Date(),
   send,
+  // Until a connector can act, an approved action is carried out only by the canned stand-in.
+  performer: env.ASSISTANT_RUNTIME === "agent-sdk" ? noConnectorPerformer : cannedPerformer,
 });
 process.on("message", (message) => {
   assistant.handle(message).catch((error: unknown) => console.error("The Assistant failed to handle a message", error));

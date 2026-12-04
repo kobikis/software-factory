@@ -2,6 +2,10 @@ import type {
   AgentRunner,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
+  AssistantActionDecision,
+  AssistantActionOutcome,
+  AssistantOrderSuggestion,
+  AssistantOutboundAction,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -921,6 +925,37 @@ export class ScriptedAssistant implements AssistantPort {
   reportCost(taskId: string, cost: Cost): Promise<void> {
     return this.#report({ type: "CostReported", taskId, cost });
   }
+
+  /** The owner's decisions on proposed actions, in the order the Assistant got them. */
+  readonly decisions: AssistantActionDecision[] = [];
+  readonly #settlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
+
+  /** The Assistant would take an action; it waits for the owner. */
+  proposeAction(taskId: string, actionId: string, action: AssistantOutboundAction): Promise<void> {
+    return this.#report({ type: "ActionProposed", taskId, actionId, action });
+  }
+  /** The Assistant suggests an Order. */
+  suggestOrder(taskId: string, suggestionId: string, suggestion: AssistantOrderSuggestion): Promise<void> {
+    return this.#report({ type: "OrderSuggested", taskId, suggestionId, suggestion });
+  }
+  /** Any report, as it would arrive from the Assistant's process: unchecked. */
+  report(report: AssistantReport): Promise<void> {
+    return this.#report(report);
+  }
+  /** A rejected action settles at once; an approved one waits until the test says what came of it. */
+  async decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome> {
+    this.decisions.push(decision);
+    if (!decision.approved) return { performed: false, detail: "Rejected by the owner." };
+    return new Promise((resolve) => this.#settlers.set(decision.actionId, resolve));
+  }
+  /** Says what came of carrying out an approved action. */
+  async settleAction(actionId: string, outcome: AssistantActionOutcome): Promise<void> {
+    const settle = this.#settlers.get(actionId);
+    if (!settle) throw new Error(`No approved action ${actionId}`);
+    this.#settlers.delete(actionId);
+    settle(outcome);
+  }
+
   #report(report: AssistantReport): Promise<void> {
     const onReport = this.#reporters.get(report.taskId);
     if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);

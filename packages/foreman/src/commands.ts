@@ -50,6 +50,10 @@ export interface ResolveInboxItem {
   readonly comment?: string;
   /** Required to reject the merge Gate: back to Building (the comment becomes Tickets) or to Grilling. */
   readonly backTo?: MergeGateReturn;
+  /** Approving an Order suggestion only: the owner's rewrite of its request, used instead of the Assistant's. */
+  readonly request?: string;
+  /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */
+  readonly targetRepo?: string;
   /** The Surface the owner acted on. */
   readonly from: Surface;
 }

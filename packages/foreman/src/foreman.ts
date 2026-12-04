@@ -424,11 +424,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   async function openInboxItem(fields: NewInboxItem): Promise<void> {
+    await openInboxItemReturning(fields);
+  }
+
+  async function openInboxItemReturning(fields: NewInboxItem): Promise<InboxItem> {
     const at = now();
     const item = { id: randomUUID(), openedAt: at, ...fields } as InboxItem;
     inbox.set(item.id, item);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
+    return item;
   }
 
   async function closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }> {
@@ -446,6 +451,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     emit,
     serially,
     onCost: (task, before) => budget.onAssistantCost(task, before),
+    openInboxItem: openInboxItemReturning,
+    closeInboxItem,
+    // Called inside the Foreman's queue, while it resolves the owner's decision.
+    startOrder: (command) => startOrder(command),
   });
 
   const assistantHeartbeat =
@@ -1240,6 +1249,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (item.kind === "VerifyingEscalation") return holdout.resolveEscalation(item, command);
     if (item.kind === "MergeGate") return mergeGate.resolve(item, command);
     if (item.kind === "Question") return { ok: false, error: "A Question needs an answer, not a decision." };
+    if (item.kind === "AssistantAction" || item.kind === "OrderSuggestion") return assistantTasks.resolve(item, command);
     // A Brain change's rejection may come without a comment.
     if (item.kind === "BrainChange") return resolveBrainChange(item, command);
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
