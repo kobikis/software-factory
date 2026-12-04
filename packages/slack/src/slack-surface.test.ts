@@ -727,7 +727,7 @@ describe("a devops Run's request for real credentials in the Order's Slack threa
     expect(JSON.stringify(slack.messages())).not.toContain("sk_live_SLACK_LEAK_CHECK");
   });
 
-  it("denies straight from the Deny button, without asking for a reason, and fails the Run", async () => {
+  it("asks for an optional reason from the Deny button, which the Run is told, then fails the Run", async () => {
     const { foreman, item, itemMessage, slack, thread } = await awaitingCredentials();
     const deny = itemMessage()!.blocks!.find((block) => block.type === "actions") as { elements: { action_id: string; text: { text: string } }[] };
     expect(deny.elements.map((element) => element.text.text)).toEqual(["Approve", "Deny"]);
@@ -743,8 +743,20 @@ describe("a devops Run's request for real credentials in the Order's Slack threa
       message: { type: "message", ts: itemMessage()!.ts, thread_ts: thread.threadTs, text: "" },
       actions: [{ type: "button", action_id: "inbox_reject", block_id: `inbox:${item.id}`, value: item.id, action_ts: "1" }],
     });
+    const [modal] = slack.modals();
+    expect(modal).toMatchObject({
+      view: { callback_id: "inbox_reject", title: { text: "Deny" }, blocks: [{ optional: true, label: { text: "Why? (optional, the Run is told)" } }] },
+    });
+    const view = modal!.view as { callback_id: string; private_metadata: string };
+    await slack.receive({
+      type: "view_submission",
+      team: { id: "T1" },
+      user: { id: "UOWNER" },
+      api_app_id: "A1",
+      view: { id: "V1", type: "modal", ...view, state: { values: { comment: { comment: { type: "plain_text_input", value: "Not in production" } } } } },
+    });
 
-    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Denied* via Slack"));
+    await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Denied* via Slack: Not in production"));
     expect(foreman.orders()[0]?.runs.find((run) => run.id === "run-4")?.status).toBe("Failed");
   });
 });

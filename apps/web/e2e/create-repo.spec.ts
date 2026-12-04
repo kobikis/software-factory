@@ -40,10 +40,10 @@ test("Create in the Inbox makes the missing repo, and the Order goes on to Onboa
 test("Cancel in the Inbox abandons the Order and says why", async ({ page }) => {
   const { card, row, orderUrl, repo } = await startOnMissingRepo(page);
 
-  // Cancel asks why first, like every rejection.
+  // Cancel asks to confirm first; the Foreman takes no comment for it, so none is asked.
   await card.getByRole("button", { name: "Cancel…" }).click();
-  await card.getByLabel("Why?").fill("A typo in the name.");
-  await card.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(card.getByRole("textbox")).toHaveCount(0);
+  await card.getByRole("form", { name: /^Cancel: / }).getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(row).toHaveCount(0);
 
   await page.goto(orderUrl);

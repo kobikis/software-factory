@@ -9,7 +9,7 @@ import {
   newestFirst,
   resolutionSummary,
 } from "./inbox-view.ts";
-import { INBOX_OUTCOME_WORDS, MERGE_GATE_RETURN_LABELS, rejectionPrompt } from "./inbox.ts";
+import { INBOX_OUTCOME_WORDS, MERGE_GATE_RETURN_LABELS, rejectionComment, rejectionConfirmation, rejectionPrompt } from "./inbox.ts";
 
 const item = (fields: Partial<InboxItem> & Pick<InboxItem, "id">): InboxItem =>
   ({ kind: "PlanLimit", title: "t", openedAt: "2026-12-04T10:00:00Z", resetsAt: "", resetKnown: true, message: "", orderIds: [], ...fields }) as InboxItem;
@@ -147,11 +147,36 @@ describe("how a resolved item ended", () => {
 });
 
 describe("what a rejection asks the owner", () => {
-  it("asks what should change on a Gate, for a note when taking over a Ticket, and why otherwise", () => {
+  it("asks for a comment only where the Foreman uses it: required on a Gate, Onboarding or Brain change, optional on a failed Ticket or a credentials request", () => {
+    for (const kind of ["SpecGate", "Onboarding", "BrainChange", "MergeGate"] as const) expect(rejectionComment(kind)).toBe("required");
+    for (const kind of ["FailedTicket", "CredentialRequest"] as const) expect(rejectionComment(kind)).toBe("optional");
+    for (const kind of [
+      "OrderCap",
+      "MonthlyCeiling",
+      "VerifyingEscalation",
+      "VerifierFailed",
+      "PlanLimit",
+      "AssistantAction",
+      "OrderSuggestion",
+      "CreateRepo",
+      "DeliveryRefused",
+    ] as const) {
+      expect(rejectionComment(kind)).toBe("none");
+    }
+  });
+
+  it("asks what should change on a Gate, for a note when taking over a Ticket, and why when denying credentials", () => {
     expect(rejectionPrompt("SpecGate")).toBe("What should change?");
     expect(rejectionPrompt("MergeGate")).toBe("What should change?");
-    expect(rejectionPrompt("FailedTicket")).toBe("A note for the Ticket");
-    expect(rejectionPrompt("OrderCap")).toBe("Why?");
+    expect(rejectionPrompt("FailedTicket")).toBe("A note for the Ticket (optional)");
+    expect(rejectionPrompt("CredentialRequest")).toBe("Why? (optional, the Run is told)");
+  });
+
+  it("asks a rejection without a comment to confirm it, by the item's subject and its reject label", () => {
+    expect(rejectionConfirmation({ kind: "OrderCap" } as never, "Add a dark mode toggle")).toEqual({
+      question: "Stop: Add a dark mode toggle?",
+      action: "Stop",
+    });
   });
 
   it("names where a rejected merge Gate can send the Order", () => {

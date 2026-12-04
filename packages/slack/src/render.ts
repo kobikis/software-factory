@@ -13,7 +13,10 @@ import {
   isAnswerItem,
   isDeliveredItem,
   ORIGIN_NAMES,
-  rejectionNeedsComment,
+  rejectionComment,
+  rejectionPrompt,
+  INBOX_DECISION_LABELS,
+  type DecisionItemKind,
   tokenCount,
   usd,
   type ConversationMessage,
@@ -454,13 +457,14 @@ export interface RejectContext {
 }
 
 /**
- * Asks for the comment that a rejection needs. Taking over a failed Ticket
- * is a rejection too, where the comment is an optional note for the Ticket.
+ * Asks for a rejection's comment, as rejectionComment says: required where it
+ * says what to change, optional where it is a note (taking over a failed
+ * Ticket, denying credentials). The modal is titled with the kind's reject label.
  */
-export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): SlackModal {
-  const takeOver = kind === "FailedTicket";
+export function rejectModal(context: RejectContext, kind?: DecisionItemKind): SlackModal {
+  const optional = kind !== undefined && rejectionComment(kind) === "optional";
   const option = (value: MergeGateReturn, text: string) => ({ value, text: { type: "plain_text" as const, text } });
-  const action = takeOver ? "Take over" : "Reject";
+  const action = kind === undefined ? "Reject" : INBOX_DECISION_LABELS[kind].reject;
   return {
     type: "modal",
     callback_id: REJECT_MODAL,
@@ -472,8 +476,8 @@ export function rejectModal(context: RejectContext, kind?: InboxItem["kind"]): S
       {
         type: "input",
         block_id: REJECT_COMMENT,
-        ...(takeOver && { optional: true }),
-        label: { type: "plain_text", text: takeOver ? "A note for the Ticket (optional)" : "What should change?" },
+        ...(optional && { optional: true }),
+        label: { type: "plain_text", text: kind === undefined ? "What should change?" : rejectionPrompt(kind) },
         element: { type: "plain_text_input", action_id: REJECT_COMMENT, multiline: true },
       },
       ...(kind === "MergeGate"

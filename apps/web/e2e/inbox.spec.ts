@@ -42,7 +42,7 @@ test("?item= selects an item, and a reload keeps it", async ({ page }) => {
   await expect(selectedItem(page)).toContainText(other);
 });
 
-test("J and K move through the list, Enter goes to the detail, and A takes the approve-type decision", async ({ page }) => {
+test("J and K move through the list, Enter goes to the detail, and A readies the approve-type decision, which A again takes", async ({ page }) => {
   const older = await createRepoItem(page);
   const newer = await createRepoItem(page);
   await page.goto("/inbox");
@@ -59,56 +59,86 @@ test("J and K move through the list, Enter goes to the detail, and A takes the a
   await page.keyboard.press("Enter");
   await expect(selectedItem(page)).toBeFocused();
 
-  // A: Create, which the toast confirms; the item leaves and the selection moves on.
+  // A readies Create: focused, saying how to confirm. Esc stands it down; nothing is decided.
+  const create = selectedItem(page).getByRole("button", { name: "Create" });
+  await page.keyboard.press("a");
+  await expect(create).toBeFocused();
+  await expect(selectedItem(page).getByText("Press A again or Enter to create, Esc to cancel.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(selectedItem(page).getByText("Press A again or Enter to create, Esc to cancel.")).toHaveCount(0);
+  await expect(inboxRows(page, newer, "New repo")).toHaveCount(1);
+
+  // A, then A again: Create, which the toast confirms; the item leaves and the selection moves on.
+  await page.keyboard.press("a");
+  await expect(create).toBeFocused();
   await page.keyboard.press("a");
   await expect(page.getByText("Decision sent")).toBeVisible();
   await expect(inboxRows(page, newer, "New repo")).toHaveCount(0);
   await expect.poll(() => selectedParam(page)).not.toBe(id);
 });
 
-test("R opens the reject comment box and never rejects without a comment; keys are ignored while typing", async ({ page }) => {
+test("J then A straight away readies the item J went to, never the one still drawn", async ({ page }) => {
+  const older = await createRepoItem(page);
+  const newer = await createRepoItem(page);
+  await page.goto("/inbox");
+  const newerId = await inboxItemId(inboxRows(page, newer));
+  const olderId = await inboxItemId(inboxRows(page, older));
+  await page.goto(`/inbox?item=${newerId}`);
+  await expect(selectedItem(page)).toContainText(newer);
+  // Step to the item just below, so J lands on a known one.
+  const below = await page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").getByRole("link").evaluateAll(
+    (links, id) => {
+      const ids = links.map((link) => new URL((link as HTMLAnchorElement).href).searchParams.get("item"));
+      return ids[ids.indexOf(id) + 1] ?? null;
+    },
+    newerId,
+  );
+
+  await page.keyboard.press("j");
+  await page.keyboard.press("a");
+  await expect.poll(() => selectedParam(page)).toBe(below);
+  await expect(selectedItem(page).getByText(/Press A again or Enter to /)).toBeVisible();
+  await expect(selectedItem(page)).not.toContainText(newer);
+  // Nothing was decided: both items still wait.
+  await expect(inboxRows(page, newer)).toHaveCount(1);
+  if (below === olderId) await expect(inboxRows(page, older)).toHaveCount(1);
+});
+
+test("R on an item whose rejection takes no comment asks to confirm, which Esc cancels and Enter takes", async ({ page }) => {
   const repo = await createRepoItem(page);
   await page.goto("/inbox");
   const detail = await openInboxItem(page, repo);
 
   await page.keyboard.press("r");
-  const form = detail.getByRole("form", { name: "Cancel with a comment" });
-  const comment = form.getByLabel("Why?");
-  await expect(comment).toBeFocused();
-
-  // An empty comment is refused: the form won't send, and the item stays.
-  await form.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(comment).toBeFocused();
-  expect(await comment.evaluate((box: HTMLTextAreaElement) => box.validity.valueMissing)).toBe(true);
+  const confirm = detail.getByRole("form", { name: /^Cancel: Build a status page .*\?$/ });
+  await expect(confirm).toBeVisible();
+  await expect(confirm.getByRole("textbox")).toHaveCount(0);
+  await expect(confirm.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
   await expect(inboxRows(page, repo)).toHaveCount(1);
 
-  // Typing a, j or r in the box types them: no decision, no move.
-  const selected = selectedParam(page);
-  await page.keyboard.type("a j r. Wrong account.");
-  await expect(comment).toHaveValue("a j r. Wrong account.");
-  expect(selectedParam(page)).toBe(selected);
-  await expect(inboxRows(page, repo)).toHaveCount(1);
-
-  await form.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.keyboard.press("r");
+  await expect(confirm.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(inboxRows(page, repo)).toHaveCount(0);
   await expect(page.getByText("Decision sent")).toBeVisible();
 });
 
-test("the reject button opens the same comment box, which Not now closes without deciding", async ({ page }) => {
+test("the reject button opens the same confirmation, which Not now closes without deciding", async ({ page }) => {
   const repo = await createRepoItem(page);
   await page.goto("/inbox");
   const detail = await openInboxItem(page, repo);
 
   await detail.getByRole("button", { name: "Cancel…" }).click();
-  const form = detail.getByRole("form", { name: "Cancel with a comment" });
-  await expect(form.getByLabel("Why?")).toBeFocused();
-  await form.getByRole("button", { name: "Not now" }).click();
-  await expect(form).toHaveCount(0);
+  const confirm = detail.getByRole("form", { name: /^Cancel: / });
+  await confirm.getByRole("button", { name: "Not now" }).click();
+  await expect(confirm).toHaveCount(0);
   await expect(detail.getByRole("button", { name: "Create" })).toBeVisible();
   await expect(inboxRows(page, repo)).toHaveCount(1);
 });
 
-test("an item resolved elsewhere while it is open says so, and the list moves on", async ({ page }) => {
+test("an item resolved in Slack while it is open says so in a toast, and the selection moves on", async ({ page }) => {
   const repo = await createRepoItem(page);
   await page.goto("/inbox");
   const row = inboxRows(page, repo);
@@ -120,16 +150,15 @@ test("an item resolved elsewhere while it is open says so, and the list moves on
   expect(resolved.ok()).toBe(true);
 
   await expect(row).toHaveCount(0);
+  await expect(page.getByText("Resolved in Slack: Cancelled")).toBeVisible();
+  await expect.poll(() => selectedParam(page)).not.toBe(itemId);
+  await expect(selectedItem(page)).not.toContainText(repo);
+
+  // The recently resolved list has it, read-only, saying where it was resolved.
+  await page.getByRole("button", { name: "Recently resolved" }).click();
+  await page.getByRole("list", { name: "Recently resolved items" }).getByRole("listitem").filter({ hasText: repo }).getByRole("link").click();
   await expect(selectedItem(page).getByRole("status")).toContainText("Resolved in Slack: Cancelled.");
   await expect(selectedItem(page).getByRole("button", { name: "Cancel…" })).toHaveCount(0);
-
-  // The recently resolved list has it, read-only.
-  await page.getByRole("button", { name: "Recently resolved" }).click();
-  await expect(page.getByRole("list", { name: "Recently resolved items" }).getByRole("listitem").filter({ hasText: repo })).toHaveCount(1);
-  await page.getByRole("button", { name: "Recently resolved" }).click();
-
-  await selectedItem(page).getByRole("button", { name: "Next item" }).click();
-  await expect.poll(() => selectedParam(page)).not.toBe(itemId);
 });
 
 test("at phone width the panes stack: the list, then the item with a Back button", async ({ page }) => {
@@ -148,7 +177,7 @@ test("at phone width the panes stack: the list, then the item with a Back button
   await expect(selectedItem(page)).toBeHidden();
 });
 
-test("an open item and the reject box have no serious accessibility violations in either theme", async ({ page }) => {
+test("an open item and its reject confirmation have no serious accessibility violations in either theme", async ({ page }) => {
   const repo = await createRepoItem(page);
   await page.goto("/inbox");
   const detail = await openInboxItem(page, repo);
@@ -156,5 +185,6 @@ test("an open item and the reject box have no serious accessibility violations i
   await expectAccessibleInBothThemes(page);
 
   await detail.getByRole("button", { name: "Cancel…" }).click();
+  await expect(detail.getByRole("form", { name: /^Cancel: / })).toBeVisible();
   await expectAccessibleInBothThemes(page);
 });

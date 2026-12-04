@@ -52,8 +52,7 @@ test("a dismissed Order suggestion starts nothing", async ({ page }) => {
   await page.goto("/inbox");
   const item = await openInboxItem(page, id);
   await item.getByRole("button", { name: "Dismiss…" }).click();
-  await item.getByLabel("Why?").fill("Not now.");
-  await item.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await item.getByRole("form", { name: "Dismiss: The Assistant?" }).getByRole("button", { name: "Dismiss", exact: true }).click();
   await expect(inboxRows(page, id)).toHaveCount(0);
 
   await page.goto("/");

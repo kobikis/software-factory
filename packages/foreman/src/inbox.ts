@@ -530,13 +530,31 @@ export function rejectionNeedsComment(kind: InboxItemKind): boolean {
 }
 
 /**
- * What a Surface asks for when the owner rejects an item: every rejection
- * takes the owner's words. A Gate asks what should change, taking over a
- * failed Ticket asks for a note for the Ticket, and any other choice asks why.
+ * Whether rejecting this kind of item takes the owner's comment, by whether
+ * the Foreman uses it: `required` where it says what to change (a spec,
+ * Onboarding or merge Gate, a Brain change); `optional` where it goes
+ * somewhere (a note on a Ticket taken over, the reason a Run is told its
+ * credentials were denied); `none` where nothing reads it, so a Surface asks
+ * the owner to confirm instead (rejectionConfirmation). Every Surface asks the same.
  */
+export function rejectionComment(kind: DecisionItemKind): "required" | "optional" | "none" {
+  if (rejectionNeedsComment(kind)) return "required";
+  return kind === "FailedTicket" || kind === "CredentialRequest" ? "optional" : "none";
+}
+
+/** What a Surface asks for when the owner rejects an item that takes a comment: what should change, or the optional note. */
 export function rejectionPrompt(kind: DecisionItemKind): string {
   if (rejectionNeedsComment(kind)) return "What should change?";
-  return kind === "FailedTicket" ? "A note for the Ticket" : "Why?";
+  return kind === "FailedTicket" ? "A note for the Ticket (optional)" : "Why? (optional, the Run is told)";
+}
+
+/** What a Surface asks before a rejection that takes no comment: "Stop: Add a dark mode toggle?", confirmed by the reject label. */
+export function rejectionConfirmation(
+  item: InboxItem & { readonly kind: DecisionItemKind },
+  subject: string,
+): { readonly question: string; readonly action: string } {
+  const action = decisionLabels(item).reject;
+  return { question: `${action}: ${subject}?`, action };
 }
 
 /** Where a rejected merge Gate can send the Order, in the words every Surface shows. */

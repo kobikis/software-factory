@@ -11,11 +11,16 @@ import { useForemanOrders } from "@/hooks/use-foreman";
 import { useShortcut } from "@/hooks/use-shortcuts";
 import { neighbourOf, step } from "@/lib/list-steps";
 import { keyHints, SHORTCUTS } from "@/lib/shortcuts";
+import { showToast } from "@/lib/show-toast";
+import { resolvedElsewhereToast } from "@/lib/toasts";
 import { cn } from "@/lib/utils";
 import { InboxList } from "./inbox-list";
 import type { ItemControlsHandle } from "./item-controls";
 import { ItemDetail } from "./item-detail";
 import { itemInUrl, selectItem } from "./select-item";
+
+/** What A, R and E do to the selected item's controls. */
+type Control = "approve" | "reject" | "answer";
 
 /** How often the list's ages ("12m") move on. */
 const AGE_TICK_MS = 30_000;
@@ -28,9 +33,10 @@ const AGE_TICK_MS = 30_000;
  * with a Back button. J/K/Enter/A/R/E work from the keyboard (SHORTCUTS in
  * lib/shortcuts), and `focus=decision` focuses the selected item's decision.
  *
- * After the owner decides here, the selection moves on to the next item. When
- * another Surface resolves the selected item, it stays open, read-only, saying
- * where it was resolved, until the owner moves on.
+ * After the owner decides, here or on another Surface, the selection moves on
+ * to the next item; a decision taken elsewhere (or the factory withdrawing the
+ * item) also says so in a toast, "Resolved in Slack: Stopped". An item opened
+ * by its link once resolved stays open, read-only, until the owner moves on.
  */
 export function Inbox() {
   const { orders, inbox, resolvedInbox, status } = useForemanOrders();
@@ -71,10 +77,24 @@ export function Inbox() {
     if (itemId === selectedId) selectItem(following(itemId), "replace");
   }
 
+  // The item that was selected and open at the last render: once it turns up resolved, by this page, another tab,
+  // Slack or the factory, the selection moves on, and a toast says so when it was decided somewhere else.
+  const shownBefore = useRef<string | undefined>(undefined);
+  const shownOpen = selected !== undefined && !selected.resolution && !showResolved ? selected.id : undefined;
+  useEffect(() => {
+    const before = shownBefore.current;
+    shownBefore.current = shownOpen;
+    if (before === undefined || before === shownOpen) return;
+    const ended = resolvedInbox.find((item) => item.id === before);
+    if (!ended?.resolution) return;
+    if (ended.resolution.from !== "ui") showToast(resolvedElsewhereToast(ended));
+    if (itemInUrl() === before) selectItem(following(before), "replace");
+  });
+
   function move(by: 1 | -1) {
     // The URL is the selection: a key pressed straight after the last one must step from where that one went, even
     // before this page has drawn it.
-    const from = new URLSearchParams(window.location.search).get("item") ?? selectedId;
+    const from = itemInUrl() ?? selectedId;
     const listed = from !== undefined && ids.includes(from);
     if (!listed && from !== undefined && listWithSelected.current.includes(from)) return selectItem(following(from, by), "replace");
     selectItem(step(ids, from, by), "replace");
@@ -87,10 +107,25 @@ export function Inbox() {
     requestAnimationFrame(() => detail.current?.focus());
   }
 
-  /** A, R and E reach the selected item's own controls, and only while it waits on the owner. */
-  function act(control: "approve" | "reject" | "answer") {
-    if (!selected || selected.resolution) return;
-    controls.current?.[control]();
+  // A key that arrived before the item the URL selects was drawn: it acts once that item's controls are there.
+  const pendingAct = useRef<{ itemId: string; control: Control } | undefined>(undefined);
+  useEffect(() => {
+    const pending = pendingAct.current;
+    if (pending === undefined || controls.current?.itemId !== pending.itemId) return;
+    pendingAct.current = undefined;
+    controls.current[pending.control]();
+  });
+
+  /**
+   * A, R and E reach the controls of the item the URL selects, and only while it waits on the owner. The URL is
+   * read at the key press, so J then A acts on the item J went to, never the one still drawn.
+   */
+  function act(control: Control) {
+    const itemId = itemInUrl() ?? selectedId;
+    const item = itemId === undefined ? undefined : [...inbox, ...resolvedInbox].find((candidate) => candidate.id === itemId);
+    if (!item || item.resolution) return;
+    if (controls.current?.itemId === item.id) controls.current[control]();
+    else pendingAct.current = { itemId: item.id, control };
   }
 
   useShortcut(SHORTCUTS.inboxNext, () => move(1));

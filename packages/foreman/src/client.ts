@@ -19,6 +19,8 @@ export {
   MERGE_GATE_RETURN_LABELS,
   MERGE_GATE_RETURNS,
   RECENTLY_RESOLVED_ITEMS,
+  rejectionComment,
+  rejectionConfirmation,
   rejectionNeedsComment,
   rejectionPrompt,
   withRecentlyResolved,

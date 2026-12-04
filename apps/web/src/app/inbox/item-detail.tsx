@@ -79,7 +79,7 @@ export function ItemDetail({
         </div>
       )}
       <KindDetail item={item} order={order} />
-      {!item.resolution && <ItemControls key={item.id} item={item} onResolved={onResolved} ref={controls} />}
+      {!item.resolution && <ItemControls key={item.id} item={item} subject={inboxItemSubject(item, orders)} onResolved={onResolved} ref={controls} />}
     </article>
   );
 }

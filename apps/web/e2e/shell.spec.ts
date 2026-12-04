@@ -87,8 +87,7 @@ test("the sidebar's Inbox count follows items opening and resolving, without a r
 
   const item = await openInboxItem(page, `${repo} doesn't exist on GitHub`);
   await item.getByRole("button", { name: "Cancel…" }).click();
-  await item.getByLabel("Why?").fill("Only counting.");
-  await item.getByRole("button", { name: "Cancel", exact: true }).click();
+  await item.getByRole("form", { name: /^Cancel: / }).getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(card).toHaveCount(0);
   await expect.poll(async () => {
     const counts = await inboxCounts(page);
