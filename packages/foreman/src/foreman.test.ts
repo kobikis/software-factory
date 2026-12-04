@@ -127,3 +127,83 @@ describe("starting an Order", () => {
     });
   });
 });
+
+describe("an Order's Slack thread", () => {
+  it("keeps the Slack thread an Order was started from", async () => {
+    const { foreman, events } = startedForeman();
+
+    await foreman.execute({
+      type: "StartOrder",
+      request: "Add a dark mode toggle",
+      targetRepo: "kobikis/example-app",
+      slackThread: { channel: "C1", threadTs: "1700000000.000100" },
+    });
+
+    expect(events[0]?.order.slackThread).toEqual({ channel: "C1", threadTs: "1700000000.000100" });
+    expect(foreman.orders()[0]?.slackThread).toEqual({ channel: "C1", threadTs: "1700000000.000100" });
+  });
+
+  it("refuses a StartOrder whose Slack thread is malformed", async () => {
+    const { foreman, events } = startedForeman();
+
+    const result = await foreman.execute({
+      type: "StartOrder",
+      request: "Add a dark mode toggle",
+      targetRepo: "kobikis/example-app",
+      slackThread: { channel: "C1" } as never,
+    });
+
+    expect(result).toEqual({ ok: false, error: expect.any(String) });
+    expect(events).toEqual([]);
+  });
+
+  it("links a Slack thread to an Order started elsewhere and tells every Surface", async () => {
+    const { foreman, events } = startedForeman();
+    const started = await foreman.execute({ type: "StartOrder", request: "First", targetRepo: "kobikis/a" });
+    const orderId = started.ok ? started.orderId : "";
+
+    const result = await foreman.execute({
+      type: "LinkSlackThread",
+      orderId,
+      slackThread: { channel: "C1", threadTs: "1700000000.000200" },
+    });
+
+    expect(result).toEqual({ ok: true, orderId });
+    expect(events[1]).toEqual({
+      type: "SlackThreadLinked",
+      at: "2026-12-04T10:00:00.000Z",
+      order: expect.objectContaining({
+        id: orderId,
+        request: "First",
+        slackThread: { channel: "C1", threadTs: "1700000000.000200" },
+      }),
+    });
+    expect(foreman.orders()[0]?.slackThread).toEqual({ channel: "C1", threadTs: "1700000000.000200" });
+  });
+
+  it("refuses to link a thread to an unknown Order or to one that already has a thread", async () => {
+    const { foreman, events } = startedForeman();
+    const started = await foreman.execute({
+      type: "StartOrder",
+      request: "First",
+      targetRepo: "kobikis/a",
+      slackThread: { channel: "C1", threadTs: "1.0" },
+    });
+    const orderId = started.ok ? started.orderId : "";
+
+    const unknown = await foreman.execute({
+      type: "LinkSlackThread",
+      orderId: "no-such-order",
+      slackThread: { channel: "C1", threadTs: "2.0" },
+    });
+    const relink = await foreman.execute({
+      type: "LinkSlackThread",
+      orderId,
+      slackThread: { channel: "C1", threadTs: "2.0" },
+    });
+
+    expect(unknown).toEqual({ ok: false, error: expect.any(String) });
+    expect(relink).toEqual({ ok: false, error: expect.any(String) });
+    expect(events).toHaveLength(1);
+  });
+});

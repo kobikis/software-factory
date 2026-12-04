@@ -25,4 +25,12 @@ export interface OrderView {
   readonly phase: OrderPhase;
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly createdAt: string;
+  /** The Order's own Slack thread, once it has one. */
+  readonly slackThread?: SlackThread;
+}
+
+/** A Slack thread: the channel and the `ts` of the thread's first message. */
+export interface SlackThread {
+  readonly channel: string;
+  readonly threadTs: string;
 }
