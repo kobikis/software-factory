@@ -128,6 +128,34 @@ describe("starting an Order", () => {
   });
 });
 
+describe("the factory's status", () => {
+  it("is empty before any Order starts", () => {
+    const { foreman } = startedForeman();
+
+    expect(foreman.status()).toEqual({ openOrdersByPhase: [], inboxCount: 0 });
+  });
+
+  it("groups open Orders by phase, oldest first, with the Inbox count", async () => {
+    const { foreman, ports } = startedForeman();
+    await foreman.execute({ type: "StartOrder", request: "First", targetRepo: "kobikis/a" });
+    ports.clock.advance(1000);
+    await foreman.execute({ type: "StartOrder", request: "Second", targetRepo: "kobikis/b" });
+
+    expect(foreman.status()).toEqual({
+      openOrdersByPhase: [
+        {
+          phase: "Intake",
+          orders: [
+            expect.objectContaining({ request: "First", targetRepo: "kobikis/a" }),
+            expect.objectContaining({ request: "Second", targetRepo: "kobikis/b" }),
+          ],
+        },
+      ],
+      inboxCount: 0,
+    });
+  });
+});
+
 describe("an Order's Slack thread", () => {
   it("keeps the Slack thread an Order was started from", async () => {
     const { foreman, events } = startedForeman();

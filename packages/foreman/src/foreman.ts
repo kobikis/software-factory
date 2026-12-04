@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { CommandResult, ForemanCommand, LinkSlackThread, StartOrder } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
-import type { OrderView, SlackThread } from "./orders.ts";
+import { ORDER_PHASES, type FactoryStatus, type OrderView, type SlackThread } from "./orders.ts";
 import type { ForemanPorts } from "./ports/index.ts";
 
 export type Unsubscribe = () => void;
@@ -23,6 +23,8 @@ export interface Foreman {
   subscribe(listener: (event: ForemanEvent) => void): Unsubscribe;
   /** The Orders that exist now, oldest first, so a Surface can render before the next event. */
   orders(): readonly OrderView[];
+  /** Open Orders by phase and the Inbox count, as the "status?" summary shows them. */
+  status(): FactoryStatus;
 }
 
 export function createForeman(ports: ForemanPorts): Foreman {
@@ -107,6 +109,17 @@ export function createForeman(ports: ForemanPorts): Foreman {
     },
     orders() {
       return [...orders.values()];
+    },
+    status() {
+      const open = [...orders.values()].filter((order) => order.phase !== "Closed");
+      return {
+        openOrdersByPhase: ORDER_PHASES.map((phase) => ({
+          phase,
+          orders: open.filter((order) => order.phase === phase),
+        })).filter((group) => group.orders.length > 0),
+        // The Inbox does not exist yet; nothing can be waiting on the owner.
+        inboxCount: 0,
+      };
     },
   };
 }

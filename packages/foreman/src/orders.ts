@@ -29,6 +29,14 @@ export interface OrderView {
   readonly slackThread?: SlackThread;
 }
 
+/** A summary of what is in flight and what is waiting on the owner. */
+export interface FactoryStatus {
+  /** Phases that have open Orders, in lifecycle order; each phase's Orders oldest first. */
+  readonly openOrdersByPhase: readonly { readonly phase: OrderPhase; readonly orders: readonly OrderView[] }[];
+  /** How many items are in the Inbox. */
+  readonly inboxCount: number;
+}
+
 /** A Slack thread: the channel and the `ts` of the thread's first message. */
 export interface SlackThread {
   readonly channel: string;
