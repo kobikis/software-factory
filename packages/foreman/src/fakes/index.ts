@@ -11,6 +11,8 @@ import type {
   NewTicket,
   PlanLimit,
   PullRequest,
+  RepoDoc,
+  RepoDocs,
   RunActivity,
   RunEvent,
   RunHandle,
@@ -155,6 +157,31 @@ export class InMemoryBrainStore implements BrainStore {
     assertBrainChange(change);
     for (const page of change.pages) this.#pages.set(page.path, page.content);
     this.commits.push(change);
+  }
+}
+
+/** Target Repos' glossaries and ADRs in memory. Records every read, so a test can see what was fetched. */
+export class InMemoryRepoDocs implements RepoDocs {
+  readonly #docs = new Map<string, readonly RepoDoc[]>();
+  readonly #failures = new Map<string, Error>();
+  /** Every Target Repo read, in order. */
+  readonly reads: string[] = [];
+  /** Gives the Target Repo these docs, replacing any it had. */
+  set(targetRepo: string, docs: readonly { readonly path: string; readonly content: string }[]): void {
+    this.#docs.set(
+      targetRepo,
+      docs.map((doc) => ({ ...doc, url: `memory://${targetRepo}/${doc.path}` })),
+    );
+  }
+  /** Makes reading the Target Repo fail, as an unreachable repo would. */
+  fail(targetRepo: string, error: Error): void {
+    this.#failures.set(targetRepo, error);
+  }
+  async read(targetRepo: string): Promise<readonly RepoDoc[]> {
+    this.reads.push(targetRepo);
+    const failure = this.#failures.get(targetRepo);
+    if (failure) throw failure;
+    return this.#docs.get(targetRepo) ?? [];
   }
 }
 
@@ -346,6 +373,7 @@ export interface FakePorts extends ForemanPorts {
   readonly agentRunner: ScriptedAgentRunner;
   readonly tracker: InMemoryTracker;
   readonly brainStore: InMemoryBrainStore;
+  readonly repoDocs: InMemoryRepoDocs;
   readonly clock: FakeClock;
   readonly eventLog: InMemoryEventLog;
 }
@@ -356,6 +384,7 @@ export function createFakePorts(options: { now?: Date; agentRunner?: ScriptedAge
     agentRunner: options.agentRunner ?? new ScriptedAgentRunner(),
     tracker: new InMemoryTracker(),
     brainStore: new InMemoryBrainStore(),
+    repoDocs: new InMemoryRepoDocs(),
     clock: new FakeClock(options.now),
     eventLog: new InMemoryEventLog(),
   };

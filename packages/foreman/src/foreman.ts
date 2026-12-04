@@ -24,6 +24,7 @@ import {
   type TicketView,
 } from "./orders.ts";
 import type { ForemanPorts, RunEvent, Ticket } from "./ports/index.ts";
+import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 
@@ -142,6 +143,8 @@ export interface Foreman {
   status(): FactoryStatus;
   /** Everything waiting on the owner now, oldest first. Resolved items leave it. */
   inbox(): readonly InboxItem[];
+  /** Full-text search over the Brain and every Target Repo's glossary and ADRs, best hits first. It changes nothing. */
+  search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
 }
 
 export interface ForemanOptions {
@@ -182,6 +185,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orders: () => orders.values(),
     post: (order, message) => post(order, message),
     openInboxItem: (fields) => openInboxItem(fields),
+  });
+  const search = createKnowledgeSearch({
+    brain,
+    repoDocs: ports.repoDocs,
+    targetRepos: () => [...orders.values()].map((order) => order.targetRepo),
+    now: () => ports.clock.now().getTime(),
   });
 
   async function emit(event: ForemanEvent): Promise<void> {
@@ -737,5 +746,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox() {
       return [...inbox.values()];
     },
+    search,
   };
 }
