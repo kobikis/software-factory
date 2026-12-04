@@ -557,3 +557,7 @@ fieldset .days label {
   margin: 0.25rem 0 0;
   color: var(--muted);
 }
+
+.message-urgent {
+  border-left: 3px solid var(--danger);
+}

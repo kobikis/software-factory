@@ -1,4 +1,5 @@
 import {
+  type AssistantNotice,
   type AssistantTaskView,
   INBOX_DECISION_LABELS,
   rejectionNeedsComment,
@@ -67,6 +68,12 @@ export function renderAssistantTaskEnded(task: AssistantTaskView): string {
   if (task.status === "Failed") return `The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`;
   const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
   return task.cost ? `${answer}\n_Cost: $${task.cost.estimatedUsd.toFixed(2)}_` : answer;
+}
+
+/** The Assistant's digest or urgent news, as it reads in the factory channel. */
+export function renderAssistantNotice(notice: AssistantNotice): string {
+  const text = escapeMrkdwn(notice.text);
+  return notice.kind === "Digest" ? `*Assistant digest*\n${text}` : `:rotating_light: *Assistant:* ${text}`;
 }
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";

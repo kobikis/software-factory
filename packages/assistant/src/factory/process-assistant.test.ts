@@ -1,5 +1,5 @@
 import type { AssistantHeartbeatReport, AssistantReport } from "@software-factory/foreman";
-import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -77,6 +77,9 @@ describe("the Assistant's process", () => {
       ]),
     );
     expect(readFileSync(join(dataDir, "memory", "heartbeats.jsonl"), "utf8")).toContain('"heartbeatId":"h1"');
+    // Private to the owner's user: other users, and sandboxes running as them, can't read it.
+    expect(statSync(join(dataDir, "memory", "heartbeats.jsonl")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(dataDir, "memory")).mode & 0o777).toBe(0o700);
   });
 
   it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {

@@ -10,6 +10,7 @@ import {
 import {
   ABANDON_OUTSIDE_THREAD,
   ASSISTANT_WORKING,
+  renderAssistantNotice,
   renderAssistantRefusal,
   renderAssistantTaskEnded,
   ANSWER_ACTION,
@@ -161,6 +162,9 @@ export function createSlackSurface({ foreman, slack, factoryChannel }: SlackSurf
         await slack.postMessage({ ...task.slackThread, text });
         return;
       }
+      case "AssistantNoticePosted":
+        await slack.postMessage({ channel: factoryChannel, text: renderAssistantNotice(event.notice) });
+        return;
       case "OrderPhaseChanged":
       case "RunStarted":
       case "RunFinished":

@@ -2,11 +2,14 @@ import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/ass
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  defaultAssistantHeartbeat,
   defaultCodingHours,
+  hostTimeZone,
   systemClock,
   type AgentRunner,
   type BrainStore,
   type Foreman,
+  type ForemanOptions,
   type Repo,
   type RepoHost,
   type SecretStore,
@@ -105,6 +108,21 @@ function secretStore(): SecretStore {
   return new InMemorySecretStore();
 }
 
+/**
+ * The Assistant's heartbeat: every FACTORY_ASSISTANT_HEARTBEAT_MINUTES (30 by
+ * default, 0 for none), with the digest at 08:00 on weekdays in the host's time zone.
+ */
+function assistantHeartbeat(): Pick<ForemanOptions, "assistantHeartbeat"> {
+  const raw = process.env.FACTORY_ASSISTANT_HEARTBEAT_MINUTES?.trim();
+  const minutes = raw ? Number(raw) : 30;
+  if (!Number.isFinite(minutes) || minutes < 0) {
+    console.error(`Ignoring FACTORY_ASSISTANT_HEARTBEAT_MINUTES=${raw}: it must be a number of minutes, or 0 for no heartbeat.`);
+    return { assistantHeartbeat: defaultAssistantHeartbeat(hostTimeZone()) };
+  }
+  if (minutes === 0) return {};
+  return { assistantHeartbeat: { ...defaultAssistantHeartbeat(hostTimeZone()), everyMinutes: minutes } };
+}
+
 /** The env file's Settings, over Coding Hours of weekdays 09:00–19:00 in the host's time zone. */
 function startingSettings(): SettingsChange {
   const fromEnv = settingsFromEnv(process.env);
@@ -123,7 +141,7 @@ export function getForeman(): Foreman {
       clock: systemClock,
       assistant: assistant(),
     },
-    { settings: startingSettings() },
+    { settings: startingSettings(), ...assistantHeartbeat() },
   );
   return holder.__softwareFactoryForeman;
 }

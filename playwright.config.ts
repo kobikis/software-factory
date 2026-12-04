@@ -36,6 +36,9 @@ export default defineConfig({
       // The Assistant runs in its own process, canned: no model calls.
       ASSISTANT_DATA_DIR,
       ASSISTANT_RUNTIME: "canned",
+      // Made-up mail with one urgent message, and a heartbeat every 3 seconds, so urgent news shows up during the run.
+      ASSISTANT_CONNECTORS: "demo",
+      FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0.05",
     },
     command: `npm run build --workspace @software-factory/web && npm run start --workspace @software-factory/web -- --port ${PORT}`,
     url: `http://127.0.0.1:${PORT}`,

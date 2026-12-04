@@ -12,14 +12,15 @@
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
  * - ASSISTANT_GOOGLE_CLIENT_ID, ASSISTANT_GOOGLE_CLIENT_SECRET and
  *   ASSISTANT_GOOGLE_REFRESH_TOKEN: its own read-only Google access. Without
- *   them its connectors find nothing.
+ *   them its connectors find nothing;
+ * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out).
  */
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
+import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { GoogleConnectors, readOnlyFetch, type FetchFn } from "./google-connectors.ts";
 import { FileAssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
@@ -34,12 +35,13 @@ const send = (message: FromAssistant) => process.send!(message);
 const memory = new FileAssistantMemory(join(dataDir, "memory"));
 
 /** The owner's Gmail, Calendar and Drive through the Assistant's own read-only Google token, if it has one. */
-function connectors(): Connectors {
+function ownerConnectors(): Connectors {
+  if (env.ASSISTANT_CONNECTORS === "demo") return demoConnectors(new Date());
   const { ASSISTANT_GOOGLE_CLIENT_ID: clientId, ASSISTANT_GOOGLE_CLIENT_SECRET: clientSecret, ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken } = env;
   if (!clientId || !clientSecret || !refreshToken) return NO_CONNECTORS;
   return new GoogleConnectors({ credentials: { clientId, clientSecret, refreshToken }, fetch: readOnlyFetch(globalThis.fetch as FetchFn) });
 }
-const google = connectors();
+const connectors = ownerConnectors();
 
 async function runtime(): Promise<AssistantRuntime> {
   if (env.ASSISTANT_RUNTIME !== "agent-sdk") {
@@ -57,7 +59,7 @@ async function runtime(): Promise<AssistantRuntime> {
     model: env.ASSISTANT_MODEL || "claude-sonnet-5-5",
     taskBudgetUsd: Number.isFinite(budget) && budget > 0 ? budget : 1,
     path: env.PATH ?? "/usr/bin:/bin",
-    tools: assistantTools({ connectors: google, memory }),
+    tools: assistantTools({ connectors, memory }),
   });
 }
 
@@ -65,7 +67,7 @@ await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
 const assistant = createAssistant({
   runtime: await runtime(),
   memory,
-  connectors: google,
+  connectors,
   now: () => new Date(),
   send,
 });

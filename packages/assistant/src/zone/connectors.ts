@@ -148,3 +148,28 @@ export class InMemoryConnectors implements Connectors {
 
 /** No Google account: every connector finds nothing. */
 export const NO_CONNECTORS: Connectors = new InMemoryConnectors();
+
+/**
+ * A small made-up mailbox, calendar and Drive around `now`, for trying the
+ * Assistant (and its end-to-end tests) without a Google account: one unread
+ * urgent mail, a meeting later today and a changed document.
+ */
+export function demoConnectors(now: Date): Connectors {
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
+  return new InMemoryConnectors({
+    mail: [
+      {
+        id: "demo-urgent",
+        from: "ops@example.com",
+        subject: "URGENT: the demo server is down",
+        snippet: "The demo server stopped answering.",
+        receivedAt: at(-1),
+        unread: true,
+        important: true,
+      },
+      { id: "demo-newsletter", from: "news@example.com", subject: "This week in Node", snippet: "…", receivedAt: at(-120), unread: true, important: false },
+    ],
+    events: [{ id: "demo-review", title: "Design review", start: at(180), end: at(240), allDay: false }],
+    files: [{ id: "demo-plan", name: "Demo plan", mimeType: "text/plain", modifiedAt: at(-60), text: "Show the factory." }],
+  });
+}
