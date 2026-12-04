@@ -480,7 +480,8 @@ legend {
   color: var(--danger);
 }
 
-.run-interrupted {
+.run-interrupted,
+.run-sandboxfailed {
   border-left-color: var(--muted);
 }
 

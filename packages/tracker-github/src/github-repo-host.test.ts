@@ -83,6 +83,16 @@ describe("GitHubRepoHost", () => {
     expect(github.pull(1)?.state).toBe("merged");
   });
 
+  it("says whether a PR is merged", async () => {
+    const { host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    expect(await host.isMerged(REPO, "1")).toBe(false);
+
+    await host.mergePullRequest(REPO, "1");
+
+    expect(await host.isMerged(REPO, "1")).toBe(true);
+  });
+
   it("rejects when GitHub won't merge the PR", async () => {
     const { github, host } = setup();
     await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });

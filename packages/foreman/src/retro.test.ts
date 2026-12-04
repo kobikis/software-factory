@@ -200,7 +200,7 @@ describe("Retro", () => {
     expect(dossier).toContain("- H1: passed. Canned check: exercised H1 against the Integration Branch and it behaved as described (see H1/screenshot.png).");
     expect(dossier).toContain(`- Total: $${order().cost.total.estimatedUsd.toFixed(2)} estimated`);
     expect(dossier).toContain("The Implementer spent long finding the theme tokens.");
-    expect(dossier).toContain("Merged into main with PR #1 (memory://kobikis/example-app/pull/1); closed 2026-12-04");
+    expect(dossier).toContain("Merged into main from PR #1 (memory://kobikis/example-app/pull/1); closed 2026-12-04");
     for (const scenario of SCENARIOS) expect(dossier).not.toContain(scenario);
 
     // Frozen: a later Dossier section becomes a correction for the owner, and the page never changes.
@@ -316,4 +316,129 @@ describe("The Holdout Suite", () => {
     expect(second.order().holdout!.rounds[0]!.results!.map((result) => result.scenarioId)).toEqual(["H1", "H2", "H3"]);
     expect(second.order().phase).toBe("MergeGate");
   });
+});
+
+const RECIPE_PATH = "docs/agents/run-recipe.md";
+const TEST_SECTION_LESSON = "Add a Test section to the Run Recipe";
+
+/** A Run Recipe whose Test section says `test`, or that has none. */
+function recipe(test?: string): string {
+  return [
+    "# Run Recipe",
+    "",
+    "## Boot",
+    "",
+    "`npm run dev` on port 3000",
+    ...(test === undefined ? [] : ["", "## Test", "", test]),
+    "",
+    "## Health check",
+    "",
+    "`curl -f http://localhost:3000/health`",
+    "",
+  ].join("\n");
+}
+
+describe("A Test section for a Run Recipe that has none", () => {
+  it("asks the Retro Run for the test command the Order's work added, and proposes a Run Recipe change adding a Test section with it", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    expect(retro.request.prompt).toContain("<test-command>");
+    await ports.agentRunner.finish(retro.runId, `${RETRO}\n\n<test-command>npm ci && npm test</test-command>`);
+
+    expect(brainChanges(context, orderId)).toEqual([
+      expect.objectContaining({
+        title: `Approve a lesson for ${REPO}: ${TEST_SECTION_LESSON}`,
+        proposal: {
+          kind: "lesson",
+          scope: "repo",
+          path: RECIPE_PATH,
+          title: TEST_SECTION_LESSON,
+          text: "## Test\n\n```sh\nnpm ci && npm test\n```",
+        },
+        proposedBy: { runId: retro.runId, role: "retro" },
+      }),
+    ]);
+    // The block is for the Foreman: the retro kept in the Dossier doesn't carry it.
+    const dossier = (await ports.brainStore.read(order().dossier!))!;
+    expect(dossier).toContain(`- Waiting for the owner: Approve a lesson for ${REPO}: ${TEST_SECTION_LESSON}`);
+    expect(dossier).not.toContain("<test-command>");
+    expect(order().phase).toBe("Closed");
+  });
+
+  it("proposes nothing when the Run Recipe already has a Test section", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe("```sh\nnpm test\n```"));
+    const { orderId } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    expect(retro.request.prompt).not.toContain("<test-command>");
+    await ports.agentRunner.finish(retro.runId, `${RETRO}\n\n<test-command>npm run test:all</test-command>`);
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+  });
+
+  for (const [what, ending] of [
+    ["names no test command", ""],
+    ["says there is none", "\n\n<test-command>None</test-command>"],
+  ] as const) {
+    it(`proposes nothing when the Retro Run ${what}`, async () => {
+      const context = factory();
+      const { ports } = context;
+      ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+      const { orderId, order } = await mergedOrder(context);
+
+      await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}${ending}`);
+
+      expect(brainChanges(context, orderId)).toEqual([]);
+      expect(order().phase).toBe("Closed");
+    });
+  }
+
+  it("fills in a Test section that says None, rather than adding a second one", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe("None."));
+    const { orderId } = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n<test-command>\npytest\n</test-command>`);
+    const [item] = brainChanges(context, orderId);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "slack" });
+
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Lesson: ${TEST_SECTION_LESSON}`)!;
+    expect(ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)).toBe(recipe("```sh\npytest\n```"));
+  });
+
+  for (const from of ["ui", "slack"] as const) {
+    it(`once approved via ${from === "ui" ? "the UI" : "Slack"} and merged, gives the next Implementer Run a real finish check`, async () => {
+      const context = factory();
+      const { ports, foreman } = context;
+      ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+      const { orderId, order } = await mergedOrder(context);
+      await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<test-command>npm ci && npm test</test-command>`);
+      const [item] = brainChanges(context, orderId);
+      // Nothing changes the Run Recipe before the owner approves.
+      expect(ports.repoHost.pullRequests.filter((pr) => pr.title.startsWith("Lesson: "))).toEqual([]);
+
+      expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from })).toEqual({ ok: true, orderId });
+
+      const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Lesson: ${TEST_SECTION_LESSON}`)!;
+      expect(pr).toMatchObject({ targetRepo: REPO, state: "open", body: expect.stringContaining("npm ci && npm test") });
+      const proposed = ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)!;
+      expect(proposed).toBe(`${recipe().trimEnd()}\n\n## Test\n\n\`\`\`sh\nnpm ci && npm test\n\`\`\`\n`);
+      expect(order().conversation.at(-1)?.text).toBe(`Opened PR #${pr.number} on ${REPO} with the lesson "${TEST_SECTION_LESSON}".`);
+
+      // The owner merges the PR on GitHub, so the default branch has the Test section.
+      await ports.repoHost.mergePullRequest(REPO, pr.number);
+      ports.repoHost.writeFile(REPO, RECIPE_PATH, proposed);
+      const next = await ticketedOrder(context, "Add a footer");
+
+      const implementer = ports.agentRunner.runs.find((run) => run.request.orderId === next.orderId && run.request.ticketId !== undefined)!;
+      expect(implementer.request.finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 600 });
+    });
+  }
 });

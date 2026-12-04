@@ -22,6 +22,7 @@ export type ForemanEvent =
   | SupervisorIntervened
   | MessagePosted
   | InboxItemOpened
+  | InboxItemUpdated
   | InboxItemResolved
   | TicketStateChanged
   | CostUpdated
@@ -146,7 +147,7 @@ export interface RunFinished extends OrderEvent {
 }
 
 export interface RunFailed extends OrderEvent {
-  /** Also sent for a Run that was interrupted (status Interrupted), which isn't a failed attempt. */
+  /** Also sent for a Run that was interrupted (status Interrupted) or failed to start its sandbox (SandboxFailed), neither a failed attempt. */
   readonly type: "RunFailed";
   readonly runId: string;
   readonly reason: string;
@@ -199,6 +200,11 @@ interface InboxEvent {
 /** Something new is waiting on the owner. */
 export interface InboxItemOpened extends InboxEvent {
   readonly type: "InboxItemOpened";
+}
+
+/** An open Inbox item changed while it waits, e.g. a merge Gate's local tests ended: `item` is its newer self. */
+export interface InboxItemUpdated extends InboxEvent {
+  readonly type: "InboxItemUpdated";
 }
 
 /** An Inbox item is no longer waiting: `item.resolution` says how it ended, on every Surface. */

@@ -33,6 +33,30 @@ describe("localClones", () => {
     await expect(repoDir(repo)).rejects.toThrow(/owner\/name/);
     expect(commands).toEqual([]);
   });
+
+  it("hands a Local repo to its own clones, made from the owner's folder, and never to gh", async () => {
+    const commands: string[][] = [];
+    const asked: string[] = [];
+    const repoDir = localClones(
+      "/repos",
+      { exists: async () => false, exec: async (command, args) => void commands.push([command, ...args]) },
+      async (targetRepo) => {
+        asked.push(targetRepo);
+        return `/repos/${targetRepo}`;
+      },
+    );
+
+    expect(await repoDir("local/clients/acme")).toBe("/repos/local/clients/acme");
+    expect(asked).toEqual(["local/clients/acme"]);
+    expect(commands).toEqual([]);
+  });
+
+  it("refuses a Local repo when there are no local clones", async () => {
+    const { repoDir, commands } = clones();
+
+    await expect(repoDir("local/notes")).rejects.toThrow(/Local repo/);
+    expect(commands).toEqual([]);
+  });
 });
 
 describe("sandcastleConfigFromEnv", () => {

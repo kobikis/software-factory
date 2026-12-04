@@ -89,6 +89,14 @@ export class GitRepo implements Repo {
     return commitsBetween(dir, (await defaultBranch(dir)).ref, head);
   }
 
+  async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
+    const dir = await this.#repoDir(targetRepo);
+    const main = await defaultBranch(dir);
+    const head = branch === main.name ? main.ref : await tip(dir, branch);
+    if (!head) return undefined;
+    return git(dir, ["cat-file", "blob", `${head}:${path}`]).catch(() => undefined);
+  }
+
   /**
    * Builds the commit in a throwaway index (`read-tree`, `update-index`,
    * `write-tree`, `commit-tree`), so the clone's own index and checkout are

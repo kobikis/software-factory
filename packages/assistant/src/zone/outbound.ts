@@ -9,7 +9,7 @@ export const OUTBOUND_INSTRUCTIONS = [
   "You never send, create or change anything yourself. To propose an action for the owner's approval, end your answer with",
   '<outbound-action>{"kind":"send|create|change","target":"who or what","summary":"one line","body":"the full content"}</outbound-action>.',
   "To suggest that the software factory starts an Order (for example to fix a bug someone reported), end your answer with",
-  '<order-suggestion>{"request":"what to build or fix","targetRepo":"owner/name if known","reason":"why"}</order-suggestion>.',
+  '<order-suggestion>{"request":"what to build or fix","targetRepo":"owner/name or a local folder path, if known","reason":"why"}</order-suggestion>.',
   "The owner decides on each in their Inbox; nothing happens until they approve.",
 ].join("\n");
 

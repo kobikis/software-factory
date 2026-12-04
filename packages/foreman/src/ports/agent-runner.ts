@@ -50,6 +50,46 @@ export interface AgentRunner {
    * keeps across a restart) join its environment again for its later turns.
    */
   reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn?: ResumedTurn): Promise<ReattachedRun>;
+  /**
+   * Runs a Target Repo's test command (its Run Recipe's Test section) once,
+   * in a sandbox of the image agent Runs use (the repo's own only once the factory supports per-repo images), on a throwaway copy of `branch`'s tip:
+   * no agent, no tokens, and no credentials of any kind (ADR-0007). Nothing
+   * is committed to `branch`. Returns once the run has started; `onResult`
+   * gets its outcome, failed if the sandbox itself couldn't run it, and
+   * resolves once the Foreman has handled it. A Local repo's merge Gate
+   * check runs this way.
+   */
+  runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void>;
+}
+
+/** One run of a Target Repo's tests outside any agent's Run. */
+export interface TestRunRequest {
+  /** The Order the tests are run for. */
+  readonly orderId: string;
+  /** As `owner/name`, or `local/<path>`. */
+  readonly targetRepo: string;
+  /** The branch whose tip is tested, e.g. the Order's Integration Branch. */
+  readonly branch: string;
+  /** The throwaway branch the tests run on, cut from `branch` and removed after: a new name each run. */
+  readonly testBranch: string;
+  /** The test command and its time limit, from the Run Recipe on the default branch. */
+  readonly test: FinishCheckRequest;
+}
+
+/** How a test run went. */
+export interface TestRunResult {
+  readonly outcome: "passed" | "failed";
+  /** What the command printed, stdout then stderr; the Foreman keeps only its end. */
+  readonly output?: string;
+  /** The tests ran past their time limit, which counts as failing. */
+  readonly timedOut?: boolean;
+  /** Set when the sandbox couldn't run the command at all, saying why. */
+  readonly error?: string;
+  /**
+   * Set with `error` when the sandbox failed to start, before the command
+   * ran: not the tests' doing, so the Foreman runs them again after a backoff.
+   */
+  readonly sandbox?: true;
 }
 
 /** A working Run's work so far, as the Supervisor sees it. Every field may be missing: missing means unknown. */
@@ -236,6 +276,12 @@ export type RunEvent =
       readonly planLimit?: PlanLimit;
       /** `false` when a retry can't fix the failure, e.g. an unsafe Target Repo clone: the owner decides. */
       readonly retry?: false;
+      /**
+       * Set when the Run failed before its agent started, while its worktree
+       * was made or its sandbox started: never the agent's doing, so it isn't
+       * a failed attempt (see sandbox-failures.ts).
+       */
+      readonly sandbox?: true;
     }
   | {
       /** The agent did something. It changes nothing about the Run; it feeds the Run's activity stream. */

@@ -6,6 +6,7 @@ import type {
   BrainProposal,
   Check,
   Cost,
+  DeliveredBranch,
   EvidenceFile,
   RepoPullRequest,
 } from "./ports/index.ts";
@@ -17,7 +18,8 @@ import type {
  * So far: the spec Gate, agent Questions, to-spec's seam check, a Target Repo's Onboarding, Brain
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
- * pauses, the merge Gate, and the Assistant's actions and Order suggestions.
+ * pauses, the merge Gate, the Assistant's actions and Order suggestions, and a
+ * GitHub Target Repo that doesn't exist yet, and a Local repo's branch the owner's folder refused.
  */
 export type InboxItem =
   | SpecGateItem
@@ -34,7 +36,9 @@ export type InboxItem =
   | PlanLimitItem
   | MergeGateItem
   | AssistantActionItem
-  | OrderSuggestionItem;
+  | OrderSuggestionItem
+  | CreateRepoItem
+  | DeliveryRefusedItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -307,6 +311,40 @@ export interface OrderSuggestionItem extends InboxItemBase {
   readonly suggestion: AssistantOrderSuggestion;
 }
 
+/**
+ * A new Order's GitHub Target Repo doesn't exist. The factory asks before
+ * creating it, so a typo doesn't make a stray repo. Approving (Create) makes
+ * it private, with a README on main and the request as its description, and
+ * the Order goes on to Onboarding; rejecting (Cancel) abandons the Order.
+ */
+export interface CreateRepoItem extends InboxItemBase {
+  readonly kind: "CreateRepo";
+  readonly orderId: string;
+  /** As `owner/name`. */
+  readonly targetRepo: string;
+}
+
+/**
+ * A Local repo's Integration Branch couldn't be delivered into the owner's
+ * folder at its merge Gate, e.g. that branch is checked out there, or the
+ * owner moved it. The factory tries again after 1, 2 and 5 minutes, then
+ * every 15, updating the item in place; it closes once the branch is
+ * delivered and the merge Gate opens. Approving (Try now) tries at once;
+ * rejecting (Stop) abandons the Order.
+ */
+export interface DeliveryRefusedItem extends InboxItemBase {
+  readonly kind: "DeliveryRefused";
+  readonly orderId: string;
+  /** The Delivered branch, e.g. `factory/order-1a2b3c4d`. */
+  readonly branch: string;
+  /** Why the last try was refused. */
+  readonly reason: string;
+  /** How many tries were refused in a row. */
+  readonly tries: number;
+  /** ISO-8601, when the factory tries again. */
+  readonly nextTryAt: string;
+}
+
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
   readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
@@ -341,6 +379,8 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
   AssistantAction: { approve: "Approve", reject: "Reject" },
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
+  CreateRepo: { approve: "Create", reject: "Cancel" },
+  DeliveryRefused: { approve: "Try now", reject: "Stop" },
 };
 
 /**
@@ -376,6 +416,8 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   MergeGate: "mergeGate",
   AssistantAction: "choose",
   OrderSuggestion: "suggestion",
+  CreateRepo: "choose",
+  DeliveryRefused: "choose",
 };
 
 /** What each choice on an item does, in the words every Surface shows next to its controls. */
@@ -395,7 +437,64 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
   AssistantAction: "Approve it, or reject it.",
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
+  CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
+  DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
 };
+
+/**
+ * Words an Inbox item shows on every Surface, kept here once so they say the
+ * same thing: plain text, with the parts a Surface shows as code (Slack in
+ * backticks, the UI in `<code>`).
+ */
+export type InboxText = readonly (string | { readonly code: string })[];
+
+/** A CreateRepo item's detail: what Create does. */
+export function createRepoText(targetRepo: string): InboxText {
+  return [
+    "Create makes ",
+    { code: targetRepo },
+    " a private repo on GitHub, with a README on ",
+    { code: "main" },
+    " and the request as its description, and the Order goes on to Onboarding. Nothing runs until you choose.",
+  ];
+}
+
+/** Where a Delivered branch is, leading up to the command that merges it. */
+export function deliveredBranchText(delivered: DeliveredBranch): InboxText {
+  return ["Branch ", { code: delivered.branch }, " is in ", { code: delivered.folder }, ". Merge it there, on ", { code: delivered.defaultBranch }, ":"];
+}
+
+/** What a merge Gate's Delivered branch holds. */
+export function mergeGateDeliveredText(delivered: DeliveredBranch): InboxText {
+  return ["Branch ", { code: delivered.branch }, " holds the Integration Branch, to merge into ", { code: delivered.defaultBranch }, "."];
+}
+
+/** An Onboarding or merge Gate item whose pull request is a Delivered branch. */
+export type DeliveredItem = (OnboardingItem | MergeGateItem) & { readonly pullRequest: RepoPullRequest & { readonly delivered: DeliveredBranch } };
+
+/**
+ * True for an Onboarding or merge Gate item whose pull request is a Delivered
+ * branch (a Local repo): the owner merges it themselves, then presses Done,
+ * unless the factory notices the merge first.
+ */
+export function isDeliveredItem(item: InboxItem): item is DeliveredItem {
+  return (item.kind === "Onboarding" || item.kind === "MergeGate") && item.pullRequest?.delivered !== undefined;
+}
+
+/** What the owner's two choices on this item are called: its kind's, except that a Delivered branch's approval is Done. */
+export function decisionLabels(item: InboxItem & { readonly kind: DecisionItemKind }): Readonly<Record<InboxDecision, string>> {
+  const labels = INBOX_DECISION_LABELS[item.kind];
+  return isDeliveredItem(item) ? { ...labels, approve: "Done" } : labels;
+}
+
+/** What each choice on this item does, in the words every Surface shows next to its controls. */
+export function choiceText(item: InboxItem): string {
+  if (!isDeliveredItem(item)) return INBOX_CHOICE_TEXT[item.kind];
+  const merge = `Merge the branch in your repo yourself; the factory notices, or press Done once you have.`;
+  return item.kind === "MergeGate"
+    ? `${merge} Reject deletes the branch and goes back to Building or Grilling with a comment.`
+    : `${merge} Reject deletes the branch and onboards again with your comment.`;
+}
 
 export function rejectionNeedsComment(kind: InboxItemKind): boolean {
   return kind === "SpecGate" || kind === "Onboarding" || kind === "BrainChange" || kind === "MergeGate";

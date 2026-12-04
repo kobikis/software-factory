@@ -1,4 +1,4 @@
-import type { BranchWork, Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
+import type { BranchWork, Sandbox, SandboxCommand, SandboxCommandResult, SandboxInvocation, SandboxResult } from "./sandbox.ts";
 
 /**
  * A stand-in for Sandcastle + Claude Code in tests: no Docker, no tokens. Each
@@ -30,11 +30,56 @@ export class ScriptedSandbox implements Sandbox {
     return this.branchWork.get(work.branch) ?? {};
   }
 
+  /** Every command run, in order. */
+  readonly commands: SandboxCommand[] = [];
+  readonly #waitingCommands: ((run: ScriptedCommand) => void)[] = [];
+  readonly #unclaimedCommands: ScriptedCommand[] = [];
+
+  runCommand(command: SandboxCommand): Promise<SandboxCommandResult> {
+    this.commands.push(command);
+    return new Promise((resolve, reject) => {
+      const run = new ScriptedCommand(command, resolve, reject);
+      const waiter = this.#waitingCommands.shift();
+      if (waiter) waiter(run);
+      else this.#unclaimedCommands.push(run);
+    });
+  }
+
+  /** The next command run, once the runner makes it; a test ends it with `exit` or `crash`. */
+  nextCommand(): Promise<ScriptedCommand> {
+    const run = this.#unclaimedCommands.shift();
+    if (run) return Promise.resolve(run);
+    return new Promise((resolve) => this.#waitingCommands.push(resolve));
+  }
+
   /** The next agent invocation, once the runner makes it. */
   next(): Promise<ScriptedTurn> {
     const turn = this.#unclaimed.shift();
     if (turn) return Promise.resolve(turn);
     return new Promise((resolve) => this.#waiting.push(resolve));
+  }
+}
+
+/** A command running in the scripted sandbox, until a test ends it. */
+export class ScriptedCommand {
+  readonly command: SandboxCommand;
+  readonly #resolve: (result: SandboxCommandResult) => void;
+  readonly #reject: (error: unknown) => void;
+
+  constructor(command: SandboxCommand, resolve: (result: SandboxCommandResult) => void, reject: (error: unknown) => void) {
+    this.command = command;
+    this.#resolve = resolve;
+    this.#reject = reject;
+  }
+
+  /** The command ends. */
+  exit(result: SandboxCommandResult): void {
+    this.#resolve(result);
+  }
+
+  /** The sandbox couldn't run it. */
+  crash(error: unknown): void {
+    this.#reject(error);
   }
 }
 

@@ -32,7 +32,10 @@ export type OrderPhase = (typeof ORDER_PHASES)[number];
 export interface OrderView {
   readonly id: string;
   readonly request: string;
+  /** The repo the Order works on: `owner/name`. When the owner typed a folder path, what that path resolved to. */
   readonly targetRepo: string;
+  /** The folder path the owner typed as the Target Repo (trailing slashes dropped), when they gave one. */
+  readonly localPath?: string;
   readonly phase: OrderPhase;
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly createdAt: string;
@@ -264,8 +267,11 @@ export type ReviewVerdict = "Passed" | "ChangesRequested";
  * Interrupted: cut off through no fault of its own (Claude's plan limit, a
  * restart of the factory). Its work starts again, and it never counts as a
  * failed attempt; `failure` says what cut it off.
+ * SandboxFailed: it failed before its agent started, while its worktree or
+ * sandbox was set up (see sandbox-failures.ts). It starts again after a short
+ * backoff and isn't a failed attempt either; `failure` gives the sandbox error.
  */
-export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Interrupted" | "Stopped";
+export type RunStatus = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Interrupted" | "SandboxFailed" | "Stopped";
 
 /** What every Surface sees of a Run. */
 export interface RunView {
@@ -368,4 +374,18 @@ export interface FactoryStatus {
 export interface SlackThread {
   readonly channel: string;
   readonly threadTs: string;
+}
+
+/** The Order with one of its Runs changed. */
+export function withRun(order: OrderView, runId: string, change: Partial<RunView>): OrderView {
+  return { ...order, runs: order.runs.map((run) => (run.id === runId ? { ...run, ...change } : run)) };
+}
+
+/**
+ * The Ticket's latest attempt, 0 before its first. An attempt is a fresh
+ * Implementer Run with every Reviewer Run and later Implementer pass of its
+ * review rounds; they all carry its number.
+ */
+export function latestAttempt(order: OrderView, ticketId: string): number {
+  return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
 }

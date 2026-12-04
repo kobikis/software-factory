@@ -3,6 +3,8 @@ import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
   FileStateStore,
+  isLocalRepo,
+  ONBOARDING_FILES,
   SqliteEventLog,
   defaultAssistantHeartbeat,
   defaultCodingHours,
@@ -18,6 +20,7 @@ import {
   type SettingsChange,
   type SupervisorModel,
   type SupervisorOptions,
+  type RepoDocs,
   type Tracker,
 } from "@software-factory/foreman";
 import {
@@ -40,13 +43,16 @@ import {
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
-import { GitRepo } from "@software-factory/repo-git";
+import { GitLocalRepos, GitRepo, LocalRepoDocs, LocalRepoHost } from "@software-factory/repo-git";
+import { FileTracker } from "@software-factory/tracker-file";
 import { agentSdkSupervisorFromEnv } from "@software-factory/supervisor-agent-sdk";
 import { GitHubRepoDocs, GitHubRepoHost, GitHubTracker } from "@software-factory/tracker-github";
 import { settingsFromEnv } from "./settings-from-env";
 import { brainMcpToken } from "./brain-mcp-token";
+import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 // Composition root: the one Foreman for this process, shared by every route.
@@ -61,9 +67,12 @@ import { join } from "node:path";
 // the canned PM asks two grilling rounds, writes a canned spec and cuts canned
 // Tickets, and each canned Ticket Run commits to an in-memory repo and finishes
 // after a second. With fakes, every repo counts as onboarded unless
-// FACTORY_FAKE_NEW_REPOS lists it. The Brain is a git repo at FACTORY_BRAIN_PATH,
-// or in memory if that isn't set. With real agents, search reads each Target
+// FACTORY_FAKE_NEW_REPOS lists it, and exists unless FACTORY_FAKE_MISSING_REPOS
+// lists it. The Brain is a git repo at FACTORY_BRAIN_PATH, or in memory if that isn't set. With real agents, search reads each Target
 // Repo's glossary and ADRs from GitHub through gh; with canned agents there are none.
+// A Local repo (`local/…`, a folder under FACTORY_LOCAL_REPOS_ROOT with no GitHub
+// origin) always keeps its spec and Tickets as Markdown files in FACTORY_DATA_DIR;
+// with real agents its clone, files and docs come from the folder's committed default branch.
 // The Settings start from the env file; the owner edits them on the Settings screen.
 // The Assistant is always a separate process (ADR-0004), started on the first
 // Assistant Task, with its data in ASSISTANT_DATA_DIR: canned unless
@@ -92,10 +101,24 @@ export function getEvidenceStore(): DirectoryEvidenceStore | InMemoryEvidenceSto
   return holder.__softwareFactoryEvidence;
 }
 
-function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost: RepoHost } {
+/**
+ * The owner's repo folders under FACTORY_LOCAL_REPOS_ROOT (unset refuses
+ * every path). With real agents, the factory's clones of Local repos live
+ * under FACTORY_REPOS_DIR at `local/<path>`; canned agents make none.
+ */
+function localRepos(): GitLocalRepos {
+  return new GitLocalRepos({
+    root: process.env.FACTORY_LOCAL_REPOS_ROOT,
+    home: homedir(),
+    ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { reposDir: sandcastleConfigFromEnv(process.env).reposDir }),
+  });
+}
+
+function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; repo: Repo; repoHost: RepoHost; repoDocs?: RepoDocs } {
   const evidence = getEvidenceStore();
   if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
-    const repoDir = localClones(sandcastleConfigFromEnv(process.env).reposDir);
+    const localRepoClones = (targetRepo: string) => local.clone(targetRepo);
+    const repoDir = localClones(sandcastleConfigFromEnv(process.env).reposDir, undefined, localRepoClones);
     return {
       agentRunner: sandcastleAgentRunnerFromEnv(
         process.env,
@@ -103,9 +126,11 @@ function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost:
         // Runs waiting on the owner outlive a restart; their secrets don't.
         new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), "runner.json") }),
         brainMcpToken(),
+        localRepoClones,
       ),
       repo: new GitRepo({ repoDir }),
-      repoHost: new GitHubRepoHost({ repoDir }),
+      repoHost: localOrGitHubRepoHost(new GitHubRepoHost({ repoDir }), new LocalRepoHost({ repoDir, localRepos: local })),
+      repoDocs: localOrGitHubRepoDocs(new GitHubRepoDocs(), new LocalRepoDocs({ repoDir, localRepos: local })),
     };
   }
   const repo = new InMemoryRepo();
@@ -117,16 +142,26 @@ function agentRunnerAndRepo(): { agentRunner: AgentRunner; repo: Repo; repoHost:
       runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
     }),
     repo,
-    repoHost: fakeRepoHost(repo),
+    repoHost: fakeRepoHost(repo, local),
   };
 }
 
-/** Merging a pull request on the fake host moves the fake repo's main, as GitHub would. */
-function fakeRepoHost(repo: InMemoryRepo): RepoHost {
-  const host = new InMemoryRepoHost({ repo });
+/**
+ * Merging a pull request on the fake host moves the fake repo's main, as GitHub would.
+ * A Local repo's branches are "delivered" in memory, naming the owner's real folder;
+ * nothing is pushed into it. FACTORY_FAKE_NEW_REPOS may list `local/…` names too.
+ */
+function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
+  const host = new InMemoryRepoHost({ repo, localRepos });
   // Comma-separated owner/name repos the fake world treats as never onboarded, so Onboarding can be tried without GitHub.
+  // A new Local repo keeps a Run Recipe on main: in memory, Done on its Delivered Onboarding merges nothing,
+  // so the canned Verifier would otherwise never find how to boot the app.
   for (const newRepo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
-    if (newRepo !== "") host.setFiles(newRepo, []);
+    if (newRepo !== "") host.setFiles(newRepo, isLocalRepo(newRepo) ? [ONBOARDING_FILES.runRecipe] : []);
+  }
+  // Comma-separated owner/name repos (or `owner/prefix*`) the fake world treats as not on GitHub until the owner says Create.
+  for (const missing of (process.env.FACTORY_FAKE_MISSING_REPOS ?? "").split(",").map((name) => name.trim())) {
+    if (missing !== "") host.removeRepo(missing);
   }
   return host;
 }
@@ -203,19 +238,31 @@ function startingSettings(): SettingsChange {
   return { ...fromEnv, codingHours: { ...defaultCodingHours(), ...fromEnv.codingHours } };
 }
 
-/**
- * Each Target Repo's GitHub Issues, through gh, with real agents or
- * FACTORY_TRACKER=github; the canned demo keeps the in-memory tracker.
- */
-function githubTrackers(): ((targetRepo: string) => Tracker) | undefined {
+/** True when GitHub repos' Tickets are their GitHub Issues: with real agents or FACTORY_TRACKER=github. */
+function githubTracker(): boolean {
   const choice = process.env.FACTORY_TRACKER?.trim();
   if (choice && choice !== "github" && choice !== "fake") console.error(`Ignoring FACTORY_TRACKER=${choice}: use github or fake.`);
-  const github = choice === "github" || (choice !== "fake" && process.env.FACTORY_AGENT_RUNNER === "sandcastle");
-  if (!github) return undefined;
-  const trackers = new Map<string, Tracker>();
+  return choice === "github" || (choice !== "fake" && process.env.FACTORY_AGENT_RUNNER === "sandcastle");
+}
+
+/**
+ * Each Target Repo's tracker. A Local repo's is a FileTracker: one Markdown
+ * file per Ticket under FACTORY_DATA_DIR/trackers/local/<path>
+ * (`canned-trackers` with canned agents, so a demo's Tickets stay apart).
+ * A GitHub repo's is its GitHub Issues through gh when `github`, else `fake`.
+ */
+function trackers(github: boolean, fake: Tracker): (targetRepo: string) => Tracker {
+  const folder = join(factoryDataDirFromEnv(process.env), process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? "trackers" : "canned-trackers");
+  const made = new Map<string, Tracker>();
   return (targetRepo) => {
-    if (!trackers.has(targetRepo)) trackers.set(targetRepo, new GitHubTracker({ repo: targetRepo }));
-    return trackers.get(targetRepo)!;
+    if (!isLocalRepo(targetRepo) && !github) return fake;
+    if (!made.has(targetRepo)) {
+      made.set(
+        targetRepo,
+        isLocalRepo(targetRepo) ? new FileTracker({ dir: join(folder, ...targetRepo.split("/")) }) : new GitHubTracker({ repo: targetRepo }),
+      );
+    }
+    return made.get(targetRepo)!;
   };
 }
 
@@ -246,11 +293,13 @@ function eventLog(): SqliteEventLog {
 export function getForeman(): Foreman {
   if (holder.__softwareFactoryForeman) return holder.__softwareFactoryForeman;
   const fakes = createFakePorts();
-  const { agentRunner, repo, repoHost } = agentRunnerAndRepo();
+  const local = localRepos();
+  const { agentRunner, repo, repoHost, repoDocs } = agentRunnerAndRepo(local);
   const brainStore = getBrainStore();
-  const trackerFor = githubTrackers();
+  const github = githubTracker();
   const world: Record<string, SavableFake> = {};
-  if (trackerFor === undefined) world.tracker = fakes.tracker;
+  // A Local repo's FileTracker is never saved: its files are the record, which recovery reconciles with.
+  if (!github) world.tracker = fakes.tracker;
   if (repo instanceof InMemoryRepo) world.repo = repo;
   if (repoHost instanceof InMemoryRepoHost) world.repoHost = repoHost;
   if (brainStore instanceof InMemoryBrainStore) world.brain = brainStore;
@@ -258,11 +307,13 @@ export function getForeman(): Foreman {
     {
       ...fakes,
       agentRunner,
-      ...(trackerFor !== undefined && { trackerFor }),
+      trackerFor: trackers(github, fakes.tracker),
       repo,
       repoHost,
+      // A Target Repo typed as a folder path (or local/…): only inside FACTORY_LOCAL_REPOS_ROOT; unset refuses every path.
+      localRepos: local,
       secretStore: secretStore(),
-      ...(process.env.FACTORY_AGENT_RUNNER === "sandcastle" && { repoDocs: new GitHubRepoDocs() }),
+      ...(repoDocs !== undefined && { repoDocs }),
       brainStore,
       evidenceStore: getEvidenceStore(),
       clock: systemClock,

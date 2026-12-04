@@ -194,5 +194,17 @@ export function repoContract(
         /default branch/,
       );
     });
+
+    it("reads a file as it is at a branch's tip, and nothing for a file or branch it doesn't have", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch, commit } = await makeSubject();
+      await commit(defaultBranch, "Recipe", { "docs/recipe.md": "# Old\n" }, defaultBranch);
+      await commit("factory/order-1/devops-1", "Onboard", { "docs/recipe.md": "# New\n" }, defaultBranch);
+      await commit("factory/order-1/devops-1", "More", { "other.md": "other\n" }, defaultBranch);
+
+      expect(await repo.readFile(targetRepo, "factory/order-1/devops-1", "docs/recipe.md")).toBe("# New\n");
+      expect(await repo.readFile(targetRepo, defaultBranch, "docs/recipe.md")).toBe("# Old\n");
+      expect(await repo.readFile(targetRepo, "factory/order-1/devops-1", "missing.md")).toBeUndefined();
+      expect(await repo.readFile(targetRepo, "factory/no-such-branch", "docs/recipe.md")).toBeUndefined();
+    });
   });
 }

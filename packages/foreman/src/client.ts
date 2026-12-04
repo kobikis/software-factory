@@ -4,10 +4,16 @@
  * the package root.
  */
 export {
+  choiceText,
+  createRepoText,
+  deliveredBranchText,
+  mergeGateDeliveredText,
+  decisionLabels,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_RESOLUTION,
   isAnswerItem,
+  isDeliveredItem,
   MERGE_GATE_RETURNS,
   rejectionNeedsComment,
 } from "./inbox.ts";
@@ -16,3 +22,4 @@ export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
 export { errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
+export { pullRequestName } from "./delivered-branches.ts";

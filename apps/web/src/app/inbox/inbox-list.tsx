@@ -1,7 +1,17 @@
 "use client";
 
-import type { InboxItem, MergeGateReturn, OrderView } from "@software-factory/foreman";
-import { INBOX_CHOICE_TEXT, INBOX_DECISION_LABELS, INBOX_RESOLUTION, MERGE_GATE_RETURNS } from "@software-factory/foreman/client";
+import type { DeliveredBranch, InboxItem, MergeGateReturn, OrderView } from "@software-factory/foreman";
+import {
+  choiceText,
+  createRepoText,
+  decisionLabels,
+  deliveredBranchText,
+  INBOX_DECISION_LABELS,
+  INBOX_RESOLUTION,
+  MERGE_GATE_RETURNS,
+  mergeGateDeliveredText,
+} from "@software-factory/foreman/client";
+import { InboxWords } from "../inbox-words";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ChecksList } from "../checks-list";
@@ -26,6 +36,8 @@ const KIND_LABELS: Record<InboxItem["kind"], string> = {
   MergeGate: "Merge Gate",
   AssistantAction: "Assistant action",
   OrderSuggestion: "Order suggestion",
+  CreateRepo: "New repo",
+  DeliveryRefused: "Delivery refused",
 };
 
 const RETURN_LABELS: Record<MergeGateReturn, string> = {
@@ -79,7 +91,7 @@ function InboxCard({ item, order }: { item: InboxItem; order: OrderView | undefi
 function Action({ item }: { item: InboxItem }) {
   return (
     <>
-      <p className="choice-text">{INBOX_CHOICE_TEXT[item.kind]}</p>
+      <p className="choice-text">{choiceText(item)}</p>
       <Control item={item} />
     </>
   );
@@ -90,9 +102,9 @@ function Control({ item }: { item: InboxItem }) {
   if (item.kind === "OrderSuggestion") return <SuggestionDecision item={item} />;
   switch (INBOX_RESOLUTION[item.kind]) {
     case "mergeGate":
-      return <Decision itemId={item.id} labels={INBOX_DECISION_LABELS.MergeGate} returns />;
+      return <Decision itemId={item.id} labels={decisionLabels(item)} returns />;
     case "decideWithComment":
-      return <Decision itemId={item.id} />;
+      return <Decision itemId={item.id} labels={decisionLabels(item)} />;
     default:
       return <Choice item={item} />;
   }
@@ -163,12 +175,21 @@ function Detail({ item }: { item: InboxItem }) {
     case "MergeGate":
       return (
         <div className="merge-gate">
-          <p>
-            <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
-              PR #{item.pullRequest.number}
-            </a>{" "}
-            from the Integration Branch to main. Merging it is yours alone.
-          </p>
+          {item.pullRequest.delivered ? (
+            <>
+              <p>
+                <InboxWords text={mergeGateDeliveredText(item.pullRequest.delivered)} />
+              </p>
+              <Delivered delivered={item.pullRequest.delivered} />
+            </>
+          ) : (
+            <p>
+              <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
+                PR #{item.pullRequest.number}
+              </a>{" "}
+              from the Integration Branch to main. Merging it is yours alone.
+            </p>
+          )}
           <ChecksList checks={item.checks} />
           <p data-testid="gate-holdout">
             {item.holdout.passed} of {item.holdout.scenarioCount} Holdout Scenarios pass
@@ -203,6 +224,14 @@ function Detail({ item }: { item: InboxItem }) {
         </ol>
       );
     case "Onboarding":
+      if (item.pullRequest?.delivered) {
+        return (
+          <div>
+            <Delivered delivered={item.pullRequest.delivered} />
+            {item.summary !== "" && <pre className="spec">{item.summary}</pre>}
+          </div>
+        );
+      }
       return (
         <details open>
           <summary>
@@ -277,12 +306,57 @@ function Detail({ item }: { item: InboxItem }) {
         </details>
       );
     }
+    case "CreateRepo":
+      return (
+        <p>
+          <InboxWords text={createRepoText(item.targetRepo)} />
+        </p>
+      );
+    case "DeliveryRefused":
+      return (
+        <p data-testid="delivery-refused">
+          Couldn&apos;t deliver branch <code>{item.branch}</code> into your folder ({item.tries} {item.tries === 1 ? "try" : "tries"}):{" "}
+          {item.reason} The factory tries again at{" "}
+          <time dateTime={item.nextTryAt} data-testid="delivery-next-try">
+            {new Date(item.nextTryAt).toLocaleString()}
+          </time>
+          .
+        </p>
+      );
   }
+}
+
+/**
+ * A Delivered branch: where it is in the owner's folder, the exact command
+ * that merges it, its diff stat, and the patch (cut short at a bound).
+ */
+function Delivered({ delivered }: { delivered: DeliveredBranch }) {
+  return (
+    <div className="delivered" data-testid="delivered-branch">
+      <p>
+        <InboxWords text={deliveredBranchText(delivered)} />
+      </p>
+      <pre className="merge-command" data-testid="merge-command">
+        {delivered.mergeCommand}
+      </pre>
+      <pre className="spec" data-testid="delivered-stat">
+        {delivered.stat === "" ? "No changes." : delivered.stat}
+      </pre>
+      {delivered.patch !== "" && (
+        <details>
+          <summary>Patch{delivered.patchTruncated ? " (cut short)" : ""}</summary>
+          <pre className="spec" data-testid="delivered-patch">
+            {delivered.patch}
+          </pre>
+        </details>
+      )}
+    </div>
+  );
 }
 
 /** One of two choices that need no comment, such as Continue or Stop at a cap, or Retry or Take over for a failed Ticket. */
 function Choice({ item }: { item: Exclude<InboxItem, { kind: "Question" | "SeamCheck" }> }) {
-  const labels = INBOX_DECISION_LABELS[item.kind];
+  const labels = decisionLabels(item);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
@@ -347,7 +421,7 @@ function SuggestionDecision({ item }: { item: Extract<InboxItem, { kind: "OrderS
       </label>
       <label>
         Target Repo
-        <input value={targetRepo} onChange={(e) => setTargetRepo(e.target.value)} placeholder="owner/name" required />
+        <input value={targetRepo} onChange={(e) => setTargetRepo(e.target.value)} placeholder="owner/name or ~/path/to/repo" required />
       </label>
       <div className="abandon">
         <button type="submit" disabled={sending}>

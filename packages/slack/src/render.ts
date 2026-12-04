@@ -2,20 +2,26 @@ import {
   type AssistantNotice,
   type AssistantApprovalView,
   type AssistantTaskView,
-  INBOX_CHOICE_TEXT,
-  INBOX_DECISION_LABELS,
+  choiceText,
+  createRepoText,
+  deliveredBranchText,
+  mergeGateDeliveredText,
+  decisionLabels,
   INBOX_RESOLUTION,
   isAnswerItem,
+  isDeliveredItem,
   rejectionNeedsComment,
   tokenCount,
   usd,
   type ConversationMessage,
+  type DeliveredBranch,
   type FactoryStatus,
   type DecisionItemKind,
   type InboxDecision,
   type InboxItem,
   type InboxItemKind,
   type InboxResolution,
+  type InboxText,
   type MergeGateItem,
   type MergeGateReturn,
   type OrderPhase,
@@ -35,8 +41,14 @@ export function unescapeMrkdwn(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
+/** The Order's Target Repo; when the owner typed a folder path, the path and what it resolved to. */
+function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "localPath">): string {
+  const repo = `\`${escapeMrkdwn(order.targetRepo)}\``;
+  return order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+}
+
 export function renderOrderStarted(order: OrderView): string {
-  return `Order started: *${escapeMrkdwn(order.request)}* on \`${escapeMrkdwn(order.targetRepo)}\`. Phase: ${order.phase}.`;
+  return `Order started: *${escapeMrkdwn(order.request)}* on ${targetRepoLabel(order)}. Phase: ${order.phase}.`;
 }
 
 export function renderStatus(status: FactoryStatus): string {
@@ -44,7 +56,7 @@ export function renderStatus(status: FactoryStatus): string {
   if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
   const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
     `*${phaseLabel(phase)}* (${orders.length})`,
-    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (\`${escapeMrkdwn(order.targetRepo)}\`)`),
+    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (${targetRepoLabel(order)})`),
   ]);
   return ["*Open Orders*", ...phases, inbox].join("\n");
 }
@@ -55,7 +67,7 @@ function phaseLabel(phase: OrderPhase): string {
 }
 
 export function renderRefusal(error: string): string {
-  return `Couldn't start that Order: ${escapeMrkdwn(error)}\nMention me with a request and \`repo:owner/name\`.`;
+  return `Couldn't start that Order: ${escapeMrkdwn(error)}\nMention me with a request and \`repo:owner/name\`, or a folder under FACTORY_LOCAL_REPOS_ROOT such as \`repo:~/path/to/repo\`.`;
 }
 
 export function renderAnswerRefusal(error: string): string {
@@ -196,6 +208,8 @@ function inboxHeadline(item: InboxItem): string {
     case "PlanLimit":
     case "AssistantAction":
     case "OrderSuggestion":
+    case "CreateRepo":
+    case "DeliveryRefused":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -205,9 +219,11 @@ function inboxDetail(item: InboxItem): string {
     case "SpecGate":
       return escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT));
     case "Onboarding": {
-      const lead = item.pullRequest
-        ? `<${item.pullRequest.url}|PR #${escapeMrkdwn(item.pullRequest.number)}> adds the skills config, the sandbox image definition, the agent map and the Run Recipe. Approving merges it.`
-        : "The Onboarding Run found nothing to change. Approving records the repo as onboarded.";
+      const lead = !item.pullRequest
+        ? "The Onboarding Run found nothing to change. Approving records the repo as onboarded."
+        : item.pullRequest.delivered
+          ? "The branch adds the skills config, the sandbox image definition, the agent map and the Run Recipe."
+          : `<${item.pullRequest.url}|PR #${escapeMrkdwn(item.pullRequest.number)}> adds the skills config, the sandbox image definition, the agent map and the Run Recipe. Approving merges it.`;
       return truncate(item.summary === "" ? lead : `${lead}\n\n${escapeMrkdwn(item.summary)}`, SECTION_LIMIT);
     }
     case "BrainChange": {
@@ -273,7 +289,19 @@ function inboxDetail(item: InboxItem): string {
         SECTION_LIMIT,
       );
     }
+    case "CreateRepo":
+      return mrkdwnOf(createRepoText(item.targetRepo));
+    case "DeliveryRefused":
+      return truncate(
+        `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
+        SECTION_LIMIT,
+      );
   }
+}
+
+/** Words every Surface shows, in mrkdwn: code parts in backticks. */
+function mrkdwnOf(text: InboxText): string {
+  return text.map((part) => (typeof part === "string" ? escapeMrkdwn(part) : `\`${escapeMrkdwn(part.code)}\``)).join("");
 }
 
 /** A link in mrkdwn, or the bare text when there is no address. */
@@ -294,10 +322,13 @@ function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
 function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
   return [
-    `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+    pullRequest.delivered
+      ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
+      : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
     checks.length === 0
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
+    ...checks.flatMap((check) => (check.reason ? [`_${escapeMrkdwn(check.name)}:_ ${escapeMrkdwn(check.reason)}`] : [])),
     `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.`,
     ...(holdout.boot
       ? [`*${holdout.boot.passed ? "Booted" : "Didn't boot"}* from the Run Recipe: ${escapeMrkdwn(holdout.boot.evidence)}`]
@@ -316,9 +347,9 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   const button = (action_id: string, text: string, style?: "primary" | "danger") =>
     ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text } }) as const;
   const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
-  const prompt = INBOX_CHOICE_TEXT[item.kind];
+  const prompt = choiceText(item);
   if (isAnswerItem(item)) return { prompt, buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
-  const labels = INBOX_DECISION_LABELS[item.kind];
+  const labels = decisionLabels(item);
   if (INBOX_RESOLUTION[item.kind] === "suggestion") {
     return {
       prompt,
@@ -341,14 +372,55 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
   const { prompt, buttons } = inboxActions(item);
   return {
     text: `${headline}\n${prompt}`,
-    blocks: [section(headline), section(inboxDetail(item)), section(`_${prompt}_`), buttons],
+    blocks: [
+      section(headline),
+      section(inboxDetail(item)),
+      ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
+      ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
+      section(`_${prompt}_`),
+      buttons,
+    ],
   };
+}
+
+/**
+ * `text` as a Slack code block of at most `limit` characters inside its
+ * fences, keeping its start or its end. Backticks in it never close the
+ * block early: a zero-width space goes between any two in a row, and at
+ * either end next to the fence.
+ */
+export function codeBlock(text: string, limit: number, keep: "start" | "end" = "start"): string {
+  const ZWSP = "​";
+  let inner = escapeMrkdwn(text).replace(/`(?=`)/g, `\`${ZWSP}`);
+  if (inner.length > limit) inner = keep === "start" ? `${inner.slice(0, limit - 1)}…` : `…${inner.slice(-(limit - 1))}`;
+  return `\`\`\`${inner.startsWith("`") ? ZWSP : ""}${inner}${inner.endsWith("`") ? ZWSP : ""}\`\`\``;
+}
+
+/** The end of each Check's output, for a Check the factory ran itself (a Local repo's local tests). */
+function checkOutputBlocks(checks: MergeGateItem["checks"]): SlackBlock[] {
+  return checks.flatMap((check) => {
+    if (!check.output) return [];
+    return [section(`*${escapeMrkdwn(check.name)} output:*\n${codeBlock(check.output, SECTION_LIMIT - 60, "end")}`)];
+  });
+}
+
+/** A Delivered branch as the owner merges it: where it is, the exact command, then its diff stat and as much of the patch as fits. */
+function deliveredBlocks(delivered: DeliveredBranch): SlackBlock[] {
+  const code = (text: string, limit: number) => codeBlock(text, limit);
+  const where = [
+    mrkdwnOf(deliveredBranchText(delivered)),
+    code(delivered.mergeCommand, 200),
+  ].join("\n");
+  const stat = delivered.stat === "" ? "No changes." : code(delivered.stat, SECTION_LIMIT - 20);
+  const cut = delivered.patchTruncated ? " (cut short)" : "";
+  const patch = delivered.patch === "" ? [] : [section(`*Patch${cut}:*\n${code(delivered.patch, SECTION_LIMIT - 40)}`)];
+  return [section(where), section(`*Diff:*\n${stat}`), ...patch];
 }
 
 /** A resolved Inbox item: its buttons give way to how it ended. */
 export function renderResolvedInboxItem(item: InboxItem & { resolution: InboxResolution }): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
-  const outcome = renderResolution(item.kind, item.resolution);
+  const outcome = isDeliveredItem(item) ? renderDeliveredResolution(item.resolution) : renderResolution(item.kind, item.resolution);
   return { text: `${headline}\n${outcome}`, blocks: [section(headline), section(outcome)] };
 }
 
@@ -367,7 +439,15 @@ const OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly Approved: stri
   MergeGate: { Approved: "Merged", Rejected: "Rejected" },
   AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
+  CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
+  DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
 };
+
+/** How a Delivered branch's item ended: the owner pressed Done, the factory saw the merge, or it was rejected or withdrawn. */
+function renderDeliveredResolution(resolution: InboxResolution): string {
+  if (resolution.outcome !== "Approved") return renderResolution("MergeGate", resolution);
+  return resolution.from === undefined ? "*Merged by you*, seen by the factory." : `*Done* via ${SURFACE_LABELS[resolution.from]}.`;
+}
 
 function renderResolution(kind: InboxItemKind, { outcome, from, comment, backTo }: InboxResolution): string {
   const via = from === undefined ? "by the factory" : `via ${SURFACE_LABELS[from]}`;
@@ -463,7 +543,7 @@ export function rewriteModal(context: RejectContext, suggestion: { readonly requ
     close: { type: "plain_text", text: "Cancel" },
     blocks: [
       field(REWRITE_REQUEST, "Request", suggestion.request, true),
-      field(REWRITE_TARGET_REPO, "Target Repo (owner/name)", suggestion.targetRepo, false),
+      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo)", suggestion.targetRepo, false),
     ],
   };
 }

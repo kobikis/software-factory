@@ -43,6 +43,8 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	  'CLAUDE_CODE_OAUTH_TOKEN=' \
 	  'FACTORY_SANDBOX_IMAGE=$(SANDBOX_IMAGE)' \
 	  'FACTORY_BRAIN_PATH=$(HOME)/factory-brain' \
+	  '# Local repos (optional): the one folder a Target Repo typed as a path may be in, e.g. ~/PycharmProjects' \
+	  '# FACTORY_LOCAL_REPOS_ROOT=$(HOME)/PycharmProjects' \
 	  '# Slack (optional)' \
 	  'SLACK_BOT_TOKEN=' \
 	  'SLACK_APP_TOKEN=' \

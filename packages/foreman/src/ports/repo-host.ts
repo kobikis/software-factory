@@ -11,18 +11,56 @@ export interface RepoHost {
   /**
    * Pushes `branch` from the factory's clone of the Target Repo and opens a pull
    * request from it into the repo's default branch, or returns the open one
-   * for that branch, which the push has just updated.
+   * for that branch, which the push has just updated. A Local repo gets no
+   * pull request: the branch is delivered into the owner's folder as
+   * `factory/…` instead, a Delivered branch the owner merges themselves,
+   * returned in the same shape with `delivered` set.
    */
   proposeBranch(input: ProposedBranch): Promise<RepoPullRequest>;
-  /** Merges the pull request into the default branch. One already merged is left as it is; one that can't merge rejects. */
+  /**
+   * Merges the pull request into the default branch. One already merged is
+   * left as it is; one that can't merge rejects. A Delivered branch always
+   * rejects: only the owner merges it.
+   */
   mergePullRequest(targetRepo: string, number: string): Promise<void>;
+  /**
+   * True once the pull request's changes are on the default branch: merged on
+   * the host, or, for a Delivered branch, its head reachable from the owner's
+   * default branch. Reads refs only.
+   */
+  isMerged(targetRepo: string, number: string): Promise<boolean>;
   /**
    * The Checks (CI and the like) on the pull request's latest push, in the
    * host's order. A repo without CI has none, which is not the same as pending.
    */
   checks(targetRepo: string, number: string): Promise<readonly Check[]>;
-  /** Closes an open pull request without merging it, saying why. */
+  /** Closes an open pull request without merging it, saying why. A Delivered branch is deleted from the owner's folder. */
   closePullRequest(targetRepo: string, number: string, comment: string): Promise<void>;
+  /**
+   * The pull request's Inbox item closed as merged (or Done): the host drops
+   * whatever it kept to watch it. For a Delivered branch that is its record
+   * of the delivered commit (`refs/delivered/<name>` in the factory's clone);
+   * the branch in the owner's folder stays theirs. A GitHub pull request
+   * keeps nothing, so this does nothing there.
+   */
+  forgetPullRequest(targetRepo: string, number: string): Promise<void>;
+  /** True when the repo exists and the factory's login can see it. Rejects when the host can't say. */
+  repoExists(targetRepo: string): Promise<boolean>;
+  /** True when the factory's login may create a repo under `owner`, an account or an organisation. */
+  canCreateRepoIn(owner: string): Promise<boolean>;
+  /**
+   * Creates the repo, private, with a README as its first commit on a `main`
+   * default branch, so it can be cloned. Only the Foreman calls this, after
+   * the owner said Create; agents never create repos.
+   */
+  createRepo(input: NewRepo): Promise<void>;
+}
+
+export interface NewRepo {
+  /** As `owner/name`. */
+  readonly targetRepo: string;
+  /** One line shown on the host, e.g. the Order's request. */
+  readonly description: string;
 }
 
 export interface ProposedBranch {
@@ -33,14 +71,44 @@ export interface ProposedBranch {
   readonly title: string;
   /** Markdown. */
   readonly body: string;
+  /**
+   * For a Local repo: the Delivered branch's name in the owner's folder, one
+   * level under `factory/` (e.g. `factory/onboarding`). Without it the host
+   * makes one from `branch`. A GitHub repo's pull request ignores it.
+   */
+  readonly deliverAs?: string;
 }
 
-/** A pull request on a Target Repo. */
+/** A pull request on a Target Repo, or, on a Local repo, the Delivered branch in its place. */
 export interface RepoPullRequest {
-  /** The pull request's number on the host, e.g. "12". */
+  /** The pull request's number on the host, e.g. "12"; a Delivered branch's name, e.g. `factory/onboarding`. */
   readonly number: string;
   /** Where the owner can open it. */
   readonly url: string;
+  /** Set for a Local repo, which has no pull requests: this is a Delivered branch the owner merges themselves. */
+  readonly delivered?: DeliveredBranch;
+}
+
+/**
+ * A branch the factory pushed into a Local repo's folder in place of a pull
+ * request. The owner reviews and merges it with their own tools; the factory
+ * never merges into their repo (ADR-0011).
+ */
+export interface DeliveredBranch {
+  /** Its name in the owner's folder, e.g. `factory/order-1a2b3c4d`. */
+  readonly branch: string;
+  /** The owner's folder it was pushed into. */
+  readonly folder: string;
+  /** The owner's default branch, which it merges into. */
+  readonly defaultBranch: string;
+  /** The exact command that merges it, run in `folder` on `defaultBranch`: `git merge factory/…`. */
+  readonly mergeCommand: string;
+  /** `git diff --stat` of what it changes against the default branch. */
+  readonly stat: string;
+  /** The patch, cut short at a bound. */
+  readonly patch: string;
+  /** True when `patch` was cut short. */
+  readonly patchTruncated: boolean;
 }
 
 /** One Check on a pull request's latest push, such as a CI job. */
@@ -50,6 +118,10 @@ export interface Check {
   readonly state: CheckState;
   /** Where its details are, when the host says. */
   readonly url?: string;
+  /** The end of what it printed, when the factory ran it itself (a Local repo's `local tests`). */
+  readonly output?: string;
+  /** Why it failed, in a sentence, when the factory ran it itself or couldn't run it. */
+  readonly reason?: string;
 }
 
 export type CheckState = "pending" | "passed" | "failed";

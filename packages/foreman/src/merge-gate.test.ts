@@ -135,7 +135,7 @@ describe("The merge Gate", () => {
     expect(ports.repoHost.pullRequests[0]!.state).toBe("merged");
     expect(order().phase).toBe("Retro");
     expect(foreman.inbox()).toEqual([]);
-    expect(order().conversation.at(-1)).toMatchObject({ text: "Merged PR #1 into main.", from: "slack" });
+    expect(order().conversation.at(-1)).toMatchObject({ text: "PR #1 is merged into main.", from: "slack" });
     // The Order's work is on main now: its Integration Branch has nothing main lacks.
     expect(await ports.repo.log(REPO, order().integrationBranch!)).toEqual([]);
   });

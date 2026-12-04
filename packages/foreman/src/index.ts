@@ -14,10 +14,16 @@ export type * from "./coding-hours.ts";
 export type * from "./events.ts";
 export type * from "./inbox.ts";
 export {
+  choiceText,
+  createRepoText,
+  deliveredBranchText,
+  mergeGateDeliveredText,
+  decisionLabels,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_RESOLUTION,
   isAnswerItem,
+  isDeliveredItem,
   MERGE_GATE_RETURNS,
   rejectionNeedsComment,
 } from "./inbox.ts";
@@ -27,6 +33,7 @@ export type * from "./orders.ts";
 export type * from "./ports/index.ts";
 export { orderLabel, roleLabel, TICKET_ROLES } from "./tickets.ts";
 export { MAX_ATTEMPTS, STALL_TIMEOUT_MS } from "./retries.ts";
+export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
@@ -46,6 +53,8 @@ export {
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
+export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
+export { deliveredBranchFor, integrationBranchOf, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
 export {
   FINISH_CHECK_COMMAND_VAR,

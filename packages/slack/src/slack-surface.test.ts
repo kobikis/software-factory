@@ -226,6 +226,41 @@ describe("Foreman event to Slack message", () => {
   });
 });
 
+describe("a local folder path as the Target Repo", () => {
+  it("starts the Order on what the path resolves to, and says so in the thread", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: "/Users/owner/PycharmProjects" });
+    ports.localRepos.add("/Users/owner/PycharmProjects/turncall", "kobikis/turncall");
+    const slack = createFakeSlack({ foreman: createForeman(ports), factoryChannel: FACTORY_CHANNEL });
+    const payload = mention(slack.botUserId, "Add a dark mode toggle repo:~/PycharmProjects/turncall/");
+
+    await slack.receive(payload);
+
+    await vi.waitFor(() =>
+      expect(slack.messages()).toEqual([
+        expect.objectContaining({
+          threadTs: payload.event.ts,
+          text: "Order started: *Add a dark mode toggle* on `~/PycharmProjects/turncall` → `kobikis/turncall`. Phase: Intake.",
+        }),
+      ]),
+    );
+  });
+
+  it("gives the Foreman's own reason when the path is refused, and mentions paths in the help", async () => {
+    const { slack, foreman } = setup();
+    const payload = mention(slack.botUserId, "Add a dark mode toggle repo:~/PycharmProjects/turncall");
+
+    await slack.receive(payload);
+
+    expect(foreman.orders()).toEqual([]);
+    expect(slack.messages()).toEqual([
+      expect.objectContaining({
+        threadTs: payload.event.ts,
+        text: expect.stringMatching(/FACTORY_LOCAL_REPOS_ROOT isn't set[\s\S]*`repo:~\/path\/to\/repo`/),
+      }),
+    ]);
+  });
+});
+
 describe("the Order's conversation in its Slack thread", () => {
   /** An Order started from a Slack mention, with the PM Run waiting on its first round. */
   async function grillingFromSlack() {

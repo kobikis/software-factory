@@ -51,9 +51,14 @@ function RunGroup({ label, children }: { label: string; children: React.ReactNod
  */
 function ticketRunName(run: RunView, earlier: readonly RunView[]): string {
   const attempt = `Attempt ${run.attempt ?? 1}`;
-  if (run.reviewer) return `${attempt}, ${run.role} review`;
-  const pass = earlier.filter((candidate) => !candidate.reviewer && (candidate.attempt ?? 1) === (run.attempt ?? 1)).length + 1;
-  return pass === 1 ? attempt : `${attempt}, pass ${pass}`;
+  // A Run that failed to start its sandbox is started again as the same attempt, pass or review; it's named apart.
+  const sandboxFailed = run.status === "SandboxFailed" ? ", sandbox failed to start" : "";
+  if (run.reviewer) return `${attempt}, ${run.role} review${sandboxFailed}`;
+  const pass =
+    earlier.filter(
+      (candidate) => !candidate.reviewer && candidate.status !== "SandboxFailed" && (candidate.attempt ?? 1) === (run.attempt ?? 1),
+    ).length + 1;
+  return `${pass === 1 ? attempt : `${attempt}, pass ${pass}`}${sandboxFailed}`;
 }
 
 function RunItem({ run, name }: { run: RunView; name: string }) {
@@ -64,7 +69,7 @@ function RunItem({ run, name }: { run: RunView; name: string }) {
         <strong>{name}</strong>
         <span className="role">{run.role}</span>
         <span className="run-status" data-testid="run-status">
-          {run.status}
+          {run.status === "SandboxFailed" ? "Sandbox failed to start" : run.status}
         </span>
       </span>
       {run.verdict && (
@@ -75,6 +80,8 @@ function RunItem({ run, name }: { run: RunView; name: string }) {
       {run.failure &&
         (run.status === "Interrupted" ? (
           <p className="run-interruption">Interrupted, not a failed attempt: {run.failure}</p>
+        ) : run.status === "SandboxFailed" ? (
+          <p className="run-interruption">Sandbox failed to start, not a failed attempt: {run.failure}</p>
         ) : (
           <p className="run-failure">{run.failure}</p>
         ))}

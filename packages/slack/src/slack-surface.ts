@@ -195,6 +195,12 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "InboxItemOpened":
         await postInboxItem(event.item, event.order);
         return;
+      case "InboxItemUpdated": {
+        // The item's message changes in place, buttons and all, e.g. when a merge Gate's local tests end.
+        const posted = inboxMessages.get(event.item.id);
+        if (posted) await slack.updateMessage({ ...posted, ...renderInboxItem(event.item) });
+        return;
+      }
       case "InboxItemResolved": {
         const { item } = event;
         const posted = inboxMessages.get(item.id);

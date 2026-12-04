@@ -7,8 +7,11 @@ import { sendCommand } from "../../send-command";
 import { useForemanOrders } from "../../use-foreman-orders";
 import { usd } from "../../cost-format";
 import { ChecksList } from "../../checks-list";
+import { TargetRepo } from "../../target-repo";
 import { OrderCost } from "./order-cost";
 import { HoldoutResults } from "./holdout-results";
+import { InboxWords } from "../../inbox-words";
+import { deliveredBranchText, mergeGateDeliveredText, pullRequestName } from "@software-factory/foreman/client";
 import { RunDrillDown } from "./run-drill-down";
 import { TicketCommits } from "./ticket-commits";
 import { TicketGraph } from "./ticket-graph";
@@ -24,6 +27,8 @@ export function OrderDetail({ orderId }: { orderId: string }) {
     return <p className="status">{status === "Live" ? "There is no such Order." : "Loading…"}</p>;
   }
   const open = order.phase !== "Abandoned" && order.phase !== "Closed";
+  // Set when the merge Gate's pull request is a Delivered branch, on a Local repo.
+  const delivered = order.mergeGate?.pullRequest.delivered;
 
   return (
     <article className="order-detail">
@@ -32,7 +37,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         <span className="phase" data-testid="order-phase">
           {order.phase}
         </span>
-        <span>{order.targetRepo}</span>
+        <TargetRepo order={order} />
         <span className="status">{status}</span>
       </p>
       <h2 id="conversation-heading">Conversation</h2>
@@ -63,14 +68,22 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       {order.holdout && <HoldoutResults holdout={order.holdout} />}
       {order.mergeGate && (
         <section aria-labelledby="merge-pr-heading">
-          <h2 id="merge-pr-heading">Merge PR</h2>
-          <p>
-            <a href={order.mergeGate.pullRequest.url} target="_blank" rel="noreferrer" data-testid="merge-pr">
-              PR #{order.mergeGate.pullRequest.number}
-            </a>{" "}
-            from {order.integrationBranch} to main
-            {order.mergeGate.checking && " · waiting for its Checks…"}
-          </p>
+          <h2 id="merge-pr-heading">{delivered ? "Delivered branch" : "Merge PR"}</h2>
+          {delivered ? (
+            <p data-testid="merge-pr">
+              <InboxWords text={mergeGateDeliveredText(delivered)} /> <InboxWords text={deliveredBranchText(delivered)} />{" "}
+              <code>{delivered.mergeCommand}</code>
+              {order.mergeGate.checking && " · waiting for its Checks…"}
+            </p>
+          ) : (
+            <p>
+              <a href={order.mergeGate.pullRequest.url} target="_blank" rel="noreferrer" data-testid="merge-pr">
+                {pullRequestName(order.mergeGate.pullRequest)}
+              </a>{" "}
+              from {order.integrationBranch} to main
+              {order.mergeGate.checking && " · waiting for its Checks…"}
+            </p>
+          )}
           <ChecksList checks={order.mergeGate.checks} />
         </section>
       )}
@@ -106,7 +119,15 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       )}
       {order.phase === "MergeGate" && order.mergeGate && !order.mergeGate.checking && (
         <p data-testid="gate-notice">
-          The PR is waiting for you to merge it in the <Link href="/inbox">Inbox</Link>.
+          {delivered ? (
+            <>
+              The branch is waiting for you to merge it in your repo; then press Done in the <Link href="/inbox">Inbox</Link>.
+            </>
+          ) : (
+            <>
+              The PR is waiting for you to merge it in the <Link href="/inbox">Inbox</Link>.
+            </>
+          )}
         </p>
       )}
       {open && order.queued && (

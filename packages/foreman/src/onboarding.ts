@@ -1,9 +1,13 @@
 import type { ForemanContext } from "./context.ts";
 import { FINISH_CHECK_HOOK, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS, FINISH_CHECK_SETTINGS_PATH } from "./finish-check-hook.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
-import type { OnboardingItem, OwnerResolution } from "./inbox.ts";
+import { deliveredText, isDelivered, pullRequestName } from "./delivered-branches.ts";
+import { ONBOARDING_DELIVERED_BRANCH } from "./branches.ts";
+import type { InboxResolution, OnboardingItem } from "./inbox.ts";
+import { isLocalRepo } from "./target-repos.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { BrainPage, ForemanPorts, RepoPullRequest, RunEvent } from "./ports/index.ts";
+import { testCommand } from "./run-recipe.ts";
 import { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 import { errorText } from "./text.ts";
 
@@ -92,6 +96,24 @@ WORKDIR /home/agent
 ENTRYPOINT ["sleep", "infinity"]
 `;
 
+/** How an Onboarding Run says the repo has no tests yet, so its Run Recipe has no Test section. */
+const NO_TESTS_MARK = "<no-tests/>";
+
+/** What the owner is told when Onboarding wrote no Test section. */
+const NO_TESTS_NOTE = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
+
+/**
+ * The Onboarding Run's summary, without its no-tests mark, and with a note
+ * for the owner when the repo has no tests to run. The Run Recipe on the
+ * Onboarding branch decides (`runnable`); the mark is only a hint, for when
+ * that recipe couldn't be read.
+ */
+function withTestsNote(summary: string, runnable: boolean | undefined): string {
+  const said = summary.replaceAll(NO_TESTS_MARK, "").trim();
+  if (runnable ?? !summary.includes(NO_TESTS_MARK)) return said;
+  return said === "" ? NO_TESTS_NOTE : `${said}\n\n${NO_TESTS_NOTE}`;
+}
+
 /** The owner turned down an earlier Onboarding PR. */
 export interface OnboardingRejection {
   readonly comment: string;
@@ -108,7 +130,9 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     skillPrompt("setup-matt-pocock-skills", targetRepo),
     "",
     `You are onboarding ${targetRepo} as a Target Repo of the Software Factory. The owner reviews everything you write as one pull request, so don't stop to confirm drafts. Take these answers as given:`,
-    "- Issue tracker: GitHub, this repo's GitHub Issues.",
+    isLocalRepo(targetRepo)
+      ? "- Issue tracker: local Markdown files. The factory keeps this repo's issues itself, outside the repo, so write no issue files."
+      : "- Issue tracker: GitHub, this repo's GitHub Issues.",
     "- Triage labels: keep the five defaults. Don't create labels on GitHub; the factory creates them when it first uses them.",
     "- Domain docs: single-context (GLOSSARY.md and docs/adr/ at the repo root).",
     "- If neither CLAUDE.md nor AGENTS.md exists, create CLAUDE.md.",
@@ -116,7 +140,7 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     "Then also write:",
     `1. \`${ONBOARDING_FILES.sandboxImage}\`, the sandbox image definition every Run of this repo works in. Start from the template below and add only what this repo needs to build and test it (language runtimes, system packages). Keep the Claude Code and skills plugin steps: every Run starts with a \`/${SKILLS_PLUGIN}:\` prompt, which fails without the plugin. Keep the finish-check steps (its hook and managed settings) exactly as they are. Add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
     `2. \`${ONBOARDING_FILES.agentMap}\`, a short agent map (under 60 lines): what the repo is, where its main code, tests and docs live, the commands to install, build, test and lint it, and anything an agent must not touch.`,
-    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails; "None" if the repo has no tests).`,
+    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails. If the repo has no tests yet, leave \`## Test\` out and end your final message with \`${NO_TESTS_MARK}\` on a line of its own: the factory tells the owner, and proposes a Test section once an Order adds tests).`,
     "4. Link the agent map and the Run Recipe from the `## Agent skills` block.",
     "",
     "Commit everything on the current branch. Don't push and don't open a pull request: the factory does both. If the repo already has all of this, change nothing.",
@@ -151,30 +175,34 @@ export function recordsOnboarding(page: string): boolean {
 /** How an Onboarding ended, as the repo's Brain page records it. */
 export interface OnboardingRecord {
   readonly targetRepo: string;
-  readonly approval: OwnerResolution;
-  /** The merged Onboarding PR; none when the repo already had everything. */
+  /** The owner's approval on a Surface; none when the factory saw them merge the Delivered branch themselves. */
+  readonly approval: InboxResolution;
+  /** The merged Onboarding PR or Delivered branch; none when the repo already had everything. */
   readonly pullRequest?: RepoPullRequest;
 }
 
 /**
  * The Target Repo's Brain page with its Onboarding recorded. The section links
- * to the files in the repo rather than copying them, and sits above the
- * Dossiers, which are appended at the end of the page. A repeat Onboarding
- * replaces the section.
+ * to the files in the repo rather than copying them (a Local repo's are named,
+ * as they live only in the owner's folder), and sits above the Dossiers, which
+ * are appended at the end of the page. A repeat Onboarding replaces the section.
  */
 export function recordOnboarding(existing: string | undefined, record: OnboardingRecord): BrainPage {
   const { targetRepo, approval, pullRequest } = record;
-  const blob = (path: string) => `https://github.com/${targetRepo}/blob/HEAD/${path}`;
-  const how = pullRequest ? `through [PR #${pullRequest.number}](${pullRequest.url})` : "as it already was";
+  const local = isLocalRepo(targetRepo);
+  const file = (label: string, path: string, kind = "blob") =>
+    local ? `\`${path}\`` : `[${label}](https://github.com/${targetRepo}/${kind}/HEAD/${path})`;
+  const how = pullRequest ? `through ${pullRequestName(pullRequest, "markdown")}` : "as it already was";
+  const by = approval.from === undefined ? "merged by the owner" : `approved via ${SURFACE_NAMES[approval.from]}`;
   const section = [
     ONBOARDING_HEADING,
     "",
-    `Onboarded ${approval.at.slice(0, 10)} ${how}, approved via ${SURFACE_NAMES[approval.from]}.`,
+    `Onboarded ${approval.at.slice(0, 10)} ${how}, ${by}.`,
     "",
-    `- Skills config: [docs/agents/](https://github.com/${targetRepo}/tree/HEAD/docs/agents)`,
-    `- Sandbox image definition: [${ONBOARDING_FILES.sandboxImage}](${blob(ONBOARDING_FILES.sandboxImage)})`,
-    `- Agent map: [${ONBOARDING_FILES.agentMap}](${blob(ONBOARDING_FILES.agentMap)})`,
-    `- Run Recipe: [${ONBOARDING_FILES.runRecipe}](${blob(ONBOARDING_FILES.runRecipe)})`,
+    `- Skills config: ${file("docs/agents/", "docs/agents", "tree")}`,
+    `- Sandbox image definition: ${file(ONBOARDING_FILES.sandboxImage, ONBOARDING_FILES.sandboxImage)}`,
+    `- Agent map: ${file(ONBOARDING_FILES.agentMap, ONBOARDING_FILES.agentMap)}`,
+    `- Run Recipe: ${file(ONBOARDING_FILES.runRecipe, ONBOARDING_FILES.runRecipe)}`,
     "",
   ];
   const lines = (existing ?? `${repoPageHeader(targetRepo)}## Dossiers\n\n`).split("\n");
@@ -237,7 +265,11 @@ export interface Onboarding {
   /** An Onboarding Run finished: its branch becomes the Onboarding PR, waiting in the Inbox. */
   runFinished(order: OrderView, event: Extract<RunEvent, { type: "RunFinished" }>): Promise<void>;
   /** The owner's decision on an Onboarding Inbox item. */
-  resolve(item: OnboardingItem, decision: { approve: boolean; from: Surface; comment: string }): Promise<{ error?: string }>;
+  /**
+   * The owner's decision on an Onboarding Inbox item. Without a Surface, the
+   * factory saw the owner merge the Delivered branch themselves.
+   */
+  resolve(item: OnboardingItem, decision: { approve: boolean; from?: Surface; comment: string }): Promise<{ error?: string }>;
   /** The Order's Onboarding Run was cut off (by the plan's usage limit): a fresh one starts once the Order may start Runs. */
   restart(order: OrderView): Promise<void>;
   /** The Order was abandoned: its PR closes, and another Order waiting on the repo takes the Onboarding over. */
@@ -259,6 +291,16 @@ export interface OnboardingState {
   readonly pullRequests: readonly (readonly [string, RepoPullRequest])[];
 }
 
+/**
+ * True when the Target Repo's Brain page records an Onboarding, or its default
+ * branch already has every file Onboarding adds (a repo onboarded by hand).
+ */
+export async function repoIsOnboarded(ports: Pick<ForemanPorts, "brainStore" | "repoHost">, targetRepo: string): Promise<boolean> {
+  const page = await ports.brainStore.read(repoPagePath(targetRepo));
+  if (page !== undefined && recordsOnboarding(page)) return true;
+  return ports.repoHost.hasFiles(targetRepo, Object.values(ONBOARDING_FILES));
+}
+
 export function createOnboarding(context: OnboardingContext): Onboarding {
   const { ports } = context;
   const runs = new Set<string>();
@@ -267,10 +309,24 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   /** Orders whose Onboarding Run waits to start until the Order may start Runs (its cap, the monthly ceiling). */
   const held = new Set<string>();
 
-  async function isOnboarded(targetRepo: string): Promise<boolean> {
-    const page = await ports.brainStore.read(repoPagePath(targetRepo));
-    if (page !== undefined && recordsOnboarding(page)) return true;
-    return ports.repoHost.hasFiles(targetRepo, Object.values(ONBOARDING_FILES));
+  const isOnboarded = (targetRepo: string) => repoIsOnboarded(ports, targetRepo);
+
+  /**
+   * Whether the Run Recipe the Onboarding leaves the repo with has a runnable
+   * Test section: read on the Run's branch, or on the default branch when the
+   * Run changed nothing. Undefined when it couldn't be read.
+   */
+  async function hasRunnableTest(targetRepo: string, event: Extract<RunEvent, { type: "RunFinished" }>): Promise<boolean | undefined> {
+    try {
+      const recipe =
+        event.branch !== undefined && (event.commits?.length ?? 0) > 0
+          ? await ports.repo.readFile(targetRepo, event.branch, ONBOARDING_FILES.runRecipe)
+          : await ports.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
+      return recipe !== undefined && testCommand(recipe) !== undefined;
+    } catch (error) {
+      console.error(`Foreman could not read the Run Recipe the Onboarding of ${targetRepo} leaves`, error);
+      return undefined;
+    }
   }
 
   /** True while an Order is onboarding the repo: its Onboarding Run waits to start or is working, or its PR waits in the Inbox. */
@@ -341,7 +397,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     },
 
     async runFinished(order, event) {
-      const summary = event.summary?.trim() ?? "";
+      const summary = withTestsNote(event.summary?.trim() ?? "", await hasRunnableTest(order.targetRepo, event));
       let pullRequest: RepoPullRequest | undefined;
       if (event.branch !== undefined && (event.commits?.length ?? 0) > 0) {
         try {
@@ -350,28 +406,31 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
             branch: event.branch,
             title: `Onboard ${order.targetRepo} to the Software Factory`,
             body: pullRequestBody(order.targetRepo, summary),
+            deliverAs: ONBOARDING_DELIVERED_BRANCH,
           });
         } catch (error) {
-          await context.post(order, {
-            author: "Factory",
-            text: `Couldn't open the Onboarding PR for ${order.targetRepo}: ${errorText(error)}`,
-          });
+          const what = isLocalRepo(order.targetRepo) ? "deliver the Onboarding of" : "open the Onboarding PR for";
+          await context.post(order, { author: "Factory", text: `Couldn't ${what} ${order.targetRepo}: ${errorText(error)}` });
           return;
         }
         pullRequests.set(order.id, pullRequest);
       }
       const posted = await context.post(order, {
         author: "Factory",
-        text: pullRequest
-          ? `Onboarding PR for ${order.targetRepo}: ${pullRequest.url}`
-          : `The Onboarding Run found nothing to change in ${order.targetRepo}.`,
+        text: !pullRequest
+          ? `The Onboarding Run found nothing to change in ${order.targetRepo}.`
+          : isDelivered(pullRequest)
+            ? deliveredText(`the Onboarding of ${order.targetRepo}`, pullRequest.delivered)
+            : `Onboarding PR for ${order.targetRepo}: ${pullRequest.url}`,
       });
       await context.openInboxItem({
         kind: "Onboarding",
         orderId: posted.id,
-        title: pullRequest
-          ? `Approve onboarding ${order.targetRepo} (merges PR #${pullRequest.number})`
-          : `Confirm ${order.targetRepo} is onboarded as it is`,
+        title: !pullRequest
+          ? `Confirm ${order.targetRepo} is onboarded as it is`
+          : isDelivered(pullRequest)
+            ? `Merge the Onboarding of ${order.targetRepo} (${pullRequestName(pullRequest)}) into ${pullRequest.delivered.defaultBranch}`
+            : `Approve onboarding ${order.targetRepo} (merges ${pullRequestName(pullRequest)})`,
         targetRepo: order.targetRepo,
         summary,
         ...(pullRequest && { pullRequest }),
@@ -381,29 +440,41 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     async resolve(item, { approve, from, comment }) {
       const order = context.order(item.orderId)!;
       if (!approve) {
-        await context.closeInboxItem(item, { outcome: "Rejected", from, comment });
+        await context.closeInboxItem(item, { outcome: "Rejected", ...(from && { from }), comment });
         if (item.pullRequest) {
           pullRequests.delete(order.id);
           try {
             await ports.repoHost.closePullRequest(item.targetRepo, item.pullRequest.number, `Rejected in the factory's Inbox: ${comment}`);
           } catch (error) {
-            console.error(`Foreman could not close the rejected Onboarding PR #${item.pullRequest.number}`, error);
+            console.error(`Foreman could not close the rejected Onboarding PR ${item.pullRequest.number}`, error);
           }
         }
-        const commented = await context.post(order, { author: "Owner", text: comment, from });
+        const commented = await context.post(order, { author: "Owner", text: comment, ...(from && { from }) });
         await startOnboardingRunWhenAllowed(commented, { comment, ...(item.pullRequest && { pullRequest: item.pullRequest }) });
         return {};
       }
 
-      if (item.pullRequest) {
+      // A Delivered branch is the owner's to merge: approving it (Done, or the merge seen) only closes the item.
+      if (item.pullRequest && !isDelivered(item.pullRequest)) {
         try {
           await ports.repoHost.mergePullRequest(item.targetRepo, item.pullRequest.number);
         } catch (error) {
           return { error: `Couldn't merge the Onboarding PR #${item.pullRequest.number}: ${errorText(error)}` };
         }
-        pullRequests.delete(order.id);
       }
-      const approval = await context.closeInboxItem(item, { outcome: "Approved", from });
+      pullRequests.delete(order.id);
+      const approval = await context.closeInboxItem(item, { outcome: "Approved", ...(from && { from }) });
+      // A Local repo's clone fetches the owner's main again, so what follows sees the merged Onboarding files.
+      if (isLocalRepo(item.targetRepo)) {
+        try {
+          await ports.localRepos.refresh(item.targetRepo);
+        } catch (error) {
+          await context.post(context.order(order.id)!, {
+            author: "Factory",
+            text: `Couldn't refresh the factory's clone of ${item.targetRepo}: ${errorText(error)}`,
+          });
+        }
+      }
       try {
         const page = recordOnboarding(await ports.brainStore.read(repoPagePath(item.targetRepo)), {
           targetRepo: item.targetRepo,
@@ -424,7 +495,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         const posted = await context.post(context.order(id)!, {
           author: "Factory",
           text: `${item.targetRepo} is onboarded.`,
-          from,
+          ...(from && { from }),
         });
         await context.startGrilling(posted);
       }

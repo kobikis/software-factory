@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   CREDENTIALS_ROLE,
+  errorText,
+  runBranch,
   MAX_FINISH_CHECK_CONTINUATIONS,
   plural,
   pathMatchesAny,
@@ -16,10 +18,12 @@ import {
   type RunHandle,
   type RunRequest,
   type StateStore,
+  type TestRunRequest,
+  type TestRunResult,
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
-import { SandboxRefused, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
 
@@ -194,7 +198,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     const run: Run = {
       id,
       request: { ...request, targetRepo },
-      branch: branchFor(request, id),
+      branch: runBranch(request, id),
       model: request.model ?? this.#models[request.role] ?? this.#defaultModel,
       onEvent,
       state: "Running",
@@ -268,6 +272,36 @@ export class SandcastleAgentRunner implements AgentRunner {
     return { ...branch, ...(tail !== undefined && { outputTail: tail }), ...(testOutput !== undefined && { testOutput }) };
   }
 
+  /**
+   * Runs the Target Repo's tests in a sandbox, in the background: no agent,
+   * so no tokens, and none of the factory's or the Run Recipe's secrets. The
+   * sandbox works on a throwaway branch cut from `request.branch`, so nothing
+   * lands on the branch under test.
+   */
+  async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    const runInSandbox = async (): Promise<TestRunResult> => {
+      if (this.#sandbox.runCommand === undefined) return { outcome: "failed", error: "This sandbox can't run tests." };
+      try {
+        const ran = await this.#sandbox.runCommand({
+          targetRepo: request.targetRepo,
+          branch: request.testBranch,
+          baseBranch: request.branch,
+          command: request.test.command,
+          timeoutSeconds: request.test.timeoutSeconds,
+        });
+        const output = ran.output === "" ? {} : { output: ran.output };
+        if (ran.timedOut === true) return { outcome: "failed", ...output, timedOut: true };
+        return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output };
+      } catch (error) {
+        const failed = { outcome: "failed", error: errorText(error) } as const;
+        return error instanceof SandboxStartFailed ? { ...failed, sandbox: true } : failed;
+      }
+    };
+    runInSandbox()
+      .then(onResult)
+      .catch((error: unknown) => console.error(`The tests of ${request.targetRepo} could not report`, error));
+  }
+
   /** Starts one agent turn in the background; the Run reports how it went. */
   #turn(run: Run, prompt: string, resumeSession?: string, turnSecrets?: Readonly<Record<string, string>>): void {
     const env = { ...run.request.secrets, ...turnSecrets };
@@ -322,6 +356,10 @@ export class SandcastleAgentRunner implements AgentRunner {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, retry: false });
       return;
     }
+    if (failure instanceof SandboxStartFailed && run.interruption === undefined) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, sandbox: true });
+      return;
+    }
 
     const sessionId = transcript.sessionId ?? result?.sessionId ?? run.sessionId;
     if (sessionId !== undefined) run.sessionId = sessionId;
@@ -370,9 +408,9 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
 
     if (failure !== undefined || transcript.result?.isError) {
-      const errorText = failure === undefined ? "" : messageOf(failure);
-      const planLimit = transcript.planLimit(errorText);
-      const reason = planLimit?.message ?? (errorText || transcript.finalText.trim() || "Claude Code reported an error.");
+      const failureText = failure === undefined ? "" : errorText(failure);
+      const planLimit = transcript.planLimit(failureText);
+      const reason = planLimit?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }) });
       return;
     }
@@ -520,31 +558,9 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 }
 
-/**
- * One named branch per Run; a Ticket's Implementer Runs share the Ticket's
- * branch so a retry or another review pass continues its work. A read-only
- * Reviewer Run gets a throwaway branch of its own beside it, cut from the
- * work it reviews, so it never shares the Implementer's worktree.
- */
-function branchFor(request: RunRequest, runId: string): string {
-  const order = `factory/order-${request.orderId.slice(0, 8)}`;
-  if (request.ticketId !== undefined && request.readOnly === true) {
-    return `${order}/ticket-${request.ticketId}-review-${request.role}-${runId.slice(0, 8)}`;
-  }
-  return request.ticketId !== undefined
-    ? `${order}/ticket-${request.ticketId}`
-    : `${order}/${request.role}-${runId.slice(0, 8)}`;
-}
-
 /** The plugin's name as Claude Code lists it, with or without its marketplace. */
 function isSkillsPlugin(name: string): boolean {
   return name === SKILLS_PLUGIN || name.startsWith(`${SKILLS_PLUGIN}@`);
-}
-
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "object" && error !== null && "message" in error) return String(error.message);
-  return String(error);
 }
 
 /** Why an Implementer's attempt fails when its turn ends with the finish check still failing. */

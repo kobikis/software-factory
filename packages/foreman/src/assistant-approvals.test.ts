@@ -224,7 +224,7 @@ describe("Order suggestions from the Assistant (ADR-0004)", () => {
     const refused = await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
     const empty = await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", request: "   ", targetRepo: "kobikis/x", from: "ui" });
 
-    expect(refused).toEqual({ ok: false, error: "The Target Repo must look like owner/name." });
+    expect(refused).toEqual({ ok: false, error: "The Target Repo must look like owner/name, or be a folder path starting with / or ~." });
     expect(empty).toEqual({ ok: false, error: "An Order needs a request." });
     expect(foreman.orders()).toEqual([]);
     expect(items("OrderSuggestion")).toHaveLength(1);
