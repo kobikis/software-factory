@@ -23,5 +23,8 @@ describe("the canned agent runner", () => {
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
     const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined);
     expect(ticketRuns).toHaveLength(CANNED_TICKETS.length);
+    // Every canned Run reports a small Cost, so the UI has spend to show.
+    expect(order().runs.every((run) => (run.cost?.estimatedUsd ?? 0) > 0)).toBe(true);
+    expect(foreman.costs().today.factory.estimatedUsd).toBeCloseTo(order().cost.total.estimatedUsd);
   });
 });
