@@ -68,7 +68,7 @@ import {
   withActivity,
 } from "./retries.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
-import { implementerPrompt } from "./roles.ts";
+import { implementerPermissions, implementerPrompt } from "./roles.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
@@ -1239,6 +1239,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const role = ticket.roles[0] ?? "implementer";
     const secrets = await runSecrets.devValues(order);
     const attempt = attemptOf(orders.get(order.id)!, ticket.id) + 1;
+    const { editablePaths } = implementerPermissions(ticket.roles);
     const started = await launchRun(
       orders.get(order.id)!,
       {
@@ -1246,6 +1247,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         prompt: implementerPrompt(published, ticket.roles),
         ticketId: ticket.id,
         baseBranch,
+        ...(editablePaths !== undefined && { editablePaths }),
         ...(Object.keys(secrets).length > 0 && { secrets }),
       },
       { ticketId: ticket.id, attempt },

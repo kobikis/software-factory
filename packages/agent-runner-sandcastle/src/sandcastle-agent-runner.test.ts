@@ -431,6 +431,24 @@ describe("SandcastleAgentRunner", () => {
       expect(events.some((event) => event.type === "RunFinished")).toBe(false);
     });
 
+    it("passes a Run's editable paths to the sandbox, and fails the Run if its commits changed anything else", async () => {
+      const { sandbox, runner, onEvent, reported, events } = harness();
+      const editablePaths = ["infra/**", ".github/**"];
+      const { runId } = await runner.startRun({ ...PM_REQUEST, role: "devops", ticketId: "34", editablePaths }, onEvent);
+
+      const turn = await sandbox.next();
+      expect(turn.invocation.editablePaths).toEqual(editablePaths);
+      const done = "Done.\n<promise>COMPLETE</promise>";
+      turn.stream(line.init("s"), line.result({ text: done })).exit({ commits: ["c0ffee1"], changedFiles: ["infra/main.tf", "src/app.ts"] });
+
+      expect(await reported("RunFailed")).toEqual({
+        type: "RunFailed",
+        runId,
+        reason: "The devops Run may change only infra/**, .github/**, but its commits changed src/app.ts.",
+      });
+      expect(events.some((event) => event.type === "RunFinished")).toBe(false);
+    });
+
     it("tells the agent how to ask the owner and how to say it's done", async () => {
       const { sandbox, runner, onEvent } = harness();
       await runner.startRun(PM_REQUEST, onEvent);

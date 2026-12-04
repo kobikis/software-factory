@@ -1,6 +1,6 @@
 import type { OrderView, ReviewVerdict, RunView, TicketView } from "./orders.ts";
 import type { RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
-import { implementerPrompt, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
+import { implementerPermissions, implementerPrompt, REVIEWER_PERMISSIONS, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
 
 /** How many times a Ticket's Reviewers may send its work back before the Ticket fails. */
@@ -154,7 +154,7 @@ export function createReviews(deps: ReviewsDeps) {
         {
           role,
           ticketId,
-          readOnly: true,
+          readOnly: REVIEWER_PERMISSIONS.readOnly,
           prompt: reviewerPrompt(role, tracked, since, summary),
           ...(branch !== undefined && { baseBranch: branch }),
         },
@@ -215,12 +215,14 @@ export function createReviews(deps: ReviewsDeps) {
       .map((run) => `## The ${run.role} Reviewer's findings\n\n${findingsOf.get(run.id) ?? ""}`)
       .join("\n\n");
     const role = ticket.roles[0] ?? "implementer";
+    const { editablePaths } = implementerPermissions(ticket.roles);
     const runId = await deps.startRun(
       order,
       {
         role,
         ticketId,
         prompt: implementerPrompt(tracked, ticket.roles, findings),
+        ...(editablePaths !== undefined && { editablePaths }),
         ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
       },
       { role, ticketId },

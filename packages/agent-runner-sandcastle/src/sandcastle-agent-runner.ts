@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   CREDENTIALS_ROLE,
+  pathMatchesAny,
   SKILLS_PLUGIN,
   type AgentRunner,
   type BrainProposal,
@@ -249,6 +250,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         branch: run.branch,
         ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
         ...(run.request.readOnly === true && { readOnly: true }),
+        ...(run.request.editablePaths !== undefined && { editablePaths: run.request.editablePaths }),
         model: run.model,
         prompt,
         appendSystemPrompt:
@@ -289,6 +291,17 @@ export class SandcastleAgentRunner implements AgentRunner {
         type: "RunFailed",
         runId: run.id,
         reason: `The Run is read-only, but it made ${count} commit${count === 1 ? "" : "s"} (${run.commits.join(", ")}).`,
+      });
+      return;
+    }
+
+    const editable = run.request.editablePaths;
+    const outside = editable === undefined ? [] : (result?.changedFiles ?? []).filter((path) => !pathMatchesAny(path, editable));
+    if (editable !== undefined && outside.length > 0) {
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `The ${run.request.role} Run may change only ${editable.join(", ")}, but its commits changed ${outside.join(", ")}.`,
       });
       return;
     }

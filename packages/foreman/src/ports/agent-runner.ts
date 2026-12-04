@@ -60,6 +60,13 @@ export interface RunRequest {
    */
   readonly readOnly?: boolean;
   /**
+   * Globs, relative to the repo root, of the only files this Run's commits
+   * may change (its Roles' permission profile, e.g. a devops Implementer's
+   * infra paths). The runner fails the Run if its commits change anything
+   * else. None: anywhere.
+   */
+  readonly editablePaths?: readonly string[];
+  /**
    * Environment variables for this Run's agent process only, by name: the dev
    * and test values of the Run Recipe's Required secrets. A runner passes them
    * to the sandbox at run time and never logs, persists or bakes them into an

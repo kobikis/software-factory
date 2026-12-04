@@ -256,4 +256,20 @@ describe("sandcastleSandbox", () => {
       { type: "raw", line: '{"type":"result"}' },
     ]);
   });
+
+  it("reports every file a Run with editable paths changed, from the host clone's commits", async () => {
+    const { run } = fakeRun({ commits: [{ sha: "a1" }, { sha: "b2" }] });
+    const asked: { cwd: string; commits: readonly string[] }[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      changedFiles: async (cwd, commits) => (asked.push({ cwd, commits }), ["infra/main.tf", "src/app.ts"]),
+    });
+
+    const result = await sandbox.invoke(invocation({ editablePaths: ["infra/**"] }));
+
+    expect(asked).toEqual([{ cwd: "/repo", commits: ["a1", "b2"] }]);
+    expect(result.changedFiles).toEqual(["infra/main.tf", "src/app.ts"]);
+    expect((await sandbox.invoke(invocation())).changedFiles).toBeUndefined();
+  });
 });

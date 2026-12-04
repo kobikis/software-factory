@@ -45,6 +45,93 @@ export const ROLE_PACKS: Readonly<Record<TicketRole, RolePack>> = {
   },
 };
 
+/**
+ * What a Run may change in the Target Repo (ADR-0002: each Role gets the
+ * narrowest permissions it needs). The runner forbids editing to a read-only
+ * Run and fails a Run whose commits change a file outside `editablePaths`.
+ */
+export interface PermissionProfile {
+  /** May read the Target Repo but neither edit nor commit, e.g. a Reviewer. */
+  readonly readOnly: boolean;
+  /** Globs, relative to the repo root, of the files the Run's commits may change. None: anywhere. */
+  readonly editablePaths?: readonly string[];
+}
+
+/** Where infrastructure lives: CI, containers, deployment, infrastructure as code and build scripts. */
+export const INFRA_PATHS: readonly string[] = [
+  ".github/**",
+  ".gitlab-ci.yml",
+  ".circleci/**",
+  ".sandcastle/**",
+  "infra/**",
+  "deploy/**",
+  "deployment/**",
+  "ops/**",
+  "terraform/**",
+  "k8s/**",
+  "helm/**",
+  "docker/**",
+  "**/Dockerfile",
+  "**/*.Dockerfile",
+  "**/.dockerignore",
+  "**/docker-compose*.yml",
+  "**/docker-compose*.yaml",
+  "**/compose*.yml",
+  "**/compose*.yaml",
+  "**/*.tf",
+  "**/*.tfvars",
+  "Makefile",
+  "scripts/**",
+];
+
+/**
+ * Each Role's permission profile for its Implementer, next to its pack. Devops
+ * changes infra paths only, unless its Ticket also carries an app Role.
+ */
+export const ROLE_PERMISSIONS: Readonly<Record<TicketRole, PermissionProfile>> = {
+  backend: { readOnly: false },
+  frontend: { readOnly: false },
+  data: { readOnly: false },
+  devops: { readOnly: false, editablePaths: INFRA_PATHS },
+};
+
+/** Every Reviewer, whatever its Role: it reads the work and changes nothing. */
+export const REVIEWER_PERMISSIONS: PermissionProfile = { readOnly: true, editablePaths: [] };
+
+/** The Implementer of a Ticket with these Roles may change what any of them may: the union of their profiles. */
+export function implementerPermissions(roles: readonly string[]): PermissionProfile {
+  const profiles = roles.map((role) => (Object.hasOwn(ROLE_PERMISSIONS, role) ? ROLE_PERMISSIONS[role as TicketRole] : { readOnly: false }));
+  if (profiles.length === 0 || profiles.some((profile) => profile.editablePaths === undefined)) return { readOnly: false };
+  return { readOnly: false, editablePaths: [...new Set(profiles.flatMap((profile) => profile.editablePaths ?? []))] };
+}
+
+/** Whether a Run with this profile may change the file at `path` (relative to the repo root). */
+export function mayChange(profile: PermissionProfile, path: string): boolean {
+  if (profile.readOnly) return false;
+  return profile.editablePaths === undefined || pathMatchesAny(path, profile.editablePaths);
+}
+
+/** Whether `path` matches any of the globs: a double star spans folders, a single star stays within one folder. */
+export function pathMatchesAny(path: string, globs: readonly string[]): boolean {
+  return globs.some((glob) => globPattern(glob).test(path));
+}
+
+function globPattern(glob: string): RegExp {
+  let pattern = "";
+  for (let index = 0; index < glob.length; index++) {
+    const char = glob[index]!;
+    if (glob.startsWith("**/", index)) {
+      pattern += "(?:.*/)?";
+      index += 2;
+    } else if (glob.startsWith("**", index)) {
+      pattern += ".*";
+      index += 1;
+    } else if (char === "*") pattern += "[^/]*";
+    else pattern += char.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${pattern}$`);
+}
+
 function packOf(role: string): RolePack | undefined {
   return Object.hasOwn(ROLE_PACKS, role) ? ROLE_PACKS[role as TicketRole] : undefined;
 }
@@ -68,6 +155,7 @@ export function reviewFocusOf(role: string): string {
 export function implementerPrompt(ticket: Ticket, roles: readonly string[], findings?: string): string {
   const task = findings === undefined ? "Implement" : "Address the review findings on";
   const skills = skillPackOf(roles);
+  const { editablePaths } = implementerPermissions(roles);
   return [
     skillPrompt(IMPLEMENTER_SKILL, `${task} Ticket #${ticket.id}: ${ticket.title}`),
     "",
@@ -84,6 +172,9 @@ export function implementerPrompt(ticket: Ticket, roles: readonly string[], find
           findings,
           "",
         ]),
+    ...(editablePaths === undefined
+      ? []
+      : [`Change only infrastructure files matching ${editablePaths.join(", ")}: the Run fails if your commits change anything else.`, ""]),
     "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
     "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
   ].join("\n");

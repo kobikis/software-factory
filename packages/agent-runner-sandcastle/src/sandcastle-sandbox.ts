@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import {
   claudeCode,
   run as sandcastleRun,
@@ -34,6 +36,18 @@ export interface SandcastleSandboxOptions {
   readonly run?: (options: RunOptions) => Promise<RunResult>;
   /** Sandcastle's Docker provider; tests stand in a recording one. */
   readonly docker?: (options: DockerOptions) => SandboxProvider;
+  /** The files these commits changed in the host clone at `cwd`. Default: `git diff-tree` per commit. */
+  readonly changedFiles?: (cwd: string, commits: readonly string[]) => Promise<readonly string[]>;
+}
+
+/** Every file the commits changed, by asking git in the host clone. */
+async function gitChangedFiles(cwd: string, commits: readonly string[]): Promise<readonly string[]> {
+  const files = new Set<string>();
+  for (const sha of commits) {
+    const { stdout } = await promisify(execFile)("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha], { cwd });
+    for (const path of stdout.split("\n")) if (path !== "") files.add(path);
+  }
+  return [...files];
 }
 
 /** Where a turn's secrets folder is mounted, read-only, inside the sandbox. */
@@ -152,10 +166,15 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       },
     });
     const sessionId = result.iterations.at(-1)?.sessionId;
+    const commits = result.commits.map((commit) => commit.sha);
+    // A Run kept to some paths is judged on what its commits changed.
+    const changedFiles =
+      invocation.editablePaths === undefined ? undefined : commits.length === 0 ? [] : await (options.changedFiles ?? gitChangedFiles)(cwd, commits);
     return {
       branch: result.branch,
-      commits: result.commits.map((commit) => commit.sha),
+      commits,
       ...(sessionId !== undefined && { sessionId }),
+      ...(changedFiles !== undefined && { changedFiles }),
     };
   }
 }
