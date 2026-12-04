@@ -1,43 +1,13 @@
-:root {
-  --bg: #f7f7f5;
-  --surface: #ffffff;
-  --text: #1c1c1a;
-  --muted: #6b6b66;
-  --border: #e2e2dc;
-  --accent: #2f5bd3;
-  --danger: #b42318;
-  --success: #067647;
-  color-scheme: light dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #161615;
-    --surface: #1f1f1d;
-    --text: #ececea;
-    --muted: #9a9a94;
-    --border: #33332f;
-    --accent: #7c9cf5;
-    --danger: #f97066;
-    --success: #47cd89;
-  }
-}
-
-* {
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 15px/1.5 system-ui, -apple-system, sans-serif;
-}
-
+/*
+ * The pages' older rules, kept until each page moves to the design system
+ * (spec #48): they apply only inside an element with the `legacy-page` class,
+ * which the app shell puts around every page body. theme.css imports them into
+ * the base layer, under Tailwind's utilities. Colours come from its tokens.
+ */
+.legacy-page {
 main {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 24px 16px;
+  max-width: 1040px;
+  padding: 24px var(--spacing-gutter, 28px);
 }
 
 header {
@@ -53,7 +23,7 @@ h1 {
 }
 
 .status {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 
@@ -62,7 +32,7 @@ form {
   gap: 8px;
   padding: 16px;
   margin-bottom: 24px;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
 }
@@ -71,7 +41,7 @@ label {
   display: grid;
   gap: 4px;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 input,
@@ -84,7 +54,7 @@ button {
 input,
 textarea {
   padding: 8px;
-  background: var(--bg);
+  background: var(--background);
   border: 1px solid var(--border);
   border-radius: 6px;
 }
@@ -94,8 +64,8 @@ button {
   padding: 8px 14px;
   border: 0;
   border-radius: 6px;
-  background: var(--accent);
-  color: #fff;
+  background: var(--primary);
+  color: var(--primary-foreground);
   cursor: pointer;
 }
 
@@ -105,7 +75,7 @@ button:disabled {
 }
 
 [role="alert"] {
-  color: var(--danger);
+  color: var(--failed);
   margin: 0;
 }
 
@@ -119,7 +89,7 @@ button:disabled {
 
 .order {
   padding: 12px 16px;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
   display: grid;
@@ -130,16 +100,18 @@ button:disabled {
   display: flex;
   gap: 12px;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .phase {
   font-weight: 600;
-  color: var(--accent);
+  color: var(--primary);
 }
 
 a {
-  color: var(--accent);
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .order-detail h2 {
@@ -157,7 +129,7 @@ a {
 
 .message {
   padding: 12px 16px;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
   display: grid;
@@ -165,7 +137,7 @@ a {
 }
 
 .message-owner {
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--primary);
 }
 
 .message p {
@@ -175,7 +147,7 @@ a {
 .message-meta,
 .recommended {
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .questions {
@@ -196,18 +168,18 @@ a {
 
 button.secondary {
   background: transparent;
-  color: var(--text);
+  color: var(--foreground);
   border: 1px solid var(--border);
 }
 
 button.danger {
-  background: var(--danger);
+  background: var(--failed);
 }
 
 .spec {
   margin: 8px 0 0;
   padding: 12px;
-  background: var(--bg);
+  background: var(--background);
   border: 1px solid var(--border);
   border-radius: 6px;
   white-space: pre-wrap;
@@ -245,7 +217,7 @@ button.danger {
 
 .ticket {
   padding: 10px 12px;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-left: 3px solid var(--border);
   border-radius: 8px;
@@ -257,7 +229,7 @@ button.danger {
 .ticket-head {
   display: flex;
   justify-content: space-between;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .ticket-state {
@@ -278,32 +250,32 @@ button.danger {
   padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .ticket-blockers {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .ticket-ready {
-  border-left-color: var(--accent);
+  border-left-color: var(--primary);
 }
 
 .ticket-running {
-  border-left-color: var(--accent);
+  border-left-color: var(--primary);
 }
 
 .ticket-running .ticket-state,
 .ticket-ready .ticket-state {
-  color: var(--accent);
+  color: var(--primary);
 }
 
 .ticket-done {
-  border-left-color: var(--success);
+  border-left-color: var(--done);
 }
 
 .ticket-needsinfo {
-  border-left-color: var(--text);
+  border-left-color: var(--foreground);
   border-left-style: dashed;
 }
 
@@ -312,29 +284,29 @@ button.danger {
 }
 
 .ticket-done .ticket-state {
-  color: var(--success);
+  color: var(--done);
 }
 
 .ticket-failed,
 .ticket-stopped {
-  border-left-color: var(--danger);
+  border-left-color: var(--failed);
 }
 
 .ticket-failed .ticket-state,
 .ticket-stopped .ticket-state {
-  color: var(--danger);
+  color: var(--failed);
 }
 
 .on-hold {
   padding: 8px 12px;
-  border: 1px solid var(--danger);
+  border: 1px solid var(--failed);
   border-radius: 6px;
-  color: var(--danger);
+  color: var(--failed);
 }
 
 .hold-badge {
   font-weight: 600;
-  color: var(--danger);
+  color: var(--failed);
 }
 
 .cost-totals {
@@ -344,7 +316,7 @@ button.danger {
 table {
   border-collapse: collapse;
   width: 100%;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
   font-size: 13px;
@@ -358,7 +330,7 @@ td {
 }
 
 thead th {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-weight: 600;
 }
 
@@ -378,7 +350,7 @@ thead th {
 }
 
 .ticket-cost {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 form.inline-form {
@@ -414,12 +386,12 @@ legend {
 }
 
 .ticket-retrying {
-  border-left-color: var(--danger);
+  border-left-color: var(--failed);
   border-left-style: dashed;
 }
 
 .ticket-retry {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .run-group h3 {
@@ -439,7 +411,7 @@ legend {
 
 .run-group .run {
   padding: 8px 12px;
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
   border-left: 3px solid var(--border);
   border-radius: 8px;
@@ -463,31 +435,31 @@ legend {
 
 .run-running,
 .run-waitingonowner {
-  border-left-color: var(--accent);
+  border-left-color: var(--primary);
 }
 
 .run-finished {
-  border-left-color: var(--success);
+  border-left-color: var(--done);
 }
 
 .run-failed,
 .run-stopped {
-  border-left-color: var(--danger);
+  border-left-color: var(--failed);
 }
 
 .run-failure {
   margin: 0;
-  color: var(--danger);
+  color: var(--failed);
 }
 
 .run-interrupted,
 .run-sandboxfailed {
-  border-left-color: var(--muted);
+  border-left-color: var(--muted-foreground);
 }
 
 .run-interruption {
   margin: 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .finish-check p {
@@ -495,7 +467,7 @@ legend {
 }
 
 .finish-check-failed p {
-  color: var(--danger);
+  color: var(--failed);
 }
 
 .finish-check pre {
@@ -507,7 +479,7 @@ legend {
 
 .run-activity li {
   overflow-wrap: anywhere;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .ticket-commits h3 {
@@ -526,7 +498,7 @@ legend {
 }
 
 .commits code {
-  color: var(--muted);
+  color: var(--muted-foreground);
   margin-right: 4px;
 }
 
@@ -568,33 +540,33 @@ fieldset .days label {
 
 .holdout-results li {
   border: 1px solid var(--border);
-  border-left: 4px solid var(--success);
+  border-left: 4px solid var(--done);
   border-radius: 6px;
-  background: var(--surface);
+  background: var(--card);
   padding: 0.5rem 0.75rem;
 }
 
 .holdout-results li.holdout-fail {
-  border-left-color: var(--danger);
+  border-left-color: var(--failed);
 }
 
 .holdout-results p {
   margin: 0.25rem 0 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .message-urgent {
-  border-left: 3px solid var(--danger);
+  border-left: 3px solid var(--failed);
 }
 
 .holdout-boot {
-  border-left: 4px solid var(--success);
+  border-left: 4px solid var(--done);
   padding-left: 0.75rem;
   margin-bottom: 0.5rem;
 }
 
 .holdout-boot.holdout-fail {
-  border-left-color: var(--danger);
+  border-left-color: var(--failed);
 }
 
 .evidence-files {
@@ -629,5 +601,6 @@ fieldset .days label {
 
 .choice-text {
   margin: 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
+}
 }
