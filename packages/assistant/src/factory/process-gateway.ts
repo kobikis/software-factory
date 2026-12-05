@@ -41,7 +41,7 @@ export interface GatewayAccess {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** A fresh key for one gateway: what the Assistant carries in place of the tokens. */
+/** A fresh key for one gateway: what the Assistant carries in place of the tokens. Twin: the sandbox gateway's key in agent-runner-sandcastle's sandbox-network.ts. */
 export function newGatewayKey(): string {
   return `sf-gateway-${randomBytes(32).toString("base64url")}`;
 }

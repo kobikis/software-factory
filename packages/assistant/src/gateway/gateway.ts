@@ -61,7 +61,7 @@ const OLLAMA_CALLS = ["POST /api/chat", "POST /api/show", "GET /api/tags"];
 /** The largest request body the gateway forwards to Ollama. */
 const MAX_OLLAMA_BODY_BYTES = 8 * 1024 * 1024;
 
-/** Request headers that never cross to Anthropic: hop-by-hop ones, the caller's own credentials and cookies. */
+/** Request headers that never cross to Anthropic: hop-by-hop ones, the caller's own credentials and cookies. Twin: HOP_BY_HOP and CREDENTIAL_HEADERS in agent-runner-sandcastle's sandbox-gateway.ts (this process may import no package). */
 const DROPPED_REQUEST_HEADERS = new Set([
   "host",
   "connection",
@@ -129,7 +129,7 @@ class Refusal extends Error {
   }
 }
 
-/** The caller's key, from `authorization: Bearer …` or `x-api-key`, compared in constant time. */
+/** The caller's key, from `authorization: Bearer …` or `x-api-key`, compared in constant time. Twin: sameSecret in sandbox-gateway.ts. */
 function carriesKey(headers: IncomingHttpHeaders, key: string): boolean {
   const bearer = /^Bearer (.+)$/.exec(headers.authorization ?? "")?.[1];
   const apiKey = headers["x-api-key"];
@@ -337,6 +337,7 @@ async function upstreamFetch(url: string, init: { method: string; headers: Recor
   }
 }
 
+// Twin: readUpTo in agent-runner-sandcastle's sandbox-gateway.ts.
 function readBody(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];

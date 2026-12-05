@@ -89,6 +89,7 @@ export interface LockedSandboxNetwork {
 }
 
 export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): LockedSandboxNetwork {
+  // Twin: newGatewayKey in packages/assistant/src/factory/process-gateway.ts (no package both may import).
   const key = options.key ?? `sf-gateway-${randomBytes(32).toString("hex")}`;
   const docker = options.docker ?? realDocker;
   const startGateway = options.startGateway ?? startSandboxGateway;

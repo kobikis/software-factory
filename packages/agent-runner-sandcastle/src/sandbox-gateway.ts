@@ -199,6 +199,7 @@ export function allows(allow: readonly string[], host: string): boolean {
   return allow.some((entry) => (entry.startsWith("*.") ? name.endsWith(entry.slice(1)) : name === entry));
 }
 
+// Twin: DROPPED_REQUEST_HEADERS in packages/assistant/src/gateway/gateway.ts (no package both gateways may import).
 const HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -215,6 +216,7 @@ const HOP_BY_HOP = new Set([
 /** Headers that carry a credential: whatever a sandbox sends in them is dropped. */
 const CREDENTIAL_HEADERS = new Set(["authorization", "x-api-key", "cookie"]);
 
+// Twin: carriesKey in packages/assistant/src/gateway/gateway.ts.
 function sameSecret(given: string, expected: string): boolean {
   const a = Buffer.from(given);
   const b = Buffer.from(expected);
@@ -385,7 +387,7 @@ function answerHeaders(headers: IncomingHttpHeaders, from: string | undefined, t
   return kept;
 }
 
-/** The whole body, or undefined when it is longer than `limit` bytes. */
+/** The whole body, or undefined when it is longer than `limit` bytes. Twin: readBody in packages/assistant/src/gateway/gateway.ts. */
 function readUpTo(req: IncomingMessage, limit: number): Promise<Buffer | undefined> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
