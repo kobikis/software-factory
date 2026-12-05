@@ -128,6 +128,16 @@ describe("connection views", () => {
     expect(connectionSummary(canned)).toBe("The Assistant's model: Connected, canned answers (no model)");
   });
 
+  it("says where the Assistant runs: its Docker container, or a process on this Mac", () => {
+    const card = (isolation: "docker" | "process") => ({ name: "assistant-model", state: "connected", details: { runtime: "canned", isolation } }) as const;
+
+    expect(connectionDetailRows(card("docker")).slice(0, 2)).toEqual([
+      { label: "Runtime", value: "Canned answers (no model)" },
+      { label: "Runs in", value: "Its Docker container: it reaches nothing but its gateway on this Mac" },
+    ]);
+    expect(connectionDetailRows(card("process"))[1]).toEqual({ label: "Runs in", value: "A process on this Mac" });
+  });
+
   it("names the Assistant's Console API key, with its own check row", () => {
     expect(
       connectionDetailRows(

@@ -1,0 +1,16 @@
+# What the Assistant's image build may see (BuildKit reads this file for packages/assistant/Dockerfile).
+# Everything is out, then only these come back: the lockfile, the npm settings, each workspace's
+# package.json, and the Assistant's code, without the factory's side, the gateway or the tests.
+# No env file, no key, no Brain and no data folder can reach the build.
+*
+!package.json
+!package-lock.json
+!.npmrc
+!apps/*/package.json
+!packages/*/package.json
+!packages/assistant/src
+packages/assistant/src/factory
+packages/assistant/src/gateway
+packages/assistant/src/fake-*
+packages/assistant/src/**/*.test.ts
+packages/assistant/src/**/*.contract.test.ts

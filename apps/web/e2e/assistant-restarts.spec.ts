@@ -34,7 +34,7 @@ test("the owner checks a subscription token, switches the Assistant to Claude wi
   await page.goto("/settings/connections");
   const card = modelCard(page);
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
-  await expect(details(page)).toHaveText(["Canned answers (no model)", "None (canned answers need none)"]);
+  await expect(details(page)).toHaveText(["Canned answers (no model)", "A process on this Mac", "None (canned answers need none)"]);
   await expect(card).toContainText("costs a fraction of a cent");
   const checkResult = card.getByRole("status", { name: "Credential check" });
 
@@ -67,6 +67,7 @@ test("the owner checks a subscription token, switches the Assistant to Claude wi
   await expect(card.getByText("Connected", { exact: true })).toBeVisible();
   await expect(details(page)).toHaveText([
     "Claude on the Agent SDK",
+    "A process on this Mac",
     "Sonnet 5.5 · up to $1 a Task",
     "Its own Claude subscription token (personal use only)",
     /^Worked on \d+ \w+ at \d\d:\d\d$/,
@@ -103,7 +104,7 @@ test("the owner checks a subscription token, switches the Assistant to Claude wi
   await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
   await expectToast(page, "Saved. The Assistant restarted with canned answers.");
   await expect(details(page).first()).toHaveText("Canned answers (no model)");
-  await expect(details(page).nth(1)).toHaveText("Its own Claude subscription token (personal use only)");
+  await expect(details(page).nth(2)).toHaveText("Its own Claude subscription token (personal use only)");
 
   const request = `After the restart ${randomUUID()}`;
   await page.goto("/assistant");
@@ -117,7 +118,7 @@ test("the owner checks a subscription token, switches the Assistant to Claude wi
   await modelCard(page).getByRole("button", { name: "Remove token" }).click();
   await expectToast(page, "Removed the Assistant's credential. It restarted with canned answers.");
   await expect(modelCard(page).getByText("Not connected", { exact: true })).toBeVisible();
-  await expect(details(page)).toHaveText(["Canned answers (no model)", "None (canned answers need none)"]);
+  await expect(details(page)).toHaveText(["Canned answers (no model)", "A process on this Mac", "None (canned answers need none)"]);
 });
 
 test("on Claude with a Console API key, the owner picks the model and the Task budget; the Assistant restarts and runs with them, and only a change restarts it", async ({ page }) => {
@@ -171,7 +172,7 @@ test("on Claude with a Console API key, the owner picks the model and the Task b
   await budget.fill("2.50");
   await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
   await expectToast(page, "Saved. The Assistant restarted with Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task) and its own Anthropic API key.");
-  await expect(details(page)).toHaveText(["Claude on the Agent SDK", "Opus 5.5 · up to $2.50 a Task", "Its own Anthropic API key", /^Worked on \d+ \w+ at \d\d:\d\d$/]);
+  await expect(details(page)).toHaveText(["Claude on the Agent SDK", "A process on this Mac", "Opus 5.5 · up to $2.50 a Task", "Its own Anthropic API key", /^Worked on \d+ \w+ at \d\d:\d\d$/]);
   await expect(card.getByRole("radio", { name: /Opus 5.5/ })).toHaveAttribute("aria-checked", "true");
   await expect(budget).toHaveValue("2.5");
   // On the recommended credential there's no notice, and the key is never shown again.
@@ -191,7 +192,7 @@ test("on Claude with a Console API key, the owner picks the model and the Task b
   await card.getByRole("button", { name: "Remove API key" }).click();
   await expectToast(page, "Removed the Assistant's credential. It restarted with canned answers.");
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
-  await expect(details(page)).toHaveText(["Canned answers (no model)", "None (canned answers need none)"]);
+  await expect(details(page)).toHaveText(["Canned answers (no model)", "A process on this Mac", "None (canned answers need none)"]);
 });
 
 test("Claude without a token is refused, and nothing restarts", async ({ page }) => {
@@ -207,7 +208,7 @@ test("Claude without a token is refused, and nothing restarts", async ({ page })
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
 });
 
-// Last in this file: it leaves the local model's address and name saved, with the Assistant back on canned answers.
+// Next to last: it leaves the local model's address and name saved, with the Assistant back on canned answers (saved, so Connected).
 test("the owner switches the Assistant to a local model on Ollama and back; it restarts each time and answers locally, for $0", async ({ page }) => {
   // A fake Ollama in the test's own process, on loopback: no real model, and nothing reaches a real Ollama.
   const ollama = await startFakeOllama();
@@ -252,6 +253,7 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
     await expect(card.getByText("Connected", { exact: true })).toBeVisible();
     await expect(details(page)).toHaveText([
       "Local model on Ollama: what it reads goes to no model provider",
+      "A process on this Mac",
       "llama3.2:3b · up to 10 turns or 5 minutes a Task, free",
       ollama.url,
       "None (a local model needs none)",
@@ -283,4 +285,45 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
   } finally {
     await ollama.close();
   }
+});
+
+// Last in this file: it starts wherever the Assistant is, and leaves it as a process on this Mac.
+test("the owner runs the Assistant in its Docker container; with Docker not running it needs attention and answers nothing, until switched back", async ({ page }) => {
+  // The server's Docker is a fake that isn't running (FACTORY_FAKE_DOCKER=unreachable): no test runs the docker CLI.
+  const dockerDown = "Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop.";
+  await page.goto("/settings/connections");
+  const card = modelCard(page);
+  const runIn = card.getByRole("radiogroup", { name: "Run the Assistant in" });
+  await expect(runIn.getByRole("radio", { name: /A process on this Mac/ })).toHaveAttribute("aria-checked", "true");
+  await expect(runIn.getByRole("radio", { name: /Docker container \(recommended\)/ })).toBeVisible();
+
+  await runIn.getByRole("radio", { name: /Docker container/ }).click();
+  await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
+
+  // Saved, but nothing starts: never a process on the Mac instead.
+  await expectToast(page, "Couldn't save the Assistant's model");
+  await expect(card.getByText("Needs attention", { exact: true })).toBeVisible();
+  await expect(card).toContainText(dockerDown);
+  await expect(details(page).nth(1)).toHaveText("Its Docker container: it reaches nothing but its gateway on this Mac");
+  await expectAccessibleInBothThemes(page);
+
+  // A Task fails with the same plain reason.
+  const request = `In the container ${randomUUID()}`;
+  await page.goto("/assistant");
+  await page.getByLabel("Ask the Assistant").fill(request);
+  await page.getByRole("button", { name: "Ask" }).click();
+  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request })).toContainText(dockerDown);
+
+  // Back to a process on this Mac: the Assistant restarts and answers again.
+  await page.goto("/settings/connections");
+  await modelCard(page).getByRole("radiogroup", { name: "Run the Assistant in" }).getByRole("radio", { name: /A process on this Mac/ }).click();
+  await modelCard(page).getByRole("button", { name: "Save and restart the Assistant" }).click();
+  await expectToast(page, "Saved. The Assistant restarted with canned answers, as a process on this Mac.");
+  await expect(modelCard(page).getByText("Needs attention", { exact: true })).toHaveCount(0);
+  await expect(details(page).nth(1)).toHaveText("A process on this Mac");
+  const after = `Back on the Mac ${randomUUID()}`;
+  await page.goto("/assistant");
+  await page.getByLabel("Ask the Assistant").fill(after);
+  await page.getByRole("button", { name: "Ask" }).click();
+  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: after })).toContainText(`Canned research on "${after}"`);
 });

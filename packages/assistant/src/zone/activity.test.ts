@@ -12,7 +12,7 @@ import { InMemoryConnectors, NO_CONNECTORS, type Connectors } from "./connectors
 import { InMemoryAssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { assistantTools, type AssistantToolbox } from "./tools.ts";
-import type { WebPage } from "./web-fetch.ts";
+import type { WebPage } from "../web-fetch.ts";
 
 const NOW = new Date("2026-12-04T10:00:00.000Z");
 

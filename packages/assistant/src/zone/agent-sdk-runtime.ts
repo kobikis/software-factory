@@ -16,7 +16,7 @@ import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { claudeConfigDir, type AssistantRuntime, type Lookups } from "./runtime.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
 
-export { isPublicWebUrl } from "./web-fetch.ts";
+export { isPublicWebUrl } from "../web-fetch.ts";
 
 /**
  * The Assistant's only built-in tool: web search. It reads pages with its own

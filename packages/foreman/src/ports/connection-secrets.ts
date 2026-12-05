@@ -35,6 +35,8 @@ export const CONNECTION_SECRET_NAMES = [
   // Not secret, but kept beside its runtime: the Assistant's Claude model id and its Task budget in dollars.
   "assistant-model-id",
   "assistant-task-budget",
+  // Not secret, but kept beside its runtime: where the Assistant runs (docker or process).
+  "assistant-isolation",
   // Not secret, but kept beside its runtime: on a local model, Ollama's loopback address and the model's name.
   "assistant-ollama-url",
   "assistant-ollama-model",

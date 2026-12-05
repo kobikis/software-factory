@@ -78,6 +78,15 @@ image: ## Build the sandbox Docker image for real agent Runs
 	  --build-arg AGENT_UID=$$(id -u) --build-arg AGENT_GID=$$(id -g) \
 	  -f $(SANDBOX_DOCKERFILE) $(dir $(SANDBOX_DOCKERFILE))
 
+# The Assistant's locked-down container (Settings → Connections → the Assistant's model → Run the Assistant in).
+# Built from the repo root, which it needs for the lockfile; packages/assistant/Dockerfile.dockerignore keeps the
+# rest of the repo out. The factory runs it under this name only.
+ASSISTANT_IMAGE := software-factory-assistant
+.PHONY: assistant-image
+assistant-image: ## Build the Assistant's container image, for Run the Assistant in → Docker container
+	@docker info >/dev/null 2>&1 || { echo "Docker isn't running: start Docker Desktop first"; exit 1; }
+	DOCKER_BUILDKIT=1 docker build -t $(ASSISTANT_IMAGE) -f packages/assistant/Dockerfile .
+
 ##@ Run
 
 .PHONY: dev

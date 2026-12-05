@@ -4,15 +4,18 @@ import {
   assistantModelWords,
   CONNECTION_NAMES,
   CONNECTION_TITLES,
+  DEFAULT_ASSISTANT_ISOLATION,
   DEFAULT_ASSISTANT_MODEL,
   DEFAULT_OLLAMA_URL,
   ollamaAddressProblem,
   ollamaModelProblem,
+  isAssistantIsolation,
   isAssistantModelId,
   isSlackUserId,
   listed,
   parseTaskBudget,
   TASK_BUDGET_USD,
+  type AssistantIsolationChoice,
   type AssistantModelId,
   type AssistantSettingVariable,
   type AssistantConnectorState,
@@ -88,6 +91,7 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
 export const ASSISTANT_SETTINGS: Readonly<Record<AssistantSettingVariable, ConnectionSecretName>> = {
   ASSISTANT_MODEL: "assistant-model-id",
   ASSISTANT_TASK_BUDGET_USD: "assistant-task-budget",
+  ASSISTANT_ISOLATION: "assistant-isolation",
 };
 
 /** Where one of the Assistant's settings comes from, and its value as it was set (which may be wrong, from the env file). */
@@ -290,6 +294,12 @@ export function assistantSettingValues(settings: ResolvedAssistantSettings): { m
     model: isAssistantModelId(model) ? model : DEFAULT_ASSISTANT_MODEL,
     taskBudgetUsd: budget?.ok ? budget.usd : TASK_BUDGET_USD.default,
   };
+}
+
+/** Where the Assistant runs, as the settings say: a process on this Mac unless its Docker container is chosen. */
+export function assistantIsolationValue(settings: ResolvedAssistantSettings): AssistantIsolationChoice {
+  const value = settings.ASSISTANT_ISOLATION.value?.trim();
+  return isAssistantIsolation(value) ? value : DEFAULT_ASSISTANT_ISOLATION;
 }
 
 /** The env as what the factory runs uses it: the env file's values, with each connection's Keychain values filled in. */
@@ -530,12 +540,25 @@ export interface AssistantModelFacts {
   readonly running?: AssistantRunning | undefined;
   /** Its Claude model and Task budget as set; without them the card leaves them out. */
   readonly settings?: ResolvedAssistantSettings | undefined;
+  /** Where the Assistant last started (or tried to), and in its container why it couldn't, as ProcessAssistant says. */
+  readonly isolation?: { readonly mode: AssistantIsolationChoice; readonly problem?: string } | undefined;
 }
+
+/** The settings shown with Claude's model: the model and the budget. */
+const CLAUDE_SETTINGS = ["ASSISTANT_MODEL", "ASSISTANT_TASK_BUDGET_USD"] as const;
 
 const ENV_SETTING_PROBLEMS: Readonly<Record<AssistantSettingVariable, string>> = {
   ASSISTANT_MODEL: `The env file's ASSISTANT_MODEL isn't a model the Assistant knows, so it runs on ${assistantModelLabel(DEFAULT_ASSISTANT_MODEL)}.`,
   ASSISTANT_TASK_BUDGET_USD: `The env file's ASSISTANT_TASK_BUDGET_USD isn't dollars and cents from $${TASK_BUDGET_USD.min} to $${TASK_BUDGET_USD.max}, so each Task stops at $${TASK_BUDGET_USD.default}.`,
+  ASSISTANT_ISOLATION: "The env file's ASSISTANT_ISOLATION isn't docker or process, so the Assistant runs as a process on this Mac.",
 };
+
+/** Whether the env file's value of `variable` is one the Assistant takes. */
+function takenFromEnv(variable: AssistantSettingVariable, value: string | undefined): boolean {
+  if (variable === "ASSISTANT_MODEL") return isAssistantModelId(value);
+  if (variable === "ASSISTANT_ISOLATION") return isAssistantIsolation(value?.trim());
+  return parseTaskBudget(value).ok;
+}
 
 /**
  * The Assistant's model's state: the runtime the running Assistant says it
@@ -544,7 +567,7 @@ const ENV_SETTING_PROBLEMS: Readonly<Record<AssistantSettingVariable, string>> =
  * check of the one in use. If the Assistant runs something other than what is saved, it needs
  * attention.
  */
-export function assistantModelState(connection: ResolvedConnection, { check, running, settings }: AssistantModelFacts = {}): ConnectionReport {
+export function assistantModelState(connection: ResolvedConnection, { check, running, settings, isolation }: AssistantModelFacts = {}): ConnectionReport {
   const { ASSISTANT_RUNTIME: runtimeValue, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: token, ASSISTANT_ANTHROPIC_API_KEY: apiKey } = connection.values;
   const saved = assistantRuntimeOf(runtimeValue);
   const runtime = running?.runtime ?? saved;
@@ -567,9 +590,13 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
   const inUse = set === undefined ? undefined : { model: running?.model ?? set.model, taskBudgetUsd: running?.taskBudgetUsd ?? set.taskBudgetUsd };
   const settingsFromEnv = ASSISTANT_SETTING_VARIABLES.filter((variable) => settings?.[variable].source === "env");
   // On canned answers they matter only once something sets them.
-  const showSettings = inUse !== undefined && (runtime === "agent-sdk" || ASSISTANT_SETTING_VARIABLES.some((variable) => settings?.[variable].source !== "default"));
+  const showSettings = inUse !== undefined && (runtime === "agent-sdk" || CLAUDE_SETTINGS.some((variable) => settings?.[variable].source !== "default"));
+  // Where it runs: where it last started (or tried to), else where it is set to.
+  const setIsolation = settings === undefined ? undefined : assistantIsolationValue(settings);
+  const runsIn = isolation?.mode ?? setIsolation;
   const details: AssistantModelConnectionDetails = {
     runtime,
+    ...(runsIn !== undefined && { isolation: runsIn }),
     ...(credentials !== undefined && { credentials }),
     ...(checked !== undefined && { tokenCheckedAt: checked.at, tokenWorks: checked.works }),
     ...(showSettings && inUse),
@@ -579,13 +606,20 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
   const fix = connection.source === "env" || settingsFromEnv.length > 0 ? "Restart the factory." : "Save again to restart it.";
   const wrongInEnv = ASSISTANT_SETTING_VARIABLES.filter((variable) => {
     const setting = settings?.[variable];
-    if (setting?.source !== "env") return false;
-    return variable === "ASSISTANT_MODEL" ? !isAssistantModelId(setting.value) : !parseTaskBudget(setting.value).ok;
+    return setting?.source === "env" && !takenFromEnv(variable, setting.value);
   });
+  // The container is the point of choosing it: when it can't start, nothing runs instead, and the card says what's missing.
+  const isolationProblem = isolation?.mode === "docker" ? isolation.problem : undefined;
   const modelDiffers =
     runtime === "agent-sdk" && saved === "agent-sdk" && set !== undefined && inUse !== undefined && (inUse.model !== set.model || inUse.taskBudgetUsd !== set.taskBudgetUsd);
   const problem =
-    runtime !== saved
+    isolationProblem !== undefined
+      ? isolationProblem
+      : isolation !== undefined && setIsolation !== undefined && isolation.mode !== setIsolation
+        ? `The Assistant is running ${ISOLATION_WORDS[isolation.mode]}, not ${ISOLATION_WORDS[setIsolation]} as set. ${fix}`
+        : wrongInEnv.includes("ASSISTANT_ISOLATION")
+          ? ENV_SETTING_PROBLEMS.ASSISTANT_ISOLATION
+          : runtime !== saved
       ? `The Assistant is running ${RUNTIME_WORDS[runtime]}, not ${RUNTIME_WORDS[saved]} as set. ${fix}`
       : runtime === "ollama"
         ? localModelProblem(local, running?.localModel, fix)
@@ -600,7 +634,9 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
             : runtime === "agent-sdk" && wrongInEnv.length > 0
               ? wrongInEnv.map((variable) => ENV_SETTING_PROBLEMS[variable]).join(" ")
               : undefined;
-  const state = common("assistant-model", connection, details, problem);
+  const base = common("assistant-model", connection, details, problem);
+  // A container that can't start needs the owner, wherever the card's values come from: nothing answers until it's fixed.
+  const state = isolationProblem !== undefined ? { ...base, state: "needs-attention" as const, details, problem: isolationProblem } : base;
   return {
     name: "assistant-model",
     ...state,
@@ -610,6 +646,9 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
     ...(state.state === "not-connected" && { details }),
   };
 }
+
+/** Where the Assistant runs, in words. */
+const ISOLATION_WORDS: Readonly<Record<AssistantIsolationChoice, string>> = { docker: "in its Docker container", process: "as a process on this Mac" };
 
 /** What's wrong with a local model as set, if anything: an address off this machine, no model or a cloud one, or another model running. */
 function localModelProblem(local: { address: string; model?: string }, running: string | undefined, fix: string): string | undefined {

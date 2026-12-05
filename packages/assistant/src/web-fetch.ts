@@ -4,10 +4,14 @@
  * reaches this machine. This one resolves the name first, refuses it if any
  * of its addresses is not on the public web, connects to the address it
  * checked (so a second lookup can't swap it), and checks every redirect again.
- * The network itself is the `WebTransport` main.ts gives it.
+ * It runs in the Assistant gateway, behind its credential-free `/web` route
+ * (ADR-0004, amendment: the Assistant's container), so every page read
+ * leaves through one audited place; the network itself is the
+ * `WebTransport` the gateway gives it. This file imports nothing, so the
+ * gateway and the Assistant (which takes its `WebPage`) can share it.
  */
 
-/** How the Assistant's process reaches the web. */
+/** How the gateway reaches the web. */
 export interface WebTransport {
   /** Every address the name resolves to. */
   resolve(hostname: string): Promise<readonly string[]>;
@@ -66,8 +70,11 @@ export async function fetchPublicPage(raw: string, options: FetchPublicPageOptio
   throw new Error(`The Assistant gave up on ${raw}: too many redirects.`);
 }
 
+/** A page refused because it isn't http or https on the public web, by its name or an address it resolves to. */
+export class NotOnPublicWeb extends Error {}
+
 function refused(url: string): Error {
-  return new Error(`The Assistant may only fetch pages on the public web; ${url} is not on the public web.`);
+  return new NotOnPublicWeb(`The Assistant may only fetch pages on the public web; ${url} is not on the public web.`);
 }
 
 /** HTML without its scripts, styles and tags. */

@@ -13,7 +13,10 @@
  * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL;
  * - on a local model, Ollama's chat, model details and model list, on this
  *   machine's loopback only, and never for one of Ollama's cloud models
- *   (by its name, or a `remote_host` in Ollama's details of it).
+ *   (by its name, or a `remote_host` in Ollama's details of it);
+ * - public web pages for the Assistant's `web_fetch` (`/web`), with no
+ *   credential at all, each address checked after DNS (web-fetch.ts), so
+ *   every page the Assistant reads leaves through this one audited place.
  * Everything else is refused: writes, other Google APIs, other hosts and
  * paths, and callers without the key. It never follows a redirect, so a
  * credential can't be carried to another host.
@@ -34,6 +37,7 @@ import {
   GATEWAY_GOOGLE_PATH,
   GATEWAY_OLLAMA_PATH,
   GATEWAY_REFUSAL_HEADER,
+  GATEWAY_WEB_PATH,
   checkGitHubWrite,
   githubOAuthScopes,
   githubRequestHeaders,
@@ -47,7 +51,9 @@ import {
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
+import { fetchPublicPage, isPublicWebUrl, NotOnPublicWeb, type WebPage, type WebTransport } from "../web-fetch.ts";
 import { githubNotificationsPath, githubReadAllowed } from "./github-allow-list.ts";
+import { pinnedWebTransport } from "./web-transport.ts";
 
 /** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
 interface Upstreams {
@@ -136,7 +142,18 @@ export interface GatewayOptions {
   /** One line per refusal (method, path and why) and per GitHub read forwarded (method and path): never a query, a body or a credential. */
   readonly log?: (line: string) => void;
   readonly now?: () => number;
+  /** How `/web` reaches the web: resolving names and GETs pinned to a checked address. Tests stand in a fake resolver and pages. */
+  readonly web?: WebTransport;
+  /** The most of a page `/web` reads (1 MB by default). */
+  readonly webMaxBytes?: number;
+  /** How long `/web` may take over one page, redirects and all (30 seconds by default). */
+  readonly webTimeoutMs?: number;
 }
+
+/** How long the gateway gives one web page, redirects and all, by default. */
+const WEB_TIMEOUT_MS = 30_000;
+/** The most of a web page the gateway reads, by default. */
+const WEB_MAX_BYTES = 1_000_000;
 
 export interface RunningGateway {
   /** The loopback port it listens on. */
@@ -355,15 +372,48 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     }
   }
 
+  /**
+   * One public web page for the Assistant's `web_fetch`: http or https only,
+   * every address on the public web after DNS (and again after each
+   * redirect), at most `webMaxBytes` of it, within `webTimeoutMs`. Nothing of
+   * the request is passed on, and only the page's host is logged.
+   */
+  async function readWebPage(request: IncomingMessage, query: string): Promise<WebPage> {
+    if (request.method !== "GET") throw new Refusal(405, "refused-write", "The Assistant gateway only reads web pages: it takes GETs and nothing else.");
+    const url = new URLSearchParams(query.slice(1)).get("url") ?? "";
+    const notPublic = (message: string) => new Refusal(403, "not-public", message);
+    if (!isPublicWebUrl(url)) throw notPublic(`The Assistant may only fetch pages on the public web; ${url.slice(0, 200) || "no page"} is not on the public web.`);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Refusal(504, "upstream-failed", `The page at ${new URL(url).host} took too long, so the Assistant gateway gave up on it.`)), options.webTimeoutMs ?? WEB_TIMEOUT_MS);
+    });
+    try {
+      const page = await Promise.race([fetchPublicPage(url, { transport: options.web ?? pinnedWebTransport, maxBytes: options.webMaxBytes ?? WEB_MAX_BYTES }), tooLong]);
+      log(`The Assistant gateway read a web page on ${new URL(url).hostname}`);
+      return page;
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      if (error instanceof NotOnPublicWeb) throw notPublic(error.message);
+      throw new Refusal(502, "upstream-failed", `The Assistant gateway couldn't read the page at ${new URL(url).host}.`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const { path, query } = plainPath(request.url);
     if (!carriesKey(request.headers, config.key)) throw new Refusal(401, "unauthorized", "The Assistant gateway answers only the Assistant.");
+    if (path === GATEWAY_WEB_PATH) {
+      const page = await readWebPage(request, query);
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(page));
+      return;
+    }
     let upstream: Response;
     if (path.startsWith(`${GATEWAY_GOOGLE_PATH}/`)) upstream = await forwardGoogle(request, path.slice(GATEWAY_GOOGLE_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_GITHUB_PATH}/`)) upstream = await forwardGitHub(request, path.slice(GATEWAY_GITHUB_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
-    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API and the local model.");
+    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API, the local model and public web pages.");
     const headers: Record<string, string> = {};
     upstream.headers.forEach((value, name) => {
       if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;

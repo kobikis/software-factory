@@ -1,11 +1,13 @@
 "use client";
 
-import type { AssistantModelId, AssistantRuntime, AssistantSettingVariable, ConnectionView } from "@software-factory/foreman";
+import type { AssistantIsolationChoice, AssistantModelId, AssistantRuntime, AssistantSettingVariable, ConnectionView } from "@software-factory/foreman";
 import {
   ANTHROPIC_LEGAL_URL,
+  ASSISTANT_ISOLATION_LABELS,
   ASSISTANT_MODELS,
   assistantCredentialNotice,
   CLAUDE_CONSOLE_KEYS_URL,
+  DEFAULT_ASSISTANT_ISOLATION,
   DEFAULT_ASSISTANT_MODEL,
   DEFAULT_OLLAMA_URL,
   LOCAL_TASK_LIMITS,
@@ -30,6 +32,12 @@ const RUNTIMES: readonly { readonly value: AssistantRuntime; readonly label: str
   { value: "canned", label: "Canned", hint: "Made-up answers, no cost" },
   { value: "agent-sdk", label: "Claude", hint: "The Agent SDK, with its own API key" },
   { value: "ollama", label: "Local (Ollama)", hint: "On this machine: private and free" },
+];
+
+/** Where the Assistant runs: its locked-down Docker container, recommended, first. */
+const ISOLATIONS: readonly { readonly value: AssistantIsolationChoice; readonly label: string; readonly hint: string }[] = [
+  { value: "docker", label: ASSISTANT_ISOLATION_LABELS.docker, hint: "Reaches nothing but its gateway" },
+  { value: "process", label: ASSISTANT_ISOLATION_LABELS.process, hint: "Runs as you, without Docker" },
 ];
 
 const SELECT_CLASSES =
@@ -68,6 +76,8 @@ function checkOutcomeWords(outcome: "works" | "refused" | "error", kind: Credent
  * subscription token is in use, a note says an API key is recommended. On a local model: Ollama's address and the model, picked from what
  * Check Ollama lists. Saving restarts the Assistant if anything changed. A
  * model or budget the env file sets is read-only and names its variable.
+ * "Run the Assistant in" picks its Docker container (recommended) or a
+ * process on this Mac, read-only when ASSISTANT_ISOLATION sets it.
  */
 export function AssistantModelControls({ connection }: { connection: AssistantModelView }) {
   const current = connection.details.runtime ?? "canned";
@@ -76,6 +86,9 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
   const fromEnv = new Set<AssistantSettingVariable>(connection.details.settingsFromEnv ?? []);
   const modelLocked = fromEnv.has("ASSISTANT_MODEL");
   const budgetLocked = fromEnv.has("ASSISTANT_TASK_BUDGET_USD");
+  const isolationLocked = fromEnv.has("ASSISTANT_ISOLATION");
+  const currentIsolation = connection.details.isolation ?? DEFAULT_ASSISTANT_ISOLATION;
+  const [isolation, setIsolation] = useState<AssistantIsolationChoice>(currentIsolation);
   const [runtime, setRuntime] = useState<AssistantRuntime>(current);
   const [model, setModel] = useState<AssistantModelId>(currentModel);
   const [budget, setBudget] = useState(currentBudget);
@@ -100,6 +113,7 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
   // Follows the server once it reports a change, e.g. after a save.
   useEffect(() => setRuntime(current), [current]);
   useEffect(() => setModel(currentModel), [currentModel]);
+  useEffect(() => setIsolation(currentIsolation), [currentIsolation]);
   useEffect(() => setOllamaUrl(currentAddress), [currentAddress]);
   useEffect(() => setOllamaModel(currentLocalModel), [currentLocalModel]);
   useEffect(() => {
@@ -132,6 +146,7 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
       ...(taskBudgetUsd !== undefined && { taskBudgetUsd }),
       ...(local && { ollamaUrl: ollamaUrl.trim() }),
       ...(local && ollamaModel !== "" && { ollamaModel }),
+      ...(!isolationLocked && { isolation }),
     });
     setBusy(undefined);
     if (reply.ok) {
@@ -186,6 +201,16 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
         <Label id={`${id}-runtime`}>Runtime</Label>
         <SegmentedControl labelledBy={`${id}-runtime`} choices={RUNTIMES} value={runtime} onChange={setRuntime} />
       </div>
+
+      <LockableField locked={isolationLocked} variable="ASSISTANT_ISOLATION" noteId={`${id}-isolation-env`}>
+        <Label id={`${id}-isolation`}>Run the Assistant in</Label>
+        <SegmentedControl labelledBy={`${id}-isolation`} choices={ISOLATIONS} value={isolation} onChange={setIsolation} />
+        <Hint id={`${id}-isolation-help`}>
+          In its Docker container it can&apos;t read your files or reach the internet except through its gateway on this Mac, which holds every
+          token. Build its image once with <code className="font-mono">make assistant-image</code>; while Docker isn&apos;t running, the Assistant
+          doesn&apos;t answer, and never runs as a process instead. Saving restarts it.
+        </Hint>
+      </LockableField>
 
       {runtime === "agent-sdk" && (
         <>

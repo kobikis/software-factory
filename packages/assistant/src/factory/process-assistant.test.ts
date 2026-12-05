@@ -5,8 +5,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
+import { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant, type ProcessAssistantOptions } from "./process-assistant.ts";
 import { gatewayConfigFromEnv } from "./process-gateway.ts";
+import { inMode, MODES, type Mode } from "./test-modes.ts";
 
 const started: ProcessAssistant[] = [];
 afterEach(() => {
@@ -17,10 +18,16 @@ function tempDir(): string {
   return realpathSync(mkdtempSync(join(tmpdir(), "sf-assistant-process-")));
 }
 
-function assistant(env: Record<string, string> = {}) {
-  const dataDir = join(tempDir(), "assistant");
-  const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "", ...env } });
+/** A ProcessAssistant that runs in `mode`: a process on the Mac, or its container behind the fake container runner. */
+function make(mode: Mode, options: ProcessAssistantOptions): ProcessAssistant {
+  const instance = new ProcessAssistant(inMode(mode, options));
   started.push(instance);
+  return instance;
+}
+
+function assistant(env: Record<string, string> = {}, mode: Mode = "process") {
+  const dataDir = join(tempDir(), "assistant");
+  const instance = make(mode, { dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "", ...env } });
   return { instance, dataDir };
 }
 
@@ -29,9 +36,9 @@ function collect() {
   return { reports, onReport: async (report: AssistantReport) => void reports.push(report) };
 }
 
-describe("the Assistant's process", () => {
+describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
   it("does a research Task in a process of its own, working in its own folder", async () => {
-    const { instance, dataDir } = assistant();
+    const { instance, dataDir } = assistant({}, mode);
     const { reports, onReport } = collect();
 
     await instance.startTask({ taskId: "t1", text: "TOML parsers for Node" }, onReport);
@@ -47,8 +54,7 @@ describe("the Assistant's process", () => {
   it("reads the factory's env when its process starts, so values connected since the factory started reach it", async () => {
     const dataDir = join(tempDir(), "assistant");
     let env: Record<string, string> = { PATH: process.env.PATH ?? "" };
-    const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: () => env });
-    started.push(instance);
+    const instance = make(mode, { dataDir, forbiddenDirs: [], env: () => env });
     env = { ...env, ASSISTANT_CONNECTORS: "demo" };
     const reports: AssistantHeartbeatReport[] = [];
 
@@ -63,7 +69,7 @@ describe("the Assistant's process", () => {
   });
 
   it("keeps its memory in its own data folder", async () => {
-    const { instance, dataDir } = assistant();
+    const { instance, dataDir } = assistant({}, mode);
     const { reports, onReport } = collect();
 
     await instance.startTask({ taskId: "t1", text: "remember me" }, onReport);
@@ -73,7 +79,7 @@ describe("the Assistant's process", () => {
   });
 
   it("checks in on a heartbeat with its own connectors, and remembers it privately", async () => {
-    const { instance, dataDir } = assistant();
+    const { instance, dataDir } = assistant({}, mode);
     const reports: AssistantHeartbeatReport[] = [];
 
     await instance.heartbeat(
@@ -106,11 +112,11 @@ describe("the Assistant's process", () => {
 
   describe("says what its process runs, as the process itself chose it", () => {
     it("canned, without ASSISTANT_RUNTIME: no model", async () => {
-      expect(await assistant({ ASSISTANT_MODEL: "claude-opus-5-5" }).instance.running()).toEqual({ runtime: "canned" });
+      expect(await assistant({ ASSISTANT_MODEL: "claude-opus-5-5" }, mode).instance.running()).toEqual({ runtime: "canned" });
     });
 
     it("Claude on the Agent SDK, with ASSISTANT_RUNTIME=agent-sdk, on Sonnet 5.5 with a $1 budget by default", async () => {
-      expect(await assistant({ ASSISTANT_RUNTIME: "agent-sdk" }).instance.running()).toEqual({
+      expect(await assistant({ ASSISTANT_RUNTIME: "agent-sdk" }, mode).instance.running()).toEqual({
         runtime: "agent-sdk",
         model: "claude-sonnet-5-5",
         taskBudgetUsd: 1,
@@ -119,27 +125,27 @@ describe("the Assistant's process", () => {
 
     it("on the model and budget its env names", async () => {
       const env = { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" };
-      expect(await assistant(env).instance.running()).toEqual({ runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5 });
+      expect(await assistant(env, mode).instance.running()).toEqual({ runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5 });
     });
 
     it("on the default model and budget when its env names an unknown model or a budget out of range", async () => {
       const env = { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_MODEL: "claude-unknown-1", ASSISTANT_TASK_BUDGET_USD: "100" };
-      expect(await assistant(env).instance.running()).toEqual({ runtime: "agent-sdk", model: "claude-sonnet-5-5", taskBudgetUsd: 1 });
+      expect(await assistant(env, mode).instance.running()).toEqual({ runtime: "agent-sdk", model: "claude-sonnet-5-5", taskBudgetUsd: 1 });
     });
   });
 
   describe("says whether it reads the owner's Gmail, Calendar and Drive", () => {
     it("not connected, without Google credentials", async () => {
-      expect(await assistant().instance.connectors()).toBe("not-connected");
+      expect(await assistant({}, mode).instance.connectors()).toBe("not-connected");
     });
 
     it("demo, with made-up demo data", async () => {
-      expect(await assistant({ ASSISTANT_CONNECTORS: "demo" }).instance.connectors()).toBe("demo");
+      expect(await assistant({ ASSISTANT_CONNECTORS: "demo" }, mode).instance.connectors()).toBe("demo");
     });
 
     it("connected, with its own Google credentials, and never hands the factory a credential", async () => {
       const secrets = { ASSISTANT_GOOGLE_CLIENT_ID: "client-id-x1", ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret-x2", ASSISTANT_GOOGLE_REFRESH_TOKEN: "refresh-token-x3" };
-      const { instance } = assistant(secrets);
+      const { instance } = assistant(secrets, mode);
 
       const state = await instance.connectors();
 
@@ -158,7 +164,7 @@ describe("the Assistant's process", () => {
       await new Promise<void>((done) => google.listen(0, "127.0.0.1", done));
       const { port } = google.address() as AddressInfo;
       const secrets = { ASSISTANT_GOOGLE_CLIENT_ID: "client-id-y1", ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret-y2", ASSISTANT_GOOGLE_REFRESH_TOKEN: "refresh-token-y3" };
-      const { instance } = assistant({ ...secrets, ASSISTANT_GOOGLE_API_BASE: `http://127.0.0.1:${port}/google` });
+      const { instance } = assistant({ ...secrets, ASSISTANT_GOOGLE_API_BASE: `http://127.0.0.1:${port}/google` }, mode);
       const heard: string[] = [];
       instance.onConnectorsChanged((state) => heard.push(state));
 
@@ -178,8 +184,8 @@ describe("the Assistant's process", () => {
 
   describe("says whether it reads the owner's GitHub, and its notifications", () => {
     it("not connected, without a GitHub token; demo, with demo connectors", async () => {
-      expect(await assistant().instance.github()).toEqual({ github: "not-connected", notifications: "not-connected" });
-      expect(await assistant({ ASSISTANT_CONNECTORS: "demo" }).instance.github()).toEqual({ github: "demo", notifications: "demo" });
+      expect(await assistant({}, mode).instance.github()).toEqual({ github: "not-connected", notifications: "not-connected" });
+      expect(await assistant({ ASSISTANT_CONNECTORS: "demo" }, mode).instance.github()).toEqual({ github: "demo", notifications: "demo" });
     });
 
     it("refused, once GitHub refuses a token while it looks something up: it says so by itself, for each token, in one word", async () => {
@@ -191,7 +197,7 @@ describe("the Assistant's process", () => {
       await new Promise<void>((done) => github.listen(0, "127.0.0.1", done));
       const { port } = github.address() as AddressInfo;
       const tokens = { ASSISTANT_GITHUB_TOKEN: ["github_pat_", "revokedToken0123456789"].join(""), ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: ["ghp_", "revokedNotifications0123"].join("") };
-      const { instance } = assistant({ ...tokens, ASSISTANT_GITHUB_API_BASE: `http://127.0.0.1:${port}` });
+      const { instance } = assistant({ ...tokens, ASSISTANT_GITHUB_API_BASE: `http://127.0.0.1:${port}` }, mode);
       const heard: unknown[] = [];
       instance.onGitHubChanged((state) => heard.push(state));
       const { reports, onReport } = collect();
@@ -212,17 +218,17 @@ describe("the Assistant's process", () => {
   });
 
   it("counts unread mail for a schedule's skip check in its process", async () => {
-    const { instance } = assistant({ ASSISTANT_CONNECTORS: "demo" });
+    const { instance } = assistant({ ASSISTANT_CONNECTORS: "demo" }, mode);
     expect(await instance.countUnreadMail({ from: "ops@example.com" })).toBe(1);
     expect(await instance.countUnreadMail({ matching: "nothing like this" })).toBe(0);
   });
 
   it("says why it couldn't count unread mail", async () => {
-    await expect(assistant().instance.countUnreadMail({ from: "ops@example.com" })).rejects.toThrow("Gmail isn't connected");
+    await expect(assistant({}, mode).instance.countUnreadMail({ from: "ops@example.com" })).rejects.toThrow("Gmail isn't connected");
   });
 
   it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {
-    const { instance } = assistant({ ASSISTANT_CANNED_DELAY_MS: "10000" });
+    const { instance } = assistant({ ASSISTANT_CANNED_DELAY_MS: "10000" }, mode);
     const first = collect();
     await instance.startTask({ taskId: "t1", text: "slow" }, first.onReport);
 
@@ -239,8 +245,7 @@ describe("the Assistant's process", () => {
   it("restarts with the env as it is now, failing the Tasks in flight as a restart does, and keeps the new process's Tasks", async () => {
     const dataDir = join(tempDir(), "assistant");
     let env: Record<string, string> = { PATH: process.env.PATH ?? "", ASSISTANT_CANNED_DELAY_MS: "10000" };
-    const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: () => env });
-    started.push(instance);
+    const instance = make(mode, { dataDir, forbiddenDirs: [], env: () => env });
     const first = collect();
     await instance.startTask({ taskId: "t1", text: "slow" }, first.onReport);
     const before = instance.processInfo()!.pid;
@@ -259,12 +264,15 @@ describe("the Assistant's process", () => {
   });
 
   it("doesn't start a process on restart when none was running: the next Task starts it with the new env", async () => {
-    const { instance } = assistant();
+    const { instance } = assistant({}, mode);
 
     await instance.restart();
 
     expect(instance.processInfo()).toBeUndefined();
   });
+});
+
+describe("the Assistant's process env and gateway config", () => {
 
   it("gets its own settings and the gateway's address and key, but none of its tokens, and nothing of the factory's", () => {
     const env = assistantProcessEnv(

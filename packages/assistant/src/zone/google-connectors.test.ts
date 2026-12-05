@@ -264,8 +264,22 @@ describe("the gateway the connectors talk to", () => {
     expect(gatewayEndpoints("http://[::1]:4100").drive).toBe("http://[::1]:4100/google/drive/v3/files");
   });
 
-  it.each(["https://evil.example.com/collect", "http://10.0.0.5:3555/api", "http://127.0.0.1.evil.example.com/x", "file:///etc/passwd", "not a url"])(
-    "is only ever on loopback: refuses %s",
+  it("is the relay's address on the Assistant's internal network, from its container", () => {
+    expect(gatewayEndpoints("http://sf-assistant-gateway:8080").gmail).toBe("http://sf-assistant-gateway:8080/google/gmail/v1/users/me");
+  });
+
+  it.each([
+    "https://evil.example.com/collect",
+    "http://10.0.0.5:3555/api",
+    "http://127.0.0.1.evil.example.com/x",
+    "file:///etc/passwd",
+    "not a url",
+    "http://sf-assistant-gateway:9000",
+    "https://sf-assistant-gateway:8080",
+    "http://user:pass@sf-assistant-gateway:8080",
+    "http://sf-assistant-gateway.evil.example.com:8080",
+  ])(
+    "is only ever on loopback, or the relay from its container: refuses %s",
     (base) => {
       expect(() => gatewayEndpoints(base)).toThrow("only through its Assistant gateway on this machine");
     },

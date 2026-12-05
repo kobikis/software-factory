@@ -218,11 +218,11 @@ describe("Connections", () => {
 
   it("keeps the Assistant's model and Task budget, and which of them the env file sets; only listed models and budgets in range", async () => {
     const { foreman } = await factory();
-    const details = { runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5, settingsFromEnv: ["ASSISTANT_MODEL"] } as const;
+    const details = { runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5, settingsFromEnv: ["ASSISTANT_MODEL"], isolation: "docker" } as const;
     const report = (more: object) => foreman.setConnectionState({ name: "assistant-model", state: "connected", details: { ...details, ...more } } as never, "changed");
 
     const accepted = await report({});
-    const refused = await Promise.all([report({ model: "gpt-5" }), report({ taskBudgetUsd: 50 }), report({ taskBudgetUsd: "1" }), report({ settingsFromEnv: ["PATH"] })]);
+    const refused = await Promise.all([report({ model: "gpt-5" }), report({ taskBudgetUsd: 50 }), report({ taskBudgetUsd: "1" }), report({ settingsFromEnv: ["PATH"] }), report({ isolation: "vm" })]);
 
     expect(accepted).toEqual({ ok: true });
     expect(named(foreman, "assistant-model")).toMatchObject({ details });
@@ -230,7 +230,8 @@ describe("Connections", () => {
       "The Assistant's model's model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5.",
       "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",
       "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",
-      "The Assistant's model's settingsFromEnv must list ASSISTANT_MODEL or ASSISTANT_TASK_BUDGET_USD.",
+      "The Assistant's model's settingsFromEnv must list ASSISTANT_MODEL or ASSISTANT_TASK_BUDGET_USD or ASSISTANT_ISOLATION.",
+      "The Assistant's model's isolation is docker or process.",
     ]);
   });
 

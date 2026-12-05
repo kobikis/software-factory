@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import {
   ASSISTANT_RUNTIMES,
+  assistantIsolationProblem,
   assistantModelProblem,
   assistantModelWords,
   connectionSecretValueProblem,
   ollamaAddressProblem,
   ollamaModelProblem,
   parseTaskBudget,
+  type AssistantIsolationChoice,
   type AssistantModelId,
   type AssistantRuntime,
   type ConnectionChangeReason,
@@ -16,6 +18,7 @@ import { credentialKindProblem, type ClaudeCredential, type ClaudeCredentialChec
 import { connectionChanges, recordConnection, serialQueue, type ConnectorContext } from "./connection-changes";
 import {
   ASSISTANT_SETTINGS,
+  assistantIsolationValue,
   assistantModelState,
   assistantRuntimeOf,
   assistantSettingValues,
@@ -33,6 +36,8 @@ export interface AssistantModelConnectionOptions extends ConnectorContext {
   readonly checkOllama: OllamaCheck;
   /** What the running Assistant says it runs (and on Claude, its model and budget), so the card shows that; undefined when it can't say. */
   readonly assistantRunning: () => Promise<AssistantRunning | undefined>;
+  /** Where the Assistant last started (its Docker container or a process on this Mac), and in its container why it couldn't, if it couldn't. */
+  readonly assistantIsolation?: () => { readonly mode: AssistantIsolationChoice; readonly problem?: string } | undefined;
   /** Where the owner's latest check of the credential in use is kept, so it outlives a restart: the factory's data folder, never the Keychain. */
   readonly checks: StateStore;
 }
@@ -50,8 +55,17 @@ const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {
   ollama: "a local model on Ollama",
 };
 
-/** What the Assistant restarted with, in words: canned answers, Claude with its model, budget and credentials, or a local model. */
-function restartedWith(connections: ResolvedConnections): string {
+/** Where the Assistant restarted, in words. */
+const ISOLATION_WORDS: Readonly<Record<AssistantIsolationChoice, string>> = { docker: "in its Docker container", process: "as a process on this Mac" };
+
+/** What the Assistant restarted with and where, in words: canned answers, Claude with its model, budget and credentials, or a local model. */
+function restartedWith(connections: ResolvedConnections, movedOrContained: boolean): string {
+  const place = assistantIsolationValue(connections.assistantSettings);
+  // Where it runs, when that is news: in its container, or just moved back to a process.
+  return movedOrContained || place === "docker" ? `${restartedOn(connections)}, ${ISOLATION_WORDS[place]}` : restartedOn(connections);
+}
+
+function restartedOn(connections: ResolvedConnections): string {
   const values = connections["assistant-model"].values;
   const runtime = assistantRuntimeOf(values.ASSISTANT_RUNTIME);
   if (runtime === "ollama") return `${RUNTIME_WORDS.ollama} (${localModelValues(values).model}): what it reads goes only to the model on this machine`;
@@ -131,7 +145,12 @@ export function createAssistantModelConnection(options: AssistantModelConnection
     const running = await options.assistantRunning().catch(() => undefined);
     await recordConnection(
       foreman,
-      assistantModelState(connections["assistant-model"], { check: await savedCheck(), running, settings: connections.assistantSettings }),
+      assistantModelState(connections["assistant-model"], {
+        check: await savedCheck(),
+        running,
+        settings: connections.assistantSettings,
+        isolation: options.assistantIsolation?.(),
+      }),
       reason,
     );
   }
@@ -156,12 +175,25 @@ export function createAssistantModelConnection(options: AssistantModelConnection
       readonly taskBudgetUsd?: unknown;
       readonly ollamaUrl?: unknown;
       readonly ollamaModel?: unknown;
+      readonly isolation?: unknown;
     }): Promise<AssistantModelResult> {
       return serially(async () => {
         const runtime = input.runtime;
-        if (runtime === undefined && input.apiKey === undefined && input.token === undefined && input.model === undefined && input.taskBudgetUsd === undefined) {
-          return { ok: false, status: 400, error: "Send the runtime, the model or the Task budget." };
+        if (
+          runtime === undefined &&
+          input.apiKey === undefined &&
+          input.token === undefined &&
+          input.model === undefined &&
+          input.taskBudgetUsd === undefined &&
+          input.isolation === undefined
+        ) {
+          return { ok: false, status: 400, error: "Send the runtime, the model, the Task budget or where the Assistant runs." };
         }
+        if (input.isolation !== undefined) {
+          const problem = assistantIsolationProblem(input.isolation);
+          if (problem !== undefined) return { ok: false, status: 400, error: problem };
+        }
+        const isolation = input.isolation as AssistantIsolationChoice | undefined;
         if (runtime !== undefined && !(ASSISTANT_RUNTIMES as readonly unknown[]).includes(runtime)) {
           return { ok: false, status: 400, error: `The runtime is ${ASSISTANT_RUNTIMES.slice(0, -1).join(", ")} or ${ASSISTANT_RUNTIMES.at(-1)}.` };
         }
@@ -192,10 +224,14 @@ export function createAssistantModelConnection(options: AssistantModelConnection
         if (refusal) return refusal;
         const { connections } = await changes.resolved();
         const settings = connections.assistantSettings;
-        for (const [variable, given] of [["ASSISTANT_MODEL", model], ["ASSISTANT_TASK_BUDGET_USD", taskBudgetUsd]] as const) {
+        const fieldWords = {
+          ASSISTANT_MODEL: "the Assistant's Claude model",
+          ASSISTANT_TASK_BUDGET_USD: "the Assistant's Task budget",
+          ASSISTANT_ISOLATION: "where the Assistant runs",
+        } as const;
+        for (const [variable, given] of [["ASSISTANT_MODEL", model], ["ASSISTANT_TASK_BUDGET_USD", taskBudgetUsd], ["ASSISTANT_ISOLATION", isolation]] as const) {
           if (given !== undefined && settings[variable].source === "env") {
-            const what = variable === "ASSISTANT_MODEL" ? "Claude model" : "Task budget";
-            return { ok: false, status: 409, error: `The env file sets the Assistant's ${what} (${variable}). Change it there, or remove it to choose it here.` };
+            return { ok: false, status: 409, error: `The env file sets ${fieldWords[variable]} (${variable}). Change it there, or remove it to choose it here.` };
           }
         }
         const [storedRuntime, storedApiKey, storedToken, storedOllamaUrl, storedOllamaModel] = await Promise.all([
@@ -224,6 +260,7 @@ export function createAssistantModelConnection(options: AssistantModelConnection
           taskBudgetUsd: taskBudgetUsd !== undefined && taskBudgetUsd !== current.taskBudgetUsd,
           ollamaUrl: ollamaUrl !== undefined && ollamaUrl !== storedOllamaUrl,
           ollamaModel: ollamaModel !== undefined && ollamaModel !== storedOllamaModel,
+          isolation: isolation !== undefined && isolation !== assistantIsolationValue(settings),
         };
         if (!Object.values(changed).some(Boolean)) return { ok: true, message: "Nothing changed, so the Assistant didn't restart." };
         if (changed.runtime) await secrets.write("assistant-runtime", runtime as AssistantRuntime);
@@ -238,11 +275,12 @@ export function createAssistantModelConnection(options: AssistantModelConnection
         if (changed.taskBudgetUsd) await secrets.write(ASSISTANT_SETTINGS.ASSISTANT_TASK_BUDGET_USD, String(taskBudgetUsd));
         if (changed.ollamaUrl) await secrets.write("assistant-ollama-url", ollamaUrl!);
         if (changed.ollamaModel) await secrets.write("assistant-ollama-model", ollamaModel!);
+        if (changed.isolation) await secrets.write(ASSISTANT_SETTINGS.ASSISTANT_ISOLATION, isolation!);
         pending = undefined;
         const problem = await changes.restartAssistant();
         await report("changed");
         if (problem !== undefined) return { ok: false, status: 500, error: `Saved, but ${problem}` };
-        return { ok: true, message: `Saved. The Assistant restarted with ${restartedWith((await changes.resolved()).connections)}.` };
+        return { ok: true, message: `Saved. The Assistant restarted with ${restartedWith((await changes.resolved()).connections, changed.isolation)}.` };
       });
     },
 
