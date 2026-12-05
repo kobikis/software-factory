@@ -123,7 +123,7 @@ _Avoid_: Order log, history, report
 ## Interaction
 
 **Surface**:
-A place where the human talks to the factory (Slack or the factory UI). Every action available on one Surface is available on the other.
+A place where the human talks to the factory (Slack or the factory UI). Every action available on one Surface is available on the other. Telegram is an Assistant-only Surface: it reaches the Assistant, never Orders or Gates (ADR-0005).
 _Avoid_: Channel, client, frontend
 
 **Coding Hours**:
