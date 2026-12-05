@@ -53,7 +53,7 @@ The one-time preparation that makes a repo a Target Repo. It is approved by the 
 _Avoid_: Setup, init, bootstrap
 
 **Run Recipe**:
-A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests. It is produced during Onboarding.
+A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests. It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths; like the Test section, it is read from the default branch, so a Ticket can't loosen its own checks.
 _Avoid_: Start script, dev setup
 
 **Finish check**:
@@ -61,7 +61,7 @@ The Target Repo's tests, run inside the sandbox when an Implementer says its Tic
 _Avoid_: Completion gate, pre-commit check
 
 **Diff check**:
-A deterministic scan of each Implementer pass's changes against the Integration Branch it started from, run by code before any Reviewer: new suppressions, skipped or focused tests, deleted test files, anything shaped like a credential, and oversized files and changes. A failing pass goes back to the Implementer with each finding's file and line (ADR-0014).
+A deterministic scan of each Implementer pass's changes against the Integration Branch it started from, run by code before any Reviewer: new suppressions, skipped or focused tests, deleted test files, anything shaped like a credential, and oversized files and changes. A failing pass goes back to the Implementer with each finding's file and line (ADR-0014). A Target Repo tunes it in its Run Recipe's Diff check section; nothing turns off the credential rule.
 _Avoid_: Lint gate, diff lint, static review
 
 **Evidence map**:

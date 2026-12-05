@@ -411,7 +411,32 @@ Before any Reviewer spends a token, code checks each Implementer pass for the wa
 - **Anything shaped like a credential**, in any file, prose included: Slack, Telegram, Anthropic, Google, GitHub, AWS and Stripe credentials and private keys (`CREDENTIAL_SHAPES` in `packages/foreman/src/secret-shapes.ts`, built on the shapes Connections already refuse). This always fails. It is looked for in each of the pass's commits (`git log -p <integration>..<branch>`), not just in what the files end up as, so a credential a later commit took out still fails: it would still be on the branch, and the agent must take it out of the branch's history. A finding says only the kind of credential, the commit that added it, the file and the line; the value is never shown, logged or stored.
 - **Size**: a new file over 500 lines, and a pass over 800 changed lines (added plus removed). Lockfiles, snapshots and minified files are generated and don't count.
 
-Prose files (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, `.txt`) may mention every marker. Test files are found by path: `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.py`, and anything under `__tests__/`, `test/`, `tests/`, `spec/` or `e2e/`. Every limit, marker and path class is data (`DiffCheckRules`, defaults in `DEFAULT_DIFF_CHECK_RULES`, `packages/foreman/src/diff-check.ts`), passed to the runner as `RunRequest.diffCheck`. Only credentials can't be turned off: an ignored path is still scanned for them, and "warn" (rather than "fail") applies only to size findings.
+Prose files (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, `.txt`) may mention every marker. Test files are found by path: `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.py`, and anything under `__tests__/`, `test/`, `tests/`, `spec/` or `e2e/`. Every limit, marker and path class is data (`DiffCheckRules`, defaults in `DEFAULT_DIFF_CHECK_RULES`, `packages/foreman/src/diff-check.ts`), passed to the runner as `RunRequest.diffCheck`. A Target Repo tunes them in its Run Recipe (see "Diff check settings" below). Only credentials can't be turned off: an ignored path is still scanned for them, and "warn" (rather than "fail") applies only to size and pattern findings.
+
+**Diff check settings.** A Target Repo tunes its check in a `## Diff check` section of its Run Recipe (`docs/agents/run-recipe.md`), one setting per line:
+
+````md
+## Diff check
+
+- new file lines: 400
+- change lines: 1200
+- mode: warn
+- ignored: vendor/**, third_party/**
+- generated: src/gen/**, **/*.pb.go
+- test files: **/*.check.ts
+- prose files: docs/**/*.html
+- pattern no-console: /console\.log\(/ in src/**, lib/**
+- pattern todo-needs-ticket: /TODO(?!\(#\d+\))/i
+- area deps: package.json
+````
+
+- **Limits:** `new file lines` and `change lines` replace 500 and 800 (whole numbers, at least 1).
+- **Mode:** `mode: fail` (the default) or `warn` for size and pattern findings. A pass with only warnings goes on to its Reviewers, and the Ticket comment lists them. Suppressions, skipped tests and deleted tests always fail, and so do credentials.
+- **Paths:** `ignored` (no rule but the credential rule looks there), `generated` (not counted toward size), `test files` and `prose files` add comma-separated globs to the defaults; `**` spans folders and `*` stays within one.
+- **Forbidden patterns:** `pattern <name>: /<regex>/<flags> in <globs>`, as a JavaScript regular expression of at most 300 characters, with flags from `i`, `m`, `s` and `u`. It applies to added lines in its globs (every file without `in`), except ignored files, prose included. A finding names the pattern and the file and line, never what matched: "`src/cart.ts` line 6: a forbidden pattern (no-console)." The regex may be wrapped in backticks.
+- **Areas:** `- area …` lines belong to the Lenses (see "Lenses").
+
+The Foreman reads the section from the Target Repo's default branch for every Implementer pass, like the Test section, so a Ticket that edits it on its own branch is still checked by the default branch's version until that change merges. A line that is neither a bullet nor a setting is prose and skipped. A section the Foreman can't read (a limit that isn't a number, an unknown mode or setting, a bullet that isn't a setting, a setting given twice, a regex that doesn't compile) fails closed as a whole: the pass is checked with the defaults, and the Ticket's Diff check comment and the Run page say why, line by line. So does a Run Recipe that can't be read at all. Settings → Diff check shows each Target Repo's effective settings (`foreman.diffCheckSettings()`), read when the page loads.
 
 **What happens next.** The runner puts the result on `RunFinished.diffCheck`: each finding's rule, path and line (`RunView.diffCheck`). A pass whose changes can't be read fails as a Run, and is retried like any other. Then the Foreman:
 
@@ -422,7 +447,7 @@ Prose files (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, `.txt`) may mention ev
 
 Send-backs are counted from the attempt's own Runs, so the count survives a restart; a new attempt starts again at none. The Order page's Runs tab ends each pass's log with its Diff check, and lists the findings under it.
 
-**Try it.** With canned agents, an Order on a Target Repo whose name starts with `diff-check` (e.g. `you/diff-check-demo`) trips the check once per Ticket: each first pass adds a focused test, goes back, and the next pass is clean.
+**Try it.** With canned agents, an Order on a Target Repo whose name starts with `diff-check` (e.g. `you/diff-check-demo`) trips the check once per Ticket: each first pass adds a focused test, goes back, and the next pass is clean. In the fake world, a repo whose name starts with `diff-check-settings` has a Run Recipe with a Diff check section (`CANNED_DIFF_CHECK_SECTION`), and one starting with `diff-check-malformed` a section that can't be read; Settings → Diff check shows both.
 
 ### Lenses
 
@@ -548,7 +573,7 @@ Three more pauses act on time or on your word rather than spend (packages/forema
 - **Plan limit.** When a Run fails with `planLimit` (Claude's plan hit its usage limit), every open Order goes on hold with `hold.reason` `PlanLimit` and `hold.until` the reset time, and a `PlanLimit` Inbox item (no Order of its own; in Slack it goes to the factory channel) shows the reset time and the agent's message. At the reset the holds lift, the item is withdrawn, and the Orders resume on their own. If the agent didn't say when the limit resets, the factory tries again after an hour. Resume now (approve) lifts the pause at once; Keep waiting (reject) only closes the item. The Run that hit the limit isn't a failed attempt: its Ticket goes back to Ready, and an interrupted PM or Onboarding step starts afresh after the reset (a cut-off grilling carries on from its transcript). An Order on hold at its cap stays held after the reset, since only the owner can lift that.
 - **Coding Hours** (default weekdays 09:00–19:00 in the host's time zone). No new Run starts during them; Runs already working finish, and an answered Question still resumes its Run. What waited starts when they end. They are `Settings.codingHours` (days, start, end, time zone), edited on `/settings`. The Foreman on its own keeps none (`NO_CODING_HOURS`); the UI server starts with the default unless `FACTORY_CODING_HOURS` says otherwise.
 
-The Settings screen (`/settings`, the `UpdateSettings` command, `SettingsChanged` event) edits the three limits, the Run limit, the open-Order limit per Target Repo, the model for each kind of Run, and Coding Hours. It is in sections (Limits and Cost, Models per Role, Coding Hours, Supervisor, and Appearance for the theme, which this browser keeps). It saves only the fields you changed, and a toast confirms each save. The defaults are `claude-opus-5-5` for PM and Verifier, `claude-sonnet-5-5` for Implementer and Reviewer, and `claude-haiku-5-5` for the Supervisor (see "Supervisor"). Every Ticket Role's Implementer Run uses the Implementer model, and so does the Onboarding Run. Onboarding Runs, like every other Run, wait while their Order is on hold or new Runs are paused. Settings you change are saved with the checkpoint and outlive a restart (see "Restarts"); the env file gives the values you haven't changed:
+The Settings screen (`/settings`, the `UpdateSettings` command, `SettingsChanged` event) edits the three limits, the Run limit, the open-Order limit per Target Repo, the model for each kind of Run, and Coding Hours. It is in sections (Limits and Cost, Models per Role, Coding Hours, Supervisor, Connections, Sandboxes, Diff check, which shows each Target Repo's Diff check settings, and Appearance for the theme, which this browser keeps). It saves only the fields you changed, and a toast confirms each save. The defaults are `claude-opus-5-5` for PM and Verifier, `claude-sonnet-5-5` for Implementer and Reviewer, and `claude-haiku-5-5` for the Supervisor (see "Supervisor"). Every Ticket Role's Implementer Run uses the Implementer model, and so does the Onboarding Run. Onboarding Runs, like every other Run, wait while their Order is on hold or new Runs are paused. Settings you change are saved with the checkpoint and outlive a restart (see "Restarts"); the env file gives the values you haven't changed:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
