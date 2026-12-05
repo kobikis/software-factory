@@ -653,7 +653,7 @@ export class ProcessAssistant implements AssistantPort {
     await containers.prepare({ ...(gatewayPort !== undefined && { gatewayPort }), image });
     if (this.#running !== running) throw new Error("The Assistant was stopped before it started.");
     const dataDir = resolve(this.#options.dataDir);
-    const spec = assistantContainerSpec({ dataDir, env: assistantContainerEnv(env, dataDir, access), user: containers.user, image });
+    const spec = assistantContainerSpec({ dataDir, env: assistantContainerEnv(env, dataDir, access), user: containers.user, image, names: containers.names });
     return containerZone(containers.run(spec), access?.url === undefined ? undefined : access.key);
   }
 

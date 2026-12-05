@@ -187,3 +187,62 @@ describe("making ready the Assistant's network and its relay to the gateway", ()
     expect((failure as Error).message).toContain("make assistant-image");
   });
 });
+
+describe("a runner with names of its own (the opt-in contract test's), beside the owner's running Assistant", () => {
+  const DEFAULT_NAMES = [ASSISTANT_CONTAINER, ASSISTANT_NETWORK, ASSISTANT_EGRESS_NETWORK, ASSISTANT_RELAY];
+
+  it("prepares, runs and stops under its own names, and never touches the default ones", async () => {
+    const { calls, docker } = scriptedDocker((args) => {
+      if (args[0] === "network" && args[1] === "inspect") throw new Error("No such network");
+      return "";
+    });
+    const spawned: string[][] = [];
+    const containers = new DockerAssistantContainers({
+      docker,
+      user: USER,
+      nameSuffix: "-contract-1a2b",
+      spawnDocker: (args) => {
+        spawned.push([...args]);
+        return spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: ["pipe", "pipe", "inherit"] });
+      },
+    });
+
+    await containers.prepare({ gatewayPort: 54321, image: ASSISTANT_IMAGE });
+    const running = containers.run(assistantContainerSpec({ dataDir: DATA_DIR, env: {}, user: USER, names: containers.names }));
+    running.stop();
+    await new Promise<void>((done) => running.child.once("exit", () => done()));
+
+    expect(containers.names).toEqual({
+      container: "sf-assistant-contract-1a2b",
+      network: "sf-assistant-contract-1a2b",
+      egressNetwork: "sf-assistant-egress-contract-1a2b",
+      relay: "sf-assistant-relay-contract-1a2b",
+    });
+    expect(calls).toContainEqual(["rm", "-f", "sf-assistant-contract-1a2b"]);
+    expect(calls).toContainEqual(["rm", "-f", "sf-assistant-relay-contract-1a2b"]);
+    expect(calls).toContainEqual(["network", "create", "--internal", "sf-assistant-contract-1a2b"]);
+    expect(calls).toContainEqual(["network", "create", "sf-assistant-egress-contract-1a2b"]);
+    expect(calls).toContainEqual(["network", "connect", "--alias", "sf-assistant-gateway", "sf-assistant-contract-1a2b", "sf-assistant-relay-contract-1a2b"]);
+    expect(valuesOf(spawned[0]!, "--name")).toEqual(["sf-assistant-contract-1a2b"]);
+    expect(valuesOf(spawned[0]!, "--network")).toEqual(["sf-assistant-contract-1a2b"]);
+    for (const args of [...calls, ...spawned]) {
+      for (const name of DEFAULT_NAMES) expect(args, args.join(" ")).not.toContain(name);
+    }
+  });
+
+  it("uses today's names when given none", () => {
+    expect(new DockerAssistantContainers({ user: USER }).names).toEqual({
+      container: ASSISTANT_CONTAINER,
+      network: ASSISTANT_NETWORK,
+      egressNetwork: ASSISTANT_EGRESS_NETWORK,
+      relay: ASSISTANT_RELAY,
+    });
+    expect(spec()).toMatchObject({ name: ASSISTANT_CONTAINER, network: ASSISTANT_NETWORK });
+  });
+
+  it("refuses a suffix that isn't a plain Docker name part", () => {
+    for (const nameSuffix of ["contract", "-a b", "-a/b", "-A", "-"]) {
+      expect(() => new DockerAssistantContainers({ user: USER, nameSuffix })).toThrow(/suffix/);
+    }
+  });
+});

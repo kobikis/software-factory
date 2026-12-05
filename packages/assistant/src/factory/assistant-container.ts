@@ -33,6 +33,40 @@ export const ASSISTANT_NETWORK = "sf-assistant";
 export const ASSISTANT_EGRESS_NETWORK = "sf-assistant-egress";
 /** The relay container: on both networks, it passes TCP from the Assistant to its gateway on the Mac. */
 export const ASSISTANT_RELAY = "sf-assistant-relay";
+/** The Docker names one Assistant's container, networks and relay go by. */
+export interface AssistantContainerNames {
+  readonly container: string;
+  readonly network: string;
+  readonly egressNetwork: string;
+  readonly relay: string;
+}
+
+/** The live Assistant's names. */
+export const ASSISTANT_CONTAINER_NAMES: AssistantContainerNames = {
+  container: ASSISTANT_CONTAINER,
+  network: ASSISTANT_NETWORK,
+  egressNetwork: ASSISTANT_EGRESS_NETWORK,
+  relay: ASSISTANT_RELAY,
+};
+
+/**
+ * Today's names with `suffix` (a dash, then lowercase letters, digits, `_`,
+ * `.` or `-`) on the end of each, so a second runner, like the opt-in
+ * contract test's, never removes or reuses the owner's running Assistant.
+ */
+export function assistantContainerNames(suffix = ""): AssistantContainerNames {
+  if (suffix === "") return ASSISTANT_CONTAINER_NAMES;
+  if (!/^-[a-z0-9][a-z0-9_.-]*$/.test(suffix)) {
+    throw new Error(`A container name suffix is a dash, then lowercase letters, digits, "_", "." or "-" (${JSON.stringify(suffix)}).`);
+  }
+  return {
+    container: `${ASSISTANT_CONTAINER}${suffix}`,
+    network: `${ASSISTANT_NETWORK}${suffix}`,
+    egressNetwork: `${ASSISTANT_EGRESS_NETWORK}${suffix}`,
+    relay: `${ASSISTANT_RELAY}${suffix}`,
+  };
+}
+
 /** Where the Assistant's code is in its image. */
 export const ASSISTANT_IMAGE_ENTRY = "/app/packages/assistant/src/zone/main.ts";
 
@@ -83,6 +117,8 @@ export interface AssistantContainerOptions {
   readonly env: Readonly<Record<string, string>>;
   readonly user: ContainerUser;
   readonly image?: string;
+  /** The container's and its network's names: its runner's `names`, else the live Assistant's. */
+  readonly names?: AssistantContainerNames;
 }
 
 /**
@@ -93,13 +129,14 @@ export interface AssistantContainerOptions {
  */
 export function assistantContainerSpec(options: AssistantContainerOptions): AssistantContainerSpec {
   const { dataDir, env, user } = options;
+  const names = options.names ?? ASSISTANT_CONTAINER_NAMES;
   if (!Number.isInteger(user.uid) || !Number.isInteger(user.gid) || user.uid < 0 || user.gid < 0) throw new Error("The Assistant's container needs a uid and gid.");
   if (user.uid === 0) throw new Error("The Assistant's container never runs as root: start the factory as your own user.");
   if (!isAbsolute(dataDir) || /[,\n\r\0]/.test(dataDir)) {
     throw new Error(`The Assistant's data folder must be an absolute path without commas or line breaks to mount in its container (${JSON.stringify(dataDir)}).`);
   }
   return {
-    name: ASSISTANT_CONTAINER,
+    name: names.container,
     image: options.image ?? ASSISTANT_IMAGE,
     cmd: ["node", ASSISTANT_IMAGE_ENTRY],
     user: `${user.uid}:${user.gid}`,
@@ -116,7 +153,7 @@ export function assistantContainerSpec(options: AssistantContainerOptions): Assi
     pidsLimit: 256,
     tmpfs: { "/tmp": "rw,noexec,nosuid,nodev,size=64m" },
     mounts: [{ type: "bind", source: dataDir, target: dataDir, readOnly: false }],
-    network: ASSISTANT_NETWORK,
+    network: names.network,
     publishedPorts: [],
   };
 }
@@ -170,14 +207,14 @@ const RELAY_SCRIPT = [
   `}).listen(${GATEWAY_CONTAINER_PORT});`,
 ].join("\n");
 
-function relayRunArgs(gatewayPort: number, image: string, user: ContainerUser): string[] {
+function relayRunArgs(gatewayPort: number, image: string, user: ContainerUser, names: AssistantContainerNames): string[] {
   return [
     "run",
     "--detach",
     "--name",
-    ASSISTANT_RELAY,
+    names.relay,
     "--network",
-    ASSISTANT_EGRESS_NETWORK,
+    names.egressNetwork,
     "--add-host",
     "host.docker.internal:host-gateway",
     "--cap-drop",
@@ -236,6 +273,8 @@ export interface AssistantContainers {
   run(spec: AssistantContainerSpec): RunningContainer;
   /** The uid:gid the container runs as. */
   readonly user: ContainerUser;
+  /** The names its container and networks go by: build the spec with them. */
+  readonly names: AssistantContainerNames;
 }
 
 /** A Docker CLI call: its stdout, or a rejection with Docker's error. */
@@ -257,6 +296,8 @@ export interface DockerAssistantContainersOptions {
   /** Starts `docker` with these arguments (tests stand in a fake). */
   readonly spawnDocker?: (args: readonly string[]) => ChildProcess;
   readonly user?: ContainerUser;
+  /** Goes on the end of every container and network name (`assistantContainerNames`), so this runner never touches the live Assistant's. None: today's names. */
+  readonly nameSuffix?: string;
 }
 
 /** The owner's uid:gid, as the factory runs. */
@@ -269,8 +310,10 @@ export class DockerAssistantContainers implements AssistantContainers {
   readonly #docker: DockerCli;
   readonly #spawn: (args: readonly string[]) => ChildProcess;
   readonly user: ContainerUser;
+  readonly names: AssistantContainerNames;
 
   constructor(options: DockerAssistantContainersOptions = {}) {
+    this.names = assistantContainerNames(options.nameSuffix);
     this.#docker = options.docker ?? realDocker;
     this.#spawn = options.spawnDocker ?? ((args) => spawn("docker", [...args], { stdio: ["pipe", "pipe", "inherit"], env: dockerCliEnv(process.env) }));
     this.user = options.user ?? factoryUser();
@@ -290,14 +333,15 @@ export class DockerAssistantContainers implements AssistantContainers {
     }
     try {
       // A container left from before (the factory stopped without stopping it) goes first: one Assistant at a time.
-      await docker(["rm", "-f", ASSISTANT_CONTAINER]).catch(() => "");
-      await this.#ensureNetwork(ASSISTANT_NETWORK, true);
-      await this.#ensureNetwork(ASSISTANT_EGRESS_NETWORK, false);
+      const names = this.names;
+      await docker(["rm", "-f", names.container]).catch(() => "");
+      await this.#ensureNetwork(names.network, true);
+      await this.#ensureNetwork(names.egressNetwork, false);
       // The relay is started afresh for each gateway, since the gateway's port changes.
-      await docker(["rm", "-f", ASSISTANT_RELAY]).catch(() => "");
+      await docker(["rm", "-f", names.relay]).catch(() => "");
       if (options.gatewayPort === undefined) return;
-      await docker(relayRunArgs(options.gatewayPort, options.image, this.user));
-      await docker(["network", "connect", "--alias", GATEWAY_CONTAINER_HOST, ASSISTANT_NETWORK, ASSISTANT_RELAY]);
+      await docker(relayRunArgs(options.gatewayPort, options.image, this.user, names));
+      await docker(["network", "connect", "--alias", GATEWAY_CONTAINER_HOST, names.network, names.relay]);
     } catch (error) {
       if (error instanceof ContainerUnavailable) throw error;
       throw new ContainerUnavailable(`Docker couldn't make the Assistant's network or its relay to the gateway (${dockerReason(error)}). ${OR_PROCESS}`);

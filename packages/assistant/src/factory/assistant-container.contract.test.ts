@@ -10,7 +10,6 @@ import {
   GATEWAY_REFUSAL_HEADER,
 } from "../gateway-protocol.ts";
 import {
-  ASSISTANT_CONTAINER,
   ASSISTANT_IMAGE,
   assistantContainerSpec,
   DockerAssistantContainers,
@@ -84,7 +83,11 @@ function contractTests(): void {
     );
     const planted = join(homedir(), `.sf-assistant-contract-${randomUUID()}`);
     const secret = ["planted-home-", randomUUID()].join("");
-    const containers = new DockerAssistantContainers();
+    // Names of its own, never the live Assistant's (sf-assistant, sf-assistant-relay, …): preparing removes a
+    // container left under its names, and the owner's running Assistant must survive this test.
+    const containers = new DockerAssistantContainers({ nameSuffix: `-contract-${randomUUID().slice(0, 8)}` });
+    const { names } = containers;
+    const probeName = `${names.container}-probe`;
     const assistant = new ProcessAssistant({
       dataDir,
       forbiddenDirs: [],
@@ -99,7 +102,9 @@ function contractTests(): void {
     afterAll(() => {
       assistant.stop();
       rmSync(planted, { force: true });
-      spawnSync("docker", ["rm", "-f", `${ASSISTANT_CONTAINER}-probe`]);
+      // Everything made under this test's names goes: its containers first, then the networks they were on.
+      spawnSync("docker", ["rm", "-f", probeName, names.container, names.relay]);
+      spawnSync("docker", ["network", "rm", names.network, names.egressNetwork]);
     });
 
     it("answers a Task from inside the container, with its gateway on the Mac", async () => {
@@ -118,7 +123,7 @@ function contractTests(): void {
         { timeout: 60_000 },
       );
       expect(assistant.isolation()).toEqual({ mode: "docker" });
-      const inspect = spawnSync("docker", ["inspect", ASSISTANT_CONTAINER], {
+      const inspect = spawnSync("docker", ["inspect", names.container], {
         encoding: "utf8",
       });
       // The real docker-inspect output: no published port, its own internal network, no gateway key.
@@ -143,10 +148,11 @@ function contractTests(): void {
         env: assistantContainerEnv({}, dataDir),
         user: containers.user,
         image: ASSISTANT_IMAGE,
+        names,
       });
       const probe = {
         ...spec,
-        name: `${ASSISTANT_CONTAINER}-probe`,
+        name: probeName,
         cmd: ["node", "-e", PROBE, planted, GATEWAY_CONTAINER_URL],
       };
 
