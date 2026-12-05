@@ -139,7 +139,7 @@ What the Assistant remembers of its past Tasks and digests, in its own trust zon
 _Avoid_: Brain, history, context
 
 **Cost**:
-The tokens a Run consumed, together with their API-equivalent dollar estimate. Runs are billed to the Claude subscription, so Cost is a measure, not a charge.
+The tokens a Run consumed, together with their API-equivalent dollar estimate. On an Anthropic API key (the default) it is close to what the Run is billed; on a personal subscription token it is a measure, not a charge.
 _Avoid_: Spend, bill, price
 
 ## Knowledge
