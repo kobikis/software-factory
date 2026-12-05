@@ -121,9 +121,11 @@ describe("connecting the factory's Anthropic API key from the card", () => {
     expect(await secrets.read("factory-anthropic-api-key")).toBeUndefined();
     expect(await away.secrets.read("factory-anthropic-api-key")).toBeUndefined();
     expect(credentialNow()).toBeUndefined();
-    // Every check is history, refused ones too; the ones refused before asking Claude aren't checks.
-    expect(reasons()).toEqual(["checked"]);
-    expect(away.reasons()).toEqual(["checked"]);
+    // Every key the card refuses is history (without the key), whether it was refused before asking Claude or by Claude.
+    expect(reasons()).toEqual(["refused", "refused", "refused"]);
+    expect(away.reasons()).toEqual(["refused"]);
+    expect(await connection.check({ apiKey: token })).toMatchObject({ ok: false, status: 422 });
+    expect(reasons()).toEqual(["refused", "refused", "refused", "refused"]);
     expect(JSON.stringify([refusals, unreachable])).not.toContain("PLANTED");
   });
 

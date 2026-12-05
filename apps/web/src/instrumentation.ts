@@ -18,7 +18,7 @@ export async function register(): Promise<void> {
     // Each connection's values come from the env file, else the Keychain, and are handed on before the Foreman
     // starts the Assistant's process. The Foreman recovers from its checkpoint first (ADR-0009), so every Surface
     // sees the state it left off in; then Slack and Telegram attach and each connection's card says where it stands.
-    const [{ getForeman }, { startFactory }, { setConnectionEnv }, { attachSlack, FAKE_FACTORY_CHANNEL }, { attachTelegram }, google, github, model] = await Promise.all([
+    const [{ getForeman }, { startFactory }, { setConnectionEnv }, { attachSlack, FAKE_FACTORY_CHANNEL }, { attachTelegram }, google, github, model, factoryClaude] = await Promise.all([
       import("./server/foreman"),
       import("./server/start-connections"),
       import("./server/connection-env"),
@@ -27,6 +27,7 @@ export async function register(): Promise<void> {
       import("./server/google-assistant-connection"),
       import("./server/github-assistant-connection"),
       import("./server/assistant-model-connection"),
+      import("./server/factory-claude-connection"),
     ]);
     await startFactory({
       env: process.env,
@@ -36,6 +37,7 @@ export async function register(): Promise<void> {
       attachSlack: (foreman, env, { describe }) => attachSlack(foreman, env, { secrets: getConnectionSecrets(), describe }),
       attachTelegram: (foreman, env) => attachTelegram(foreman, env, { secrets: getConnectionSecrets() }),
       connectors: () => ({
+        factoryClaude: factoryClaude.getFactoryClaudeConnection(),
         google: google.getGoogleAssistantConnection(),
         github: github.getGitHubAssistantConnection(),
         model: model.getAssistantModelConnection(),

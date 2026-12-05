@@ -44,8 +44,8 @@ export function factoryKeyProblem(value: string): string | undefined {
 /**
  * The card's server side: check a key, connect, disconnect, one change at a
  * time. Each check, connect and disconnect records a ConnectionChanged event
- * (`checked`, `connected`, `disconnected`; `refused` is the Supervisor's or
- * a Run's word, not the card's), never the key.
+ * (`checked`, `connected`, `disconnected`, and `refused` for a pasted key it
+ * doesn't keep), never the key.
  */
 export function createFactoryClaudeConnection(options: FactoryClaudeConnectionOptions) {
   const { foreman, secrets, checkCredential, checks, now } = options;
@@ -76,6 +76,12 @@ export function createFactoryClaudeConnection(options: FactoryClaudeConnectionOp
     await recordConnection(foreman, factoryClaudeState(connections["factory-claude"], await savedCheck()), reason);
   }
 
+  /** Records that the card refused a pasted key (its state unchanged, never the key), and answers with why. */
+  async function refused<R extends Exclude<FactoryClaudeResult, { ok: true }>>(refusal: R): Promise<R> {
+    if ("keyProblem" in refusal) await report("refused");
+    return refusal;
+  }
+
   /** The pasted key, trimmed, or why it can't be one (empty, not an API key). */
   function pasted(input: { readonly apiKey?: unknown }): { key: string } | Exclude<FactoryClaudeResult, { ok: true }> | undefined {
     if (input.apiKey !== undefined && typeof input.apiKey !== "string") return { ok: false, status: 400, error: "The API key must be text." };
@@ -99,7 +105,7 @@ export function createFactoryClaudeConnection(options: FactoryClaudeConnectionOp
         const refusal = await changes.envRefusal();
         if (refusal) return refusal;
         const given = pasted(input);
-        if (given !== undefined && !("key" in given)) return given;
+        if (given !== undefined && !("key" in given)) return refused(given);
         const saved = (await changes.resolved()).connections["factory-claude"].values.ANTHROPIC_API_KEY;
         const key = given?.key ?? saved;
         if (key === undefined) return { ok: false, status: 400, error: "There's nothing to check: paste an API key first." };
@@ -117,12 +123,9 @@ export function createFactoryClaudeConnection(options: FactoryClaudeConnectionOp
         if (refusal) return refusal;
         const given = pasted(input);
         if (given === undefined) return { ok: false, status: 400, error: "Paste the API key first." };
-        if (!("key" in given)) return given;
+        if (!("key" in given)) return refused(given);
         const result = await checkCredential({ kind: "api-key", value: given.key });
-        if (!result.ok) {
-          await report("checked");
-          return { ok: false, status: 422, keyProblem: result.message };
-        }
+        if (!result.ok) return refused({ ok: false, status: 422, keyProblem: result.message });
         await secrets.write(SECRET, given.key);
         await keepCheck({ at: now().toISOString(), works: true });
         await changes.refreshConnectionEnv();

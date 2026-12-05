@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { AssistantModelControls } from "./assistant-model-controls";
 import { ConnectionCard } from "./connection-card";
+import { FactoryClaudeCard } from "./factory-claude-card";
 import { GitHubCard } from "./github-card";
 import { GoogleCard } from "./google-card";
 import { SlackCard } from "./slack-card";
@@ -34,6 +35,8 @@ export function Connections() {
 /** Each connection's own card: its controls are switched off while the env file sets it. */
 function ConnectionFor({ connection }: { connection: ConnectionView }) {
   switch (connection.name) {
+    case "factory-claude":
+      return <FactoryClaudeCard connection={connection} />;
     case "slack":
       return <SlackCard connection={connection} />;
     case "telegram":
