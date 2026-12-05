@@ -69,7 +69,16 @@ describe("what the Assistant read, as the factory asks for it", () => {
       { sourceId: "t2", tool: "drive_search", query: "plan · limit 5", results: 1 },
       { sourceId: "t1", tool: "gmail_search", query: "demo · limit 5", results: 1 },
     ]);
-    expect(entries.filter((entry) => entry.sourceId === "h1").map((entry) => entry.source).toSorted()).toEqual(["digest", "digest", "digest", "heartbeat", "heartbeat"]);
+    // Calendar, mail, Drive and the demo's GitHub notifications for the digest; calendar, mail and notifications for the urgent check.
+    expect(entries.filter((entry) => entry.sourceId === "h1").map((entry) => entry.source).toSorted()).toEqual([
+      "digest",
+      "digest",
+      "digest",
+      "digest",
+      "heartbeat",
+      "heartbeat",
+      "heartbeat",
+    ]);
 
     // The Tasks' answers name what they found; the log, the protocol messages that carry it and its file don't.
     const carried = JSON.stringify([entries, heard.filter((message) => (message as { type: string }).type.startsWith("AccessLog"))]);
