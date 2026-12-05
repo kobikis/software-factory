@@ -78,6 +78,7 @@ describe("the Assistant on a local model", () => {
     expect(chat).toMatchObject({ model: "llama3.2:3b", stream: false });
     expect(chat!.messages[0]).toMatchObject({ role: "system", content: expect.stringContaining("no shell, no files and no way to send, create or change anything") });
     expect(chat!.messages[0]!.content).toContain("<outbound-action>");
+    expect(chat!.messages[0]!.content).toContain("the owner can schedule a Task");
     expect(chat!.messages.at(-1)).toEqual({ role: "user", content: "What's a good name for a cat?" });
     // Its tools, offered as Ollama takes them; no web search, which would need a provider off this machine.
     expect(chat!.tools!.map((tool) => tool.function.name)).toEqual(["web_fetch", "gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"]);

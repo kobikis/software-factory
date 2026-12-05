@@ -11,6 +11,12 @@ import {
   type AssistantTaskView,
   type InboxDecision,
   type OrderSuggestionItem,
+  type ScheduleChange,
+  type ScheduleItem,
+  type ScheduleView,
+  scheduleLastResult,
+  scheduleNextRun,
+  scheduleWhen,
 } from "@software-factory/foreman";
 import type { TelegramKeyboard, TelegramUser } from "./bot-api.ts";
 
@@ -30,7 +36,7 @@ export const TELEGRAM_WORDS = {
   /** The same words for a wrong, expired or used code, so a guess learns nothing. */
   pairRefused: `That pairing code didn't work. Make a new one on the factory's Telegram card (Settings → Connections) and send it within ${TELEGRAM_PAIRING_MINUTES} minutes.`,
   textOnly: "I read text messages only. Send your request as text.",
-  help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. The factory's Orders and Gates stay in its UI and Slack.",
+  help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. The factory's Orders and Gates stay in its UI and Slack.",
   /** A button pressed by someone other than the owner. */
   ownerOnlyButton: "Only this factory's owner can decide that.",
 } as const;
@@ -69,10 +75,13 @@ export function renderApprovalSettled(approval: AssistantApprovalView): string {
   return approval.status === "Done" ? `Assistant: Done: ${approval.summary}.${detail}` : `Assistant: Couldn't do it: ${approval.summary}.${detail}`;
 }
 
-type ProposalItem = AssistantActionItem | OrderSuggestionItem;
+type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
 
-/** What the Assistant proposes, as the owner reads it above the buttons. */
+/** What the Assistant proposes, or a schedule the owner asked for, as the owner reads it above the buttons. */
 export function renderProposal(item: ProposalItem): string {
+  if (item.kind === "Schedule") {
+    return [`Schedule this? ${scheduleWhen(item)}`, `Each run asks the Assistant: ${item.text}`, "It never runs before you approve."].join("\n");
+  }
   if (item.kind === "AssistantAction") {
     const { kind, target, body } = item.action;
     const lead = `The Assistant would ${kind} this (${target}). Nothing happens unless you approve.`;
@@ -116,4 +125,40 @@ export function proposalKeyboard(item: ProposalItem): TelegramKeyboard {
       ],
     ],
   };
+}
+
+/** A schedule's run starting, in the chat it was made in. */
+export function renderScheduledTaskStarted(text: string, schedule: ScheduleView | undefined, late: boolean): string {
+  const started = `Running ${schedule ? `schedule #${schedule.number}` : "a schedule"}: ${text}`;
+  return late ? `${started}\n(Late: it was missed while the factory was off.)` : started;
+}
+
+/** Every schedule, with its next run and last result, and how to change one. */
+export function renderSchedules(schedules: readonly ScheduleView[], tasks: readonly AssistantTaskView[]): string {
+  if (schedules.length === 0) {
+    return 'No schedules yet. Send "schedule every monday 8:00 …" or "schedule tomorrow at 9 …" to make one; it waits for your approval.';
+  }
+  const first = schedules[0]!.number;
+  return [
+    "Schedules",
+    ...schedules.flatMap((schedule) => [
+      `#${schedule.number} ${scheduleWhen(schedule)}: ${schedule.text}`,
+      `    ${scheduleNextRun(schedule)} · ${scheduleLastResult(schedule, tasks)}`,
+    ]),
+    `"schedule pause ${first}", "schedule resume ${first}" or "schedule delete ${first}" changes one.`,
+  ].join("\n");
+}
+
+const SCHEDULE_CHANGED: Readonly<Record<ScheduleChange, string>> = { pause: "Paused", resume: "Resumed", delete: "Deleted" };
+
+export function renderScheduleChanged(change: ScheduleChange, schedule: ScheduleView): string {
+  return `${SCHEDULE_CHANGED[change]} schedule #${schedule.number}: ${schedule.text}`;
+}
+
+export function renderScheduleChangeRefusal(name: string, error: string): string {
+  return `Couldn't change schedule #${name}: ${error}`;
+}
+
+export function renderScheduleRefusal(error: string): string {
+  return `Couldn't schedule that: ${error}`;
 }

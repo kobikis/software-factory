@@ -84,7 +84,7 @@ const LATE_AFTER_MS = 60_000;
 const MAX_TIMER_MS = 6 * 3_600_000;
 
 function isSurface(value: unknown): value is Surface {
-  return value === "ui" || value === "slack";
+  return value === "ui" || value === "slack" || value === "telegram";
 }
 
 function isSlackThread(value: unknown): value is SlackThread {

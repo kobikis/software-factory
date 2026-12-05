@@ -4,20 +4,22 @@ import type { InboxItem } from "./inbox.ts";
 /** Why the Foreman refuses a command from Telegram that isn't the Assistant's. */
 export const TELEGRAM_ASSISTANT_ONLY = "Telegram reaches the Assistant only. Decide the factory's Orders and Gates in the UI or Slack.";
 
-/** The Inbox items Telegram may decide: what the Assistant proposed. */
+/** The Inbox items Telegram may decide: what the Assistant proposed, and the owner's schedules for it. */
 export function isTelegramDecidable(item: InboxItem): boolean {
-  return item.kind === "AssistantAction" || item.kind === "OrderSuggestion";
+  return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule";
 }
 
 /**
  * Why a command from Telegram is refused, if it is (ADR-0005): Telegram is
- * an Assistant-only Surface. It asks the Assistant and decides what the
- * Assistant proposed; the factory's Orders, Gates, caps and Settings stay in
- * the UI and Slack. Commands from anywhere else pass.
+ * an Assistant-only Surface. It asks the Assistant, decides what the
+ * Assistant proposed, and makes and changes the owner's schedules of
+ * Assistant Tasks (each typed one waits for approval, as from Slack); the
+ * factory's Orders, Gates, caps and Settings stay in the UI and Slack.
+ * Commands from anywhere else pass.
  */
 export function telegramRefusal(command: ForemanCommand, inbox: (itemId: string) => InboxItem | undefined): string | undefined {
   if (typeof command !== "object" || command === null || !("from" in command) || command.from !== "telegram") return undefined;
-  if (command.type === "StartAssistantTask") return undefined;
+  if (command.type === "StartAssistantTask" || command.type === "ScheduleFromChat" || command.type === "ChangeSchedule") return undefined;
   if (command.type === "ResolveInboxItem") {
     const item = typeof command.itemId === "string" ? inbox(command.itemId) : undefined;
     // An item already gone gets the Foreman's own answer.

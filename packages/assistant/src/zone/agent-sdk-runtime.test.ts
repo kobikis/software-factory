@@ -197,6 +197,13 @@ describe("the Assistant on the Agent SDK", () => {
       expect(prompt).toContain("Connected, read-only, to made-up demo data rather than the owner's account: Gmail, Calendar and Drive.");
     });
 
+    it("is told it can't run on a timer, but the owner can schedule it, and how to say so", async () => {
+      const prompt = (await optionsFor()).systemPrompt as string;
+      expect(prompt).toContain("You can't run on a timer, check back later or make a schedule yourself, but the owner can schedule a Task");
+      expect(prompt).toContain("`schedule every day at 9 check the price of …`");
+      expect(prompt).toContain("never more often than daily");
+    });
+
     it("assumes Gmail, Calendar and Drive aren't connected unless told otherwise", async () => {
       expect((await optionsFor()).systemPrompt as string).toContain("Not connected: Gmail, Calendar and Drive.");
     });

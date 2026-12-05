@@ -12,7 +12,7 @@ import {
 import { GATEWAY_ANTHROPIC_PATH, type GatewayClaudeKind } from "../gateway-protocol.ts";
 import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
 import { gatewayBase } from "./gateway-address.ts";
-import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
+import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { claudeConfigDir, type AssistantRuntime, type Lookups } from "./runtime.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
 
@@ -197,7 +197,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: `${SYSTEM_PROMPT}\n${CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}`,
+      systemPrompt: `${SYSTEM_PROMPT}\n${CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}`,
       tools: [...RESEARCH_TOOLS],
       disallowedTools: WITHHELD_TOOLS,
       permissionMode: "default",

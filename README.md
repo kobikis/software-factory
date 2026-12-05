@@ -141,7 +141,7 @@ Connect it under **Settings → Connections → Slack**: the page walks you thro
 
 ### Telegram
 
-Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **Settings → Connections → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there.
+Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **Settings → Connections → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours.
 
 Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 
@@ -150,7 +150,7 @@ Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 Ask it things on the Assistant page, in Slack, or in Telegram. It can search the web and, once connected (**Settings → Connections → Google for the Assistant**), read your Gmail, Calendar and Drive. It **only reads**: if it wants to send something or start an Order, that waits in your Inbox.
 
 - **Digest:** every weekday at 08:00 it sends a summary of your day; every 30 minutes it checks for anything urgent.
-- **Schedules:** ask it to do something later or regularly, for example `schedule every monday 8:00 summarise unread mail from my manager`.
+- **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.
 - **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine.
