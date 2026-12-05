@@ -7,6 +7,7 @@ import { AssistantModelControls } from "./assistant-model-controls";
 import { ConnectionCard } from "./connection-card";
 import { GoogleCard } from "./google-card";
 import { SlackCard } from "./slack-card";
+import { TelegramCard } from "./telegram-card";
 
 /** The connections' cards, live from the Foreman's event stream. */
 export function Connections() {
@@ -14,7 +15,7 @@ export function Connections() {
   if (connections.length === 0) {
     return (
       <div aria-busy="true" aria-label="Loading connections" className="flex flex-col gap-4">
-        {[0, 1, 2].map((index) => (
+        {[0, 1, 2, 3].map((index) => (
           <Skeleton key={index} className="h-32 rounded-xl" />
         ))}
       </div>
@@ -34,6 +35,8 @@ function ConnectionFor({ connection }: { connection: ConnectionView }) {
   switch (connection.name) {
     case "slack":
       return <SlackCard connection={connection} />;
+    case "telegram":
+      return <TelegramCard connection={connection} />;
     case "google-assistant":
       return <GoogleCard connection={connection} />;
     case "assistant-model":
