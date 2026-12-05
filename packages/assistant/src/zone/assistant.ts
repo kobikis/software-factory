@@ -107,7 +107,7 @@ export function createAssistant({ runtime, memory, connectors = NO_CONNECTORS, n
       try {
         // While the owner has paused memory, the Task is answered and not remembered.
         if (!(await memory.paused())) {
-          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external && { external: true as const }) });
+          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}) });
         }
       } catch (error) {
         // The owner still gets the answer.

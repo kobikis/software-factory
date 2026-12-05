@@ -300,6 +300,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "ScheduleChanged":
       case "ScheduleRan":
       case "ScheduleSkipped":
+      // Forgetting and pausing are answered where the owner asked.
+      case "AssistantMemoryChanged":
         // Cap pauses reach Slack as Inbox items; the rest is for the UI's live views.
         return;
     }

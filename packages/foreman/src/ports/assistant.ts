@@ -35,6 +35,57 @@ export interface AssistantPort {
    * waking its model: a schedule's free skip check. Only the number crosses.
    */
   countUnreadMail(query: AssistantMailQuery): Promise<number>;
+  /**
+   * A page of what the Assistant remembers, newest first, as the owner views
+   * it: only the entries asked for cross, and the factory keeps none of them.
+   */
+  listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage>;
+  /** Forgets one entry or everything, or pauses or resumes new memories; says how many entries were forgotten and whether memory is paused now. */
+  changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome>;
+}
+
+/** Which memory entries the owner is viewing: the newest `limit`, holding every word of `search` if given. */
+export interface AssistantMemoryQuery {
+  readonly search?: string;
+  /** 1 to 100 (ASSISTANT_MEMORY_PAGE_LIMIT): a page, never the whole memory. */
+  readonly limit: number;
+}
+
+/**
+ * One thing the Assistant remembers: a Task (the owner's request and the
+ * answer, or why it failed), or a digest it wrote. `external` says it was
+ * made while reading untrusted content (mail, the calendar, Drive, the web).
+ * The owner's eyes only: the factory shows it and keeps none of it.
+ */
+export interface AssistantMemoryEntry {
+  /** `task:<taskId>` or `digest:<heartbeatId>`: what a forget names. */
+  readonly id: string;
+  readonly kind: "task" | "digest";
+  /** The Assistant Task it came from. */
+  readonly taskId?: string;
+  /** ISO-8601. */
+  readonly at: string;
+  /** The owner's request, for a Task. */
+  readonly request?: string;
+  /** The answer, the failure's reason, or the digest. */
+  readonly content: string;
+  readonly failed?: true;
+  readonly external: boolean;
+}
+
+export interface AssistantMemoryPage {
+  readonly entries: readonly AssistantMemoryEntry[];
+  /** How many entries match in all. */
+  readonly total: number;
+  /** Whether the owner paused new memories. */
+  readonly paused: boolean;
+}
+
+export type AssistantMemoryChange = { readonly forget: string } | { readonly forgetEverything: true } | { readonly paused: boolean };
+
+export interface AssistantMemoryChangeOutcome {
+  readonly forgotten: number;
+  readonly paused: boolean;
 }
 
 /** Unread mail to count: from a sender (part of the address or name), matching some words, or both. */

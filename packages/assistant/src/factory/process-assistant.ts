@@ -5,6 +5,11 @@ import type {
   AssistantActionOutcome,
   AssistantConnectorState,
   AssistantMailQuery,
+  AssistantMemoryChange,
+  AssistantMemoryChangeOutcome,
+  AssistantMemoryEntry,
+  AssistantMemoryPage,
+  AssistantMemoryQuery,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -14,7 +19,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "../assistant-settings.ts";
-import type { AssistantConnectorReason, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
+import { MEMORY_PAGE_LIMIT, type AssistantConnectorReason, type AssistantRuntimeName, type FromAssistant, type MemoryEntry } from "../protocol.ts";
 import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess } from "./process-gateway.ts";
 
 /**
@@ -111,6 +116,8 @@ interface Running {
   readonly decisions: Map<string, (outcome: AssistantActionOutcome) => void>;
   /** Skip-check counts sent to the process, waiting for the number. */
   readonly counts: Map<string, { resolve(count: number): void; reject(error: Error): void }>;
+  /** Memory requests sent to the process, waiting for its answer: kept only until it comes. */
+  readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
   connectors?: AssistantConnectorState;
   connectorsReason?: AssistantConnectorReason | undefined;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
@@ -122,6 +129,31 @@ export interface AssistantRunning {
   readonly runtime: AssistantRuntimeName;
   readonly model?: AssistantModelName;
   readonly taskBudgetUsd?: number;
+}
+
+/** What the process says to a memory request: a page, or what a change did. */
+type MemoryAnswer = AssistantMemoryPage | AssistantMemoryChangeOutcome;
+
+/** A memory entry the process sent, taken field by field: anything malformed is dropped, and nothing else it holds is kept. */
+function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  const { id, kind, taskId, at, request, content, failed, external } = entry;
+  if (typeof id !== "string" || (kind !== "task" && kind !== "digest") || typeof at !== "string" || typeof content !== "string") return undefined;
+  return {
+    id,
+    kind,
+    ...(typeof taskId === "string" && { taskId }),
+    at,
+    ...(typeof request === "string" && { request }),
+    content,
+    ...(failed === true && { failed: true as const }),
+    external: external === true,
+  };
+}
+
+/** A count the process sent, if it is one. */
+function wholeNumber(value: unknown): number {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : 0;
 }
 
 /** Why a Task in flight fails when the Assistant restarts with changed connections. */
@@ -150,6 +182,7 @@ export class ProcessAssistant implements AssistantPort {
   #running: Running | undefined;
   #stopped = false;
   #counts = 0;
+  #memoryRequests = 0;
   readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
   /** The connector state last heard from any of its processes, so a replacement that says otherwise is passed on. */
   #lastConnectors: AssistantConnectorState | undefined;
@@ -193,6 +226,35 @@ export class ProcessAssistant implements AssistantPort {
         ...(query.from !== undefined && { from: query.from }),
         ...(query.matching !== undefined && { matching: query.matching }),
       });
+    });
+  }
+
+  /**
+   * The page of its memory the owner is viewing, from its process (starting
+   * it if need be). Nothing of it is kept here: the answer is handed on.
+   */
+  async listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage> {
+    const limit = Math.min(Math.max(1, Math.floor(query.limit) || 1), MEMORY_PAGE_LIMIT);
+    return (await this.#askMemory({ type: "ListMemory", limit, ...(query.search !== undefined && { search: query.search }) }, limit)) as AssistantMemoryPage;
+  }
+
+  /** Forgets one memory or everything, or pauses or resumes new memories, in its process. */
+  async changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome> {
+    const message =
+      "forget" in change
+        ? { type: "ForgetMemory", entryId: change.forget }
+        : "forgetEverything" in change
+          ? { type: "ForgetAllMemory" }
+          : { type: "PauseMemory", paused: change.paused };
+    return (await this.#askMemory(message, 0)) as AssistantMemoryChangeOutcome;
+  }
+
+  async #askMemory(message: Record<string, unknown>, limit: number): Promise<MemoryAnswer> {
+    const running = await this.#ensureRunning();
+    const requestId = `memory-${++this.#memoryRequests}`;
+    return new Promise((resolveAnswer, rejectAnswer) => {
+      running.memoryRequests.set(requestId, { limit, resolve: resolveAnswer, reject: rejectAnswer });
+      running.child!.send({ ...message, requestId });
     });
   }
 
@@ -294,6 +356,7 @@ export class ProcessAssistant implements AssistantPort {
       heartbeatReporters: new Map(),
       decisions: new Map(),
       counts: new Map(),
+      memoryRequests: new Map(),
     };
     this.#running = running;
 
@@ -350,7 +413,7 @@ export class ProcessAssistant implements AssistantPort {
 
   /** Takes what the Assistant's process says, and fails what it was asked when it stops. */
   #follow(running: Running, child: ChildProcess, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
-    const { reporters, heartbeatReporters, decisions, counts } = running;
+    const { reporters, heartbeatReporters, decisions, counts, memoryRequests } = running;
     child.on("message", (message: FromAssistant) => {
       if (message.type === "Ready") {
         running.info = { pid: message.pid, cwd: message.cwd };
@@ -395,6 +458,19 @@ export class ProcessAssistant implements AssistantPort {
         else waiting?.reject(new Error(message.type === "UnreadMailCountFailed" ? String(message.reason) : "The Assistant's count wasn't a number."));
         return;
       }
+      if (message.type === "MemoryListed" || message.type === "MemoryChanged" || message.type === "MemoryRequestFailed") {
+        const waiting = memoryRequests.get(message.requestId);
+        memoryRequests.delete(message.requestId);
+        if (!waiting) return;
+        if (message.type === "MemoryRequestFailed") waiting.reject(new Error(String(message.reason)));
+        else if (message.type === "MemoryChanged") waiting.resolve({ forgotten: wholeNumber(message.forgotten), paused: message.paused === true });
+        else {
+          // Never more than the page asked for.
+          const entries = (Array.isArray(message.entries) ? message.entries : []).slice(0, waiting.limit).flatMap((entry) => memoryEntry(entry) ?? []);
+          waiting.resolve({ entries, total: wholeNumber(message.total), paused: message.paused === true });
+        }
+        return;
+      }
       if (message.type === "ActionSettled") {
         const settle = decisions.get(message.actionId);
         decisions.delete(message.actionId);
@@ -419,6 +495,9 @@ export class ProcessAssistant implements AssistantPort {
       const uncounted = [...counts.values()];
       counts.clear();
       for (const waiting of uncounted) waiting.reject(new Error(reason));
+      const unanswered = [...memoryRequests.values()];
+      memoryRequests.clear();
+      for (const waiting of unanswered) waiting.reject(new Error(reason));
       const orphans = [...reporters];
       reporters.clear();
       for (const [taskId, onReport] of orphans) {

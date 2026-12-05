@@ -19,7 +19,33 @@ export type ForemanCommand =
   | StartAssistantTask
   | CreateSchedule
   | ScheduleFromChat
-  | ChangeSchedule;
+  | ChangeSchedule
+  | ForgetAssistantMemory
+  | ForgetAllAssistantMemory
+  | PauseAssistantMemory;
+
+/** The owner forgets one thing the Assistant remembers, by its memory entry id. */
+export interface ForgetAssistantMemory {
+  readonly type: "ForgetAssistantMemory";
+  readonly entryId: string;
+  readonly from: Surface;
+}
+
+/** The owner makes the Assistant forget everything it remembers. */
+export interface ForgetAllAssistantMemory {
+  readonly type: "ForgetAllAssistantMemory";
+  readonly from: Surface;
+}
+
+/** The owner stops the Assistant making new memories (`paused`), or lets it again. */
+export interface PauseAssistantMemory {
+  readonly type: "PauseAssistantMemory";
+  readonly paused: boolean;
+  readonly from: Surface;
+}
+
+/** The memory commands. */
+export type AssistantMemoryCommand = ForgetAssistantMemory | ForgetAllAssistantMemory | PauseAssistantMemory;
 
 /**
  * The owner schedules an Assistant Task on the Assistant page's Schedules
@@ -176,5 +202,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
           ? { readonly ok: true; readonly taskId: string }
           : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule
             ? { readonly ok: true; readonly scheduleId: string }
-            : { readonly ok: true; readonly orderId: string })
+            : C extends AssistantMemoryCommand
+              ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
+              : { readonly ok: true; readonly orderId: string })
   | CommandRefusal;

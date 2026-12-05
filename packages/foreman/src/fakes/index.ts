@@ -8,6 +8,11 @@ import type {
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   AssistantMailQuery,
+  AssistantMemoryChange,
+  AssistantMemoryChangeOutcome,
+  AssistantMemoryEntry,
+  AssistantMemoryPage,
+  AssistantMemoryQuery,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -1700,6 +1705,32 @@ export class ScriptedAssistant implements AssistantPort {
     this.mailCounts.push(query);
     if (this.mailCountFailure !== undefined) throw new Error(this.mailCountFailure);
     return this.unreadMail;
+  }
+
+  /** What the Assistant remembers, in the order it remembered it: tests put entries here. */
+  memory: AssistantMemoryEntry[] = [];
+  /** Whether the owner paused new memories. */
+  memoryPaused = false;
+  /** Set to make memory requests fail with this reason. */
+  memoryFailure: string | undefined;
+  /** What the factory asked to see of the memory, oldest first. */
+  readonly memoryQueries: AssistantMemoryQuery[] = [];
+  async listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage> {
+    this.memoryQueries.push(query);
+    if (this.memoryFailure !== undefined) throw new Error(this.memoryFailure);
+    const words = (query.search ?? "").toLowerCase().split(/\s+/).filter((word) => word !== "");
+    const matching = this.memory
+      .filter((entry) => words.every((word) => `${entry.request ?? ""} ${entry.content}`.toLowerCase().includes(word)))
+      .toSorted((a, b) => b.at.localeCompare(a.at));
+    return { entries: matching.slice(0, query.limit), total: matching.length, paused: this.memoryPaused };
+  }
+  async changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome> {
+    if (this.memoryFailure !== undefined) throw new Error(this.memoryFailure);
+    const before = this.memory.length;
+    if ("forget" in change) this.memory = this.memory.filter((entry) => entry.id !== change.forget);
+    if ("forgetEverything" in change) this.memory = [];
+    if ("paused" in change) this.memoryPaused = change.paused;
+    return { forgotten: before - this.memory.length, paused: this.memoryPaused };
   }
 
   #report(report: AssistantReport): Promise<void> {

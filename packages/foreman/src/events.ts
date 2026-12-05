@@ -4,7 +4,7 @@ import type { ConnectionChangeReason, ConnectionView } from "./connections.ts";
 import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
-import type { ConversationMessage, OrderView, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
+import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 import type { AssistantConnectorState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
 
@@ -43,7 +43,27 @@ export type ForemanEvent =
   | ScheduleCreated
   | ScheduleChanged
   | ScheduleRan
-  | ScheduleSkipped;
+  | ScheduleSkipped
+  | AssistantMemoryChanged;
+
+/**
+ * The owner forgot something the Assistant remembered, forgot everything, or
+ * paused or resumed new memories. It names the entry and counts what was
+ * forgotten, but holds nothing of what the memory said.
+ */
+export interface AssistantMemoryChanged {
+  readonly type: "AssistantMemoryChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly change: AssistantMemoryChangeKind;
+  /** The memory entry forgotten, for Forgot. */
+  readonly entryId?: string;
+  readonly forgotten: number;
+  readonly from: Surface;
+  readonly order?: undefined;
+}
+
+export type AssistantMemoryChangeKind = "Forgot" | "ForgotEverything" | "Paused" | "Resumed";
 
 interface ScheduleEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */

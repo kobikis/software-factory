@@ -3,6 +3,7 @@ import { watchAssistantConnectors } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
+import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
@@ -72,6 +73,7 @@ import {
 } from "./orders.ts";
 import type {
   AssistantConnectorState,
+  AssistantMemoryPage,
   CommitSummary,
   ForemanPorts,
   PlanLimit,
@@ -267,6 +269,13 @@ export interface Foreman {
    * Surfaces if that changed, and resolves with what is known.
    */
   refreshAssistantConnectors(): Promise<AssistantConnectorState | undefined>;
+  /**
+   * The page of the Assistant's memory the owner is viewing, newest first:
+   * the newest `limit` entries (20 by default, at most 100), holding every
+   * word of `search` if given. Read from the Assistant each time and kept
+   * nowhere in the factory. Rejects when the Assistant can't answer.
+   */
+  assistantMemory(query: { readonly search?: string; readonly limit?: number }): Promise<AssistantMemoryPage>;
   /**
    * Each connection (Slack, Google for the Assistant, the Assistant's model)
    * and its state, as the server last reported it with setConnectionState.
@@ -624,6 +633,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
   assistantHeartbeat?.start();
   const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
+  const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
 
   const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
 
@@ -2048,6 +2058,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // Commands may arrive as untyped JSON from a Surface, so nothing about
     // their shape is trusted here.
     execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
+      // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
+      if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
       return serially(async (): Promise<CommandResult> => {
         switch (typeof command === "object" && command !== null ? command.type : undefined) {
           case "StartOrder":
@@ -2144,6 +2156,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     refreshAssistantConnectors() {
       return assistantConnectors.refresh();
+    },
+    assistantMemory(query) {
+      return assistantMemory.page(query);
     },
     ready() {
       return recovered;

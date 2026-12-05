@@ -22,11 +22,19 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   CreateSchedule: { done: "Schedule saved", doing: "save the schedule" },
   ScheduleFromChat: { done: "Schedule waits for your approval in the Inbox", doing: "schedule that" },
   ChangeSchedule: { done: "Schedule changed", doing: "change the schedule" },
+  ForgetAssistantMemory: { done: "Forgotten", doing: "forget it" },
+  ForgetAllAssistantMemory: { done: "The Assistant forgot everything", doing: "forget everything" },
+  PauseAssistantMemory: { done: "Memory changed", doing: "change the memory switch" },
 };
 
 /** The toast for a command the UI posted, once the Foreman answered. */
 export function commandToast(command: ForemanCommand, result: CommandResult): Toast {
-  const words = COMMAND_WORDS[command.type];
+  const words =
+    command.type === "PauseAssistantMemory"
+      ? command.paused
+        ? { done: "Memory paused: no new memories", doing: "pause memory" }
+        : { done: "Memory on again", doing: "turn memory back on" }
+      : COMMAND_WORDS[command.type];
   return result.ok ? { kind: "success", title: words.done } : { kind: "error", title: `Couldn't ${words.doing}`, description: result.error };
 }
 
