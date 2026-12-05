@@ -1803,7 +1803,7 @@ export class ScriptedAssistant implements AssistantPort {
   readonly githubWrites: AssistantGitHubWriteRequest[] = [];
   readonly #githubSettlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
   /** An approved GitHub write waits until the test says what the gateway made of it. */
-  async writeGitHub(request: AssistantGitHubWriteRequest): Promise<AssistantActionOutcome> {
+  async writeGitHub(request: AssistantGitHubWriteRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
     this.githubWrites.push(request);
     return new Promise((resolve) => this.#githubSettlers.set(request.writeId, resolve));
   }

@@ -102,13 +102,57 @@ export type GitHubWrite =
   | { readonly op: "comment"; readonly repo: string; readonly number: number; readonly body: string }
   | { readonly op: "open-issue"; readonly repo: string; readonly title: string; readonly body: string };
 
+/** The REST API version every GitHub request asks for: the gateway's and the GitHub card's token check. */
+export const GITHUB_API_VERSION = "2022-11-28";
+
+/**
+ * The headers of a request to GitHub's REST API with `token`: the gateway's
+ * reads and writes, and the card's token check (as `userAgent` says which).
+ * `json` when the request has a JSON body.
+ */
+export function githubRequestHeaders(token: string, userAgent: string, json = false): Record<string, string> {
+  return {
+    authorization: `Bearer ${token}`,
+    accept: "application/vnd.github+json",
+    "x-github-api-version": GITHUB_API_VERSION,
+    "user-agent": userAgent,
+    ...(json && { "content-type": "application/json" }),
+  };
+}
+
+/** A classic token's scopes, from GitHub's `X-OAuth-Scopes` header (sent for classic tokens only): none for a missing or empty header. */
+export function githubOAuthScopes(header: string | null | undefined): string[] {
+  return (header ?? "")
+    .split(",")
+    .map((scope) => scope.trim())
+    .filter((scope) => scope !== "");
+}
+
+/*
+ * Twins: GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, isGitHubRepo,
+ * checkGitHubWrite, githubWriteTarget, githubWriteSummary and isGitHubLink
+ * each have a twin in the foreman package's github-actions.ts. Neither side
+ * can import the other: this file imports nothing so the gateway's process
+ * (which may load no package) can share it, and the foreman package can't
+ * depend on the assistant package, which depends on it. Change both together.
+ */
+
 /** The longest issue title, as GitHub takes it. */
 export const GITHUB_TITLE_LIMIT = 256;
-/** The longest comment or issue text: short enough to show in full in one Slack or Telegram message beside its fields. */
-export const GITHUB_BODY_LIMIT = 3000;
+/** The longest comment or issue text the Assistant may propose: short enough to show in full in one Slack or Telegram message beside its fields. */
+export const GITHUB_WRITE_TEXT_LIMIT = 3000;
 
-/** `owner/name` as GitHub spells them: no dot-only name, no path. */
-const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9_.-]{1,100}$/;
+/** A GitHub owner (user or organisation), as GitHub allows it: letters, digits and hyphens, not starting with a hyphen. A regex source. */
+export const GITHUB_OWNER_PATTERN = String.raw`[A-Za-z0-9][A-Za-z0-9-]{0,38}`;
+/** A repo's name: letters, digits, dots, underscores and hyphens, never only dots. A regex source; it ends where a `/` or the text does. */
+export const GITHUB_NAME_PATTERN = String.raw`(?!\.+(?:\/|$))[A-Za-z0-9_.-]{1,100}`;
+const GITHUB_REPO = new RegExp(`^${GITHUB_OWNER_PATTERN}\\/${GITHUB_NAME_PATTERN}$`);
+
+/** Whether `value` is a repo as `owner/name`, as GitHub spells them: no dot-only name, no path. */
+export function isGitHubRepo(value: unknown): value is string {
+  return typeof value === "string" && GITHUB_REPO.test(value);
+}
+
 /** Control characters, which a title never holds. */
 const CONTROL = /[\u0000-\u001f\u007f]/;
 /** Control characters other than a line break or a tab, which a text never holds. */
@@ -122,8 +166,8 @@ const CONTROL_IN_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 export function checkGitHubWrite(value: unknown): GitHubWrite | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const { op, repo, number, title, body } = value as Record<string, unknown>;
-  if (typeof repo !== "string" || !GITHUB_REPO.test(repo)) return undefined;
-  if (typeof body !== "string" || body.length > GITHUB_BODY_LIMIT || CONTROL_IN_TEXT.test(body)) return undefined;
+  if (!isGitHubRepo(repo)) return undefined;
+  if (typeof body !== "string" || body.length > GITHUB_WRITE_TEXT_LIMIT || CONTROL_IN_TEXT.test(body)) return undefined;
   if (op === "comment") {
     if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || body.trim() === "") return undefined;
     return { op, repo, number, body };
@@ -133,6 +177,41 @@ export function checkGitHubWrite(value: unknown): GitHubWrite | undefined {
     return { op, repo, title, body };
   }
   return undefined;
+}
+
+/** What a write acts on, as the owner reads it: `owner/name#12` for a comment, the repo for a new issue. */
+export function githubWriteTarget(write: GitHubWrite): string {
+  return write.op === "comment" ? `${write.repo}#${write.number}` : write.repo;
+}
+
+/** A write's one line when the proposal gave none. */
+export function githubWriteSummary(write: GitHubWrite): string {
+  return write.op === "comment" ? `Comment on ${githubWriteTarget(write)}` : `Open an issue on ${write.repo}: ${write.title}`;
+}
+
+/**
+ * Whether `value` is a link on github.com, and only there: https, no
+ * credentials or port, nothing a URL parser would read differently, and no
+ * character (space, `<`, `>`, `|`, `"`) that could end a link early where it
+ * is shown.
+ */
+export function isGitHubLink(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2000 || /[\s<>|"\\]/.test(value)) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.hostname === "github.com" &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.href === value &&
+    url.pathname.length > 1
+  );
 }
 
 /**
@@ -147,6 +226,9 @@ export function checkGitHubWrite(value: unknown): GitHubWrite | undefined {
  * - `upstream-failed`: GitHub couldn't be reached.
  */
 export type GitHubWriteRefusal = "invalid" | "repeat" | "altered" | "not-held" | "no-permission" | "not-found" | "github-refused" | "upstream-failed";
+
+/** Why an approved GitHub write wasn't made when the gateway holds no GitHub token: the gateway's words, and the factory's when no gateway holds one. */
+export const GITHUB_NOT_CONNECTED = "GitHub isn't connected for the Assistant, so nothing was posted.";
 
 /** What came of an approved GitHub write: the comment's or issue's link, or why not, in words for the owner. */
 export type GitHubWriteResult =

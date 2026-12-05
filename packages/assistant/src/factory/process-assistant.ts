@@ -32,8 +32,8 @@ import {
   type FromAssistant,
   type MemoryEntry,
 } from "../protocol.ts";
-import type { FromGateway, GitHubWriteResult } from "../gateway-protocol.ts";
-import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess, type GatewayHolds } from "./process-gateway.ts";
+import { GITHUB_NOT_CONNECTED, isGitHubLink, type FromGateway, type GitHubWriteResult } from "../gateway-protocol.ts";
+import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, gatewayHoldsFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess, type GatewayHolds } from "./process-gateway.ts";
 
 /**
  * The Assistant process's entry point, a file beside this one. Worked out
@@ -62,15 +62,17 @@ const FACTORY_SET_VARIABLES = [
 /** An action proposed by a process that has since stopped: its successor never held it. */
 const LOST_ACTION = "The Assistant restarted since it proposed this, so it no longer holds the action.";
 
-/** Why an approved GitHub write wasn't made when the gateway holds no GitHub token. */
-const GITHUB_NOT_CONNECTED = "GitHub isn't connected for the Assistant, so nothing was posted.";
-/** How long the factory waits for the gateway to say what came of an approved GitHub write. */
+/** How long the factory waits for the gateway to say what came of an approved GitHub write, by default. */
 const GITHUB_WRITE_TIMEOUT_MS = 60_000;
+/** What the owner is told when no answer came in time: GitHub may still have taken the write. */
+const GITHUB_WRITE_NO_ANSWER = "No answer from GitHub yet; it may still have posted. Check GitHub.";
 
 /** What the gateway said of an approved GitHub write, for the owner: only a github.com link or a reason in words crosses. */
 function githubWriteOutcome(result: GitHubWriteResult | undefined, write: AssistantGitHubWrite): AssistantActionOutcome {
-  if (result === undefined) return { performed: false, detail: "The Assistant gateway stopped before it said what came of the write. Check GitHub before asking again." };
-  if (result.ok === true && typeof result.url === "string" && result.url.startsWith("https://github.com/")) {
+  if (result === undefined) {
+    return { performed: false, unknown: true, detail: "The Assistant gateway stopped before it said what came of the write. Check GitHub before asking again." };
+  }
+  if (result.ok === true && isGitHubLink(result.url)) {
     const detail = write.op === "comment" ? `Posted the comment on ${write.repo}#${write.number}.` : `Opened the issue on ${write.repo}.`;
     return { performed: true, detail, url: result.url };
   }
@@ -137,6 +139,8 @@ export interface ProcessAssistantOptions {
    * and its tokens only to its Assistant gateway.
    */
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
+  /** How long to wait for the gateway to say what came of an approved GitHub write before telling the owner none came yet (tests). */
+  readonly githubWriteTimeoutMs?: number;
 }
 
 interface Running {
@@ -276,10 +280,12 @@ export class ProcessAssistant implements AssistantPort {
    * to the Assistant gateway over the gateway's IPC channel, which only the
    * factory holds, never through the Assistant. The gateway checks it,
    * makes it once with the Assistant's token and says what came of it. With
-   * no GitHub token held, nothing starts for it.
+   * no GitHub token held, nothing starts for it. If no answer comes in time,
+   * the owner is told GitHub may still have taken it, and the answer that
+   * comes later goes to `onLate`.
    */
-  async writeGitHub(request: AssistantGitHubWriteRequest): Promise<AssistantActionOutcome> {
-    if (this.#running === undefined && !gatewayConfigFromEnv(this.#env(), newGatewayKey())?.holds.github) {
+  async writeGitHub(request: AssistantGitHubWriteRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
+    if (this.#running === undefined && !gatewayHoldsFromEnv(this.#env())?.github) {
       return { performed: false, detail: GITHUB_NOT_CONNECTED };
     }
     const running = await this.#ensureRunning();
@@ -290,14 +296,17 @@ export class ProcessAssistant implements AssistantPort {
     }
     const requestId = randomUUID();
     return new Promise((resolveOutcome) => {
+      let answered: ((outcome: AssistantActionOutcome) => void) | undefined = resolveOutcome;
       const timer = setTimeout(() => {
-        running.githubWrites.delete(requestId);
-        resolveOutcome({ performed: false, detail: "The Assistant gateway didn't say what came of the write in time. Check GitHub before asking again." });
-      }, GITHUB_WRITE_TIMEOUT_MS);
+        answered = undefined;
+        resolveOutcome({ performed: false, unknown: true, detail: GITHUB_WRITE_NO_ANSWER });
+      }, this.#options.githubWriteTimeoutMs ?? GITHUB_WRITE_TIMEOUT_MS);
       running.githubWrites.set(requestId, (result) => {
         clearTimeout(timer);
         running.githubWrites.delete(requestId);
-        resolveOutcome(githubWriteOutcome(result, request.write));
+        // In time, it settles the write; late, only an answer the gateway gave counts (its stopping says nothing new).
+        if (answered !== undefined) answered(githubWriteOutcome(result, request.write));
+        else if (result !== undefined) onLate?.(githubWriteOutcome(result, request.write));
       });
       gateway.send({ type: "GitHubWrite", requestId, writeId: request.writeId, write: request.write });
     });

@@ -404,3 +404,39 @@ describe("the Assistant's process", () => {
     expect(instance.processInfo()).toBeUndefined();
   });
 });
+
+describe("an approved GitHub write, made by the gateway on the factory's word", () => {
+  it("says no answer came yet when GitHub is slow, and passes on the answer that comes later", async () => {
+    // A GitHub on loopback that holds the write until the test lets it answer.
+    let answer: (() => void) | undefined;
+    const github = createServer((request, response) => {
+      request.resume();
+      answer = () =>
+        response.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ html_url: "https://github.com/octo-org/widgets/issues/12#issuecomment-5" }));
+    });
+    await new Promise<void>((done) => github.listen(0, "127.0.0.1", done));
+    const { port } = github.address() as AddressInfo;
+    const dataDir = join(tempDir(), "assistant");
+    const env = { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: ["github_pat_", "slowWrite0123456789"].join(""), ASSISTANT_GITHUB_API_BASE: `http://127.0.0.1:${port}` };
+    const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env, githubWriteTimeoutMs: 300 });
+    started.push(instance);
+    const late: unknown[] = [];
+
+    try {
+      const outcome = await instance.writeGitHub(
+        { writeId: "inbox-1", write: { op: "comment", repo: "octo-org/widgets", number: 12, body: "Thanks!" } },
+        (later) => late.push(later),
+      );
+
+      expect(outcome).toEqual({ performed: false, unknown: true, detail: "No answer from GitHub yet; it may still have posted. Check GitHub." });
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      answer!();
+      await vi.waitFor(() =>
+        expect(late).toEqual([{ performed: true, detail: "Posted the comment on octo-org/widgets#12.", url: "https://github.com/octo-org/widgets/issues/12#issuecomment-5" }]),
+      );
+    } finally {
+      github.closeAllConnections();
+      github.close();
+    }
+  });
+});

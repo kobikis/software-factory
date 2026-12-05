@@ -1,4 +1,4 @@
-import { checkGitHubWrite, GITHUB_BODY_LIMIT, GITHUB_TITLE_LIMIT, type GitHubWrite } from "../gateway-protocol.ts";
+import { checkGitHubWrite, GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, githubWriteSummary, githubWriteTarget, type GitHubWrite } from "../gateway-protocol.ts";
 import type { DecideActionMessage, FromAssistant, OrderSuggestion, OutboundAction, OutboundActionKind } from "../protocol.ts";
 
 /**
@@ -14,7 +14,7 @@ export const OUTBOUND_INSTRUCTIONS = [
   "To propose a comment on a GitHub issue or pull request, or a new GitHub issue, use exactly one of these instead:",
   '<outbound-action>{"summary":"one line","github":{"op":"comment","repo":"owner/name","number":12,"body":"the exact text to post"}}</outbound-action>',
   '<outbound-action>{"summary":"one line","github":{"op":"open-issue","repo":"owner/name","title":"the issue title","body":"the exact text"}}</outbound-action>',
-  `The text is posted exactly as you write it (Markdown, at most ${GITHUB_BODY_LIMIT} characters; a title on one line, at most ${GITHUB_TITLE_LIMIT}). You can't merge, close, label, review or change files on GitHub.`,
+  `The text is posted exactly as you write it (Markdown, at most ${GITHUB_WRITE_TEXT_LIMIT} characters; a title on one line, at most ${GITHUB_TITLE_LIMIT}). You can't merge, close, label, review or change files on GitHub.`,
   "To suggest that the software factory starts an Order (for example to fix a bug someone reported), end your answer with",
   '<order-suggestion>{"request":"what to build or fix","targetRepo":"owner/name or a local folder path, if known","reason":"why"}</order-suggestion>.',
   "The owner decides on each in their Inbox; nothing happens until they approve.",
@@ -73,13 +73,15 @@ function parseJson(raw: string): Record<string, unknown> | undefined {
   }
 }
 
-/** A GitHub action as the owner sees it: its fields decide the target and the text, so nothing else in the block can say otherwise. */
+/**
+ * A GitHub action as the owner sees it: its fields decide the target and the
+ * text, so nothing else in the block can say otherwise. Twin: the foreman
+ * package's githubActionOf (github-actions.ts), which builds it again on the
+ * factory's side from the checked write; the Assistant's process can import
+ * no package.
+ */
 function githubAction(github: GitHubWrite, summary: string | undefined): OutboundAction {
-  if (github.op === "comment") {
-    const target = `${github.repo}#${github.number}`;
-    return { kind: "create", target, summary: summary ?? `Comment on ${target}`, body: github.body, github };
-  }
-  return { kind: "create", target: github.repo, summary: summary ?? `Open an issue on ${github.repo}: ${github.title}`, body: github.body, github };
+  return { kind: "create", target: githubWriteTarget(github), summary: summary ?? githubWriteSummary(github), body: github.body, github };
 }
 
 function parseAction(raw: string): OutboundAction | undefined {

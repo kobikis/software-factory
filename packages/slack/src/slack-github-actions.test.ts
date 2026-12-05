@@ -78,7 +78,7 @@ describe("the Assistant's GitHub actions in Slack (ADR-0015)", () => {
 
     await vi.waitFor(() => expect(message()).toBeDefined());
     expect(sections(message()!.blocks)[1]).toBe(
-      "_The Assistant would open a GitHub issue. Nothing is posted unless you approve; then the factory posts exactly this, once._\n*Repo:* `octo-org/gadgets`\n*Title:* Docs say &lt;v1&gt;\n*Text:* none",
+      "_The Assistant would open a GitHub issue. Nothing is posted unless you approve; then the factory posts exactly this, once._\n*Repo:* `octo-org/gadgets`\n*Title:* Docs say &lt;v1&gt;\n*Text:* None",
     );
   });
 
@@ -100,6 +100,7 @@ describe("the Assistant's GitHub actions in Slack (ADR-0015)", () => {
     await ports.assistant.proposeAction(taskId, "a1", COMMENT);
     const itemId = item().id;
     await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "slack" });
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toHaveLength(1));
 
     await ports.assistant.settleGitHubWrite(itemId, {
       performed: true,
@@ -120,6 +121,7 @@ describe("the Assistant's GitHub actions in Slack (ADR-0015)", () => {
     await ports.assistant.proposeAction(taskId, "a1", COMMENT);
     const itemId = item().id;
     await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toHaveLength(1));
 
     await ports.assistant.settleGitHubWrite(itemId, { performed: false, detail: "The Assistant's GitHub token can't write to octo-org/widgets." });
 
@@ -127,6 +129,23 @@ describe("the Assistant's GitHub actions in Slack (ADR-0015)", () => {
       expect(slack.messages().at(-1)).toMatchObject({
         ...THREAD,
         text: "*Assistant:* Couldn't do it: Reply on the crash issue. The Assistant's GitHub token can't write to octo-org/widgets.",
+      }),
+    );
+  });
+
+  it("post that it may have been posted when no answer came, so the owner checks GitHub", async () => {
+    const { ports, foreman, slack, taskId, item } = await setup();
+    await ports.assistant.proposeAction(taskId, "a1", COMMENT);
+    const itemId = item().id;
+    await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "slack" });
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toHaveLength(1));
+
+    await ports.assistant.settleGitHubWrite(itemId, { performed: false, unknown: true, detail: "No answer from GitHub yet; it may still have posted. Check GitHub." });
+
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toMatchObject({
+        ...THREAD,
+        text: "*Assistant:* Not known yet: Reply on the crash issue. No answer from GitHub yet; it may still have posted. Check GitHub.",
       }),
     );
   });

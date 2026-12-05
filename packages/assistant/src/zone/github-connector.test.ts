@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { startFakeGitHub } from "../fake-github.ts";
 import { startGateway } from "../gateway/gateway.ts";
 import { NotConnectedError } from "./connectors.ts";
-import { demoGitHub, GITHUB_BODY_MAX, GITHUB_COMMENT_MAX, GITHUB_COMMENTS_MAX, GITHUB_FILE_TEXT_MAX, GITHUB_FOLDER_MAX, NO_GITHUB } from "./github-connector.ts";
+import { demoGitHub, GITHUB_READ_BODY_CUT, GITHUB_COMMENT_MAX, GITHUB_COMMENTS_MAX, GITHUB_FILE_TEXT_MAX, GITHUB_FOLDER_MAX, NO_GITHUB } from "./github-connector.ts";
 import { GatewayGitHub, GitHubRefusedError, githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
 
 // The Assistant's GitHub connector, reached only through its Assistant
@@ -249,14 +249,14 @@ describe("github_read, through the gateway", () => {
 
     const issue = await github.read({ repo: "o/r", number: 1 });
 
-    expect(issue.body).toHaveLength(GITHUB_BODY_MAX + 1);
+    expect(issue.body).toHaveLength(GITHUB_READ_BODY_CUT + 1);
     expect(issue.body.endsWith("…")).toBe(true);
     expect(issue.bodyTruncated).toBe(true);
     expect(issue.commentCount).toBe(45);
     expect(issue.comments.map((comment) => comment.author)).toEqual(Array.from({ length: GITHUB_COMMENTS_MAX }, (_, at) => `u${45 - GITHUB_COMMENTS_MAX + at}`));
     expect(issue.comments.at(-1)).toMatchObject({ truncated: true });
     expect(issue.comments.at(-1)!.body).toHaveLength(GITHUB_COMMENT_MAX + 1);
-    expect(JSON.stringify(issue).length).toBeLessThan(GITHUB_BODY_MAX + GITHUB_COMMENTS_MAX * (GITHUB_COMMENT_MAX + 200) + 2_000);
+    expect(JSON.stringify(issue).length).toBeLessThan(GITHUB_READ_BODY_CUT + GITHUB_COMMENTS_MAX * (GITHUB_COMMENT_MAX + 200) + 2_000);
   });
 
   it("refuses a repo that isn't owner/name or a number that isn't one, before asking GitHub", async () => {

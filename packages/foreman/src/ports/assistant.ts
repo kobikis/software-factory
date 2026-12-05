@@ -26,9 +26,11 @@ export interface AssistantPort {
    * Makes a GitHub write the owner approved (ADR-0015): the factory hands it
    * to the Assistant gateway, which makes it once with the Assistant's own
    * token and says what came of it (the link, or why not). The Assistant's
-   * process is never asked, and has no way to write itself.
+   * process is never asked, and has no way to write itself. When no answer
+   * comes in time it resolves `unknown` (it may still have posted), and an
+   * answer that comes later goes to `onLate`.
    */
-  writeGitHub(request: AssistantGitHubWriteRequest): Promise<AssistantActionOutcome>;
+  writeGitHub(request: AssistantGitHubWriteRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome>;
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it says itself. Never a credential. */
   connectors(): Promise<AssistantConnectorState>;
   /**
@@ -267,4 +269,6 @@ export interface AssistantActionOutcome {
   readonly detail: string;
   /** For a GitHub write that was made: the comment's or issue's link on github.com. */
   readonly url?: string;
+  /** For a GitHub write: no answer came (in time, or before the gateway stopped), so it may still have been made. */
+  readonly unknown?: true;
 }

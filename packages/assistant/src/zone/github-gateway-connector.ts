@@ -16,7 +16,7 @@ import {
   checkedNumber,
   checkedRepo,
   DEFAULT_GITHUB_LIMIT,
-  GITHUB_BODY_MAX,
+  GITHUB_READ_BODY_CUT,
   GITHUB_COMMENT_MAX,
   GITHUB_COMMENTS_MAX,
   GITHUB_FILE_BYTES_MAX,
@@ -197,7 +197,7 @@ export class GatewayGitHub implements GitHubConnector {
       pr ? this.#json(`${base}/pulls/${number}`) : undefined,
       pr ? this.#list(`${base}/pulls/${number}/reviews?per_page=100`) : undefined,
     ]);
-    const body = bounded(String(issue.body ?? ""), GITHUB_BODY_MAX);
+    const body = bounded(String(issue.body ?? ""), GITHUB_READ_BODY_CUT);
     const item: GitHubItem = {
       repo,
       number,

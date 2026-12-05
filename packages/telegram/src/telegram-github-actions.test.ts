@@ -94,7 +94,7 @@ describe("the Assistant's GitHub actions on Telegram (ADR-0015)", () => {
         "The Assistant would open a GitHub issue. Nothing is posted unless you approve; then the factory posts exactly this, once.",
         "Repo: octo-org/gadgets",
         "Title: Docs say v1",
-        "Text: none",
+        "Text: None",
       ].join("\n"),
     );
   });
@@ -115,7 +115,7 @@ describe("the Assistant's GitHub actions on Telegram (ADR-0015)", () => {
     telegram.press(OWNER, (await proposal()).messageId, `approve:${itemId}`);
     await vi.waitFor(() => expect(foreman.inbox()).toEqual([]));
 
-    expect(ports.assistant.githubWrites).toEqual([{ writeId: itemId, write: COMMENT.github }]);
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toEqual([{ writeId: itemId, write: COMMENT.github }]));
     await ports.assistant.settleGitHubWrite(itemId, {
       performed: true,
       detail: "Posted the comment on octo-org/widgets#12.",
@@ -125,6 +125,23 @@ describe("the Assistant's GitHub actions on Telegram (ADR-0015)", () => {
     await vi.waitFor(() =>
       expect(telegram.messages(OWNER.id).at(-1)?.text).toBe(
         "Assistant: Done: Reply on the crash issue. Posted the comment on octo-org/widgets#12. https://github.com/octo-org/widgets/issues/12#issuecomment-901",
+      ),
+    );
+  });
+
+  it("say it may have been posted when no answer came, so the owner checks GitHub", async () => {
+    const { ports, foreman, telegram, item, taskId, proposal } = await factory();
+    await ports.assistant.proposeAction(taskId, "a1", COMMENT);
+    const itemId = item().id;
+    telegram.press(OWNER, (await proposal()).messageId, `approve:${itemId}`);
+    await vi.waitFor(() => expect(foreman.inbox()).toEqual([]));
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toHaveLength(1));
+
+    await ports.assistant.settleGitHubWrite(itemId, { performed: false, unknown: true, detail: "No answer from GitHub yet; it may still have posted. Check GitHub." });
+
+    await vi.waitFor(() =>
+      expect(telegram.messages(OWNER.id).at(-1)?.text).toBe(
+        "Assistant: Not known yet: Reply on the crash issue. No answer from GitHub yet; it may still have posted. Check GitHub.",
       ),
     );
   });

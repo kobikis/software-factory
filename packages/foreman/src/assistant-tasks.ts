@@ -169,7 +169,9 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     /**
      * After a restart. The Assistant's process restarted too, so a Task it was
      * working on is gone: it fails, and the owner can ask again. Its proposals
-     * waiting in the Inbox stay there.
+     * waiting in the Inbox stay there. A GitHub write that was being posted
+     * isn't posted again: its outcome is unknown, and the owner is told to
+     * check GitHub.
      */
     async restore(state: AssistantTasksState): Promise<void> {
       for (const task of state.tasks) tasks.set(task.id, task);
@@ -177,6 +179,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       for (const task of state.tasks.filter((candidate) => candidate.status === "Working")) {
         await end(task, { status: "Failed", failure: "The factory restarted while the Assistant was working on it. Ask again." });
       }
+      await approvals.interruptedWrites([...tasks.values()]);
     },
   };
 }

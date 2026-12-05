@@ -1,5 +1,6 @@
 import {
   isAnswerItem,
+  isSettledApproval,
   rejectionComment,
   scheduleWords,
   type ScheduleChange,
@@ -307,8 +308,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         // The decision shows on the item's own message; what came of an approved action goes to the Task's thread.
         const { task, itemId } = event;
         const approval = task.approvals?.find((candidate) => candidate.itemId === itemId);
-        if (!task.slackThread || (approval?.status !== "Done" && approval?.status !== "Failed")) return;
-        await slack.postMessage({ ...task.slackThread, text: renderAssistantApprovalSettled(approval) });
+        if (!task.slackThread || approval === undefined || !isSettledApproval(approval.status)) return;
+        await slack.postMessage({ ...task.slackThread, text: renderAssistantApprovalSettled({ ...approval, status: approval.status }) });
         return;
       }
       case "OrderPhaseChanged":

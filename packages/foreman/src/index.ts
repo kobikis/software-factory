@@ -15,6 +15,8 @@ export type { AssistantActivityGroup } from "./assistant-activity.ts";
 export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
 export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./assistant-approvals.ts";
+export { isSettledApproval, RESTARTED_WHILE_WRITING, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
+export { checkGitHubWrite, githubActionOf, GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, githubWriteSummary, githubWriteTarget, isGitHubLink, isGitHubRepo } from "./github-actions.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export type * from "./schedules.ts";
@@ -109,6 +111,7 @@ export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
+  githubActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,

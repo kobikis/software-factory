@@ -6,6 +6,7 @@
  * Assistant's own token (never the factory's) and forwards only GETs on its
  * allow-list (github-gateway-connector.ts).
  */
+import { isGitHubRepo } from "../gateway-protocol.ts";
 import { NotConnectedError } from "./connectors.ts";
 
 /** An issue or pull request as GitHub's search finds it: its facts, never its body. */
@@ -91,7 +92,7 @@ export interface GitHubUnreadable {
 
 /**
  * An issue or pull request as github_read returns it, bounded in size: its
- * body cut at GITHUB_BODY_MAX characters, its latest GITHUB_COMMENTS_MAX
+ * body cut at GITHUB_READ_BODY_CUT characters, its latest GITHUB_COMMENTS_MAX
  * comments and GITHUB_REVIEWS_MAX reviews, each cut at GITHUB_COMMENT_MAX.
  */
 export interface GitHubItem {
@@ -195,7 +196,7 @@ export interface GitHubConnector {
 
 export const DEFAULT_GITHUB_LIMIT = 20;
 /** The longest issue or pull request body github_read returns, in characters. */
-export const GITHUB_BODY_MAX = 4_000;
+export const GITHUB_READ_BODY_CUT = 4_000;
 /** The longest comment or review it returns. */
 export const GITHUB_COMMENT_MAX = 1_000;
 /** How many of the latest comments it returns. */
@@ -229,12 +230,10 @@ export function bounded(text: string, max: number): { text: string; truncated: b
   return text.length <= max ? { text, truncated: false } : { text: `${text.slice(0, max)}…`, truncated: true };
 }
 
-const REPO_NAME = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
-
 /** `owner/name` as given, checked, or a plain error the model can read. */
 export function checkedRepo(repo: string): string {
   const trimmed = repo.trim();
-  if (!REPO_NAME.test(trimmed) || trimmed.split("/")[1] === "." || trimmed.split("/")[1] === "..") {
+  if (!isGitHubRepo(trimmed)) {
     throw new Error(`"${repo}" isn't a GitHub repo: give it as owner/name.`);
   }
   return trimmed;

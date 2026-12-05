@@ -119,6 +119,11 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
   };
 }
 
+/** What the gateway would hold, from the factory's env, without starting one or making it a key. */
+export function gatewayHoldsFromEnv(env: Env): GatewayHolds | undefined {
+  return gatewayConfigFromEnv(env, "")?.holds;
+}
+
 /** The gateway process's entry point, worked out from this module's own path (a bundler would turn `new URL(…)` into an asset). */
 function entryPoint(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "gateway", "main.ts");

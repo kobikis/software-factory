@@ -1,5 +1,6 @@
 import {
   INBOX_OUTCOME_WORDS,
+  isSettledApproval,
   isTelegramDecidable,
   scheduleWords,
   type AssistantActionItem,
@@ -276,8 +277,8 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       }
       case "AssistantApprovalChanged": {
         const approval = event.task.approvals?.find((candidate) => candidate.itemId === event.itemId);
-        if (event.task.from !== "telegram" || (approval?.status !== "Done" && approval?.status !== "Failed")) return;
-        await send(ownerId, renderApprovalSettled(approval), "how an approved action went");
+        if (event.task.from !== "telegram" || approval === undefined || !isSettledApproval(approval.status)) return;
+        await send(ownerId, renderApprovalSettled({ ...approval, status: approval.status }), "how an approved action went");
         return;
       }
       default:

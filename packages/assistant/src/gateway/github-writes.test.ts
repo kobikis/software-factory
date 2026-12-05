@@ -163,6 +163,17 @@ describe("the Assistant gateway's approved GitHub writes", () => {
       refusal: "not-held",
       reason: "GitHub isn't connected for the Assistant, so nothing was posted.",
     });
+    // Nothing was tried, so the id isn't spent: asked again, it says the same, never "already made".
+    expect(await running.writeGitHub("item-1", COMMENT)).toMatchObject({ ok: false, refusal: "not-held" });
+  });
+
+  it("doesn't spend an id on a write it refused as invalid", async () => {
+    const { github, running } = await githubGateway();
+
+    expect(await running.writeGitHub("item-1", { ...COMMENT, number: 0 })).toMatchObject({ ok: false, refusal: "invalid" });
+
+    expect(await running.writeGitHub("item-1", COMMENT)).toMatchObject({ ok: true });
+    expect(github.seen).toHaveLength(1);
   });
 
   it.each([

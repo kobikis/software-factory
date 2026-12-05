@@ -6,8 +6,10 @@
  * their paths here, one pattern each, anchored at both ends.
  */
 
-/** `/repos/<owner>/<name>`: an owner as GitHub allows it (letters, digits, hyphens), a name with dots and underscores too. */
-const REPO = String.raw`\/repos\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+`;
+import { GITHUB_NAME_PATTERN, GITHUB_OWNER_PATTERN } from "../gateway-protocol.ts";
+
+/** `/repos/<owner>/<name>`: a repo as `isGitHubRepo` takes it. */
+const REPO = String.raw`\/repos\/${GITHUB_OWNER_PATTERN}\/${GITHUB_NAME_PATTERN}`;
 /** An issue or pull request number. */
 const NUMBER = String.raw`[1-9][0-9]*`;
 /** A commit, by its full SHA: a ref with slashes would make the path ambiguous, so a branch is resolved to its commit first. */

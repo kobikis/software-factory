@@ -6,6 +6,7 @@
 export {
   choiceText,
   createRepoText,
+  githubActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
@@ -103,6 +104,8 @@ export {
   slackNewAppUrl,
 } from "./slack-app.ts";
 export { assistantConnectorsSummary } from "./assistant-connectors.ts";
+export { isSettledApproval, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
+export { isGitHubLink } from "./github-actions.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export {

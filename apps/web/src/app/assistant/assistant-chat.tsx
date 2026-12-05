@@ -1,7 +1,7 @@
 "use client";
 
 import type { AssistantApprovalView, AssistantTaskView } from "@software-factory/foreman";
-import { ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
+import { isGitHubLink, ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
 import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -191,9 +191,11 @@ function Message({ avatar, avatarClass, meta, children }: { avatar: ReactNode; a
 const APPROVAL_STATUS: Record<AssistantApprovalView["status"], string> = {
   Waiting: "waiting for you in the Inbox",
   Approved: "approved",
+  Writing: "posting on GitHub",
   Rejected: "rejected",
   Done: "done",
   Failed: "couldn't be done",
+  Unknown: "not known yet",
 };
 
 /** An action the Task proposed or an Order it suggested, and where it stands. */
@@ -230,7 +232,7 @@ function Approval({ approval }: { approval: AssistantApprovalView }) {
         </>
       )}
       {approval.detail && <>. {approval.detail}</>}
-      {approval.url?.startsWith("https://github.com/") && (
+      {isGitHubLink(approval.url) && (
         <>
           {" "}
           <a href={approval.url} target="_blank" rel="noreferrer" className="text-link underline underline-offset-2">

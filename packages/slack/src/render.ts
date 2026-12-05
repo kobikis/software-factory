@@ -10,6 +10,10 @@ import {
   type AssistantTaskView,
   choiceText,
   createRepoText,
+  githubActionText,
+  isGitHubLink,
+  SETTLED_APPROVAL_WORDS,
+  type SettledApprovalStatus,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
@@ -557,17 +561,10 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   };
 }
 
-/** A GitHub action's fields (ADR-0015), every one as it would be posted; its text follows in code blocks. */
+/** A GitHub action's fields (ADR-0015), every one as it would be posted (the repo as code); its text follows in code blocks. */
 function githubActionFields(github: AssistantGitHubWrite): string {
-  const lead =
-    github.op === "comment"
-      ? "_The Assistant would comment on a GitHub issue or pull request. Nothing is posted unless you approve; then the factory posts exactly this, once._"
-      : "_The Assistant would open a GitHub issue. Nothing is posted unless you approve; then the factory posts exactly this, once._";
-  const fields =
-    github.op === "comment"
-      ? [`*Issue or PR:* #${github.number}`]
-      : [`*Title:* ${escapeMrkdwn(github.title)}`, ...(github.body === "" ? ["*Text:* none"] : [])];
-  return [lead, `*Repo:* \`${escapeMrkdwn(github.repo)}\``, ...fields].join("\n");
+  const { lead, fields } = githubActionText(github);
+  return [`_${lead}_`, ...fields.map(({ label, value }) => `*${label}:* ${label === "Repo" ? `\`${escapeMrkdwn(value)}\`` : escapeMrkdwn(value)}`)].join("\n");
 }
 
 /** How many characters a text's code block may hold before the next block takes over: Slack caps a section at 3000. */
@@ -764,12 +761,12 @@ export function rewriteModal(context: RejectContext, suggestion: { readonly requ
 }
 
 /** What came of an approved Assistant action, as it reads in the Task's thread. */
-export function renderAssistantApprovalSettled(approval: AssistantApprovalView): string {
+export function renderAssistantApprovalSettled(approval: AssistantApprovalView & { readonly status: SettledApprovalStatus }): string {
   const what = escapeMrkdwn(approval.summary);
   const detail = approval.detail ? ` ${escapeMrkdwn(approval.detail)}` : "";
   // A GitHub write's link: on github.com only (the Foreman keeps no other), with no character that could end Slack's link early.
-  const link = approval.url !== undefined && /^https:\/\/github\.com\/[^\s<>|]+$/.test(approval.url) ? ` <${approval.url}|Open it on GitHub>` : "";
-  return approval.status === "Done" ? `*Assistant:* Done: ${what}.${detail}${link}` : `*Assistant:* Couldn't do it: ${what}.${detail}`;
+  const link = approval.status === "Done" && isGitHubLink(approval.url) ? ` <${approval.url}|Open it on GitHub>` : "";
+  return `*Assistant:* ${SETTLED_APPROVAL_WORDS[approval.status]}: ${what}.${detail}${link}`;
 }
 
 /** Where an answer modal came from, so the Surface can answer in the same thread. */

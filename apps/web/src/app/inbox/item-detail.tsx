@@ -4,6 +4,7 @@ import type { AssistantGitHubWrite, DiffLine, InboxItem, OrderView } from "@soft
 import {
   brainChangeDestination,
   createRepoText,
+  githubActionText,
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
@@ -110,29 +111,19 @@ function TextCard({ children, testId }: { children: ReactNode; testId?: string }
 
 /** A GitHub action (ADR-0015): each field, and the text whole and unformatted, exactly as the gateway would post it. */
 function GitHubActionDetail({ github }: { github: AssistantGitHubWrite }) {
-  const rows: [string, string][] =
-    github.op === "comment"
-      ? [
-          ["Repo", github.repo],
-          ["Issue or PR", `#${github.number}`],
-        ]
-      : [["Repo", github.repo], ["Title", github.title], ...(github.body === "" ? [["Text", "None"] as [string, string]] : [])];
+  const { lead, fields, text } = githubActionText(github);
   return (
     <div className="flex flex-col gap-3">
-      <Para>
-        {github.op === "comment"
-          ? "The Assistant would comment on a GitHub issue or pull request. Nothing is posted unless you approve; then the factory posts exactly this, once."
-          : "The Assistant would open a GitHub issue. Nothing is posted unless you approve; then the factory posts exactly this, once."}
-      </Para>
+      <Para>{lead}</Para>
       <dl aria-label="What would be posted" className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
-        {rows.map(([label, value]) => (
+        {fields.map(({ label, value }) => (
           <div key={label} className="contents">
             <dt className="text-muted-foreground">{label}</dt>
             <dd className="m-0 font-mono break-words">{value}</dd>
           </div>
         ))}
       </dl>
-      {github.body !== "" && <TextCard testId="github-text">{github.body}</TextCard>}
+      {text !== undefined && <TextCard testId="github-text">{text}</TextCard>}
     </div>
   );
 }

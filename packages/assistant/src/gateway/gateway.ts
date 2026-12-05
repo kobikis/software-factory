@@ -35,11 +35,15 @@ import {
   GATEWAY_OLLAMA_PATH,
   GATEWAY_REFUSAL_HEADER,
   checkGitHubWrite,
+  githubOAuthScopes,
+  githubRequestHeaders,
+  isGitHubLink,
   type GatewayConfig,
   type GatewayRefusal,
   type GitHubWrite,
   type GitHubWriteRefusal,
   type GitHubWriteResult,
+  GITHUB_NOT_CONNECTED,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
@@ -62,8 +66,8 @@ const GMAIL = "https://gmail.googleapis.com";
 const GOOGLE_APIS = "https://www.googleapis.com";
 const ANTHROPIC = "https://api.anthropic.com";
 const GITHUB = "https://api.github.com";
-/** The REST API version the gateway asks GitHub for. */
-const GITHUB_API_VERSION = "2022-11-28";
+/** Who the gateway says it is to GitHub. */
+const GITHUB_USER_AGENT = "software-factory-assistant";
 
 /** Google read APIs the gateway forwards, by path prefix: the owner's own mailbox, primary calendar and Drive files. */
 const GOOGLE_READS = ["/gmail/v1/users/me/", "/calendar/v3/calendars/primary/", "/drive/v3/files/"];
@@ -230,12 +234,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
   function githubFetch(pathAndQuery: string, token: string): Promise<Response> {
     return upstreamFetch(`${targets.github}${pathAndQuery}`, {
       method: "GET",
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": GITHUB_API_VERSION,
-        "user-agent": "software-factory-assistant",
-      },
+      headers: githubRequestHeaders(token, GITHUB_USER_AGENT),
     });
   }
 
@@ -254,10 +253,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       await response.body?.cancel();
       throw new Refusal(401, "github-notifications-refused", "GitHub refused the Assistant's notifications token: it was revoked, has expired or was deleted.");
     }
-    const scopes = (response.headers.get("x-oauth-scopes") ?? "")
-      .split(",")
-      .map((scope) => scope.trim())
-      .filter((scope) => scope !== "");
+    const scopes = githubOAuthScopes(response.headers.get("x-oauth-scopes"));
     if (scopes.length !== 1 || scopes[0] !== "notifications") {
       await response.body?.cancel();
       throw new Refusal(
@@ -419,6 +415,9 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     if (write === undefined || typeof writeId !== "string" || writeId === "" || writeId.length > 200) {
       return refuse("invalid", "The Assistant gateway makes only a comment on an issue or pull request, or a new issue, each checked field by field.");
     }
+    // Checked before the id is spent: a write refused here was never tried, so asking again is no repeat.
+    const github = config.github;
+    if (github === undefined) return refuse("not-held", GITHUB_NOT_CONNECTED);
     const digest = createHash("sha256").update(JSON.stringify(write)).digest("hex");
     const before = written.get(writeId);
     if (before !== undefined) {
@@ -427,8 +426,6 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
         : refuse("altered", "The Assistant gateway refused a write that differs from the one approved under the same id.");
     }
     written.set(writeId, digest);
-    const github = config.github;
-    if (github === undefined) return refuse("not-held", "GitHub isn't connected for the Assistant, so nothing was posted.");
     const repo = write.repo.split("/").map(encodeURIComponent).join("/");
     const path = write.op === "comment" ? `/repos/${repo}/issues/${write.number}/comments` : `/repos/${repo}/issues`;
     const where = write.op === "comment" ? `${write.repo}#${write.number}` : write.repo;
@@ -436,13 +433,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     try {
       response = await upstreamFetch(`${targets.github}${path}`, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${github.token}`,
-          accept: "application/vnd.github+json",
-          "content-type": "application/json",
-          "x-github-api-version": GITHUB_API_VERSION,
-          "user-agent": "software-factory-assistant",
-        },
+        headers: githubRequestHeaders(github.token, GITHUB_USER_AGENT, true),
         body: Buffer.from(JSON.stringify(write.op === "comment" ? { body: write.body } : { title: write.title, body: write.body })),
       });
     } catch {
@@ -490,7 +481,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
  */
 function githubLink(answer: unknown, write: GitHubWrite): string {
   const { html_url: link, number } = (typeof answer === "object" && answer !== null ? answer : {}) as { html_url?: unknown; number?: unknown };
-  if (typeof link === "string" && link.startsWith("https://github.com/") && !/\s/.test(link)) return link;
+  if (isGitHubLink(link)) return link;
   const issue = write.op === "comment" ? write.number : Number.isSafeInteger(number) && (number as number) > 0 ? (number as number) : undefined;
   return `https://github.com/${write.repo}/issues${issue === undefined ? "" : `/${issue}`}`;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createForeman, type ForemanEvent, type InboxItem } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { createForeman, type AssistantActionOutcome, type ForemanEvent, type InboxItem } from "./index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
 
 // The Assistant's GitHub actions (ADR-0015): the owner approves a comment or
 // a new issue field by field in the Inbox, and on approval the factory (not
@@ -26,6 +26,7 @@ const ISSUE = {
 async function factory() {
   const ports = createFakePorts({ now: new Date("2026-12-05T10:00:00Z") });
   const foreman = createForeman(ports);
+  await foreman.ready();
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
   const started = await foreman.execute({ type: "StartAssistantTask", text: "reply on widgets#12", from: "ui" });
@@ -56,9 +57,9 @@ describe("the Assistant's GitHub actions (ADR-0015)", () => {
     expect(await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" })).toEqual({ ok: true });
 
     // The write the owner approved, under the Inbox item's id; the Assistant is never asked to carry it out.
-    expect(ports.assistant.githubWrites).toEqual([{ writeId: itemId, write: COMMENT.github }]);
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toEqual([{ writeId: itemId, write: COMMENT.github }]));
     expect(ports.assistant.decisions).toEqual([]);
-    expect(task().approvals![0]).toMatchObject({ status: "Approved" });
+    expect(task().approvals![0]).toMatchObject({ status: "Writing" });
 
     await ports.assistant.settleGitHubWrite(itemId, {
       performed: true,
@@ -84,6 +85,7 @@ describe("the Assistant's GitHub actions (ADR-0015)", () => {
     await ports.assistant.proposeAction(taskId, "a1", COMMENT);
     const itemId = items()[0]!.id;
     await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "telegram" });
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toHaveLength(1));
 
     await ports.assistant.settleGitHubWrite(itemId, { performed: false, detail: "The Assistant's GitHub token can't write to octo-org/widgets." });
 
@@ -110,7 +112,70 @@ describe("the Assistant's GitHub actions (ADR-0015)", () => {
     await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
     expect((await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "slack" })).ok).toBe(false);
 
-    expect(ports.assistant.githubWrites).toHaveLength(1);
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toHaveLength(1));
+  });
+
+  it("are recorded as Writing, and saved so, before the write is handed to the gateway", async () => {
+    const { ports, foreman, taskId, items } = await factory();
+    await ports.assistant.proposeAction(taskId, "a1", COMMENT);
+    const itemId = items()[0]!.id;
+    let savedWhenHanded: string | undefined;
+    const write = ports.assistant.writeGitHub.bind(ports.assistant);
+    ports.assistant.writeGitHub = (request, onLate) => {
+      savedWhenHanded = ports.stateStore.text;
+      return write(request, onLate);
+    };
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(savedWhenHanded).toBeDefined());
+    const saved = JSON.parse(savedWhenHanded!) as { assistant: { tasks: { id: string; approvals?: { itemId: string; status: string }[] }[] } };
+    expect(saved.assistant.tasks.find((task) => task.id === taskId)!.approvals).toEqual([expect.objectContaining({ itemId, status: "Writing" })]);
+  });
+
+  it("are never handed to the gateway again after a restart while posting: the owner is told to check GitHub", async () => {
+    const { ports, foreman, taskId, items } = await factory();
+    await ports.assistant.proposeAction(taskId, "a1", COMMENT);
+    const itemId = items()[0]!.id;
+    await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(ports.assistant.githubWrites).toHaveLength(1));
+
+    // The factory stops before the gateway answers, and starts again on the same checkpoint.
+    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+    const again = createForeman(restarted);
+    await again.ready();
+
+    expect(again.assistantTasks().find((task) => task.id === taskId)!.approvals![0]).toMatchObject({
+      itemId,
+      status: "Unknown",
+      detail: "The factory restarted while posting; check GitHub before asking again.",
+    });
+    expect(restarted.assistant.githubWrites).toEqual([]);
+  });
+
+  it("say no answer came yet when the gateway doesn't answer in time, and take its late answer", async () => {
+    const { ports, foreman, taskId, task, items } = await factory();
+    await ports.assistant.proposeAction(taskId, "a1", COMMENT);
+    const itemId = items()[0]!.id;
+    let late: ((outcome: AssistantActionOutcome) => void) | undefined;
+    ports.assistant.writeGitHub = async (_request, onLate) => {
+      late = onLate;
+      return { performed: false, unknown: true, detail: "No answer from GitHub yet; it may still have posted. Check GitHub." };
+    };
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() =>
+      expect(task().approvals![0]).toMatchObject({ status: "Unknown", detail: "No answer from GitHub yet; it may still have posted. Check GitHub." }),
+    );
+    late!({ performed: true, detail: "Posted the comment on octo-org/widgets#12.", url: "https://github.com/octo-org/widgets/issues/12#issuecomment-901" });
+    await vi.waitFor(() =>
+      expect(task().approvals![0]).toMatchObject({
+        status: "Done",
+        detail: "Posted the comment on octo-org/widgets#12.",
+        url: "https://github.com/octo-org/widgets/issues/12#issuecomment-901",
+      }),
+    );
   });
 
   it("fail when the gateway can't be reached", async () => {
