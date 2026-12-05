@@ -116,6 +116,8 @@ test("the selected tab lives in the URL and survives a reload, and the Runs tab 
 });
 
 test("each tab of a building Order has no serious accessibility violations in either theme", async ({ page }) => {
+  // Ten axe scans (five tabs, two themes): past the default 30 seconds on a busy 2-core CI runner.
+  test.slow();
   const request = `Add a sitemap ${randomUUID()}`;
   await openNewOrder(page, request);
   await page.getByLabel("Your answer").fill("1 yes, 2 yes");
