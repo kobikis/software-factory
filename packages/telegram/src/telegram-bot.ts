@@ -7,7 +7,7 @@ import {
   type InboxItem,
   type OrderSuggestionItem,
 } from "@software-factory/foreman";
-import { TelegramBot, withoutTokens, type TelegramBotApi, type TelegramCallbackQuery, type TelegramMessage, type TelegramUpdate } from "./bot-api.ts";
+import { TelegramBot, TelegramUnreachable, withoutTokens, type TelegramBotApi, type TelegramCallbackQuery, type TelegramMessage, type TelegramUpdate } from "./bot-api.ts";
 import { startTelegramPolling } from "./polling.ts";
 import {
   proposalKeyboard,
@@ -42,7 +42,12 @@ export interface TelegramBotOptions {
   log?(line: string): void;
   /** How long one long poll waits, in seconds. */
   readonly pollSeconds?: number;
+  /** How long to wait before sending a message again when Telegram couldn't be reached; tests pass 0. */
+  readonly retryDelayMs?: number;
 }
+
+/** How long the bot waits before trying a message again. */
+const RETRY_DELAY_MS = 2_000;
 
 export interface TelegramBotHandle {
   /** Stops long polling and stops writing to Telegram. */
@@ -77,12 +82,29 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     return id === undefined || id === "" ? undefined : id;
   };
 
-  async function send(chatId: string | number, text: string, keyboard?: Parameters<TelegramBot["sendMessage"]>[2]): Promise<number | undefined> {
-    if (stopped) return undefined;
-    const sent = await bot.sendMessage(chatId, text, keyboard);
-    if (sent.ok) return (sent.result as TelegramMessage | undefined)?.message_id;
-    log(`Telegram didn't take a message (${sent.error_code ?? "no code"}): ${withoutTokens(sent.description ?? "no reason given")}`);
-    return undefined;
+  /**
+   * Sends a message; `what` names it in the log (never its text). When
+   * Telegram can't be reached it tries once more, a moment later: a message
+   * that timed out may have arrived after all, so the owner may rarely see it
+   * twice, which beats never seeing the Assistant's answer.
+   */
+  async function send(chatId: string | number, text: string, what: string, keyboard?: Parameters<TelegramBot["sendMessage"]>[2]): Promise<number | undefined> {
+    for (let attempt = 1; ; attempt += 1) {
+      if (stopped) return undefined;
+      try {
+        const sent = await bot.sendMessage(chatId, text, keyboard);
+        if (sent.ok) return (sent.result as TelegramMessage | undefined)?.message_id;
+        log(`Telegram didn't take ${what} (${sent.error_code ?? "no code"}): ${withoutTokens(sent.description ?? "no reason given")}`);
+        return undefined;
+      } catch (error) {
+        if (!(error instanceof TelegramUnreachable) || error.why === "stopped") throw error;
+        if (attempt >= 2) {
+          log(`The Telegram bot couldn't send ${what}, after trying twice: ${error.message}`);
+          return undefined;
+        }
+        await new Promise((resolve) => setTimeout(resolve, options.retryDelayMs ?? RETRY_DELAY_MS));
+      }
+    }
   }
 
   async function report(id: string, label: string): Promise<void> {
@@ -96,7 +118,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     const from = message.from;
     if (from === undefined || from.is_bot) return;
     if (message.chat.type !== "private") {
-      await send(message.chat.id, TELEGRAM_WORDS.groups);
+      await send(message.chat.id, TELEGRAM_WORDS.groups, "the refusal to a group");
       await report(String(message.chat.id), telegramGroupLabel(message.chat.id));
       return;
     }
@@ -106,33 +128,33 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     if (pairing !== null) {
       const code = (pairing[1] ?? "").trim().slice(0, 64);
       if (code !== "" && (await options.pair(code, sender))) {
-        await send(message.chat.id, TELEGRAM_WORDS.paired);
+        await send(message.chat.id, TELEGRAM_WORDS.paired, "the pairing confirmation");
         return;
       }
-      await send(message.chat.id, TELEGRAM_WORDS.pairRefused);
+      await send(message.chat.id, TELEGRAM_WORDS.pairRefused, "the pairing refusal");
       if (sender !== owner()) await report(sender, telegramSenderLabel(from));
       return;
     }
     const ownerId = owner();
     if (ownerId === undefined) {
-      await send(message.chat.id, TELEGRAM_WORDS.notPaired);
+      await send(message.chat.id, TELEGRAM_WORDS.notPaired, "the not-paired reply");
       return;
     }
     if (sender !== ownerId) {
-      await send(message.chat.id, TELEGRAM_WORDS.ownerOnly);
+      await send(message.chat.id, TELEGRAM_WORDS.ownerOnly, "the owner-only refusal");
       await report(sender, telegramSenderLabel(from));
       return;
     }
     if (text === "") {
-      await send(message.chat.id, TELEGRAM_WORDS.textOnly);
+      await send(message.chat.id, TELEGRAM_WORDS.textOnly, "the text-only reply");
       return;
     }
     if (COMMAND.test(text)) {
-      await send(message.chat.id, TELEGRAM_WORDS.help);
+      await send(message.chat.id, TELEGRAM_WORDS.help, "the help reply");
       return;
     }
     const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram" });
-    if (!result.ok) await send(message.chat.id, renderAssistantRefusal(result.error));
+    if (!result.ok) await send(message.chat.id, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
   }
 
   async function onPress(press: TelegramCallbackQuery): Promise<void> {
@@ -174,15 +196,19 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       case "AssistantTaskFailed": {
         // Only Tasks asked on Telegram are answered there; the UI's Assistant page shows them all.
         if (event.task.from !== "telegram") return;
-        await send(ownerId, event.type === "AssistantTaskStarted" ? TELEGRAM_WORDS.working : renderTaskEnded(event.task));
+        await send(
+          ownerId,
+          event.type === "AssistantTaskStarted" ? TELEGRAM_WORDS.working : renderTaskEnded(event.task),
+          event.type === "AssistantTaskStarted" ? '"working on it"' : event.type === "AssistantTaskFinished" ? "the Assistant's answer" : "why the Assistant's Task failed",
+        );
         return;
       }
       case "AssistantNoticePosted":
-        await send(ownerId, renderNotice(event.notice));
+        await send(ownerId, renderNotice(event.notice), "an Assistant notice (digest or urgent news)");
         return;
       case "InboxItemOpened": {
         if (!isProposal(event.item)) return;
-        const messageId = await send(ownerId, renderProposal(event.item), proposalKeyboard(event.item));
+        const messageId = await send(ownerId, renderProposal(event.item), "a proposal to approve", proposalKeyboard(event.item));
         if (messageId !== undefined) proposals.set(event.item.id, { chatId: ownerId, messageId });
         return;
       }
@@ -198,7 +224,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       case "AssistantApprovalChanged": {
         const approval = event.task.approvals?.find((candidate) => candidate.itemId === event.itemId);
         if (event.task.from !== "telegram" || (approval?.status !== "Done" && approval?.status !== "Failed")) return;
-        await send(ownerId, renderApprovalSettled(approval));
+        await send(ownerId, renderApprovalSettled(approval), "how an approved action went");
         return;
       }
       default:

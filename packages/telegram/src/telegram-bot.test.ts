@@ -30,10 +30,13 @@ async function factory({ paired = true, heartbeat = false }: { paired?: boolean;
   const telegram = new FakeTelegram();
   let owner: string | undefined = paired ? String(OWNER.id) : undefined;
   const pairings: string[] = [];
+  const logged: string[] = [];
   const bot = startTelegramBot({
     foreman,
     api: telegram,
     token: FAKE_TELEGRAM_TOKENS.bot,
+    retryDelayMs: 0,
+    log: (line) => logged.push(line),
     owner: () => owner,
     pair: async (code, userId) => {
       pairings.push(code);
@@ -46,7 +49,7 @@ async function factory({ paired = true, heartbeat = false }: { paired?: boolean;
   const toOwner = () => telegram.messages(OWNER.id).map((message) => message.text);
   const items = <K extends InboxItem["kind"]>(kind: K) =>
     foreman.inbox().filter((item): item is Extract<InboxItem, { kind: K }> => item.kind === kind);
-  return { ports, foreman, events, telegram, bot, toOwner, items, pairings, owner: () => owner };
+  return { ports, foreman, events, telegram, bot, toOwner, items, pairings, logged, owner: () => owner };
 }
 
 describe("the owner talks to the Assistant from Telegram", () => {
@@ -273,6 +276,34 @@ describe("pairing", () => {
     await vi.waitFor(() => expect(telegram.messages(STRANGER.id).map((message) => message.text)).toEqual([expect.stringContaining("That pairing code didn't work.")]));
     expect(owner()).toBe("4242");
     expect(items("UnknownSender")).toEqual([expect.objectContaining({ senderId: "9999" })]);
+  });
+});
+
+describe("when Telegram doesn't answer", () => {
+  it("sends the Assistant's answer again once, and the owner gets it", async () => {
+    const { ports, telegram, toOwner, logged } = await factory();
+    telegram.message(OWNER, "Anything urgent in my mail?");
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it."]));
+
+    telegram.failSends(1);
+    await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "Nothing urgent.");
+
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Assistant: Nothing urgent."]));
+    expect(logged).toEqual([]);
+  });
+
+  it("gives up after a second try, says in the log which message was lost (never its text), and goes on with the next", async () => {
+    const { ports, telegram, toOwner, logged } = await factory();
+    telegram.message(OWNER, "Anything urgent in my mail?");
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
+
+    telegram.failSends(2, "network");
+    await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "Dana asked about Friday.");
+    await vi.waitFor(() => expect(logged).toEqual(["The Telegram bot couldn't send the Assistant's answer, after trying twice: Couldn't reach Telegram: the network failed."]));
+    expect(logged.join("\n")).not.toContain("Dana");
+
+    telegram.message(OWNER, "And now?");
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Asked the Assistant. It's working on it."]));
   });
 });
 
