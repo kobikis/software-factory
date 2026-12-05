@@ -23,7 +23,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
-import { SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
 
@@ -352,6 +352,10 @@ export class SandcastleAgentRunner implements AgentRunner {
       failure = error;
     }
     if (run.state !== "Running") return;
+    if (failure instanceof SandboxGatewayDown) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, gatewayDown: true });
+      return;
+    }
     if (failure instanceof SandboxRefused) {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, retry: false });
       return;

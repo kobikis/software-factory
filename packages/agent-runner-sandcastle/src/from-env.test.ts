@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { localClones, sandboxLimitsFromEnv, sandcastleAgentRunnerFromEnv, sandcastleConfigFromEnv } from "./index.ts";
+import {
+  DEFAULT_EGRESS_ALLOW,
+  localClones,
+  sandboxEgressFromEnv,
+  sandboxLimitsFromEnv,
+  sandboxNetworkFromEnv,
+  sandcastleAgentRunnerFromEnv,
+  sandcastleConfigFromEnv,
+} from "./index.ts";
 
 describe("localClones", () => {
   function clones(existing: string[] = []) {
@@ -100,6 +108,77 @@ describe("sandcastleConfigFromEnv", () => {
       agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-test" },
       brainMcpUrl: "http://host.docker.internal:3000/api/mcp",
     });
+  });
+});
+
+describe("sandboxEgressFromEnv", () => {
+  it("locks sandboxes to the gateway by default, with the documented allowlist", () => {
+    expect(sandboxEgressFromEnv({})).toEqual({ mode: "locked", allow: DEFAULT_EGRESS_ALLOW });
+    expect(DEFAULT_EGRESS_ALLOW).toEqual([
+      "api.anthropic.com",
+      "github.com",
+      "api.github.com",
+      "codeload.github.com",
+      "objects.githubusercontent.com",
+      "registry.npmjs.org",
+      "registry.yarnpkg.com",
+      "pypi.org",
+      "files.pythonhosted.org",
+    ]);
+  });
+
+  it("takes FACTORY_SANDBOX_EGRESS_ALLOW as the whole allowlist: comma- or space-separated host names and wildcards", () => {
+    expect(sandboxEgressFromEnv({ FACTORY_SANDBOX_EGRESS_ALLOW: "api.anthropic.com, github.com,Crates.io *.pkg.dev" })).toEqual({
+      mode: "locked",
+      allow: ["api.anthropic.com", "github.com", "crates.io", "*.pkg.dev"],
+    });
+  });
+
+  it("opens sandboxes with FACTORY_SANDBOX_EGRESS=open", () => {
+    expect(sandboxEgressFromEnv({ FACTORY_SANDBOX_EGRESS: "open" })).toEqual({ mode: "open" });
+    expect(sandboxEgressFromEnv({ FACTORY_SANDBOX_EGRESS: "locked" })).toEqual({ mode: "locked", allow: DEFAULT_EGRESS_ALLOW });
+  });
+
+  it.each([
+    ["FACTORY_SANDBOX_EGRESS", "closed"],
+    ["FACTORY_SANDBOX_EGRESS", "OPEN "],
+    ["FACTORY_SANDBOX_EGRESS_ALLOW", "https://example.com"],
+    ["FACTORY_SANDBOX_EGRESS_ALLOW", "example.com/path"],
+    ["FACTORY_SANDBOX_EGRESS_ALLOW", "*"],
+    ["FACTORY_SANDBOX_EGRESS_ALLOW", "10.0.0.1"],
+    ["FACTORY_SANDBOX_EGRESS_ALLOW", "example.com:8080"],
+  ])("refuses %s=%s, so the real runner never starts with a network it doesn't mean", (name, value) => {
+    expect(() => sandboxEgressFromEnv({ [name]: value })).toThrow(name);
+    expect(() => sandcastleAgentRunnerFromEnv({ [name]: value })).toThrow(name);
+  });
+});
+
+describe("sandboxNetworkFromEnv", () => {
+  const ENV = { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED", GH_TOKEN: "ghp_PLANTED", FACTORY_PORT: "3100", FACTORY_SANDBOX_IMAGE: "software-factory-sandbox" };
+
+  it("gives the factory's tokens to the gateway alone: the agent gets no token, and reaches the Brain through the gateway", () => {
+    const { network, agentEnv, brainMcpUrl, brainMcpUpstream } = sandboxNetworkFromEnv(ENV, { uid: 501, gid: 20 });
+
+    expect(network).toBeDefined();
+    expect(agentEnv).toEqual({});
+    expect([network!.holdsCredential("sk-ant-oat01-PLANTED"), network!.holdsCredential("ghp_PLANTED")]).toEqual([true, true]);
+    expect(JSON.stringify([network!.env, network!.agentEnv])).not.toContain("PLANTED");
+    expect(brainMcpUrl).toBe("http://sf-gateway:8080/brain-mcp");
+    expect(brainMcpUpstream).toBe("http://127.0.0.1:3100/api/mcp");
+  });
+
+  it("takes GITHUB_TOKEN when GH_TOKEN isn't set", () => {
+    const { network } = sandboxNetworkFromEnv({ GITHUB_TOKEN: "ghp_OTHER" }, { uid: 501, gid: 20 });
+
+    expect(network!.holdsCredential("ghp_OTHER")).toBe(true);
+  });
+
+  it("keeps today's behaviour when open: no network, the token in the agent's env, the Brain at host.docker.internal", () => {
+    const { network, agentEnv, brainMcpUrl } = sandboxNetworkFromEnv({ ...ENV, FACTORY_SANDBOX_EGRESS: "open" }, { uid: 501, gid: 20 });
+
+    expect(network).toBeUndefined();
+    expect(agentEnv).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED" });
+    expect(brainMcpUrl).toBe("http://host.docker.internal:3100/api/mcp");
   });
 });
 

@@ -115,6 +115,7 @@ export const INBOX_KIND_TONES: Readonly<Record<InboxItemKind, Tone>> = {
   OrderSuggestion: "needsYou",
   CreateRepo: "needsYou",
   DeliveryRefused: "failed",
+  SandboxGatewayDown: "failed",
   Schedule: "needsYou",
   UnknownSender: "needsYou",
 };

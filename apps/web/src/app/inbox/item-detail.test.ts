@@ -114,6 +114,19 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["factory/order-1", "2 tries", "It is checked out.", "tries again at"],
     controls: ["Try now", "Stop…"],
   },
+  SandboxGatewayDown: {
+    item: {
+      ...base,
+      id: "i21",
+      kind: "SandboxGatewayDown",
+      title: "The sandbox gateway is down: the PM Run didn't start",
+      runId: "r9",
+      role: "pm",
+      reason: "The sandbox gateway isn't running, so the Run was not started: Docker is down.",
+    },
+    shows: ["The sandbox gateway isn't running, so the Run was not started: Docker is down."],
+    controls: ["Retry", "Stop…"],
+  },
   Schedule: {
     item: { id: "i20", openedAt: base.openedAt, kind: "Schedule", title: "Approve a schedule: every Monday at 08:00", scheduleId: "s1", text: "Summarise my mail", rule: { kind: "weekly", days: ["mon"], time: "08:00" }, timeZone: "Asia/Jerusalem", from: "slack" },
     shows: ["Summarise my mail", "every Monday at 08:00 (Asia/Jerusalem)", "Asked for in Slack", "It never runs until you approve"],

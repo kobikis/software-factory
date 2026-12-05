@@ -324,6 +324,8 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           {item.reason} The factory tries again at <When at={item.nextTryAt} testId="delivery-next-try" />.
         </Para>
       );
+    case "SandboxGatewayDown":
+      return <Para testId="gateway-down">{item.reason}</Para>;
   }
 }
 

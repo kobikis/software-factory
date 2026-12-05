@@ -117,6 +117,17 @@ export class SandboxRefused extends Error {
 }
 
 /**
+ * The sandbox network is locked (FACTORY_SANDBOX_EGRESS isn't `open`) and the
+ * credential gateway, a sandbox's only way out, isn't running, so the
+ * invocation wasn't started (fails closed). The message says why and how to
+ * fix it. The runner reports it with `RunFailed.gatewayDown`, and the
+ * Foreman opens an Inbox item for it.
+ */
+export class SandboxGatewayDown extends Error {
+  override readonly name = "SandboxGatewayDown";
+}
+
+/**
  * The invocation failed before its agent started: while its worktree was made
  * or its sandbox started. That is never the agent's doing, so the runner
  * reports it as a sandbox start failure, which the Foreman retries without counting

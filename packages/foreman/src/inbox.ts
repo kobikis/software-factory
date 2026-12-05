@@ -24,7 +24,8 @@ import type {
  * escalations, a devops Run's request for real credentials, plan-limit
  * pauses, the merge Gate, the Assistant's actions and Order suggestions, and a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
- * someone other than the owner trying to use a chat channel, and a schedule asked for in chat.
+ * someone other than the owner trying to use a chat channel, a schedule asked for in chat,
+ * and a Run the sandbox gateway kept from starting.
  */
 export type InboxItem =
   | SpecGateItem
@@ -44,6 +45,7 @@ export type InboxItem =
   | OrderSuggestionItem
   | CreateRepoItem
   | DeliveryRefusedItem
+  | SandboxGatewayDownItem
   | ScheduleItem
   | UnknownSenderItem;
 
@@ -68,6 +70,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   OrderSuggestion: "Order suggestion",
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
+  SandboxGatewayDown: "Sandbox gateway down",
   Schedule: "Schedule",
   UnknownSender: "Unknown sender",
 };
@@ -390,6 +393,24 @@ export interface DeliveryRefusedItem extends InboxItemBase {
 }
 
 /**
+ * A Run didn't start because the sandbox network is locked and its credential
+ * gateway, a sandbox's only way out, is down (ADR-0012): the factory fails
+ * closed. It isn't a failed attempt and isn't retried by itself. Approving
+ * (Retry) starts the Run again, as the same attempt; rejecting (Stop) fails it
+ * as a failed attempt would, so a Ticket's goes to the owner as a Failed Ticket.
+ */
+export interface SandboxGatewayDownItem extends InboxItemBase {
+  readonly kind: "SandboxGatewayDown";
+  readonly orderId: string;
+  readonly runId: string;
+  readonly role: string;
+  /** The Ticket whose Run it was; none for a PM, Onboarding, Verifier or Retro Run. */
+  readonly ticketId?: string;
+  /** Why the gateway is down, and how to fix it. */
+  readonly reason: string;
+}
+
+/**
  * The owner asked for a schedule in chat (Slack, or the Assistant chat), or
  * on a Surface other than the Assistant page's form. It runs only once the
  * owner approves it here; rejecting drops it. Nothing the Assistant says or
@@ -468,6 +489,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
+  SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
   Schedule: { approve: "Approve", reject: "Reject" },
   UnknownSender: { approve: "Got it", reject: "Dismiss" },
 };
@@ -499,6 +521,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   OrderSuggestion: "suggestion",
   CreateRepo: "choose",
   DeliveryRefused: "choose",
+  SandboxGatewayDown: "choose",
   Schedule: "choose",
   UnknownSender: "choose",
 };
@@ -522,6 +545,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
+  SandboxGatewayDown: "Retry starts the Run again once you have fixed the gateway; Stop fails the Run as a failed attempt would.",
   Schedule: "Approve lets it run on its schedule; Reject drops it. It never runs before you approve.",
   UnknownSender: "They were refused and nothing ran. Got it or Dismiss closes this; neither lets them use the factory.",
 };
@@ -653,6 +677,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
+  SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
   Schedule: { Approved: "Approved", Rejected: "Rejected" },
   UnknownSender: { Approved: "Noted", Rejected: "Dismissed" },
 };

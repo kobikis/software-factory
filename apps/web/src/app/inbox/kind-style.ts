@@ -45,6 +45,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   OrderSuggestion: Lightbulb,
   CreateRepo: FolderPlus,
   DeliveryRefused: AlertTriangle,
+  SandboxGatewayDown: AlertTriangle,
   Schedule: CalendarClock,
   UnknownSender: UserX,
 };
