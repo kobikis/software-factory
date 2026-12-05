@@ -42,6 +42,15 @@ export {
 } from "./assistant-models.ts";
 export type { AssistantModelId, AssistantSettingVariable } from "./assistant-models.ts";
 export {
+  DEFAULT_OLLAMA_URL,
+  LOCAL_TASK_LIMITS,
+  isCloudModel,
+  localTaskLimitWords,
+  ollamaAddressProblem,
+  ollamaBase,
+  ollamaModelProblem,
+} from "./local-model.ts";
+export {
   CONNECTION_PURPOSES,
   CONNECTION_STATE_LABELS,
   CONNECTION_TITLES,

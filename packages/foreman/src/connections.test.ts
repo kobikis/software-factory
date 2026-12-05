@@ -193,6 +193,23 @@ describe("Connections", () => {
     ]);
   });
 
+  it("keeps the Assistant's local model and its address; only a model that runs here, on this machine's loopback", async () => {
+    const { foreman } = await factory();
+    const details = { runtime: "ollama", localModel: "llama3.2:3b", localAddress: "http://127.0.0.1:11434" } as const;
+    const report = (more: object) => foreman.setConnectionState({ name: "assistant-model", state: "connected", details: { ...details, ...more } } as never, "changed");
+
+    const accepted = await report({});
+    const refused = await Promise.all([report({ localAddress: "http://ollama.example.com:11434" }), report({ localModel: "gpt-oss:120b-cloud" }), report({ localModel: "a b" })]);
+
+    expect(accepted).toEqual({ ok: true });
+    expect(foreman.connections()[3]).toMatchObject({ details });
+    expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
+      "The Assistant's model's localAddress is http on this machine's loopback.",
+      "The Assistant's model's localModel is a model that runs on this machine, as Ollama lists it.",
+      "The Assistant's model's localModel is a model that runs on this machine, as Ollama lists it.",
+    ]);
+  });
+
   it("keeps connection state out of the checkpoint: the server works it out again at each start", async () => {
     const { foreman, ports } = await factory();
     await foreman.setConnectionState({ name: "slack", state: "connected", details: { workspace: "Acme" } }, "changed");
