@@ -89,11 +89,12 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
 /**
  * Reviewers by Role (ADR-0002): when a Ticket's Implementer finishes, one
  * read-only Reviewer Run per Role on the Ticket, and one per Lens its risk and
- * changed files call for, judges the work, before anything lands. When all of them pass, the work lands; when any requests
- * changes, their findings go to a new Implementer pass on the same branch,
- * which is reviewed again, up to `maxRounds` times. Work that can't be
- * reviewed, or that the Reviewers still reject after the last round, fails
- * its Implementer Run: a failed attempt at the Ticket, like any other.
+ * changed files call for, judges the work, before anything lands. When all of
+ * them pass, the work lands; when any requests changes, their findings go to
+ * a new Implementer pass on the same branch, which is reviewed again, up to
+ * `maxRounds` times. Work that can't be reviewed, or that the Reviewers still
+ * reject after the last round, fails its Implementer Run: a failed attempt at
+ * the Ticket, like any other.
  * Reviewers and later passes start only while the Order may start Runs.
  */
 export function createReviews(deps: ReviewsDeps) {
