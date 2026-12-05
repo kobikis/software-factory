@@ -18,7 +18,7 @@ import { checkGitHubNotificationsToken, checkGitHubToken, type GitHubApi, type G
  * pastes a fine-grained personal access token, the factory checks it with
  * GitHub before keeping anything, and keeps it as the connection secret
  * `github-assistant-token`, which reaches only the Assistant gateway
- * (ADR-0004, amendment). ASSISTANT_GITHUB_TOKEN in the env file wins and
+ * (ADR-0004, amendment "GitHub for the Assistant"). ASSISTANT_GITHUB_TOKEN in the env file wins and
  * makes the card read-only. An optional second token, a classic one with
  * only the `notifications` scope (GitHub's notifications API takes classic
  * tokens only), is checked and kept the same way as
