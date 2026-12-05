@@ -129,22 +129,37 @@ describe("where each connection's values come from", () => {
     expect(slackState(ownerOnly)).toEqual({ name: "slack", state: "not-connected", details: { owner: "UKEYCHAIN" } });
   });
 
-  it("takes Slack's owner from the env file only while the env file sets Slack, as the rest of the card", async () => {
+  it("takes Slack's owner per field: the env file's SLACK_OWNER_USER_ID wins, else the card's, even when the env file sets the tokens", async () => {
     const secrets = new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" });
 
     const tokensFromEnv = await resolveConnections(SLACK_ENV, secrets);
     const fakeSlack = await resolveConnections({ FACTORY_FAKE_SLACK: "1" }, secrets);
     const bothFromEnv = await resolveConnections({ ...SLACK_ENV, SLACK_OWNER_USER_ID: "UENV" }, secrets);
 
-    expect(tokensFromEnv.slackOwner).toEqual({ source: "none" });
-    expect(effectiveEnv(SLACK_ENV, tokensFromEnv).SLACK_OWNER_USER_ID).toBeUndefined();
-    expect(fakeSlack.slackOwner).toEqual({ source: "none" });
+    expect(tokensFromEnv.slack.source).toBe("env");
+    expect(tokensFromEnv.slackOwner).toEqual({ source: "keychain", value: "UKEYCHAIN" });
+    expect(effectiveEnv(SLACK_ENV, tokensFromEnv).SLACK_OWNER_USER_ID).toBe("UKEYCHAIN");
+    expect(slackState(tokensFromEnv)).toEqual({
+      name: "slack",
+      state: "from-env",
+      details: { channel: "CENV", owner: "UKEYCHAIN" },
+      envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
+    });
+    expect(fakeSlack.slackOwner).toEqual({ source: "keychain", value: "UKEYCHAIN" });
+    expect(bothFromEnv.slackOwner).toEqual({ source: "env", value: "UENV" });
     expect(slackState(bothFromEnv)).toEqual({
       name: "slack",
       state: "from-env",
       details: { channel: "CENV", owner: "UENV", ownerFromEnv: true },
       envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
     });
+  });
+
+  it("shows the owner's Slack name on the card when the start found it", async () => {
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" }));
+
+    expect(slackState(resolved, { ownerName: "Olive Owner" }).details).toEqual({ owner: "UKEYCHAIN", ownerName: "Olive Owner" });
+    expect(slackState(await resolveConnections({}, new InMemoryConnectionSecrets()), { ownerName: "Olive Owner" }).details).toBeUndefined();
   });
 
   it("leaves out an owner that isn't a Slack member id, from the env file or the Keychain, so Slack refuses rather than trusts it", async () => {

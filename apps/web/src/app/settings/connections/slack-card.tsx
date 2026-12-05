@@ -45,7 +45,8 @@ async function call(method: "POST" | "DELETE", path: string, body?: unknown): Pr
  * The Slack card: connect from the page (create the app, paste and check its
  * tokens, pick the channel), disconnect, and reinstall the app when it lacks
  * scopes the factory's manifest gained later. From the env file there's
- * nothing to disconnect here: the card says to change the env file.
+ * nothing to disconnect here: the card says to change the env file. Its
+ * Owner section works either way (unless SLACK_OWNER_USER_ID is set).
  */
 export function SlackCard({ connection }: { connection: ConnectionView }) {
   const state = connection.state;
@@ -63,7 +64,7 @@ export function SlackCard({ connection }: { connection: ConnectionView }) {
           </span>
         </p>
       )}
-      {connection.name === "slack" && <SlackOwner details={connection.details} slackFromEnv={state === "from-env"} />}
+      {connection.name === "slack" && <SlackOwner details={connection.details} />}
       {state === "not-connected" && <ConnectSlack />}
       {state === "needs-attention" && <ConnectSlack again />}
     </ConnectionCard>

@@ -51,6 +51,7 @@ export async function startFactory(start: FactoryStart): Promise<Foreman> {
       ...(start.fakeSlackChannel !== undefined && { fakeSlackChannel: start.fakeSlackChannel }),
       ...(slack.problem !== undefined && { slackProblem: slack.problem }),
       ...(slack.details !== undefined && { slackDetails: slack.details }),
+      ...(slack.ownerName !== undefined && { ownerName: slack.ownerName }),
     }),
     "start",
   );

@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -27,6 +27,10 @@ export interface OwnFactory {
   readonly url: string;
   /** The Assistant's private folder (ASSISTANT_DATA_DIR), unless `env` set another: its memory, workspace and Claude config. */
   readonly assistantDataDir: string;
+  /** Its data folder (FACTORY_DATA_DIR): the checkpoint, the event log and the rest of its state. */
+  readonly dataDir: string;
+  /** Where the server's output (stdout and stderr) goes. */
+  readonly logFile: string;
   stop(): void;
 }
 
@@ -40,10 +44,12 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
   const dataDir = join(mkdtempSync(join(tmpdir(), "sf-e2e-own-")), "state");
   const url = `http://127.0.0.1:${port}`;
   const assistantDataDir = join(dataDir, "..", "assistant");
+  const logFile = join(dataDir, "..", "server.log");
+  const log = openSync(logFile, "a");
   const child: ChildProcess = spawn(process.execPath, [NEXT_BIN, "start", "-H", "127.0.0.1", "--port", String(port)], {
     cwd: WEB_DIR,
     detached: true,
-    stdio: "ignore",
+    stdio: ["ignore", log, log],
     env: {
       ...process.env,
       FACTORY_DATA_DIR: dataDir,
@@ -63,6 +69,7 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
       ...(typeof env === "function" ? env(url) : env),
     },
   });
+  closeSync(log);
   const stop = () => {
     if (child.pid === undefined) return;
     try {
@@ -88,5 +95,5 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
     stop();
     throw error;
   }
-  return { url, stop, assistantDataDir };
+  return { url, stop, assistantDataDir, dataDir, logFile };
 }

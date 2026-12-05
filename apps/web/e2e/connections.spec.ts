@@ -20,7 +20,7 @@ test("Settings links to Connections, which shows each connection as the server f
 
   const slack = card(page, "Slack");
   await expect(slack.getByText("Set in the env file", { exact: true })).toBeVisible();
-  await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY", "UOWNER (SLACK_OWNER_USER_ID in the env file)"]);
+  await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY", "Olive Owner (UOWNER, SLACK_OWNER_USER_ID in the env file)"]);
   await expect(slack).toContainText("FACTORY_FAKE_SLACK");
   // Nothing to disconnect from the page: the card says to change the env file.
   await expect(slack.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
@@ -60,8 +60,9 @@ async function lookOf(control: Locator): Promise<{ cursor: string; muted: boolea
 }
 
 /** Each control in `scope` is disabled and looks it: not-allowed cursor, and buttons and fields on the muted surface. */
-async function expectLocked(scope: Locator) {
-  const controls = await controlsIn(scope).all();
+async function expectLocked(scope: Locator, { except }: { readonly except?: string } = {}) {
+  const inScope = controlsIn(scope);
+  const controls = await (except === undefined ? inScope : inScope.and(scope.page().locator(`:not(${except} *)`))).all();
   for (const control of controls) {
     await expect(control).toBeDisabled();
     const look = await lookOf(control);
@@ -107,8 +108,10 @@ test("a card set in the env file is read-only and looks it, on every card, the A
   // Slack's and Google's cards offer nothing to change from the env file: whatever they show is locked too.
   for (const title of ["Slack", "Google for the Assistant"]) {
     await expect(card(page, title).getByText("Set in the env file", { exact: true })).toBeVisible();
-    await expectLocked(card(page, title));
+    await expectLocked(card(page, title), { except: "section[aria-label='Slack owner']" });
   }
+  // But Slack's owner isn't a secret and goes by its own variable: with no SLACK_OWNER_USER_ID, its section still works.
+  await expect(card(page, "Slack").getByRole("region", { name: "Slack owner" }).getByRole("button", { name: "Claim from Slack" })).toBeEnabled();
   await expectAccessibleInBothThemes(page);
 });
 
