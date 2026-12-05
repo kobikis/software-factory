@@ -6,7 +6,9 @@
  * key; the gateway swaps it for the real credential, and forwards only:
  * - GETs that read Gmail, Calendar and Drive, with an access token it
  *   refreshes itself (and checks carries only the read-only scopes);
- * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL.
+ * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL;
+ * - on a local model, Ollama's chat, model details and model list, on this
+ *   machine's loopback only, and never for one of Ollama's cloud models.
  * Everything else is refused: writes, other Google APIs, other hosts and
  * paths, and callers without the key. It never follows a redirect, so a
  * credential can't be carried to another host.
@@ -20,11 +22,13 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import {
   GATEWAY_ANTHROPIC_PATH,
   GATEWAY_GOOGLE_PATH,
+  GATEWAY_OLLAMA_PATH,
   GATEWAY_REFUSAL_HEADER,
   type GatewayConfig,
   type GatewayRefusal,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
+import { ollamaBase, ollamaModelProblem } from "../local-model.ts";
 
 /** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
 interface Upstreams {
@@ -32,6 +36,8 @@ interface Upstreams {
   /** The base for a Google read path (`/gmail/v1/…`, `/calendar/v3/…`, `/drive/v3/…`). */
   readonly googleApi: (path: string) => string;
   readonly anthropic: string;
+  /** Ollama on this machine's loopback, when the Assistant runs on a local model. */
+  readonly ollama?: string;
 }
 
 const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
@@ -45,6 +51,14 @@ const GOOGLE_READS = ["/gmail/v1/users/me/", "/calendar/v3/calendars/primary/", 
 const DRIVE_SEARCH = "/drive/v3/files";
 /** Anthropic API paths the gateway forwards: the versioned API, nothing of the console or the OAuth endpoints. */
 const ANTHROPIC_API = "/v1/";
+/**
+ * Ollama's API calls the gateway forwards: a chat turn, a model's details
+ * (whether it can use tools) and the model list. Nothing that pulls,
+ * pushes, copies or deletes a model, or reaches ollama.com.
+ */
+const OLLAMA_CALLS = ["POST /api/chat", "POST /api/show", "GET /api/tags"];
+/** The largest request body the gateway forwards to Ollama. */
+const MAX_OLLAMA_BODY_BYTES = 8 * 1024 * 1024;
 
 /** Request headers that never cross to Anthropic: hop-by-hop ones, the caller's own credentials and cookies. */
 const DROPPED_REQUEST_HEADERS = new Set([
@@ -94,6 +108,8 @@ function upstreams(config: GatewayConfig): Upstreams {
     googleToken: googleBase === undefined ? GOOGLE_TOKEN : `${googleBase}/token`,
     googleApi: (path) => (googleBase !== undefined ? `${googleBase}${path}` : `${path.startsWith("/gmail/") ? GMAIL : GOOGLE_APIS}${path}`),
     anthropic: anthropicBase ?? ANTHROPIC,
+    // On loopback only, always: there is no "real host" for a local model.
+    ...(config.ollamaBase !== undefined && { ollama: ollamaBase(config.ollamaBase) }),
   };
 }
 
@@ -190,13 +206,46 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     return upstreamFetch(`${targets.anthropic}${path}${query}`, { method, headers, ...(body !== undefined && { body }) });
   }
 
+  async function forwardOllama(request: IncomingMessage, path: string, query: string): Promise<Response> {
+    const method = request.method ?? "";
+    if (!OLLAMA_CALLS.includes(`${method} ${path}`)) {
+      throw new Refusal(403, "refused-api", "The credential gateway forwards only Ollama's chat, model details and model list.");
+    }
+    if (targets.ollama === undefined) throw new Refusal(503, "not-held", "The credential gateway holds no local model for the Assistant.");
+    let body: Buffer | undefined;
+    if (method === "POST") {
+      body = await readBody(request, MAX_OLLAMA_BODY_BYTES);
+      let model: unknown;
+      try {
+        model = (JSON.parse(body.toString("utf8")) as { model?: unknown } | null)?.model;
+      } catch {
+        model = undefined;
+      }
+      // A cloud model would carry what the Assistant read to ollama.com.
+      if (ollamaModelProblem(model) !== undefined) {
+        throw new Refusal(403, "refused-model", "The credential gateway forwards only to a model that runs on this machine, never one of Ollama's cloud models.");
+      }
+    }
+    try {
+      return await fetch(`${targets.ollama}${path}${query}`, {
+        method,
+        headers: { "content-type": "application/json", accept: "application/json" },
+        redirect: "manual",
+        ...(body !== undefined && { body }),
+      });
+    } catch {
+      throw new Refusal(502, "upstream-failed", "The credential gateway couldn't reach the local model (Ollama).");
+    }
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const { path, query } = plainPath(request.url);
     if (!carriesKey(request.headers, config.key)) throw new Refusal(401, "unauthorized", "The credential gateway answers only the Assistant.");
     let upstream: Response;
     if (path.startsWith(`${GATEWAY_GOOGLE_PATH}/`)) upstream = await forwardGoogle(request, path.slice(GATEWAY_GOOGLE_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
-    else throw new Refusal(404, "refused-path", "The credential gateway forwards only Google reads and the Anthropic API.");
+    else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
+    else throw new Refusal(404, "refused-path", "The credential gateway forwards only Google reads, the Anthropic API and the local model.");
     const headers: Record<string, string> = {};
     upstream.headers.forEach((value, name) => {
       if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
@@ -255,13 +304,13 @@ async function upstreamFetch(url: string, init: { method: string; headers: Recor
   }
 }
 
-function readBody(request: IncomingMessage): Promise<Buffer> {
+function readBody(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     request.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         reject(new Refusal(413, "refused-api", "The request is too large for the credential gateway."));
         request.destroy();
         return;

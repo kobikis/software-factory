@@ -21,6 +21,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "../assistant-settings.ts";
+import { ollamaModelProblem } from "../local-model.ts";
 import {
   MEMORY_PAGE_LIMIT,
   parseAccessEntry,
@@ -44,7 +45,14 @@ function entryPoint(): string {
 const BASE_VARIABLES = ["PATH", "LANG", "TZ"];
 
 /** Variables only the factory sets: the data folder, and where the credential gateway is and what it holds. */
-const FACTORY_SET_VARIABLES = ["ASSISTANT_DATA_DIR", "ASSISTANT_GATEWAY_URL", "ASSISTANT_GATEWAY_KEY", "ASSISTANT_GATEWAY_GOOGLE", "ASSISTANT_GATEWAY_CLAUDE"];
+const FACTORY_SET_VARIABLES = [
+  "ASSISTANT_DATA_DIR",
+  "ASSISTANT_GATEWAY_URL",
+  "ASSISTANT_GATEWAY_KEY",
+  "ASSISTANT_GATEWAY_GOOGLE",
+  "ASSISTANT_GATEWAY_CLAUDE",
+  "ASSISTANT_GATEWAY_OLLAMA",
+];
 
 /** An action proposed by a process that has since stopped: its successor never held it. */
 const LOST_ACTION = "The Assistant restarted since it proposed this, so it no longer holds the action.";
@@ -71,6 +79,7 @@ export function assistantProcessEnv(env: Readonly<Record<string, string | undefi
   }
   if (gateway?.holds.google) result.ASSISTANT_GATEWAY_GOOGLE = "1";
   if (gateway?.holds.claude !== undefined) result.ASSISTANT_GATEWAY_CLAUDE = gateway.holds.claude;
+  if (gateway?.holds.ollama) result.ASSISTANT_GATEWAY_OLLAMA = "1";
   return result;
 }
 
@@ -135,11 +144,13 @@ interface Running {
   running?: AssistantRunning;
 }
 
-/** What answers the owner in the Assistant's process: canned answers, or Claude on the Agent SDK with its model and per-Task budget. */
+/** What answers the owner in the Assistant's process: canned answers, Claude on the Agent SDK with its model and per-Task budget, or a local model. */
 export interface AssistantRunning {
   readonly runtime: AssistantRuntimeName;
   readonly model?: AssistantModelName;
   readonly taskBudgetUsd?: number;
+  /** On a local model: its name as Ollama lists it. */
+  readonly localModel?: string;
 }
 
 /** What the process says to a memory request: a page, or what a change did. */
@@ -166,6 +177,7 @@ function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
 function wholeNumber(value: unknown): number {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : 0;
 }
+
 /** What the process answered an access-log request with: the entries, or how many it deleted. */
 type AccessLogAnswer = { readonly entries: readonly AssistantAccessEntry[] } | { readonly removed: number };
 
@@ -181,7 +193,7 @@ const GATEWAY_STOPPED = "The Assistant's credential gateway stopped, so the Assi
 
 const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected", "refused"];
 const CONNECTOR_REASONS: readonly AssistantConnectorReason[] = ["gateway-down"];
-const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk"];
+const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk", "ollama"];
 
 /** Waits for a child process to exit, if it hasn't. */
 function exited(child: ChildProcess | undefined): Promise<void> {
@@ -491,6 +503,7 @@ export class ProcessAssistant implements AssistantPort {
           runtime,
           ...(runtime === "agent-sdk" && isAssistantModelName(message.model) && { model: message.model }),
           ...(runtime === "agent-sdk" && isTaskBudgetUsd(message.taskBudgetUsd) && { taskBudgetUsd: message.taskBudgetUsd }),
+          ...(runtime === "ollama" && ollamaModelProblem(message.model) === undefined && { localModel: message.model }),
         };
         // A replacement process that says otherwise than the last one (after its gateway stopped, say) is passed on.
         const previous = this.#lastConnectors;

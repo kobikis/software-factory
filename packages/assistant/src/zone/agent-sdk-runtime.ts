@@ -51,7 +51,7 @@ const SYSTEM_PROMPT = [
 ].join("\n");
 
 /** What the model is told about the owner's Gmail, Calendar and Drive, so it never mistakes "not connected" for "nothing there". */
-const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
+export const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
   connected:
     "Connected, read-only: the owner's Gmail, Calendar and Drive. Look things up there with gmail_search, calendar_events, drive_search and drive_read.",
   demo: [

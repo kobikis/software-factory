@@ -7,6 +7,7 @@ import {
   type AssistantSettingVariable,
 } from "./assistant-models.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
+import { ollamaAddressProblem, ollamaModelProblem } from "./local-model.ts";
 import { isSlackUserId } from "./slack-app.ts";
 import { isTelegramUserId, isTelegramUsername, TELEGRAM_TOKEN_PATTERN } from "./telegram-bot.ts";
 import type { ForemanContext } from "./context.ts";
@@ -15,7 +16,8 @@ import type { ForemanContext } from "./context.ts";
  * The services the owner connects the factory to, in the order the
  * Connections page shows them: Slack (a Surface), Telegram (an Assistant-only
  * Surface), Google for the Assistant (its read-only Gmail, Calendar and
- * Drive), and the Assistant's model (canned or Claude, with its own credentials).
+ * Drive), and the Assistant's model (canned, Claude with its own credentials,
+ * or a local model on Ollama).
  */
 export const CONNECTION_NAMES = ["slack", "telegram", "google-assistant", "assistant-model"] as const;
 
@@ -32,8 +34,8 @@ export const CONNECTION_STATES = ["connected", "not-connected", "needs-attention
 
 export type ConnectionState = (typeof CONNECTION_STATES)[number];
 
-/** The Assistant's runtime: canned answers, or Claude on the Agent SDK. */
-export const ASSISTANT_RUNTIMES = ["canned", "agent-sdk"] as const;
+/** The Assistant's runtime: canned answers, Claude on the Agent SDK, or a local model on Ollama (nothing leaves the machine). */
+export const ASSISTANT_RUNTIMES = ["canned", "agent-sdk", "ollama"] as const;
 
 export type AssistantRuntime = (typeof ASSISTANT_RUNTIMES)[number];
 
@@ -102,6 +104,10 @@ export interface AssistantModelConnectionDetails {
   readonly taskBudgetUsd?: number;
   /** Which of the model and the budget the env file sets: those fields are read-only on the page. */
   readonly settingsFromEnv?: readonly AssistantSettingVariable[];
+  /** On a local model: its name as Ollama lists it. */
+  readonly localModel?: string;
+  /** On a local model: Ollama's address, on this machine's loopback. */
+  readonly localAddress?: string;
 }
 
 export interface ConnectionDetailsByName {
@@ -217,7 +223,7 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     demo: flag,
   },
   "assistant-model": {
-    runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.join(" or ")}`),
+    runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.slice(0, -1).join(", ")} or ${ASSISTANT_RUNTIMES.at(-1)}`),
     credentials: (value) => (value === "claude-token" || value === "api-key" ? undefined : "is claude-token or api-key"),
     tokenCheckedAt: time,
     tokenWorks: flag,
@@ -227,6 +233,8 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
       Array.isArray(value) && value.every((variable) => (ASSISTANT_SETTING_VARIABLES as readonly unknown[]).includes(variable))
         ? undefined
         : `must list ${ASSISTANT_SETTING_VARIABLES.join(" or ")}`,
+    localModel: (value) => (ollamaModelProblem(value) === undefined ? undefined : "is a model that runs on this machine, as Ollama lists it"),
+    localAddress: (value) => (ollamaAddressProblem(value) === undefined ? undefined : "is http on this machine's loopback"),
   },
 };
 

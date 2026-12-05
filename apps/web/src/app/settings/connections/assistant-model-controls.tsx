@@ -1,7 +1,14 @@
 "use client";
 
 import type { AssistantModelId, AssistantRuntime, AssistantSettingVariable, ConnectionView } from "@software-factory/foreman";
-import { ASSISTANT_MODELS, DEFAULT_ASSISTANT_MODEL, parseTaskBudget, TASK_BUDGET_USD } from "@software-factory/foreman/client";
+import {
+  ASSISTANT_MODELS,
+  DEFAULT_ASSISTANT_MODEL,
+  DEFAULT_OLLAMA_URL,
+  LOCAL_TASK_LIMITS,
+  parseTaskBudget,
+  TASK_BUDGET_USD,
+} from "@software-factory/foreman/client";
 import { FileLock2 } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -18,7 +25,11 @@ type AssistantModelView = Extract<ConnectionView, { name: "assistant-model" }>;
 const RUNTIMES: readonly { readonly value: AssistantRuntime; readonly label: string; readonly hint: string }[] = [
   { value: "canned", label: "Canned", hint: "Made-up answers, no cost" },
   { value: "agent-sdk", label: "Claude", hint: "The Agent SDK, with its own token" },
+  { value: "ollama", label: "Local (Ollama)", hint: "On this machine: private and free" },
 ];
+
+const SELECT_CLASSES =
+  "h-[34px] w-full max-w-[320px] rounded-lg border border-border bg-background px-2.5 font-mono text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50";
 
 const MODELS = ASSISTANT_MODELS.map(({ id, label, note }) => ({ value: id as AssistantModelId, label, hint: note }));
 
@@ -31,8 +42,9 @@ const CHECK_OUTCOME_WORDS = { works: "Token works. ", refused: "Token refused. "
  * The Assistant's model card's controls: the runtime switch; with Claude,
  * its model and Task budget; its own Claude token (sent to the server once,
  * never shown again); Check, which asks Claude only when pressed; and Remove
- * token. Saving restarts the Assistant if anything changed. A model or budget
- * the env file sets is read-only and names its variable.
+ * token. On a local model: Ollama's address and the model, picked from what
+ * Check Ollama lists. Saving restarts the Assistant if anything changed. A
+ * model or budget the env file sets is read-only and names its variable.
  */
 export function AssistantModelControls({ connection }: { connection: AssistantModelView }) {
   const current = connection.details.runtime ?? "canned";
@@ -49,11 +61,19 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
   const [busy, setBusy] = useState<"save" | "check" | "remove" | undefined>();
   const [checkResult, setCheckResult] = useState<{ outcome: keyof typeof CHECK_OUTCOME_WORDS; message: string } | undefined>();
   const tokenSet = connection.details.credentials === "claude-token";
+  const currentAddress = connection.details.localAddress ?? DEFAULT_OLLAMA_URL;
+  const currentLocalModel = connection.details.localModel ?? "";
+  const [ollamaUrl, setOllamaUrl] = useState(currentAddress);
+  const [ollamaModel, setOllamaModel] = useState(currentLocalModel);
+  const [localModels, setLocalModels] = useState<readonly string[]>([]);
+  const [localCheck, setLocalCheck] = useState<{ ok: boolean; message: string } | undefined>();
   const id = useId();
 
   // Follows the server once it reports a change, e.g. after a save.
   useEffect(() => setRuntime(current), [current]);
   useEffect(() => setModel(currentModel), [currentModel]);
+  useEffect(() => setOllamaUrl(currentAddress), [currentAddress]);
+  useEffect(() => setOllamaModel(currentLocalModel), [currentLocalModel]);
   useEffect(() => {
     setBudget(currentBudget);
     setBudgetProblem(undefined);
@@ -73,11 +93,14 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
     }
     setBudgetProblem(undefined);
     setBusy("save");
+    const local = runtime === "ollama";
     const reply = await connectionRequest("PUT", ENDPOINT, {
       runtime,
-      ...(token.trim() !== "" && { token }),
+      ...(!local && token.trim() !== "" && { token }),
       ...(claude && !modelLocked && { model }),
       ...(taskBudgetUsd !== undefined && { taskBudgetUsd }),
+      ...(local && { ollamaUrl: ollamaUrl.trim() }),
+      ...(local && ollamaModel !== "" && { ollamaModel }),
     });
     setBusy(undefined);
     if (reply.ok) {
@@ -94,6 +117,23 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
     const reply = await connectionRequest<{ works: boolean }>("POST", `${ENDPOINT}/check`, token.trim() === "" ? {} : { token });
     setBusy(undefined);
     setCheckResult(reply.ok ? { outcome: reply.works ? "works" : "refused", message: reply.message ?? "" } : { outcome: "error", message: reply.error });
+  }
+
+  /** Lists Ollama's models at the address given, and tries the picked one with a tiny prompt: on this machine, free. */
+  async function checkLocal() {
+    setBusy("check");
+    setLocalCheck(undefined);
+    const reply = await connectionRequest<{ models: string[] }>("POST", `${ENDPOINT}/local-check`, {
+      ollamaUrl: ollamaUrl.trim(),
+      ...(ollamaModel !== "" && { ollamaModel }),
+    });
+    setBusy(undefined);
+    if (reply.ok) {
+      const models = reply.models ?? [];
+      setLocalModels(models);
+      if (ollamaModel === "" && models.length > 0) setOllamaModel(models[0]!);
+      setLocalCheck({ ok: true, message: reply.message ?? "" });
+    } else setLocalCheck({ ok: false, message: reply.error });
   }
 
   async function remove() {
@@ -148,51 +188,159 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
         </>
       )}
 
+      {runtime === "ollama" ? (
+        <LocalModelFields
+          id={id}
+          ollamaUrl={ollamaUrl}
+          onOllamaUrl={(value) => {
+            setOllamaUrl(value);
+            setLocalModels([]);
+          }}
+          ollamaModel={ollamaModel}
+          onOllamaModel={setOllamaModel}
+          models={localModels}
+          check={localCheck}
+          busy={busy}
+          onCheck={checkLocal}
+          onSave={save}
+        />
+      ) : (
+        <>
+          <div className="flex max-w-[480px] flex-col gap-1.5">
+            <Label htmlFor={`${id}-token`}>Claude token</Label>
+            <Input
+              id={`${id}-token`}
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+              placeholder={tokenSet ? "Saved. Paste a new one to replace it" : "sk-ant-oat01-…"}
+              aria-describedby={`${id}-token-help`}
+              className="font-mono"
+            />
+            <Hint id={`${id}-token-help`}>
+              The Assistant&apos;s own token: run <code className="font-mono">claude setup-token</code> and paste what it prints. It goes into the
+              Keychain, only the Assistant&apos;s process gets it, and it is never shown again.
+            </Hint>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button type="button" size="sm" onClick={save} disabled={busy !== undefined}>
+              {busy === "save" ? "Saving…" : "Save and restart the Assistant"}
+            </Button>
+            <Button type="button" size="sm" variant="outline" onClick={check} disabled={busy !== undefined} aria-describedby={`${id}-check-cost`}>
+              {busy === "check" ? "Checking…" : "Check token"}
+            </Button>
+            {tokenSet && (
+              <Button type="button" size="sm" variant="outline" onClick={remove} disabled={busy !== undefined}>
+                {busy === "remove" ? "Removing…" : "Remove token"}
+              </Button>
+            )}
+          </div>
+          <Hint id={`${id}-check-cost`}>
+            Check sends Claude one tiny request with the token on its cheapest model, whatever model you pick, which costs a fraction of a cent.
+            It checks the token you pasted, or the saved one. Saving never checks by itself.
+          </Hint>
+          <p role="status" aria-label="Token check" className={cn("m-0 text-xs", checkResult === undefined && "sr-only")}>
+            {checkResult !== undefined && (
+              <span className={checkResult.outcome === "works" ? "text-done" : "text-failed"}>
+                {CHECK_OUTCOME_WORDS[checkResult.outcome]}
+                {checkResult.message}
+              </span>
+            )}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The local model's fields: Ollama's address (on this machine only) and the
+ * model, picked from what Check Ollama lists; what works on it; and its
+ * check result.
+ */
+function LocalModelFields({
+  id,
+  ollamaUrl,
+  onOllamaUrl,
+  ollamaModel,
+  onOllamaModel,
+  models,
+  check,
+  busy,
+  onCheck,
+  onSave,
+}: {
+  id: string;
+  ollamaUrl: string;
+  onOllamaUrl: (value: string) => void;
+  ollamaModel: string;
+  onOllamaModel: (value: string) => void;
+  models: readonly string[];
+  check: { ok: boolean; message: string } | undefined;
+  busy: string | undefined;
+  onCheck: () => void;
+  onSave: () => void;
+}) {
+  // The saved model stays a choice before Check lists Ollama's models.
+  const choices = ollamaModel !== "" && !models.includes(ollamaModel) ? [ollamaModel, ...models] : models;
+  return (
+    <>
+      <p id={`${id}-local-about`} className="m-0 max-w-[560px] text-xs leading-relaxed text-muted-foreground">
+        Answers are lower quality than Claude&apos;s, but nothing leaves this machine: the Assistant reaches the model only through its credential
+        gateway, never a model provider. Each Task stops after {LOCAL_TASK_LIMITS.turns} turns or {LOCAL_TASK_LIMITS.minutes} minutes, and costs $0.
+      </p>
       <div className="flex max-w-[480px] flex-col gap-1.5">
-        <Label htmlFor={`${id}-token`}>Claude token</Label>
+        <Label htmlFor={`${id}-ollama-url`}>Ollama address</Label>
         <Input
-          id={`${id}-token`}
-          type="password"
+          id={`${id}-ollama-url`}
           autoComplete="off"
           spellCheck={false}
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-          placeholder={tokenSet ? "Saved. Paste a new one to replace it" : "sk-ant-oat01-…"}
-          aria-describedby={`${id}-token-help`}
+          value={ollamaUrl}
+          onChange={(event) => onOllamaUrl(event.target.value)}
+          aria-describedby={`${id}-ollama-url-help`}
           className="font-mono"
         />
-        <Hint id={`${id}-token-help`}>
-          The Assistant&apos;s own token: run <code className="font-mono">claude setup-token</code> and paste what it prints. It goes into the
-          Keychain, only the Assistant&apos;s process gets it, and it is never shown again.
+        <Hint id={`${id}-ollama-url-help`}>On this machine only: http on 127.0.0.1, localhost or [::1]. Ollama listens on {DEFAULT_OLLAMA_URL}.</Hint>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${id}-ollama-model`}>Local model</Label>
+        <select
+          id={`${id}-ollama-model`}
+          value={ollamaModel}
+          onChange={(event) => onOllamaModel(event.target.value)}
+          aria-describedby={`${id}-ollama-model-help`}
+          className={SELECT_CLASSES}
+        >
+          {choices.length === 0 && <option value="">Check Ollama to list its models</option>}
+          {choices.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+        <Hint id={`${id}-ollama-model-help`}>
+          With a model that can use tools: Gmail, Calendar, Drive and memory lookups, and public web pages until a Task reads something private. No web
+          search, which would need a provider off this machine. Ollama&apos;s cloud models are refused. Check says whether the model can use tools.
         </Hint>
       </div>
-
       <div className="flex flex-wrap items-center gap-2.5">
-        <Button type="button" size="sm" onClick={save} disabled={busy !== undefined}>
+        <Button type="button" size="sm" onClick={onSave} disabled={busy !== undefined}>
           {busy === "save" ? "Saving…" : "Save and restart the Assistant"}
         </Button>
-        <Button type="button" size="sm" variant="outline" onClick={check} disabled={busy !== undefined} aria-describedby={`${id}-check-cost`}>
-          {busy === "check" ? "Checking…" : "Check token"}
+        <Button type="button" size="sm" variant="outline" onClick={onCheck} disabled={busy !== undefined} aria-describedby={`${id}-local-check-cost`}>
+          {busy === "check" ? "Checking…" : "Check Ollama"}
         </Button>
-        {tokenSet && (
-          <Button type="button" size="sm" variant="outline" onClick={remove} disabled={busy !== undefined}>
-            {busy === "remove" ? "Removing…" : "Remove token"}
-          </Button>
-        )}
       </div>
-      <Hint id={`${id}-check-cost`}>
-        Check sends Claude one tiny request with the token on its cheapest model, whatever model you pick, which costs a fraction of a cent.
-        It checks the token you pasted, or the saved one. Saving never checks by itself.
+      <Hint id={`${id}-local-check-cost`}>
+        Check lists the models Ollama has and runs one tiny prompt on the picked model, locally and free. Saving never checks by itself.
       </Hint>
-      <p role="status" aria-label="Token check" className={cn("m-0 text-xs", checkResult === undefined && "sr-only")}>
-        {checkResult !== undefined && (
-          <span className={checkResult.outcome === "works" ? "text-done" : "text-failed"}>
-            {CHECK_OUTCOME_WORDS[checkResult.outcome]}
-            {checkResult.message}
-          </span>
-        )}
+      <p role="status" aria-label="Ollama check" className={cn("m-0 max-w-[560px] text-xs leading-relaxed", check === undefined && "sr-only")}>
+        {check !== undefined && <span className={check.ok ? "text-done" : "text-failed"}>{check.message}</span>}
       </p>
-    </div>
+    </>
   );
 }
 

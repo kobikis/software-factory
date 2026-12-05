@@ -1,5 +1,6 @@
 import { assistantModelWords, DEFAULT_ASSISTANT_MODEL, TASK_BUDGET_USD } from "./assistant-models.ts";
-import type { AssistantModelConnectionDetails, ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
+import type { AssistantModelConnectionDetails, AssistantRuntime, ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
+import { localTaskLimitWords } from "./local-model.ts";
 import { slackAppInstallUrl } from "./slack-app.ts";
 import { clockTime, listed } from "./text.ts";
 
@@ -19,7 +20,7 @@ export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
   slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
   telegram: "Ask the Assistant from your phone, and get its answers, digest, urgent news and approvals in a private chat. Assistant only: Orders and Gates stay in the UI and Slack.",
   "google-assistant": "Lets the Assistant read your Gmail, Calendar and Drive. Read-only: it can't send, change or delete anything.",
-  "assistant-model": "Canned answers, or Claude with credentials of the Assistant's own, never the factory's.",
+  "assistant-model": "Canned answers, Claude with credentials of the Assistant's own (never the factory's), or a local model on Ollama, where nothing leaves this machine.",
 };
 
 export const CONNECTION_STATE_LABELS: Readonly<Record<ConnectionState, string>> = {
@@ -87,8 +88,15 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       break;
     }
     case "assistant-model": {
-      const { runtime, credentials, tokenCheckedAt, tokenWorks } = connection.details;
-      add("Runtime", runtime === undefined ? undefined : runtime === "agent-sdk" ? "Claude on the Agent SDK" : "Canned answers (no model)");
+      const { runtime, credentials, tokenCheckedAt, tokenWorks, localModel, localAddress } = connection.details;
+      add("Runtime", runtime === undefined ? undefined : RUNTIME_ROWS[runtime]);
+      if (runtime === "ollama") {
+        // A local model needs no credentials, and a Claude token kept for later isn't in use.
+        add("Model", localModel === undefined ? undefined : `${localModel} · ${localTaskLimitWords()}`);
+        add("Address", localAddress);
+        add("Credentials", "None (a local model needs none)");
+        break;
+      }
       add("Model", claudeModelWords(connection.details));
       if (runtime !== undefined || credentials !== undefined) {
         add(
@@ -115,6 +123,12 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
   }
   return rows;
 }
+
+const RUNTIME_ROWS: Readonly<Record<AssistantRuntime, string>> = {
+  canned: "Canned answers (no model)",
+  "agent-sdk": "Claude on the Agent SDK",
+  ollama: "Local model on Ollama: nothing leaves this machine",
+};
 
 /** On Claude, the model and budget it runs with, e.g. "Sonnet 5.5 · up to $1 a Task"; nothing on canned answers, which use no model. */
 function claudeModelWords({ runtime, model, taskBudgetUsd }: AssistantModelConnectionDetails): string | undefined {
@@ -185,8 +199,9 @@ function summaryParts(connection: ConnectionView): string[] {
       return account === undefined ? [] : [`reading ${account}`];
     }
     case "assistant-model": {
-      const { runtime } = connection.details;
+      const { runtime, localModel } = connection.details;
       if (runtime === undefined) return [];
+      if (runtime === "ollama") return [`a local model on Ollama${localModel === undefined ? "" : ` (${localModel})`}`];
       const model = claudeModelWords(connection.details);
       return [runtime === "agent-sdk" ? `Claude on the Agent SDK${model === undefined ? "" : ` (${model})`}` : "canned answers (no model)"];
     }

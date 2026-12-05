@@ -8,6 +8,8 @@ export const ASSISTANT_TABS = [
 export type AssistantTab = (typeof ASSISTANT_TABS)[number]["id"];
 
 /** The tab `?tab=` names, else Chat. */
-export function assistantTab(param: string | string[] | undefined): AssistantTab {
+export function assistantTab(
+  param: string | string[] | undefined,
+): AssistantTab {
   return ASSISTANT_TABS.find((tab) => tab.id === param)?.id ?? "chat";
 }

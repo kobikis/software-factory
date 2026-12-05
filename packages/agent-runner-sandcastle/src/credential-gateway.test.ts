@@ -81,7 +81,12 @@ function send(gatewayPort: number, method: string, path: string, headers: Record
 }
 
 /** A CONNECT through the gateway, as a client with HTTPS_PROXY does: the gateway's status line, and the open socket when it is 200. */
-function tunnel(gatewayPort: number, target: string): Promise<{ statusLine: string; socket: Socket }> {
+/**
+ * Opens a CONNECT tunnel through the gateway. `rest` is whatever the far end
+ * sent in the same chunk as the gateway's answer, and the socket is paused, so
+ * no byte is lost before the caller listens.
+ */
+function tunnel(gatewayPort: number, target: string): Promise<{ statusLine: string; rest: string; socket: Socket }> {
   return new Promise((resolve, reject) => {
     const socket = netConnect(gatewayPort, "127.0.0.1", () => socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`));
     let head = "";
@@ -90,7 +95,8 @@ function tunnel(gatewayPort: number, target: string): Promise<{ statusLine: stri
       const end = head.indexOf("\r\n\r\n");
       if (end === -1) return;
       socket.off("data", onData);
-      resolve({ statusLine: head.slice(0, head.indexOf("\r\n")), socket });
+      socket.pause();
+      resolve({ statusLine: head.slice(0, head.indexOf("\r\n")), rest: head.slice(end + 4), socket });
     };
     socket.on("data", onData);
     socket.on("error", reject);
@@ -278,9 +284,10 @@ describe("the gateway refuses everything else, and logs it by host name only", (
 
     const pypi = await tunnel(started.port, "pypi.org:443");
     const bytes = await new Promise<string>((resolve) => {
-      let text = "";
+      let text = pypi.rest;
       pypi.socket.on("data", (chunk: Buffer) => (text += chunk.toString()));
       pypi.socket.on("end", () => resolve(text));
+      pypi.socket.resume();
     });
     const targets = ["example.com:443", "pypi.org:22", "api.anthropic.com:443", "github.com:443", "registry.npmjs.org:443"];
     const refused = [];

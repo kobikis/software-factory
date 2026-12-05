@@ -44,6 +44,15 @@ export {
   parseTaskBudget,
 } from "./assistant-models.ts";
 export type { AssistantModelId, AssistantSettingVariable } from "./assistant-models.ts";
+export {
+  DEFAULT_OLLAMA_URL,
+  LOCAL_TASK_LIMITS,
+  isCloudModel,
+  localTaskLimitWords,
+  ollamaAddressProblem,
+  ollamaBase,
+  ollamaModelProblem,
+} from "./local-model.ts";
 export type * from "./connections.ts";
 export {
   CONNECTION_PURPOSES,

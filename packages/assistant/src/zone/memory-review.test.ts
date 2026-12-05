@@ -5,22 +5,37 @@ import { describe, expect, it } from "vitest";
 import type { FromAssistant, TaskCost } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { InMemoryConnectors } from "./connectors.ts";
-import { FileAssistantMemory, InMemoryAssistantMemory, recall, type AssistantMemory } from "./memory.ts";
+import {
+  FileAssistantMemory,
+  InMemoryAssistantMemory,
+  recall,
+  type AssistantMemory,
+} from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { assistantTools } from "./tools.ts";
 
-const COST: TaskCost = { inputTokens: 10, outputTokens: 5, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0.01 };
+const COST: TaskCost = {
+  inputTokens: 10,
+  outputTokens: 5,
+  cacheCreationInputTokens: 0,
+  cacheReadInputTokens: 0,
+  estimatedUsd: 0.01,
+};
 
 /** A runtime that answers "Findings on <text>", and reads untrusted content first when the text says "read mail". */
 const scripted: AssistantRuntime = {
   async research(text, reportCost, lookups) {
-    if (/read mail/.test(text)) await lookups.connectors.mail.search({ text: "bank" });
+    if (/read mail/.test(text))
+      await lookups.connectors.mail.search({ text: "bank" });
     reportCost(COST);
     return `Findings on ${text}`;
   },
 };
 
-function zoneWith(memory: AssistantMemory = new InMemoryAssistantMemory(), runtime: AssistantRuntime = scripted) {
+function zoneWith(
+  memory: AssistantMemory = new InMemoryAssistantMemory(),
+  runtime: AssistantRuntime = scripted,
+) {
   const sent: FromAssistant[] = [];
   let clock = Date.parse("2026-12-01T09:00:00Z");
   const zone = createAssistant({
@@ -35,7 +50,9 @@ function zoneWith(memory: AssistantMemory = new InMemoryAssistantMemory(), runti
   async function ask(request: Record<string, unknown>): Promise<FromAssistant> {
     const requestId = `r${sent.length}`;
     await zone.handle({ ...request, requestId });
-    const answer = sent.find((message) => "requestId" in message && message.requestId === requestId);
+    const answer = sent.find(
+      (message) => "requestId" in message && message.requestId === requestId,
+    );
     if (!answer) throw new Error(`No answer to ${JSON.stringify(request)}`);
     return answer;
   }
@@ -45,8 +62,16 @@ function zoneWith(memory: AssistantMemory = new InMemoryAssistantMemory(), runti
 describe("the Assistant's memory, as the owner reviews it", () => {
   it("lists what it remembers newest first, each with the Task it came from", async () => {
     const { zone, ask } = zoneWith();
-    await zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers for Node" });
-    await zone.handle({ type: "StartTask", taskId: "t2", text: "Best pizza near the office" });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t1",
+      text: "TOML parsers for Node",
+    });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t2",
+      text: "Best pizza near the office",
+    });
 
     expect(await ask({ type: "ListMemory", limit: 20 })).toEqual({
       type: "MemoryListed",
@@ -88,65 +113,159 @@ describe("searching, forgetting and pausing the Assistant's memory", () => {
       await zone.handle({ type: "StartTask", taskId, text });
     }
 
-    const parsers = await ask({ type: "ListMemory", search: "Parsers node", limit: 1 });
+    const parsers = await ask({
+      type: "ListMemory",
+      search: "Parsers node",
+      limit: 1,
+    });
 
-    expect(parsers).toMatchObject({ type: "MemoryListed", total: 2, entries: [{ id: "task:t2" }] });
+    expect(parsers).toMatchObject({
+      type: "MemoryListed",
+      total: 2,
+      entries: [{ id: "task:t2" }],
+    });
     expect(parsers).toMatchObject({ entries: { length: 1 } });
-    expect(await ask({ type: "ListMemory", search: "nothing like it", limit: 20 })).toMatchObject({ total: 0, entries: [] });
+    expect(
+      await ask({ type: "ListMemory", search: "nothing like it", limit: 20 }),
+    ).toMatchObject({ total: 0, entries: [] });
   });
 
   it("forgets one entry: it is gone from the list and from memory_recall", async () => {
     const { zone, ask, memory } = zoneWith();
-    await zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers for Node" });
-    await zone.handle({ type: "StartTask", taskId: "t2", text: "TOML linters" });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t1",
+      text: "TOML parsers for Node",
+    });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t2",
+      text: "TOML linters",
+    });
     const recallToml = async () => {
-      const tool = assistantTools({ connectors: new InMemoryConnectors(), recall: (query, limit) => recall(memory, query, limit) }).find((candidate) => candidate.name === "memory_recall")!;
+      const tool = assistantTools({
+        connectors: new InMemoryConnectors(),
+        recall: (query, limit) => recall(memory, query, limit),
+      }).find((candidate) => candidate.name === "memory_recall")!;
       const result = await tool.handler({ query: "toml" } as never, undefined);
-      return (JSON.parse((result.content[0] as { text: string }).text) as { taskId: string }[]).map((task) => task.taskId);
+      return (
+        JSON.parse((result.content[0] as { text: string }).text) as {
+          taskId: string;
+        }[]
+      ).map((task) => task.taskId);
     };
     expect(await recallToml()).toEqual(["t2", "t1"]);
 
-    expect(await ask({ type: "ForgetMemory", entryId: "task:t1" })).toEqual({ type: "MemoryChanged", requestId: expect.any(String), forgotten: 1, paused: false });
+    expect(await ask({ type: "ForgetMemory", entryId: "task:t1" })).toEqual({
+      type: "MemoryChanged",
+      requestId: expect.any(String),
+      forgotten: 1,
+      paused: false,
+    });
 
     expect(await recallToml()).toEqual(["t2"]);
-    expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({ total: 1, entries: [{ id: "task:t2" }] });
-    expect(await ask({ type: "ForgetMemory", entryId: "task:t1" })).toMatchObject({ forgotten: 0 });
+    expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({
+      total: 1,
+      entries: [{ id: "task:t2" }],
+    });
+    expect(
+      await ask({ type: "ForgetMemory", entryId: "task:t1" }),
+    ).toMatchObject({ forgotten: 0 });
   });
 
   it("forgets everything, digests included", async () => {
     const memory = new InMemoryAssistantMemory();
-    await memory.rememberHeartbeat({ heartbeatId: "h1", at: "2026-12-01T07:00:00.000Z", digest: "Your day: standup at 9.", alerted: [] });
-    await memory.rememberHeartbeat({ heartbeatId: "h2", at: "2026-12-01T07:30:00.000Z", alerted: [] });
+    await memory.rememberHeartbeat({
+      heartbeatId: "h1",
+      at: "2026-12-01T07:00:00.000Z",
+      digest: "Your day: standup at 9.",
+      alerted: [],
+    });
+    await memory.rememberHeartbeat({
+      heartbeatId: "h2",
+      at: "2026-12-01T07:30:00.000Z",
+      alerted: [],
+    });
     const { zone, ask } = zoneWith(memory);
-    await zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers for Node" });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t1",
+      text: "TOML parsers for Node",
+    });
     expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({
       total: 2,
-      entries: [{ id: "task:t1" }, { id: "digest:h1", kind: "digest", content: "Your day: standup at 9.", external: true }],
+      entries: [
+        { id: "task:t1" },
+        {
+          id: "digest:h1",
+          kind: "digest",
+          content: "Your day: standup at 9.",
+          external: true,
+        },
+      ],
     });
 
-    expect(await ask({ type: "ForgetAllMemory" })).toMatchObject({ type: "MemoryChanged", forgotten: 2 });
+    expect(await ask({ type: "ForgetAllMemory" })).toMatchObject({
+      type: "MemoryChanged",
+      forgotten: 2,
+    });
 
-    expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({ total: 0, entries: [] });
+    expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({
+      total: 0,
+      entries: [],
+    });
     expect(await memory.heartbeats()).toEqual([]);
   });
 
   it("makes no new memories while paused, and does again once resumed", async () => {
     const { zone, ask, sent } = zoneWith();
 
-    expect(await ask({ type: "PauseMemory", paused: true })).toEqual({ type: "MemoryChanged", requestId: expect.any(String), forgotten: 0, paused: true });
-    await zone.handle({ type: "StartTask", taskId: "t1", text: "Testing the Assistant" });
-    expect(sent).toContainEqual({ type: "Answered", taskId: "t1", result: "Findings on Testing the Assistant" });
-    expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({ paused: true, total: 0 });
+    expect(await ask({ type: "PauseMemory", paused: true })).toEqual({
+      type: "MemoryChanged",
+      requestId: expect.any(String),
+      forgotten: 0,
+      paused: true,
+    });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t1",
+      text: "Testing the Assistant",
+    });
+    expect(sent).toContainEqual({
+      type: "Answered",
+      taskId: "t1",
+      result: "Findings on Testing the Assistant",
+    });
+    expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({
+      paused: true,
+      total: 0,
+    });
 
     await ask({ type: "PauseMemory", paused: false });
-    await zone.handle({ type: "StartTask", taskId: "t2", text: "TOML parsers" });
-    expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({ paused: false, total: 1, entries: [{ id: "task:t2" }] });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t2",
+      text: "TOML parsers",
+    });
+    expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({
+      paused: false,
+      total: 1,
+      entries: [{ id: "task:t2" }],
+    });
   });
 
   it("marks a memory as from external content when its Task read untrusted content before it was remembered", async () => {
     const { zone, ask } = zoneWith();
-    await zone.handle({ type: "StartTask", taskId: "t1", text: "read mail from the bank" });
-    await zone.handle({ type: "StartTask", taskId: "t2", text: "TOML parsers" });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t1",
+      text: "read mail from the bank",
+    });
+    await zone.handle({
+      type: "StartTask",
+      taskId: "t2",
+      text: "TOML parsers",
+    });
 
     expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({
       entries: [
@@ -169,14 +288,26 @@ describe("the memory file", () => {
   it("keeps forgetting and pausing across restarts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sf-memory-"));
     const first = zoneWith(new FileAssistantMemory(dir));
-    await first.zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers" });
+    await first.zone.handle({
+      type: "StartTask",
+      taskId: "t1",
+      text: "TOML parsers",
+    });
     await first.zone.handle({ type: "StartTask", taskId: "t2", text: "Pizza" });
     await first.ask({ type: "ForgetMemory", entryId: "task:t1" });
     await first.ask({ type: "PauseMemory", paused: true });
 
     const second = zoneWith(new FileAssistantMemory(dir));
-    await second.zone.handle({ type: "StartTask", taskId: "t3", text: "While paused" });
-    expect(await second.ask({ type: "ListMemory", limit: 20 })).toMatchObject({ paused: true, total: 1, entries: [{ id: "task:t2" }] });
+    await second.zone.handle({
+      type: "StartTask",
+      taskId: "t3",
+      text: "While paused",
+    });
+    expect(await second.ask({ type: "ListMemory", limit: 20 })).toMatchObject({
+      paused: true,
+      total: 1,
+      entries: [{ id: "task:t2" }],
+    });
 
     await second.ask({ type: "ForgetAllMemory" });
     expect(await new FileAssistantMemory(dir).tasks()).toEqual([]);

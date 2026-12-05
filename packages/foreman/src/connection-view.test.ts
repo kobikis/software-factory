@@ -13,6 +13,9 @@ describe("connection views", () => {
     expect(
       connectionSummary({ name: "google-assistant", state: "needs-attention", details: { account: "me@example.com" }, problem: "Google refused the grant." }),
     ).toBe("Google for the Assistant: Needs attention, reading me@example.com. Google refused the grant.");
+    expect(connectionSummary({ name: "assistant-model", state: "connected", details: { runtime: "ollama", localModel: "qwen3:8b" } })).toBe(
+      "The Assistant's model: Connected, a local model on Ollama (qwen3:8b)",
+    );
     expect(connectionSummary({ name: "assistant-model", state: "from-env", details: { runtime: "canned" } })).toBe(
       "The Assistant's model: Set in the env file, canned answers (no model)",
     );
@@ -171,6 +174,22 @@ describe("connection views", () => {
         { timeZone: "Asia/Jerusalem" },
       ).at(-1),
     ).toEqual({ label: "Token check", value: "Worked on 4 Dec at 11:30" });
+    expect(
+      connectionDetailRows({
+        name: "assistant-model",
+        state: "connected",
+        details: { runtime: "ollama", localModel: "llama3.2", localAddress: "http://127.0.0.1:11434", credentials: "claude-token" },
+      }),
+    ).toEqual([
+      { label: "Runtime", value: "Local model on Ollama: nothing leaves this machine" },
+      { label: "Model", value: "llama3.2 · up to 10 turns or 5 minutes a Task, free" },
+      { label: "Address", value: "http://127.0.0.1:11434" },
+      { label: "Credentials", value: "None (a local model needs none)" },
+    ]);
+    expect(connectionDetailRows({ name: "assistant-model", state: "needs-attention", details: { runtime: "ollama" } })).toEqual([
+      { label: "Runtime", value: "Local model on Ollama: nothing leaves this machine" },
+      { label: "Credentials", value: "None (a local model needs none)" },
+    ]);
     expect(connectionDetailRows({ name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" } })).toEqual([
       { label: "Workspace", value: "The fake Slack the end-to-end tests use" },
       { label: "Channel", value: "CFACTORY" },

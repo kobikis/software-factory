@@ -126,7 +126,7 @@ describe("Connections", () => {
       expect.stringMatching(/no connection called "github"/),
       expect.stringMatching(/connected, not-connected, needs-attention or from-env/),
       expect.stringMatching(/Slack has no detail called "token"/),
-      expect.stringMatching(/runtime is canned or agent-sdk/),
+      expect.stringMatching(/runtime is canned, agent-sdk or ollama\./),
       expect.stringMatching(/Only a connection set in the env file names env variables/),
     ]);
     expect(events).toEqual([]);
@@ -203,6 +203,23 @@ describe("Connections", () => {
       "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",
       "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",
       "The Assistant's model's settingsFromEnv must list ASSISTANT_MODEL or ASSISTANT_TASK_BUDGET_USD.",
+    ]);
+  });
+
+  it("keeps the Assistant's local model and its address; only a model that runs here, on this machine's loopback", async () => {
+    const { foreman } = await factory();
+    const details = { runtime: "ollama", localModel: "llama3.2:3b", localAddress: "http://127.0.0.1:11434" } as const;
+    const report = (more: object) => foreman.setConnectionState({ name: "assistant-model", state: "connected", details: { ...details, ...more } } as never, "changed");
+
+    const accepted = await report({});
+    const refused = await Promise.all([report({ localAddress: "http://ollama.example.com:11434" }), report({ localModel: "gpt-oss:120b-cloud" }), report({ localModel: "a b" })]);
+
+    expect(accepted).toEqual({ ok: true });
+    expect(foreman.connections()[3]).toMatchObject({ details });
+    expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
+      "The Assistant's model's localAddress is http on this machine's loopback.",
+      "The Assistant's model's localModel is a model that runs on this machine, as Ollama lists it.",
+      "The Assistant's model's localModel is a model that runs on this machine, as Ollama lists it.",
     ]);
   });
 

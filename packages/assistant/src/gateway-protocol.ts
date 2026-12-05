@@ -8,8 +8,9 @@
  * - The factory hands the gateway its tokens as one JSON line on stdin
  *   (`GatewayConfig`), never in its env or on its command line, and hears
  *   back over IPC where it listens (`FromGateway`).
- * - The Assistant sends every Google read to `<url>/google/…` and every
- *   Claude request to `<url>/anthropic/…` (as ANTHROPIC_BASE_URL), carrying
+ * - The Assistant sends every Google read to `<url>/google/…`, every
+ *   Claude request to `<url>/anthropic/…` (as ANTHROPIC_BASE_URL), and on a
+ *   local model every Ollama request to `<url>/ollama/…`, carrying
  *   the key as `authorization: Bearer <key>` or `x-api-key: <key>`. The
  *   gateway swaps it for the real credential, or refuses.
  * - A refusal from the gateway itself carries the `x-sf-gateway` header with
@@ -23,6 +24,8 @@
 export const GATEWAY_GOOGLE_PATH = "/google";
 /** Where the gateway forwards the Anthropic API: the Assistant's ANTHROPIC_BASE_URL. */
 export const GATEWAY_ANTHROPIC_PATH = "/anthropic";
+/** Where the gateway forwards the local model's requests: Ollama on this machine's loopback. */
+export const GATEWAY_OLLAMA_PATH = "/ollama";
 /** The header on every answer the gateway makes itself, naming why. */
 export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
 
@@ -32,16 +35,18 @@ export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
  * - `refused-write`: anything but a GET to Google;
  * - `refused-api`: a Google API other than reading Gmail, Calendar and Drive, or an Anthropic path other than its API;
  * - `refused-path`: anywhere else (another host, an odd path);
+ * - `refused-model`: a local-model request naming no model, or one of Ollama's cloud models (which run on ollama.com);
  * - `not-held`: the gateway holds no credential for that (no Google grant, no Claude token);
  * - `google-refused`: Google refused the refresh token (the grant was revoked or has expired);
  * - `google-scope`: Google says the token can do more than read, so the gateway won't use it;
- * - `upstream-failed`: Google or Anthropic couldn't be reached.
+ * - `upstream-failed`: Google, Anthropic or the local model couldn't be reached.
  */
 export type GatewayRefusal =
   | "unauthorized"
   | "refused-write"
   | "refused-api"
   | "refused-path"
+  | "refused-model"
   | "not-held"
   | "google-refused"
   | "google-scope"
@@ -66,6 +71,8 @@ export interface GatewayConfig {
   readonly claude?: { readonly kind: GatewayClaudeKind; readonly value: string };
   /** A test-only Anthropic API on loopback (plain http), instead of api.anthropic.com. */
   readonly anthropicApiBase?: string;
+  /** Ollama's address, on this machine's loopback (plain http), when the Assistant runs on a local model. Not a secret. */
+  readonly ollamaBase?: string;
 }
 
 /** From the gateway to the factory, over IPC. Never a credential. */

@@ -6,7 +6,9 @@
  *
  * Environment:
  * - ASSISTANT_DATA_DIR: its private folder (required);
- * - ASSISTANT_RUNTIME: `agent-sdk` for Claude on the Agent SDK, otherwise canned;
+ * - ASSISTANT_RUNTIME: `agent-sdk` for Claude on the Agent SDK, `ollama` for a local model, otherwise canned;
+ * - ASSISTANT_OLLAMA_URL (default http://127.0.0.1:11434) and ASSISTANT_OLLAMA_MODEL: on a local model, Ollama's
+ *   address (refused unless it is on this machine's loopback) and the model (never one of Ollama's cloud models);
  * - ASSISTANT_MODEL (default claude-sonnet-5-5), ASSISTANT_TASK_BUDGET_USD (default 1): only a
  *   listed model and a budget from 0.05 to 20 count; anything else falls back to the default, with the reason logged;
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
@@ -14,7 +16,8 @@
  * - set by the factory only: ASSISTANT_GATEWAY_URL and ASSISTANT_GATEWAY_KEY, where its
  *   credential gateway listens on loopback and the key it carries there; ASSISTANT_GATEWAY_GOOGLE=1
  *   when the gateway holds its read-only Google access, and ASSISTANT_GATEWAY_CLAUDE
- *   (`api-key` or `oauth-token`) when it holds its Claude credential.
+ *   (`api-key` or `oauth-token`) when it holds its Claude credential; ASSISTANT_GATEWAY_OLLAMA=1 when it forwards to
+ *   the local model (and then it holds no Claude credential at all).
  * It never holds a token itself: not Google's, not Claude's (ADR-0004,
  * amendment). Without Google access its connectors say they aren't
  * connected; if the gateway that holds it is down, they say that, and the
@@ -27,6 +30,7 @@ import * as http from "node:http";
 import * as https from "node:https";
 import { join } from "node:path";
 import { assistantSettingsFromEnv } from "../assistant-settings.ts";
+import { DEFAULT_OLLAMA_URL, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
 import type { GatewayClaudeKind } from "../gateway-protocol.ts";
 import type { AssistantConnectorReason, AssistantConnectorState, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
 import { FileAccessLog } from "./access-log.ts";
@@ -36,6 +40,7 @@ import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts"
 import { gatewayDownConnectors, gatewayEndpoints, GoogleConnectors, readOnlyFetch, type FetchFn, type GoogleEndpoints } from "./google-connectors.ts";
 import { FileAssistantMemory } from "./memory.ts";
 import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
+import type { LocalModelFetchFn } from "./ollama-runtime.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { fetchPublicPage, type WebTransport } from "./web-fetch.ts";
 
@@ -169,8 +174,14 @@ const pinnedWebTransport: WebTransport = {
   },
 };
 
-/** Claude on the Agent SDK with ASSISTANT_RUNTIME=agent-sdk, canned answers otherwise: the factory hears which. */
-const runtimeName: AssistantRuntimeName = env.ASSISTANT_RUNTIME === "agent-sdk" ? "agent-sdk" : "canned";
+/** Claude on the Agent SDK with ASSISTANT_RUNTIME=agent-sdk, a local model with `ollama`, canned answers otherwise: the factory hears which. */
+const runtimeName: AssistantRuntimeName = env.ASSISTANT_RUNTIME === "agent-sdk" ? "agent-sdk" : env.ASSISTANT_RUNTIME === "ollama" ? "ollama" : "canned";
+/** On a local model: Ollama's address and the model. Each Task refuses an address off this machine, or a cloud model. */
+const local = { address: env.ASSISTANT_OLLAMA_URL?.trim() || DEFAULT_OLLAMA_URL, model: env.ASSISTANT_OLLAMA_MODEL?.trim() || undefined };
+if (runtimeName === "ollama") {
+  const problem = ollamaAddressProblem(local.address) ?? (local.model === undefined ? "No local model is picked." : ollamaModelProblem(local.model));
+  if (problem !== undefined) console.error(`The Assistant's local model won't answer: ${problem}`);
+}
 /** The Claude model and per-Task budget: the default for anything unknown, and the log says which variable was wrong. */
 const settings = assistantSettingsFromEnv(env);
 if (runtimeName === "agent-sdk") for (const problem of settings.problems) console.error(`The Assistant ignores a setting: ${problem}`);
@@ -178,6 +189,17 @@ if (runtimeName === "agent-sdk") for (const problem of settings.problems) consol
 async function runtime(): Promise<AssistantRuntime> {
   if (runtimeName === "canned") {
     return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0 });
+  }
+  if (runtimeName === "ollama") {
+    const { localModelFetch, OllamaRuntime } = await import("./ollama-runtime.ts");
+    // Only through its gateway, and only if the gateway forwards to the local model.
+    const localGateway = env.ASSISTANT_GATEWAY_OLLAMA === "1" ? gateway : undefined;
+    return new OllamaRuntime({
+      ...local,
+      gateway: localGateway,
+      fetch: localGateway === undefined ? undefined : localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url),
+      connectors: connectorState,
+    });
   }
   const { AgentSdkRuntime } = await import("./agent-sdk-runtime.ts");
   const claudeKind = (["api-key", "oauth-token"] as const).find((kind: GatewayClaudeKind) => kind === env.ASSISTANT_GATEWAY_CLAUDE);
@@ -203,7 +225,7 @@ const assistant = createAssistant({
   now: () => new Date(),
   send,
   // Until a connector can act, an approved action is carried out only by the canned stand-in.
-  performer: runtimeName === "agent-sdk" ? noConnectorPerformer : cannedPerformer,
+  performer: runtimeName === "canned" ? cannedPerformer : noConnectorPerformer,
 });
 process.on("message", (message) => {
   assistant.handle(message).catch((error: unknown) => console.error("The Assistant failed to handle a message", error));
@@ -219,4 +241,5 @@ send({
   runtime: runtimeName,
   // What it runs on, for the model card: only on Claude, since canned answers use no model.
   ...(runtimeName === "agent-sdk" && { model: settings.model, taskBudgetUsd: settings.taskBudgetUsd }),
+  ...(runtimeName === "ollama" && local.model !== undefined && ollamaModelProblem(local.model) === undefined && { model: local.model }),
 });

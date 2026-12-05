@@ -6,6 +6,7 @@ import { setConnectionEnv } from "./connection-env";
 import { getConnectionSecrets } from "./connection-secrets";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { assistantRunning, getForeman, restartAssistant } from "./foreman";
+import { createOllamaCheck } from "./ollama-check";
 
 // One per server, on globalThis like the Foreman, so a pending check of a pasted token survives dev-mode reloads.
 const holder = globalThis as typeof globalThis & { __softwareFactoryAssistantModel?: AssistantModelConnection };
@@ -15,8 +16,8 @@ const holder = globalThis as typeof globalThis & { __softwareFactoryAssistantMod
  * values in the connection secrets, its token checked with Claude (or the
  * fake Claude with FACTORY_FAKE_CLAUDE_CHECK=1), the last check of the token
  * in use in `assistant-token-check.json` in FACTORY_DATA_DIR (when and
- * whether it worked, nothing of the token), and the Assistant restarted when
- * they change.
+ * whether it worked, nothing of the token), its local model checked with
+ * Ollama on this machine, and the Assistant restarted when they change.
  */
 export function getAssistantModelConnection(): AssistantModelConnection {
   holder.__softwareFactoryAssistantModel ??= createAssistantModelConnection({
@@ -27,6 +28,8 @@ export function getAssistantModelConnection(): AssistantModelConnection {
     restartAssistant,
     assistantRunning,
     checkToken: claudeTokenCheckFromEnv(process.env),
+    // Ollama at the address the owner gives, only ever on this machine's loopback (tests point it at a fake Ollama).
+    checkOllama: createOllamaCheck(),
     checks: new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), "assistant-token-check.json") }),
     now: () => new Date(),
   });
