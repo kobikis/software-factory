@@ -7,6 +7,6 @@ export default defineConfig({
     alias: { "@/": fileURLToPath(new URL("./apps/web/src/", import.meta.url)) },
   },
   test: {
-    include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts"],
+    include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts", "scripts/*.test.ts"],
   },
 });

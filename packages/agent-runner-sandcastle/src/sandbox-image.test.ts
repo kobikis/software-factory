@@ -5,6 +5,9 @@ import {
   FINISH_CHECK_SETTINGS,
   FINISH_CHECK_SETTINGS_PATH,
   SANDBOX_DOCKERFILE,
+  SANDBOX_NPM_VERSION,
+  SANDBOX_NPMRC,
+  SANDBOX_NPMRC_PATH,
   SKILLS_PLUGIN,
 } from "@software-factory/foreman";
 import { describe, expect, it } from "vitest";
@@ -37,6 +40,36 @@ describe("the factory's sandbox image", () => {
     expect(user).toBeGreaterThan(-1);
     expect(claude).toBeGreaterThan(user);
     expect(plugin).toBeGreaterThan(claude);
+  });
+
+  it("gives the agent the repo's npm guards in its global npm config, as root, with an npm that knows them", async () => {
+    const lines = SANDBOX_DOCKERFILE.split("\n");
+    const user = lines.findIndex((line) => line.startsWith("USER "));
+    const start = lines.findIndex((line) => new RegExp(`^COPY <<'(\\w+)' ${SANDBOX_NPMRC_PATH}$`).test(line));
+    const end = lines.findIndex((line, index) => index > start && line === "SANDBOX_NPMRC");
+    const upgrade = lines.findIndex((line) => /^RUN npm install -g npm@\d+\.\d+\.\d+$/.test(line));
+    /** The settings an npmrc sets, without comments. */
+    const settings = (npmrc: string) =>
+      Object.fromEntries(
+        npmrc
+          .split("\n")
+          .map((line) => /^([\w-]+)=(\S+)/.exec(line))
+          .filter((match) => match !== null)
+          .map((match) => [match[1], match[2]]),
+      );
+    const repoNpmrc = settings(await readFile(new URL("../../../.npmrc", import.meta.url), "utf8"));
+
+    expect(SANDBOX_NPMRC_PATH).toBe("/usr/local/etc/npmrc");
+    expect(start).toBeGreaterThan(-1);
+    expect(lines.slice(start + 1, end).join("\n") + "\n").toBe(SANDBOX_NPMRC);
+    expect(settings(SANDBOX_NPMRC)).toEqual({ "min-release-age": "3", "ignore-scripts": "true" });
+    expect(settings(SANDBOX_NPMRC)).toEqual({ "min-release-age": repoNpmrc["min-release-age"], "ignore-scripts": repoNpmrc["ignore-scripts"] });
+    expect(start).toBeLessThan(user);
+    // Node 22's npm 10 doesn't know min-release-age (npm 11.10.0 added it).
+    const [major, minor] = SANDBOX_NPM_VERSION.split(".").map(Number);
+    expect(major! > 11 || (major === 11 && minor! >= 10)).toBe(true);
+    expect(lines[upgrade]).toBe(`RUN npm install -g npm@${SANDBOX_NPM_VERSION}`);
+    expect(upgrade).toBeLessThan(start);
   });
 
   it("bakes in the finish-check Stop hook as root, in managed settings a Target Repo's own settings can't disable", () => {

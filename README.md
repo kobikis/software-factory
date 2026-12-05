@@ -44,7 +44,7 @@ make env-file                                   # creates ~/.config/software-fac
 - Optionally, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` and `SLACK_FACTORY_CHANNEL` to use Slack as well as the UI (see "Slack" below for the app setup).
 
 ```sh
-make image                                      # builds the sandbox image (Claude Code, gh, Matt Pocock's skills, Playwright)
+make image                                      # builds the sandbox image (Claude Code, gh, Matt Pocock's skills, Playwright, npm guards)
 gh repo create <you>/sf-playground --private --add-readme
 make real                                       # checks the token and the image, then starts the UI
 ```
@@ -126,6 +126,7 @@ Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
 
 ```sh
 npm install
+npm run allowed-install-scripts   # the install scripts .npmrc allows (see "Supply-chain guards")
 npx playwright install chromium   # once, for the end-to-end tests
 
 npm run check       # typecheck + unit tests (Vitest) + end-to-end tests (Playwright); `npm test` is the same
@@ -136,6 +137,21 @@ npm run dev         # the UI at http://127.0.0.1:3000 (loopback only), with in-m
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same checks side by side: typecheck and unit tests in one job, and the end-to-end tests in five, each with its own UI server: the `chromium` project split into four shards (`--shard=N/4`), and the tests that restart the Assistant (`--project=assistant-restarts` with `SF_E2E_RESTARTS_ALONE=1`, so they wait only for the login, not for every other test). On CI each shard uses 2 workers and retries a failed test once, reporting it as flaky. Playwright's Chromium and the Next.js compiler cache are cached between runs.
+
+### Supply-chain guards
+
+The repo's `.npmrc` guards every install, `npm ci` in CI included, against freshly published malicious versions and install-time scripts:
+
+- **No version under 3 days old** (`min-release-age=3`, npm's own setting since npm 11.10.0; Node 26 ships npm 11.12 or later). It applies whenever npm picks a version: `npm install <pkg>`, `npm update`, a new range. If no version is old enough, npm stops with `ETARGET … with a date before …`. Versions already in `package-lock.json` install as locked, so `npm ci` never re-checks them: review a lockfile change that adds new versions as you would code.
+- **No install scripts** (`ignore-scripts=true`). No dependency's `preinstall`, `install` or `postinstall` runs, and neither do the root's own install hooks. `npm run <script>` still runs the script you name, but not its `pre`/`post` scripts. The exceptions are `allow-scripts[]=<package>` lines in `.npmrc`, each with a comment saying why. `npm run allowed-install-scripts` rebuilds just those packages with their scripts on; `make install` and CI run it after installing. None is allowed today: fsevents is flagged in the lockfile as having an install script, but it ships a prebuilt binary and runs nothing.
+
+`scripts/allowed-install-scripts.test.ts` proves it: in a throwaway project with this `.npmrc`, `npm install` and `npm ci` leave dependencies' install scripts unrun, and only an allowed package's script runs.
+
+**Allowing a package's install script.** Check what the script does (`npm query '#<package>' | jq '.[0].scripts'`), add `allow-scripts[]=<package>   # why it needs it` to `.npmrc`, run `npm run allowed-install-scripts`, and commit `.npmrc`. For a one-off without changing the list: `npm rebuild --ignore-scripts=false <package>`.
+
+**Taking a version urgently** (a security fix published today): `npm install <pkg>@<exact version> --min-release-age=0`. The flag lifts the age limit for that one command, and the lockfile then holds the version, so `npm ci` installs it everywhere. Name the exact version, not a range, so nothing else new comes with it.
+
+**In the sandbox image.** The image gives the agent the same two defaults in its global npm config (`/usr/local/etc/npmrc`, root-owned), and upgrades Node 22's npm 10, which doesn't know `min-release-age`, to npm 11.21.3. The block between `# --- Supply-chain guards` and `# --- End of supply-chain guards` in `packages/agent-runner-sandcastle/sandbox/Dockerfile` (and the Onboarding template, `SANDBOX_DOCKERFILE`) holds both. **Rebuild the image** to get them: `make image`. A Target Repo onboarded earlier has its own `.sandcastle/Dockerfile` without the block: copy it in from the template and rebuild that repo's image. An agent can still override the defaults for one command (`--ignore-scripts=false`); they are defaults, not a wall. Onboarding tells the Run Recipe how to install: `npm rebuild --ignore-scripts=false <package>` for a package that needs its install script, and `pip install --only-binary :all:` (wheels only, so no package's build script runs at install) for Python, with `--no-binary <package>` and a reason for a package that has no wheel.
 
 The GitHub tracker's contract test against real GitHub is off by default. It creates issues, labels, a branch and a pull request, so give it a throwaway repo (never this one):
 
@@ -321,7 +337,7 @@ make image
 
 That runs `docker build` with the same UID/GID build args that `sandcastle docker build-image` passes. The Sandcastle command itself only works from a folder with a `.sandcastle/` directory, and the factory's repo has none.
 
-Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. Build that image from the repo's own `.sandcastle/Dockerfile` in its clone (`npx sandcastle docker build-image` in `FACTORY_REPOS_DIR/<owner>/<name>`). Don't run `sandcastle init` in a clone, and ignore its advice to set `GH_TOKEN` in `.sandcastle/.env`: the runner refuses every Run while that file exists (see "Real agent runner"). If Claude Code's init line shows the plugin missing, a skill Run fails straight away with a reason that says to rebuild the image.
+Without `FACTORY_SANDBOX_IMAGE`, Sandcastle uses `sandcastle:<repo-dir-name>`. Build that image from the repo's own `.sandcastle/Dockerfile` in its clone (`npx sandcastle docker build-image` in `FACTORY_REPOS_DIR/<owner>/<name>`). Don't run `sandcastle init` in a clone, and ignore its advice to set `GH_TOKEN` in `.sandcastle/.env`: the runner refuses every Run while that file exists (see "Real agent runner"). If Claude Code's init line shows the plugin missing, a skill Run fails straight away with a reason that says to rebuild the image. The image also carries the npm supply-chain guards; an image built before them doesn't, so rebuild it (see "Supply-chain guards").
 
 The repo host pushes with your host git credentials and uses your `gh` auth. With the canned runner (the default), the repo host is in memory and every repo counts as onboarded. List repos in `FACTORY_FAKE_NEW_REPOS` (comma-separated `owner/name` or `local/…` names) to see Onboarding with fakes. The canned Onboarding Run finishes with one commit, which adds a Run Recipe. A Local repo's Onboarding is a Delivered branch instead of a pull request (see "Local repos"); with fakes it is delivered in memory, nothing is pushed into the folder, and a new Local repo keeps a Run Recipe on main so its Order can be verified after Done.
 
