@@ -11,6 +11,7 @@ import {
   type InboxItem,
   type MergeGateReturn,
   type OrderView,
+  type RunningAgentMode,
   type StateStore,
 } from "@software-factory/foreman";
 import {
@@ -86,6 +87,8 @@ export interface SlackSurfaceOptions {
    * every claim is refused.
    */
   readonly claimOwnership?: (claim: OwnershipClaim) => Promise<"claimed" | "refused">;
+  /** How the factory runs its agents since it started (the server's word), for the `settings` reply. */
+  readonly runningAgents?: () => RunningAgentMode;
 }
 
 /** Someone sent the bot `claim <code>`; `direct` when it was a DM, not a channel. */
@@ -213,7 +216,7 @@ interface ReplyPlace {
   readonly threadTs?: string | undefined;
 }
 
-export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl, owner, claimOwnership }: SlackSurfaceOptions): SlackSurface {
+export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl, owner, claimOwnership, runningAgents }: SlackSurfaceOptions): SlackSurface {
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   const loaded = loadInboxMessages();
@@ -567,7 +570,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       }
       if (SETTINGS.test(text)) {
         if (await mayRead(event.user, where)) {
-          await slack.postMessage({ ...where, text: renderSettings(foreman.settings(), uiUrl, foreman.connections()) });
+          await slack.postMessage({ ...where, text: renderSettings(foreman.settings(), uiUrl, foreman.connections(), runningAgents?.()) });
         }
         return;
       }

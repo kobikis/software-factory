@@ -18,6 +18,15 @@ export interface AgentModeNotice {
   readonly restartNow: boolean;
 }
 
+/** Each agent mode's name, as Settings → Agents and Slack show it. */
+export const AGENT_MODE_LABELS: Record<AgentMode, string> = { pretend: "Pretend agents", real: "Real agents" };
+
+/** What each agent mode means for the owner. */
+export const AGENT_MODE_HINTS: Record<AgentMode, string> = {
+  pretend: "Free, nothing leaves the Mac",
+  real: "Claude Code in Docker, spends real money",
+};
+
 const MODE_NAMES: Record<AgentMode, string> = { pretend: "pretend agents", real: "real agents" };
 
 const SOURCE_LABELS: Record<AgentModeSource, string> = {
@@ -26,6 +35,23 @@ const SOURCE_LABELS: Record<AgentModeSource, string> = {
   default: "Default",
   dev: "Pretend in dev runs",
 };
+
+/**
+ * The agent mode and sandbox image the factory uses from its next start, as
+ * read-only lines (Slack's `settings`): the env file's where it sets them,
+ * else the saved ones, and what a restart would change.
+ */
+export function agentModeLines(saved: Pick<Settings, "agentMode" | "sandboxImage">, running?: RunningAgentMode): string[] {
+  const fromEnv = (source: AgentModeSource | undefined) => source === "env";
+  const mode = fromEnv(running?.sources.mode) ? running!.mode : saved.agentMode;
+  const image = fromEnv(running?.sources.sandboxImage) ? running!.sandboxImage : saved.sandboxImage;
+  const notice = running === undefined ? undefined : agentModeNotice({ running, saved, underService: true });
+  return [
+    `Agent mode: ${AGENT_MODE_LABELS[mode]} (${AGENT_MODE_HINTS[mode]})${fromEnv(running?.sources.mode) ? " (set in the env file)" : ""}`,
+    `Sandbox image: ${image}${fromEnv(running?.sources.sandboxImage) ? " (set in the env file)" : ""}`,
+    ...(notice === undefined ? [] : [`${notice.title}: ${notice.text}`]),
+  ];
+}
 
 /** The words for where a running value came from. */
 export function agentModeSourceLabel(source: AgentModeSource): string {

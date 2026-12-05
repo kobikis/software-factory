@@ -439,6 +439,29 @@ describe("the Order's conversation in its Slack thread", () => {
     expect(reply.text).toContain("/settings");
   });
 
+  it("shows the agent mode and sandbox image in the settings reply, read-only, with a restart still needed", async () => {
+    const { slack, foreman } = setup();
+    await foreman.execute({ type: "UpdateSettings", settings: { agentMode: "real", sandboxImage: "my-sandbox:2" }, from: "ui" });
+
+    await slack.receive(mention(slack.botUserId, "settings"));
+
+    const reply = slack.messages().at(-1)!.text;
+    expect(reply).toContain("Agent mode: Real agents (Claude Code in Docker, spends real money)");
+    expect(reply).toContain("Sandbox image: my-sandbox:2");
+
+    const running = createFakeSlack({
+      foreman,
+      factoryChannel: FACTORY_CHANNEL,
+      ownerUserId: "UOWNER",
+      runningAgents: () => ({ mode: "pretend", sandboxImage: "env-image", sources: { mode: "default", sandboxImage: "env" } }),
+    });
+    await running.receive(mention(running.botUserId, "settings"));
+    const withRunning = running.messages().at(-1)!.text;
+    expect(withRunning).toContain("Sandbox image: env-image (set in the env file)");
+    expect(withRunning).toContain("Restart the factory to use this: It's running pretend agents; real agents start after a restart.");
+    expect(withRunning).toContain("Change them in");
+  });
+
   it("lists each connection's state in the settings reply, and says connecting happens in the UI", async () => {
     const { slack, foreman } = setup();
     await foreman.setConnectionState({ name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } }, "connected");

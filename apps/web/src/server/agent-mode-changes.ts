@@ -147,11 +147,12 @@ export type AgentModeChanges = ReturnType<typeof createAgentModeChanges>;
 /** A Docker that answers from a list, for tests and e2e (FACTORY_FAKE_DOCKER): never the docker CLI. */
 export class FakeDocker implements DockerProbe {
   readonly #reachable: boolean;
-  readonly #images: readonly string[];
+  readonly #images: readonly string[] | "any";
   /** Every image it was asked about. */
   readonly inspected: string[] = [];
 
-  constructor(options: { readonly reachable: boolean; readonly images: readonly string[] }) {
+  /** `images` are the ones built, or "any" for every name. */
+  constructor(options: { readonly reachable: boolean; readonly images: readonly string[] | "any" }) {
     this.#reachable = options.reachable;
     this.#images = options.images;
   }
@@ -162,7 +163,24 @@ export class FakeDocker implements DockerProbe {
 
   async hasImage(image: string): Promise<boolean> {
     this.inspected.push(image);
-    return this.#reachable && this.#images.includes(image);
+    return this.#reachable && (this.#images === "any" || this.#images.includes(image));
+  }
+}
+
+/**
+ * The Docker to ask: the docker CLI, or with FACTORY_FAKE_DOCKER a fake that
+ * is `unreachable`, running with `no-image`, or `ready` with every image.
+ */
+export function dockerFromEnv(env: Readonly<Record<string, string | undefined>>): DockerProbe {
+  switch (env.FACTORY_FAKE_DOCKER?.trim()) {
+    case "unreachable":
+      return new FakeDocker({ reachable: false, images: [] });
+    case "no-image":
+      return new FakeDocker({ reachable: true, images: [] });
+    case "ready":
+      return new FakeDocker({ reachable: true, images: "any" });
+    default:
+      return new CliDocker();
   }
 }
 
@@ -197,6 +215,11 @@ export class FakeServiceController implements ServiceController {
   restart(): void {
     this.restarts += 1;
   }
+}
+
+/** The service controller: launchd's, or with FACTORY_FAKE_SERVICE=1 a fake that runs "as the service" and only counts restarts. */
+export function serviceControllerFromEnv(env: Readonly<Record<string, string | undefined>>): ServiceController {
+  return env.FACTORY_FAKE_SERVICE === "1" ? new FakeServiceController({ underService: true }) : new LaunchdServiceController(env);
 }
 
 /** The LaunchAgent's label (packages/service). */

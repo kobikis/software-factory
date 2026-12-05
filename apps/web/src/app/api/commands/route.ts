@@ -3,6 +3,11 @@ import { getForeman } from "@/server/foreman";
 
 export const dynamic = "force-dynamic";
 
+function changesAgentMode(command: unknown): boolean {
+  const { type, settings } = (command ?? {}) as { type?: unknown; settings?: unknown };
+  return type === "UpdateSettings" && typeof settings === "object" && settings !== null && ("agentMode" in settings || "sandboxImage" in settings);
+}
+
 /** Forwards a command to the Foreman, which validates it, and returns its result. */
 export async function POST(request: Request): Promise<Response> {
   let command: unknown;
@@ -10,6 +15,10 @@ export async function POST(request: Request): Promise<Response> {
     command = await request.json();
   } catch {
     return Response.json({ ok: false, error: "Commands must be JSON." }, { status: 400 });
+  }
+  // The agent mode and sandbox image change only through Settings → Agents, which checks real agents' needs first.
+  if (changesAgentMode(command)) {
+    return Response.json({ ok: false, error: "Change the agent mode and sandbox image on Settings → Agents." }, { status: 403 });
   }
   const result = await getForeman().execute(command as ForemanCommand);
   return Response.json(result, { status: result.ok ? 200 : 422 });

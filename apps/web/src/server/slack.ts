@@ -7,6 +7,13 @@ import { CONNECTION_VALUES, SLACK_OWNER_VARIABLE } from "./connections";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { createSlackConnector, type SlackConnector, type SlackSurfaceHandle, type SlackValues } from "./slack-connector";
 import { createSlackOwner, type SlackOwner } from "./slack-owner";
+import { runningAgentMode } from "./agent-mode";
+
+/** How the factory runs its agents since it started, for Slack's `settings` reply. */
+function runningAgents() {
+  const { mode, sandboxImage, sources } = runningAgentMode();
+  return { mode, sandboxImage, sources };
+}
 
 /**
  * Which Slack message shows each open Inbox item, beside the Foreman's
@@ -81,7 +88,7 @@ async function startSurface(values: SlackValues): Promise<SlackSurfaceHandle> {
   const env = connectionEnv();
   const foreman = holder.__softwareFactorySlack!.foreman;
   if (fakeWorkspace()) {
-    const fake = createFakeSlack({ foreman, factoryChannel: values.channel, messageStore: messageStore(), ownerUserId: slackOwnerId, claimOwnership });
+    const fake = createFakeSlack({ foreman, factoryChannel: values.channel, messageStore: messageStore(), ownerUserId: slackOwnerId, claimOwnership, runningAgents });
     holder.__softwareFactorySlack!.fake = fake;
     return {
       async stop() {
@@ -98,6 +105,7 @@ async function startSurface(values: SlackValues): Promise<SlackSurfaceHandle> {
     messageStore: messageStore(),
     owner: slackOwnerId,
     claimOwnership,
+    runningAgents,
     ...(env.FACTORY_UI_URL && { uiUrl: env.FACTORY_UI_URL }),
   });
 }
@@ -138,7 +146,7 @@ export async function attachSlack(
     holder.__softwareFactorySlack = {
       foreman,
       owner,
-      fake: createFakeSlack({ foreman, factoryChannel: FAKE_FACTORY_CHANNEL, messageStore: messageStore(), ownerUserId: slackOwnerId, claimOwnership }),
+      fake: createFakeSlack({ foreman, factoryChannel: FAKE_FACTORY_CHANNEL, messageStore: messageStore(), ownerUserId: slackOwnerId, claimOwnership, runningAgents }),
     };
     return named({});
   }

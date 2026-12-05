@@ -86,6 +86,8 @@ export interface SocketModeOptions {
   readonly owner: () => string | undefined;
   /** Judges a `claim <code>` sent to the bot (see SlackSurfaceOptions). */
   readonly claimOwnership?: NonNullable<SlackSurfaceOptions["claimOwnership"]>;
+  /** How the factory runs its agents since it started, for the `settings` reply. */
+  readonly runningAgents?: NonNullable<SlackSurfaceOptions["runningAgents"]>;
 }
 
 /** Connects the Slack Surface to Slack over Socket Mode: no public URL needed. */
@@ -102,6 +104,7 @@ export async function startSlackSocketMode(options: SocketModeOptions): Promise<
     factoryChannel: options.factoryChannel,
     owner: options.owner,
     ...(options.claimOwnership !== undefined && { claimOwnership: options.claimOwnership }),
+    ...(options.runningAgents !== undefined && { runningAgents: options.runningAgents }),
     ...(options.messageStore !== undefined && { messageStore: options.messageStore }),
     ...(options.uiUrl !== undefined && { uiUrl: options.uiUrl }),
   });
