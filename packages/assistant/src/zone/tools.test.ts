@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryConnectors, NO_CONNECTORS } from "./connectors.ts";
-import { InMemoryAssistantMemory } from "./memory.ts";
+import { InMemoryAssistantMemory, recall } from "./memory.ts";
 import { assistantTools, type AssistantTool } from "./tools.ts";
 
 const connectors = new InMemoryConnectors({
@@ -43,7 +43,7 @@ async function toolkit() {
   const memory = new InMemoryAssistantMemory();
   await memory.remember({ taskId: "t1", text: "TOML parsers for Node", at: "2026-11-20T10:00:00.000Z", result: "Use smol-toml." });
   await memory.remember({ taskId: "t2", text: "Best pizza near the office", at: "2026-11-21T10:00:00.000Z", result: "Tony's." });
-  const tools = assistantTools({ connectors, memory });
+  const tools = assistantTools({ connectors, recall: (query, limit) => recall(memory, query, limit) });
   return { tools, memory };
 }
 
@@ -97,7 +97,7 @@ describe("the Assistant's tools", () => {
   });
 
   describe("without a Google connection", () => {
-    const tools = assistantTools({ connectors: NO_CONNECTORS, memory: new InMemoryAssistantMemory() });
+    const tools = assistantTools({ connectors: NO_CONNECTORS, recall: async () => [] });
     const README = "The owner can connect Google for the Assistant on the factory's Connections page (Settings → Connections).";
 
     it.each([

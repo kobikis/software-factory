@@ -71,6 +71,15 @@ export {
   slackNewAppUrl,
 } from "./slack-app.ts";
 export { assistantConnectorsSummary } from "./assistant-connectors.ts";
+export {
+  ASSISTANT_LOOKUP_LABELS,
+  ASSISTANT_LOOKUP_TOOLS,
+  SLACK_ACTIVITY_COUNT,
+  assistantActivityGroups,
+  assistantActivityLine,
+  assistantActivityTitle,
+  latestAssistantActivity,
+} from "./assistant-activity.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";

@@ -15,7 +15,15 @@ export type ForemanCommand =
   | AnswerQuestion
   | SetOrderCap
   | UpdateSettings
-  | StartAssistantTask;
+  | StartAssistantTask
+  | ClearAssistantActivity;
+
+/** The owner clears what the Assistant read: its whole access log. */
+export interface ClearAssistantActivity {
+  readonly type: "ClearAssistantActivity";
+  /** The Surface the owner cleared it on. */
+  readonly from: Surface;
+}
 
 /** The owner gives the Assistant a Task, such as read-only research. */
 export interface StartAssistantTask {
@@ -127,5 +135,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
         ? { readonly ok: true; readonly orderId?: string }
         : C extends StartAssistantTask
           ? { readonly ok: true; readonly taskId: string }
-          : { readonly ok: true; readonly orderId: string })
+          : C extends ClearAssistantActivity
+            ? { readonly ok: true; readonly removed: number }
+            : { readonly ok: true; readonly orderId: string })
   | CommandRefusal;

@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 import type { TaskCost } from "../protocol.ts";
 import { AgentSdkRuntime, isPublicWebUrl, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
 import { InMemoryConnectors } from "./connectors.ts";
-import { InMemoryAssistantMemory } from "./memory.ts";
-import { assistantTools } from "./tools.ts";
+import { InMemoryAssistantMemory, recall } from "./memory.ts";
+import type { Lookups } from "./runtime.ts";
 
 const DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant");
 
@@ -50,20 +50,22 @@ function runtime(messages: SDKMessage[] = [successResult("Use smol-toml.", 0.04)
     model: "claude-sonnet-5-5",
     taskBudgetUsd: 1,
     path: "/usr/bin:/bin",
-    tools: assistantTools({
-      connectors: new InMemoryConnectors(),
-      memory: new InMemoryAssistantMemory(),
-      web: async (url) => ({ url, status: 200, text: "", truncated: false }),
-    }),
     query: fake.query,
     ...config,
   });
   return { instance, calls: fake.calls };
 }
 
+/** A Task's lookups: its read-only connectors, its memory and the web. */
+const LOOKUPS: Lookups = {
+  connectors: new InMemoryConnectors(),
+  recall: (query, limit) => recall(new InMemoryAssistantMemory(), query, limit),
+  web: async (url) => ({ url, status: 200, text: "", truncated: false }),
+};
+
 async function optionsFor(config: Partial<AgentSdkRuntimeConfig> = {}): Promise<Options> {
   const { instance, calls } = runtime(undefined, config);
-  await instance.research("TOML parsers for Node", () => {});
+  await instance.research("TOML parsers for Node", () => {}, LOOKUPS);
   return calls[0]!.options;
 }
 

@@ -29,6 +29,38 @@ export interface AssistantPort {
    * changed: Google refused its token, say. Only the word crosses.
    */
   onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void;
+  /**
+   * What the Assistant looked up (README "What the Assistant read"), newest
+   * first, as it keeps it in its own data folder: one entry per lookup, the
+   * shape only, never what the lookup read.
+   */
+  accessLog(): Promise<readonly AssistantAccessEntry[]>;
+  /** Deletes the Assistant's whole access log, and resolves with how many entries went. */
+  clearAccessLog(): Promise<number>;
+}
+
+/** The lookups the Assistant's access log records. */
+export type AssistantLookupTool = "gmail_search" | "calendar_events" | "drive_search" | "drive_read" | "web_fetch" | "memory_recall";
+
+/** What a lookup was for: one of the owner's Tasks, a heartbeat's check for urgent news, or the morning digest. */
+export type AssistantLookupSource = "task" | "heartbeat" | "digest";
+
+/**
+ * One lookup the Assistant made: when, what for, which tool, the query or
+ * URL as given and how many results came back. Never a message body, a
+ * subject, a file's contents or a page's text.
+ */
+export interface AssistantAccessEntry {
+  /** ISO-8601. */
+  readonly at: string;
+  readonly source: AssistantLookupSource;
+  /** The Task's id, or the heartbeat's. */
+  readonly sourceId: string;
+  readonly tool: AssistantLookupTool;
+  readonly query: string;
+  readonly results: number;
+  /** Why it found nothing: its connector isn't connected, or the lookup failed. Missing when it worked. */
+  readonly outcome?: "not-connected" | "failed";
 }
 
 /**

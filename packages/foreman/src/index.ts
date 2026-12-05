@@ -2,6 +2,16 @@ export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS 
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 export type { Foreman, ForemanOptions, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
+export {
+  ASSISTANT_LOOKUP_LABELS,
+  ASSISTANT_LOOKUP_TOOLS,
+  SLACK_ACTIVITY_COUNT,
+  assistantActivityGroups,
+  assistantActivityLine,
+  assistantActivityTitle,
+  latestAssistantActivity,
+} from "./assistant-activity.ts";
+export type { AssistantActivityGroup } from "./assistant-activity.ts";
 export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
 export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./assistant-approvals.ts";
