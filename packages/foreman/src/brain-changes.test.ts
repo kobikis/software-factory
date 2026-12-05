@@ -381,7 +381,7 @@ describe("aimed lessons: who a lesson is for and where it applies", () => {
     const [item] = brainChangeItems(foreman.inbox());
     const commits = ports.brainStore.commits.length;
 
-    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", audience: ["wizard"], from: "ui" });
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", audience: ["wizard"] as never, from: "ui" });
 
     expect(result).toEqual({ ok: false, error: expect.stringContaining('a lesson can\'t be for "wizard"') });
     expect(ports.brainStore.commits.length).toBe(commits);

@@ -84,9 +84,16 @@ function known<T extends string>(raw: unknown, allowed: readonly T[], whole: T):
   return { values: values.length === 0 || values.includes(whole) ? [whole] : values, unknown };
 }
 
+/** The tags for the owner, one row each: who the lesson is for ("Implementers, backend") and its areas ("auth, api"). */
+export function lessonTagRows(tags: LessonTags): readonly { readonly label: "For" | "Areas"; readonly value: string }[] {
+  return [
+    { label: "For", value: tags.audience.map((value) => LESSON_AUDIENCE_LABELS[value]).join(", ") },
+    { label: "Areas", value: tags.areas.join(", ") },
+  ];
+}
+
 /** One line for the owner: who the lesson is for and where it applies, e.g. "For Implementers, backend · Areas: auth, api". */
 export function lessonTagsText(tags: LessonTags): string {
-  const audience = tags.audience.map((value) => LESSON_AUDIENCE_LABELS[value]).join(", ");
-  const areas = tags.areas.includes(ALL_AREAS) ? "all" : tags.areas.join(", ");
-  return `For ${audience} · Areas: ${areas}`;
+  const [audience, areas] = lessonTagRows(tags);
+  return `For ${audience!.value} · Areas: ${areas!.value}`;
 }

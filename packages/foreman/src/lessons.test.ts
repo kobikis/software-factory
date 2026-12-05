@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { lessonReader, readLessonPage, selectLessons, type BrainLesson } from "./lessons.ts";
 
-/** A lesson as read from the Brain, tagged as the test says; untagged fields read as everyone and all areas. */
-function lesson(title: string, fields: Partial<BrainLesson> = {}): BrainLesson {
+/** A lesson as read from the Brain, tagged as the test says; untagged fields read as everyone and all areas. `learnedAt: undefined` is undated. */
+function lesson(title: string, fields: Omit<Partial<BrainLesson>, "learnedAt"> & { learnedAt?: string | undefined } = {}): BrainLesson {
+  const { learnedAt = "2026-12-01T10:00:00.000Z", ...rest } = "learnedAt" in fields && fields.learnedAt === undefined ? { ...fields, learnedAt: "" } : fields;
   return {
     path: `lessons/2026-12-01-${title.toLowerCase().replace(/\W+/g, "-")}.md`,
     title,
@@ -10,8 +11,8 @@ function lesson(title: string, fields: Partial<BrainLesson> = {}): BrainLesson {
     audience: ["everyone"],
     areas: ["all"],
     recurrences: 0,
-    learnedAt: "2026-12-01T10:00:00.000Z",
-    ...fields,
+    ...(learnedAt !== "" && { learnedAt }),
+    ...rest,
   };
 }
 

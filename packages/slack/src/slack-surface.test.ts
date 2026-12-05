@@ -674,6 +674,17 @@ describe("the spec Gate in the Order's Slack thread", () => {
     const detail = JSON.stringify(message()!.blocks);
     expect(detail).toContain("Run for the Target Repo: approving opens a pull request adding it to `CODING_STANDARDS.md`");
   });
+
+  it("says who a Brain lesson is for and which areas it applies to", async () => {
+    const { ports, slack, thread, item: specGate, gateMessage } = await atSpecGate();
+    await slack.receive(buttonClick("inbox_approve", specGate.id, thread, gateMessage()!.ts));
+
+    await ports.agentRunner.propose("run-3", { kind: "lesson", title: "Check the session", text: "Always.", audience: ["reviewer", "security"], areas: ["auth"] });
+
+    const message = () => slack.messages().find((candidate) => candidate.text.includes("Check the session"));
+    await vi.waitFor(() => expect(message()).toBeDefined());
+    expect(JSON.stringify(message()!.blocks)).toContain("For Reviewers, security Lens · Areas: auth");
+  });
 });
 
 describe("Onboarding in the Order's Slack thread", () => {

@@ -299,7 +299,7 @@ export function withLessonEdit(
   edit: { readonly audience?: unknown; readonly areas?: unknown },
 ): { ok: true; item: BrainChangeItem } | { ok: false; error: string } {
   const { proposal } = item;
-  if (proposal.kind !== "lesson" || isRepoLesson(proposal) || (edit.audience === undefined && edit.areas === undefined)) return { ok: true, item };
+  if (proposal.kind !== "lesson" || proposal.scope === "repo" || (edit.audience === undefined && edit.areas === undefined)) return { ok: true, item };
   const tags = parseLessonTags({ audience: edit.audience ?? proposal.audience, areas: edit.areas ?? proposal.areas });
   if (!tags.ok) return tags;
   return { ok: true, item: { ...item, proposal: { ...proposal, ...tags.tags } } };
