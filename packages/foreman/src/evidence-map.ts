@@ -1,0 +1,108 @@
+/**
+ * Evidence maps: an Implementer ends its pass with a fenced `evidence-map`
+ * block naming, for each of its Ticket's acceptance criteria (by number), the
+ * committed test or file that proves it and the commit it is in. The Foreman
+ * checks the map against the Ticket and the files the attempt's commits
+ * changed before any Reviewer runs. Plain values only: browser code reads the
+ * map through `@software-factory/foreman/client`.
+ */
+
+/** The info string of the fenced block an Implementer ends with. */
+export const EVIDENCE_MAP_FENCE = "evidence-map";
+
+/** One proof of a criterion: a committed file, the commit it is in, and what it shows. */
+export interface EvidenceProof {
+  /** Relative to the repo root. */
+  readonly path: string;
+  /** The commit, as the Implementer cited it (a sha or a prefix of one, at least 7 characters). */
+  readonly commit: string;
+  readonly note?: string;
+}
+
+/** One acceptance criterion of the Ticket, with its proofs. */
+export interface EvidenceCriterion {
+  /** 1 for the Ticket's first acceptance criterion. */
+  readonly number: number;
+  readonly text: string;
+  readonly proofs: readonly EvidenceProof[];
+}
+
+/** A checked evidence map: every acceptance criterion of the Ticket, in order, with its proofs. */
+export interface EvidenceMap {
+  readonly criteria: readonly EvidenceCriterion[];
+}
+
+/** What an attempt's Implementer passes committed: the only files and commits a map may cite. */
+export interface AttemptWork {
+  readonly changedFiles: readonly string[];
+  readonly commits: readonly string[];
+}
+
+/** How a pass's evidence map checked out. Either way, `rest` is the summary without its evidence maps. */
+export type EvidenceCheck =
+  | { readonly ok: true; readonly map: EvidenceMap; readonly rest: string }
+  | { readonly ok: false; readonly problems: readonly string[]; readonly rest: string };
+
+const CRITERIA_HEADING = /^#{1,6}\s+acceptance criteria\s*$/i;
+const HEADING = /^#{1,6}\s/;
+const CRITERION = /^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)(.+?)\s*$/;
+const MAP_BLOCK = new RegExp(String.raw`^\`\`\`${EVIDENCE_MAP_FENCE}[^\S\n]*\n([\s\S]*?)^\`\`\`[^\S\n]*$`, "gm");
+const PROOF = /^(\d+)[.):]?\s+`?([^\s`]+)`?\s+@\s*([0-9a-fA-F]{7,40})(?:\s+(?:—|–|--?)\s+(.+?))?\s*$/;
+
+/** The Ticket's acceptance criteria, in order: the list items under its "Acceptance criteria" heading. */
+export function acceptanceCriteria(body: string): string[] {
+  const criteria: string[] = [];
+  let inSection = false;
+  for (const line of body.split("\n")) {
+    if (HEADING.test(line)) {
+      inSection = CRITERIA_HEADING.test(line.trim());
+      continue;
+    }
+    const item = inSection ? CRITERION.exec(line) : null;
+    if (item) criteria.push(item[1]!);
+  }
+  return criteria;
+}
+
+/**
+ * Reads the last evidence map in an Implementer's summary and checks it:
+ * every criterion has a proof, every cited criterion is the Ticket's, and every
+ * cited file and commit is one the attempt's commits changed and made.
+ */
+export function checkEvidenceMap(summary: string, criteria: readonly string[], work: AttemptWork): EvidenceCheck {
+  const blocks = [...summary.matchAll(MAP_BLOCK)];
+  const rest = summary
+    .replace(MAP_BLOCK, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  const block = blocks.at(-1);
+  if (!block) return { ok: false, rest, problems: [`There is no evidence map: end your final message with a fenced \`\`\`${EVIDENCE_MAP_FENCE} block.`] };
+  const lines = block[1]!.split("\n").map((line) => line.trim());
+  if (lines.every((line) => line === "")) return { ok: false, rest, problems: ["The evidence map is empty."] };
+
+  const problems: string[] = [];
+  const proofs = new Map<number, EvidenceProof[]>();
+  lines.forEach((line, index) => {
+    if (line === "") return;
+    const proof = PROOF.exec(line);
+    if (!proof) {
+      problems.push(`Line ${index + 1} of the evidence map (${JSON.stringify(line)}) doesn't read as "<criterion>. <file> @ <commit>".`);
+      return;
+    }
+    const [, number, path, commit, note] = proof;
+    const criterion = Number(number);
+    if (criterion < 1 || criterion > criteria.length) {
+      problems.push(`Criterion ${criterion} isn't one of the Ticket's ${criteria.length} acceptance criteria.`);
+      return;
+    }
+    if (!work.changedFiles.includes(path!)) problems.push(`${path} (criterion ${criterion}) isn't a file this attempt's commits changed.`);
+    const sha = commit!.toLowerCase();
+    if (!work.commits.some((made) => made.toLowerCase().startsWith(sha))) problems.push(`Commit ${commit} (criterion ${criterion}) isn't one of this attempt's commits.`);
+    proofs.set(criterion, [...(proofs.get(criterion) ?? []), { path: path!, commit: commit!, ...(note !== undefined && { note }) }]);
+  });
+  criteria.forEach((text, index) => {
+    if (!proofs.has(index + 1)) problems.push(`Acceptance criterion ${index + 1} (${JSON.stringify(text)}) has no proof in the evidence map.`);
+  });
+  if (problems.length > 0) return { ok: false, rest, problems };
+  return { ok: true, rest, map: { criteria: criteria.map((text, index) => ({ number: index + 1, text, proofs: proofs.get(index + 1)! })) } };
+}
