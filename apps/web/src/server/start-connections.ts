@@ -1,6 +1,6 @@
 import type { ConnectionChangeReason, ConnectionSecrets, Foreman } from "@software-factory/foreman";
 import { recordConnection, type Env } from "./connection-changes";
-import { effectiveEnv, resolveConnections, slackState, type ResolvedConnections } from "./connections";
+import { effectiveEnv, resolveConnections, slackState, telegramState, type ResolvedConnections, type TelegramStateFacts } from "./connections";
 import type { SlackAttachment } from "./slack";
 
 /** A connection's server side, which reports its card's state. */
@@ -22,6 +22,8 @@ export interface FactoryStart {
   readonly foreman: () => Foreman;
   /** Attaches the Slack Surface with the env's Slack values; `describe` asks Slack who it is, for the card. */
   readonly attachSlack: (foreman: Foreman, env: Env, options: { readonly describe: boolean }) => Promise<SlackAttachment>;
+  /** Starts the Telegram bot with the env's Telegram token, if any (README "Telegram"). */
+  readonly attachTelegram?: (foreman: Foreman, env: Env) => Promise<TelegramStateFacts>;
   /** The Assistant's connections' server sides (Google, the model), which follow the Assistant from then on. */
   readonly connectors: (foreman: Foreman) => { readonly google: ReportsState; readonly model: ReportsState };
   /** The fake Slack's factory channel, with FACTORY_FAKE_SLACK=1. */
@@ -33,7 +35,7 @@ export interface FactoryStart {
  * each connection's values (the env file first, then the Keychain) and hands
  * them on before anything uses them; only then builds the Foreman, whose
  * Assistant process starts with them. It waits for the Assistant to say what
- * it reads and runs, attaches the Slack Surface, and records each card's
+ * it reads and runs, attaches the Slack Surface and the Telegram bot, and records each card's
  * state (reason `start`), which never claims more than the Assistant says.
  */
 export async function startFactory(start: FactoryStart): Promise<Foreman> {
@@ -54,6 +56,8 @@ export async function startFactory(start: FactoryStart): Promise<Foreman> {
     }),
     "start",
   );
+  const telegram = (await start.attachTelegram?.(foreman, env)) ?? {};
+  await recordConnection(foreman, telegramState(resolved.telegram, telegram), "start");
   const { google, model } = start.connectors(foreman);
   await google.report("start");
   await model.report("start");

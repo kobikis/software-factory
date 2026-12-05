@@ -9,6 +9,7 @@ import {
   googleState,
   resolveConnections,
   slackState,
+  telegramState,
   type GoogleStateFacts,
   type ResolvedConnections,
   type SlackStateOptions,
@@ -274,8 +275,28 @@ describe("where each connection's values come from", () => {
     });
   });
 
-  it("gives the Assistant's process its Keychain values, and nothing of Slack's", async () => {
+  it("takes Telegram's token from the env file, else the Keychain, and says which", async () => {
+    const TOKEN = "7123456789:AAkeychain-telegram-bot-token_0123456789";
+    const fromEnv = await resolveConnections({ TELEGRAM_BOT_TOKEN: TOKEN }, new InMemoryConnectionSecrets());
+    const fromKeychain = await resolveConnections({}, new InMemoryConnectionSecrets({ "telegram-bot": TOKEN }));
+    const none = await resolveConnections({}, new InMemoryConnectionSecrets());
+    const started = { details: { bot: "acme_factory_bot", owner: "4242" } };
+
+    expect(telegramState(fromEnv.telegram, started)).toEqual({ name: "telegram", state: "from-env", details: started.details, envVariables: ["TELEGRAM_BOT_TOKEN"] });
+    expect(telegramState(fromKeychain.telegram, started)).toEqual({ name: "telegram", state: "connected", details: started.details });
+    expect(telegramState(fromKeychain.telegram, { problem: "Telegram refused the bot token." })).toEqual({
+      name: "telegram",
+      state: "needs-attention",
+      details: {},
+      problem: "Telegram refused the bot token.",
+    });
+    expect(telegramState(none.telegram)).toEqual({ name: "telegram", state: "not-connected" });
+    expect(JSON.stringify([telegramState(fromEnv.telegram), telegramState(fromKeychain.telegram)])).not.toContain(TOKEN);
+  });
+
+  it("gives the Assistant's process its Keychain values, and nothing of Slack's or Telegram's", async () => {
     const secrets = new InMemoryConnectionSecrets({
+      "telegram-bot": "7123456789:AAkeychain-telegram-bot-token_0123456789",
       "slack-bot": "xoxb-keychain-bot",
       "slack-app": "xapp-keychain-app",
       "slack-channel": "CKEYCHAIN",
