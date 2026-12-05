@@ -53,9 +53,9 @@ describe("a pass's diff, as the real sandbox reads it", () => {
     await git("commit", "-q", "-m", "another Ticket landed");
 
     const sandbox = sandcastleSandbox({ repoDir: async () => dir });
-    const diff = await sandbox.passDiff!({ targetRepo: "kobikis/example-app", branch: "factory/ticket-1", baseBranch: "integration" });
+    const { diff, history } = await sandbox.passDiff!({ targetRepo: "kobikis/example-app", branch: "factory/ticket-1", baseBranch: "integration" });
 
-    expect(checkDiff(diff, DEFAULT_DIFF_CHECK_RULES)).toEqual({
+    expect(checkDiff(diff, DEFAULT_DIFF_CHECK_RULES, history)).toEqual({
       files: 4,
       findings: [
         { rule: "suppression", severity: "fail", path: "src/app.ts", line: 2, detail: "@ts-ignore" },
@@ -63,5 +63,33 @@ describe("a pass's diff, as the real sandbox reads it", () => {
         { rule: "deleted-test", severity: "fail", path: "src/old.test.ts" },
       ],
     });
+  });
+
+  it("carries every commit of the pass, so a credential a later commit took out is still found", async () => {
+    const { dir, git, write } = await clone();
+    // A planted fake, assembled at run time.
+    const token = ["ghp", "Pl4nt3dV4lu3".repeat(3)].join("_");
+    await write("src/app.ts", "export const a = 1;\n");
+    await git("add", ".");
+    await git("commit", "-q", "-m", "base");
+    await git("branch", "integration");
+    await git("checkout", "-q", "-b", "factory/ticket-2");
+    await write("src/config.ts", `export const token = "${token}";\n`);
+    await git("add", ".");
+    await git("commit", "-q", "-m", "add the token");
+    const added = (await git("rev-parse", "--short=7", "HEAD")).trim();
+    await write("src/config.ts", "export const token = process.env.TOKEN;\n");
+    await git("add", ".");
+    await git("commit", "-q", "-m", "read it from the environment");
+
+    const sandbox = sandcastleSandbox({ repoDir: async () => dir });
+    const { diff, history } = await sandbox.passDiff!({ targetRepo: "kobikis/example-app", branch: "factory/ticket-2", baseBranch: "integration" });
+
+    expect(checkDiff(diff, DEFAULT_DIFF_CHECK_RULES)).toEqual({ files: 1, findings: [] });
+    const result = checkDiff(diff, DEFAULT_DIFF_CHECK_RULES, history);
+    expect(result.findings).toEqual([
+      { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: `a GitHub token, added in commit ${added}` },
+    ]);
+    expect(JSON.stringify(result)).not.toContain(token);
   });
 });

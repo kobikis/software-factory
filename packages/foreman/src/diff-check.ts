@@ -126,9 +126,11 @@ export const DEFAULT_DIFF_CHECK_RULES: DiffCheckRules = {
   removableTests: [],
 };
 
-/** One file of a pass's diff. */
+/** One file of a pass's diff, or of one of its commits. */
 interface ChangedFile {
   path: string;
+  /** The commit that changed it, in a pass's history. */
+  readonly commit?: string;
   status: "added" | "modified" | "deleted" | "renamed";
   /** Each added line, by its number in the new file. */
   readonly added: { readonly line: number; readonly text: string }[];
@@ -151,10 +153,13 @@ function unquote(text: string): string {
   return text.replace(/\\(["\\tn])/g, (_, char: string) => (char === "t" ? "\t" : char === "n" ? "\n" : char));
 }
 
-/** The files of a unified diff, as `git diff -M -U0` prints it. */
+const COMMIT = /^commit ([0-9a-f]{7,64})$/;
+
+/** The files of a unified diff, as `git diff -M -U0` prints it, or of each commit in a `git log -p` with `commit <sha>` lines. */
 function parseDiff(diff: string): ChangedFile[] {
   const files: ChangedFile[] = [];
   let file: ChangedFile | undefined;
+  let commit: string | undefined;
   /** Lines still due in the current hunk: removed (old side) and added or kept (new side). */
   let oldLeft = 0;
   let newLeft = 0;
@@ -174,9 +179,15 @@ function parseDiff(diff: string): ChangedFile[] {
       }
       continue;
     }
+    const commitLine = COMMIT.exec(line);
+    if (commitLine) {
+      commit = commitLine[1]!;
+      file = undefined;
+      continue;
+    }
     if (line.startsWith("diff --git ")) {
       const halves = / b\/(.*)$/.exec(line);
-      file = { path: halves ? headerPath(halves[1]!) : "", status: "modified", added: [], removed: 0 };
+      file = { path: halves ? headerPath(halves[1]!) : "", status: "modified", added: [], removed: 0, ...(commit !== undefined && { commit }) };
       files.push(file);
       continue;
     }
@@ -208,19 +219,28 @@ function markerAt(text: string, marker: string): number {
   return -1;
 }
 
-/** The Diff check of a pass's unified diff (`git diff -M -U0 <base>...<branch>`) under `rules`. Pure. */
-export function checkDiff(diff: string, rules: DiffCheckRules): DiffCheckResult {
+/**
+ * The Diff check of a pass's unified diff (`git diff -M -U0 <base>...<branch>`)
+ * under `rules`. Pure. `history`, each of the pass's commits as `git log -p`
+ * prints them after a `commit <sha>` line, is where credentials are looked
+ * for when given: a credential a later commit took out of the file is still
+ * on the branch. Without it, they are looked for in `diff`.
+ */
+export function checkDiff(diff: string, rules: DiffCheckRules, history?: string): DiffCheckResult {
   const files = parseDiff(diff);
   const findings: DiffCheckFinding[] = [];
+  // Credentials first, everywhere: no class of file and no setting lets one through.
+  for (const file of history === undefined ? files : parseDiff(history)) {
+    const added = file.commit === undefined ? "" : `, added in commit ${file.commit.slice(0, 7)}`;
+    for (const { line, text } of file.added) {
+      const shape = CREDENTIAL_SHAPES.find(({ pattern }) => pattern.test(text));
+      if (shape) findings.push({ rule: "credential", severity: "fail", path: file.path, line, detail: `${shape.name}${added}` });
+    }
+  }
   const sizeSeverity = rules.sizeMode;
   let changeLines = 0;
   for (const file of files) {
     const { path } = file;
-    // Credentials first, everywhere: no class of file and no setting lets one through.
-    for (const { line, text } of file.added) {
-      const shape = CREDENTIAL_SHAPES.find(({ pattern }) => pattern.test(text));
-      if (shape) findings.push({ rule: "credential", severity: "fail", path, line, detail: shape.name });
-    }
     if (pathMatchesAny(path, rules.ignoredFiles)) continue;
     const prose = pathMatchesAny(path, rules.proseFiles);
     const test = pathMatchesAny(path, rules.testFiles);

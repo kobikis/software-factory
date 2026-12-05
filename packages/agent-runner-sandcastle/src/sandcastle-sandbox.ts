@@ -154,6 +154,24 @@ export function passDiffArgs(work: { readonly branch: string; readonly baseBranc
   return ["-c", "core.quotePath=false", "diff", "-M", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", `${work.baseBranch}...${work.branch}`, "--"];
 }
 
+/** The git arguments for each of a pass's commits' own diffs, after a `commit <sha>` line each, where the Diff check looks for credentials. */
+export function passHistoryArgs(work: { readonly branch: string; readonly baseBranch: string }): string[] {
+  return [
+    "-c",
+    "core.quotePath=false",
+    "log",
+    "-p",
+    "-M",
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--format=commit %H",
+    `${work.baseBranch}..${work.branch}`,
+    "--",
+  ];
+}
+
 /** Every file the commits changed, by asking git in the host clone. */
 async function gitChangedFiles(cwd: string, commits: readonly string[]): Promise<readonly string[]> {
   const files = new Set<string>();
@@ -255,7 +273,10 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       return inspectBranch(options.git ?? hostGit, await options.repoDir(work.targetRepo), work);
     },
     async passDiff(work) {
-      return (options.git ?? hostGit)(await options.repoDir(work.targetRepo), passDiffArgs(work));
+      const git = options.git ?? hostGit;
+      const cwd = await options.repoDir(work.targetRepo);
+      const [diff, history] = await Promise.all([git(cwd, passDiffArgs(work)), git(cwd, passHistoryArgs(work))]);
+      return { diff, history };
     },
     async runCommand(command) {
       await options.network?.ready();

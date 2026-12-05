@@ -75,6 +75,21 @@ describe("the runner's Diff check", () => {
     expect((await reported("RunFinished")).diffCheck).toEqual({ files: 1, findings: [] });
   });
 
+  it("looks for credentials in each of the pass's commits, not just in what the files end up as", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    await runner.startRun(IMPLEMENTER, onEvent);
+    const turn = await sandbox.next();
+    const key = ["AKIA", "PLANTEDFAKE12345"].join("");
+    sandbox.passDiffs.set(turn.invocation.branch, newFile("src/config.ts", ["export const key = process.env.KEY;"]));
+    sandbox.passHistories.set(turn.invocation.branch, `commit ${"d".repeat(40)}\n\n${newFile("src/config.ts", [`export const key = "${key}";`])}`);
+
+    turn.stream(line.init("s"), line.result({ text: DONE })).exit({ commits: ["c0ffee1"] });
+
+    expect((await reported("RunFinished")).diffCheck?.findings).toEqual([
+      { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: "an AWS access key, added in commit ddddddd" },
+    ]);
+  });
+
   it("checks only Runs whose request has rules", async () => {
     const { sandbox, runner, onEvent, reported } = harness();
     const { diffCheck: _rules, ...unchecked } = IMPLEMENTER;

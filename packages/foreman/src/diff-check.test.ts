@@ -164,6 +164,35 @@ describe("the Diff check's credential rule", () => {
     ]);
   });
 
+  it("reads the pass's history, so a credential a later commit took out of the file still fails", () => {
+    const sha1 = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const sha2 = "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const history = [
+      `commit ${sha1}`,
+      "",
+      added("src/config.ts", ["// config", `export const token = "${GITHUB}";`]),
+      `commit ${sha2}`,
+      "",
+      changed("src/config.ts", 2, ["export const token = process.env.TOKEN;"], [`export const token = "${GITHUB}";`]),
+      "",
+    ].join("\n");
+    const net = diff(added("src/config.ts", ["// config", "export const token = process.env.TOKEN;"]));
+
+    expect(checkDiff(net, DEFAULT_DIFF_CHECK_RULES, history).findings).toEqual([
+      { rule: "credential", severity: "fail", path: "src/config.ts", line: 2, detail: "a GitHub token, added in commit a1b2c3d" },
+    ]);
+    expect(JSON.stringify(checkDiff(net, DEFAULT_DIFF_CHECK_RULES, history))).not.toContain(GITHUB);
+  });
+
+  it("reports a credential still in the file once, from the commit that added it", () => {
+    const sha = "c1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const file = added("src/config.ts", [`k = "${AWS}"`]);
+
+    expect(checkDiff(diff(file), DEFAULT_DIFF_CHECK_RULES, `commit ${sha}\n\n${file}\n`).findings).toEqual([
+      { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: "an AWS access key, added in commit c1b2c3d" },
+    ]);
+  });
+
   it("lets code that only checks a token's prefix pass", () => {
     const text = diff(
       changed("src/slack.ts", 3, ['if (!bot.startsWith("xoxb-")) return "A bot token starts with xoxb-.";', "const key = process.env.AWS_ACCESS_KEY_ID;"]),
