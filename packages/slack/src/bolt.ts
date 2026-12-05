@@ -15,7 +15,7 @@ import {
   REWRITE_TARGET_REPO,
 } from "./render.ts";
 import { webClientSlackApi } from "./slack-api.ts";
-import { createSlackSurface, type MessageEvent, type SlackSurface } from "./slack-surface.ts";
+import { createSlackSurface, type MessageEvent, type SlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
 
 /** Routes the Bolt events the Slack Surface understands to it. */
 export function attachSlackSurface(app: App, surface: SlackSurface): void {
@@ -84,6 +84,8 @@ export interface SocketModeOptions {
   readonly uiUrl?: string;
   /** The owner's Slack user id, read at every message; with none, Slack refuses requests and changes. */
   readonly owner: () => string | undefined;
+  /** Judges a `claim <code>` sent to the bot (see SlackSurfaceOptions). */
+  readonly claimOwnership?: NonNullable<SlackSurfaceOptions["claimOwnership"]>;
 }
 
 /** Connects the Slack Surface to Slack over Socket Mode: no public URL needed. */
@@ -99,6 +101,7 @@ export async function startSlackSocketMode(options: SocketModeOptions): Promise<
     slack: webClientSlackApi(app.client),
     factoryChannel: options.factoryChannel,
     owner: options.owner,
+    ...(options.claimOwnership !== undefined && { claimOwnership: options.claimOwnership }),
     ...(options.messageStore !== undefined && { messageStore: options.messageStore }),
     ...(options.uiUrl !== undefined && { uiUrl: options.uiUrl }),
   });

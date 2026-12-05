@@ -131,7 +131,7 @@ _Avoid_: Order log, history, report
 ## Interaction
 
 **Surface**:
-A place where the human talks to the factory (Slack or the factory UI). Every action available on one Surface is available on the other.
+A place where the human talks to the factory (Slack or the factory UI). Every action available on one Surface is available on the other. Telegram is an Assistant-only Surface: it reaches the Assistant, never Orders or Gates (ADR-0005).
 _Avoid_: Channel, client, frontend
 
 **Coding Hours**:
@@ -143,5 +143,5 @@ Everything currently waiting on the human: open Gates, agent questions, and Assi
 _Avoid_: Notifications, queue
 
 **Connection**:
-An outside service the owner links to the factory from the Connections page: Slack, Google for the Assistant, or the Assistant's model. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
+An outside service the owner links to the factory from the Connections page: Slack, Telegram, Google for the Assistant, or the Assistant's model. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
 _Avoid_: Integration, credential (a credential is one of its secrets)

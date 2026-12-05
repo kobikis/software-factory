@@ -9,6 +9,7 @@ import {
   googleState,
   resolveConnections,
   slackState,
+  telegramState,
   type GoogleStateFacts,
   type ResolvedConnections,
   type SlackStateOptions,
@@ -129,22 +130,37 @@ describe("where each connection's values come from", () => {
     expect(slackState(ownerOnly)).toEqual({ name: "slack", state: "not-connected", details: { owner: "UKEYCHAIN" } });
   });
 
-  it("takes Slack's owner from the env file only while the env file sets Slack, as the rest of the card", async () => {
+  it("takes Slack's owner per field: the env file's SLACK_OWNER_USER_ID wins, else the card's, even when the env file sets the tokens", async () => {
     const secrets = new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" });
 
     const tokensFromEnv = await resolveConnections(SLACK_ENV, secrets);
     const fakeSlack = await resolveConnections({ FACTORY_FAKE_SLACK: "1" }, secrets);
     const bothFromEnv = await resolveConnections({ ...SLACK_ENV, SLACK_OWNER_USER_ID: "UENV" }, secrets);
 
-    expect(tokensFromEnv.slackOwner).toEqual({ source: "none" });
-    expect(effectiveEnv(SLACK_ENV, tokensFromEnv).SLACK_OWNER_USER_ID).toBeUndefined();
-    expect(fakeSlack.slackOwner).toEqual({ source: "none" });
+    expect(tokensFromEnv.slack.source).toBe("env");
+    expect(tokensFromEnv.slackOwner).toEqual({ source: "keychain", value: "UKEYCHAIN" });
+    expect(effectiveEnv(SLACK_ENV, tokensFromEnv).SLACK_OWNER_USER_ID).toBe("UKEYCHAIN");
+    expect(slackState(tokensFromEnv)).toEqual({
+      name: "slack",
+      state: "from-env",
+      details: { channel: "CENV", owner: "UKEYCHAIN" },
+      envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
+    });
+    expect(fakeSlack.slackOwner).toEqual({ source: "keychain", value: "UKEYCHAIN" });
+    expect(bothFromEnv.slackOwner).toEqual({ source: "env", value: "UENV" });
     expect(slackState(bothFromEnv)).toEqual({
       name: "slack",
       state: "from-env",
       details: { channel: "CENV", owner: "UENV", ownerFromEnv: true },
       envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
     });
+  });
+
+  it("shows the owner's Slack name on the card when the start found it", async () => {
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" }));
+
+    expect(slackState(resolved, { ownerName: "Olive Owner" }).details).toEqual({ owner: "UKEYCHAIN", ownerName: "Olive Owner" });
+    expect(slackState(await resolveConnections({}, new InMemoryConnectionSecrets()), { ownerName: "Olive Owner" }).details).toBeUndefined();
   });
 
   it("leaves out an owner that isn't a Slack member id, from the env file or the Keychain, so Slack refuses rather than trusts it", async () => {
@@ -292,8 +308,28 @@ describe("where each connection's values come from", () => {
     });
   });
 
-  it("gives the Assistant's process its Keychain values, and nothing of Slack's", async () => {
+  it("takes Telegram's token from the env file, else the Keychain, and says which", async () => {
+    const TOKEN = "7123456789:AAkeychain-telegram-bot-token_0123456789";
+    const fromEnv = await resolveConnections({ TELEGRAM_BOT_TOKEN: TOKEN }, new InMemoryConnectionSecrets());
+    const fromKeychain = await resolveConnections({}, new InMemoryConnectionSecrets({ "telegram-bot": TOKEN }));
+    const none = await resolveConnections({}, new InMemoryConnectionSecrets());
+    const started = { details: { bot: "acme_factory_bot", owner: "4242" } };
+
+    expect(telegramState(fromEnv.telegram, started)).toEqual({ name: "telegram", state: "from-env", details: started.details, envVariables: ["TELEGRAM_BOT_TOKEN"] });
+    expect(telegramState(fromKeychain.telegram, started)).toEqual({ name: "telegram", state: "connected", details: started.details });
+    expect(telegramState(fromKeychain.telegram, { problem: "Telegram refused the bot token." })).toEqual({
+      name: "telegram",
+      state: "needs-attention",
+      details: {},
+      problem: "Telegram refused the bot token.",
+    });
+    expect(telegramState(none.telegram)).toEqual({ name: "telegram", state: "not-connected" });
+    expect(JSON.stringify([telegramState(fromEnv.telegram), telegramState(fromKeychain.telegram)])).not.toContain(TOKEN);
+  });
+
+  it("gives the Assistant's process its Keychain values, and nothing of Slack's or Telegram's", async () => {
     const secrets = new InMemoryConnectionSecrets({
+      "telegram-bot": "7123456789:AAkeychain-telegram-bot-token_0123456789",
       "slack-bot": "xoxb-keychain-bot",
       "slack-app": "xapp-keychain-app",
       "slack-channel": "CKEYCHAIN",

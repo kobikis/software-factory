@@ -1,5 +1,5 @@
-import { startSlackSocketMode, slackWebCalls, type SlackWebCalls } from "@software-factory/slack";
-import { createFakeSlack, FakeSlackWorkspace, type FakeSlack } from "@software-factory/slack/fakes";
+import { startSlackSocketMode, slackUserName, slackWebCalls, type OwnershipClaim, type SlackWebCalls } from "@software-factory/slack";
+import { createFakeSlack, FAKE_SLACK_TOKENS, FakeSlackWorkspace, type FakeSlack } from "@software-factory/slack/fakes";
 import { FileStateStore, type ConnectionSecrets, type Foreman, type SlackConnectionDetails } from "@software-factory/foreman";
 import { join } from "node:path";
 import { connectionEnv, setConnectionEnv } from "./connection-env";
@@ -36,11 +36,29 @@ function slackOwnerId(): string | undefined {
   return connectionEnv()[SLACK_OWNER_VARIABLE];
 }
 
+/** Hands a `claim <code>` sent to the bot to the Slack card's owner, which judges it. */
+function claimOwnership(claim: OwnershipClaim): Promise<"claimed" | "refused"> {
+  const owner = holder.__softwareFactorySlack?.owner;
+  return owner === undefined ? Promise.resolve("refused") : owner.claim(claim);
+}
+
+/**
+ * A Slack user's name for the Slack card, asked with the bot token in use
+ * (the fake workspace's on the fake Slack); undefined when Slack won't say.
+ */
+async function userName(userId: string): Promise<string | undefined> {
+  if (process.env.FACTORY_FAKE_SLACK === "1" || fakeWorkspace()) return slackUserName(new FakeSlackWorkspace(), FAKE_SLACK_TOKENS.bot, userId);
+  const botToken = connectionEnv().SLACK_BOT_TOKEN;
+  return botToken ? slackUserName(slackWebCalls(), botToken, userId) : undefined;
+}
+
 /** What came of attaching the Slack Surface at start: a problem only when its values were there but it couldn't connect. */
 export interface SlackAttachment {
   readonly problem?: string;
   /** Who Slack is connected as and where it posts, when the start asked Slack. */
   readonly details?: SlackConnectionDetails;
+  /** The owner's Slack name, when there is an owner and Slack said. */
+  readonly ownerName?: string;
 }
 
 
@@ -54,7 +72,7 @@ function fakeWorkspace(): boolean {
   return process.env.FACTORY_FAKE_SLACK_WORKSPACE === "1";
 }
 
-/** Whether the env file sets Slack (or the fake Slack): it wins over the Connections page. */
+/** Whether the env file sets Slack's tokens (or the fake Slack): they win over the Connections page, though its owner doesn't. */
 function slackFromEnv(): boolean {
   return process.env.FACTORY_FAKE_SLACK === "1" || CONNECTION_VALUES.slack.some(({ env }) => Boolean(process.env[env]?.trim()));
 }
@@ -63,7 +81,7 @@ async function startSurface(values: SlackValues): Promise<SlackSurfaceHandle> {
   const env = connectionEnv();
   const foreman = holder.__softwareFactorySlack!.foreman;
   if (fakeWorkspace()) {
-    const fake = createFakeSlack({ foreman, factoryChannel: values.channel, messageStore: messageStore(), ownerUserId: slackOwnerId });
+    const fake = createFakeSlack({ foreman, factoryChannel: values.channel, messageStore: messageStore(), ownerUserId: slackOwnerId, claimOwnership });
     holder.__softwareFactorySlack!.fake = fake;
     return {
       async stop() {
@@ -79,6 +97,7 @@ async function startSurface(values: SlackValues): Promise<SlackSurfaceHandle> {
     factoryChannel: values.channel,
     messageStore: messageStore(),
     owner: slackOwnerId,
+    claimOwnership,
     ...(env.FACTORY_UI_URL && { uiUrl: env.FACTORY_UI_URL }),
   });
 }
@@ -110,14 +129,18 @@ export async function attachSlack(
   { secrets, describe = false }: { secrets: ConnectionSecrets; describe?: boolean },
 ): Promise<SlackAttachment> {
   if (holder.__softwareFactorySlack) return {};
-  const owner = createSlackOwner({ foreman, secrets, env: () => process.env, slackFromEnv, connectionEnv, setConnectionEnv });
+  const owner = createSlackOwner({ foreman, secrets, env: () => process.env, connectionEnv, setConnectionEnv, userName });
+  const named = async (attachment: SlackAttachment): Promise<SlackAttachment> => {
+    const ownerName = await owner.lookUpName();
+    return { ...attachment, ...(ownerName !== undefined && { ownerName }) };
+  };
   if (env.FACTORY_FAKE_SLACK === "1") {
     holder.__softwareFactorySlack = {
       foreman,
       owner,
-      fake: createFakeSlack({ foreman, factoryChannel: FAKE_FACTORY_CHANNEL, messageStore: messageStore(), ownerUserId: slackOwnerId }),
+      fake: createFakeSlack({ foreman, factoryChannel: FAKE_FACTORY_CHANNEL, messageStore: messageStore(), ownerUserId: slackOwnerId, claimOwnership }),
     };
-    return {};
+    return named({});
   }
   const web: SlackWebCalls = fakeWorkspace() ? new FakeSlackWorkspace() : slackWebCalls();
   const connector = createSlackConnector({
@@ -137,7 +160,7 @@ export async function attachSlack(
     }
     return {};
   }
-  return connector.attach({ botToken: SLACK_BOT_TOKEN, appToken: SLACK_APP_TOKEN, channel: SLACK_FACTORY_CHANNEL }, { describe });
+  return named(await connector.attach({ botToken: SLACK_BOT_TOKEN, appToken: SLACK_APP_TOKEN, channel: SLACK_FACTORY_CHANNEL }, { describe }));
 }
 
 /** Connects and disconnects Slack from the Connections page; undefined before the server has started, or on `FACTORY_FAKE_SLACK=1`. */
@@ -145,7 +168,7 @@ export function getSlackConnector(): SlackConnector | undefined {
   return holder.__softwareFactorySlack?.connector;
 }
 
-/** Sets and clears Slack's owner from the Slack card; undefined before the server has started. */
+/** Sets, clears and claims Slack's owner from the Slack card; undefined before the server has started. */
 export function getSlackOwner(): SlackOwner | undefined {
   return holder.__softwareFactorySlack?.owner;
 }

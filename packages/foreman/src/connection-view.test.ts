@@ -45,7 +45,32 @@ describe("connection views", () => {
     expect(connectionDetailRows({ name: "slack", state: "from-env", details: { owner: "U0OWNER", ownerFromEnv: true } })).toEqual([
       { label: "Owner", value: "U0OWNER (SLACK_OWNER_USER_ID in the env file)" },
     ]);
+    // With the owner's Slack name, when Slack told it.
+    expect(connectionDetailRows({ name: "slack", state: "connected", details: { owner: "U0OWNER", ownerName: "Olive Owner" } })).toEqual([
+      { label: "Owner", value: "Olive Owner (U0OWNER)" },
+    ]);
+    expect(connectionDetailRows({ name: "slack", state: "from-env", details: { owner: "U0OWNER", ownerName: "Olive Owner", ownerFromEnv: true } })).toEqual([
+      { label: "Owner", value: "Olive Owner (U0OWNER, SLACK_OWNER_USER_ID in the env file)" },
+    ]);
     expect(connectionSummary(fromCard)).not.toContain("U0OWNER");
+  });
+
+  it("names Telegram's bot and paired owner on the card, and the bot in the one-line summary", () => {
+    const paired = { name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } } as const;
+    expect(connectionDetailRows(paired)).toEqual([
+      { label: "Bot", value: "@acme_factory_bot" },
+      { label: "Owner", value: "Telegram user 4242" },
+    ]);
+    expect(connectionDetailRows({ name: "telegram", state: "connected", details: { bot: "acme_factory_bot", fake: true } })).toEqual([
+      { label: "Bot", value: "@acme_factory_bot (the fake Telegram the end-to-end tests use)" },
+      { label: "Owner", value: "Not paired yet" },
+    ]);
+    expect(connectionSummary(paired)).toBe("Telegram: Connected as @acme_factory_bot, paired with its owner");
+    expect(connectionSummary({ name: "telegram", state: "connected", details: { bot: "acme_factory_bot" } })).toBe(
+      "Telegram: Connected as @acme_factory_bot, not paired yet",
+    );
+    expect(connectionSummary(paired)).not.toContain("4242");
+    expect(connectionSummary({ name: "telegram", state: "not-connected", details: {} })).toBe("Telegram: Not connected");
   });
 
   it("says when a grant from a consent screen in Testing ends, and that a saved client is waiting to connect", () => {

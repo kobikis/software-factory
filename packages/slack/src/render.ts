@@ -98,6 +98,17 @@ export function renderAbandonRefusal(error: string): string {
 
 export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
 
+/** What the bot says to whoever claimed the factory from Slack with the Slack card's code. */
+export const OWNERSHIP_CLAIMED = "You're now this factory's owner.";
+
+/**
+ * What the bot says to every claim that didn't work: a wrong, expired or used
+ * code, a claim outside a DM, or none in progress. The same words each time,
+ * so they say nothing about the claim.
+ */
+export const OWNERSHIP_CLAIM_REFUSED =
+  "That claim didn't work. To claim this factory, start a claim on the Slack card under Settings → Connections, then DM me the one-time code it shows.";
+
 /**
  * What the Slack Surface says to someone other than the owner, by what they
  * tried: neutral, naming no one and showing nothing of the owner's.

@@ -9,6 +9,7 @@ import { clockTime, listed } from "./text.ts";
  */
 export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
   slack: "Slack",
+  telegram: "Telegram",
   "google-assistant": "Google for the Assistant",
   "assistant-model": "The Assistant's model",
 };
@@ -16,6 +17,7 @@ export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
 /** What each connection is for, in one sentence. */
 export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
   slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
+  telegram: "Ask the Assistant from your phone, and get its answers, digest, urgent news and approvals in a private chat. Assistant only: Orders and Gates stay in the UI and Slack.",
   "google-assistant": "Lets the Assistant read your Gmail, Calendar and Drive. Read-only: it can't send, change or delete anything.",
   "assistant-model": "Canned answers, or Claude with credentials of the Assistant's own, never the factory's.",
 };
@@ -52,11 +54,20 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
   };
   switch (connection.name) {
     case "slack": {
-      const { workspace, bot, channel, fake, owner, ownerFromEnv } = connection.details;
+      const { workspace, bot, channel, fake, owner, ownerName, ownerFromEnv } = connection.details;
       add("Workspace", fake ? "The fake Slack the end-to-end tests use" : workspace);
       add("Bot", bot === undefined ? undefined : `@${bot}`);
       add("Channel", channel);
-      add("Owner", owner === undefined ? undefined : ownerFromEnv ? `${owner} (SLACK_OWNER_USER_ID in the env file)` : owner);
+      if (owner !== undefined) {
+        const where = [...(ownerName !== undefined ? [owner] : []), ...(ownerFromEnv ? ["SLACK_OWNER_USER_ID in the env file"] : [])];
+        add("Owner", `${ownerName ?? owner}${where.length > 0 ? ` (${where.join(", ")})` : ""}`);
+      }
+      break;
+    }
+    case "telegram": {
+      const { bot, owner, fake } = connection.details;
+      add("Bot", bot === undefined ? undefined : `@${bot}${fake ? " (the fake Telegram the end-to-end tests use)" : ""}`);
+      if (bot !== undefined || owner !== undefined) add("Owner", owner === undefined ? "Not paired yet" : `Telegram user ${owner}`);
       break;
     }
     case "google-assistant": {
@@ -127,7 +138,12 @@ function dayAndTime(at: string, timeZone: string | undefined): string {
 export function connectionSummary(connection: ConnectionView): string {
   const state = CONNECTION_STATE_LABELS[connection.state];
   // Who Slack is connected as reads as one phrase with the state: "Connected as @factory in Acme".
-  const who = connection.name === "slack" ? slackIdentity(connection.details) : "";
+  const who =
+    connection.name === "slack"
+      ? slackIdentity(connection.details)
+      : connection.name === "telegram" && connection.details.bot !== undefined
+        ? ` as @${connection.details.bot}`
+        : "";
   const line = [`${CONNECTION_TITLES[connection.name]}: ${state}${who}`, ...summaryParts(connection)].join(", ");
   const notes = [connection.problem, slackReinstallHint(connection)?.text].filter((note) => note !== undefined);
   return [line, ...notes].join(". ");
@@ -156,6 +172,12 @@ function summaryParts(connection: ConnectionView): string[] {
     case "slack": {
       const { channel } = connection.details;
       return channel === undefined ? [] : [`posting in ${channel}`];
+    }
+    case "telegram": {
+      // Who the owner is stays on the card: this line shows wherever connections are summed up.
+      const { bot, owner } = connection.details;
+      if (bot === undefined && owner === undefined) return [];
+      return [owner === undefined ? "not paired yet" : "paired with its owner"];
     }
     case "google-assistant": {
       const { account, demo } = connection.details;

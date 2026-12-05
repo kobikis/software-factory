@@ -135,3 +135,10 @@ export {
   ticketWaves,
 } from "./order-page.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
+export {
+  TELEGRAM_BOT_GUIDE_URL,
+  TELEGRAM_BOTFATHER_URL,
+  TELEGRAM_PAIRING_MINUTES,
+  TELEGRAM_PRIVACY_NOTE,
+  telegramPairCommand,
+} from "./telegram-bot.ts";

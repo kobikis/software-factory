@@ -12,11 +12,12 @@ async function factory() {
 }
 
 describe("Connections", () => {
-  it("starts with Slack, Google for the Assistant and the Assistant's model, none connected", async () => {
+  it("starts with Slack, Telegram, Google for the Assistant and the Assistant's model, none connected", async () => {
     const { foreman } = await factory();
 
     expect(foreman.connections()).toEqual([
       { name: "slack", state: "not-connected", details: {} },
+      { name: "telegram", state: "not-connected", details: {} },
       { name: "google-assistant", state: "not-connected", details: {} },
       { name: "assistant-model", state: "not-connected", details: {} },
     ]);
@@ -57,6 +58,19 @@ describe("Connections", () => {
     expect(events.map((event) => (event.type === "ConnectionChanged" ? event.reason : event.type))).toEqual(["start", "changed", "checked"]);
   });
 
+  it("records how Slack's owner changed: claimed from Slack, typed on the card, or cleared, with the owner's Slack name", async () => {
+    const { foreman, events } = await factory();
+    const owned = { name: "slack", state: "connected", details: { owner: "U0OWNER", ownerName: "Olive Owner" } } as const;
+
+    await foreman.setConnectionState(owned, "owner-claimed");
+    await foreman.setConnectionState(owned, "owner-typed");
+    await foreman.setConnectionState({ name: "slack", state: "connected" }, "owner-cleared");
+
+    expect(events.map((event) => event.type === "ConnectionChanged" && event.reason)).toEqual(["owner-claimed", "owner-typed", "owner-cleared"]);
+    const named = await foreman.setConnectionState({ name: "slack", state: "connected", details: { owner: "U0OWNER", ownerName: " " } }, "owner-typed");
+    expect(named).toEqual({ ok: false, error: "Slack's ownerName must be some text." });
+  });
+
   it("records what the factory finds by itself only when it changes the card", async () => {
     const { foreman, events } = await factory();
     const refused = { name: "google-assistant", state: "needs-attention", problem: "Google refused the Assistant's access." } as const;
@@ -88,7 +102,7 @@ describe("Connections", () => {
 
     await foreman.setConnectionState({ name: "google-assistant", state: "not-connected" }, "changed");
 
-    expect(foreman.connections()[1]).toEqual({
+    expect(foreman.connections()[2]).toEqual({
       name: "google-assistant",
       state: "not-connected",
       details: {},
@@ -120,7 +134,15 @@ describe("Connections", () => {
 
   it("refuses anything that looks like a secret, and never repeats it", async () => {
     const { foreman, events } = await factory();
-    const planted = ["xoxb-1-planted", "xapp-1-planted", "sk-ant-oat01-planted", "1//0planted-refresh-token", "ya29.planted", "GOCSPX-planted"];
+    const planted = [
+      "xoxb-1-planted",
+      "xapp-1-planted",
+      "sk-ant-oat01-planted",
+      "1//0planted-refresh-token",
+      "ya29.planted",
+      "GOCSPX-planted",
+      "7123456789:AAplanted-telegram-bot-token_0123456789",
+    ];
 
     for (const secret of planted) {
       const result = await foreman.setConnectionState({
@@ -137,6 +159,19 @@ describe("Connections", () => {
     expect(events).toEqual([]);
   });
 
+  it("keeps Telegram's bot and paired owner, by name and id only", async () => {
+    const { foreman } = await factory();
+
+    const kept = await foreman.setConnectionState({ name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242", fake: true } }, "connected");
+    const wrongOwner = await foreman.setConnectionState({ name: "telegram", state: "connected", details: { owner: "@someone" } }, "changed");
+    const wrongBot = await foreman.setConnectionState({ name: "telegram", state: "connected", details: { bot: "has spaces" } }, "changed");
+
+    expect(kept).toEqual({ ok: true });
+    expect(wrongOwner).toEqual({ ok: false, error: "Telegram's owner is a Telegram user id." });
+    expect(wrongBot).toEqual({ ok: false, error: "Telegram's bot is a Telegram bot username." });
+    expect(foreman.connections()[1]).toMatchObject({ name: "telegram", details: { bot: "acme_factory_bot", owner: "4242", fake: true } });
+  });
+
   it("keeps when the Assistant's Claude token was last checked, and whether it worked; a check is a time", async () => {
     const { foreman } = await factory();
     const details = { runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } as const;
@@ -149,7 +184,7 @@ describe("Connections", () => {
     }, "changed");
 
     expect(accepted).toEqual({ ok: true });
-    expect(foreman.connections()[2]).toMatchObject({ details });
+    expect(foreman.connections()[3]).toMatchObject({ details });
     expect(refused).toEqual({ ok: false, error: "The Assistant's model's tokenCheckedAt is an ISO-8601 time." });
   });
 
@@ -162,7 +197,7 @@ describe("Connections", () => {
     const refused = await Promise.all([report({ model: "gpt-5" }), report({ taskBudgetUsd: 50 }), report({ taskBudgetUsd: "1" }), report({ settingsFromEnv: ["PATH"] })]);
 
     expect(accepted).toEqual({ ok: true });
-    expect(foreman.connections()[2]).toMatchObject({ details });
+    expect(foreman.connections()[3]).toMatchObject({ details });
     expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
       "The Assistant's model's model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5.",
       "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",

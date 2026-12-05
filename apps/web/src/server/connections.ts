@@ -21,6 +21,7 @@ import {
   type ConnectionSecretName,
   type ConnectionSecrets,
   type SlackConnectionDetails,
+  type TelegramConnectionDetails,
 } from "@software-factory/foreman";
 
 /** One value a connection needs: the env-file variable it is set by, and the connection secret that holds it when set from the UI. */
@@ -42,6 +43,8 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
     { env: "SLACK_APP_TOKEN", secret: "slack-app" },
     { env: "SLACK_FACTORY_CHANNEL", secret: "slack-channel" },
   ],
+  // The paired owner isn't among them: it's kept in the Keychain even when the env file sets the token (README "Telegram").
+  telegram: [{ env: "TELEGRAM_BOT_TOKEN", secret: "telegram-bot" }],
   "google-assistant": [
     { env: "ASSISTANT_GOOGLE_CLIENT_ID", secret: "google-assistant-client-id" },
     { env: "ASSISTANT_GOOGLE_CLIENT_SECRET", secret: "google-assistant-client-secret" },
@@ -96,6 +99,7 @@ export type ResolvedSlackOwner =
 /** The variables a connection needs all of to work. */
 const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
+  telegram: ["TELEGRAM_BOT_TOKEN"],
   "google-assistant": ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
   "assistant-model": [],
 };
@@ -152,23 +156,22 @@ export async function resolveConnections(env: Env, secrets: ConnectionSecrets): 
     ...connections,
     fakeSlack: env.FACTORY_FAKE_SLACK === "1",
     assistantSettings: await resolveAssistantSettings(env, secrets, connections["assistant-model"].source === "env"),
-    slackOwner: await resolveSlackOwner(env, secrets, { slackFromEnv: connections.slack.source === "env" || env.FACTORY_FAKE_SLACK === "1" }),
+    slackOwner: await resolveSlackOwner(env, secrets),
   };
 }
 
 /**
- * Slack's owner: the env file's, else the Keychain's, or none. While the env
- * file sets Slack itself (`slackFromEnv`), the owner comes from there too,
- * never the Keychain, as the rest of the card does.
+ * Slack's owner, field by field rather than with the whole connection (it is
+ * no secret): the env file's `SLACK_OWNER_USER_ID`, else the Slack card's
+ * (the Keychain), even while the env file sets Slack's tokens, or none.
  */
-export async function resolveSlackOwner(env: Env, secrets: ConnectionSecrets, { slackFromEnv = false } = {}): Promise<ResolvedSlackOwner> {
+export async function resolveSlackOwner(env: Env, secrets: ConnectionSecrets): Promise<ResolvedSlackOwner> {
   const fromEnv = env[SLACK_OWNER_VARIABLE]?.trim();
   if (fromEnv) {
     return isSlackUserId(fromEnv)
       ? { source: "env", value: fromEnv }
       : { source: "env", problem: ENV_OWNER_PROBLEM };
   }
-  if (slackFromEnv) return { source: "none" };
   try {
     const stored = await secrets.read(SLACK_OWNER_SECRET);
     if (stored === undefined) return { source: "none" };
@@ -181,19 +184,22 @@ export async function resolveSlackOwner(env: Env, secrets: ConnectionSecrets, { 
   }
 }
 
-/** The Slack card's details about the owner: who, whether the env file sets it, or why the value set can't be used. */
-export function slackOwnerDetails(owner: ResolvedSlackOwner): SlackOwnerDetails {
+/**
+ * The Slack card's details about the owner: who (with their Slack name, when
+ * Slack told it), whether the env file sets it, or why the value set can't be used.
+ */
+export function slackOwnerDetails(owner: ResolvedSlackOwner, ownerName?: string): SlackOwnerDetails {
   if ("problem" in owner) return { ownerProblem: owner.problem, ...(owner.source === "env" && { ownerFromEnv: true }) };
   if (!("value" in owner)) return {};
-  return { owner: owner.value, ...(owner.source === "env" && { ownerFromEnv: true }) };
+  return { owner: owner.value, ...(ownerName !== undefined && { ownerName }), ...(owner.source === "env" && { ownerFromEnv: true }) };
 }
 
 /** The part of Slack's details about its owner, which changes on its own (the Slack card's owner form). */
-export type SlackOwnerDetails = Pick<SlackConnectionDetails, "owner" | "ownerFromEnv" | "ownerProblem">;
+export type SlackOwnerDetails = Pick<SlackConnectionDetails, "owner" | "ownerName" | "ownerFromEnv" | "ownerProblem">;
 
 /** Slack's details with the owner's replaced. */
 export function withSlackOwner(details: SlackConnectionDetails, owner: SlackOwnerDetails): SlackConnectionDetails {
-  const { owner: _owner, ownerFromEnv: _fromEnv, ownerProblem: _problem, ...rest } = details;
+  const { owner: _owner, ownerName: _name, ownerFromEnv: _fromEnv, ownerProblem: _problem, ...rest } = details;
   return { ...rest, ...owner };
 }
 
@@ -259,6 +265,8 @@ export interface SlackStateOptions {
   readonly slackProblem?: string;
   /** Who Slack is connected as, where it posts, and any scopes the app lacks, when the server asked Slack at start. */
   readonly slackDetails?: SlackConnectionDetails;
+  /** The owner's Slack name, when the start asked Slack. */
+  readonly ownerName?: string;
 }
 
 /** The Assistant's Google grant's non-secret facts, kept beside its refresh token. */
@@ -290,7 +298,7 @@ export const TESTING_GRANT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Slack's state: the fake Slack, the env file's values, or the Keychain's; with the scopes its app lacks, if any. */
 export function slackState(resolved: ResolvedConnections, options: SlackStateOptions = {}): ConnectionReport {
-  const owner = slackOwnerDetails(resolved.slackOwner);
+  const owner = slackOwnerDetails(resolved.slackOwner, options.ownerName);
   const problem = options.slackProblem;
   if (resolved.fakeSlack) {
     return {
@@ -307,6 +315,17 @@ export function slackState(resolved: ResolvedConnections, options: SlackStateOpt
   const state = { name: "slack" as const, ...common("slack", connection, details, problem) };
   // An owner set before Slack is connected still shows on the card.
   return state.state === "not-connected" && Object.keys(owner).length > 0 ? { ...state, details } : state;
+}
+
+/** What came of starting the Telegram bot: who it is and who it's paired with, or why it couldn't start. */
+export interface TelegramStateFacts {
+  readonly details?: TelegramConnectionDetails;
+  readonly problem?: string;
+}
+
+/** Telegram's state: the env file's token, or the Keychain's, with the bot and its paired owner once it started. */
+export function telegramState(connection: ResolvedConnection, facts: TelegramStateFacts = {}): ConnectionReport {
+  return { name: "telegram", ...common("telegram", connection, facts.details ?? {}, facts.problem) };
 }
 
 /**
