@@ -1,3 +1,4 @@
+import { acceptanceCriteria, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
 import type { Lens } from "./lenses.ts";
 import type { Ticket } from "./ports/index.ts";
 import { skillPrompt, SKILLS_PLUGIN } from "./skills.ts";
@@ -171,12 +172,33 @@ export function reviewFocusOf(role: string): string {
 }
 
 /**
+ * What an Implementer of a Ticket with acceptance criteria must end with: an
+ * evidence map proving each criterion with a committed file (see evidence-map.ts).
+ */
+export function evidenceMapInstructions(ticket: Ticket): readonly string[] {
+  const criteria = acceptanceCriteria(ticket.body);
+  if (criteria.length === 0) return [];
+  return [
+    "",
+    `End your final message with an evidence map: a fenced \`\`\`${EVIDENCE_MAP_FENCE} block with one line per proof, "<criterion>. <file> @ <commit> — what it shows", where <criterion> numbers the Ticket's acceptance criteria from 1 (${criteria.length} here), <file> is a committed test (or other file) your commits on this branch changed, and <commit> is the sha it is in. Every criterion needs at least one line; give a criterion more lines for more proofs. For example:`,
+    "",
+    `\`\`\`${EVIDENCE_MAP_FENCE}`,
+    "1. src/theme.test.ts @ 1a2b3c4 — saving on change",
+    "2. e2e/theme.spec.ts @ 1a2b3c4 — a reload keeps the theme",
+    "```",
+    "",
+    "The factory checks the map before review: a criterion without proof, or a file or commit this Ticket's work didn't make, sends the work back once, and a second bad map fails the attempt.",
+    "",
+  ];
+}
+
+/**
  * The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds
  * it, the skill packs of its Roles, and, on a later pass, the Reviewers'
- * findings to address.
+ * findings to address, or what was wrong with the last pass's evidence map.
  */
-export function implementerPrompt(ticket: Ticket, roles: readonly string[], findings?: string): string {
-  const task = findings === undefined ? "Implement" : "Address the review findings on";
+export function implementerPrompt(ticket: Ticket, roles: readonly string[], findings?: string, evidenceProblems?: readonly string[]): string {
+  const task = evidenceProblems !== undefined ? "Fix the evidence map of" : findings === undefined ? "Implement" : "Address the review findings on";
   const skills = skillPackOf(roles);
   const { editablePaths } = implementerPermissions(roles);
   return [
@@ -195,10 +217,19 @@ export function implementerPrompt(ticket: Ticket, roles: readonly string[], find
           findings,
           "",
         ]),
+    ...(evidenceProblems === undefined
+      ? []
+      : [
+          "Your earlier work on this Ticket is already on this branch, but its evidence map doesn't hold up. Fix what's wrong (commit a missing test if a criterion has none), then end with a corrected evidence map:",
+          "",
+          ...evidenceProblems.map((problem) => `- ${problem}`),
+          "",
+        ]),
     ...(editablePaths === undefined
       ? []
       : [`Change only infrastructure files matching ${editablePaths.join(", ")}: the Run fails if your commits change anything else.`, ""]),
     "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
+    ...evidenceMapInstructions(ticket),
     "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
   ].join("\n");
 }

@@ -60,6 +60,10 @@ _Avoid_: Start script, dev setup
 The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done. While they fail, the agent keeps working, up to twice per turn; then the attempt fails.
 _Avoid_: Completion gate, pre-commit check
 
+**Evidence map**:
+The fenced block an Implementer ends its pass with, giving each of its Ticket's acceptance criteria (by number) the committed test or file that proves it, with the commit. The Foreman checks it before review: a criterion without proof, or a file or commit the attempt's work didn't make, sends the work back once; a second bad map fails the attempt. Reviewers get the map, and the owner sees it on the Ticket page and in its landing comment. Not the Verifier's evidence (screenshots and logs of Holdout Scenarios).
+_Avoid_: Proof list, test matrix, traceability matrix
+
 **Sandbox gateway**:
 The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012). Not the Assistant gateway, which holds the Assistant's own credentials, apart (ADR-0004).
 _Avoid_: Credential gateway, proxy, egress proxy
@@ -95,7 +99,7 @@ The single agent allowed to write code for a Ticket during a Run.
 _Avoid_: Developer agent, coder
 
 **Reviewer**:
-A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Reviewer by Role, one per Role on the Ticket), or through a Lens. Any Reviewer can send the work back, within one shared round limit.
+A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Reviewer by Role, one per Role on the Ticket), or through a Lens. Any Reviewer can send the work back, within one shared round limit. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
 _Avoid_: QA agent
 
 **Lens**:

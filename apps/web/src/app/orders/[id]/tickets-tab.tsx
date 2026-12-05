@@ -49,6 +49,7 @@ export function TicketsTab({ order }: { order: OrderView }) {
         ))}
       </div>
       {order.integrationBranch !== undefined && <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />}
+      <EvidenceMaps tickets={order.tickets} />
     </div>
   );
 }
@@ -105,6 +106,11 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
             {plural(commits, "commit")}
           </a>
         )}
+        {ticket.evidenceMap && (
+          <a href={`#evidence-${ticket.id}`} className="text-link">
+            Evidence map
+          </a>
+        )}
       </span>
       {ticket.state === "Retrying" && ticket.retryAt && (
         <span className="text-xs text-needs-you">
@@ -115,6 +121,53 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
         <span className="text-xs text-muted-foreground">Blocked by {ticket.blockedBy.map((id) => `#${id}`).join(", ")}</span>
       )}
     </li>
+  );
+}
+
+/**
+ * Each Ticket's evidence map, from its latest checked Implementer pass: every
+ * acceptance criterion with the committed files that prove it, so the owner
+ * sees the proof at the merge Gate. Nothing until a Ticket has one.
+ */
+function EvidenceMaps({ tickets }: { tickets: readonly TicketView[] }) {
+  const mapped = tickets.filter((ticket) => ticket.evidenceMap !== undefined);
+  if (mapped.length === 0) return null;
+  return (
+    <Card className="px-[18px] py-4">
+      <section aria-labelledby="evidence-maps-heading" className="flex flex-col gap-3">
+        <h2 id="evidence-maps-heading" className="m-0 text-sm font-semibold text-muted-foreground">
+          Evidence maps
+        </h2>
+        <p className="m-0 text-xs text-muted-foreground">Each acceptance criterion, and the committed test or file the Implementer cites as its proof. The factory checked every file and commit before review.</p>
+        {mapped.map((ticket) => (
+          <div key={ticket.id} id={`evidence-${ticket.id}`} className="flex scroll-mt-4 flex-col gap-1">
+            <h3 className="m-0 text-xs font-medium">
+              <span className="font-mono text-muted-foreground">#{ticket.id}</span> {ticket.title}
+            </h3>
+            <ol aria-label={`Evidence map of Ticket #${ticket.id}`} className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs">
+              {ticket.evidenceMap!.criteria.map((criterion) => (
+                <li key={criterion.number} className="flex flex-col gap-0.5">
+                  <span>
+                    {criterion.number}. {criterion.text}
+                  </span>
+                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0 pl-4 text-muted-foreground">
+                    {criterion.proofs.map((proof) => (
+                      <li key={`${proof.path}@${proof.commit}`}>
+                        <code className="font-mono text-xs text-foreground">{proof.path}</code> @{" "}
+                        <code title={proof.commit} className="font-mono text-xs">
+                          {proof.commit.slice(0, 7)}
+                        </code>
+                        {proof.note !== undefined && ` — ${proof.note}`}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))}
+      </section>
+    </Card>
   );
 }
 

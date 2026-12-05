@@ -49,6 +49,8 @@ import {
   type SeamCheckItem,
 } from "./inbox.ts";
 import { landTicketRun } from "./integration.ts";
+import { createEvidenceChecks } from "./evidence-checks.ts";
+import { describeEvidenceMap } from "./evidence-map.ts";
 import { integrationBranchOf } from "./branches.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
@@ -655,38 +657,55 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const lensRouting = createLensRouting({ repoHost: ports.repoHost, trackerOf, changeTicket });
 
+  /** Starts a Run of a Ticket's current attempt: a Reviewer, or another Implementer pass. */
+  async function startTicketPass(
+    order: OrderView,
+    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
+    view: Partial<RunView>,
+  ): Promise<string | undefined> {
+    // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
+    // Ticket's current attempt.
+    const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
+    // Another Implementer pass gets the dev secrets and the finish check like the first; a read-only Reviewer neither.
+    const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
+    const finishCheck = request.readOnly === true ? undefined : await finishChecks.plan(order);
+    const started = await launchRun(
+      orders.get(order.id)!,
+      {
+        ...request,
+        ...(Object.keys(secrets).length > 0 && { secrets }),
+        ...(finishCheck?.request && { finishCheck: finishCheck.request }),
+      },
+      { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
+      request.readOnly === true ? "reviewer" : "implementer",
+    );
+    if (!started) return undefined;
+    const runId = started.runs.at(-1)!.id;
+    await emit({ type: "RunStarted", at: now(), order: started, runId });
+    if (finishCheck) await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
+    return runId;
+  }
+
   const reviews = createReviews({
     ...context,
     trackerOf,
     lensesFor: (order, ticketId, implementerRunId) => lensRouting.lensesFor(order, ticketId, implementerRunId),
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    async startRun(order, request, view) {
-      // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
-      // Ticket's current attempt.
-      const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
-      // Another Implementer pass gets the dev secrets and the finish check like the first; a read-only Reviewer neither.
-      const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
-      const finishCheck = request.readOnly === true ? undefined : await finishChecks.plan(order);
-      const started = await launchRun(
-        orders.get(order.id)!,
-        {
-          ...request,
-          ...(Object.keys(secrets).length > 0 && { secrets }),
-          ...(finishCheck?.request && { finishCheck: finishCheck.request }),
-        },
-        { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
-        request.readOnly === true ? "reviewer" : "implementer",
-      );
-      if (!started) return undefined;
-      const runId = started.runs.at(-1)!.id;
-      await emit({ type: "RunStarted", at: now(), order: started, runId });
-      if (finishCheck) await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
-      return runId;
-    },
+    startRun: startTicketPass,
     changeTicket,
     failRun,
     land: landTicket,
+  });
+
+  const evidenceChecks = createEvidenceChecks({
+    ...context,
+    repo: ports.repo,
+    trackerOf,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    startRun: startTicketPass,
+    changeTicket,
+    failRun,
   });
 
   const sandboxFailures = createSandboxFailures({
@@ -1110,7 +1129,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }),
     );
     await emit({ type: "RunFinished", at: now(), order: finished, runId });
-    await reviews.implementerFinished(finished, runId, ticketId, event.branch, summary);
+    const proven = await evidenceChecks.implementerFinished(finished, runId, ticketId, summary);
+    if (proven === undefined) return;
+    await reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, event.branch, proven);
   }
 
   /**
@@ -1357,8 +1378,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     summary: string,
     commits: readonly CommitSummary[],
   ): Promise<void> {
+    const evidenceMap = order.tickets.find((ticket) => ticket.id === ticketId)?.evidenceMap;
+    const landing = [summary, ...(evidenceMap === undefined ? [] : [describeEvidenceMap(evidenceMap)])].filter((part) => part !== "").join("\n\n");
     try {
-      if (summary !== "") await trackerOf(order).comment(ticketId, summary);
+      if (landing !== "") await trackerOf(order).comment(ticketId, landing);
       await trackerOf(order).closeTicket(ticketId);
     } catch (error) {
       const posted = await post(order, {

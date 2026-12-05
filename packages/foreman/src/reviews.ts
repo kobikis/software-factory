@@ -1,10 +1,12 @@
 import type { ForemanContext } from "./context.ts";
+import { evidenceMapForReviewers, type EvidenceMap } from "./evidence-map.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
 import { isLens, type Lens } from "./lenses.ts";
-import type { OrderView, ReviewVerdict, RunView, TicketView } from "./orders.ts";
+import { withRun, type OrderView, type ReviewVerdict, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { implementerPermissions, implementerPrompt, REVIEWER_PERMISSIONS, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
+import { FINDING_MARKS, verdictContradiction } from "./verdict-consistency.ts";
 
 /** How many times a Ticket's Reviewers may send its work back before the Ticket fails. */
 export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
@@ -36,7 +38,15 @@ export function reviewerName(role: string): string {
  * Pocock's code-review of the work since the Integration Branch, with how the
  * Implementer's finish check went.
  */
-export function reviewerPrompt(role: string, ticket: Ticket, integrationBranch: string, summary: string, finishCheck?: FinishCheck): string {
+export function reviewerPrompt(
+  role: string,
+  ticket: Ticket,
+  integrationBranch: string,
+  summary: string,
+  finishCheck?: FinishCheck,
+  evidenceMap?: EvidenceMap,
+  contradiction?: string,
+): string {
   const perspective = isLens(role) ? `through the ${role} Lens` : `from the ${role} Role's perspective`;
   return [
     skillPrompt(REVIEWER_SKILL, `the changes on this branch since ${integrationBranch}, for Ticket #${ticket.id}: ${ticket.title}, ${perspective}`),
@@ -48,8 +58,11 @@ export function reviewerPrompt(role: string, ticket: Ticket, integrationBranch: 
     ticket.body,
     ...(summary === "" ? [] : ["", "The Implementer's summary of its work:", summary]),
     ...(finishCheck === undefined ? [] : ["", "The Implementer's finish check, when it said it was done:", describeFinishCheck(finishCheck)]),
+    ...(evidenceMap === undefined ? [] : ["", ...evidenceMapForReviewers(evidenceMap)]),
     "",
     `End your final message with your verdict: ${PASS_VERDICT} if the work can land as it is, or ${CHANGES_VERDICT} with a numbered list of findings above it that the Implementer can act on. Request changes only for real problems, not for taste.`,
+    FINDING_MARKS,
+    ...(contradiction === undefined ? [] : ["", `You are asked again. Your verdict last time contradicted your findings: ${contradiction}. Give a verdict that matches your findings.`]),
   ].join("\n");
 }
 
@@ -106,6 +119,8 @@ export function createReviews(deps: ReviewsDeps) {
   const pass = new Map<string, number>();
   /** The Implementer Run whose work each Ticket under review is, from the moment its round is due, even while held. */
   const reviewing = new Map<string, string>();
+  /** Reviewer Runs asked again because their verdict contradicted their findings, with their Ticket's key: they get no third chance. */
+  const verdictRetries = new Map<string, string>();
   const key = (orderId: string, ticketId: string) => `${orderId}#${ticketId}`;
 
   async function published(order: OrderView, ticketId: string): Promise<Ticket | undefined> {
@@ -173,7 +188,7 @@ export function createReviews(deps: ReviewsDeps) {
   }
 
   /** One Role's Reviewer, or one Lens, of the review's work starts. Returns its Run's id, or undefined if it couldn't start. */
-  function startReviewer(orderId: string, role: string, tracked: Ticket, review: Review): Promise<string | undefined> {
+  function startReviewer(orderId: string, role: string, tracked: Ticket, review: Review, contradiction?: string): Promise<string | undefined> {
     const { implementerRunId, branch, summary } = review;
     const order = deps.order(orderId);
     return deps.startRun(
@@ -188,6 +203,8 @@ export function createReviews(deps: ReviewsDeps) {
           order.integrationBranch ?? "the default branch",
           summary,
           order.runs.find((run) => run.id === implementerRunId)?.finishCheck,
+          order.tickets.find((ticket) => ticket.id === tracked.id)?.evidenceMap,
+          contradiction,
         ),
         ...(branch !== undefined && { baseBranch: branch }),
       },
@@ -206,6 +223,53 @@ export function createReviews(deps: ReviewsDeps) {
     reviews.delete(key(orderId, ticketId));
     reviewing.delete(key(orderId, ticketId));
     pass.delete(key(orderId, ticketId));
+    for (const [runId, ticketKey] of verdictRetries) if (ticketKey === key(orderId, ticketId)) verdictRetries.delete(runId);
+  }
+
+  /**
+   * The same Role's Reviewer starts again in the Reviewer Run's place, for the
+   * same round, unless the attempt's review ended meanwhile; with
+   * `contradiction`, because its verdict contradicted its findings.
+   */
+  async function startReviewerAgain(orderId: string, ticketId: string, previousRunId: string, contradiction?: string): Promise<void> {
+    const current = () => reviews.get(key(orderId, ticketId));
+    const inReview = () => deps.order(orderId).tickets.find((candidate) => candidate.id === ticketId)?.state === "InReview";
+    if (!current()?.reviewerRunIds.includes(previousRunId) || !inReview()) return;
+    await deps.startWhenAllowed(deps.order(orderId), async () => {
+      const review = current();
+      if (!review?.reviewerRunIds.includes(previousRunId) || !inReview()) return;
+      const role = deps.order(orderId).runs.find((run) => run.id === previousRunId)!.role;
+      const tracked = await published(deps.order(orderId), ticketId);
+      const runId = tracked && (await startReviewer(orderId, role, tracked, review, contradiction));
+      if (!runId) {
+        await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket #${ticketId} again.`);
+        return;
+      }
+      // A Reviewer asked again keeps that standing if its sandbox fails and it starts once more.
+      if (contradiction !== undefined || verdictRetries.has(previousRunId)) verdictRetries.set(runId, key(orderId, ticketId));
+      reviews.set(key(orderId, ticketId), {
+        ...review,
+        reviewerRunIds: review.reviewerRunIds.map((id) => (id === previousRunId ? runId : id)),
+      });
+    });
+  }
+
+  /**
+   * The Reviewer's verdict contradicts its findings: it is asked again once,
+   * in a new Reviewer Run; a second contradiction is a failed review, which
+   * fails its Run and so the attempt.
+   */
+  async function contradicted(order: OrderView, run: RunView, contradiction: string): Promise<void> {
+    if (verdictRetries.has(run.id)) {
+      await deps.failRun(run.id, `The ${reviewerName(run.role)}'s verdict contradicted its findings again: ${contradiction}.`);
+      return;
+    }
+    // Finished without a verdict: the round waits for the Reviewer asked again in its place.
+    const finished = deps.save(withRun(order, run.id, { status: "Finished" }));
+    await deps.emit({ type: "RunFinished", at: deps.now(), order: finished, runId: run.id });
+    const ticketId = run.ticketId!;
+    await comment(finished, ticketId, `The ${reviewerName(run.role)}'s verdict contradicted its findings (${contradiction}), so it is asked again.`);
+    await startReviewerAgain(order.id, ticketId, run.id, contradiction);
   }
 
   /** The round is over: land the work if every Reviewer passed, or send the findings back to the Implementer. */
@@ -272,6 +336,7 @@ export function createReviews(deps: ReviewsDeps) {
         findings: [...findingsOf],
         passes: [...pass],
         reviewing: [...reviewing],
+        verdictRetries: [...verdictRetries],
       };
     },
 
@@ -280,6 +345,7 @@ export function createReviews(deps: ReviewsDeps) {
       for (const [runId, findings] of state.findings) findingsOf.set(runId, findings);
       for (const [key, round] of state.passes) pass.set(key, round);
       for (const [key, runId] of state.reviewing) reviewing.set(key, runId);
+      for (const [runId, key] of state.verdictRetries ?? []) verdictRetries.set(runId, key);
     },
 
     /**
@@ -288,25 +354,7 @@ export function createReviews(deps: ReviewsDeps) {
      * attempt's review ended meanwhile. The other Reviewers go on.
      */
     async retryReviewer(orderId: string, ticketId: string, failedRunId: string) {
-      const current = () => reviews.get(key(orderId, ticketId));
-      const inReview = () => deps.order(orderId).tickets.find((candidate) => candidate.id === ticketId)?.state === "InReview";
-      if (!current()?.reviewerRunIds.includes(failedRunId) || !inReview()) return;
-      await deps.startWhenAllowed(deps.order(orderId), async () => {
-        const review = current();
-        if (!review?.reviewerRunIds.includes(failedRunId) || !inReview()) return;
-        const role = deps.order(orderId).runs.find((run) => run.id === failedRunId)!.role;
-        const tracked = await published(deps.order(orderId), ticketId);
-        const runId =
-          tracked && (await startReviewer(orderId, role, tracked, review));
-        if (!runId) {
-          await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket #${ticketId} again.`);
-          return;
-        }
-        reviews.set(key(orderId, ticketId), {
-          ...review,
-          reviewerRunIds: review.reviewerRunIds.map((id) => (id === failedRunId ? runId : id)),
-        });
-      });
+      await startReviewerAgain(orderId, ticketId, failedRunId);
     },
 
     /** A Ticket's Implementer finished: its Reviewers start. */
@@ -334,6 +382,11 @@ export function createReviews(deps: ReviewsDeps) {
         await deps.failRun(run.id, `The ${reviewerName(run.role)} finished without a verdict.`);
         return;
       }
+      const contradiction = verdictContradiction(review);
+      if (contradiction !== undefined) {
+        await contradicted(order, run, contradiction);
+        return;
+      }
       findingsOf.set(run.id, review.findings);
       const finished = deps.save({
         ...order,
@@ -357,9 +410,11 @@ export function createReviews(deps: ReviewsDeps) {
       if (!ticket || ticket.state === "Failed" || ticket.state === "Stopped" || ticket.state === "Done") return;
       const latest = deps.order(order.id);
       const pending = current.reviewerRunIds.some((runId) => {
-        const status = latest.runs.find((candidate) => candidate.id === runId)?.status;
-        // A Reviewer that failed to start its sandbox starts again (see `retryReviewer`).
-        return status === "Running" || status === "WaitingOnOwner" || status === "SandboxFailed";
+        const reviewer = latest.runs.find((candidate) => candidate.id === runId);
+        const status = reviewer?.status;
+        // A Reviewer that failed to start its sandbox starts again (see `retryReviewer`), and so does one that
+        // finished without a verdict because its verdict contradicted its findings (see `contradicted`).
+        return status === "Running" || status === "WaitingOnOwner" || status === "SandboxFailed" || (status === "Finished" && reviewer?.verdict === undefined);
       });
       if (!pending) await endRound(latest, ticketId, current);
     },
@@ -372,4 +427,6 @@ export interface ReviewsState {
   readonly findings: readonly (readonly [string, string])[];
   readonly passes: readonly (readonly [string, number])[];
   readonly reviewing: readonly (readonly [string, string])[];
+  /** Reviewer Runs asked again after a contradictory verdict, with their Ticket's key. Missing from older checkpoints. */
+  readonly verdictRetries?: readonly (readonly [string, string])[];
 }
