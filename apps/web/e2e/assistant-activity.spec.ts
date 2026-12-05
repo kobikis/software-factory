@@ -182,12 +182,15 @@ test("Clear log deletes everything after a confirmation", async ({ page }) => {
   await expect(taskGroup(page, text)).toBeVisible();
 
   await activity(page).getByRole("button", { name: "Clear log…" }).click();
+  const clearing = Date.now();
   await dialog.getByRole("button", { name: "Clear log" }).click();
 
   await expect(page.getByText("Activity log cleared")).toBeVisible();
-  // Every Task's lookups are gone; only a heartbeat since may have looked something up.
-  await expect(activity(page).getByRole("region", { name: /^Task/ })).toHaveCount(0);
+  // Every lookup from before the clear is gone. Other test files share the
+  // server's Assistant, so a Task of theirs (or a heartbeat) may look
+  // something up after it.
+  await expect(taskGroup(page, text)).toHaveCount(0);
   const response = await page.request.get("/api/assistant/activity");
-  const { entries } = (await response.json()) as { entries: { source: string }[] };
-  expect(entries.filter((entry) => entry.source === "task")).toEqual([]);
+  const { entries } = (await response.json()) as { entries: { at: string }[] };
+  expect(entries.filter((entry) => Date.parse(entry.at) < clearing)).toEqual([]);
 });
