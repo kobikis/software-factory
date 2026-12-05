@@ -341,6 +341,8 @@ export interface RunView {
   readonly finishCheck?: FinishCheck;
   /** A finished Implementer Run's Diff check: its findings by file and line, never what matched. */
   readonly diffCheck?: DiffCheckResult;
+  /** Why an Implementer pass was checked with the default Diff check: its Run Recipe's Diff check section, or the recipe, couldn't be read. */
+  readonly diffCheckProblem?: string;
   /** What was wrong with a finished Implementer pass's evidence map, which sent its work back or failed its attempt. */
   readonly evidenceProblems?: readonly string[];
 }

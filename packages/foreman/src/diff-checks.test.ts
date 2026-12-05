@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { checkDiff, createForeman, DEFAULT_DIFF_CHECK_RULES, MAX_ATTEMPTS, type DiffCheckResult, type ForemanEvent } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant } from "./fakes/index.ts";
+import { CANNED_RUN_RECIPE, createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant } from "./fakes/index.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
 
 const REPO = "kobikis/example-app";
 
@@ -15,8 +16,11 @@ const SUPPRESSED: DiffCheckResult = {
 const CLEAN: DiffCheckResult = { files: 2, findings: [] };
 
 /** An Order whose one Ticket's first Implementer Run (run-4) is working. */
-async function building(options: { roles?: readonly string[]; body?: string } = {}) {
+async function building(options: { roles?: readonly string[]; body?: string; diffCheckSection?: string } = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  if (options.diffCheckSection !== undefined) {
+    ports.repoHost.writeFile(REPO, ONBOARDING_FILES.runRecipe, `${CANNED_RUN_RECIPE}\n## Diff check\n\n${options.diffCheckSection}\n`);
+  }
   const foreman = createForeman(ports);
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
@@ -247,5 +251,79 @@ describe("a planted credential", () => {
     expect(everything).not.toContain("plantedvaluexyz");
     expect(everything).toContain("something shaped like a credential");
     expect(order().runs.find((run) => run.id === "run-4")?.diffCheck).toEqual(result);
+  });
+});
+
+describe("the Run Recipe's Diff check settings", () => {
+  const SETTINGS = ["- new file lines: 300", "- mode: warn", "- pattern no-console: /console\\.log\\(/ in src/**", "- area deps: vendor/manifest.txt"].join("\n");
+  const NO_CONSOLE = { name: "no-console", regex: "console\\.log\\(", paths: ["src/**"] };
+  /** A pass's diff: these lines added to an existing file. */
+  const changedLines = (path: string, lines: readonly string[]) =>
+    [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, `@@ -4,0 +5,${lines.length} @@`, ...lines.map((line) => `+${line}`), ""].join("\n");
+
+  it("come with every Implementer pass, read from the Target Repo's default branch, with the Ticket's removable tests", async () => {
+    const { request } = await building({ diffCheckSection: SETTINGS });
+
+    expect(request("run-4").diffCheck).toEqual({
+      ...DEFAULT_DIFF_CHECK_RULES,
+      maxNewFileLines: 300,
+      sizeMode: "warn",
+      patternMode: "warn",
+      patterns: [NO_CONSOLE],
+      removableTests: ["src/legacy/cart.test.ts"],
+    });
+  });
+
+  it("can add a pattern that trips the check and sends the pass back, named in its findings", async () => {
+    const { request, ticket, reviewers, comments, finishPass } = await building({ diffCheckSection: "- pattern no-console: /console\\.log\\(/ in src/**" });
+
+    const result = checkDiff(changedLines("src/cart.ts", ["const total = sum(items);", "console.log(total);"]), request("run-4").diffCheck!);
+    await finishPass(result);
+
+    expect(result.findings).toEqual([{ rule: "pattern", severity: "fail", path: "src/cart.ts", line: 6, detail: "no-console" }]);
+    expect(reviewers()).toEqual([]);
+    expect(ticket()).toMatchObject({ state: "Running", runId: "run-5" });
+    expect(request("run-5").prompt).toContain("`src/cart.ts` line 6: a forbidden pattern (no-console).");
+    expect(await comments()).toContain("Diff check: 1 finding.\n\n1. `src/cart.ts` line 6: a forbidden pattern (no-console).");
+  });
+
+  it("are the default branch's even when the Ticket's branch edits the Diff check section", async () => {
+    const { ports, request, branch, ticket } = await building({ diffCheckSection: "- pattern no-console: /console\\.log\\(/ in src/**" });
+    const loosened = `${CANNED_RUN_RECIPE}\n## Diff check\n\n- mode: warn\n- ignored: src/**\n- new file lines: 100000\n`;
+    const sha = await ports.repo.commit(REPO, branch, "Loosen the Diff check", { [ONBOARDING_FILES.runRecipe]: loosened });
+    const rulesBefore = request("run-4").diffCheck;
+
+    await ports.agentRunner.finish(ticket().runId!, "Loosened it.", { branch, commits: [sha], diffCheck: SKIPPED });
+
+    expect(await ports.repo.readFile(REPO, branch, ONBOARDING_FILES.runRecipe)).toBe(loosened);
+    expect(request("run-5").diffCheck).toEqual(rulesBefore);
+    expect(request("run-5").diffCheck).toMatchObject({ sizeMode: "fail", ignoredFiles: [], patterns: [NO_CONSOLE] });
+  });
+
+  it("fall back to the defaults when the section is malformed, and the Ticket says so with the pass's result", async () => {
+    const { request, run, comments, finishPass } = await building({ diffCheckSection: "- new file lines: 300\n- mode: strict" });
+
+    expect(request("run-4").diffCheck).toEqual({ ...DEFAULT_DIFF_CHECK_RULES, removableTests: ["src/legacy/cart.test.ts"] });
+    expect(run("run-4").diffCheckProblem).toBe(
+      "The Run Recipe's Diff check section couldn't be read, so the default Diff check applies: line 2: mode must be fail or warn, not “strict”.",
+    );
+
+    await finishPass(CLEAN);
+
+    expect(await comments()).toContain(
+      "Diff check: clean (2 files).\n\nThe Run Recipe's Diff check section couldn't be read, so the default Diff check applies: line 2: mode must be fail or warn, not “strict”.",
+    );
+  });
+
+  it("fall back to the defaults when the Run Recipe can't be read, and the Ticket says so", async () => {
+    const { ports, request, run, comments, finishPass } = await building({ diffCheckSection: SETTINGS });
+    vi.spyOn(ports.repoHost, "readFile").mockRejectedValue(new Error("the host is down"));
+
+    await finishPass(SKIPPED);
+
+    expect(request("run-5").diffCheck).toEqual({ ...DEFAULT_DIFF_CHECK_RULES, removableTests: ["src/legacy/cart.test.ts"] });
+    expect(run("run-5").diffCheckProblem).toBe("The Run Recipe couldn't be read, so the default Diff check applies: the host is down");
+    await finishPass(CLEAN);
+    expect(await comments()).toContain("Diff check: clean (2 files).\n\nThe Run Recipe couldn't be read, so the default Diff check applies: the host is down");
   });
 });

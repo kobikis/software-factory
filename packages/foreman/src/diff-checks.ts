@@ -1,12 +1,36 @@
 import type { ForemanContext } from "./context.ts";
 import { DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, testsToRemove, type DiffCheckResult, type DiffCheckRules } from "./diff-check.ts";
+import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, TicketView } from "./orders.ts";
-import type { Ticket, Tracker } from "./ports/index.ts";
+import type { RepoHost, Ticket, Tracker } from "./ports/index.ts";
+import { errorText } from "./text.ts";
 
 /** How many times one attempt's Diff check may send a pass back before the attempt fails. */
 export const MAX_DIFF_CHECK_SEND_BACKS = 3;
 
+/**
+ * A Target Repo's Diff check settings, from the Run Recipe on its default
+ * branch, so no Ticket's own branch can loosen them. A recipe that can't be
+ * read gives the defaults, and says why.
+ */
+export async function readDiffCheckSettings(repoHost: Pick<RepoHost, "readFile">, targetRepo: string): Promise<DiffCheckSettings> {
+  try {
+    return diffCheckSettings(await repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe));
+  } catch (error) {
+    return { rules: DEFAULT_DIFF_CHECK_RULES, fromRecipe: false, problem: `The Run Recipe couldn't be read, so the default Diff check applies: ${errorText(error)}` };
+  }
+}
+
+/** The Diff check of one Implementer pass: its rules, and why they are the defaults when the recipe's couldn't be read. */
+export interface PassDiffCheck {
+  readonly rules: DiffCheckRules;
+  readonly problem?: string;
+}
+
 export interface DiffChecksDeps extends Pick<ForemanContext, "order"> {
+  /** Where the Target Repo's Run Recipe is read, on its default branch. */
+  readonly repoHost: Pick<RepoHost, "readFile">;
   /** The tracker of an Order's Target Repo. */
   readonly trackerOf: (order: OrderView) => Tracker;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
@@ -76,9 +100,15 @@ export function createDiffChecks(deps: DiffChecksDeps) {
   }
 
   return {
-    /** The Diff check rules for an Implementer pass of the Ticket: the defaults, and the test files its text says to remove. */
-    rules(ticket: Ticket): DiffCheckRules {
-      return { ...DEFAULT_DIFF_CHECK_RULES, removableTests: testsToRemove(ticket.body) };
+    /**
+     * The Diff check for an Implementer pass of the Ticket: its Target Repo's
+     * settings, read afresh from the default branch's Run Recipe (else the
+     * defaults, and why), and the test files the Ticket's text says to remove.
+     */
+    async forPass(order: OrderView, ticket: Ticket): Promise<PassDiffCheck> {
+      const settings = await readDiffCheckSettings(deps.repoHost, order.targetRepo);
+      const rules = { ...settings.rules, removableTests: testsToRemove(ticket.body) };
+      return { rules, ...(settings.problem !== undefined && { problem: settings.problem }) };
     },
 
     /**
@@ -90,7 +120,10 @@ export function createDiffChecks(deps: DiffChecksDeps) {
     async finished(order: OrderView, run: RunView, branch: string | undefined, summary: string): Promise<void> {
       const ticketId = run.ticketId!;
       const result = run.diffCheck;
-      if (result !== undefined) await comment(order, ticketId, diffCheckText(result));
+      if (result !== undefined) {
+        const settings = run.diffCheckProblem === undefined ? "" : `\n\n${run.diffCheckProblem}`;
+        await comment(order, ticketId, `${diffCheckText(result)}${settings}`);
+      }
       if (result === undefined || !diffCheckFailed(result)) {
         await deps.clean(deps.order(order.id), run.id, ticketId, branch, summary);
         return;

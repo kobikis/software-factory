@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { checkDiff, DEFAULT_DIFF_CHECK_RULES, type RunEvent, type RunRequest } from "@software-factory/foreman";
+import { checkDiff, DEFAULT_DIFF_CHECK_RULES, diffCheckSettings, type RunEvent, type RunRequest } from "@software-factory/foreman";
 import { InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { SandcastleAgentRunner } from "./index.ts";
 import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
@@ -87,6 +87,23 @@ describe("the runner's Diff check", () => {
 
     expect((await reported("RunFinished")).diffCheck?.findings).toEqual([
       { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: "an AWS access key, added in commit ddddddd" },
+    ]);
+  });
+
+  it("applies the Run Recipe's own patterns and mode from the request's rules", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const { rules } = diffCheckSettings(
+      ["## Diff check", "", "- mode: warn", "- pattern no-console: /console\\.log\\(/ in src/**", "- pattern no-fixme: /FIXME/i"].join("\n"),
+    );
+    await runner.startRun({ ...IMPLEMENTER, diffCheck: rules }, onEvent);
+    const turn = await sandbox.next();
+    sandbox.passDiffs.set(turn.invocation.branch, newFile("src/cart.ts", ["export const cart = [];", "console.log(cart); // fixme"]));
+
+    turn.stream(line.init("s"), line.result({ text: DONE })).exit({ commits: ["c0ffee1"] });
+
+    expect((await reported("RunFinished")).diffCheck?.findings).toEqual([
+      { rule: "pattern", severity: "warn", path: "src/cart.ts", line: 2, detail: "no-console" },
+      { rule: "pattern", severity: "warn", path: "src/cart.ts", line: 2, detail: "no-fixme" },
     ]);
   });
 

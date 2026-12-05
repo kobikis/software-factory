@@ -678,16 +678,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const implementer = request.readOnly !== true;
     const secrets = implementer ? await runSecrets.devValues(order) : {};
     const finishCheck = implementer ? await finishChecks.plan(order) : undefined;
-    const diffCheck = implementer && ticket !== undefined ? diffChecks.rules(ticket) : undefined;
+    const diffCheck = implementer && ticket !== undefined ? await diffChecks.forPass(order, ticket) : undefined;
     const started = await launchRun(
       orders.get(order.id)!,
       {
         ...request,
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck?.request && { finishCheck: finishCheck.request }),
-        ...(diffCheck !== undefined && { diffCheck }),
+        ...(diffCheck !== undefined && { diffCheck: diffCheck.rules }),
       },
-      { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
+      {
+        ...view,
+        ...(attempt !== undefined && attempt > 0 && { attempt }),
+        ...(diffCheck?.problem !== undefined && { diffCheckProblem: diffCheck.problem }),
+      },
       implementer ? "implementer" : "reviewer",
     );
     if (!started) return undefined;
@@ -721,6 +725,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const diffChecks = createDiffChecks({
     ...context,
+    repoHost: ports.repoHost,
     trackerOf,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     startPass(order, ticket, findings) {
@@ -1513,6 +1518,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const role = ticket.roles[0] ?? "implementer";
     const secrets = await runSecrets.devValues(order);
     const finishCheck = await finishChecks.plan(order);
+    const diffCheck = await diffChecks.forPass(order, published);
     const attempt = nextAttempt(orders.get(order.id)!, ticket.id);
     const { editablePaths } = implementerPermissions(ticket.roles);
     const started = await launchRun(
@@ -1525,9 +1531,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         ...(editablePaths !== undefined && { editablePaths }),
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
-        diffCheck: diffChecks.rules(published),
+        diffCheck: diffCheck.rules,
       },
-      { ticketId: ticket.id, attempt },
+      { ticketId: ticket.id, attempt, ...(diffCheck.problem !== undefined && { diffCheckProblem: diffCheck.problem }) },
       "implementer",
     );
     if (!started) return true;
