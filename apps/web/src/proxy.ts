@@ -34,6 +34,6 @@ export function proxy(request: NextRequest): NextResponse {
 }
 
 export const config = {
-  // Next's own build assets carry nothing of the factory's.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // Next's own build assets and the tab icon (app/icon.svg, so the login page has it too) carry nothing of the factory's.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg).*)"],
 };
