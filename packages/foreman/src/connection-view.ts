@@ -52,10 +52,11 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
   };
   switch (connection.name) {
     case "slack": {
-      const { workspace, bot, channel, fake } = connection.details;
+      const { workspace, bot, channel, fake, owner, ownerFromEnv } = connection.details;
       add("Workspace", fake ? "The fake Slack the end-to-end tests use" : workspace);
       add("Bot", bot === undefined ? undefined : `@${bot}`);
       add("Channel", channel);
+      add("Owner", owner === undefined ? undefined : ownerFromEnv ? `${owner} (SLACK_OWNER_USER_ID in the env file)` : owner);
       break;
     }
     case "google-assistant": {

@@ -104,6 +104,37 @@ describe("where each connection's values come from", () => {
     ]);
   });
 
+  it("takes Slack's owner from the env file, else the Keychain, on its own, whatever sets the tokens", async () => {
+    const secrets = new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" });
+
+    const fromKeychain = await resolveConnections(SLACK_ENV, secrets);
+    const fromEnv = await resolveConnections({ ...SLACK_ENV, SLACK_OWNER_USER_ID: " UENV " }, secrets);
+    const none = await resolveConnections({}, new InMemoryConnectionSecrets());
+
+    expect(fromKeychain.slackOwner).toEqual({ source: "keychain", value: "UKEYCHAIN" });
+    expect(effectiveEnv(SLACK_ENV, fromKeychain).SLACK_OWNER_USER_ID).toBe("UKEYCHAIN");
+    expect(slackState(fromKeychain)).toEqual({
+      name: "slack",
+      state: "from-env",
+      details: { channel: "CENV", owner: "UKEYCHAIN" },
+      envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
+    });
+    expect(fromEnv.slackOwner).toEqual({ source: "env", value: "UENV" });
+    expect(slackState(fromEnv).details).toEqual({ channel: "CENV", owner: "UENV", ownerFromEnv: true });
+    expect(none.slackOwner).toEqual({ source: "none" });
+    // An owner set before Slack is connected still shows on the card.
+    expect(slackState(await resolveConnections({}, secrets))).toEqual({ name: "slack", state: "not-connected", details: { owner: "UKEYCHAIN" } });
+  });
+
+  it("leaves out an owner that isn't a Slack member id, from the env file or the Keychain, so Slack refuses rather than trusts it", async () => {
+    const resolved = await resolveConnections({ SLACK_OWNER_USER_ID: "<@U123>" }, new InMemoryConnectionSecrets());
+
+    const problem = "SLACK_OWNER_USER_ID in the env file isn't a Slack member ID (like U0123ABCD), so Slack takes requests from no one.";
+    expect(resolved.slackOwner).toEqual({ source: "env", problem });
+    expect(effectiveEnv({ SLACK_OWNER_USER_ID: "<@U123>" }, resolved).SLACK_OWNER_USER_ID).toBeUndefined();
+    expect(slackState(resolved)).toEqual({ name: "slack", state: "not-connected", details: { ownerProblem: problem, ownerFromEnv: true } });
+  });
+
   it("takes the Assistant's Console API key from the env file only, and says so", async () => {
     const resolved = await resolveConnections({ ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-api03-env" }, new InMemoryConnectionSecrets());
 
