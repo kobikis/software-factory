@@ -184,6 +184,8 @@ export type { DiffCheckFinding, DiffCheckResult } from "./diff-check.ts";
 export { diffCheckSettingsView } from "./diff-check-settings.ts";
 export type { DiffCheckSettings, DiffCheckSettingsRow, DiffCheckSettingsView } from "./diff-check-settings.ts";
 export type { TargetRepoDiffCheckSettings } from "./diff-checks.ts";
+export { agentModeNotice, agentModeSourceLabel } from "./agent-mode-view.ts";
+export type { AgentModeNotice, AgentModeSource, RunningAgentMode } from "./agent-mode-view.ts";
 export { lensVerdicts, ticketRating } from "./lenses.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
