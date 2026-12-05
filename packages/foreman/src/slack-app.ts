@@ -3,7 +3,11 @@
  * Slack card offers (README "Slack"). Plain values, so the browser can use them.
  */
 
-/** The bot scopes the Slack Surface needs. `channels:read` and `groups:read` list the channels the bot is in, to pick the factory channel. */
+/**
+ * The bot scopes the Slack Surface needs. `channels:read` and `groups:read`
+ * list the channels the bot is in, to pick the factory channel; `users:read`
+ * names the owner on the Slack card.
+ */
 export const SLACK_BOT_SCOPES = [
   "app_mentions:read",
   "chat:write",
@@ -12,6 +16,7 @@ export const SLACK_BOT_SCOPES = [
   "im:history",
   "channels:read",
   "groups:read",
+  "users:read",
 ] as const;
 
 /** The scopes the channel list needs; an app installed before they joined the manifest lacks them. */

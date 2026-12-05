@@ -203,3 +203,22 @@ export async function slackChannelName(web: SlackWebCalls, botToken: string, cha
   const channel = call.result?.ok ? (call.result.channel as { name?: unknown } | undefined) : undefined;
   return typeof channel?.name === "string" ? channel.name : undefined;
 }
+
+/** The longest Slack name the card shows. */
+const MAX_USER_NAME = 80;
+
+/**
+ * A Slack user's name by their id, from `users.info` (scope `users:read`):
+ * their display name, else their real name. Undefined if Slack won't say,
+ * e.g. an app installed before the manifest asked for `users:read`.
+ */
+export async function slackUserName(web: SlackWebCalls, botToken: string, userId: string): Promise<string | undefined> {
+  const call = await safeCall(web, "users.info", botToken, { user: userId });
+  const user = call.result?.ok ? (call.result.user as { real_name?: unknown; profile?: { display_name?: unknown; real_name?: unknown } } | undefined) : undefined;
+  const name = [user?.profile?.display_name, user?.real_name, user?.profile?.real_name].find(
+    (candidate): candidate is string => typeof candidate === "string" && candidate.trim() !== "",
+  );
+  if (name === undefined) return undefined;
+  const flat = name.replace(/\s+/g, " ").trim();
+  return flat.length > MAX_USER_NAME ? `${flat.slice(0, MAX_USER_NAME - 1)}…` : flat;
+}

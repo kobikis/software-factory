@@ -46,6 +46,8 @@ import {
   renderNoOwner,
   renderOrderStarted,
   OWNER_ONLY_REPLIES,
+  OWNERSHIP_CLAIMED,
+  OWNERSHIP_CLAIM_REFUSED,
   renderRefusal,
   renderStatus,
   unescapeMrkdwn,
@@ -72,6 +74,19 @@ export interface SlackSurfaceOptions {
    * both (README "Slack").
    */
   readonly owner: () => string | undefined;
+  /**
+   * Judges a `claim <code>` someone sent the bot: the server makes them the
+   * owner when it was a DM with the code the Slack card shows. Without it,
+   * every claim is refused.
+   */
+  readonly claimOwnership?: (claim: OwnershipClaim) => Promise<"claimed" | "refused">;
+}
+
+/** Someone sent the bot `claim <code>`; `direct` when it was a DM, not a channel. */
+export interface OwnershipClaim {
+  readonly userId: string;
+  readonly code: string;
+  readonly direct: boolean;
 }
 
 /** An `app_mention` event, as much of it as the Surface reads. */
@@ -174,6 +189,8 @@ const ASK = /^\s*ask\b\s*/i;
 const SCHEDULE_LIST = /^\s*(?:schedules|schedule\s+list|list\s+schedules)\s*\??\s*$/i;
 /** `schedule pause 3` (or resume, delete) changes one, by its number. */
 const SCHEDULE_CHANGE = /^\s*schedule\s+(pause|resume|delete)\s+#?(\d+)\s*$/i;
+/** `claim 482913`: the one-time code the Slack card shows, to claim the factory. */
+const CLAIM = /^\s*claim\s+#?(\d{4,12})\s*$/i;
 
 /** What someone tried: asking the Assistant, changing the factory, or a read-only question. */
 type Attempt = keyof typeof OWNER_ONLY_REPLIES;
@@ -184,7 +201,7 @@ interface ReplyPlace {
   readonly threadTs?: string | undefined;
 }
 
-export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl, owner }: SlackSurfaceOptions): SlackSurface {
+export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl, owner, claimOwnership }: SlackSurfaceOptions): SlackSurface {
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   const loaded = loadInboxMessages();
@@ -380,6 +397,24 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     return false;
   }
 
+  /**
+   * `claim <code>`: the server judges it (only a DM with the Slack card's
+   * code works) and the Surface answers. A refusal reads the same whatever
+   * the reason, and anyone but the owner trying is reported (who, never the
+   * code).
+   */
+  async function onClaim(userId: string | undefined, code: string, direct: boolean, where: ReplyPlace & { readonly channel: string }): Promise<void> {
+    const outcome = userId === undefined || claimOwnership === undefined ? "refused" : await claimOwnership({ userId, code, direct });
+    await slack.postMessage({
+      channel: where.channel,
+      ...(where.threadTs !== undefined && { threadTs: where.threadTs }),
+      text: outcome === "claimed" ? OWNERSHIP_CLAIMED : OWNERSHIP_CLAIM_REFUSED,
+    });
+    if (outcome === "claimed" || userId === undefined || userId === owner()?.trim()) return;
+    const reported = await foreman.reportUnknownSender({ channel: "slack", senderId: userId, senderLabel: `Slack user ${userId}` });
+    if (!reported.ok) console.error(`Slack Surface could not tell the owner about a refused claim: ${reported.error}`);
+  }
+
   /** Read-only questions answer anyone in the factory channel, and only the owner elsewhere. */
   async function mayRead(userId: string | undefined, where: ReplyPlace & { readonly channel: string }): Promise<boolean> {
     return where.channel === factoryChannel || fromOwner(userId, "read", where);
@@ -452,6 +487,12 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       const threadTs = event.thread_ts ?? event.ts;
       const text = unescapeMrkdwn(event.text.replace(MENTION, " "));
       const where = { channel: event.channel, threadTs };
+      const claim = CLAIM.exec(text);
+      if (claim) {
+        // A mention is in a channel, never a DM.
+        await onClaim(event.user, claim[1]!, false, where);
+        return;
+      }
       if (STATUS.test(text)) {
         if (await mayRead(event.user, where)) await slack.postMessage({ ...where, text: renderStatus(foreman.status()) });
         return;
@@ -505,6 +546,12 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       if (event.subtype !== undefined || event.bot_id !== undefined || event.text === undefined) return;
       if (botUserId !== undefined && event.text.includes(`<@${botUserId}>`)) return;
       const direct = event.channel_type === "im";
+      const claim = CLAIM.exec(unescapeMrkdwn(event.text));
+      if (claim) {
+        // Answered plainly in a DM, and in a thread where others read it.
+        await onClaim(event.user, claim[1]!, direct, { channel: event.channel, threadTs: direct ? event.thread_ts : (event.thread_ts ?? event.ts) });
+        return;
+      }
       // In a DM the owner schedules without mentioning the factory.
       if (direct && (await onScheduleCommand(unescapeMrkdwn(event.text), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;

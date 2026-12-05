@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FAKE_SLACK_TOKENS, FakeSlackWorkspace } from "./fakes.ts";
-import { checkSlackTokens, listSlackChannels, slackChannelName, type SlackWebCalls } from "./slack-connection.ts";
+import { checkSlackTokens, listSlackChannels, slackChannelName, slackUserName, type SlackWebCalls } from "./slack-connection.ts";
 
 const { bot, app } = FAKE_SLACK_TOKENS;
 
@@ -107,5 +107,31 @@ describe("the channels the factory can post in", () => {
   it("names a channel by its id", async () => {
     expect(await slackChannelName(new FakeSlackWorkspace(), bot, "GFACTORY")).toBe("factory-private");
     expect(await slackChannelName(new FakeSlackWorkspace(), bot, "CNOPE")).toBeUndefined();
+  });
+});
+
+describe("naming a Slack user", () => {
+  it("gives their display name, else their real name, from users.info", async () => {
+    expect(await slackUserName(new FakeSlackWorkspace(), bot, "UOWNER")).toBe("Olive Owner");
+    expect(await slackUserName(new FakeSlackWorkspace(), bot, "UNEWOWNER")).toBe("nadia");
+  });
+
+  it("gives nothing when Slack won't say: an unknown user, a missing users:read scope, or Slack out of reach", async () => {
+    const lacksScope: SlackWebCalls = { call: async () => ({ ok: false, error: "missing_scope", needed: "users:read" }) };
+    const unreachable: SlackWebCalls = {
+      call: async () => {
+        throw new Error("fetch failed");
+      },
+    };
+
+    expect(await slackUserName(new FakeSlackWorkspace(), bot, "UNOBODY")).toBeUndefined();
+    expect(await slackUserName(lacksScope, bot, "UOWNER")).toBeUndefined();
+    expect(await slackUserName(unreachable, bot, "UOWNER")).toBeUndefined();
+  });
+
+  it("keeps a long name short", async () => {
+    const long: SlackWebCalls = { call: async () => ({ ok: true, user: { real_name: "x".repeat(200) } }) };
+
+    expect(await slackUserName(long, bot, "UOWNER")).toBe(`${"x".repeat(79)}…`);
   });
 });
