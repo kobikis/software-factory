@@ -139,7 +139,7 @@ What the Assistant remembers of its past Tasks and digests, in its own trust zon
 _Avoid_: Brain, history, context
 
 **Cost**:
-The tokens a Run consumed, together with their API-equivalent dollar estimate. On an Anthropic API key (the default) it is close to what the Run is billed; on a personal subscription token it is a measure, not a charge.
+The tokens a Run consumed, together with their API-equivalent dollar estimate. On the factory's Anthropic API key it is close to what the Run is billed.
 _Avoid_: Spend, bill, price
 
 ## Knowledge
@@ -167,5 +167,5 @@ Everything currently waiting on the human: open Gates, agent questions, and Assi
 _Avoid_: Notifications, queue
 
 **Connection**:
-An outside service the owner links to the factory from the Connections page: Slack, Telegram, Google for the Assistant, or the Assistant's model. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
+An outside service the owner links to the factory from the Connections page: Claude for the factory (its Anthropic API key), Slack, Telegram, Google or GitHub for the Assistant, or the Assistant's model. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
 _Avoid_: Integration, credential (a credential is one of its secrets)

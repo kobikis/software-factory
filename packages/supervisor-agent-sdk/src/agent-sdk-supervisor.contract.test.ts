@@ -5,9 +5,8 @@ import { parseScores, SUPERVISOR_INSTRUCTIONS } from "@software-factory/foreman"
 import { describe, expect, it } from "vitest";
 import { agentSdkSupervisorFromEnv } from "./index.ts";
 
-// Off by default: it spends real tokens on the factory's Claude credential, either one:
+// Off by default: it spends real tokens on the factory's Anthropic API key:
 //   SF_SUPERVISOR_CONTRACT=1 ANTHROPIC_API_KEY=… npx vitest run packages/supervisor-agent-sdk/src/agent-sdk-supervisor.contract.test.ts
-// (or CLAUDE_CODE_OAUTH_TOKEN=… from `claude setup-token` instead of the API key, for personal use).
 const enabled = process.env.SF_SUPERVISOR_CONTRACT === "1";
 
 describe.runIf(enabled)("the Supervisor on the real Agent SDK", () => {
