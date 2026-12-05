@@ -39,6 +39,27 @@ describe("the factory's sandbox image", () => {
     expect(plugin).toBeGreaterThan(claude);
   });
 
+  it("strips every setuid and setgid bit after the last root install, before the agent user takes over, and fails the build if one is left", () => {
+    const lines = SANDBOX_DOCKERFILE.split("\n");
+    const user = lines.findIndex((line) => line.startsWith("USER "));
+    const toolchain = lines.findIndex((line) => line.startsWith("# This repo's own toolchain"));
+    const strip = lines.findIndex((line) => line.includes("-perm /6000") && line.includes("chmod a-s"));
+    const installs = lines.flatMap((line, index) => (/apt-get install|npm install -g|playwright install/.test(line) ? [index] : []));
+
+    expect(strip).toBeGreaterThan(-1);
+    expect(strip).toBeGreaterThan(toolchain);
+    expect(strip).toBeGreaterThan(Math.max(...installs));
+    expect(strip).toBeLessThan(user);
+    expect(lines[strip + 1]).toMatch(/test -z "\$\(find \/ -xdev -perm \/6000 -type f\)"/);
+  });
+
+  it("runs tini as PID 1, as `docker run --init` would, so the agent's orphaned processes are reaped", () => {
+    const lines = SANDBOX_DOCKERFILE.trimEnd().split("\n");
+
+    expect(SANDBOX_DOCKERFILE).toMatch(/apt-get install -y --no-install-recommends tini util-linux/);
+    expect(lines.at(-1)).toBe('ENTRYPOINT ["/usr/bin/tini", "--", "sleep", "infinity"]');
+  });
+
   it("bakes in the finish-check Stop hook as root, in managed settings a Target Repo's own settings can't disable", () => {
     const lines = SANDBOX_DOCKERFILE.split("\n");
     const user = lines.findIndex((line) => line.startsWith("USER "));
