@@ -62,6 +62,8 @@ test("after the merge, the Retro's lessons wait in the Inbox, the Order closes i
   page,
   context,
 }) => {
+  // The whole Order to its close, then two axe passes in both themes: past the default timeout on a loaded machine.
+  test.slow();
   const request = `Add a settings page ${randomUUID()}`;
   const targetRepo = `kobikis/retro-e2e-${randomUUID().slice(0, 8)}`;
   const inbox = await context.newPage();
@@ -85,7 +87,8 @@ test("after the merge, the Retro's lessons wait in the Inbox, the Order closes i
   await expect(lessons).toHaveCount(1);
 
   // The Brain lesson says who it's for and where it applies; the owner aims it before approving.
-  const brainLesson = await openInboxItem(inbox, "Approve a lesson: Ask where settings are saved while grilling");
+  // Other Orders' Retros propose the same lesson: this Order's is the one with its request.
+  const brainLesson = await openInboxItem(inbox, request, { kind: "Approve a lesson: Ask where settings are saved while grilling" });
   await expect(brainLesson.getByTestId("lesson-tags")).toHaveText("For PM · Areas: all");
   const readers = brainLesson.getByRole("group", { name: "Who reads it" });
   const areas = brainLesson.getByRole("group", { name: "Areas of code" });
