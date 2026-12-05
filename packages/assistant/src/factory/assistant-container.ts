@@ -209,6 +209,14 @@ export class ContainerUnavailable extends Error {}
 /** What the owner can do instead of fixing Docker, said after every reason. */
 const OR_PROCESS = "Or choose “A process on this Mac” under Run the Assistant in, on the Assistant's model card (Settings → Connections).";
 
+/** The owner's words when Docker isn't running. */
+export const DOCKER_NOT_RUNNING = `Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop. ${OR_PROCESS}`;
+
+/** The owner's words when the Assistant's image hasn't been built. */
+export function imageMissing(image: string): string {
+  return `The Assistant's image ${image} is missing, so the Assistant can't start in its container. Build it with \`make assistant-image\`. ${OR_PROCESS}`;
+}
+
 /** The Assistant's container, started: its stdin and stdout carry JSON lines (channel.ts), its stderr is its log. */
 export interface RunningContainer {
   readonly child: ChildProcess;
@@ -234,12 +242,12 @@ export interface AssistantContainers {
 export type DockerCli = (args: readonly string[]) => Promise<string>;
 
 /** What the Docker CLI's own process gets of the factory's env: where Docker is, and nothing secret. */
-function dockerCliEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
-  const result: Record<string, string> = {};
+function dockerCliEnv(env: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
+  const result: Record<string, string | undefined> = {};
   for (const name of ["PATH", "HOME", "LANG", "TZ", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"]) {
     if (env[name] !== undefined) result[name] = env[name]!;
   }
-  return result;
+  return result as NodeJS.ProcessEnv;
 }
 
 const realDocker: DockerCli = async (args) => (await promisify(execFile)("docker", [...args], { env: dockerCliEnv(process.env), timeout: 60_000 })).stdout;
@@ -273,14 +281,12 @@ export class DockerAssistantContainers implements AssistantContainers {
     try {
       await docker(["version", "--format", "{{.Server.Version}}"]);
     } catch {
-      throw new ContainerUnavailable(`Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop. ${OR_PROCESS}`);
+      throw new ContainerUnavailable(DOCKER_NOT_RUNNING);
     }
     try {
       await docker(["image", "inspect", "--format", "{{.Id}}", options.image]);
     } catch {
-      throw new ContainerUnavailable(
-        `The Assistant's image ${options.image} is missing, so the Assistant can't start in its container. Build it with \`make assistant-image\`. ${OR_PROCESS}`,
-      );
+      throw new ContainerUnavailable(imageMissing(options.image));
     }
     try {
       // A container left from before (the factory stopped without stopping it) goes first: one Assistant at a time.

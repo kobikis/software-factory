@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { assistantModelProblem, assistantModelWords, parseTaskBudget } from "./assistant-models.ts";
+import {
+  ASSISTANT_ISOLATION_LABELS,
+  ASSISTANT_SETTING_VARIABLES,
+  assistantIsolationProblem,
+  assistantModelProblem,
+  assistantModelWords,
+  parseTaskBudget,
+} from "./assistant-models.ts";
 
 describe("the Assistant's Claude model and Task budget", () => {
   it("knows Sonnet, Opus and Haiku 5.5 and nothing else", () => {
@@ -33,5 +40,19 @@ describe("the Assistant's Claude model and Task budget", () => {
     expect(assistantModelWords("claude-sonnet-5-5", 1)).toBe("Sonnet 5.5 · up to $1 a Task");
     expect(assistantModelWords("claude-opus-5-5", 2.5)).toBe("Opus 5.5 · up to $2.50 a Task");
     expect(assistantModelWords("claude-haiku-5-5", 0.05)).toBe("Haiku 5.5 · up to $0.05 a Task");
+  });
+});
+
+describe("where the Assistant runs (Run the Assistant in)", () => {
+  it("is its Docker container, recommended, or a process on this Mac, and nothing else", () => {
+    expect(ASSISTANT_ISOLATION_LABELS).toEqual({ docker: "Docker container (recommended)", process: "A process on this Mac" });
+    for (const choice of ["docker", "process"]) expect(assistantIsolationProblem(choice)).toBeUndefined();
+    for (const choice of ["vm", "", 1, undefined]) {
+      expect(assistantIsolationProblem(choice)).toBe("The Assistant runs in docker (its Docker container) or process (a process on this Mac).");
+    }
+  });
+
+  it("is set by ASSISTANT_ISOLATION in the env file, field by field like the model and budget", () => {
+    expect(ASSISTANT_SETTING_VARIABLES).toContain("ASSISTANT_ISOLATION");
   });
 });

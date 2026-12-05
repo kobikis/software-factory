@@ -141,9 +141,27 @@ describe("the Assistant in its Docker container", () => {
     expect(instance.isolation()).toEqual({ mode: "docker", problem });
   });
 
-  it("starts at the next Task once Docker is running, and the problem clears", async () => {
-    let problem: string | undefined = "The Assistant's image software-factory-assistant is missing. Build it with `make assistant-image`.";
+  it("tries its container again on a restart after it couldn't start, saying again why not while it still can't", async () => {
+    let problem: string | undefined = "Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop.";
     const { instance, containers } = inContainer({}, new FakeAssistantContainers({ problem: () => problem }));
+    await expect(instance.connectors()).rejects.toThrow(/Docker isn't running/);
+
+    await expect(instance.restart()).rejects.toThrow(/Docker isn't running/);
+    problem = undefined;
+    await instance.restart();
+
+    expect(containers.specs).toHaveLength(1);
+    expect(instance.isolation()).toEqual({ mode: "docker" });
+  });
+
+  it("starts at the next Task once Docker is running, and the problem clears", async () => {
+    const missing = "The Assistant's image software-factory-assistant is missing. Build it with `make assistant-image`.";
+    let problem: string | undefined = missing;
+    const { instance, containers } = inContainer({}, new FakeAssistantContainers({ problem: () => problem }));
+    // What the model card hears, so it shows Needs attention and clears it without waiting for a save.
+    const heard: { mode: string; problem?: string }[] = [];
+    instance.onIsolationChanged((isolation) => heard.push(isolation));
+    await expect(instance.connectors()).rejects.toThrow(/make assistant-image/);
     await expect(instance.connectors()).rejects.toThrow(/make assistant-image/);
 
     problem = undefined;
@@ -153,6 +171,8 @@ describe("the Assistant in its Docker container", () => {
     await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
     expect(containers.specs).toHaveLength(1);
     expect(instance.isolation()).toEqual({ mode: "docker" });
+    // Once when it went wrong (not again while it stayed wrong), once when it cleared.
+    expect(heard).toEqual([{ mode: "docker", problem: missing }, { mode: "docker" }]);
   });
 
   it("switching where it runs restarts it, failing the Tasks in flight as any restart does", async () => {

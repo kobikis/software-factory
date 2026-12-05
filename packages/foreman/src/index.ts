@@ -36,7 +36,12 @@ export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNEC
 export {
   ASSISTANT_MODEL_IDS,
   ASSISTANT_MODELS,
+  ASSISTANT_ISOLATION_LABELS,
+  ASSISTANT_ISOLATIONS,
   ASSISTANT_SETTING_VARIABLES,
+  DEFAULT_ASSISTANT_ISOLATION,
+  assistantIsolationProblem,
+  isAssistantIsolation,
   DEFAULT_ASSISTANT_MODEL,
   TASK_BUDGET_USD,
   assistantModelLabel,
@@ -45,7 +50,7 @@ export {
   isAssistantModelId,
   parseTaskBudget,
 } from "./assistant-models.ts";
-export type { AssistantModelId, AssistantSettingVariable } from "./assistant-models.ts";
+export type { AssistantIsolationChoice, AssistantModelId, AssistantSettingVariable } from "./assistant-models.ts";
 export {
   DEFAULT_OLLAMA_URL,
   LOCAL_TASK_LIMITS,

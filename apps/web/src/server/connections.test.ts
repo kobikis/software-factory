@@ -29,7 +29,7 @@ describe("where each connection's values come from", () => {
     expect(connectionStates(resolved)).toEqual([
       { name: "slack", state: "not-connected" },
       { name: "google-assistant", state: "not-connected" },
-      { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
+      { name: "assistant-model", state: "not-connected", details: { runtime: "canned", isolation: "process" } },
     ]);
   });
 
@@ -62,7 +62,7 @@ describe("where each connection's values come from", () => {
       {
         name: "assistant-model",
         state: "from-env",
-        details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
+        details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
         envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN"],
       },
     ]);
@@ -101,7 +101,7 @@ describe("where each connection's values come from", () => {
     expect(connectionStates(resolved)).toEqual([
       { name: "slack", state: "connected", details: { channel: "CKEYCHAIN" } },
       { name: "google-assistant", state: "not-connected" },
-      { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } },
+      { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } },
     ]);
   });
 
@@ -178,7 +178,7 @@ describe("where each connection's values come from", () => {
     expect(connectionStates(resolved)[2]).toEqual({
       name: "assistant-model",
       state: "from-env",
-      details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
+      details: { runtime: "agent-sdk", isolation: "process", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
       envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_ANTHROPIC_API_KEY"],
     });
   });
@@ -213,7 +213,7 @@ describe("where each connection's values come from", () => {
     expect(connectionStates(resolved, { fakeSlackChannel: "CFACTORY" })).toEqual([
       { name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" }, envVariables: ["FACTORY_FAKE_SLACK"] },
       { name: "google-assistant", state: "from-env", details: { demo: true }, envVariables: ["ASSISTANT_CONNECTORS"] },
-      { name: "assistant-model", state: "from-env", details: { runtime: "canned" }, envVariables: ["ASSISTANT_RUNTIME"] },
+      { name: "assistant-model", state: "from-env", details: { runtime: "canned", isolation: "process" }, envVariables: ["ASSISTANT_RUNTIME"] },
     ]);
   });
 
@@ -366,7 +366,7 @@ describe("the Assistant's Claude model and Task budget", () => {
     expect(connectionStates(resolved)[2]).toEqual({
       name: "assistant-model",
       state: "connected",
-      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
+      details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
     });
   });
 
@@ -380,7 +380,7 @@ describe("the Assistant's Claude model and Task budget", () => {
     expect(connectionStates(resolved)[2]).toEqual({
       name: "assistant-model",
       state: "connected",
-      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 2.5, settingsFromEnv: ["ASSISTANT_MODEL"] },
+      details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 2.5, settingsFromEnv: ["ASSISTANT_MODEL"] },
     });
   });
 
@@ -396,7 +396,7 @@ describe("the Assistant's Claude model and Task budget", () => {
     expect(connectionStates(resolved)[2]).toEqual({
       name: "assistant-model",
       state: "from-env",
-      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 3, settingsFromEnv: ["ASSISTANT_TASK_BUDGET_USD"] },
+      details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 3, settingsFromEnv: ["ASSISTANT_TASK_BUDGET_USD"] },
       envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", "ASSISTANT_TASK_BUDGET_USD"],
     });
   });
@@ -411,6 +411,7 @@ describe("the Assistant's Claude model and Task budget", () => {
       state: "needs-attention",
       details: {
         runtime: "agent-sdk",
+        isolation: "process",
         credentials: "claude-token",
         model: "claude-sonnet-5-5",
         taskBudgetUsd: 1,
@@ -433,7 +434,7 @@ describe("the Assistant's Claude model and Task budget", () => {
     expect(state).toEqual({
       name: "assistant-model",
       state: "needs-attention",
-      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 1 },
+      details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 1 },
       problem: "The Assistant is running Haiku 5.5 · up to $1 a Task, not Opus 5.5 · up to $1 a Task as set. Save again to restart it.",
     });
   });
@@ -444,11 +445,54 @@ describe("the Assistant's Claude model and Task budget", () => {
       resolveConnections({}, new InMemoryConnectionSecrets({ "assistant-model-id": "claude-opus-5-5" })),
     ]);
 
-    expect(connectionStates(unset)[2]).toEqual({ name: "assistant-model", state: "not-connected", details: { runtime: "canned" } });
+    expect(connectionStates(unset)[2]).toEqual({ name: "assistant-model", state: "not-connected", details: { runtime: "canned", isolation: "process" } });
     expect(connectionStates(set)[2]).toEqual({
       name: "assistant-model",
       state: "not-connected",
-      details: { runtime: "canned", model: "claude-opus-5-5", taskBudgetUsd: 1 },
+      details: { runtime: "canned", isolation: "process", model: "claude-opus-5-5", taskBudgetUsd: 1 },
+    });
+  });
+});
+
+describe("where the Assistant runs (Run the Assistant in)", () => {
+  const CLAUDE = { "assistant-runtime": "agent-sdk", "assistant-claude-token": "sk-ant-oat01-keychain" } as const;
+
+  it("reaches the factory's launcher from the Keychain, and the env file's ASSISTANT_ISOLATION wins", async () => {
+    const [keychain, env] = await Promise.all([
+      resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" })),
+      resolveConnections({ ASSISTANT_ISOLATION: "process" }, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" })),
+    ]);
+
+    expect(effectiveEnv({}, keychain).ASSISTANT_ISOLATION).toBe("docker");
+    expect(effectiveEnv({ ASSISTANT_ISOLATION: "process" }, env).ASSISTANT_ISOLATION).toBe("process");
+    expect(assistantModelState(env["assistant-model"], { settings: env.assistantSettings }).details).toMatchObject({
+      isolation: "process",
+      settingsFromEnv: ["ASSISTANT_ISOLATION"],
+    });
+  });
+
+  it("needs attention with the container's plain reason when it can't start, even while the env file sets the card", async () => {
+    const reason = "The Assistant's image software-factory-assistant is missing, so the Assistant can't start in its container.";
+    const resolved = await resolveConnections({ ASSISTANT_RUNTIME: "canned", ASSISTANT_ISOLATION: "docker" }, new InMemoryConnectionSecrets());
+
+    const state = assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings, isolation: { mode: "docker", problem: reason } });
+
+    expect(state).toMatchObject({ name: "assistant-model", state: "needs-attention", problem: reason, details: { runtime: "canned", isolation: "docker" } });
+  });
+
+  it("needs attention when the Assistant runs somewhere other than where it is set", async () => {
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" }));
+
+    const state = assistantModelState(resolved["assistant-model"], {
+      settings: resolved.assistantSettings,
+      running: { runtime: "agent-sdk", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
+      isolation: { mode: "process" },
+    });
+
+    expect(state).toMatchObject({
+      state: "needs-attention",
+      problem: "The Assistant is running as a process on this Mac, not in its Docker container as set. Save again to restart it.",
+      details: { isolation: "process" },
     });
   });
 });

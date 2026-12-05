@@ -53,6 +53,7 @@ import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
 import type { AssistantRunning } from "./connections";
 import { assistantLaunchEnv } from "./assistant-launch-env";
+import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
 import { carriedAgentSettings } from "./agent-mode";
 import { randomUUID } from "node:crypto";
@@ -220,6 +221,16 @@ export async function assistantRunning(): Promise<AssistantRunning | undefined> 
   return holder.__softwareFactoryAssistant?.running();
 }
 
+/** Where the Assistant last started (its Docker container or a process on this Mac), and in its container why it couldn't. */
+export function assistantIsolation(): { readonly mode: "docker" | "process"; readonly problem?: string } | undefined {
+  return holder.__softwareFactoryAssistant?.isolation();
+}
+
+/** Hears where the Assistant runs change, or its container's problem start or clear. */
+export function onAssistantIsolationChanged(listener: () => void): void {
+  holder.__softwareFactoryAssistant?.onIsolationChanged(listener);
+}
+
 /** Why the running Assistant says it isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
 export function assistantConnectorsReason(): AssistantConnectorReason | undefined {
   return holder.__softwareFactoryAssistant?.connectorsReason();
@@ -237,6 +248,8 @@ function assistant(): ProcessAssistant {
     // (and the fake Google's address only while the factory runs with it). Its tokens go only to the
     // Assistant gateway it starts beside the Assistant; the Assistant gets the gateway's address and key.
     env: () => assistantLaunchEnv(connectionEnv()),
+    // In its locked-down container when "Run the Assistant in" says so (ASSISTANT_ISOLATION=docker); never a process instead.
+    containers: assistantContainersFromEnv(process.env),
   });
   return holder.__softwareFactoryAssistant;
 }

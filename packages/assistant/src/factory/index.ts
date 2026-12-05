@@ -9,7 +9,15 @@ import { join } from "node:path";
  */
 export { assistantContainerEnv, assistantIsolationFromEnv, assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
 export type { AssistantIsolation, AssistantRunning, ProcessAssistantOptions } from "./process-assistant.ts";
-export { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, dockerRunArgs } from "./assistant-container.ts";
+export {
+  ASSISTANT_IMAGE,
+  assistantContainerSpec,
+  ContainerUnavailable,
+  DOCKER_NOT_RUNNING,
+  DockerAssistantContainers,
+  dockerRunArgs,
+  imageMissing,
+} from "./assistant-container.ts";
 export type { AssistantContainers, AssistantContainerSpec } from "./assistant-container.ts";
 export { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv } from "./process-gateway.ts";
 export type { GatewayAccess, GatewayHolds } from "./process-gateway.ts";

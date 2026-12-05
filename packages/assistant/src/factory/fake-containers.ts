@@ -61,7 +61,7 @@ export class FakeAssistantContainers implements AssistantContainers {
         env.ASSISTANT_GATEWAY_URL === GATEWAY_CONTAINER_URL && this.#gatewayPort !== undefined ? `http://127.0.0.1:${this.#gatewayPort}` : "http://127.0.0.1:9";
     }
     const cmd = spec.cmd.map((part) => (part === ASSISTANT_IMAGE_ENTRY ? localEntry() : part === "node" ? process.execPath : part));
-    const child = spawn(cmd[0]!, cmd.slice(1), { cwd: spec.workdir, env, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(cmd[0]!, cmd.slice(1), { cwd: spec.workdir, env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "inherit"] });
     let first = "";
     const write = child.stdin!.write.bind(child.stdin!);
     // Notes the first line the factory writes (the gateway's key), to check where the key goes.

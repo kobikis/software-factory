@@ -1,8 +1,11 @@
 import {
+  ASSISTANT_ISOLATIONS,
   ASSISTANT_MODEL_IDS,
   ASSISTANT_SETTING_VARIABLES,
+  isAssistantIsolation,
   isAssistantModelId,
   parseTaskBudget,
+  type AssistantIsolationChoice,
   type AssistantModelId,
   type AssistantSettingVariable,
 } from "./assistant-models.ts";
@@ -154,8 +157,10 @@ export interface AssistantModelConnectionDetails {
   readonly model?: AssistantModelId;
   /** Each Task stops at this estimated Cost, in US dollars. */
   readonly taskBudgetUsd?: number;
-  /** Which of the model and the budget the env file sets: those fields are read-only on the page. */
+  /** Which of the model, the budget and where it runs the env file sets: those fields are read-only on the page. */
   readonly settingsFromEnv?: readonly AssistantSettingVariable[];
+  /** Where it runs: its Docker container or a process on this Mac, as it last started (or tried to), else as set. */
+  readonly isolation?: AssistantIsolationChoice;
   /** On a local model: its name as Ollama lists it. */
   readonly localModel?: string;
   /** On a local model: Ollama's address, on this machine's loopback. */
@@ -307,6 +312,7 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
       Array.isArray(value) && value.every((variable) => (ASSISTANT_SETTING_VARIABLES as readonly unknown[]).includes(variable))
         ? undefined
         : `must list ${ASSISTANT_SETTING_VARIABLES.join(" or ")}`,
+    isolation: (value) => (isAssistantIsolation(value) ? undefined : `is ${ASSISTANT_ISOLATIONS.join(" or ")}`),
     localModel: (value) => (ollamaModelProblem(value) === undefined ? undefined : "is a model that runs on this machine, as Ollama lists it"),
     localAddress: (value) => (ollamaAddressProblem(value) === undefined ? undefined : "is http on this machine's loopback"),
   },

@@ -1,4 +1,4 @@
-import { assistantProcessEnv, assistantSettingsFromEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
+import { assistantIsolationFromEnv, assistantProcessEnv, assistantSettingsFromEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ async function setUp({
   stored = {},
   checks = new InMemoryStateStore(),
   running: runningAtStart,
+  dockerProblem: dockerProblemAtStart,
 }: {
   env?: Record<string, string>;
   stored?: ConstructorParameters<typeof InMemoryConnectionSecrets>[0];
@@ -25,6 +26,8 @@ async function setUp({
   checks?: InMemoryStateStore;
   /** What the running Assistant says it runs before any restart. */
   running?: "canned" | "agent-sdk";
+  /** Why the Assistant's container can't start (Docker not running, the image missing), if it can't. */
+  dockerProblem?: string;
 } = {}) {
   const localChecks: { address: string; model?: string }[] = [];
   const checkOllama: OllamaCheck = async (address, model) => {
@@ -42,6 +45,9 @@ async function setUp({
   let connectionEnv: Readonly<Record<string, string | undefined>> = env;
   /** What the running Assistant's process says it runs: what it was started with, as its process reads it. */
   let running: AssistantRunning | undefined = runningAtStart === undefined ? undefined : startedWith(runningAtStart === "agent-sdk" ? { ASSISTANT_RUNTIME: "agent-sdk" } : {});
+  let dockerProblem = dockerProblemAtStart;
+  /** Where the Assistant last started, as ProcessAssistant says it: and in its container, why it couldn't. */
+  let isolation: { mode: "docker" | "process"; problem?: string } | undefined;
   const checked: string[] = [];
   /** Each credential checked: a token as it is, an API key marked as one. */
   const checkCredential: ClaudeCredentialCheck = async ({ kind, value }) => {
@@ -56,19 +62,40 @@ async function setUp({
     setConnectionEnv: (next) => void (connectionEnv = next),
     // As ProcessAssistant does: its tokens to its Assistant gateway, the gateway's address and key to the Assistant.
     restartAssistant: async () => {
+      // As ProcessAssistant does: in its container when chosen, and never a process instead when the container can't start.
+      const mode = assistantIsolationFromEnv(connectionEnv);
+      isolation = { mode, ...(mode === "docker" && dockerProblem !== undefined && { problem: dockerProblem }) };
+      if (isolation.problem !== undefined) {
+        running = undefined;
+        throw new Error(isolation.problem);
+      }
       const gateway = gatewayConfigFromEnv(connectionEnv, "sf-gateway-test-key");
       const started = assistantProcessEnv(connectionEnv, "/data", gateway && { holds: gateway.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" });
       restarts.push({ assistant: started, ...(gateway?.config.claude !== undefined && { claude: { ...gateway.config.claude } }) });
       running = startedWith(started);
     },
     assistantRunning: async () => running,
+    assistantIsolation: () => isolation,
     checks,
     checkCredential,
     checkOllama,
     now: () => new Date("2026-12-04T10:05:00Z"),
   });
   const card = () => foreman.connections().find((connection) => connection.name === "assistant-model") as Extract<ConnectionView, { name: "assistant-model" }>;
-  return { ports, foreman, events, secrets, model, restarts, checked, localChecks, card, checks, connectionEnv: () => connectionEnv };
+  return {
+    ports,
+    foreman,
+    events,
+    secrets,
+    model,
+    restarts,
+    checked,
+    localChecks,
+    card,
+    checks,
+    connectionEnv: () => connectionEnv,
+    setDockerProblem: (problem: string | undefined) => void (dockerProblem = problem),
+  };
 }
 
 /** What the Assistant's process says it runs, started with `env`. */
@@ -80,7 +107,7 @@ function startedWith(env: Record<string, string>): AssistantRunning {
 }
 
 /** The model and budget the card shows on Claude when nothing sets them. */
-const DEFAULTS = { model: "claude-sonnet-5-5", taskBudgetUsd: 1 } as const;
+const DEFAULTS = { model: "claude-sonnet-5-5", taskBudgetUsd: 1, isolation: "process" } as const;
 
 describe("the Assistant's model, from the Connections page", () => {
   it("saves the runtime and token in the Keychain and restarts the Assistant, which starts with them", async () => {
@@ -168,7 +195,7 @@ describe("the Assistant's model, from the Connections page", () => {
 
     expect(result).toEqual({ ok: true, works: true, message: "Claude took the token." });
     expect(checked).toEqual([TOKEN]);
-    expect(card().details).toEqual({ runtime: "canned" });
+    expect(card().details).toEqual({ runtime: "canned", isolation: "process" });
     expect(restarts).toEqual([]);
 
     await model.save({ runtime: "agent-sdk", token: TOKEN });
@@ -382,7 +409,7 @@ describe("the Assistant's model, from the Connections page", () => {
         { ok: false, status: 400, error: "The Task budget is from $0.05 to $20." },
         { ok: false, status: 400, error: "The Task budget is from $0.05 to $20." },
         { ok: false, status: 400, error: "The Task budget is a number of dollars, like 1 or 2.50." },
-        { ok: false, status: 400, error: "Send the runtime, the model or the Task budget." },
+        { ok: false, status: 400, error: "Send the runtime, the model, the Task budget or where the Assistant runs." },
       ]);
       expect(await secrets.read("assistant-model-id")).toBeUndefined();
       expect(await secrets.read("assistant-task-budget")).toBeUndefined();
@@ -420,6 +447,93 @@ describe("the Assistant's model, from the Connections page", () => {
         error: "The env file sets the Assistant's model (ASSISTANT_RUNTIME, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN). Change it there, or remove it to manage it here.",
       });
       expect(restarts).toEqual([]);
+    });
+  });
+
+  describe("where it runs (Run the Assistant in)", () => {
+    const DOCKER_DOWN = "Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop.";
+
+    it("saves its Docker container, restarts the Assistant there, and the card shows where it runs", async () => {
+      const { model, secrets, restarts, card, connectionEnv } = await setUp();
+
+      const result = await model.save({ isolation: "docker" });
+
+      expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with canned answers, in its Docker container." });
+      expect(await secrets.read("assistant-isolation")).toBe("docker");
+      expect(connectionEnv().ASSISTANT_ISOLATION).toBe("docker");
+      expect(restarts).toHaveLength(1);
+      // The Assistant itself never sees the word: only the factory decides where it runs.
+      expect(restarts[0]!.assistant.ASSISTANT_ISOLATION).toBeUndefined();
+      expect(card().details).toMatchObject({ runtime: "canned", isolation: "docker" });
+      expect(card().state).not.toBe("needs-attention");
+    });
+
+    it("is a process on this Mac until chosen", async () => {
+      const { model, card } = await setUp({ stored: { "assistant-runtime": "canned" } });
+      await model.report("start");
+
+      expect(card().details).toMatchObject({ isolation: "process" });
+    });
+
+    it("needs attention, saying plainly what's missing, when the container can't start; it never falls back to a process", async () => {
+      const { model, card, restarts } = await setUp({ dockerProblem: DOCKER_DOWN });
+
+      const result = await model.save({ isolation: "docker" });
+
+      expect(result).toEqual({ ok: false, status: 500, error: `Saved, but the Assistant couldn't restart: ${DOCKER_DOWN}` });
+      expect(restarts).toEqual([]);
+      expect(card()).toMatchObject({ state: "needs-attention", problem: DOCKER_DOWN, details: { isolation: "docker" } });
+    });
+
+    it("switching back to a process on this Mac restarts the Assistant, as any other change on the card does", async () => {
+      const { model, card, restarts, setDockerProblem } = await setUp({ dockerProblem: DOCKER_DOWN });
+      await model.save({ isolation: "docker" });
+
+      setDockerProblem(undefined);
+      const result = await model.save({ isolation: "process" });
+
+      expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with canned answers, as a process on this Mac." });
+      expect(restarts).toHaveLength(1);
+      expect(card().details).toMatchObject({ isolation: "process" });
+      expect(card().state).not.toBe("needs-attention");
+    });
+
+    it("refuses anything but its container or a process, saving nothing", async () => {
+      const { model, secrets, restarts } = await setUp();
+
+      expect(await model.save({ isolation: "vm" })).toEqual({
+        ok: false,
+        status: 400,
+        error: "The Assistant runs in docker (its Docker container) or process (a process on this Mac).",
+      });
+      expect(await secrets.read("assistant-isolation")).toBeUndefined();
+      expect(restarts).toEqual([]);
+    });
+
+    it("leaves it alone while the env file's ASSISTANT_ISOLATION sets it, which wins, naming the variable", async () => {
+      const { model, secrets, card } = await setUp({ env: { ASSISTANT_ISOLATION: "docker" }, stored: { "assistant-runtime": "canned" } });
+
+      const result = await model.save({ isolation: "process" });
+      await model.report("start");
+
+      expect(result).toEqual({
+        ok: false,
+        status: 409,
+        error: "The env file sets where the Assistant runs (ASSISTANT_ISOLATION). Change it there, or remove it to choose it here.",
+      });
+      expect(await secrets.read("assistant-isolation")).toBeUndefined();
+      expect(card().details).toMatchObject({ isolation: "docker", settingsFromEnv: ["ASSISTANT_ISOLATION"] });
+    });
+
+    it("says so when the env file's ASSISTANT_ISOLATION is neither", async () => {
+      const { model, card } = await setUp({ env: { ASSISTANT_ISOLATION: "vm" }, stored: { "assistant-runtime": "canned" } });
+      await model.report("start");
+
+      expect(card()).toMatchObject({
+        state: "needs-attention",
+        problem: "The env file's ASSISTANT_ISOLATION isn't docker or process, so the Assistant runs as a process on this Mac.",
+        details: { isolation: "process" },
+      });
     });
   });
 

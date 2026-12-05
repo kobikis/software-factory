@@ -133,8 +133,9 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       break;
     }
     case "assistant-model": {
-      const { runtime, credentials, tokenCheckedAt, tokenWorks, localModel, localAddress } = connection.details;
+      const { runtime, credentials, tokenCheckedAt, tokenWorks, localModel, localAddress, isolation } = connection.details;
       add("Runtime", runtime === undefined ? undefined : RUNTIME_ROWS[runtime]);
+      add("Runs in", isolation === undefined ? undefined : isolation === "docker" ? "Its Docker container: it reaches nothing but its gateway on this Mac" : "A process on this Mac");
       if (runtime === "ollama") {
         // A local model needs no credentials, and a Claude token kept for later isn't in use.
         add("Model", localModel === undefined ? undefined : `${localModel} · ${localTaskLimitWords()}`);

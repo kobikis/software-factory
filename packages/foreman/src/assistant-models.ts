@@ -20,10 +20,40 @@ export const DEFAULT_ASSISTANT_MODEL: AssistantModelId = "claude-sonnet-5-5";
 /** The Task budget's bounds and default, in US dollars: each Task stops at this estimated Cost. */
 export const TASK_BUDGET_USD = { min: 0.05, max: 20, default: 1 } as const;
 
-/** The env-file variables that set the model and the budget. Each one alone makes its own field read-only. */
-export const ASSISTANT_SETTING_VARIABLES = ["ASSISTANT_MODEL", "ASSISTANT_TASK_BUDGET_USD"] as const;
+/** The env-file variables that set the model, the budget and where the Assistant runs. Each one alone makes its own field read-only. */
+export const ASSISTANT_SETTING_VARIABLES = ["ASSISTANT_MODEL", "ASSISTANT_TASK_BUDGET_USD", "ASSISTANT_ISOLATION"] as const;
 
 export type AssistantSettingVariable = (typeof ASSISTANT_SETTING_VARIABLES)[number];
+
+/**
+ * Where the Assistant runs (ADR-0004, amendment): its locked-down Docker
+ * container, whose only way out is the Assistant gateway, or a process on the
+ * Mac. Set on the model card's "Run the Assistant in", or ASSISTANT_ISOLATION
+ * in the env file. A process on the Mac unless chosen; with the container
+ * chosen and Docker not running, the Assistant doesn't start, and never
+ * falls back to a process. The Assistant's side reads the same word in
+ * packages/assistant/src/factory/process-assistant.ts.
+ */
+export const ASSISTANT_ISOLATIONS = ["docker", "process"] as const;
+
+export type AssistantIsolationChoice = (typeof ASSISTANT_ISOLATIONS)[number];
+
+export const DEFAULT_ASSISTANT_ISOLATION: AssistantIsolationChoice = "process";
+
+/** Each choice as the card names it. */
+export const ASSISTANT_ISOLATION_LABELS: Readonly<Record<AssistantIsolationChoice, string>> = {
+  docker: "Docker container (recommended)",
+  process: "A process on this Mac",
+};
+
+export function isAssistantIsolation(value: unknown): value is AssistantIsolationChoice {
+  return (ASSISTANT_ISOLATIONS as readonly unknown[]).includes(value);
+}
+
+/** Why `value` can't be where the Assistant runs, if it can't. The words never repeat it. */
+export function assistantIsolationProblem(value: unknown): string | undefined {
+  return isAssistantIsolation(value) ? undefined : "The Assistant runs in docker (its Docker container) or process (a process on this Mac).";
+}
 
 export function isAssistantModelId(value: unknown): value is AssistantModelId {
   return (ASSISTANT_MODEL_IDS as readonly unknown[]).includes(value);

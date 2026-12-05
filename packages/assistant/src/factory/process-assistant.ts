@@ -294,6 +294,7 @@ export class ProcessAssistant implements AssistantPort {
   #lastGitHub: AssistantGitHubState | undefined;
   /** Where the Assistant last started (or tried to), and why its container couldn't, if it couldn't. */
   #isolation: { mode: AssistantIsolation; problem?: string } | undefined;
+  readonly #isolationListeners: ((isolation: { readonly mode: AssistantIsolation; readonly problem?: string }) => void)[] = [];
   #containers: AssistantContainers | undefined;
 
   constructor(options: ProcessAssistantOptions) {
@@ -508,6 +509,18 @@ export class ProcessAssistant implements AssistantPort {
     return this.#isolation ?? { mode: assistantIsolationFromEnv(this.#env()) };
   }
 
+  /** Hears where it runs change, or its container's problem start or clear: so the model card needs attention, or stops, without a save. */
+  onIsolationChanged(listener: (isolation: { readonly mode: AssistantIsolation; readonly problem?: string }) => void): void {
+    this.#isolationListeners.push(listener);
+  }
+
+  #setIsolation(next: { mode: AssistantIsolation; problem?: string }): void {
+    const previous = this.isolation();
+    this.#isolation = next;
+    if (previous.mode === next.mode && previous.problem === next.problem) return;
+    for (const listener of this.#isolationListeners) listener(next);
+  }
+
   /** The running Assistant gateway's process id, if one runs beside the Assistant. */
   gatewayInfo(): { readonly pid: number } | undefined {
     const gateway = this.#running?.gateway;
@@ -519,11 +532,16 @@ export class ProcessAssistant implements AssistantPort {
    * again: how a change to the Assistant's connections (its model, its token,
    * its Google access) takes effect. Its Tasks in flight fail, as they would
    * on any restart. With no process running there is nothing to restart: the
-   * next Task starts one with the new env.
+   * next Task starts one with the new env. But when its container couldn't
+   * start, a restart tries again, so a save says whether it starts now.
    */
   async restart(): Promise<void> {
     const running = this.#running;
-    if (this.#stopped || !running) return;
+    if (this.#stopped) return;
+    if (!running) {
+      if (this.#isolation?.problem !== undefined) await this.#ensureRunning();
+      return;
+    }
     await this.#replace(running, RESTARTED);
     await this.#ensureRunning();
   }
@@ -584,7 +602,8 @@ export class ProcessAssistant implements AssistantPort {
     this.#running = running;
 
     const isolation = assistantIsolationFromEnv(factoryEnv);
-    this.#isolation = { mode: isolation };
+    // A container's problem stays until it starts, so trying again while Docker is still down changes nothing.
+    if (this.#isolation?.mode !== isolation) this.#setIsolation({ mode: isolation });
     const start = async () => {
       // In its container the gateway is its only way out (web pages included), so one runs even with nothing to hold.
       const access = await this.#startGateway(running, factoryEnv, isolation === "docker");
@@ -607,13 +626,14 @@ export class ProcessAssistant implements AssistantPort {
                 stdio: ["ignore", "inherit", "inherit", "ipc"],
               }),
             );
+      this.#setIsolation({ mode: isolation });
       this.#follow(running, running.child, markReady, markFailed);
     };
     start().catch((error: unknown) => {
       if (this.#running === running) this.#running = undefined;
       // Nothing runs beside an Assistant that didn't start.
       running.gateway?.kill();
-      if (error instanceof ContainerUnavailable) this.#isolation = { mode: "docker", problem: error.message };
+      if (error instanceof ContainerUnavailable) this.#setIsolation({ mode: "docker", problem: error.message });
       markFailed(error instanceof Error ? error : new Error(String(error)));
     });
     return running;
