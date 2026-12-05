@@ -168,7 +168,9 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 - **Memory:** search what it remembers, forget things, or pause memory.
 - **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs an Anthropic API key of its own, from the Claude Console, set on **Settings → Connections → The Assistant's model** (or as `ASSISTANT_ANTHROPIC_API_KEY` in the env file). The card checks it with Claude before you save it.
 
-It runs as its own process with its own credentials, kept apart from the coding agents and the factory's tokens.
+It runs as its own process with its own credentials, kept apart from the coding agents and the factory's tokens. Its tokens are held by a small **Assistant gateway** beside it on your Mac, which makes every Google, GitHub, Claude and web request for it, so the Assistant never sees them.
+
+- **Run the Assistant in its container (recommended):** on **Settings → Connections → The Assistant's model**, set **Run the Assistant in** to **Docker container**. Build its image once first with `make assistant-image` (Docker Desktop running). In its container the Assistant can't read your files (only its own data folder) and can reach nothing on the network but its gateway, which stays on your Mac with every token. If Docker isn't running or the image is missing, the card says **Needs attention**, and Tasks and the digest fail with that reason: it never quietly runs on your Mac instead. **A process on this Mac** is the default, and needs no Docker. `ASSISTANT_ISOLATION=docker` (or `process`) in the env file wins over the card.
 
 ---
 

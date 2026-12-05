@@ -1,24 +1,21 @@
 import { ASSISTANT_IMAGE, DOCKER_NOT_RUNNING, DockerAssistantContainers, imageMissing, type AssistantContainers } from "@software-factory/assistant";
 import { FakeAssistantContainers } from "@software-factory/assistant/fake-containers";
 
+/** What the fake Docker says it can't do, for any other FACTORY_FAKE_DOCKER value: it never runs the Assistant. */
+const FAKE_CANT_RUN =
+  "The factory's Docker is the test-only fake (FACTORY_FAKE_DOCKER), which can't run the Assistant's container. Or choose “A process on this Mac” under Run the Assistant in, on the Assistant's model card (Settings → Connections).";
+
 /**
  * Where the Assistant's container runs when the owner chooses it (ADR-0004,
  * amendment): Docker, through the docker CLI. With FACTORY_FAKE_DOCKER, the
  * same test-only flag Settings → Agents reads, a stand-in that runs no
- * `docker` at all: `unreachable` and `no-image` refuse to start as Docker
- * would, in the same words; `ready` runs the Assistant's code as a local
- * process speaking its container's JSON lines, which isolates nothing and is
- * only for the end-to-end tests.
+ * `docker` and starts nothing: `unreachable` and `no-image` refuse in
+ * Docker's own words, and any other value (`ready` included) refuses too, so
+ * a test server never claims the container while running something else.
  */
 export function assistantContainersFromEnv(env: Readonly<Record<string, string | undefined>>): AssistantContainers {
-  switch (env.FACTORY_FAKE_DOCKER?.trim()) {
-    case "unreachable":
-      return new FakeAssistantContainers({ problem: () => DOCKER_NOT_RUNNING });
-    case "no-image":
-      return new FakeAssistantContainers({ problem: () => imageMissing(ASSISTANT_IMAGE) });
-    case "ready":
-      return new FakeAssistantContainers();
-    default:
-      return new DockerAssistantContainers();
-  }
+  const fake = env.FACTORY_FAKE_DOCKER?.trim();
+  if (fake === undefined || fake === "") return new DockerAssistantContainers();
+  const problem = fake === "unreachable" ? DOCKER_NOT_RUNNING : fake === "no-image" ? imageMissing(ASSISTANT_IMAGE) : FAKE_CANT_RUN;
+  return new FakeAssistantContainers({ problem: () => problem });
 }
