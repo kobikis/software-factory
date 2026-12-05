@@ -1,6 +1,8 @@
 import {
   isAnswerItem,
   rejectionComment,
+  scheduleWords,
+  type ScheduleChange,
   type ConversationMessage,
   type Foreman,
   type ForemanEvent,
@@ -21,6 +23,11 @@ import {
   renderAssistantRefusal,
   renderAssistantTaskEnded,
   renderAssistantApprovalSettled,
+  renderScheduledTaskStarted,
+  renderScheduleChanged,
+  renderScheduleChangeRefusal,
+  renderScheduleRefusal,
+  renderSchedules,
   REWRITE_ACTION,
   rewriteModal,
   ANSWER_ACTION,
@@ -163,6 +170,10 @@ const CAP = /^\s*cap\s+\$?\s*(-?\d+(?:\.\d+)?)\s*$/i;
 const SETTINGS = /^\s*settings\??\s*$/i;
 /** A mention that starts with `ask` is an Assistant Task. */
 const ASK = /^\s*ask\b\s*/i;
+/** `schedules` or `schedule list` lists them. */
+const SCHEDULE_LIST = /^\s*(?:schedules|schedule\s+list|list\s+schedules)\s*\??\s*$/i;
+/** `schedule pause 3` (or resume, delete) changes one, by its number. */
+const SCHEDULE_CHANGE = /^\s*schedule\s+(pause|resume|delete)\s+#?(\d+)\s*$/i;
 
 /** What someone tried: asking the Assistant, changing the factory, or a read-only question. */
 type Attempt = keyof typeof OWNER_ONLY_REPLIES;
@@ -253,7 +264,11 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         // Only Tasks asked in Slack are answered there; the UI's Assistant chat shows them all.
         const { task } = event;
         if (!task.slackThread) return;
-        const text = event.type === "AssistantTaskStarted" ? ASSISTANT_WORKING : renderAssistantTaskEnded(task);
+        const started =
+          task.scheduleId === undefined
+            ? ASSISTANT_WORKING
+            : renderScheduledTaskStarted(task, foreman.schedules().find((schedule) => schedule.id === task.scheduleId));
+        const text = event.type === "AssistantTaskStarted" ? started : renderAssistantTaskEnded(task);
         await slack.postMessage({ ...task.slackThread, text });
         return;
       }
@@ -280,13 +295,19 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "OrderReleased":
       case "SettingsChanged":
       case "AssistantConnectorsReported":
+      // A schedule's approval reaches Slack as an Inbox item and its runs as Tasks; skips are only logged.
+      case "ScheduleCreated":
+      case "ScheduleChanged":
+      case "ScheduleRan":
+      case "ScheduleSkipped":
         // Cap pauses reach Slack as Inbox items; the rest is for the UI's live views.
         return;
     }
   }
 
-  /** The Slack thread of the Assistant Task an item came from, when it was asked in Slack. */
+  /** The Slack thread of the Assistant Task an item came from, or of the schedule it approves, when it was asked in Slack. */
   function assistantThread(item: InboxItem) {
+    if (item.kind === "Schedule") return foreman.schedules().find((schedule) => schedule.id === item.scheduleId)?.slackThread;
     if (item.kind !== "AssistantAction" && item.kind !== "OrderSuggestion") return undefined;
     return foreman.assistantTasks().find((task) => task.id === item.taskId)?.slackThread;
   }
@@ -377,6 +398,45 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       .find((order) => order.slackThread?.channel === channel && order.slackThread.threadTs === threadTs);
   }
 
+  /**
+   * `schedules`, `schedule pause|resume|delete <n>`, or `schedule <when> <what>`
+   * (which waits for the owner's approval in the Inbox), from a mention or a
+   * DM; replies go to `where`. False when the text is none of them. Schedules
+   * are the owner's Assistant Tasks: anyone else is refused, listing included.
+   */
+  async function onScheduleCommand(
+    text: string,
+    where: { readonly channel: string; readonly threadTs: string },
+    userId: string | undefined,
+  ): Promise<boolean> {
+    const words = scheduleWords(text);
+    // "schedule … repo:owner/name" is an Order about scheduling, not a schedule.
+    const isSchedule = SCHEDULE_LIST.test(text) || (words !== undefined && !TARGET_REPO.test(text));
+    if (!isSchedule) return false;
+    if (!(await fromOwner(userId, "assistant", where))) return true;
+    if (SCHEDULE_LIST.test(text)) {
+      await slack.postMessage({ ...where, text: renderSchedules(foreman.schedules(), foreman.assistantTasks()) });
+      return true;
+    }
+    const change = SCHEDULE_CHANGE.exec(text);
+    if (change) {
+      const verb = change[1]!.toLowerCase() as ScheduleChange;
+      const scheduleId = change[2]!;
+      const before = foreman.schedules().find((schedule) => schedule.number === Number(scheduleId));
+      const result = await foreman.execute({ type: "ChangeSchedule", scheduleId, change: verb, from: "slack" });
+      const after = foreman.schedules().find((schedule) => schedule.number === Number(scheduleId)) ?? before;
+      await slack.postMessage({
+        ...where,
+        text: result.ok && after ? renderScheduleChanged(verb, after) : renderScheduleChangeRefusal(scheduleId, result.ok ? "" : result.error),
+      });
+      return true;
+    }
+    // The owner's own words, from Slack: the Foreman holds the schedule for their approval in the Inbox.
+    const result = await foreman.execute({ type: "ScheduleFromChat", words: words!, from: "slack", slackThread: where });
+    if (!result.ok) await slack.postMessage({ ...where, text: renderScheduleRefusal(result.error) });
+    return true;
+  }
+
   // Events render one at a time, in the order the Foreman emitted them, so the thread reads in order.
   let rendering: Promise<void> = Promise.resolve();
   const unsubscribe = foreman.subscribe((event) => {
@@ -396,6 +456,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         if (await mayRead(event.user, where)) await slack.postMessage({ ...where, text: renderStatus(foreman.status()) });
         return;
       }
+      if (await onScheduleCommand(text.replace(ASK, ""), where, event.user)) return;
       if (ASK.test(text)) {
         if (await fromOwner(event.user, "assistant", where)) await ask(text.replace(ASK, "").trim(), where);
         return;
@@ -444,6 +505,10 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       if (event.subtype !== undefined || event.bot_id !== undefined || event.text === undefined) return;
       if (botUserId !== undefined && event.text.includes(`<@${botUserId}>`)) return;
       const direct = event.channel_type === "im";
+      // In a DM the owner schedules without mentioning the factory.
+      if (direct && (await onScheduleCommand(unescapeMrkdwn(event.text), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
+        return;
+      }
       if (!STATUS.test(event.text)) {
         // Anything else the owner says in an Order's thread answers its grilling.
         const order = orderInThread(event.channel, event.thread_ts);

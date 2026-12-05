@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RunEvent, RunRequest } from "@software-factory/foreman";
 import { SandcastleAgentRunner } from "./index.ts";
-import { SandboxStartFailed } from "./sandbox.ts";
+import { SandboxGatewayDown, SandboxStartFailed } from "./sandbox.ts";
 import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
 
 const PM_REQUEST: RunRequest = {
@@ -252,6 +252,16 @@ describe("SandcastleAgentRunner", () => {
       (await sandbox.next()).crash(new SandboxStartFailed(reason));
 
       expect(await reported("RunFailed")).toEqual({ type: "RunFailed", runId, reason, sandbox: true });
+    });
+
+    it("reports a Run the locked network's gateway kept from starting as gatewayDown, with the reason", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+      const reason = "The sandbox gateway isn't running, so the Run was not started: Docker is down.";
+
+      (await sandbox.next()).crash(new SandboxGatewayDown(reason));
+
+      expect(await reported("RunFailed")).toEqual({ type: "RunFailed", runId, reason, gatewayDown: true });
     });
 
     it("signals a plan limit, with the reset time, when Claude Code's rate limit is rejected", async () => {

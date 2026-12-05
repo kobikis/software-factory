@@ -1,0 +1,72 @@
+/**
+ * What the factory, the credential gateway and the Assistant agree on
+ * (ADR-0004, amendment). The gateway is a process of its own that holds the
+ * Assistant's Google refresh token and Claude token; the Assistant gets only
+ * the gateway's loopback address and a key for it, which stands in for both
+ * tokens.
+ *
+ * - The factory hands the gateway its tokens as one JSON line on stdin
+ *   (`GatewayConfig`), never in its env or on its command line, and hears
+ *   back over IPC where it listens (`FromGateway`).
+ * - The Assistant sends every Google read to `<url>/google/…` and every
+ *   Claude request to `<url>/anthropic/…` (as ANTHROPIC_BASE_URL), carrying
+ *   the key as `authorization: Bearer <key>` or `x-api-key: <key>`. The
+ *   gateway swaps it for the real credential, or refuses.
+ * - A refusal from the gateway itself carries the `x-sf-gateway` header with
+ *   one of `GatewayRefusal`, so the Assistant can tell it from Google's or
+ *   Claude's own answer.
+ *
+ * This file imports nothing, so all three can share it without reaching into each other.
+ */
+
+/** Where the gateway forwards Google reads: Gmail, Calendar and Drive under the same paths as Google's own. */
+export const GATEWAY_GOOGLE_PATH = "/google";
+/** Where the gateway forwards the Anthropic API: the Assistant's ANTHROPIC_BASE_URL. */
+export const GATEWAY_ANTHROPIC_PATH = "/anthropic";
+/** The header on every answer the gateway makes itself, naming why. */
+export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
+
+/**
+ * Why the gateway answered itself rather than forwarding:
+ * - `unauthorized`: the caller didn't carry the gateway's key;
+ * - `refused-write`: anything but a GET to Google;
+ * - `refused-api`: a Google API other than reading Gmail, Calendar and Drive, or an Anthropic path other than its API;
+ * - `refused-path`: anywhere else (another host, an odd path);
+ * - `not-held`: the gateway holds no credential for that (no Google grant, no Claude token);
+ * - `google-refused`: Google refused the refresh token (the grant was revoked or has expired);
+ * - `google-scope`: Google says the token can do more than read, so the gateway won't use it;
+ * - `upstream-failed`: Google or Anthropic couldn't be reached.
+ */
+export type GatewayRefusal =
+  | "unauthorized"
+  | "refused-write"
+  | "refused-api"
+  | "refused-path"
+  | "not-held"
+  | "google-refused"
+  | "google-scope"
+  | "upstream-failed";
+
+/** Which kind of Claude credential the gateway holds, so the Assistant knows which placeholder to hand Claude Code. */
+export type GatewayClaudeKind = "api-key" | "oauth-token";
+
+/** What the factory hands the gateway on stdin: secrets, all but the bases. */
+export interface GatewayConfig {
+  /** The key the Assistant carries instead of the tokens. Fresh for each gateway. */
+  readonly key: string;
+  /** The Assistant's own read-only Google access. */
+  readonly google?: {
+    readonly clientId: string;
+    readonly clientSecret: string;
+    readonly refreshToken: string;
+    /** The test-only fake Google on loopback (plain http), instead of Google. */
+    readonly apiBase?: string;
+  };
+  /** The Assistant's own Claude credential. */
+  readonly claude?: { readonly kind: GatewayClaudeKind; readonly value: string };
+  /** A test-only Anthropic API on loopback (plain http), instead of api.anthropic.com. */
+  readonly anthropicApiBase?: string;
+}
+
+/** From the gateway to the factory, over IPC. Never a credential. */
+export type FromGateway = { readonly type: "GatewayReady"; readonly port: number } | { readonly type: "GatewayFailed"; readonly reason: string };

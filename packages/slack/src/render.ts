@@ -37,6 +37,11 @@ import {
   type Settings,
   connectionSummary,
   type ConnectionView,
+  scheduleLastResult,
+  scheduleNextRun,
+  scheduleWhen,
+  type ScheduleView,
+  type ScheduleChange,
 } from "@software-factory/foreman";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
 
@@ -123,6 +128,43 @@ export function renderAssistantTaskEnded(task: AssistantTaskView): string {
 export function renderAssistantNotice(notice: AssistantNotice): string {
   const text = escapeMrkdwn(notice.text);
   return notice.kind === "Digest" ? `*Assistant digest*\n${text}` : `:rotating_light: *Assistant:* ${text}`;
+}
+
+/** A schedule's run starting, in the thread or DM it was made in. */
+export function renderScheduledTaskStarted(task: AssistantTaskView, schedule: ScheduleView | undefined): string {
+  const started = `Running ${schedule ? `schedule #${schedule.number}` : "a schedule"}: ${escapeMrkdwn(task.text)}`;
+  return task.late ? `${started}\n_Late: it was missed while the factory was off._` : started;
+}
+
+/** Every schedule, with its next run and last result, and how to change one. */
+export function renderSchedules(schedules: readonly ScheduleView[], tasks: readonly AssistantTaskView[]): string {
+  if (schedules.length === 0) {
+    return "No schedules yet. Mention me with `schedule every monday 8:00 …` or `schedule tomorrow at 9 …` to make one; it waits for your approval in the Inbox.";
+  }
+  const first = schedules[0]!.number;
+  return [
+    "*Schedules*",
+    ...schedules.flatMap((schedule) => [
+      `*#${schedule.number}* ${escapeMrkdwn(scheduleWhen(schedule))}: ${escapeMrkdwn(schedule.text)}`,
+      `      ${escapeMrkdwn(scheduleNextRun(schedule))} · ${escapeMrkdwn(scheduleLastResult(schedule, tasks))}`,
+    ]),
+    `_\`schedule pause ${first}\`, \`schedule resume ${first}\` or \`schedule delete ${first}\` changes one._`,
+  ].join("\n");
+}
+
+const SCHEDULE_CHANGED: Readonly<Record<ScheduleChange, string>> = { pause: "Paused", resume: "Resumed", delete: "Deleted" };
+
+/** A schedule the owner paused, resumed or deleted from Slack. */
+export function renderScheduleChanged(change: ScheduleChange, schedule: ScheduleView): string {
+  return `${SCHEDULE_CHANGED[change]} schedule #${schedule.number}: ${escapeMrkdwn(schedule.text)}`;
+}
+
+export function renderScheduleChangeRefusal(name: string, error: string): string {
+  return `Couldn't change schedule #${escapeMrkdwn(name)}: ${escapeMrkdwn(error)}`;
+}
+
+export function renderScheduleRefusal(error: string): string {
+  return `Couldn't schedule that: ${escapeMrkdwn(error)}`;
 }
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";
@@ -249,6 +291,8 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderSuggestion":
     case "CreateRepo":
     case "DeliveryRefused":
+    case "SandboxGatewayDown":
+    case "Schedule":
     case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
@@ -340,6 +384,15 @@ function inboxDetail(item: InboxItem): string {
     }
     case "CreateRepo":
       return mrkdwnOf(createRepoText(item.targetRepo));
+    case "Schedule":
+      return truncate(
+        [
+          `*Task:* ${escapeMrkdwn(item.text)}`,
+          `*When:* ${escapeMrkdwn(scheduleWhen(item))}`,
+          `_Asked for in ${ORIGIN_NAMES[item.from]}. It never runs until you approve; nothing the Assistant reads can make a schedule._`,
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
     case "UnknownSender":
       return mrkdwnOf(unknownSenderText(item));
     case "DeliveryRefused":
@@ -347,6 +400,8 @@ function inboxDetail(item: InboxItem): string {
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
         SECTION_LIMIT,
       );
+    case "SandboxGatewayDown":
+      return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
   }
 }
 

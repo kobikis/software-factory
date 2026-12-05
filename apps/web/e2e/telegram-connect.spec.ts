@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { inboxRows } from "./inbox";
@@ -100,6 +100,7 @@ async function eventSnapshot(page: Page): Promise<string> {
 
 /** Every file under `dir`, as text (binary files too, byte for byte), for a scan. */
 function filesUnder(dir: string): string {
+  if (!existsSync(dir)) return "";
   return readdirSync(dir)
     .map((name) => join(dir, name))
     .map((path) => (statSync(path).isDirectory() ? filesUnder(path) : readFileSync(path).toString("latin1")))
@@ -227,7 +228,7 @@ test("the token is nowhere: not in the page, the event stream, the checkpoint, t
   await page.goto(`${factory.url}/settings/connections`);
   const html = await page.content();
   const snapshot = await eventSnapshot(page);
-  const files = filesUnder(factory.dataDir);
+  const files = filesUnder(factory.dataDir) + filesUnder(factory.assistantDataDir);
   const log = readFileSync(factory.logFile, "utf8");
 
   expect(snapshot).toContain('"name":"telegram"');

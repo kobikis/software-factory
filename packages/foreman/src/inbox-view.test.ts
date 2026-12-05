@@ -178,6 +178,7 @@ describe("what a rejection asks the owner", () => {
       "OrderSuggestion",
       "CreateRepo",
       "DeliveryRefused",
+      "Schedule",
     ] as const) {
       expect(rejectionComment(kind)).toBe("none");
     }

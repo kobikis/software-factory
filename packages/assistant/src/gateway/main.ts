@@ -1,0 +1,63 @@
+/**
+ * The credential gateway's process (ADR-0004, amendment). The factory starts
+ * it with `fork`, apart from both itself and the Assistant, and hands it the
+ * Assistant's tokens as one JSON line on stdin (gateway-protocol.ts), never
+ * in its env or on its command line. It answers over IPC with the loopback
+ * port it listens on, and stops when the factory goes away.
+ */
+import type { FromGateway, GatewayConfig } from "../gateway-protocol.ts";
+import { startGateway } from "./gateway.ts";
+
+if (!process.send) {
+  console.error("The credential gateway runs as a child of the factory.");
+  process.exit(1);
+}
+const send = (message: FromGateway) => process.send!(message);
+
+function readConfig(): Promise<GatewayConfig> {
+  return new Promise((resolve, reject) => {
+    let text = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk: string) => (text += chunk));
+    process.stdin.on("end", () => {
+      try {
+        resolve(parseConfig(JSON.parse(text)));
+      } catch {
+        // The config's text holds secrets: never in the reason.
+        reject(new Error("The credential gateway got no config it could read on stdin."));
+      }
+    });
+    process.stdin.on("error", reject);
+  });
+}
+
+const text = (value: unknown): value is string => typeof value === "string" && value !== "";
+
+function parseConfig(value: unknown): GatewayConfig {
+  const { key, google, claude, anthropicApiBase } = (value ?? {}) as Record<string, unknown>;
+  if (!text(key)) throw new Error("no key");
+  const config: { -readonly [K in keyof GatewayConfig]: GatewayConfig[K] } = { key };
+  if (google !== undefined) {
+    const { clientId, clientSecret, refreshToken, apiBase } = google as Record<string, unknown>;
+    if (!text(clientId) || !text(clientSecret) || !text(refreshToken)) throw new Error("bad google");
+    config.google = { clientId, clientSecret, refreshToken, ...(text(apiBase) && { apiBase }) };
+  }
+  if (claude !== undefined) {
+    const { kind, value: credential } = claude as Record<string, unknown>;
+    if ((kind !== "api-key" && kind !== "oauth-token") || !text(credential)) throw new Error("bad claude");
+    config.claude = { kind, value: credential };
+  }
+  if (text(anthropicApiBase)) config.anthropicApiBase = anthropicApiBase;
+  return config;
+}
+
+// The factory went away: so does the gateway, and the tokens with it.
+process.on("disconnect", () => process.exit(0));
+try {
+  const gateway = await startGateway(await readConfig(), { log: (line) => console.error(line) });
+  send({ type: "GatewayReady", port: gateway.port });
+} catch (error) {
+  send({ type: "GatewayFailed", reason: error instanceof Error ? error.message : "The credential gateway couldn't start." });
+  process.disconnect?.();
+  process.exitCode = 1;
+}

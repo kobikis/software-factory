@@ -29,6 +29,18 @@ export interface AssistantPort {
    * changed: Google refused its token, say. Only the word crosses.
    */
   onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void;
+  /**
+   * How many unread messages the owner has from a sender and/or matching some
+   * words, counted through the Assistant's own read-only connectors without
+   * waking its model: a schedule's free skip check. Only the number crosses.
+   */
+  countUnreadMail(query: AssistantMailQuery): Promise<number>;
+}
+
+/** Unread mail to count: from a sender (part of the address or name), matching some words, or both. */
+export interface AssistantMailQuery {
+  readonly from?: string;
+  readonly matching?: string;
 }
 
 /**

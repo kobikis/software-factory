@@ -74,6 +74,16 @@ export { assistantConnectorsSummary } from "./assistant-connectors.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
+export {
+  checkScheduleRule,
+  describeScheduleRule,
+  describeSkipCheck,
+  nextScheduledRun,
+  SCHEDULE_LIMITS,
+  SCHEDULE_RULE_KINDS,
+  scheduleWords,
+} from "./schedule-rules.ts";
+export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";
