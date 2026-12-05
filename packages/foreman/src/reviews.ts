@@ -2,7 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { evidenceMapForReviewers, type EvidenceMap } from "./evidence-map.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
 import { isLens, type Lens } from "./lenses.ts";
-import { withRun, type OrderView, type ReviewVerdict, type RunView, type TicketView } from "./orders.ts";
+import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { implementerPrompt, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
@@ -396,10 +396,9 @@ export function createReviews(deps: ReviewsDeps) {
       const latest = deps.order(order.id);
       const pending = current.reviewerRunIds.some((runId) => {
         const reviewer = latest.runs.find((candidate) => candidate.id === runId);
-        const status = reviewer?.status;
         // A Reviewer that failed to start its sandbox starts again (see `retryReviewer`), and so does one that
         // finished without a verdict because its verdict contradicted its findings (see `contradicted`).
-        return status === "Running" || status === "WaitingOnOwner" || status === "SandboxFailed" || (status === "Finished" && reviewer?.verdict === undefined);
+        return reviewer !== undefined && reviewerPending(reviewer);
       });
       if (!pending) await endRound(latest, ticketId, current);
     },

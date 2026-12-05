@@ -1,6 +1,6 @@
 import { INFRA_PATHS, pathMatchesAny } from "./roles.ts";
 import { section } from "./run-recipe.ts";
-import type { OrderView, RunView, TicketView } from "./orders.ts";
+import { reviewerState, type OrderView, type ReviewerState, type RunView, type TicketView } from "./orders.ts";
 import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
 
 /**
@@ -201,23 +201,18 @@ export interface LensVerdict {
   readonly verdict: "Not run yet" | "Reviewing" | "Starting again" | "Passed" | "Changes requested" | "Failed" | "Stopped";
 }
 
+const VERDICT_WORDS: Readonly<Record<ReviewerState, LensVerdict["verdict"]>> = {
+  reviewing: "Reviewing",
+  "starting again": "Starting again",
+  passed: "Passed",
+  "changes requested": "Changes requested",
+  failed: "Failed",
+  stopped: "Stopped",
+};
+
+/** A Lens's latest Run in words, from where the review round says it stands. */
 function verdictOf(run: RunView | undefined): LensVerdict["verdict"] {
-  switch (run?.status) {
-    case undefined:
-      return "Not run yet";
-    case "Running":
-    case "WaitingOnOwner":
-      return "Reviewing";
-    case "SandboxFailed":
-      return "Starting again";
-    case "Finished":
-      return run.verdict === "Passed" ? "Passed" : "Changes requested";
-    case "Failed":
-      return "Failed";
-    case "Interrupted":
-    case "Stopped":
-      return "Stopped";
-  }
+  return run === undefined ? "Not run yet" : VERDICT_WORDS[reviewerState(run)];
 }
 
 /** Each of the Ticket's Lenses, with why it runs and how its latest Run went. None before its first review. */

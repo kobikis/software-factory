@@ -432,6 +432,39 @@ export function latestAttempt(order: OrderView, ticketId: string): number {
   return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
 }
 
+/** Where a Reviewer Run (by Role or Lens) stands in its review round. */
+export type ReviewerState = "reviewing" | "starting again" | "passed" | "changes requested" | "failed" | "stopped";
+
+/**
+ * Where a Reviewer Run stands, for the review round (reviews.ts: it waits
+ * while any Reviewer is reviewing or starting again) and the Ticket card
+ * (lenses.ts). A Reviewer whose sandbox failed starts again; so does one that
+ * finished without a verdict, because its verdict contradicted its findings
+ * and it is being asked again.
+ */
+export function reviewerState(run: Pick<RunView, "status" | "verdict">): ReviewerState {
+  switch (run.status) {
+    case "Running":
+    case "WaitingOnOwner":
+      return "reviewing";
+    case "SandboxFailed":
+      return "starting again";
+    case "Finished":
+      return run.verdict === "Passed" ? "passed" : run.verdict === "ChangesRequested" ? "changes requested" : "starting again";
+    case "Failed":
+      return "failed";
+    case "Interrupted":
+    case "Stopped":
+      return "stopped";
+  }
+}
+
+/** Whether the review round still waits for this Reviewer. */
+export function reviewerPending(run: Pick<RunView, "status" | "verdict">): boolean {
+  const state = reviewerState(run);
+  return state === "reviewing" || state === "starting again";
+}
+
 /**
  * The Implementer passes of `run`'s attempt at its Ticket, oldest first: the
  * finished ones, and `run` itself whatever its status. What "this attempt's

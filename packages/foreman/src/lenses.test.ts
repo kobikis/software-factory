@@ -194,6 +194,8 @@ describe("a Ticket's Lenses, as its card shows them", () => {
 
   it.each<[RunView["status"], RunView["verdict"] | undefined, string]>([
     ["Finished", "ChangesRequested", "Changes requested"],
+    // Its verdict contradicted its findings, so it is asked again, as the review round counts it.
+    ["Finished", undefined, "Starting again"],
     ["Failed", undefined, "Failed"],
     ["SandboxFailed", undefined, "Starting again"],
     ["Stopped", undefined, "Stopped"],
