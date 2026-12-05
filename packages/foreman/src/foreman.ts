@@ -112,7 +112,7 @@ import { chooseTargetRepo, type TargetRepoChoice } from "./target-repos.ts";
 import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
-import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
+import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
 import { telegramRefusal } from "./telegram-scope.ts";
@@ -179,6 +179,14 @@ function specPrompt(order: OrderView): string {
   ].join("\n");
 }
 
+/** How a Ticketing Run gives its Tickets: Roles, risk and areas for each, as JSON. */
+const TICKET_FORMAT: readonly string[] = [
+  "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
+  `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. And name the areas it touches, any of: ${TICKET_AREAS.join(", ")}. They choose its security, privacy and doubt Lenses.`,
+  "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
+  '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "blockedBy": ["keys of earlier Tickets"]}.',
+];
+
 /** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
 function ticketingPrompt(order: OrderView, spec: SpecView): string {
   return [
@@ -188,9 +196,7 @@ function ticketingPrompt(order: OrderView, spec: SpecView): string {
     spec.body,
     "",
     "The owner has already approved this spec, so don't quiz them about the breakdown.",
-    "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
-    "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
-    '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
+    ...TICKET_FORMAT,
   ].join("\n");
 }
 
@@ -207,9 +213,7 @@ function feedbackTicketingPrompt(order: OrderView, comment: string): string {
     ...order.tickets.map((ticket) => `- #${ticket.id} ${ticket.title}`),
     "",
     "Cut only the new work the feedback asks for. Don't quiz the owner; they have said what they want.",
-    "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
-    "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
-    '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
+    ...TICKET_FORMAT,
   ].join("\n");
 }
 
@@ -1305,7 +1309,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         });
         ids.set(proposed.key, ticket.id);
         // Whether a Ticket is Ready is the tracker's Frontier's call, made when the Order is reconciled.
-        tickets.push({ id: ticket.id, title: proposed.title, roles: proposed.roles, blockedBy, state: "Blocked" });
+        tickets.push({
+          id: ticket.id,
+          title: proposed.title,
+          roles: proposed.roles,
+          risk: proposed.risk,
+          areas: proposed.areas,
+          blockedBy,
+          state: "Blocked",
+        });
       }
     } catch (error) {
       await post(order, { author: "Factory", text: `Couldn't publish the Tickets to the tracker: ${errorText(error)}` });

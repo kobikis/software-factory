@@ -5,6 +5,7 @@ import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
+import type { TicketArea, TicketRisk } from "./tickets.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -213,6 +214,10 @@ export interface TicketView {
   readonly title: string;
   /** The Ticket's Roles, e.g. "backend". */
   readonly roles: readonly string[];
+  /** How risky the PM rated it. None, e.g. a Ticket the factory cut itself: DEFAULT_TICKET_RISK. */
+  readonly risk?: TicketRisk;
+  /** The areas the PM expects it to touch. */
+  readonly areas?: readonly TicketArea[];
   /** Ids of the Tickets that block this one. */
   readonly blockedBy: readonly string[];
   readonly state: TicketProgress;
