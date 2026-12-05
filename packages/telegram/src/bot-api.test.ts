@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TelegramBot, telegramBotApi, TelegramUnreachable, type TelegramBotApi, type TelegramResult } from "./bot-api.ts";
 import { checkTelegramToken } from "./telegram-connection.ts";
 import { FAKE_TELEGRAM_TOKENS, FakeTelegram } from "./fakes.ts";
-import { startTelegramPolling } from "./polling.ts";
+import { CONFLICTS_BEFORE_WARNING, startTelegramPolling, TELEGRAM_TOKEN_IN_USE } from "./polling.ts";
 
 const PLANTED = "7123456789:AAplanted-telegram-bot-token_0123456789";
 
@@ -171,12 +171,31 @@ describe("long polling", () => {
 
     expect(waits).toEqual([2000, 3000, 8000, 16000]);
     expect(lines).toEqual([
-      "Telegram refused long polling (409): Conflict: terminated by other getUpdates request",
+      "Telegram refused long polling (409): Conflict: terminated by other getUpdates request. Another program is polling this bot with the same token, or an old factory was still running; if this repeats, revoke the token with @BotFather.",
       "Telegram refused long polling (429): Too Many Requests",
       "Telegram long polling failed: Couldn't reach Telegram: the network failed.",
       "Telegram long polling failed: Couldn't reach Telegram: the network failed.",
     ]);
     expect(lines.join("\n")).not.toContain(PLANTED);
+  });
+
+  it(`warns once after ${CONFLICTS_BEFORE_WARNING} refusals in a row because another program polls the bot, keeps polling, and says when it's over`, async () => {
+    const conflict = { ok: false, error_code: 409, description: "Conflict: terminated by other getUpdates request" } as const;
+    const { api, polls } = scripted([conflict, conflict, conflict, conflict, { ok: true, result: [] }, conflict]);
+    const warnings: (string | undefined)[] = [];
+    const polling = startTelegramPolling({
+      bot: new TelegramBot(api, PLANTED),
+      onUpdate: async () => undefined,
+      onConflict: (problem) => void warnings.push(problem),
+      log: () => undefined,
+      wait: async () => undefined,
+    });
+
+    await vi.waitFor(() => expect(polls.length).toBeGreaterThanOrEqual(7));
+    await polling.stop();
+
+    expect(CONFLICTS_BEFORE_WARNING).toBe(3);
+    expect(warnings).toEqual([TELEGRAM_TOKEN_IN_USE, undefined]);
   });
 
   it("stops, and says so, when Telegram refuses the token", async () => {

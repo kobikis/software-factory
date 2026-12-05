@@ -38,10 +38,14 @@ export interface TelegramBotOptions {
   pair(code: string, userId: string): Promise<boolean>;
   /** Telegram refused the token while polling: the bot has stopped. */
   onRefused?(problem: string): void;
+  /** Another program keeps polling with this bot's token (the problem to show), or it stopped (undefined). */
+  onConflict?(problem: string | undefined): void;
   /** One line per trouble, never a token, an address or what anyone wrote. */
   log?(line: string): void;
   /** How long one long poll waits, in seconds. */
   readonly pollSeconds?: number;
+  /** Waits between failed polls; tests pass their own. */
+  readonly pollWait?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** How long to wait before sending a message again when Telegram couldn't be reached; tests pass 0. */
   readonly retryDelayMs?: number;
 }
@@ -247,7 +251,9 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     onUpdate,
     log,
     ...(options.onRefused !== undefined && { onRefused: options.onRefused }),
+    ...(options.onConflict !== undefined && { onConflict: options.onConflict }),
     ...(options.pollSeconds !== undefined && { timeoutSeconds: options.pollSeconds }),
+    ...(options.pollWait !== undefined && { wait: options.pollWait }),
   });
 
   return {
