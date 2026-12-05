@@ -53,7 +53,7 @@ test("the Schedules form says what's wrong with a schedule the Foreman refuses",
 
   await form.getByLabel("Task").fill(`Too late ${randomUUID()}`);
   await form.getByLabel("Repeat").selectOption("once");
-  await form.getByLabel("Date").fill("2020-01-01");
+  await form.getByLabel("Date", { exact: true }).fill("2020-01-01");
   await form.getByRole("button", { name: "Add schedule" }).click();
 
   await expect(form.getByRole("alert")).toHaveText("That time has already passed.");
@@ -79,7 +79,7 @@ test("a schedule typed in the Assistant chat waits for approval in the Inbox, an
   await expect(item).toContainText(text);
   await expect(item).toContainText("It never runs until you approve");
   await item.getByRole("button", { name: "Approve" }).click();
-  await expect(item).toContainText("Approved");
+  await expect(item).not.toContainText(text);
 
   await openAssistant(page);
   await expect(scheduleRow(page, text)).toContainText("Next run");
