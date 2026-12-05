@@ -1,4 +1,55 @@
+import { join } from "node:path";
 import type { TaskCost } from "../protocol.ts";
+import type { Connectors } from "./connectors.ts";
+import type { RememberedTask } from "./memory.ts";
+import type { WebPage } from "./web-fetch.ts";
+
+/**
+ * What the model may look things up in for one Task: the owner's Gmail,
+ * Calendar and Drive (read-only), its own memory, and the public web. Each
+ * Task gets its own, so the access log knows which Task every lookup was for.
+ */
+export interface Lookups {
+  readonly connectors: Connectors;
+  /** The remembered Tasks that best match some words (memory.ts, `recall`). */
+  readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
+  /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */
+  readonly web?: ((url: string) => Promise<WebPage>) | undefined;
+  /**
+   * Tells the Task it read untrusted content (mail, the calendar, Drive or
+   * the web), so what it remembers of the Task is marked as coming from
+   * external content. Its connectors and `web` already say so when used; a
+   * runtime calls this for what doesn't go through them, such as web search.
+   */
+  readonly readExternal?: (() => void) | undefined;
+  /**
+   * Tells the Task a web search its runtime ran itself (Claude Code's
+   * WebSearch) is done: the query, and how many hits came back or that it
+   * failed. The access log records it like the other lookups.
+   */
+  readonly searchedWeb?: ((search: WebSearchDone) => void) | undefined;
+}
+
+/** A web search the runtime ran: its query, and how many hits came back, or that it failed. */
+export interface WebSearchDone {
+  readonly query: string;
+  readonly results: number;
+  readonly failed?: true;
+}
+
+/** Claude Code's config folder for the Assistant (its CLAUDE_CONFIG_DIR), in the Assistant's data folder. */
+export function claudeConfigDir(dataDir: string): string {
+  return join(dataDir, "claude");
+}
+
+/**
+ * Where Claude Code keeps session transcripts under that folder. The
+ * Assistant keeps none now (`persistSession: false`); Forget everything
+ * deletes any an earlier version left, since they hold what Tasks read.
+ */
+export function claudeTranscripts(dataDir: string): string {
+  return join(claudeConfigDir(dataDir), "projects");
+}
 
 /**
  * The model behind the Assistant. It does read-only research: it may look
@@ -7,9 +58,10 @@ import type { TaskCost } from "../protocol.ts";
  */
 export interface AssistantRuntime {
   /**
-   * Researches the owner's request and returns the answer for the owner.
-   * Reports the Task's Cost so far, in total, as it learns it. Throws with a
-   * reason the owner can read when the Task can't be done.
+   * Researches the owner's request and returns the answer for the owner,
+   * looking things up only through `lookups`. Reports the Task's Cost so far,
+   * in total, as it learns it. Throws with a reason the owner can read when
+   * the Task can't be done.
    */
-  research(text: string, reportCost: (cost: TaskCost) => void): Promise<string>;
+  research(text: string, reportCost: (cost: TaskCost) => void, lookups: Lookups): Promise<string>;
 }

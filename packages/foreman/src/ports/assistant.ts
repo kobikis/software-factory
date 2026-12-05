@@ -29,6 +29,101 @@ export interface AssistantPort {
    * changed: Google refused its token, say. Only the word crosses.
    */
   onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void;
+  /**
+   * How many unread messages the owner has from a sender and/or matching some
+   * words, counted through the Assistant's own read-only connectors without
+   * waking its model: a schedule's free skip check. Only the number crosses.
+   */
+  countUnreadMail(query: AssistantMailQuery): Promise<number>;
+  /**
+   * What the Assistant looked up (README "What the Assistant read"), newest
+   * first, as it keeps it in its own data folder: one entry per lookup, the
+   * shape only, never what the lookup read.
+   */
+  accessLog(): Promise<readonly AssistantAccessEntry[]>;
+  /** Deletes the Assistant's whole access log, and resolves with how many entries went. */
+  clearAccessLog(): Promise<number>;
+  /**
+   * A page of what the Assistant remembers, newest first, as the owner views
+   * it: only the entries asked for cross, and the factory keeps none of them.
+   */
+  listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage>;
+  /** Forgets one entry or everything, or pauses or resumes new memories; says how many entries were forgotten and whether memory is paused now. */
+  changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome>;
+}
+
+/** Which memory entries the owner is viewing: the newest `limit`, holding every word of `search` if given. */
+export interface AssistantMemoryQuery {
+  readonly search?: string;
+  /** 1 to 100 (ASSISTANT_MEMORY_PAGE_LIMIT): a page, never the whole memory. */
+  readonly limit: number;
+}
+
+/**
+ * One thing the Assistant remembers: a Task (the owner's request and the
+ * answer, or why it failed), or a digest it wrote. `external` says it was
+ * made while reading untrusted content (mail, the calendar, Drive, the web).
+ * The owner's eyes only: the factory shows it and keeps none of it.
+ */
+export interface AssistantMemoryEntry {
+  /** `task:<taskId>` or `digest:<heartbeatId>`: what a forget names. */
+  readonly id: string;
+  readonly kind: "task" | "digest";
+  /** The Assistant Task it came from. */
+  readonly taskId?: string;
+  /** ISO-8601. */
+  readonly at: string;
+  /** The owner's request, for a Task. */
+  readonly request?: string;
+  /** The answer, the failure's reason, or the digest. */
+  readonly content: string;
+  readonly failed?: true;
+  readonly external: boolean;
+}
+
+export interface AssistantMemoryPage {
+  readonly entries: readonly AssistantMemoryEntry[];
+  /** How many entries match in all. */
+  readonly total: number;
+  /** Whether the owner paused new memories. */
+  readonly paused: boolean;
+}
+
+export type AssistantMemoryChange = { readonly forget: string } | { readonly forgetEverything: true } | { readonly paused: boolean };
+
+export interface AssistantMemoryChangeOutcome {
+  readonly forgotten: number;
+  readonly paused: boolean;
+}
+
+/** Unread mail to count: from a sender (part of the address or name), matching some words, or both. */
+export interface AssistantMailQuery {
+  readonly from?: string;
+  readonly matching?: string;
+}
+
+/** The lookups the Assistant's access log records. */
+export type AssistantLookupTool = "gmail_search" | "calendar_events" | "drive_search" | "drive_read" | "web_fetch" | "web_search" | "memory_recall";
+
+/** What a lookup was for: one of the owner's Tasks, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
+export type AssistantLookupSource = "task" | "heartbeat" | "digest" | "schedule";
+
+/**
+ * One lookup the Assistant made: when, what for, which tool, the query or
+ * URL as given and how many results came back. Never a message body, a
+ * subject, a file's contents or a page's text.
+ */
+export interface AssistantAccessEntry {
+  /** ISO-8601. */
+  readonly at: string;
+  readonly source: AssistantLookupSource;
+  /** The Task's id, the heartbeat's, or the skip check's. */
+  readonly sourceId: string;
+  readonly tool: AssistantLookupTool;
+  readonly query: string;
+  readonly results: number;
+  /** Why it found nothing: its connector isn't connected, or the lookup failed. Missing when it worked. */
+  readonly outcome?: "not-connected" | "failed";
 }
 
 /**

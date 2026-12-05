@@ -1,9 +1,15 @@
 import {
+  type AssistantMemoryPage,
+  MEMORY_EXTERNAL_LABEL,
+  memoryEntrySource,
+  memoryEntryTitle,
+  memoryPageSummary,
   type AssistantNotice,
   type AssistantApprovalView,
   type AssistantTaskView,
   choiceText,
   createRepoText,
+  unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
@@ -36,6 +42,13 @@ import {
   type Settings,
   connectionSummary,
   type ConnectionView,
+  latestAssistantActivity,
+  type AssistantAccessEntry,
+  scheduleLastResult,
+  scheduleNextRun,
+  scheduleWhen,
+  type ScheduleView,
+  type ScheduleChange,
 } from "@software-factory/foreman";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
 
@@ -90,8 +103,65 @@ export function renderAbandonRefusal(error: string): string {
 
 export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
 
+/** What the thread hears when `assistant memory` or `assistant activity` is asked in a channel: the answer itself goes to the owner's DM. */
+export const ANSWERED_BY_DM = "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only.";
+
+/** What the bot says to whoever claimed the factory from Slack with the Slack card's code. */
+export const OWNERSHIP_CLAIMED = "You're now this factory's owner.";
+
+/**
+ * What the bot says to every claim that didn't work: a wrong, expired or used
+ * code, a claim outside a DM, or none in progress. The same words each time,
+ * so they say nothing about the claim.
+ */
+export const OWNERSHIP_CLAIM_REFUSED =
+  "That claim didn't work. To claim this factory, start a claim on the Slack card under Settings → Connections, then DM me the one-time code it shows.";
+
+/**
+ * What the Slack Surface says to someone other than the owner, by what they
+ * tried: neutral, naming no one and showing nothing of the owner's.
+ */
+export const OWNER_ONLY_REPLIES = {
+  assistant: "Only this factory's owner can ask the Assistant.",
+  change: "Only this factory's owner can change the factory from Slack.",
+  read: "Only this factory's owner can ask that here. The factory channel shows it to anyone in it.",
+} as const;
+
+/** Why Slack refuses everything that would change something while no owner is set, and where to set one. */
+export function renderNoOwner(uiUrl?: string): string {
+  const hint =
+    "Slack can't ask the Assistant or change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card under Settings → Connections, or SLACK_OWNER_USER_ID in the env file.";
+  return uiUrl === undefined ? hint : `${hint}\n<${uiUrl.replace(/\/$/, "")}/settings/connections|Open Connections>`;
+}
+
 export function renderAssistantRefusal(error: string): string {
   return `Couldn't ask the Assistant: ${escapeMrkdwn(error)}\nMention me with \`ask\` and what you want to know.`;
+}
+
+/** How much of each memory `assistant memory` shows. */
+const MEMORY_PREVIEW_CHARS = 200;
+
+/**
+ * `assistant memory`: the newest things the Assistant remembers, each with
+ * the Task it came from and the "from external content" mark, and where to
+ * forget them.
+ */
+export function renderAssistantMemory(page: AssistantMemoryPage, tasks: readonly AssistantTaskView[], uiUrl?: string): string {
+  const where = uiUrl === undefined ? "the Assistant page's Memory tab" : `<${uiUrl.replace(/\/$/, "")}/assistant?tab=memory|the Assistant page's Memory tab>`;
+  const lines = page.entries.flatMap((entry) => {
+    const content = entry.content.replace(/\s+/g, " ").trim();
+    const preview = content.length > MEMORY_PREVIEW_CHARS ? `${content.slice(0, MEMORY_PREVIEW_CHARS - 1)}…` : content;
+    return [
+      `• *${entry.at.slice(0, 10)}* _${escapeMrkdwn(memoryEntryTitle(entry))}_${entry.external ? ` · ${MEMORY_EXTERNAL_LABEL}` : ""}`,
+      `      ${entry.failed ? "Failed: " : ""}${escapeMrkdwn(preview)}`,
+      `      ${escapeMrkdwn(memoryEntrySource(entry, tasks))}`,
+    ];
+  });
+  return ["*What the Assistant remembers*", memoryPageSummary(page), ...lines, `_Forget on ${where}._`].join("\n");
+}
+
+export function renderAssistantMemoryRefusal(error: string): string {
+  return `Couldn't read the Assistant's memory: ${escapeMrkdwn(error)}`;
 }
 
 /** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
@@ -105,6 +175,68 @@ export function renderAssistantTaskEnded(task: AssistantTaskView): string {
 export function renderAssistantNotice(notice: AssistantNotice): string {
   const text = escapeMrkdwn(notice.text);
   return notice.kind === "Digest" ? `*Assistant digest*\n${text}` : `:rotating_light: *Assistant:* ${text}`;
+}
+
+/**
+ * `assistant activity`: the latest lookups the Assistant made, newest first,
+ * each with what it was for, in the same words as the UI's Activity tab
+ * (ADR-0005), and a link to all of it there. Never what a lookup read.
+ */
+export function renderAssistantActivity(entries: readonly AssistantAccessEntry[], tasks: readonly AssistantTaskView[], uiUrl?: string): string {
+  // "What the Assistant read, in the factory UI", linked when the UI's address is known.
+  const link = (label: string) =>
+    uiUrl === undefined ? `${label} on the Assistant page's Activity tab in the factory UI` : `<${uiUrl.replace(/\/$/, "")}/assistant?tab=activity|${label}, in the factory UI>`;
+  if (entries.length === 0) return `The Assistant hasn't looked anything up in the last 30 days.\n${link("What the Assistant read")}`;
+  const latest = latestAssistantActivity(entries, tasks);
+  return [
+    `*What the Assistant read*, latest ${latest.length} of ${entries.length}:`,
+    ...latest.map(
+      ({ entry, title, line }) =>
+        `• <!date^${Math.floor(Date.parse(entry.at) / 1000)}^{date_short_pretty} {time}|${entry.at}> · ${escapeMrkdwn(title)} · ${escapeMrkdwn(line)}`,
+    ),
+    link("All of it, by Task"),
+  ].join("\n");
+}
+
+export function renderAssistantActivityRefusal(error: string): string {
+  return `Couldn't read what the Assistant read: ${escapeMrkdwn(error)}`;
+}
+
+/** A schedule's run starting, in the thread or DM it was made in. */
+export function renderScheduledTaskStarted(task: AssistantTaskView, schedule: ScheduleView | undefined): string {
+  const started = `Running ${schedule ? `schedule #${schedule.number}` : "a schedule"}: ${escapeMrkdwn(task.text)}`;
+  return task.late ? `${started}\n_Late: it was missed while the factory was off._` : started;
+}
+
+/** Every schedule, with its next run and last result, and how to change one. */
+export function renderSchedules(schedules: readonly ScheduleView[], tasks: readonly AssistantTaskView[]): string {
+  if (schedules.length === 0) {
+    return "No schedules yet. Mention me with `schedule every monday 8:00 …` or `schedule tomorrow at 9 …` to make one; it waits for your approval in the Inbox.";
+  }
+  const first = schedules[0]!.number;
+  return [
+    "*Schedules*",
+    ...schedules.flatMap((schedule) => [
+      `*#${schedule.number}* ${escapeMrkdwn(scheduleWhen(schedule))}: ${escapeMrkdwn(schedule.text)}`,
+      `      ${escapeMrkdwn(scheduleNextRun(schedule))} · ${escapeMrkdwn(scheduleLastResult(schedule, tasks))}`,
+    ]),
+    `_\`schedule pause ${first}\`, \`schedule resume ${first}\` or \`schedule delete ${first}\` changes one._`,
+  ].join("\n");
+}
+
+const SCHEDULE_CHANGED: Readonly<Record<ScheduleChange, string>> = { pause: "Paused", resume: "Resumed", delete: "Deleted" };
+
+/** A schedule the owner paused, resumed or deleted from Slack. */
+export function renderScheduleChanged(change: ScheduleChange, schedule: ScheduleView): string {
+  return `${SCHEDULE_CHANGED[change]} schedule #${schedule.number}: ${escapeMrkdwn(schedule.text)}`;
+}
+
+export function renderScheduleChangeRefusal(name: string, error: string): string {
+  return `Couldn't change schedule #${escapeMrkdwn(name)}: ${escapeMrkdwn(error)}`;
+}
+
+export function renderScheduleRefusal(error: string): string {
+  return `Couldn't schedule that: ${escapeMrkdwn(error)}`;
 }
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";
@@ -231,6 +363,9 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderSuggestion":
     case "CreateRepo":
     case "DeliveryRefused":
+    case "SandboxGatewayDown":
+    case "Schedule":
+    case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -321,11 +456,24 @@ function inboxDetail(item: InboxItem): string {
     }
     case "CreateRepo":
       return mrkdwnOf(createRepoText(item.targetRepo));
+    case "Schedule":
+      return truncate(
+        [
+          `*Task:* ${escapeMrkdwn(item.text)}`,
+          `*When:* ${escapeMrkdwn(scheduleWhen(item))}`,
+          `_Asked for in ${ORIGIN_NAMES[item.from]}. It never runs until you approve; nothing the Assistant reads can make a schedule._`,
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
+    case "UnknownSender":
+      return mrkdwnOf(unknownSenderText(item));
     case "DeliveryRefused":
       return truncate(
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
         SECTION_LIMIT,
       );
+    case "SandboxGatewayDown":
+      return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
   }
 }
 

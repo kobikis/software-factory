@@ -5,7 +5,7 @@ import { isOpenOrder, newRunsStatus, orderOrigin, orderPhaseSteps, tokenCount, u
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SECTION_TAB_TRIGGER, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { showToast } from "@/lib/show-toast";
 import { cn } from "@/lib/utils";
@@ -74,7 +74,7 @@ function OrderPage({ order }: { order: OrderView }) {
               <TabsTrigger
                 key={id}
                 value={id}
-                className="h-9 flex-none rounded-none border-0 border-b-2 border-transparent px-3 text-sm text-muted-foreground after:hidden data-[state=active]:border-primary data-[state=active]:text-foreground"
+                className={SECTION_TAB_TRIGGER}
               >
                 {label}
                 {counts[id] !== undefined && counts[id] > 0 && <span className="font-normal text-muted-foreground"> {counts[id]}</span>}

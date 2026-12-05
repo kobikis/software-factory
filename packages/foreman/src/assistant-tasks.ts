@@ -29,6 +29,19 @@ export interface AssistantTaskView {
   readonly cost?: Cost;
   /** What the Task proposed for the owner's approval, oldest first, once it proposed anything. */
   readonly approvals?: readonly AssistantApprovalView[];
+  /** Set when a schedule started the Task: which one. */
+  readonly scheduleId?: string;
+  /** Set when the schedule's run was missed while the factory was off, so it ran at start. */
+  readonly late?: true;
+}
+
+/** A schedule's run: its text, asked on the Surface and in the thread the schedule was made in. */
+export interface ScheduledTaskRequest {
+  readonly text: string;
+  readonly from: Surface;
+  readonly slackThread?: SlackThread;
+  readonly scheduleId: string;
+  readonly late: boolean;
 }
 
 /** What Assistant Tasks need from the Foreman that hosts them. */
@@ -94,9 +107,21 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     }
   }
 
+  /** Hands the Assistant a checked Task and tells every Surface. Returns the Task's id. */
+  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "scheduleId" | "late">): Promise<string> {
+    const task = save({ id: randomUUID(), ...fields, status: "Working", startedAt: host.now() });
+    await host.emit({ type: "AssistantTaskStarted", at: task.startedAt, task });
+    try {
+      await host.assistant.startTask({ taskId: task.id, text: task.text }, (report) => host.serially(() => onReport(report)));
+    } catch (error) {
+      await end(task, { status: "Failed", failure: `Couldn't reach the Assistant: ${errorText(error)}` });
+    }
+    return task.id;
+  }
+
   return {
     async start(command: StartAssistantTask): Promise<CommandResult<StartAssistantTask>> {
-      if (command.from !== "ui" && command.from !== "slack") {
+      if (command.from !== "ui" && command.from !== "slack" && command.from !== "telegram") {
         return { ok: false, error: "An Assistant Task must say which Surface it came from." };
       }
       const text = typeof command.text === "string" ? command.text.trim() : "";
@@ -104,23 +129,28 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       if (command.slackThread !== undefined && !isSlackThread(command.slackThread)) {
         return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
       }
-      const task = save({
-        id: randomUUID(),
+      const taskId = await begin({
         text,
         from: command.from,
         ...(command.slackThread && {
           slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
         }),
-        status: "Working",
-        startedAt: host.now(),
       });
-      await host.emit({ type: "AssistantTaskStarted", at: task.startedAt, task });
-      try {
-        await host.assistant.startTask({ taskId: task.id, text }, (report) => host.serially(() => onReport(report)));
-      } catch (error) {
-        await end(task, { status: "Failed", failure: `Couldn't reach the Assistant: ${errorText(error)}` });
-      }
-      return { ok: true, taskId: task.id };
+      return { ok: true, taskId };
+    },
+    /**
+     * A schedule's run: an ordinary Task, through the same path and budget,
+     * answered where the schedule was made. Its text is the owner's, as they
+     * scheduled it; it is never read as a command.
+     */
+    startScheduled(request: ScheduledTaskRequest): Promise<string> {
+      return begin({
+        text: request.text,
+        from: request.from,
+        ...(request.slackThread && { slackThread: request.slackThread }),
+        scheduleId: request.scheduleId,
+        ...(request.late && { late: true as const }),
+      });
     },
     /** Every Assistant Task, oldest first. */
     tasks(): readonly AssistantTaskView[] {

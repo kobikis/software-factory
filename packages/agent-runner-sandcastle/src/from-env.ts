@@ -6,6 +6,9 @@ import { promisify } from "node:util";
 import { isLocalRepo, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
+import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry } from "./sandbox-gateway.ts";
+import { hostAgentUser, sandboxLimitsFromEnv, type AgentUser } from "./sandbox-hardening.ts";
+import { lockedSandboxNetwork, type LockedSandboxNetwork } from "./sandbox-network.ts";
 import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
 
 const TARGET_REPO = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
@@ -90,6 +93,75 @@ export function sandcastleConfigFromEnv(
   };
 }
 
+/** How sandboxes reach the network (README "Sandbox network"): through the sandbox gateway, to the allowlist only, or open as before. */
+export type SandboxEgress = { readonly mode: "locked"; readonly allow: readonly string[] } | { readonly mode: "open" };
+
+/**
+ * FACTORY_SANDBOX_EGRESS (`locked`, the default, or `open`) and
+ * FACTORY_SANDBOX_EGRESS_ALLOW (host names or `*.` wildcards, separated by
+ * commas or spaces; replaces DEFAULT_EGRESS_ALLOW). A value that isn't one
+ * throws, so the real runner never starts with a network it doesn't mean.
+ */
+export function sandboxEgressFromEnv(env: Readonly<Record<string, string | undefined>>): SandboxEgress {
+  const mode = env.FACTORY_SANDBOX_EGRESS?.trim() || "locked";
+  if (mode === "open") return { mode: "open" };
+  if (mode !== "locked") throw new Error(`FACTORY_SANDBOX_EGRESS=${JSON.stringify(env.FACTORY_SANDBOX_EGRESS)} is not locked or open`);
+  const list = env.FACTORY_SANDBOX_EGRESS_ALLOW?.trim();
+  if (list === undefined || list === "") return { mode: "locked", allow: DEFAULT_EGRESS_ALLOW };
+  const allow = list
+    .split(/[\s,]+/)
+    .filter((entry) => entry !== "")
+    .map((entry) => entry.toLowerCase());
+  const bad = allow.find((entry) => !isAllowlistEntry(entry));
+  if (bad !== undefined) {
+    throw new Error(`FACTORY_SANDBOX_EGRESS_ALLOW has ${JSON.stringify(bad)}, which is not a host name (example.com) or a wildcard (*.example.com)`);
+  }
+  return { mode: "locked", allow };
+}
+
+/** What the real runner's sandboxes get from the env file's network settings. */
+export interface SandboxNetworkSettings {
+  /** The locked network, or undefined when open. */
+  readonly network: LockedSandboxNetwork | undefined;
+  /** Secret env for every agent process: when open, the OAuth token; when locked, nothing (the gateway holds it). */
+  readonly agentEnv: Readonly<Record<string, string>>;
+  /** Where agents reach the Brain's MCP server. */
+  readonly brainMcpUrl: string;
+  /** Where the gateway forwards Brain MCP requests when locked: the factory as this machine reaches it. */
+  readonly brainMcpUpstream: string;
+}
+
+/**
+ * The sandbox network from the env file. Locked (the default), the factory's
+ * Claude token (CLAUDE_CODE_OAUTH_TOKEN) and GitHub token (GH_TOKEN, else
+ * GITHUB_TOKEN) go to the gateway alone, and no agent gets them. Open, the
+ * agent gets the OAuth token as before, and a warning is logged.
+ */
+export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | undefined>>, user: AgentUser = hostAgentUser()): SandboxNetworkSettings {
+  const egress = sandboxEgressFromEnv(env);
+  const config = sandcastleConfigFromEnv(env);
+  const brainMcpUpstream = env.FACTORY_BRAIN_MCP_URL || `http://127.0.0.1:${env.FACTORY_PORT || "3000"}/api/mcp`;
+  if (egress.mode === "open") {
+    console.warn(
+      "FACTORY_SANDBOX_EGRESS=open: agent sandboxes can reach any host and hold the factory's Claude token. Remove it to lock them to the gateway (README \"Sandbox network\").",
+    );
+    return { network: undefined, agentEnv: config.agentEnv ?? {}, brainMcpUrl: config.brainMcpUrl, brainMcpUpstream };
+  }
+  const github = env.GH_TOKEN || env.GITHUB_TOKEN;
+  const network = lockedSandboxNetwork({
+    allow: egress.allow,
+    credentials: {
+      ...(env.CLAUDE_CODE_OAUTH_TOKEN && { anthropic: env.CLAUDE_CODE_OAUTH_TOKEN }),
+      ...(github && { github }),
+    },
+    brainMcpUrl: brainMcpUpstream,
+    // The relay needs Node, which the sandbox image has; without one set, the image the sandbox image is built from.
+    relayImage: config.imageName ?? "node:22-bookworm",
+    agentUser: user,
+  });
+  return { network, agentEnv: {}, brainMcpUrl: network.brainMcpUrl, brainMcpUpstream };
+}
+
 /** Verifier Runs' evidence folders under FACTORY_EVIDENCE_DIR, which the real runner mounts into their sandboxes. */
 export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): DirectoryEvidenceStore {
   return new DirectoryEvidenceStore({ root: sandcastleConfigFromEnv(env).evidenceDir });
@@ -109,6 +181,9 @@ export function sandcastleAgentRunnerFromEnv(
   localRepoClones?: LocalRepoClones,
 ): SandcastleAgentRunner {
   const config = sandcastleConfigFromEnv(env);
+  // Read only for the real runner, so a bad value stops it from starting but nothing else.
+  const limits = sandboxLimitsFromEnv(env);
+  const { network, agentEnv, brainMcpUrl } = sandboxNetworkFromEnv(env);
   return new SandcastleAgentRunner({
     models: config.models,
     evidenceFolder: (runId) => evidence.folderFor(runId),
@@ -116,8 +191,10 @@ export function sandcastleAgentRunnerFromEnv(
     sandbox: sandcastleSandbox({
       repoDir: localClones(config.reposDir, realHost, localRepoClones),
       ...(config.imageName !== undefined && { imageName: config.imageName }),
-      ...(config.agentEnv !== undefined && { agentEnv: config.agentEnv }),
-      brainMcpUrl: config.brainMcpUrl,
+      ...(Object.keys(agentEnv).length > 0 && { agentEnv }),
+      ...(network !== undefined && { network }),
+      brainMcpUrl,
+      limits,
       ...(brainMcpToken !== undefined && { brainMcpToken }),
     }),
   });

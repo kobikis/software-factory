@@ -37,17 +37,26 @@ test("the owner gives the Assistant a Task in the UI chat and reads its answer a
   await expect(page.getByRole("table", { name: "Cost totals" }).getByTestId("cost-today-assistant")).not.toHaveText("$0.00");
 });
 
-test("⌘↵ in the Assistant's box asks, and digests and urgent news sit beside the chat", async ({ page }) => {
+test("as in Slack, ↵ in the Assistant's box asks and ⇧↵ or Ctrl+↵ starts a new line; digests and urgent news sit beside the chat", async ({ page }) => {
   const request = `Compare SQLite backup tools ${randomUUID()}`;
   await page.goto("/assistant");
   await expect(page.getByTestId("assistant-status")).toHaveText("Live");
   await expect(page.getByRole("region", { name: "Digest and urgent news" })).toBeVisible();
 
-  await page.getByLabel("Ask the Assistant").fill(request);
-  await page.getByLabel("Ask the Assistant").press("ControlOrMeta+Enter");
+  const box = page.getByLabel("Ask the Assistant");
+  await box.fill(request);
+  await box.press("Shift+Enter");
+  await box.pressSequentially("first");
+  await box.press("Control+Enter");
+  await box.pressSequentially("second");
+  await expect(box).toHaveValue(`${request}\nfirst\nsecond`);
+  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request })).toHaveCount(0);
+
+  await box.press("Enter");
   const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
-  await expect(task).toContainText(`Canned research on "${request}"`);
-  await expect(page.getByLabel("Ask the Assistant")).toHaveValue("");
+  await expect(task).toContainText(`Canned research on "${request}`);
+  await expect(box).toHaveValue("");
+  await expect(page.getByText("new line")).toBeVisible();
 });
 
 test("an Assistant Task asked in Slack is answered in its thread and shows in the UI chat", async ({ page, request: api }) => {

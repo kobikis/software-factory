@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/factory/index.ts"
+    ".": "./src/factory/index.ts",
+    "./fake-ollama": "./src/fake-ollama.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

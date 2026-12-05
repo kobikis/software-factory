@@ -10,6 +10,7 @@ import {
 } from "@software-factory/foreman";
 import { checkSlackTokens, listSlackChannels, slackChannelName, type SlackChannel, type SlackWebCalls } from "@software-factory/slack";
 import { recordConnection, serialQueue } from "./connection-changes";
+import type { SlackOwnerDetails } from "./connections";
 
 /** What the Slack Surface runs with. They are secrets, but the channel id. */
 export interface SlackValues {
@@ -35,6 +36,8 @@ export interface SlackConnectorOptions {
   fromEnv(): boolean;
   /** Told the values whatever runs on them should now use, or undefined once disconnected. */
   onValues?(values: SlackValues | undefined): void;
+  /** Slack's owner, for the card: kept apart from the tokens, so it stays through connecting and disconnecting. */
+  ownerDetails?(): SlackOwnerDetails;
 }
 
 /** What checking a pair of tokens found: who they are, and the channels the bot is in, or why not. */
@@ -86,7 +89,9 @@ export function createSlackConnector(options: SlackConnectorOptions) {
     reason: ConnectionChangeReason,
     state: { state: ConnectionState; details?: SlackConnectionDetails; problem?: string },
   ): Promise<void> {
-    await recordConnection(foreman, { name: "slack", ...state }, reason);
+    const owner = options.ownerDetails?.() ?? {};
+    const details = { ...state.details, ...owner };
+    await recordConnection(foreman, { name: "slack", ...state, ...(Object.keys(details).length > 0 && { details }) }, reason);
   }
 
   async function stopSurface(): Promise<void> {

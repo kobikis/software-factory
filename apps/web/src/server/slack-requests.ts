@@ -1,4 +1,4 @@
-import { jsonBody, reply } from "./json-request";
+import { jsonBody, reply, stillStarting } from "./json-request";
 import { SLACK_SET_IN_ENV, type SlackConnector } from "./slack-connector";
 import { getSlackConnector } from "./slack";
 
@@ -32,7 +32,7 @@ export function slackConnectorOrResponse(): { connector: SlackConnector } | { re
   if (connector !== undefined) return { connector };
   // FACTORY_FAKE_SLACK=1 attaches the fake Slack from the env, with no connector; otherwise the server is still starting.
   if (process.env.FACTORY_FAKE_SLACK === "1") return { response: Response.json({ ok: false, error: SLACK_SET_IN_ENV }, { status: 409 }) };
-  return { response: Response.json({ ok: false, error: "The factory is still starting. Try again in a moment." }, { status: 503 }) };
+  return { response: stillStarting() };
 }
 
 /** An answer as a Response: 409 when the env file sets Slack, 422 for any other refusal. */

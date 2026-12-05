@@ -122,16 +122,27 @@ async function digestFor(connectors: Connectors, memory: AssistantMemory, at: Da
  */
 export async function heartbeat(
   message: HeartbeatMessage,
-  { connectors, memory }: { connectors: Connectors; memory: AssistantMemory },
+  {
+    connectors,
+    digestConnectors = connectors,
+    memory,
+  }: {
+    connectors: Connectors;
+    /** What the digest reads through, when not the same (so the access log can tell the digest's lookups apart). */
+    digestConnectors?: Connectors;
+    memory: AssistantMemory;
+  },
 ): Promise<HeartbeatOutcome> {
   const at = new Date(message.at);
   const alerted = new Set((await memory.heartbeats()).flatMap((past) => past.alerted));
   const news = (await urgentNews(connectors, at, message.timeZone)).filter(({ key }) => !alerted.has(key));
-  const digest = message.digest ? await digestFor(connectors, memory, at, message.timeZone) : undefined;
+  const digest = message.digest ? await digestFor(digestConnectors, memory, at, message.timeZone) : undefined;
+  // While the owner has paused memory, the digest isn't kept; only what it alerted about, so it tells each thing once.
+  const keepDigest = digest !== undefined && !(await memory.paused());
   await memory.rememberHeartbeat({
     heartbeatId: message.heartbeatId,
     at: message.at,
-    ...(digest !== undefined && { digest }),
+    ...(keepDigest && { digest }),
     alerted: news.map(({ key }) => key),
   });
   return { ...(digest !== undefined && { digest }), urgent: news.map(({ text }) => text) };

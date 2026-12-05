@@ -1,0 +1,415 @@
+/**
+ * The Assistant gateway (ADR-0004, amendment): a small HTTP
+ * server on loopback that holds the Assistant's Google refresh token and its
+ * Claude token, so the Assistant's own process, which reads untrusted mail,
+ * documents and pages, never does. The Assistant carries only the gateway's
+ * key; the gateway swaps it for the real credential, and forwards only:
+ * - GETs that read Gmail, Calendar and Drive, with an access token it
+ *   refreshes itself (and checks carries only the read-only scopes);
+ * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL;
+ * - on a local model, Ollama's chat, model details and model list, on this
+ *   machine's loopback only, and never for one of Ollama's cloud models
+ *   (by its name, or a `remote_host` in Ollama's details of it).
+ * Everything else is refused: writes, other Google APIs, other hosts and
+ * paths, and callers without the key. It never follows a redirect, so a
+ * credential can't be carried to another host.
+ */
+import { timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Socket } from "node:net";
+import { Readable } from "node:stream";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
+import {
+  GATEWAY_ANTHROPIC_PATH,
+  GATEWAY_GOOGLE_PATH,
+  GATEWAY_OLLAMA_PATH,
+  GATEWAY_REFUSAL_HEADER,
+  type GatewayConfig,
+  type GatewayRefusal,
+} from "../gateway-protocol.ts";
+import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
+import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
+
+/** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
+interface Upstreams {
+  readonly googleToken: string;
+  /** The base for a Google read path (`/gmail/v1/…`, `/calendar/v3/…`, `/drive/v3/…`). */
+  readonly googleApi: (path: string) => string;
+  readonly anthropic: string;
+  /** Ollama on this machine's loopback, when the Assistant runs on a local model. */
+  readonly ollama?: string;
+}
+
+const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
+const GMAIL = "https://gmail.googleapis.com";
+const GOOGLE_APIS = "https://www.googleapis.com";
+const ANTHROPIC = "https://api.anthropic.com";
+
+/** Google read APIs the gateway forwards, by path prefix: the owner's own mailbox, primary calendar and Drive files. */
+const GOOGLE_READS = ["/gmail/v1/users/me/", "/calendar/v3/calendars/primary/", "/drive/v3/files/"];
+/** Drive's file search is the bare `files` path. */
+const DRIVE_SEARCH = "/drive/v3/files";
+/** Anthropic API paths the gateway forwards: the versioned API, nothing of the console or the OAuth endpoints. */
+const ANTHROPIC_API = "/v1/";
+/**
+ * Ollama's API calls the gateway forwards: a chat turn, a model's details
+ * (whether it can use tools) and the model list. Nothing that pulls,
+ * pushes, copies or deletes a model, or reaches ollama.com.
+ */
+const OLLAMA_CALLS = ["POST /api/chat", "POST /api/show", "GET /api/tags"];
+/** The largest request body the gateway forwards to Ollama. */
+const MAX_OLLAMA_BODY_BYTES = 8 * 1024 * 1024;
+
+/** Request headers that never cross to Anthropic: hop-by-hop ones, the caller's own credentials and cookies. Twin: HOP_BY_HOP and CREDENTIAL_HEADERS in agent-runner-sandcastle's sandbox-gateway.ts (this process may import no package). */
+const DROPPED_REQUEST_HEADERS = new Set([
+  "host",
+  "connection",
+  "keep-alive",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-length",
+  "accept-encoding",
+  "authorization",
+  "x-api-key",
+  "cookie",
+]);
+/** Response headers that don't pass back: hop-by-hop ones, and encodings fetch already undid. */
+const DROPPED_RESPONSE_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding", "content-encoding", "content-length", "set-cookie"]);
+
+/** The largest request body the gateway forwards to Anthropic. */
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+/** How long before Google's expiry the gateway refreshes an access token. */
+const EARLY_REFRESH_MS = 60_000;
+
+/** A test-only fake's base: plain http on this machine's loopback, so a real token can't be sent anywhere but Google or Anthropic. */
+function loopbackBase(base: string, what: string): string {
+  const url = loopbackHttpUrl(base);
+  if (url === undefined) {
+    throw new Error(`The Assistant gateway sends ${what} only to its real host, or to a test-only fake on this machine (http on 127.0.0.1, localhost or [::1]).`);
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+function upstreams(config: GatewayConfig): Upstreams {
+  const googleBase = config.google?.apiBase === undefined ? undefined : loopbackBase(config.google.apiBase, "Google requests");
+  const anthropicBase = config.anthropicApiBase === undefined ? undefined : loopbackBase(config.anthropicApiBase, "Anthropic requests");
+  return {
+    googleToken: googleBase === undefined ? GOOGLE_TOKEN : `${googleBase}/token`,
+    googleApi: (path) => (googleBase !== undefined ? `${googleBase}${path}` : `${path.startsWith("/gmail/") ? GMAIL : GOOGLE_APIS}${path}`),
+    anthropic: anthropicBase ?? ANTHROPIC,
+    // On loopback only, always: there is no "real host" for a local model.
+    ...(config.ollamaBase !== undefined && { ollama: ollamaBase(config.ollamaBase) }),
+  };
+}
+
+export interface GatewayOptions {
+  /** One line per refusal: method, path (never the query) and why. Never a credential. */
+  readonly log?: (line: string) => void;
+  readonly now?: () => number;
+}
+
+export interface RunningGateway {
+  /** The loopback port it listens on. */
+  readonly port: number;
+  close(): Promise<void>;
+}
+
+class Refusal extends Error {
+  readonly status: number;
+  readonly refusal: GatewayRefusal;
+  constructor(status: number, refusal: GatewayRefusal, message: string) {
+    super(message);
+    this.status = status;
+    this.refusal = refusal;
+  }
+}
+
+/** The caller's key, from `authorization: Bearer …` or `x-api-key`, compared in constant time. Twin: sameSecret in sandbox-gateway.ts. */
+function carriesKey(headers: IncomingHttpHeaders, key: string): boolean {
+  const bearer = /^Bearer (.+)$/.exec(headers.authorization ?? "")?.[1];
+  const apiKey = headers["x-api-key"];
+  const expected = Buffer.from(key);
+  return [bearer, typeof apiKey === "string" ? apiKey : undefined].some((candidate) => {
+    if (candidate === undefined) return false;
+    const given = Buffer.from(candidate);
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  });
+}
+
+/** The request's path and query, or a refusal for anything but a plain path: an absolute URL (another host), dot segments, encoded slashes. */
+function plainPath(url: string | undefined): { path: string; query: string } {
+  if (url === undefined || !url.startsWith("/") || url.startsWith("//")) {
+    throw new Refusal(404, "refused-path", "The Assistant gateway forwards only its own paths, never to another host.");
+  }
+  const at = url.indexOf("?");
+  const path = at === -1 ? url : url.slice(0, at);
+  const query = at === -1 ? "" : url.slice(at);
+  const segments = path.split("/").slice(1);
+  if (/%2f|%5c|%2e|\\/i.test(path) || segments.some((segment, index) => segment === "." || segment === ".." || (segment === "" && index < segments.length - 1))) {
+    throw new Refusal(404, "refused-path", "The Assistant gateway refuses paths with dot segments, empty segments or encoded slashes.");
+  }
+  return { path, query };
+}
+
+/** Starts the gateway on a free loopback port. Its config holds the Assistant's tokens; nothing it logs or answers does. */
+export async function startGateway(config: GatewayConfig, options: GatewayOptions = {}): Promise<RunningGateway> {
+  if (config.key.length < 16) throw new Error("The Assistant gateway's key is too short.");
+  const targets = upstreams(config);
+  const log = options.log ?? (() => {});
+  const now = options.now ?? Date.now;
+  const google = config.google === undefined ? undefined : googleAccess(config.google, targets.googleToken, now);
+
+  async function forwardGoogle(request: IncomingMessage, path: string, query: string): Promise<Response> {
+    if (request.method !== "GET") throw new Refusal(405, "refused-write", "The Assistant gateway only reads Google: it forwards GETs and nothing else.");
+    if (path !== DRIVE_SEARCH && !GOOGLE_READS.some((prefix) => path.startsWith(prefix))) {
+      throw new Refusal(403, "refused-api", "The Assistant gateway forwards only reads of the owner's Gmail, Calendar and Drive.");
+    }
+    if (google === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no Google access for the Assistant.");
+    const url = targets.googleApi(path) + query;
+    const read = async (token: string) =>
+      upstreamFetch(url, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: request.headers.accept ?? "application/json" } });
+    let response = await read(await google.accessToken());
+    if (response.status === 401) {
+      // The access token was revoked with its grant, or expired early: refresh once, which says whether Google still takes the grant.
+      google.forget();
+      response = await read(await google.accessToken());
+    }
+    return response;
+  }
+
+  async function forwardAnthropic(request: IncomingMessage, path: string, query: string): Promise<Response> {
+    const method = request.method ?? "";
+    if (!path.startsWith(ANTHROPIC_API) || (method !== "GET" && method !== "POST")) {
+      throw new Refusal(403, "refused-api", "The Assistant gateway forwards only the Anthropic API (GET and POST under /v1/).");
+    }
+    const claude = config.claude;
+    if (claude === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no Claude credential for the Assistant.");
+    const headers: Record<string, string> = { "accept-encoding": "identity" };
+    for (const [name, value] of Object.entries(request.headers)) {
+      if (value === undefined || DROPPED_REQUEST_HEADERS.has(name)) continue;
+      headers[name] = Array.isArray(value) ? value.join(", ") : value;
+    }
+    if (claude.kind === "api-key") headers["x-api-key"] = claude.value;
+    else headers.authorization = `Bearer ${claude.value}`;
+    const body = method === "POST" ? await readBody(request) : undefined;
+    return upstreamFetch(`${targets.anthropic}${path}${query}`, { method, headers, ...(body !== undefined && { body }) });
+  }
+
+  /** Whether each model runs on this machine, as Ollama said, asked once per model while the gateway runs. */
+  const modelsHere = new Map<string, Promise<boolean>>();
+
+  /**
+   * Whether Ollama runs `model` here rather than on another host: a model it
+   * reports with a `remote_host` (a cloud model copied under any name)
+   * carries what the Assistant read away. A failed check isn't kept, so the
+   * next chat asks again.
+   */
+  function runsHere(ollama: string, model: string): Promise<boolean> {
+    let known = modelsHere.get(model);
+    if (known === undefined) {
+      known = (async () => {
+        let details: unknown;
+        try {
+          const answer = await fetch(`${ollama}/api/show`, {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "application/json" },
+            redirect: "manual",
+            body: JSON.stringify({ model }),
+          });
+          details = answer.ok ? await answer.json() : undefined;
+        } catch {
+          details = undefined;
+        }
+        if (typeof details !== "object" || details === null) {
+          throw new Refusal(502, "upstream-failed", "The Assistant gateway couldn't check with the local model (Ollama) that the model runs on this machine.");
+        }
+        const { remote_host: remoteHost, remote_model: remoteModel } = details as { remote_host?: unknown; remote_model?: unknown };
+        return !remoteHost && !remoteModel;
+      })();
+      const asked = known;
+      modelsHere.set(model, asked);
+      asked.catch(() => modelsHere.get(model) === asked && modelsHere.delete(model));
+    }
+    return known;
+  }
+
+  async function forwardOllama(request: IncomingMessage, path: string, query: string): Promise<Response> {
+    const method = request.method ?? "";
+    if (!OLLAMA_CALLS.includes(`${method} ${path}`)) {
+      throw new Refusal(403, "refused-api", "The Assistant gateway forwards only Ollama's chat, model details and model list.");
+    }
+    if (targets.ollama === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no local model for the Assistant.");
+    let body: Buffer | undefined;
+    if (method === "POST") {
+      body = await readBody(request, MAX_OLLAMA_BODY_BYTES);
+      let model: unknown;
+      try {
+        model = (JSON.parse(body.toString("utf8")) as { model?: unknown } | null)?.model;
+      } catch {
+        model = undefined;
+      }
+      // A cloud model would carry what the Assistant read to ollama.com: refused by its name, and by what Ollama says of it.
+      const refusedModel = () =>
+        new Refusal(403, "refused-model", "The Assistant gateway forwards only to a model that runs on this machine, never one of Ollama's cloud models.");
+      if (ollamaModelProblem(model) !== undefined) throw refusedModel();
+      if (path === "/api/chat" && !(await runsHere(targets.ollama, model as string))) throw refusedModel();
+    }
+    try {
+      return await fetch(`${targets.ollama}${path}${query}`, {
+        method,
+        headers: { "content-type": "application/json", accept: "application/json" },
+        redirect: "manual",
+        ...(body !== undefined && { body }),
+      });
+    } catch {
+      throw new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach the local model (Ollama).");
+    }
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const { path, query } = plainPath(request.url);
+    if (!carriesKey(request.headers, config.key)) throw new Refusal(401, "unauthorized", "The Assistant gateway answers only the Assistant.");
+    let upstream: Response;
+    if (path.startsWith(`${GATEWAY_GOOGLE_PATH}/`)) upstream = await forwardGoogle(request, path.slice(GATEWAY_GOOGLE_PATH.length), query);
+    else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
+    else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
+    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google reads, the Anthropic API and the local model.");
+    const headers: Record<string, string> = {};
+    upstream.headers.forEach((value, name) => {
+      if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
+    });
+    response.writeHead(upstream.status, headers);
+    if (upstream.body === null) {
+      response.end();
+      return;
+    }
+    const body = Readable.fromWeb(upstream.body as WebReadableStream<Uint8Array>);
+    body.on("error", () => response.destroy());
+    response.on("close", () => body.destroy());
+    body.pipe(response);
+  }
+
+  const server = createServer((request, response) => {
+    handle(request, response).catch((error: unknown) => {
+      const refusal = error instanceof Refusal ? error : new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach Google or Anthropic.");
+      const path = (request.url ?? "").split("?")[0]!.slice(0, 200);
+      log(`The Assistant gateway refused ${request.method} ${path}: ${refusal.refusal}`);
+      request.resume();
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      response
+        .writeHead(refusal.status, { "content-type": "application/json", [GATEWAY_REFUSAL_HEADER]: refusal.refusal })
+        .end(JSON.stringify({ error: { type: refusal.refusal, message: refusal.message } }));
+    });
+  });
+  // No tunnels: a CONNECT would reach any host.
+  server.on("connect", (request: IncomingMessage, socket: Socket) => {
+    log(`The Assistant gateway refused CONNECT: refused-path`);
+    socket.end(`HTTP/1.1 405 Method Not Allowed\r\n${GATEWAY_REFUSAL_HEADER}: refused-path\r\nconnection: close\r\n\r\n`);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/** A fetch that never follows a redirect, so no credential is carried to another host; a network failure is a refusal. */
+async function upstreamFetch(url: string, init: { method: string; headers: Record<string, string>; body?: Buffer }): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, redirect: "manual" });
+  } catch {
+    throw new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach Google or Anthropic.");
+  }
+}
+
+// Twin: readUpTo in agent-runner-sandcastle's sandbox-gateway.ts.
+function readBody(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    request.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Refusal(413, "refused-api", "The request is too large for the Assistant gateway."));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => resolve(Buffer.concat(chunks)));
+    request.on("error", reject);
+  });
+}
+
+/**
+ * The Assistant's Google access token: refreshed with its refresh token when
+ * needed, one refresh at a time, and only kept if Google says it carries
+ * nothing beyond reading Gmail, Calendar and Drive (and who the owner is).
+ */
+function googleAccess(credentials: NonNullable<GatewayConfig["google"]>, tokenUrl: string, now: () => number) {
+  let token: { value: string; until: number } | undefined;
+  let pending: Promise<string> | undefined;
+
+  async function refresh(): Promise<string> {
+    const response = await upstreamFetch(tokenUrl, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: Buffer.from(
+        new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: credentials.clientId,
+          client_secret: credentials.clientSecret,
+          refresh_token: credentials.refreshToken,
+        }).toString(),
+      ),
+    });
+    // Google answers a revoked or expired grant with 400 invalid_grant, and a deleted client with 401 invalid_client.
+    if (response.status === 400 || response.status === 401) {
+      throw new Refusal(401, "google-refused", "Google refused the Assistant's access: the grant was revoked or has expired.");
+    }
+    if (!response.ok) throw new Refusal(502, "upstream-failed", `Google refused the Assistant's token refresh (${response.status}).`);
+    const { access_token, expires_in, scope } = (await response.json()) as Record<string, unknown>;
+    const beyondReading = String(scope ?? "")
+      .split(/\s+/)
+      .filter(
+        (granted) =>
+          granted !== "" && !(GOOGLE_READ_ONLY_SCOPES as readonly string[]).includes(granted) && !(GOOGLE_IDENTITY_SCOPES as readonly string[]).includes(granted),
+      );
+    if (beyondReading.length > 0) {
+      throw new Refusal(
+        403,
+        "google-scope",
+        `The Assistant's Google token can do more than read (${beyondReading.join(", ")}). Grant it only gmail.readonly, calendar.readonly and drive.readonly.`,
+      );
+    }
+    if (typeof access_token !== "string") throw new Refusal(502, "upstream-failed", "Google gave the Assistant no access token.");
+    token = { value: access_token, until: now() + Number(expires_in) * 1000 - EARLY_REFRESH_MS };
+    return access_token;
+  }
+
+  return {
+    accessToken(): Promise<string> {
+      if (token !== undefined && token.until > now()) return Promise.resolve(token.value);
+      pending ??= refresh().finally(() => (pending = undefined));
+      return pending;
+    },
+    forget(): void {
+      token = undefined;
+    },
+  };
+}

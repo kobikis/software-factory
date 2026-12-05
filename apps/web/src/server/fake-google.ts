@@ -79,6 +79,7 @@ export function fakeAssistantWorld(at: number) {
       },
     ],
     events: [{ id: "fake-google-standup", title: "Fake Google standup", start: minutes(20), end: minutes(35) }],
+    files: [{ id: "fake-google-plan", name: "Fake Google launch plan", mimeType: "text/plain", modifiedAt: minutes(-60), text: "Launch the fake product on Friday." }],
   };
 }
 
@@ -292,8 +293,8 @@ export class FakeGoogle implements GoogleLoginProvider, GoogleAssistantProvider 
     return "revoked";
   }
 
-  /** The Gmail, Calendar and Drive APIs, read-only, for a GET to `path` (under the API base) with this bearer token. */
-  readApi(path: string, query: URLSearchParams, authorization: string | null): { status: number; body: unknown } {
+  /** The Gmail, Calendar and Drive APIs, read-only, for a GET to `path` (under the API base) with this bearer token: JSON, or a file's text. */
+  readApi(path: string, query: URLSearchParams, authorization: string | null): { status: number; body: unknown } | { status: number; text: string } {
     const refreshToken = this.#accessTokens.get(/^Bearer (.+)$/.exec(authorization ?? "")?.[1] ?? "");
     const grant = refreshToken === undefined ? undefined : this.#grants.get(refreshToken);
     if (grant === undefined || grant.state !== "live") return { status: 401, body: { error: { code: 401, message: "Invalid Credentials" } } };
@@ -323,7 +324,19 @@ export class FakeGoogle implements GoogleLoginProvider, GoogleAssistantProvider 
         .map((event) => ({ id: event.id, status: "confirmed", summary: event.title, start: { dateTime: new Date(event.start).toISOString() }, end: { dateTime: new Date(event.end).toISOString() } }));
       return { status: 200, body: { items } };
     }
-    if (path === "drive/v3/files" && allows("drive.readonly")) return { status: 200, body: { files: [] } };
+    if (path === "drive/v3/files" && allows("drive.readonly")) {
+      const words = /fullText contains '([^']*)'/.exec(query.get("q") ?? "")?.[1]?.toLowerCase().split(/\s+/) ?? [];
+      const files = world.files
+        .filter((file) => words.every((word) => `${file.name} ${file.text}`.toLowerCase().includes(word)))
+        .map((file) => ({ id: file.id, name: file.name, mimeType: file.mimeType, modifiedTime: new Date(file.modifiedAt).toISOString() }));
+      return { status: 200, body: { files } };
+    }
+    const file = /^drive\/v3\/files\/([\w-]+)$/.exec(path);
+    if (file && allows("drive.readonly")) {
+      const found = world.files.find((candidate) => candidate.id === file[1]);
+      if (found === undefined) return { status: 404, body: {} };
+      return query.get("alt") === "media" ? { status: 200, text: found.text } : { status: 200, body: { mimeType: found.mimeType } };
+    }
     return { status: 403, body: { error: { code: 403, message: "Request had insufficient authentication scopes." } } };
   }
 

@@ -1,4 +1,4 @@
-import { assistantProcessEnv } from "@software-factory/assistant";
+import { assistantProcessEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
 import { createForeman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import {
   googleState,
   resolveConnections,
   slackState,
+  telegramState,
   type GoogleStateFacts,
   type ResolvedConnections,
   type SlackStateOptions,
@@ -102,6 +103,73 @@ describe("where each connection's values come from", () => {
       { name: "google-assistant", state: "not-connected" },
       { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } },
     ]);
+  });
+
+  it("takes Slack's owner from the env file, else the Keychain, on its own", async () => {
+    const secrets = new InMemoryConnectionSecrets({
+      "slack-bot": "xoxb-keychain-bot",
+      "slack-app": "xapp-keychain-app",
+      "slack-channel": "CKEYCHAIN",
+      "slack-owner-user-id": "UKEYCHAIN",
+    });
+
+    const fromKeychain = await resolveConnections({}, secrets);
+    const fromEnv = await resolveConnections({ SLACK_OWNER_USER_ID: " UENV " }, secrets);
+    const none = await resolveConnections({}, new InMemoryConnectionSecrets());
+
+    expect(fromKeychain.slackOwner).toEqual({ source: "keychain", value: "UKEYCHAIN" });
+    expect(effectiveEnv({}, fromKeychain).SLACK_OWNER_USER_ID).toBe("UKEYCHAIN");
+    expect(slackState(fromKeychain)).toEqual({ name: "slack", state: "connected", details: { channel: "CKEYCHAIN", owner: "UKEYCHAIN" } });
+    // The env file's owner wins without taking the tokens with it.
+    expect(fromEnv.slack.source).toBe("keychain");
+    expect(fromEnv.slackOwner).toEqual({ source: "env", value: "UENV" });
+    expect(slackState(fromEnv)).toEqual({ name: "slack", state: "connected", details: { channel: "CKEYCHAIN", owner: "UENV", ownerFromEnv: true } });
+    expect(none.slackOwner).toEqual({ source: "none" });
+    // An owner set before Slack is connected still shows on the card.
+    const ownerOnly = await resolveConnections({}, new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" }));
+    expect(slackState(ownerOnly)).toEqual({ name: "slack", state: "not-connected", details: { owner: "UKEYCHAIN" } });
+  });
+
+  it("takes Slack's owner per field: the env file's SLACK_OWNER_USER_ID wins, else the card's, even when the env file sets the tokens", async () => {
+    const secrets = new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" });
+
+    const tokensFromEnv = await resolveConnections(SLACK_ENV, secrets);
+    const fakeSlack = await resolveConnections({ FACTORY_FAKE_SLACK: "1" }, secrets);
+    const bothFromEnv = await resolveConnections({ ...SLACK_ENV, SLACK_OWNER_USER_ID: "UENV" }, secrets);
+
+    expect(tokensFromEnv.slack.source).toBe("env");
+    expect(tokensFromEnv.slackOwner).toEqual({ source: "keychain", value: "UKEYCHAIN" });
+    expect(effectiveEnv(SLACK_ENV, tokensFromEnv).SLACK_OWNER_USER_ID).toBe("UKEYCHAIN");
+    expect(slackState(tokensFromEnv)).toEqual({
+      name: "slack",
+      state: "from-env",
+      details: { channel: "CENV", owner: "UKEYCHAIN" },
+      envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
+    });
+    expect(fakeSlack.slackOwner).toEqual({ source: "keychain", value: "UKEYCHAIN" });
+    expect(bothFromEnv.slackOwner).toEqual({ source: "env", value: "UENV" });
+    expect(slackState(bothFromEnv)).toEqual({
+      name: "slack",
+      state: "from-env",
+      details: { channel: "CENV", owner: "UENV", ownerFromEnv: true },
+      envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
+    });
+  });
+
+  it("shows the owner's Slack name on the card when the start found it", async () => {
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" }));
+
+    expect(slackState(resolved, { ownerName: "Olive Owner" }).details).toEqual({ owner: "UKEYCHAIN", ownerName: "Olive Owner" });
+    expect(slackState(await resolveConnections({}, new InMemoryConnectionSecrets()), { ownerName: "Olive Owner" }).details).toBeUndefined();
+  });
+
+  it("leaves out an owner that isn't a Slack member id, from the env file or the Keychain, so Slack refuses rather than trusts it", async () => {
+    const resolved = await resolveConnections({ SLACK_OWNER_USER_ID: "<@U123>" }, new InMemoryConnectionSecrets());
+
+    const problem = "SLACK_OWNER_USER_ID in the env file isn't a Slack member ID (like U0123ABCD), so Slack takes requests from no one.";
+    expect(resolved.slackOwner).toEqual({ source: "env", problem });
+    expect(effectiveEnv({ SLACK_OWNER_USER_ID: "<@U123>" }, resolved).SLACK_OWNER_USER_ID).toBeUndefined();
+    expect(slackState(resolved)).toEqual({ name: "slack", state: "not-connected", details: { ownerProblem: problem, ownerFromEnv: true } });
   });
 
   it("takes the Assistant's Console API key from the env file only, and says so", async () => {
@@ -211,6 +279,24 @@ describe("where each connection's values come from", () => {
       });
     });
 
+    it("needs attention, saying why, when the Assistant isn't connected because its Assistant gateway is down", async () => {
+      const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
+
+      expect(connectionStates(resolved, { google: { grant: GRANT, assistantConnectors: "not-connected", assistantConnectorsReason: "gateway-down" } })[1]).toEqual({
+        name: "google-assistant",
+        state: "needs-attention",
+        details: { account: "owner@example.com", scopes: GRANT.scopes, client: true },
+        problem:
+          "The Assistant gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.",
+      });
+      const env = { ASSISTANT_GOOGLE_CLIENT_ID: "id.apps.googleusercontent.com", ASSISTANT_GOOGLE_CLIENT_SECRET: "GOCSPX-env", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//env" };
+      const fromEnv = await resolveConnections(env, new InMemoryConnectionSecrets());
+      expect(connectionStates(fromEnv, { google: { assistantConnectors: "not-connected", assistantConnectorsReason: "gateway-down" } })[1]).toMatchObject({
+        state: "from-env",
+        problem: expect.stringMatching(/^The Assistant gateway, which holds its Google token, isn't running/),
+      });
+    });
+
     it("says when Google refuses the env file's token, which only the env file can fix", async () => {
       const env = { ASSISTANT_GOOGLE_CLIENT_ID: "id.apps.googleusercontent.com", ASSISTANT_GOOGLE_CLIENT_SECRET: "GOCSPX-env", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//env" };
       const resolved = await resolveConnections(env, new InMemoryConnectionSecrets());
@@ -222,8 +308,28 @@ describe("where each connection's values come from", () => {
     });
   });
 
-  it("gives the Assistant's process its Keychain values, and nothing of Slack's", async () => {
+  it("takes Telegram's token from the env file, else the Keychain, and says which", async () => {
+    const TOKEN = "7123456789:AAkeychain-telegram-bot-token_0123456789";
+    const fromEnv = await resolveConnections({ TELEGRAM_BOT_TOKEN: TOKEN }, new InMemoryConnectionSecrets());
+    const fromKeychain = await resolveConnections({}, new InMemoryConnectionSecrets({ "telegram-bot": TOKEN }));
+    const none = await resolveConnections({}, new InMemoryConnectionSecrets());
+    const started = { details: { bot: "acme_factory_bot", owner: "4242" } };
+
+    expect(telegramState(fromEnv.telegram, started)).toEqual({ name: "telegram", state: "from-env", details: started.details, envVariables: ["TELEGRAM_BOT_TOKEN"] });
+    expect(telegramState(fromKeychain.telegram, started)).toEqual({ name: "telegram", state: "connected", details: started.details });
+    expect(telegramState(fromKeychain.telegram, { problem: "Telegram refused the bot token." })).toEqual({
+      name: "telegram",
+      state: "needs-attention",
+      details: {},
+      problem: "Telegram refused the bot token.",
+    });
+    expect(telegramState(none.telegram)).toEqual({ name: "telegram", state: "not-connected" });
+    expect(JSON.stringify([telegramState(fromEnv.telegram), telegramState(fromKeychain.telegram)])).not.toContain(TOKEN);
+  });
+
+  it("gives the Assistant's process its Keychain values, and nothing of Slack's or Telegram's", async () => {
     const secrets = new InMemoryConnectionSecrets({
+      "telegram-bot": "7123456789:AAkeychain-telegram-bot-token_0123456789",
       "slack-bot": "xoxb-keychain-bot",
       "slack-app": "xapp-keychain-app",
       "slack-channel": "CKEYCHAIN",
@@ -234,11 +340,16 @@ describe("where each connection's values come from", () => {
     const effective = effectiveEnv(env, await resolveConnections(env, secrets));
 
     expect(effective.SLACK_BOT_TOKEN).toBe("xoxb-keychain-bot");
-    expect(assistantProcessEnv(effective, "/data")).toEqual({
+    // Its token goes to its Assistant gateway; the Assistant's process gets the gateway's address and key, and nothing of Slack's.
+    const gateway = gatewayConfigFromEnv(effective, "sf-gateway-test-key");
+    expect(gateway).toEqual({ holds: { google: false, claude: "oauth-token" }, config: { key: "sf-gateway-test-key", claude: { kind: "oauth-token", value: "sk-ant-oat01-keychain" } } });
+    expect(assistantProcessEnv(effective, "/data", { holds: gateway!.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" })).toEqual({
       PATH: "/usr/bin",
       ASSISTANT_MODEL: "claude-sonnet-5-5",
-      ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-keychain",
       ASSISTANT_DATA_DIR: "/data",
+      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+      ASSISTANT_GATEWAY_KEY: "sf-gateway-test-key",
+      ASSISTANT_GATEWAY_CLAUDE: "oauth-token",
     });
   });
 });

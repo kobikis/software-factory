@@ -217,6 +217,36 @@ describe("open Gates and Inbox items across a restart", () => {
     await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
     expect(orderOf(foreman, orderId).tickets[0]).toMatchObject({ state: "Running", runId: "run-7" });
   });
+
+  it("keeps a grilling Run's sandbox-gateway item, starting nothing until Retry", async () => {
+    const ports = createFakePorts();
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: REPO });
+    if (!started.ok) throw new Error(started.error);
+    await ports.agentRunner.failGatewayDown("run-1", "The sandbox gateway isn't running.");
+
+    const restarted = await restart(ports);
+
+    expect(ports.agentRunner.runs).toHaveLength(1);
+    const item = restarted.foreman.inbox().find((candidate) => candidate.kind === "SandboxGatewayDown")!;
+    expect(item).toMatchObject({ runId: "run-1" });
+    await restarted.foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+    expect(ports.agentRunner.runs.map((run) => run.request.role)).toEqual(["pm", "pm"]);
+  });
+
+  it("keeps an Implementer's sandbox-gateway item, and Retry starts the Ticket's same attempt", async () => {
+    const { ports, orderId } = await orderBuilding(independent(1));
+    await ports.agentRunner.failGatewayDown("run-4", "The sandbox gateway isn't running.");
+
+    const { foreman } = await restart(ports);
+
+    expect(orderOf(foreman, orderId).tickets[0]!.state).toBe("Retrying");
+    expect(ports.agentRunner.runs).toHaveLength(4);
+    const item = foreman.inbox().find((candidate) => candidate.kind === "SandboxGatewayDown")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+    expect(orderOf(foreman, orderId).tickets[0]).toMatchObject({ state: "Running", runId: "run-5" });
+    expect(orderOf(foreman, orderId).runs.find((run) => run.id === "run-5")).toMatchObject({ attempt: 1 });
+  });
 });
 
 describe("timers across a restart", () => {

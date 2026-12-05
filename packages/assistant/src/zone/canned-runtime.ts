@@ -1,5 +1,6 @@
 import type { TaskCost } from "../protocol.ts";
-import type { AssistantRuntime } from "./runtime.ts";
+import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
+import type { AssistantRuntime, Lookups } from "./runtime.ts";
 
 /** What each canned Task costs. */
 export const CANNED_TASK_COST: TaskCost = {
@@ -16,19 +17,54 @@ const SUGGEST = /^\s*suggest an order:\s*/i;
 const SEND = /^\s*send\s+([^:]+):\s*([\s\S]*)$/i;
 const REPO = /\s*\brepo:(\S+)/i;
 
+/** "look up mail: <words>", "look up calendar" or "look up drive: <words>" makes the canned Assistant read its connectors. */
+const LOOK_UP = /^\s*look up (mail|calendar|drive)\s*(?::\s*([\s\S]*))?$/i;
+
 /**
  * A stand-in for the model, for running the factory without credentials and
- * for tests: it looks nothing up, and says so. It can propose an action or
- * suggest an Order on cue, so the approvals can be tried without a model.
+ * for tests: it researches nothing, and says so. On cue it reads the owner's
+ * mail, calendar or Drive through its connectors (as the real one would, so
+ * the connectors can be tried end to end without a model), proposes an
+ * action or suggests an Order, so the approvals can be tried too.
  */
 export class CannedResearchRuntime implements AssistantRuntime {
   readonly #delayMs: number;
-  constructor(options: { delayMs?: number } = {}) {
+  readonly #connectors: Connectors;
+  readonly #now: () => Date;
+  /** `connectors` are read only when a Task comes without its own lookups (the zone always gives them, watched by the access log). */
+  constructor(options: { delayMs?: number; connectors?: Connectors; now?: () => Date } = {}) {
     this.#delayMs = options.delayMs ?? 0;
+    this.#connectors = options.connectors ?? NO_CONNECTORS;
+    this.#now = options.now ?? (() => new Date());
   }
-  async research(text: string, reportCost: (cost: TaskCost) => void): Promise<string> {
+
+  /** What the connectors say: matches, or why they can't look (not connected, refused, gateway down). */
+  async #lookUp(connectors: Connectors, source: string, words: string): Promise<string> {
+    try {
+      if (source === "calendar") {
+        const from = this.#now();
+        const events = await connectors.calendar.events({ from: from.toISOString(), to: new Date(from.getTime() + 86_400_000).toISOString() });
+        return events.length === 0 ? "Calendar, the next 24 hours: nothing." : `Calendar, the next 24 hours:\n${events.map((event) => `• ${event.start} ${event.title}`).join("\n")}`;
+      }
+      if (source === "mail") {
+        const mail = await connectors.mail.search({ text: words, limit: 5 });
+        return mail.length === 0 ? `Mail matching "${words}": none.` : `Mail matching "${words}":\n${mail.map((message) => `• ${message.from}: ${message.subject}`).join("\n")}`;
+      }
+      const files = await connectors.drive.search({ text: words, limit: 5 });
+      if (files.length === 0) return `Drive files matching "${words}": none.`;
+      const first = files[0]!;
+      return `Drive files matching "${words}":\n${files.map((file) => `• ${file.name}`).join("\n")}\n\n${first.name} says: ${await connectors.drive.read(first.id)}`;
+    } catch (error) {
+      if (error instanceof NotConnectedError) return error.message;
+      throw error;
+    }
+  }
+
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
+    const lookUp = LOOK_UP.exec(text);
+    if (lookUp) return this.#lookUp(lookups?.connectors ?? this.#connectors, lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
     if (SUGGEST.test(text)) {
       const rest = text.replace(SUGGEST, "");
       const targetRepo = REPO.exec(rest)?.[1];

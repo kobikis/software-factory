@@ -5,7 +5,11 @@ import {
   CONNECTION_NAMES,
   CONNECTION_TITLES,
   DEFAULT_ASSISTANT_MODEL,
+  DEFAULT_OLLAMA_URL,
+  ollamaAddressProblem,
+  ollamaModelProblem,
   isAssistantModelId,
+  isSlackUserId,
   listed,
   parseTaskBudget,
   TASK_BUDGET_USD,
@@ -20,6 +24,7 @@ import {
   type ConnectionSecretName,
   type ConnectionSecrets,
   type SlackConnectionDetails,
+  type TelegramConnectionDetails,
 } from "@software-factory/foreman";
 
 /** One value a connection needs: the env-file variable it is set by, and the connection secret that holds it when set from the UI. */
@@ -28,6 +33,11 @@ interface ConnectionValue {
   /** None for a value only the env file sets, like ASSISTANT_CONNECTORS or the Assistant's Console API key. */
   readonly secret?: ConnectionSecretName;
 }
+
+/** The Telegram bot's token, as the Telegram card stores it (TELEGRAM_BOT_TOKEN in the env file wins). */
+export const TELEGRAM_BOT_SECRET: ConnectionSecretName = "telegram-bot";
+/** The Telegram user id the owner paired, kept beside the bot's token. */
+export const TELEGRAM_OWNER_SECRET: ConnectionSecretName = "telegram-owner-user-id";
 
 /**
  * Each connection's values, by the env-file variable that sets them today
@@ -41,6 +51,8 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
     { env: "SLACK_APP_TOKEN", secret: "slack-app" },
     { env: "SLACK_FACTORY_CHANNEL", secret: "slack-channel" },
   ],
+  // The paired owner isn't among them: it's kept in the Keychain even when the env file sets the token (README "Telegram").
+  telegram: [{ env: "TELEGRAM_BOT_TOKEN", secret: TELEGRAM_BOT_SECRET }],
   "google-assistant": [
     { env: "ASSISTANT_GOOGLE_CLIENT_ID", secret: "google-assistant-client-id" },
     { env: "ASSISTANT_GOOGLE_CLIENT_SECRET", secret: "google-assistant-client-secret" },
@@ -52,6 +64,9 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
     { env: "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", secret: "assistant-claude-token" },
     // The env file's alone: the page sets only the Assistant's own Claude token.
     { env: "ASSISTANT_ANTHROPIC_API_KEY" },
+    // On a local model: Ollama's address (on this machine's loopback) and the model, as Ollama lists it.
+    { env: "ASSISTANT_OLLAMA_URL", secret: "assistant-ollama-url" },
+    { env: "ASSISTANT_OLLAMA_MODEL", secret: "assistant-ollama-model" },
   ],
 };
 
@@ -74,9 +89,28 @@ export interface ResolvedAssistantSetting {
 
 export type ResolvedAssistantSettings = Readonly<Record<AssistantSettingVariable, ResolvedAssistantSetting>>;
 
+/** The env-file variable that sets Slack's owner, and the connection secret that holds it when set from the Slack card. */
+export const SLACK_OWNER_VARIABLE = "SLACK_OWNER_USER_ID";
+export const SLACK_OWNER_SECRET: ConnectionSecretName = "slack-owner-user-id";
+
+/** Why the env file's owner is left out, when it isn't a Slack member id. */
+export const ENV_OWNER_PROBLEM = `${SLACK_OWNER_VARIABLE} in the env file isn't a Slack member ID (like U0123ABCD), so Slack takes requests from no one.`;
+
+/**
+ * Slack's owner: the env file's `SLACK_OWNER_USER_ID`, else the Slack card's
+ * (the Keychain), whatever sets Slack's tokens. A value that isn't a Slack
+ * member id is left out, with the problem, so Slack refuses everyone rather
+ * than trust it.
+ */
+export type ResolvedSlackOwner =
+  | { readonly source: "env" | "keychain"; readonly value: string }
+  | { readonly source: "env" | "keychain"; readonly problem: string }
+  | { readonly source: "none" };
+
 /** The variables a connection needs all of to work. */
 const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
+  telegram: ["TELEGRAM_BOT_TOKEN"],
   "google-assistant": ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
   "assistant-model": [],
 };
@@ -95,6 +129,8 @@ export type ResolvedConnections = Readonly<Record<ConnectionName, ResolvedConnec
   readonly fakeSlack: boolean;
   /** The Assistant's Claude model and Task budget, field by field. */
   readonly assistantSettings: ResolvedAssistantSettings;
+  /** Slack's owner, on its own: the env file's, else the Keychain's. */
+  readonly slackOwner: ResolvedSlackOwner;
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -131,7 +167,51 @@ export async function resolveConnections(env: Env, secrets: ConnectionSecrets): 
     ...connections,
     fakeSlack: env.FACTORY_FAKE_SLACK === "1",
     assistantSettings: await resolveAssistantSettings(env, secrets, connections["assistant-model"].source === "env"),
+    slackOwner: await resolveSlackOwner(env, secrets),
   };
+}
+
+/**
+ * Slack's owner, field by field rather than with the whole connection (it is
+ * no secret): the env file's `SLACK_OWNER_USER_ID`, else the Slack card's
+ * (the Keychain), even while the env file sets Slack's tokens, or none.
+ */
+export async function resolveSlackOwner(env: Env, secrets: ConnectionSecrets): Promise<ResolvedSlackOwner> {
+  const fromEnv = env[SLACK_OWNER_VARIABLE]?.trim();
+  if (fromEnv) {
+    return isSlackUserId(fromEnv)
+      ? { source: "env", value: fromEnv }
+      : { source: "env", problem: ENV_OWNER_PROBLEM };
+  }
+  try {
+    const stored = await secrets.read(SLACK_OWNER_SECRET);
+    if (stored === undefined) return { source: "none" };
+    return isSlackUserId(stored)
+      ? { source: "keychain", value: stored }
+      : { source: "keychain", problem: "The Slack owner kept in the Keychain isn't a Slack member ID, so Slack takes requests from no one. Set it again." };
+  } catch (error) {
+    // The Keychain adapter's errors name the secret and say why, never a value.
+    return { source: "keychain", problem: `Slack takes requests from no one: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/**
+ * The Slack card's details about the owner: who (with their Slack name, when
+ * Slack told it), whether the env file sets it, or why the value set can't be used.
+ */
+export function slackOwnerDetails(owner: ResolvedSlackOwner, ownerName?: string): SlackOwnerDetails {
+  if ("problem" in owner) return { ownerProblem: owner.problem, ...(owner.source === "env" && { ownerFromEnv: true }) };
+  if (!("value" in owner)) return {};
+  return { owner: owner.value, ...(ownerName !== undefined && { ownerName }), ...(owner.source === "env" && { ownerFromEnv: true }) };
+}
+
+/** The part of Slack's details about its owner, which changes on its own (the Slack card's owner form). */
+export type SlackOwnerDetails = Pick<SlackConnectionDetails, "owner" | "ownerName" | "ownerFromEnv" | "ownerProblem">;
+
+/** Slack's details with the owner's replaced. */
+export function withSlackOwner(details: SlackConnectionDetails, owner: SlackOwnerDetails): SlackConnectionDetails {
+  const { owner: _owner, ownerName: _name, ownerFromEnv: _fromEnv, ownerProblem: _problem, ...rest } = details;
+  return { ...rest, ...owner };
 }
 
 /** Each of the Assistant's settings: the env file's, else (unless the env file sets the rest of the card) the Keychain's, else its default. */
@@ -174,6 +254,8 @@ export function effectiveEnv(env: Env, resolved: ResolvedConnections): Record<st
     const setting = resolved.assistantSettings[variable];
     if (setting.source === "keychain") effective[variable] = setting.value;
   }
+  // Only a usable owner reaches the Slack Surface; without one it refuses everyone.
+  effective[SLACK_OWNER_VARIABLE] = "value" in resolved.slackOwner ? resolved.slackOwner.value : undefined;
   return effective;
 }
 
@@ -194,6 +276,8 @@ export interface SlackStateOptions {
   readonly slackProblem?: string;
   /** Who Slack is connected as, where it posts, and any scopes the app lacks, when the server asked Slack at start. */
   readonly slackDetails?: SlackConnectionDetails;
+  /** The owner's Slack name, when the start asked Slack. */
+  readonly ownerName?: string;
 }
 
 /** The Assistant's Google grant's non-secret facts, kept beside its refresh token. */
@@ -212,25 +296,47 @@ export interface GoogleStateFacts {
   readonly testing?: boolean;
   /** What the running Assistant says it reads: the card never claims more. */
   readonly assistantConnectors?: AssistantConnectorState;
+  /** Why the running Assistant says it isn't connected although it has Google access: its Assistant gateway is down. */
+  readonly assistantConnectorsReason?: "gateway-down";
 }
+
+/** The card's words when the Assistant gateway is down: nothing hands the Assistant the token instead. */
+const GATEWAY_DOWN_PROBLEM =
+  "The Assistant gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.";
 
 /** How long Google keeps a grant from a consent screen in Testing. */
 export const TESTING_GRANT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Slack's state: the fake Slack, the env file's values, or the Keychain's; with the scopes its app lacks, if any. */
 export function slackState(resolved: ResolvedConnections, options: SlackStateOptions = {}): ConnectionReport {
+  const owner = slackOwnerDetails(resolved.slackOwner, options.ownerName);
+  const problem = options.slackProblem;
   if (resolved.fakeSlack) {
     return {
       name: "slack",
       state: "from-env",
-      details: { fake: true, ...(options.fakeSlackChannel !== undefined && { channel: options.fakeSlackChannel }) },
+      details: { fake: true, ...(options.fakeSlackChannel !== undefined && { channel: options.fakeSlackChannel }), ...owner },
       envVariables: ["FACTORY_FAKE_SLACK"],
+      ...(problem !== undefined && { problem }),
     };
   }
   const connection = resolved.slack;
   const channel = connection.values.SLACK_FACTORY_CHANNEL;
-  const details = options.slackDetails ?? (channel === undefined ? {} : { channel });
-  return { name: "slack", ...common("slack", connection, details, options.slackProblem) };
+  const details = { ...(options.slackDetails ?? (channel === undefined ? {} : { channel })), ...owner };
+  const state = { name: "slack" as const, ...common("slack", connection, details, problem) };
+  // An owner set before Slack is connected still shows on the card.
+  return state.state === "not-connected" && Object.keys(owner).length > 0 ? { ...state, details } : state;
+}
+
+/** What came of starting the Telegram bot: who it is and who it's paired with, or why it couldn't start. */
+export interface TelegramStateFacts {
+  readonly details?: TelegramConnectionDetails;
+  readonly problem?: string;
+}
+
+/** Telegram's state: the env file's token, or the Keychain's, with the bot and its paired owner once it started. */
+export function telegramState(connection: ResolvedConnection, facts: TelegramStateFacts = {}): ConnectionReport {
+  return { name: "telegram", ...common("telegram", connection, facts.details ?? {}, facts.problem) };
 }
 
 /**
@@ -249,12 +355,16 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
   const refused = facts.assistantConnectors === "refused";
   // A grant is kept, but the Assistant's process runs without it.
   const unused = facts.assistantConnectors === "not-connected" && connection.values.ASSISTANT_GOOGLE_REFRESH_TOKEN !== undefined;
+  // ...because the Assistant gateway that holds it is down.
+  const gatewayDown = unused && facts.assistantConnectorsReason === "gateway-down";
   if (connection.source === "env") {
     const problem = refused
       ? "Google refused the Assistant's token from the env file: the grant was revoked or has expired. Put a new one there."
-      : unused
-        ? "The Assistant says it isn't connected to Google, although the env file sets its token. Check ASSISTANT_GOOGLE_API_BASE and the server log, then restart the factory."
-        : undefined;
+      : gatewayDown
+        ? GATEWAY_DOWN_PROBLEM
+        : unused
+          ? "The Assistant says it isn't connected to Google, although the env file sets its token. Check ASSISTANT_GOOGLE_API_BASE and the server log, then restart the factory."
+          : undefined;
     return { name, ...common(name, connection, {}, problem) };
   }
   const { ASSISTANT_GOOGLE_CLIENT_ID: clientId, ASSISTANT_GOOGLE_CLIENT_SECRET: clientSecret, ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken } = connection.values;
@@ -273,19 +383,37 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
   };
   const problem = refused
     ? "Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one."
-    : unused
-      ? "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again."
-      : undefined;
+    : gatewayDown
+      ? GATEWAY_DOWN_PROBLEM
+      : unused
+        ? "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again."
+        : undefined;
   return { name, ...common(name, connection, details, problem) };
 }
 
-const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = { canned: "canned answers", "agent-sdk": "Claude on the Agent SDK" };
+const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {
+  canned: "canned answers",
+  "agent-sdk": "Claude on the Agent SDK",
+  ollama: "a local model on Ollama",
+};
 
-/** What the running Assistant's process says it runs: canned answers, or Claude with its model and per-Task budget. */
+/** What the running Assistant's process says it runs: canned answers, Claude with its model and per-Task budget, or a local model. */
 export interface AssistantRunning {
   readonly runtime: AssistantRuntime;
   readonly model?: AssistantModelId;
   readonly taskBudgetUsd?: number;
+  /** On a local model: its name as Ollama lists it. */
+  readonly localModel?: string;
+}
+
+/** The runtime a saved or env-file value names: canned for anything else. */
+export function assistantRuntimeOf(value: string | undefined): AssistantRuntime {
+  return value === "agent-sdk" || value === "ollama" ? value : "canned";
+}
+
+/** On a local model, Ollama's address as set (its own default when unset), and the model, if one is set. */
+export function localModelValues(values: Readonly<Record<string, string>>): { address: string; model?: string } {
+  return { address: values.ASSISTANT_OLLAMA_URL ?? DEFAULT_OLLAMA_URL, ...(values.ASSISTANT_OLLAMA_MODEL !== undefined && { model: values.ASSISTANT_OLLAMA_MODEL }) };
 }
 
 export interface AssistantModelFacts {
@@ -311,8 +439,18 @@ const ENV_SETTING_PROBLEMS: Readonly<Record<AssistantSettingVariable, string>> =
  */
 export function assistantModelState(connection: ResolvedConnection, { check, running, settings }: AssistantModelFacts = {}): ConnectionReport {
   const { ASSISTANT_RUNTIME: runtimeValue, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: token, ASSISTANT_ANTHROPIC_API_KEY: apiKey } = connection.values;
-  const saved: AssistantRuntime = runtimeValue === "agent-sdk" ? "agent-sdk" : "canned";
+  const saved = assistantRuntimeOf(runtimeValue);
   const runtime = running?.runtime ?? saved;
+  const local = localModelValues(connection.values);
+  // On a local model: the model the running Assistant says it runs, else the one set, and its address, when they're ones it would take.
+  const localModel = runtime === "ollama" ? (running?.localModel ?? local.model) : undefined;
+  const localDetails =
+    runtime === "ollama"
+      ? {
+          ...(localModel !== undefined && ollamaModelProblem(localModel) === undefined && { localModel }),
+          ...(ollamaAddressProblem(local.address) === undefined && { localAddress: local.address }),
+        }
+      : {};
   const credentials = token !== undefined ? "claude-token" : apiKey !== undefined ? "api-key" : undefined;
   // A check is of the token kept in the Keychain; the page can't check the env file's.
   const checked = token !== undefined && connection.source === "keychain" ? check : undefined;
@@ -328,6 +466,7 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
     ...(checked !== undefined && { tokenCheckedAt: checked.at, tokenWorks: checked.works }),
     ...(showSettings && inUse),
     ...(settingsFromEnv.length > 0 && { settingsFromEnv }),
+    ...localDetails,
   };
   const fix = connection.source === "env" || settingsFromEnv.length > 0 ? "Restart the factory." : "Save again to restart it.";
   const wrongInEnv = ASSISTANT_SETTING_VARIABLES.filter((variable) => {
@@ -340,7 +479,9 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
   const problem =
     runtime !== saved
       ? `The Assistant is running ${RUNTIME_WORDS[runtime]}, not ${RUNTIME_WORDS[saved]} as set. ${fix}`
-      : runtime === "agent-sdk" && credentials === undefined
+      : runtime === "ollama"
+        ? localModelProblem(local, running?.localModel, fix)
+        : runtime === "agent-sdk" && credentials === undefined
         ? "The Assistant has no credentials of its own, so real Tasks fail."
         : checked?.works === false
           ? "Claude refused its token at the last check. Paste a new one from `claude setup-token`."
@@ -358,6 +499,15 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
     // Without anything set, the Assistant still runs: canned.
     ...(state.state === "not-connected" && { details }),
   };
+}
+
+/** What's wrong with a local model as set, if anything: an address off this machine, no model or a cloud one, or another model running. */
+function localModelProblem(local: { address: string; model?: string }, running: string | undefined, fix: string): string | undefined {
+  const problem = ollamaAddressProblem(local.address) ?? (local.model === undefined ? undefined : ollamaModelProblem(local.model));
+  if (problem !== undefined) return `${problem} Until then, the Assistant's Tasks fail.`;
+  if (local.model === undefined) return "No local model is picked, so the Assistant's Tasks fail. Check lists the models Ollama has; pick one and save.";
+  if (running !== undefined && running !== local.model) return `The Assistant is running the local model ${running}, not ${local.model} as set. ${fix}`;
+  return undefined;
 }
 
 /** What every connection's state has in common, from where its values come from. */

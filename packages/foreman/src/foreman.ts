@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { createAssistantActivity } from "./assistant-activity.ts";
 import { watchAssistantConnectors } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
+import { createSchedules, type ScheduleView } from "./schedules.ts";
+import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
@@ -9,12 +12,16 @@ import type {
   AbandonOrder,
   Answer,
   AnswerQuestion,
+  ClearAssistantActivity,
   CommandResult,
   ForemanCommand,
   LinkSlackThread,
   ResolveInboxItem,
   SetOrderCap,
   StartAssistantTask,
+  CreateSchedule,
+  ScheduleFromChat,
+  ChangeSchedule,
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
@@ -67,7 +74,9 @@ import {
   type TicketView,
 } from "./orders.ts";
 import type {
+  AssistantAccessEntry,
   AssistantConnectorState,
+  AssistantMemoryPage,
   CommitSummary,
   ForemanPorts,
   PlanLimit,
@@ -94,6 +103,7 @@ import {
 } from "./retries.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
+import { createSandboxGateway } from "./sandbox-gateway.ts";
 import { implementerPermissions, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
@@ -105,7 +115,9 @@ import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
+import { telegramRefusal } from "./telegram-scope.ts";
 import { errorText } from "./text.ts";
+import { createUnknownSenders, type UnknownSender, type UnknownSenderReport } from "./unknown-senders.ts";
 
 export type Unsubscribe = () => void;
 
@@ -116,7 +128,7 @@ function isSlackThread(value: unknown): value is SlackThread {
 }
 
 function isSurface(value: unknown): value is Surface {
-  return value === "slack" || value === "ui";
+  return value === "slack" || value === "ui" || value === "telegram";
 }
 
 
@@ -251,14 +263,29 @@ export interface Foreman {
   assistantTasks(): readonly AssistantTaskView[];
   /** The Assistant's latest digests and urgent notices, oldest first. */
   assistantNotices(): readonly AssistantNotice[];
+  /** The owner's scheduled Assistant Tasks, in the order they were made, each with its next run and last result. */
+  schedules(): readonly ScheduleView[];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
   assistantConnectors(): AssistantConnectorState | undefined;
+  /**
+   * What the Assistant read (README "What the Assistant read"): its access
+   * log, newest first, asked of the Assistant each time and never kept by the
+   * factory. Each entry is a lookup's shape, never what it read.
+   */
+  assistantActivity(): Promise<readonly AssistantAccessEntry[]>;
   /**
    * Asks the Assistant again whether it reads the owner's Gmail, Calendar and
    * Drive (after the server restarts it with new connections), tells the
    * Surfaces if that changed, and resolves with what is known.
    */
   refreshAssistantConnectors(): Promise<AssistantConnectorState | undefined>;
+  /**
+   * The page of the Assistant's memory the owner is viewing, newest first:
+   * the newest `limit` entries (20 by default, at most 100), holding every
+   * word of `search` if given. Read from the Assistant each time and kept
+   * nowhere in the factory. Rejects when the Assistant can't answer.
+   */
+  assistantMemory(query: { readonly search?: string; readonly limit?: number }): Promise<AssistantMemoryPage>;
   /**
    * Each connection (Slack, Google for the Assistant, the Assistant's model)
    * and its state, as the server last reported it with setConnectionState.
@@ -276,6 +303,13 @@ export interface Foreman {
     reason: ConnectionChangeReason,
     options?: { readonly onlyIfChanged?: boolean },
   ): Promise<{ ok: true } | { ok: false; error: string }>;
+  /**
+   * A chat Surface refused someone other than the owner (README "Slack"):
+   * opens an UnknownSender Inbox item, at most one per sender per day
+   * (`opened` says whether this one did). Only a Surface calls it, with who
+   * and where, never what they said: it is no command.
+   */
+  reportUnknownSender(sender: UnknownSender): Promise<UnknownSenderReport>;
   /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
@@ -296,6 +330,8 @@ export interface ForemanOptions {
   readonly assistantHeartbeat?: AssistantHeartbeatSchedule;
   /** How often the Supervisor assesses a working Run, and its observation limits. Whether it does is in Settings. */
   readonly supervisor?: SupervisorOptions;
+  /** The owner's IANA time zone, which schedules' times are in. Defaults to UTC; the server passes the host's (TZ). */
+  readonly timeZone?: string;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -354,6 +390,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   );
   /** What each connection's state is. Never checkpointed: the server reports it at each start. */
   const connections = createConnections(context);
+  /** Someone other than the owner tried a chat Surface: at most one Inbox item per sender per day. */
+  const unknownSenders = createUnknownSenders({
+    now: () => now(),
+    inbox: () => [...inbox.values()],
+    resolvedInbox: () => resolvedInbox,
+    openInboxItem: (fields) => openInboxItem(fields),
+    closeInboxItem: (item, fields) => closeInboxItem(item, fields),
+  });
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
   const pauses = createPauses({
     ...context,
@@ -404,6 +448,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       onboarding: onboarding.snapshot(),
       assistant: assistantTasks.snapshot(),
       assistantNotices: assistantHeartbeat?.notices() ?? [],
+      schedules: schedules.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -585,10 +630,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** Where an Order's spec and Tickets live: its Target Repo's tracker. */
   const trackerOf = (order: { readonly targetRepo: string }): Tracker => ports.trackerFor?.(order.targetRepo) ?? ports.tracker;
 
+  const schedules = createSchedules({
+    ...context,
+    clock: ports.clock,
+    assistant: ports.assistant,
+    timeZone: options.timeZone ?? "UTC",
+    // Called inside the Foreman's queue; the scheduled text is never read as a command.
+    startTask: (request) => assistantTasks.startScheduled(request),
+  });
+
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
   assistantHeartbeat?.start();
   const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
+  const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
+  const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
 
   const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
 
@@ -634,12 +690,25 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     retryTicket,
     retryReviewer: (orderId, ticketId, failedRunId) => reviews.retryReviewer(orderId, ticketId, failedRunId),
     reconcile,
-    async startAgain(orderId, run) {
-      const order = orders.get(orderId);
-      if (!order || order.phase === "Abandoned" || order.phase === "Closed") return;
-      if (onboarding.owns(run.id) && order.phase !== "Onboarding") return;
-      await startWorkAgain(orderId, run);
-    },
+    startAgain: startOrderRunAgain,
+  });
+
+  /** Starts the work of a Run of no Ticket again, unless its Order moved on. */
+  async function startOrderRunAgain(orderId: string, run: RunView): Promise<void> {
+    const order = orders.get(orderId);
+    if (!order || order.phase === "Abandoned" || order.phase === "Closed") return;
+    if (onboarding.owns(run.id) && order.phase !== "Onboarding") return;
+    await startWorkAgain(orderId, run);
+  }
+
+  const sandboxGateway = createSandboxGateway({
+    ...context,
+    changeTicket,
+    failRun,
+    endReview,
+    retryTicket,
+    retryReviewer: (orderId, ticketId, failedRunId) => reviews.retryReviewer(orderId, ticketId, failedRunId),
+    startAgain: startOrderRunAgain,
   });
 
   const onboarding = createOnboarding({
@@ -916,6 +985,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "RunFailed":
         if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
         else if (event.sandbox) await sandboxFailures.failed(order, run, event.reason);
+        else if (event.gatewayDown) await sandboxGateway.down(order, run, event.reason);
         else await failRun(run.id, event.reason, event.retry === false ? { retry: false } : {});
         return;
       case "RunCostUpdated":
@@ -1450,6 +1520,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     onboarding.restore(checkpoint.onboarding);
     assistantHeartbeat?.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
+    schedules.restore(checkpoint.schedules);
 
     const open = () => [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
     /** Orders whose lost Runs' work was started again: they have taken their next step. */
@@ -1621,6 +1692,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       "VerifyingEscalation",
       "VerifierFailed",
       "CreateRepo",
+      // A Run of the Order's own the sandbox gateway kept from starting starts again only on the owner's Retry.
+      "SandboxGatewayDown",
     ];
     return [...inbox.values()].some((item) => item.orderId === orderId && kinds.includes(item.kind));
   }
@@ -1850,6 +1923,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
+    SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
+    Schedule: (item, command) => schedules.resolve(item, command),
+    UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
     FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
@@ -1993,7 +2069,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // Commands may arrive as untyped JSON from a Surface, so nothing about
     // their shape is trusted here.
     execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
+      // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
+      if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
       return serially(async (): Promise<CommandResult> => {
+        const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
+        if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
         switch (typeof command === "object" && command !== null ? command.type : undefined) {
           case "StartOrder":
             return startOrder(command as StartOrder);
@@ -2021,6 +2101,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             });
           case "StartAssistantTask":
             return assistantTasks.start(command as StartAssistantTask);
+          case "CreateSchedule":
+            return schedules.create(command as CreateSchedule);
+          case "ScheduleFromChat":
+            return schedules.fromChat(command as ScheduleFromChat);
+          case "ChangeSchedule":
+            return schedules.change(command as ChangeSchedule);
+          case "ClearAssistantActivity":
+            if (!isSurface((command as ClearAssistantActivity).from)) {
+              return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
+            }
+            return assistantActivity.clear(command as ClearAssistantActivity);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -2066,17 +2157,29 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantNotices() {
       return assistantHeartbeat?.notices() ?? [];
     },
+    schedules() {
+      return schedules.all();
+    },
     connections() {
       return connections.all();
     },
     setConnectionState(report, reason, options) {
       return serially(() => connections.set(report, reason, options));
     },
+    reportUnknownSender(sender) {
+      return serially(() => unknownSenders.report(sender));
+    },
     assistantConnectors() {
       return assistantConnectors.current();
     },
     refreshAssistantConnectors() {
       return assistantConnectors.refresh();
+    },
+    assistantMemory(query) {
+      return assistantMemory.page(query);
+    },
+    assistantActivity() {
+      return assistantActivity.entries();
     },
     ready() {
       return recovered;

@@ -1,0 +1,15 @@
+{
+  "name": "@software-factory/telegram",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fakes": "./src/fakes.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@software-factory/foreman": "*"
+  }
+}

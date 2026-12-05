@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
+import { gatewayConfigFromEnv } from "./process-gateway.ts";
 
 const started: ProcessAssistant[] = [];
 afterEach(() => {
@@ -175,6 +176,16 @@ describe("the Assistant's process", () => {
     });
   });
 
+  it("counts unread mail for a schedule's skip check in its process", async () => {
+    const { instance } = assistant({ ASSISTANT_CONNECTORS: "demo" });
+    expect(await instance.countUnreadMail({ from: "ops@example.com" })).toBe(1);
+    expect(await instance.countUnreadMail({ matching: "nothing like this" })).toBe(0);
+  });
+
+  it("says why it couldn't count unread mail", async () => {
+    await expect(assistant().instance.countUnreadMail({ from: "ops@example.com" })).rejects.toThrow("Gmail isn't connected");
+  });
+
   it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {
     const { instance } = assistant({ ASSISTANT_CANNED_DELAY_MS: "10000" });
     const first = collect();
@@ -220,12 +231,20 @@ describe("the Assistant's process", () => {
     expect(instance.processInfo()).toBeUndefined();
   });
 
-  it("gets its own settings and credentials, and none of the factory's", () => {
+  it("gets its own settings and the gateway's address and key, but none of its tokens, and nothing of the factory's", () => {
     const env = assistantProcessEnv(
       {
         PATH: "/usr/bin",
         HOME: "/Users/owner",
         ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-assistant",
+        ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-assistant",
+        ASSISTANT_GOOGLE_CLIENT_ID: "client-id",
+        ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret",
+        ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//refresh",
+        ASSISTANT_GOOGLE_API_BASE: "http://127.0.0.1:1/google",
+        // Only the factory sets the gateway's variables.
+        ASSISTANT_GATEWAY_URL: "http://127.0.0.1:2",
+        ASSISTANT_GATEWAY_KEY: "from-the-env-file",
         ASSISTANT_RUNTIME: "agent-sdk",
         ASSISTANT_MODEL: "claude-sonnet-5-5",
         ANTHROPIC_API_KEY: "sk-ant-factory",
@@ -241,15 +260,87 @@ describe("the Assistant's process", () => {
         NODE_OPTIONS: "--require ./hook.js",
       },
       "/data/assistant",
+      { holds: { google: true, claude: "api-key" }, url: "http://127.0.0.1:4100", key: "gateway-key" },
     );
 
     expect(env).toEqual({
       PATH: "/usr/bin",
       ASSISTANT_DATA_DIR: "/data/assistant",
-      ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-assistant",
       ASSISTANT_RUNTIME: "agent-sdk",
       ASSISTANT_MODEL: "claude-sonnet-5-5",
+      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+      ASSISTANT_GATEWAY_KEY: "gateway-key",
+      ASSISTANT_GATEWAY_GOOGLE: "1",
+      ASSISTANT_GATEWAY_CLAUDE: "api-key",
     });
+  });
+
+  it("is told what the gateway would hold, but not where it is, when the gateway couldn't start", () => {
+    const env = assistantProcessEnv({ PATH: "/usr/bin", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//refresh" }, "/data/assistant", {
+      holds: { google: true, claude: "oauth-token" },
+    });
+
+    expect(env).toEqual({ PATH: "/usr/bin", ASSISTANT_DATA_DIR: "/data/assistant", ASSISTANT_GATEWAY_GOOGLE: "1", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" });
+  });
+
+  it("hands the gateway the Assistant's tokens: Google's three values (with the fake Google's base), and its Console API key ahead of its Claude token", () => {
+    const env = {
+      PATH: "/usr/bin",
+      ASSISTANT_GOOGLE_CLIENT_ID: "client-id",
+      ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret",
+      ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//refresh",
+      ASSISTANT_GOOGLE_API_BASE: "http://127.0.0.1:1/google",
+      ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-key",
+      ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token",
+      SLACK_BOT_TOKEN: "xoxb-factory",
+    };
+
+    expect(gatewayConfigFromEnv(env, "gateway-key")).toEqual({
+      holds: { google: true, claude: "api-key" },
+      config: {
+        key: "gateway-key",
+        google: { clientId: "client-id", clientSecret: "client-secret", refreshToken: "1//refresh", apiBase: "http://127.0.0.1:1/google" },
+        claude: { kind: "api-key", value: "sk-ant-key" },
+      },
+    });
+    expect(gatewayConfigFromEnv({ ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//only-part" }, "k")).toEqual({
+      holds: { google: false, claude: "oauth-token" },
+      config: { key: "k", claude: { kind: "oauth-token", value: "sk-ant-oat01-token" } },
+    });
+    // Demo connectors read nothing of Google's; with nothing to hold there is no gateway.
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_CONNECTORS: "demo", ASSISTANT_ANTHROPIC_API_KEY: "", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "" }, "k")).toBeUndefined();
+  });
+
+  it("on a local model, hands the gateway Ollama's loopback address and never the Assistant's Claude credential", () => {
+    const env = {
+      PATH: "/usr/bin",
+      ASSISTANT_RUNTIME: "ollama",
+      ASSISTANT_OLLAMA_URL: "http://127.0.0.1:11434",
+      ASSISTANT_OLLAMA_MODEL: "llama3.2",
+      ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-key",
+      ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token",
+      ASSISTANT_ANTHROPIC_API_BASE: "http://127.0.0.1:9/anthropic",
+    };
+
+    expect(gatewayConfigFromEnv(env, "k")).toEqual({ holds: { google: false, ollama: true }, config: { key: "k", ollamaBase: "http://127.0.0.1:11434" } });
+    // Ollama's own default address when none is set.
+    expect(gatewayConfigFromEnv({ ASSISTANT_RUNTIME: "ollama" }, "k")?.config).toEqual({ key: "k", ollamaBase: "http://127.0.0.1:11434" });
+    // An address off this machine isn't handed on: the gateway holds no local model, and the Assistant says why.
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_OLLAMA_URL: "http://ollama.example.com:11434" }, "k")).toBeUndefined();
+    // Off the local model, no Ollama.
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_RUNTIME: "agent-sdk" }, "k")?.holds).toEqual({ google: false, claude: "api-key" });
+
+    expect(assistantProcessEnv(env, "/data/assistant", { holds: { google: false, ollama: true }, url: "http://127.0.0.1:4100", key: "gateway-key" })).toEqual({
+      PATH: "/usr/bin",
+      ASSISTANT_DATA_DIR: "/data/assistant",
+      ASSISTANT_RUNTIME: "ollama",
+      ASSISTANT_OLLAMA_URL: "http://127.0.0.1:11434",
+      ASSISTANT_OLLAMA_MODEL: "llama3.2",
+      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+      ASSISTANT_GATEWAY_KEY: "gateway-key",
+      ASSISTANT_GATEWAY_OLLAMA: "1",
+    });
+    expect(assistantProcessEnv({ ASSISTANT_GATEWAY_OLLAMA: "1" }, "/data/assistant")).toEqual({ ASSISTANT_DATA_DIR: "/data/assistant" });
   });
 
   it("refuses a data folder inside the Brain or the Target Repo clones, or one that holds them", () => {

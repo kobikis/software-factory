@@ -9,10 +9,12 @@ import {
   type SDKMessage,
   type SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { GATEWAY_ANTHROPIC_PATH, type GatewayClaudeKind } from "../gateway-protocol.ts";
 import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
+import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
-import type { AssistantRuntime } from "./runtime.ts";
-import { ASSISTANT_TOOL_SERVER, type AssistantTool } from "./tools.ts";
+import { claudeConfigDir, type AssistantRuntime, type Lookups } from "./runtime.ts";
+import { ASSISTANT_TOOL_SERVER, assistantTools, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
 
 export { isPublicWebUrl } from "./web-fetch.ts";
 
@@ -49,7 +51,7 @@ const SYSTEM_PROMPT = [
 ].join("\n");
 
 /** What the model is told about the owner's Gmail, Calendar and Drive, so it never mistakes "not connected" for "nothing there". */
-const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
+export const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
   connected:
     "Connected, read-only: the owner's Gmail, Calendar and Drive. Look things up there with gmail_search, calendar_events, drive_search and drive_read.",
   demo: [
@@ -68,25 +70,36 @@ const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
   ].join(" "),
 };
 
-/** The Assistant's own credentials, never the factory's (ADR-0004). One is enough. */
-export interface AssistantCredentials {
-  readonly apiKey?: string;
-  readonly oauthToken?: string;
+/**
+ * How the Assistant reaches Claude with its own credential, never the
+ * factory's (ADR-0004): through its Assistant gateway, which holds the
+ * credential. The Assistant knows only which kind it is, and the gateway's
+ * address and key, which it hands Claude Code as ANTHROPIC_BASE_URL and in
+ * place of the credential.
+ */
+export interface AssistantClaudeAccess {
+  /** A Console API key or a subscription token (`claude setup-token`): Claude Code sends each its own way. */
+  readonly kind: GatewayClaudeKind;
+  /** Where its gateway listens and the key it carries; missing when the gateway couldn't start. */
+  readonly gateway?: { readonly url: string; readonly key: string };
 }
+
+/** Why a Task fails when the Assistant gateway isn't running: nothing gives the Assistant its token instead. */
+const GATEWAY_DOWN =
+  "The Assistant gateway isn't running, so it can't reach Claude. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.";
 
 export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
 
 export interface AgentSdkRuntimeConfig {
   /** The Assistant's private folder: its workspace, its Claude config and its memory live here. */
   readonly dataDir: string;
-  readonly credentials: AssistantCredentials;
+  /** How it reaches Claude: through its Assistant gateway. Without it, every Task fails saying it has no credentials. */
+  readonly claude?: AssistantClaudeAccess | undefined;
   readonly model: string;
   /** Each Task stops once its estimated Cost reaches this. */
   readonly taskBudgetUsd: number;
   /** PATH for Claude Code, so it can find what it runs on. */
   readonly path: string;
-  /** Its read-only lookups (connectors and memory), served in-process as `mcp__assistant__<name>`. */
-  readonly tools?: readonly AssistantTool[];
   /** Whether its Gmail, Calendar and Drive lookups reach anything; not connected by default. */
   readonly connectors?: AssistantConnectorState;
   /** The Agent SDK's `query`; tests replace it. */
@@ -109,6 +122,58 @@ export function researchOnly(lookups: readonly string[] = []): CanUseTool {
   };
 }
 
+/** Tools whose results are untrusted content, as the model names them: web search, and the Assistant's own connector and web lookups. */
+const EXTERNAL_TOOL_NAMES = new Set(["WebSearch", ...EXTERNAL_CONTENT_TOOLS.map((name) => `mcp__${ASSISTANT_TOOL_SERVER}__${name}`)]);
+
+/** Whether the model asked, in this message, for a tool that reads untrusted content. */
+function usesExternalTool(message: SDKMessage): boolean {
+  if (message.type !== "assistant") return false;
+  const content: unknown = message.message.content;
+  return (
+    Array.isArray(content) &&
+    content.some((block: { type?: unknown; name?: unknown }) => block.type === "tool_use" && typeof block.name === "string" && EXTERNAL_TOOL_NAMES.has(block.name))
+  );
+}
+
+/**
+ * Watches the stream for Claude Code's WebSearch: each call's query, then
+ * its result, told to `lookups.searchedWeb` (the hits counted, never kept).
+ * A search that never got its result is told as failed at `finish`.
+ */
+function webSearchWatcher(lookups: Lookups | undefined) {
+  const pending = new Map<string, string>();
+  return {
+    see(message: SDKMessage): void {
+      if (lookups?.searchedWeb === undefined || (message.type !== "assistant" && message.type !== "user")) return;
+      const content: unknown = message.message.content;
+      if (!Array.isArray(content)) return;
+      for (const block of content as { type?: unknown; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown; is_error?: unknown }[]) {
+        if (message.type === "assistant" && block.type === "tool_use" && block.name === "WebSearch" && typeof block.id === "string") {
+          const query = (block.input as { query?: unknown } | undefined)?.query;
+          pending.set(block.id, typeof query === "string" ? query : "");
+        }
+        if (message.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string" && pending.has(block.tool_use_id)) {
+          const query = pending.get(block.tool_use_id)!;
+          pending.delete(block.tool_use_id);
+          const hits = webSearchHits(message.tool_use_result);
+          lookups.searchedWeb(block.is_error === true || hits === undefined ? { query, results: 0, failed: true } : { query, results: hits });
+        }
+      }
+    },
+    finish(): void {
+      for (const query of pending.values()) lookups?.searchedWeb?.({ query, results: 0, failed: true });
+      pending.clear();
+    },
+  };
+}
+
+/** How many hits a WebSearch output holds (its `results`, hits and commentary), or undefined when it isn't one. */
+function webSearchHits(output: unknown): number | undefined {
+  const results = (output as { results?: unknown } | null | undefined)?.results;
+  if (!Array.isArray(results)) return undefined;
+  return results.reduce((sum: number, result: unknown) => sum + (Array.isArray((result as { content?: unknown } | null)?.content) ? (result as { content: unknown[] }).content.length : 0), 0);
+}
+
 function costOf(result: SDKResultMessage): TaskCost {
   const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: result.total_cost_usd };
   for (const usage of Object.values(result.modelUsage ?? {})) {
@@ -127,10 +192,9 @@ export class AgentSdkRuntime implements AssistantRuntime {
     this.#config = config;
   }
 
-  /** The Agent SDK options that fence the model in. */
-  #options(): Options {
-    const { dataDir, credentials, model, taskBudgetUsd, path } = this.#config;
-    const tools = this.#config.tools ?? [];
+  /** The Agent SDK options that fence the model in, reaching Claude through the Assistant gateway at `gateway`. */
+  #options(kind: GatewayClaudeKind, gateway: { readonly base: string; readonly key: string }, tools: readonly AssistantTool[]): Options {
+    const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
       systemPrompt: `${SYSTEM_PROMPT}\n${CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}`,
@@ -146,34 +210,52 @@ export class AgentSdkRuntime implements AssistantRuntime {
       cwd: join(dataDir, "workspace"),
       maxBudgetUsd: taskBudgetUsd,
       maxTurns: 30,
-      // The SDK replaces the environment with exactly this.
+      // No transcript on disk: what a Task read stays only in the memory the owner reviews (and forgets).
+      persistSession: false,
+      // The SDK replaces the environment with exactly this. Claude Code reaches the Anthropic API at
+      // ANTHROPIC_BASE_URL (the SDK's `env` option and its "customEndpoint" provider: "ANTHROPIC_BASE_URL … such as an
+      // LLM gateway", sdk.d.ts), here the Assistant gateway, carrying the gateway's key where it would carry the
+      // credential: as its API key (x-api-key) or its subscription token (a bearer token). The gateway swaps in the real one.
       env: {
         PATH: path,
         HOME: join(dataDir, "home"),
-        CLAUDE_CONFIG_DIR: join(dataDir, "claude"),
+        CLAUDE_CONFIG_DIR: claudeConfigDir(dataDir),
         CLAUDE_AGENT_SDK_CLIENT_APP: "software-factory-assistant",
-        ...(credentials.apiKey ? { ANTHROPIC_API_KEY: credentials.apiKey } : { CLAUDE_CODE_OAUTH_TOKEN: credentials.oauthToken }),
+        // No telemetry, error reports or update checks: its only traffic is to the gateway.
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        ANTHROPIC_BASE_URL: `${gateway.base}${GATEWAY_ANTHROPIC_PATH}`,
+        ...(kind === "api-key" ? { ANTHROPIC_API_KEY: gateway.key } : { CLAUDE_CODE_OAUTH_TOKEN: gateway.key }),
       },
     };
   }
 
-  async research(text: string, reportCost: (cost: TaskCost) => void): Promise<string> {
-    const { credentials, dataDir } = this.#config;
-    if (!credentials.apiKey && !credentials.oauthToken) {
+  /** Researches with the Task's own lookups as its tools, served in-process as `mcp__assistant__<name>`; without them, web search alone. */
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
+    const { claude, dataDir } = this.#config;
+    if (claude === undefined) {
       throw new Error(
         "The Assistant has no credentials of its own: set ASSISTANT_ANTHROPIC_API_KEY or ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN.",
       );
     }
+    if (claude.gateway === undefined) throw new Error(GATEWAY_DOWN);
+    const gateway = { base: gatewayBase(claude.gateway.url), key: claude.gateway.key };
     for (const dir of ["workspace", "home", "claude"]) await mkdir(join(dataDir, dir), { recursive: true, mode: 0o700 });
     const query = this.#config.query ?? (sdkQuery as QueryFn);
     let result: SDKResultMessage | undefined;
+    const searches = webSearchWatcher(lookups);
     try {
-      for await (const message of query({ prompt: text, options: this.#options() })) {
+      const tools = lookups === undefined ? [] : assistantTools(lookups);
+      for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway, tools) })) {
         if (message.type === "result") result = message;
+        searches.see(message);
+        // A tool call only reaches the tool once canUseTool allows it, and only allowed tools are counted.
+        if (usesExternalTool(message)) lookups?.readExternal?.();
       }
     } catch (error) {
       // A single-shot query throws after an error result; the result says more.
       if (!result) throw error;
+    } finally {
+      searches.finish();
     }
     if (!result) throw new Error("The Assistant stopped without an answer.");
     reportCost(costOf(result));

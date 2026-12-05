@@ -8,8 +8,18 @@
  * crosses only as a proposal that waits in the owner's Inbox; the factory
  * hands back the owner's decision on an action. When its process starts it
  * says, in one word each, whether it reads the owner's Gmail, Calendar and
- * Drive, and which runtime answers the owner.
+ * Drive, and which runtime answers the owner. Before a scheduled run, the
+ * factory may ask it to count the owner's unread mail from a sender or
+ * matching some words (a free skip check), and only the number comes back.
+ * The owner can review its memory: the factory asks for the entries the
+ * owner is viewing (a page, maybe searched), and to forget one, forget
+ * everything, or pause new memories; the entries cross only in answer to
+ * that ask, and the factory keeps none of them.
+ * On request it hands over its access log: the shape of each lookup it
+ * made, never what the lookup read.
  * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
+ * The Assistant's own tokens never reach it either: its Assistant gateway
+ * holds them (gateway-protocol.ts).
  *
  * This file imports nothing, so both sides can share it without either
  * reaching into the other.
@@ -45,7 +55,155 @@ export interface DecideActionMessage {
   readonly approved: boolean;
 }
 
-export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage;
+/**
+ * The factory asks to read the Assistant's access log (what it looked up,
+ * never what it read), or to clear it. The answer carries the same `requestId`.
+ */
+export type AccessLogRequestMessage =
+  | { readonly type: "ReadAccessLog"; readonly requestId: string }
+  | { readonly type: "ClearAccessLog"; readonly requestId: string };
+
+
+/**
+ * The Assistant's lookups, by the name the access log (and its own tools)
+ * use, each classified once:
+ * - `external`: what it returns is untrusted content, so a Task that used it
+ *   is remembered "from external content";
+ * - `private`: it reads the owner's own data, so on a local model the web
+ *   closes for the rest of the Task after one;
+ * - `runtime`: the runtime runs it itself (Claude Code's WebSearch), not one
+ *   of the Assistant's own tools (zone/tools.ts).
+ * A public page is external and not private; its own memory is private, and
+ * external only when a memory it recalls was (zone/assistant.ts).
+ */
+export const LOOKUP_TOOLS = {
+  gmail_search: { external: true, private: true },
+  calendar_events: { external: true, private: true },
+  drive_search: { external: true, private: true },
+  drive_read: { external: true, private: true },
+  web_fetch: { external: true, private: false },
+  web_search: { external: true, private: false, runtime: true },
+  memory_recall: { external: false, private: true },
+} as const satisfies Record<string, { readonly external: boolean; readonly private: boolean; readonly runtime?: true }>;
+export type AccessTool = keyof typeof LOOKUP_TOOLS;
+/** The lookups the access log records: one entry per call. */
+export const ACCESS_TOOLS = Object.keys(LOOKUP_TOOLS) as readonly AccessTool[];
+
+/** The lookups whose classification passes `test`, in the table's order. */
+export function lookupsWhere(test: (kind: { readonly external: boolean; readonly private: boolean; readonly runtime?: true }) => boolean): readonly AccessTool[] {
+  return ACCESS_TOOLS.filter((tool) => test(LOOKUP_TOOLS[tool]));
+}
+/** What a lookup was for: an owner's Task, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
+export const ACCESS_SOURCES = ["task", "heartbeat", "digest", "schedule"] as const;
+export type AccessSource = (typeof ACCESS_SOURCES)[number];
+/** Why a lookup found nothing: its connector isn't connected, or it failed. A lookup that worked has no outcome. */
+export const ACCESS_OUTCOMES = ["not-connected", "failed"] as const;
+export type AccessOutcome = (typeof ACCESS_OUTCOMES)[number];
+/** The longest query or URL an entry keeps. */
+export const ACCESS_QUERY_MAX = 500;
+
+/**
+ * One lookup the Assistant made, as its access log records it: the shape of
+ * the lookup, never what came back. No message body, subject, file content
+ * or page text: only when, what for, which tool, the query or URL as the
+ * caller gave it, and how many results.
+ */
+export interface AccessEntry {
+  /** ISO-8601. */
+  readonly at: string;
+  readonly source: AccessSource;
+  /** The Task's id, the heartbeat's, or the skip check's. */
+  readonly sourceId: string;
+  readonly tool: AccessTool;
+  /** The query or URL as given, with any filters; at most ACCESS_QUERY_MAX characters. */
+  readonly query: string;
+  readonly results: number;
+  readonly outcome?: AccessOutcome;
+}
+
+const oneOf = <T extends string>(known: readonly T[], value: unknown): T | undefined => known.find((candidate) => candidate === value);
+
+/**
+ * An access entry, checked, with only an entry's fields: anything else it
+ * carries is dropped, so nothing but the lookup's shape crosses.
+ */
+export function parseAccessEntry(value: unknown): AccessEntry | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { at, source, sourceId, tool, query, results, outcome } = value as Record<string, unknown>;
+  const knownSource = oneOf(ACCESS_SOURCES, source);
+  const knownTool = oneOf(ACCESS_TOOLS, tool);
+  const knownOutcome = oneOf(ACCESS_OUTCOMES, outcome);
+  if (typeof at !== "string" || Number.isNaN(Date.parse(at)) || knownSource === undefined || knownTool === undefined) return undefined;
+  if (typeof sourceId !== "string" || sourceId === "" || sourceId.length > 200 || typeof query !== "string") return undefined;
+  if (typeof results !== "number" || !Number.isInteger(results) || results < 0) return undefined;
+  if (outcome !== undefined && knownOutcome === undefined) return undefined;
+  return {
+    at: new Date(at).toISOString(),
+    source: knownSource,
+    sourceId,
+    tool: knownTool,
+    query: query.slice(0, ACCESS_QUERY_MAX),
+    results,
+    ...(knownOutcome !== undefined && { outcome: knownOutcome }),
+  };
+}
+
+/**
+ * Before a scheduled run: how many unread messages are from `from` (part of
+ * the sender) and/or contain `matching`. Counted through the connectors,
+ * without the model, so it costs nothing.
+ */
+export interface CountUnreadMailMessage {
+  readonly type: "CountUnreadMail";
+  readonly countId: string;
+  readonly from?: string;
+  readonly matching?: string;
+}
+
+export type ToAssistant =
+  | StartTaskMessage
+  | HeartbeatMessage
+  | DecideActionMessage
+  | CountUnreadMailMessage
+  | AccessLogRequestMessage
+  | MemoryRequestMessage;
+
+/** The most memory entries one ListMemory may ask for: a page the owner views, never the whole store. */
+export const MEMORY_PAGE_LIMIT = 100;
+
+/**
+ * The owner reviews the Assistant's memory: the newest `limit` entries,
+ * those matching every word of `search` if given; forget one entry, or
+ * everything; or pause (and resume) new memories.
+ */
+export type MemoryRequestMessage =
+  | { readonly type: "ListMemory"; readonly requestId: string; readonly search?: string; readonly limit: number }
+  | { readonly type: "ForgetMemory"; readonly requestId: string; readonly entryId: string }
+  | { readonly type: "ForgetAllMemory"; readonly requestId: string }
+  | { readonly type: "PauseMemory"; readonly requestId: string; readonly paused: boolean };
+
+/**
+ * One thing the Assistant remembers, as the owner reviews it: a Task (the
+ * owner's request and the answer or failure), or a digest it wrote on a
+ * heartbeat. `external` says it was made while reading untrusted content
+ * (mail, the calendar, Drive or the web), which could have steered it.
+ */
+export interface MemoryEntry {
+  /** `task:<taskId>` or `digest:<heartbeatId>`: what ForgetMemory names. */
+  readonly id: string;
+  readonly kind: "task" | "digest";
+  /** The Task it came from. */
+  readonly taskId?: string;
+  /** ISO-8601. */
+  readonly at: string;
+  /** The owner's request, for a Task. */
+  readonly request?: string;
+  /** The answer, the failure's reason, or the digest. */
+  readonly content: string;
+  /** The Task failed: `content` is why. */
+  readonly failed?: true;
+  readonly external: boolean;
+}
 
 /** Tokens and the API-equivalent dollar estimate, as the factory's Cost has them. */
 export interface TaskCost {
@@ -88,26 +246,39 @@ export interface OrderSuggestion {
  */
 export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
 
-/** What answers the owner: canned answers, or Claude on the Agent SDK. Only this word crosses, never a credential. */
-export type AssistantRuntimeName = "canned" | "agent-sdk";
+/**
+ * Why the Assistant isn't connected although it has Google access, in one
+ * word: its Assistant gateway (which holds its token) isn't running or
+ * isn't answering. Nothing falls back to handing the Assistant the token.
+ */
+export type AssistantConnectorReason = "gateway-down";
+
+/**
+ * What answers the owner: canned answers, Claude on the Agent SDK, or a local
+ * model on Ollama (what it reads goes to no model provider). Only this word
+ * crosses, never a credential.
+ */
+export type AssistantRuntimeName = "canned" | "agent-sdk" | "ollama";
 
 /** From the Assistant to the factory. */
 export type FromAssistant =
   /**
-   * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account,
-   * and `runtime` what answers the owner. On Claude, `model` and `taskBudgetUsd` say which model it runs on and where each Task stops.
+   * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account
+   * (with `connectorsReason` when it can't although it has access), and `runtime` what answers the owner. On Claude, `model`
+   * and `taskBudgetUsd` say which model it runs on and where each Task stops; on a local model, `model` is its name as Ollama lists it.
    */
   | {
       readonly type: "Ready";
       readonly pid: number;
       readonly cwd: string;
       readonly connectors: AssistantConnectorState;
+      readonly connectorsReason?: AssistantConnectorReason;
       readonly runtime: AssistantRuntimeName;
       readonly model?: string;
       readonly taskBudgetUsd?: number;
     }
-  /** Its connector state changed while it ran: Google refused its token. */
-  | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState }
+  /** Its connector state changed while it ran: Google refused its token, or its Assistant gateway stopped answering (or answers again). */
+  | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState; readonly reason?: AssistantConnectorReason }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
   | { readonly type: "Answered"; readonly taskId: string; readonly result: string }
@@ -120,19 +291,59 @@ export type FromAssistant =
   /** The Assistant suggests an Order. The owner approves, rewrites or dismisses it. */
   | { readonly type: "OrderSuggested"; readonly taskId: string; readonly suggestionId: string; readonly suggestion: OrderSuggestion }
   /** What came of the owner's decision on an action: carried out, or not and why. */
-  | { readonly type: "ActionSettled"; readonly actionId: string; readonly performed: boolean; readonly detail: string };
+  | { readonly type: "ActionSettled"; readonly actionId: string; readonly performed: boolean; readonly detail: string }
+  /** The access log, newest first: entries only, never what a lookup read. */
+  | { readonly type: "AccessLogRead"; readonly requestId: string; readonly entries: readonly AccessEntry[] }
+  /** The access log is empty now; `removed` says how many entries were deleted. */
+  | { readonly type: "AccessLogCleared"; readonly requestId: string; readonly removed: number }
+  /** The Assistant couldn't read or clear its access log. */
+  | { readonly type: "AccessLogFailed"; readonly requestId: string; readonly reason: string }
+  /** A skip check's count of unread mail: only the number. */
+  | { readonly type: "UnreadMailCounted"; readonly countId: string; readonly count: number }
+  | { readonly type: "UnreadMailCountFailed"; readonly countId: string; readonly reason: string }
+  /** A page of the Assistant's memory, newest first: `total` entries match in all; `paused` says whether it makes new memories. */
+  | { readonly type: "MemoryListed"; readonly requestId: string; readonly entries: readonly MemoryEntry[]; readonly total: number; readonly paused: boolean }
+  /** A forget or pause is done: how many entries were forgotten, and whether memory is paused now. */
+  | { readonly type: "MemoryChanged"; readonly requestId: string; readonly forgotten: number; readonly paused: boolean }
+  | { readonly type: "MemoryRequestFailed"; readonly requestId: string; readonly reason: string };
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if ((message as { type?: unknown }).type === "Heartbeat") return parseHeartbeat(message as Record<string, unknown>);
-  const { type, taskId, text, actionId, approved } = message as Record<string, unknown>;
+  if ((message as { type?: unknown }).type === "CountUnreadMail") return parseCount(message as Record<string, unknown>);
+  const memoryRequest = parseMemoryRequest(message as Record<string, unknown>);
+  if (memoryRequest) return memoryRequest;
+  const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
+  if (type === "ReadAccessLog" || type === "ClearAccessLog") {
+    if (typeof requestId !== "string" || requestId === "") return undefined;
+    return type === "ReadAccessLog" ? { type, requestId } : { type, requestId };
+  }
   if (type === "DecideAction") {
     if (typeof actionId !== "string" || actionId === "" || typeof approved !== "boolean") return undefined;
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
   return { type, taskId, text };
+}
+
+function parseMemoryRequest({ type, requestId, search, limit, entryId, paused }: Record<string, unknown>): MemoryRequestMessage | undefined {
+  if (typeof requestId !== "string" || requestId === "") return undefined;
+  if (type === "ListMemory") {
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > MEMORY_PAGE_LIMIT) return undefined;
+    if (search !== undefined && typeof search !== "string") return undefined;
+    return { type, requestId, limit, ...(search !== undefined && search.trim() !== "" && { search }) };
+  }
+  if (type === "ForgetMemory") return typeof entryId === "string" && entryId !== "" ? { type, requestId, entryId } : undefined;
+  if (type === "ForgetAllMemory") return { type, requestId };
+  if (type === "PauseMemory") return typeof paused === "boolean" ? { type, requestId, paused } : undefined;
+  return undefined;
+}
+
+function parseCount({ countId, from, matching }: Record<string, unknown>): CountUnreadMailMessage | undefined {
+  if (typeof countId !== "string" || countId === "") return undefined;
+  if ((from !== undefined && typeof from !== "string") || (matching !== undefined && typeof matching !== "string")) return undefined;
+  return { type: "CountUnreadMail", countId, ...(from !== undefined && { from }), ...(matching !== undefined && { matching }) };
 }
 
 function parseHeartbeat({ heartbeatId, at, digest, timeZone }: Record<string, unknown>): HeartbeatMessage | undefined {

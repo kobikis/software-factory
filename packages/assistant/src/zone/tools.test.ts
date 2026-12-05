@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryConnectors, NO_CONNECTORS } from "./connectors.ts";
-import { InMemoryAssistantMemory } from "./memory.ts";
-import { assistantTools, type AssistantTool } from "./tools.ts";
+import { InMemoryAssistantMemory, recall } from "./memory.ts";
+import { ACCESS_TOOLS, LOOKUP_TOOLS } from "../protocol.ts";
+import { assistantTools, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
 
 const connectors = new InMemoryConnectors({
   mail: [
@@ -43,7 +44,7 @@ async function toolkit() {
   const memory = new InMemoryAssistantMemory();
   await memory.remember({ taskId: "t1", text: "TOML parsers for Node", at: "2026-11-20T10:00:00.000Z", result: "Use smol-toml." });
   await memory.remember({ taskId: "t2", text: "Best pizza near the office", at: "2026-11-21T10:00:00.000Z", result: "Tony's." });
-  const tools = assistantTools({ connectors, memory });
+  const tools = assistantTools({ connectors, recall: (query, limit) => recall(memory, query, limit) });
   return { tools, memory };
 }
 
@@ -97,7 +98,7 @@ describe("the Assistant's tools", () => {
   });
 
   describe("without a Google connection", () => {
-    const tools = assistantTools({ connectors: NO_CONNECTORS, memory: new InMemoryAssistantMemory() });
+    const tools = assistantTools({ connectors: NO_CONNECTORS, recall: async () => [] });
     const README = "The owner can connect Google for the Assistant on the factory's Connections page (Settings → Connections).";
 
     it.each([
@@ -109,5 +110,28 @@ describe("the Assistant's tools", () => {
       const tool = tools.find((candidate) => candidate.name === name)!;
       expect(await tool.handler(args as never, undefined)).toEqual({ content: [{ type: "text", text }] });
     });
+  });
+});
+
+describe("the one table of the Assistant's lookups", () => {
+  it("classifies every lookup as external content, private, both or neither, under its access-log name", () => {
+    expect(LOOKUP_TOOLS).toEqual({
+      gmail_search: { external: true, private: true },
+      calendar_events: { external: true, private: true },
+      drive_search: { external: true, private: true },
+      drive_read: { external: true, private: true },
+      // A public page is untrusted, but not the owner's.
+      web_fetch: { external: true, private: false },
+      web_search: { external: true, private: false, runtime: true },
+      // The owner's own; external only when a memory it recalls was (assistant.ts).
+      memory_recall: { external: false, private: true },
+    });
+    expect(ACCESS_TOOLS).toEqual(Object.keys(LOOKUP_TOOLS));
+    expect(EXTERNAL_CONTENT_TOOLS).toEqual(["gmail_search", "calendar_events", "drive_search", "drive_read", "web_fetch"]);
+  });
+
+  it("has a row for every tool the model is given", () => {
+    const given = assistantTools({ connectors, recall: async () => [], web: async (url) => ({ url, status: 200, text: "", truncated: false }) }).map((tool) => tool.name);
+    for (const name of given) expect(Object.keys(LOOKUP_TOOLS)).toContain(name);
   });
 });

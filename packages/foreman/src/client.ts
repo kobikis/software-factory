@@ -6,6 +6,7 @@
 export {
   choiceText,
   createRepoText,
+  unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
@@ -41,6 +42,15 @@ export {
 } from "./assistant-models.ts";
 export type { AssistantModelId, AssistantSettingVariable } from "./assistant-models.ts";
 export {
+  DEFAULT_OLLAMA_URL,
+  LOCAL_TASK_LIMITS,
+  isCloudModel,
+  localTaskLimitWords,
+  ollamaAddressProblem,
+  ollamaBase,
+  ollamaModelProblem,
+} from "./local-model.ts";
+export {
   CONNECTION_PURPOSES,
   CONNECTION_STATE_LABELS,
   CONNECTION_TITLES,
@@ -62,6 +72,8 @@ export {
   SLACK_APPS_URL,
   SLACK_BOT_SCOPES,
   SLACK_CHANNEL_LIST_SCOPES,
+  isSlackUserId,
+  NOT_A_SLACK_MEMBER_ID,
   slackAppIdFromToken,
   slackAppInstallUrl,
   slackAppSettingsUrl,
@@ -69,9 +81,30 @@ export {
   slackNewAppUrl,
 } from "./slack-app.ts";
 export { assistantConnectorsSummary } from "./assistant-connectors.ts";
+export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
+export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
+export {
+  ASSISTANT_LOOKUP_LABELS,
+  ASSISTANT_LOOKUP_TOOLS,
+  SLACK_ACTIVITY_COUNT,
+  assistantActivityGroups,
+  assistantActivityLine,
+  assistantActivityTitle,
+  latestAssistantActivity,
+} from "./assistant-activity.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
+export {
+  checkScheduleRule,
+  describeScheduleRule,
+  describeSkipCheck,
+  nextScheduledRun,
+  SCHEDULE_LIMITS,
+  SCHEDULE_RULE_KINDS,
+  scheduleWords,
+} from "./schedule-rules.ts";
+export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";
@@ -113,3 +146,11 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
+export {
+  TELEGRAM_BOT_GUIDE_URL,
+  TELEGRAM_BOTFATHER_URL,
+  TELEGRAM_PAIRING_MINUTES,
+  TELEGRAM_PRIVACY_NOTE,
+  telegramPairCommand,
+} from "./telegram-bot.ts";

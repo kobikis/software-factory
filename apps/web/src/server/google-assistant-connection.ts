@@ -4,7 +4,7 @@ import { getFakeGoogle } from "./fake-google";
 import { fakeGoogleAssistantOn } from "./fake-google-flag";
 import { createGoogleAssistantConnection, type GoogleAssistantConnection } from "./google-assistant";
 import { RealGoogleAssistant } from "./google-provider";
-import { getForeman, restartAssistant } from "./foreman";
+import { assistantConnectorsReason, getForeman, restartAssistant } from "./foreman";
 
 // One per server, on globalThis like the Foreman: its attempts must survive dev-mode reloads between start and callback.
 const holder = globalThis as typeof globalThis & { __softwareFactoryGoogleAssistant?: GoogleAssistantConnection };
@@ -25,6 +25,7 @@ export function getGoogleAssistantConnection(): GoogleAssistantConnection {
     provider: fakeGoogleAssistantOn() ? getFakeGoogle() : new RealGoogleAssistant(),
     now: () => new Date(),
     log: (line) => console.warn(line),
+    assistantConnectorsReason,
   });
   return holder.__softwareFactoryGoogleAssistant;
 }

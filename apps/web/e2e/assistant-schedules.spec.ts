@@ -1,0 +1,86 @@
+import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { expectAccessibleInBothThemes } from "./axe";
+import { selectedItem } from "./inbox";
+
+// Schedules run on the server's real clock, so these tests make and manage
+// them; when runs start (and missed runs, and skip checks) is unit-tested on
+// the fake clock. Other tests share the server: find schedules by their text.
+
+function scheduleRow(page: Page, text: string) {
+  return page.getByRole("list", { name: "Schedules" }).getByRole("listitem").filter({ hasText: text });
+}
+
+async function openAssistant(page: Page) {
+  await page.goto("/assistant");
+  await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
+  await expect(page.getByTestId("assistant-status")).toHaveText("Live");
+}
+
+test("the owner schedules an Assistant Task on the Assistant page, and pauses, resumes and deletes it", async ({ page }) => {
+  const text = `Summarise my unread mail ${randomUUID()}`;
+  await openAssistant(page);
+  const form = page.getByRole("form", { name: "New schedule" });
+
+  await form.getByLabel("Task").fill(text);
+  await form.getByLabel("Repeat").selectOption("weekly");
+  await form.getByRole("group", { name: "Days" }).getByRole("checkbox", { name: "Fri" }).check();
+  await form.getByLabel("Time").fill("07:30");
+  await form.getByLabel("Only if there's unread mail from").fill("dana@example.com");
+  await form.getByRole("button", { name: "Add schedule" }).click();
+
+  const row = scheduleRow(page, text);
+  await expect(row).toContainText("every Monday and Friday at 07:30");
+  await expect(row).toContainText("only if there's unread mail from dana@example.com");
+  await expect(row).toContainText(/Next run \w{3} \d{1,2} \w{3}, 07:30/);
+  await expect(row).toContainText("Hasn't run yet");
+  await expect(form.getByLabel("Task")).toHaveValue("");
+  await expectAccessibleInBothThemes(page);
+
+  await row.getByRole("button", { name: /^Pause schedule/ }).click();
+  await expect(row).toContainText("Paused");
+  await row.getByRole("button", { name: /^Resume schedule/ }).click();
+  await expect(row).toContainText("Next run");
+
+  await row.getByRole("button", { name: /^Delete schedule/ }).click();
+  await row.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(row).toHaveCount(0);
+});
+
+test("the Schedules form says what's wrong with a schedule the Foreman refuses", async ({ page }) => {
+  await openAssistant(page);
+  const form = page.getByRole("form", { name: "New schedule" });
+
+  await form.getByLabel("Task").fill(`Too late ${randomUUID()}`);
+  await form.getByLabel("Repeat").selectOption("once");
+  await form.getByLabel("Date", { exact: true }).fill("2020-01-01");
+  await form.getByRole("button", { name: "Add schedule" }).click();
+
+  await expect(form.getByRole("alert")).toHaveText("That time has already passed.");
+});
+
+test("a schedule typed in the Assistant chat waits for approval in the Inbox, and never reaches the Assistant", async ({ page }) => {
+  const text = `remind me what's on my calendar ${randomUUID()}`;
+  await openAssistant(page);
+
+  await page.getByLabel("Ask the Assistant").fill(`schedule every day at 9 ${text}`);
+  await page.getByRole("button", { name: "Ask" }).click();
+
+  const row = scheduleRow(page, text);
+  await expect(row).toContainText("every day at 09:00");
+  await expect(row).toContainText("Waits for your approval in the Inbox");
+  await expect(row.getByRole("button", { name: /^Pause schedule/ })).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: text })).toHaveCount(0);
+  await expectAccessibleInBothThemes(page);
+
+  await row.getByRole("link", { name: "Approve in the Inbox" }).click();
+  await expect(page).toHaveURL(/\/inbox\?item=/);
+  const item = selectedItem(page);
+  await expect(item).toContainText(text);
+  await expect(item).toContainText("It never runs until you approve");
+  await item.getByRole("button", { name: "Approve" }).click();
+  await expect(item).not.toContainText(text);
+
+  await openAssistant(page);
+  await expect(scheduleRow(page, text)).toContainText("Next run");
+});

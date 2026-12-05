@@ -60,6 +60,10 @@ _Avoid_: Start script, dev setup
 The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done. While they fail, the agent keeps working, up to twice per turn; then the attempt fails.
 _Avoid_: Completion gate, pre-commit check
 
+**Sandbox gateway**:
+The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012). Not the Assistant gateway, which holds the Assistant's own credentials, apart (ADR-0004).
+_Avoid_: Credential gateway, proxy, egress proxy
+
 **Integration Branch**:
 The single branch where all of an Order's Ticket Runs land. The merge Gate approves it into main as one change.
 _Avoid_: Feature branch, Order branch
@@ -106,6 +110,22 @@ _Avoid_: Bot, Claude, personal agent
 A request to the Assistant that changes no code, such as research, summarising, or scheduling.
 _Avoid_: Order, chore, errand
 
+**Schedule**:
+An Assistant Task the owner set to run once or on a repeating rule. Each run is an ordinary Assistant Task. Only the owner makes one; one asked for in chat waits for approval in the Inbox.
+_Avoid_: Cron job, reminder, routine
+
+**Assistant gateway**:
+The Assistant's own process, beside it, that holds its Google and Claude credentials and forwards only its reads of Gmail, Calendar and Drive, its Claude requests, and its local model's calls, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). Not the Sandbox gateway, which serves agent sandboxes.
+_Avoid_: Credential gateway, proxy
+
+**Assistant activity**:
+What the Assistant looked up: one entry per lookup (when, what for, which tool, the query, how many results), never what it read; kept 30 days in its own trust zone. The UI calls it "What the Assistant read", on the Assistant page's Activity tab; Slack's `assistant activity` shows the latest entries.
+_Avoid_: Access log (the file that holds it), lookups, audit log
+
+**Assistant memory**:
+What the Assistant remembers of its past Tasks and digests, in its own trust zone, and recalls in later Tasks. The owner can review it, forget entries and pause it; the factory keeps none of it. Not the Brain.
+_Avoid_: Brain, history, context
+
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. Runs are billed to the Claude subscription, so Cost is a measure, not a charge.
 _Avoid_: Spend, bill, price
@@ -123,7 +143,7 @@ _Avoid_: Order log, history, report
 ## Interaction
 
 **Surface**:
-A place where the human talks to the factory (Slack or the factory UI). Every action available on one Surface is available on the other.
+A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, Forget, Forget everything, Pause memory, Clear log and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant, never Orders or Gates (ADR-0005).
 _Avoid_: Channel, client, frontend
 
 **Coding Hours**:
@@ -135,5 +155,5 @@ Everything currently waiting on the human: open Gates, agent questions, and Assi
 _Avoid_: Notifications, queue
 
 **Connection**:
-An outside service the owner links to the factory from the Connections page: Slack, Google for the Assistant, or the Assistant's model. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
+An outside service the owner links to the factory from the Connections page: Slack, Telegram, Google for the Assistant, or the Assistant's model. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
 _Avoid_: Integration, credential (a credential is one of its secrets)

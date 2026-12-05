@@ -1,13 +1,18 @@
 /**
  * The connection secrets the factory knows by name: Slack's two tokens and
- * factory channel, the Assistant's own Google client and grant, and the
- * Assistant's runtime, Claude credentials, model and Task budget. A name is lowercase words
+ * factory channel, Telegram's bot token and paired owner, the Assistant's own Google client and grant, and the
+ * Assistant's runtime, Claude credentials, model and Task budget, and its local model's address and name. A name is lowercase words
  * joined by dashes; later connections add theirs here.
  */
 export const CONNECTION_SECRET_NAMES = [
   "slack-bot",
   "slack-app",
   "slack-channel",
+  // Not secret, but kept beside Slack's tokens: the owner's Slack user id, the only person Slack takes requests from.
+  "slack-owner-user-id",
+  "telegram-bot",
+  // Not secret, but kept beside the bot's token: the paired owner's Telegram user id, the only person the bot takes requests from.
+  "telegram-owner-user-id",
   "google-assistant-client-id",
   "google-assistant-client-secret",
   "google-assistant-refresh",
@@ -20,6 +25,9 @@ export const CONNECTION_SECRET_NAMES = [
   // Not secret, but kept beside its runtime: the Assistant's Claude model id and its Task budget in dollars.
   "assistant-model-id",
   "assistant-task-budget",
+  // Not secret, but kept beside its runtime: on a local model, Ollama's loopback address and the model's name.
+  "assistant-ollama-url",
+  "assistant-ollama-model",
 ] as const;
 
 export type ConnectionSecretName = (typeof CONNECTION_SECRET_NAMES)[number];

@@ -20,7 +20,7 @@ test("Settings links to Connections, which shows each connection as the server f
 
   const slack = card(page, "Slack");
   await expect(slack.getByText("Set in the env file", { exact: true })).toBeVisible();
-  await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY"]);
+  await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY", "Olive Owner (UOWNER, SLACK_OWNER_USER_ID in the env file)"]);
   await expect(slack).toContainText("FACTORY_FAKE_SLACK");
   // Nothing to disconnect from the page: the card says to change the env file.
   await expect(slack.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
@@ -36,6 +36,13 @@ test("Settings links to Connections, which shows each connection as the server f
   await expect(model.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(model).toContainText("Canned answers (no model)");
   await expect(model.getByRole("button", { name: "Check token" })).toBeEnabled();
+
+  // Telegram isn't set up: the card says what Telegram sees before anything else, then how to connect.
+  const telegram = card(page, "Telegram");
+  await expect(telegram.getByText("Not connected", { exact: true })).toBeVisible();
+  await expect(telegram.getByRole("note", { name: "Telegram privacy" })).toContainText("not end-to-end encrypted");
+  await expect(telegram.getByRole("link", { name: "Open @BotFather" })).toHaveAttribute("href", "https://t.me/BotFather");
+  await expect(telegram.getByRole("button", { name: "Check token" })).toBeDisabled();
 
   // The e2e servers keep connection secrets in memory, and the page says what that means.
   await expect(page.getByRole("note", { name: "Where secrets are kept" })).toContainText("won't survive a restart");
@@ -60,8 +67,9 @@ async function lookOf(control: Locator): Promise<{ cursor: string; muted: boolea
 }
 
 /** Each control in `scope` is disabled and looks it: not-allowed cursor, and buttons and fields on the muted surface. */
-async function expectLocked(scope: Locator) {
-  const controls = await controlsIn(scope).all();
+async function expectLocked(scope: Locator, { except }: { readonly except?: string } = {}) {
+  const inScope = controlsIn(scope);
+  const controls = await (except === undefined ? inScope : inScope.and(scope.page().locator(`:not(${except} *)`))).all();
   for (const control of controls) {
     await expect(control).toBeDisabled();
     const look = await lookOf(control);
@@ -107,8 +115,10 @@ test("a card set in the env file is read-only and looks it, on every card, the A
   // Slack's and Google's cards offer nothing to change from the env file: whatever they show is locked too.
   for (const title of ["Slack", "Google for the Assistant"]) {
     await expect(card(page, title).getByText("Set in the env file", { exact: true })).toBeVisible();
-    await expectLocked(card(page, title));
+    await expectLocked(card(page, title), { except: "section[aria-label='Slack owner']" });
   }
+  // But Slack's owner isn't a secret and goes by its own variable: with no SLACK_OWNER_USER_ID, its section still works.
+  await expect(card(page, "Slack").getByRole("region", { name: "Slack owner" }).getByRole("button", { name: "Claim from Slack" })).toBeEnabled();
   await expectAccessibleInBothThemes(page);
 });
 
@@ -177,6 +187,7 @@ const STATES = [
     problem: "Google refused the stored grant. Connect it again.",
   },
   { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
+  { name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } },
 ];
 
 /** Serves `body` as the event stream once; a reconnect fails, so what the page shows is what that one stream said. */
@@ -204,6 +215,9 @@ test("each card says its state in words, with its details and what's wrong, and 
   await expect(google).toContainText("Google refused the stored grant.");
   await expect(google).toContainText("In Testing: Google ends the grant after 7 days");
   await expect(card(page, "The Assistant's model").getByText("Not connected", { exact: true })).toBeVisible();
+  const telegram = card(page, "Telegram");
+  await expect(telegram.getByRole("definition")).toHaveText(["@acme_factory_bot", "Telegram user 4242"]);
+  await expect(telegram.getByRole("button", { name: "Pair another account" })).toBeVisible();
   await expectAccessibleInBothThemes(page);
 });
 

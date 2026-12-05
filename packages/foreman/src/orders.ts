@@ -32,8 +32,8 @@ export type OrderPhase = (typeof ORDER_PHASES)[number];
 /** Where an Order was started: on a Surface, or from an Assistant suggestion the owner approved. */
 export type OrderOrigin = Surface | "assistant";
 
-/** What a Surface (or the Assistant, where an Order came from) is called: "UI", "Slack", "Assistant". */
-export const ORIGIN_NAMES: Readonly<Record<OrderOrigin, string>> = { ui: "UI", slack: "Slack", assistant: "Assistant" };
+/** What a Surface (or the Assistant, where an Order came from) is called: "UI", "Slack", "Telegram", "Assistant". */
+export const ORIGIN_NAMES: Readonly<Record<OrderOrigin, string>> = { ui: "UI", slack: "Slack", telegram: "Telegram", assistant: "Assistant" };
 
 /** A Surface as a place something happened in: "Slack", "the UI". */
 export function surfacePlace(surface: Surface): string {
@@ -244,8 +244,11 @@ export interface SpecView {
   readonly body: string;
 }
 
-/** A place where the owner talks to the factory. */
-export type Surface = "slack" | "ui";
+/**
+ * A place where the owner talks to the factory. Telegram reaches the
+ * Assistant only (ADR-0005): its Tasks and proposals, never Orders or Gates.
+ */
+export type Surface = "slack" | "ui" | "telegram";
 
 /** One message in an Order's conversation, as every Surface shows it. */
 export interface ConversationMessage {

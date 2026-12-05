@@ -3,7 +3,11 @@
  * Slack card offers (README "Slack"). Plain values, so the browser can use them.
  */
 
-/** The bot scopes the Slack Surface needs. `channels:read` and `groups:read` list the channels the bot is in, to pick the factory channel. */
+/**
+ * The bot scopes the Slack Surface needs. `channels:read` and `groups:read`
+ * list the channels the bot is in, to pick the factory channel; `users:read`
+ * names the owner on the Slack card.
+ */
 export const SLACK_BOT_SCOPES = [
   "app_mentions:read",
   "chat:write",
@@ -12,6 +16,7 @@ export const SLACK_BOT_SCOPES = [
   "im:history",
   "channels:read",
   "groups:read",
+  "users:read",
 ] as const;
 
 /** The scopes the channel list needs; an app installed before they joined the manifest lacks them. */
@@ -68,3 +73,15 @@ export function slackAppInstallUrl(appId?: string): string {
 export function slackAppIdFromToken(appToken: string): string | undefined {
   return /^xapp-\d+-(A[A-Z0-9]+)-/.exec(appToken)?.[1];
 }
+
+/**
+ * Whether `value` is a Slack member id, as Slack's profile menu (⋯ → Copy
+ * member ID) gives it: `U…`, or `W…` in an Enterprise Grid org.
+ */
+export function isSlackUserId(value: unknown): value is string {
+  return typeof value === "string" && /^[UW][A-Z0-9]{2,30}$/.test(value);
+}
+
+/** What the Slack card and its route say to a typed owner that isn't a member id. */
+export const NOT_A_SLACK_MEMBER_ID =
+  "That isn't a Slack member ID. In Slack, open your profile, choose ⋯ More, then Copy member ID: it looks like U0123ABCD.";

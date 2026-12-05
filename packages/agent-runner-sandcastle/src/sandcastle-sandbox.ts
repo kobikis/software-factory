@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { chmod, lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -18,6 +18,19 @@ import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker
 import { errorText, EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR } from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import {
+  DEFAULT_SANDBOX_LIMITS,
+  hardenedDockerOptions,
+  hostAgentUser,
+  NO_NEW_PRIVILEGES,
+  refuseForbiddenMounts,
+  refusingForbiddenMounts,
+  shellQuote,
+  withNoNewPrivileges,
+  type AgentUser,
+  type SandboxLimits,
+} from "./sandbox-hardening.ts";
+import type { LockedSandboxNetwork } from "./sandbox-network.ts";
+import {
   SandboxRefused,
   SandboxStartFailed,
   type BranchWork,
@@ -32,6 +45,12 @@ export interface SandcastleSandboxOptions {
   readonly repoDir: (targetRepo: string) => Promise<string>;
   /** The Docker image with git, gh, Claude Code and Matt Pocock's skills. Default: Sandcastle's `sandcastle:<repo-dir-name>`. */
   readonly imageName?: string;
+  /** How many processes, how much memory and how many CPUs each sandbox may use. Default: `DEFAULT_SANDBOX_LIMITS`. */
+  readonly limits?: SandboxLimits;
+  /** The uid:gid the agent runs as in the sandbox, never root. Default: the factory's own user. */
+  readonly agentUser?: AgentUser;
+  /** The owner's home folder, which no sandbox may mount, nor the credentials in it. Default: the OS's. */
+  readonly home?: string;
   /** Secret env for the agent process, e.g. `CLAUDE_CODE_OAUTH_TOKEN` for subscription billing. Passed like the Run's secrets. */
   readonly agentEnv?: Readonly<Record<string, string>>;
   /** Where each turn's private secrets folder is made and removed again. Default: the OS temp folder. */
@@ -42,6 +61,15 @@ export interface SandcastleSandboxOptions {
   readonly brainMcpUrl?: string;
   /** The MCP server's bearer token; it opens the read-only MCP server and nothing else. */
   readonly brainMcpToken?: string;
+  /**
+   * The locked sandbox network (ADR-0012): every sandbox joins its internal
+   * Docker network, reaches the outside only through the sandbox gateway,
+   * and holds the gateway's placeholders instead of the factory's tokens. No
+   * sandbox starts while the gateway is down. Without it, sandboxes use
+   * Docker's default network, as with FACTORY_SANDBOX_EGRESS=open; the factory
+   * always passes it otherwise (`sandcastleAgentRunnerFromEnv`).
+   */
+  readonly network?: LockedSandboxNetwork;
   /** A turn with no output for this long fails (the spec's 20-minute stall). */
   readonly idleTimeoutSeconds?: number;
   /** Sandcastle's `run()`; tests stand in a recording one. */
@@ -84,11 +112,6 @@ async function discardHostBranch(cwd: string, branch: string, worktree: string |
   if (worktree !== undefined) await git(["worktree", "remove", "--force", worktree]);
   await git(["worktree", "prune"]);
   await git(["branch", "-D", branch]);
-}
-
-/** `text` as one single-quoted word for `sh`. */
-function shellQuote(text: string): string {
-  return `'${text.replaceAll("'", `'\\''`)}'`;
 }
 
 /**
@@ -173,12 +196,40 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   const run = options.run ?? sandcastleRun;
   const dockerProvider = options.docker ?? docker;
   const locks = options.locks ?? CLONE_LOCKS;
+  const home = options.home ?? homedir();
+  /**
+   * Sandcastle's Docker provider for one sandbox with these mounts, hardened
+   * (sandbox-hardening.ts): refused straight away when its mounts would expose
+   * the owner's home, credentials or the Docker socket, and when it starts if
+   * Sandcastle's own mounts would. `refusal` is that refusal, however Sandcastle reports it.
+   */
+  async function hardenedDocker(mounts: NonNullable<DockerOptions["mounts"]> = []) {
+    const hardening = hardenedDockerOptions(options.limits ?? DEFAULT_SANDBOX_LIMITS, options.agentUser ?? hostAgentUser());
+    await refuseForbiddenMounts(
+      mounts.map((mount) => mount.hostPath),
+      home,
+    );
+    let refusal: SandboxRefused | undefined;
+    const provider = dockerProvider({
+      ...(options.imageName !== undefined && { imageName: options.imageName }),
+      ...(mounts.length > 0 && { mounts }),
+      ...hardening,
+      // Locked: the internal network, and where each tool reaches the outside (nothing secret: `docker inspect` shows it).
+      ...(options.network !== undefined && { network: options.network.name, env: { ...options.network.env } }),
+    });
+    return { provider: refusingForbiddenMounts(provider, home, (refused) => (refusal = refused)), refusal: () => refusal };
+  }
   return {
     async invoke(invocation) {
+      // Fails closed: no sandbox starts while the gateway, its only way out, is down.
+      await options.network?.ready();
+      refuseUnlockingSecrets(invocation.env ?? {}, options.network);
       const cwd = await options.repoDir(invocation.targetRepo);
       await refuseSandcastleEnvFile(cwd);
-      // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash.
-      const secrets = { ...invocation.env, ...options.agentEnv };
+      // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash, and
+      // when locked, the gateway's placeholders win over both (ADR-0012).
+      const secrets = { ...invocation.env, ...options.agentEnv, ...options.network?.agentEnv };
+      refuseFactoryCredentials(secrets, options.network);
       const secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
       try {
         return await turn(invocation, cwd, secretsFolder);
@@ -191,6 +242,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       return inspectBranch(options.git ?? hostGit, await options.repoDir(work.targetRepo), work);
     },
     async runCommand(command) {
+      await options.network?.ready();
       const cwd = await options.repoDir(command.targetRepo);
       await refuseSandcastleEnvFile(cwd);
       return runCommandIn(command, cwd);
@@ -203,7 +255,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
    * sandbox no mounts. Its worktree is on a throwaway branch, removed after.
    */
   async function runCommandIn(command: SandboxCommand, cwd: string): Promise<SandboxCommandResult> {
-    const sandbox = dockerProvider({ ...(options.imageName !== undefined && { imageName: options.imageName }) });
+    const sandbox = await hardenedDocker();
     const lock = cloneLock(locks, cwd);
     await lock.take();
     let preserved: string | undefined;
@@ -213,15 +265,17 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         handle = await (options.createSandbox ?? sandcastleCreateSandbox)({
           branch: command.branch,
           baseBranch: command.baseBranch,
-          sandbox: holdingCloneLock(sandbox, lock),
+          sandbox: holdingCloneLock(sandbox.provider, lock),
           cwd,
         });
       } catch (error) {
+        const refusal = sandbox.refusal();
+        if (refusal !== undefined) throw refusal;
         throw new SandboxStartFailed(`The sandbox failed to start, before the command ran: ${errorText(error)}`, { cause: error });
       }
       try {
         const limit = Math.max(1, Math.round(command.timeoutSeconds));
-        const ran = await handle.exec(`timeout --kill-after=10 ${limit} sh -c ${shellQuote(command.command)} 2>&1`);
+        const ran = await handle.exec(`${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${limit} sh -c ${shellQuote(command.command)} 2>&1`);
         const output = `${ran.stdout}${ran.stderr}`.slice(-MAX_COMMAND_OUTPUT);
         return { exitCode: ran.exitCode, output, ...(ran.exitCode === TIMED_OUT && { timedOut: true }) };
       } finally {
@@ -250,10 +304,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(invocation.evidenceDir !== undefined ? [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }] : []),
       ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
     ];
-    const sandbox = dockerProvider({
-      ...(options.imageName !== undefined && { imageName: options.imageName }),
-      ...(mounts.length > 0 && { mounts }),
-    });
+    const sandbox = await hardenedDocker(mounts);
     const claude = claudeCode(invocation.model, {
       ...(Object.keys(env).length > 0 && { env }),
       ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),
@@ -277,12 +328,14 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     const lock = cloneLock(locks, cwd);
     await lock.take();
     let agentStarted = false;
-    const agent = startingAgent(secretsFolder === undefined ? claude : sourcingSecrets(claude), () => (agentStarted = true));
+    // Sourcing the secrets file runs only shell builtins (`export K='v'`), so it may come before no_new_privs.
+    const hardened = underNoNewPrivileges(claude);
+    const agent = startingAgent(secretsFolder === undefined ? hardened : sourcingSecrets(hardened), () => (agentStarted = true));
     let result: RunResult;
     try {
       result = await run({
         agent,
-        sandbox: holdingCloneLock(sandbox, lock),
+        sandbox: holdingCloneLock(sandbox.provider, lock),
         cwd,
         prompt: invocation.prompt,
         maxIterations: 1,
@@ -312,6 +365,8 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       });
     } catch (error) {
       if (agentStarted || invocation.signal.aborted) throw error;
+      const refusal = sandbox.refusal();
+      if (refusal !== undefined) throw refusal;
       throw new SandboxStartFailed(`The sandbox failed to start, before the agent started: ${errorText(error)}`, { cause: error });
     } finally {
       lock.release();
@@ -355,6 +410,37 @@ async function refuseSandcastleEnvFile(cwd: string): Promise<void> {
   );
 }
 
+/**
+ * Refuses (without a retry) a locked Run whose secrets would undo its routing:
+ * point a tool somewhere else, or set the placeholders the gateway checks.
+ */
+function refuseUnlockingSecrets(secrets: Readonly<Record<string, string>>, network: LockedSandboxNetwork | undefined): void {
+  if (network === undefined) return;
+  const clashes = Object.keys(secrets).filter((name) => network.reservedNames.has(name));
+  if (clashes.length === 0) return;
+  throw new SandboxRefused(
+    `The Run's secrets set ${clashes.join(", ")}, which the factory sets itself to send the sandbox's traffic through its gateway, so the Run was not started. ` +
+      "Rename the secret in the Run Recipe's Required secrets (README \"Sandbox network\").",
+  );
+}
+
+/**
+ * Refuses (without a retry) a locked Run that would get one of the factory's
+ * own credentials as a secret, e.g. a Run Recipe secret holding the GitHub
+ * token: only the gateway holds those. Names the secret, never the value.
+ */
+function refuseFactoryCredentials(secrets: Readonly<Record<string, string>>, network: LockedSandboxNetwork | undefined): void {
+  if (network === undefined) return;
+  const holding = Object.entries(secrets)
+    .filter(([, value]) => network.holdsCredential(value))
+    .map(([name]) => name);
+  if (holding.length === 0) return;
+  throw new SandboxRefused(
+    `The Run's secret ${holding.join(", ")} holds one of the factory's own credentials, which only its sandbox gateway may hold, so the Run was not started. ` +
+      "Give the Run Recipe a token of its own (README \"Sandbox network\").",
+  );
+}
+
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
@@ -380,6 +466,17 @@ function sourcingSecrets(agent: AgentProvider): AgentProvider {
     buildPrintCommand(commandOptions) {
       const command = agent.buildPrintCommand(commandOptions);
       return { ...command, command: `. ${SANDBOX_SECRETS_DIR}/env && ${command.command}` };
+    },
+  };
+}
+
+/** The agent, with its command run under no_new_privs. */
+function underNoNewPrivileges(agent: AgentProvider): AgentProvider {
+  return {
+    ...agent,
+    buildPrintCommand(commandOptions) {
+      const command = agent.buildPrintCommand(commandOptions);
+      return { ...command, command: withNoNewPrivileges(command.command) };
     },
   };
 }

@@ -1,6 +1,17 @@
 "use client";
 
-import type { AssistantConnectorState, AssistantNotice, AssistantTaskView, ConnectionView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
+import type {
+  AssistantConnectorState,
+  AssistantNotice,
+  AssistantTaskView,
+  ConnectionView,
+  CostReport,
+  ForemanEvent,
+  InboxItem,
+  OrderView,
+  ScheduleView,
+  Settings,
+} from "@software-factory/foreman";
 import { withRecentlyResolved } from "@software-factory/foreman/client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { reconnectDelayMs, statusAfterDrop, type ConnectionStatus } from "@/lib/live-connection";
@@ -18,6 +29,7 @@ interface Snapshot {
   readonly settings: Settings;
   readonly assistantTasks: AssistantTaskView[];
   readonly assistantNotices: AssistantNotice[];
+  readonly schedules: ScheduleView[];
   readonly connections: ConnectionView[];
   /** Missing until the Assistant has said. */
   readonly assistantConnectors?: AssistantConnectorState;
@@ -36,10 +48,14 @@ export interface ForemanState {
   readonly assistantTasks: readonly AssistantTaskView[];
   /** The Assistant's digests and urgent news, oldest first. */
   readonly assistantNotices: readonly AssistantNotice[];
+  /** The owner's scheduled Assistant Tasks, in the order they were made. */
+  readonly schedules: readonly ScheduleView[];
   /** Each connection (Slack, Google for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
   readonly connections: readonly ConnectionView[];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive; undefined until it has said. */
   readonly assistantConnectors?: AssistantConnectorState;
+  /** When the owner last cleared what the Assistant read, if since this page loaded: its Activity tab reads the log again. */
+  readonly assistantActivityClearedAt?: string;
   /** The event stream's state, which the sidebar's connection dot shows. */
   readonly status: ConnectionStatus;
 }
@@ -52,6 +68,7 @@ const INITIAL: ForemanState = {
   settings: undefined,
   assistantTasks: [],
   assistantNotices: [],
+  schedules: [],
   connections: [],
   status: "Connecting…",
 };
@@ -145,6 +162,11 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
     change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
   }
   if (event.type === "AssistantConnectorsReported") change.assistantConnectors = event.connectors;
+  if (event.type === "AssistantActivityCleared") change.assistantActivityClearedAt = event.at;
+  if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped") {
+    const gone = event.type === "ScheduleChanged" && (event.change === "deleted" || event.change === "rejected");
+    change.schedules = gone ? current.schedules.filter((schedule) => schedule.id !== event.schedule.id) : upsert(current.schedules, event.schedule);
+  }
   return change;
 }
 

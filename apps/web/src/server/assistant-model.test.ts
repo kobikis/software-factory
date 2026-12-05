@@ -1,12 +1,15 @@
-import { assistantProcessEnv, assistantSettingsFromEnv } from "@software-factory/assistant";
+import { assistantProcessEnv, assistantSettingsFromEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAssistantModelConnection } from "./assistant-model";
 import type { ClaudeTokenCheck } from "./claude-token-check";
+import type { OllamaCheck } from "./ollama-check";
 import type { AssistantRunning } from "./connections";
 
 const TOKEN = "sk-ant-oat01-PLANTED-assistant-token";
+/** What the Assistant's process gets from the Assistant gateway that holds its Claude token: the gateway's address, its key, and which kind it holds. */
+const GATEWAY_ENV = { ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100", ASSISTANT_GATEWAY_KEY: "sf-gateway-test-key", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" };
 
 async function setUp({
   env = {},
@@ -21,14 +24,19 @@ async function setUp({
   /** What the running Assistant says it runs before any restart. */
   running?: "canned" | "agent-sdk";
 } = {}) {
+  const localChecks: { address: string; model?: string }[] = [];
+  const checkOllama: OllamaCheck = async (address, model) => {
+    localChecks.push({ address, ...(model !== undefined && { model }) });
+    return { ok: true, models: ["llama3.2:3b", "tinyllama:latest"], message: "Ollama has 2 models on this machine." };
+  };
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   const foreman = createForeman(ports, { reconcileEveryMs: 0 });
   await foreman.ready();
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
   const secrets = new InMemoryConnectionSecrets(stored);
-  /** The env the Assistant's process would start with after each restart. */
-  const restarts: Record<string, string>[] = [];
+  /** What each restart starts: the Assistant's process with its env, and the Claude credential its gateway holds, if any. */
+  const restarts: { assistant: Record<string, string>; claude?: { kind: string; value: string } }[] = [];
   let connectionEnv: Readonly<Record<string, string | undefined>> = env;
   /** What the running Assistant's process says it runs: what it was started with, as its process reads it. */
   let running: AssistantRunning | undefined = runningAtStart === undefined ? undefined : startedWith(runningAtStart === "agent-sdk" ? { ASSISTANT_RUNTIME: "agent-sdk" } : {});
@@ -44,22 +52,26 @@ async function setUp({
     secrets,
     env: () => env,
     setConnectionEnv: (next) => void (connectionEnv = next),
+    // As ProcessAssistant does: its tokens to its Assistant gateway, the gateway's address and key to the Assistant.
     restartAssistant: async () => {
-      const started = assistantProcessEnv(connectionEnv, "/data");
-      restarts.push(started);
+      const gateway = gatewayConfigFromEnv(connectionEnv, "sf-gateway-test-key");
+      const started = assistantProcessEnv(connectionEnv, "/data", gateway && { holds: gateway.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" });
+      restarts.push({ assistant: started, ...(gateway?.config.claude !== undefined && { claude: { ...gateway.config.claude } }) });
       running = startedWith(started);
     },
     assistantRunning: async () => running,
     checks,
     checkToken,
+    checkOllama,
     now: () => new Date("2026-12-04T10:05:00Z"),
   });
   const card = () => foreman.connections().find((connection) => connection.name === "assistant-model") as Extract<ConnectionView, { name: "assistant-model" }>;
-  return { ports, foreman, events, secrets, model, restarts, checked, card, checks, connectionEnv: () => connectionEnv };
+  return { ports, foreman, events, secrets, model, restarts, checked, localChecks, card, checks, connectionEnv: () => connectionEnv };
 }
 
 /** What the Assistant's process says it runs, started with `env`. */
 function startedWith(env: Record<string, string>): AssistantRunning {
+  if (env.ASSISTANT_RUNTIME === "ollama") return { runtime: "ollama", ...(env.ASSISTANT_OLLAMA_MODEL !== undefined && { localModel: env.ASSISTANT_OLLAMA_MODEL }) };
   if (env.ASSISTANT_RUNTIME !== "agent-sdk") return { runtime: "canned" };
   const { model, taskBudgetUsd } = assistantSettingsFromEnv(env);
   return { runtime: "agent-sdk", model, taskBudgetUsd };
@@ -77,7 +89,9 @@ describe("the Assistant's model, from the Connections page", () => {
     expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK (Sonnet 5.5 · up to $1 a Task) and its own Claude token." });
     expect(await secrets.read("assistant-runtime")).toBe("agent-sdk");
     expect(await secrets.read("assistant-claude-token")).toBe(TOKEN);
-    expect(restarts).toEqual([{ ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ASSISTANT_DATA_DIR: "/data" }]);
+    expect(restarts).toEqual([
+      { assistant: { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_DATA_DIR: "/data", ...GATEWAY_ENV }, claude: { kind: "oauth-token", value: TOKEN } },
+    ]);
     expect(card()).toMatchObject({
       state: "connected",
       details: { runtime: "agent-sdk", credentials: "claude-token", ...DEFAULTS },
@@ -92,7 +106,7 @@ describe("the Assistant's model, from the Connections page", () => {
 
     expect(switched).toEqual({ ok: true, message: "Saved. The Assistant restarted with canned answers." });
     expect(again).toEqual({ ok: true, message: "Nothing changed, so the Assistant didn't restart." });
-    expect(restarts).toEqual([{ ASSISTANT_RUNTIME: "canned", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ASSISTANT_DATA_DIR: "/data" }]);
+    expect(restarts).toEqual([{ assistant: { ASSISTANT_RUNTIME: "canned", ASSISTANT_DATA_DIR: "/data", ...GATEWAY_ENV }, claude: { kind: "oauth-token", value: TOKEN } }]);
     expect(card()).toMatchObject({ state: "connected", details: { runtime: "canned", credentials: "claude-token" } });
   });
 
@@ -108,7 +122,7 @@ describe("the Assistant's model, from the Connections page", () => {
 
     expect(results).toEqual([
       { ok: false, status: 400, error: "Paste the Assistant's Claude token first: on Claude it needs credentials of its own." },
-      { ok: false, status: 400, error: "The runtime is canned or agent-sdk." },
+      { ok: false, status: 400, error: "The runtime is canned, agent-sdk or ollama." },
       { ok: false, status: 400, error: "That's a Console API key, not a Claude token. Make a token with `claude setup-token`." },
       { ok: false, status: 400, error: "A connection secret must be one line of printable text." },
     ]);
@@ -141,7 +155,7 @@ describe("the Assistant's model, from the Connections page", () => {
     expect(result).toEqual({ ok: true, message: "Removed the Assistant's token. It restarted with canned answers." });
     expect(await secrets.read("assistant-claude-token")).toBeUndefined();
     expect(await secrets.read("assistant-runtime")).toBeUndefined();
-    expect(restarts).toEqual([{ ASSISTANT_DATA_DIR: "/data" }]);
+    expect(restarts).toEqual([{ assistant: { ASSISTANT_DATA_DIR: "/data" } }]);
     expect(card()).toMatchObject({ state: "not-connected", details: { runtime: "canned" } });
   });
 
@@ -220,6 +234,99 @@ describe("the Assistant's model, from the Connections page", () => {
     });
   });
 
+  describe("a local model on Ollama", () => {
+    const LOCAL = { runtime: "ollama", ollamaUrl: "http://127.0.0.1:11434", ollamaModel: "llama3.2:3b" } as const;
+
+    it("switches to it and back, restarting the Assistant each time; its gateway never holds the Claude token on it", async () => {
+      const { model, secrets, restarts, card } = await setUp({ stored: { "assistant-runtime": "agent-sdk", "assistant-claude-token": TOKEN }, running: "agent-sdk" });
+
+      const switched = await model.save(LOCAL);
+
+      expect(switched).toEqual({ ok: true, message: "Saved. The Assistant restarted with a local model on Ollama (llama3.2:3b): what it reads goes only to the model on this machine." });
+      expect(await secrets.read("assistant-runtime")).toBe("ollama");
+      expect(await secrets.read("assistant-ollama-url")).toBe("http://127.0.0.1:11434");
+      expect(await secrets.read("assistant-ollama-model")).toBe("llama3.2:3b");
+      expect(restarts.at(-1)).toEqual({
+        assistant: {
+          ASSISTANT_RUNTIME: "ollama",
+          ASSISTANT_OLLAMA_URL: "http://127.0.0.1:11434",
+          ASSISTANT_OLLAMA_MODEL: "llama3.2:3b",
+          ASSISTANT_DATA_DIR: "/data",
+          ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+          ASSISTANT_GATEWAY_KEY: "sf-gateway-test-key",
+          ASSISTANT_GATEWAY_OLLAMA: "1",
+        },
+      });
+      expect(card()).toMatchObject({ state: "connected", details: { runtime: "ollama", localModel: "llama3.2:3b", localAddress: "http://127.0.0.1:11434" } });
+
+      // The same again restarts nothing; back to Claude restarts it with the kept token.
+      expect(await model.save(LOCAL)).toEqual({ ok: true, message: "Nothing changed, so the Assistant didn't restart." });
+      const back = await model.save({ runtime: "agent-sdk" });
+      expect(back).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK (Sonnet 5.5 · up to $1 a Task) and its own Claude token." });
+      expect(restarts).toHaveLength(2);
+      expect(restarts.at(-1)!.claude).toEqual({ kind: "oauth-token", value: TOKEN });
+      expect(card()).toMatchObject({ state: "connected", details: { runtime: "agent-sdk" } });
+    });
+
+    it("keeps the saved address and model when only the runtime is sent, and defaults to Ollama's own address", async () => {
+      const { model, secrets, restarts } = await setUp({ stored: { "assistant-ollama-model": "qwen3:8b" } });
+
+      const result = await model.save({ runtime: "ollama" });
+
+      expect(result).toMatchObject({ ok: true });
+      expect(await secrets.read("assistant-ollama-url")).toBeUndefined();
+      expect(restarts.at(-1)!.assistant).toMatchObject({ ASSISTANT_RUNTIME: "ollama", ASSISTANT_OLLAMA_MODEL: "qwen3:8b", ASSISTANT_GATEWAY_OLLAMA: "1" });
+    });
+
+    it("refuses an address off this machine, a cloud model and no model, saving nothing and restarting nothing", async () => {
+      const { model, secrets, restarts } = await setUp();
+
+      const results = await Promise.all([
+        model.save({ ...LOCAL, ollamaUrl: "http://ollama.example.com:11434" }),
+        model.save({ ...LOCAL, ollamaUrl: "http://192.168.1.20:11434" }),
+        model.save({ ...LOCAL, ollamaModel: "gpt-oss:120b-cloud" }),
+        model.save({ runtime: "ollama", ollamaUrl: "http://127.0.0.1:11434" }),
+        model.save({ runtime: "canned", ollamaUrl: "https://evil.example" }),
+      ]);
+
+      expect(results).toEqual([
+        { ok: false, status: 400, error: "The local model's address must be on this machine: http on 127.0.0.1, localhost or [::1], like http://127.0.0.1:11434." },
+        { ok: false, status: 400, error: "The local model's address must be on this machine: http on 127.0.0.1, localhost or [::1], like http://127.0.0.1:11434." },
+        { ok: false, status: 400, error: "That's one of Ollama's cloud models, which sends what it reads to ollama.com. Pick a model that runs on this machine." },
+        { ok: false, status: 400, error: "Pick the local model first: Check lists the models Ollama has." },
+        { ok: false, status: 400, error: "The local model's address must be on this machine: http on 127.0.0.1, localhost or [::1], like http://127.0.0.1:11434." },
+      ]);
+      expect(await secrets.read("assistant-runtime")).toBeUndefined();
+      expect(await secrets.read("assistant-ollama-url")).toBeUndefined();
+      expect(restarts).toEqual([]);
+    });
+
+    it("checks Ollama only at an address on this machine: the models it has, and the picked one with a tiny prompt", async () => {
+      const { model, localChecks } = await setUp();
+
+      const listed = await model.checkLocal({ ollamaUrl: "http://localhost:11434/" });
+      const tried = await model.checkLocal({ ollamaUrl: "http://127.0.0.1:11434", ollamaModel: "llama3.2:3b" });
+      const refused = await Promise.all([model.checkLocal({ ollamaUrl: "http://ollama.example.com" }), model.checkLocal({ ollamaModel: "kimi-k2:cloud" })]);
+
+      expect(listed).toEqual({ ok: true, models: ["llama3.2:3b", "tinyllama:latest"], message: "Ollama has 2 models on this machine." });
+      expect(tried).toMatchObject({ ok: true });
+      expect(localChecks).toEqual([{ address: "http://localhost:11434" }, { address: "http://127.0.0.1:11434", model: "llama3.2:3b" }]);
+      expect(refused.map((result) => result.ok)).toEqual([false, false]);
+      expect(localChecks).toHaveLength(2);
+    });
+
+    it("needs attention when the running Assistant isn't on the local model saved", async () => {
+      const { model, card } = await setUp({ stored: { "assistant-runtime": "ollama", "assistant-ollama-model": "llama3.2:3b" }, running: "canned" });
+
+      await model.report("start");
+
+      expect(card()).toMatchObject({
+        state: "needs-attention",
+        problem: "The Assistant is running canned answers, not a local model on Ollama as set. Save again to restart it.",
+      });
+    });
+  });
+
   describe("its Claude model and Task budget", () => {
     const CLAUDE = { "assistant-runtime": "agent-sdk", "assistant-claude-token": TOKEN } as const;
 
@@ -231,7 +338,8 @@ describe("the Assistant's model, from the Connections page", () => {
       expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task) and its own Claude token." });
       expect(await secrets.read("assistant-model-id")).toBe("claude-opus-5-5");
       expect(await secrets.read("assistant-task-budget")).toBe("2.5");
-      expect(restarts).toEqual([{ ...restarts[0], ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" }]);
+      expect(restarts).toHaveLength(1);
+      expect(restarts[0]!.assistant).toMatchObject({ ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" });
       expect(card()).toMatchObject({ state: "connected", details: { runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5 } });
     });
 
@@ -292,7 +400,7 @@ describe("the Assistant's model, from the Connections page", () => {
       });
       expect(budget.ok).toBe(true);
       expect(await secrets.read("assistant-model-id")).toBeUndefined();
-      expect(restarts.at(-1)).toMatchObject({ ASSISTANT_MODEL: "claude-haiku-5-5", ASSISTANT_TASK_BUDGET_USD: "4" });
+      expect(restarts.at(-1)!.assistant).toMatchObject({ ASSISTANT_MODEL: "claude-haiku-5-5", ASSISTANT_TASK_BUDGET_USD: "4" });
       expect(card()).toMatchObject({
         state: "connected",
         details: { model: "claude-haiku-5-5", taskBudgetUsd: 4, settingsFromEnv: ["ASSISTANT_MODEL"] },
@@ -340,8 +448,9 @@ describe("the Assistant's token stays where it belongs", () => {
     ];
     await foreman.execute({ type: "StartOrder", request: "Checkpoint this", targetRepo: "kobikis/example-app" });
 
-    // The one place it goes: the env the Assistant's process starts with, and only as its own variable.
-    expect(restarts.at(-1)).toMatchObject({ ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
+    // The one place it goes: the Assistant gateway beside the Assistant, never the Assistant's own env.
+    expect(restarts.at(-1)!.claude).toEqual({ kind: "oauth-token", value: TOKEN });
+    expect(JSON.stringify(restarts.map(({ assistant }) => assistant))).not.toContain(TOKEN);
     expect(Object.entries(connectionEnv()).filter(([, value]) => value === TOKEN).map(([name]) => name)).toEqual(["ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN"]);
     expect(JSON.stringify(process.env)).toBe(processEnvBefore);
     expect(events.filter((event) => event.type === "ConnectionChanged").length).toBeGreaterThan(0);

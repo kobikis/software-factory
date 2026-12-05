@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { startFakeOllama } from "../../../packages/assistant/src/fake-ollama.ts";
 import { expectAccessibleInBothThemes } from "./axe";
 
 // Runs alone, after every other test (the `assistant-restarts` project): it
@@ -175,4 +176,81 @@ test("Claude without a token is refused, and nothing restarts", async ({ page })
   await expectToast(page, "Couldn't save the Assistant's model");
   await expect(page.getByText("Paste the Assistant's Claude token first: on Claude it needs credentials of its own.")).toBeVisible();
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+});
+
+// Last in this file: it leaves the local model's address and name saved, with the Assistant back on canned answers.
+test("the owner switches the Assistant to a local model on Ollama and back; it restarts each time and answers locally, for $0", async ({ page }) => {
+  // A fake Ollama in the test's own process, on loopback: no real model, and nothing reaches a real Ollama.
+  const ollama = await startFakeOllama();
+  try {
+    await page.goto("/settings/connections");
+    const card = modelCard(page);
+    await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+
+    await card.getByRole("radio", { name: /Local \(Ollama\)/ }).click();
+    await expect(card).toContainText("Answers are lower quality than Claude's, but what the Assistant reads goes only to the model on this machine");
+    await expect(card).toContainText("Each Task stops after 10 turns or 5 minutes, and costs $0.");
+    await expect(card).toContainText("No web search");
+    // A local model needs no Claude token.
+    await expect(card.getByLabel("Claude token")).toHaveCount(0);
+    await expect(card.getByLabel("Ollama address")).toHaveValue("http://127.0.0.1:11434");
+
+    // An address off this machine is refused at the routes, and nothing restarts.
+    const offMachine = "The local model's address must be on this machine: http on 127.0.0.1, localhost or [::1], like http://127.0.0.1:11434.";
+    for (const response of [
+      await page.request.put("/api/connections/assistant-model", { data: { runtime: "ollama", ollamaUrl: "http://ollama.example.com:11434", ollamaModel: "llama3.2:3b" } }),
+      await page.request.post("/api/connections/assistant-model/local-check", { data: { ollamaUrl: "http://192.168.1.20:11434" } }),
+    ]) {
+      expect(response.status()).toBe(400);
+      expect(await response.json()).toEqual({ ok: false, error: offMachine });
+    }
+    const cloud = await page.request.put("/api/connections/assistant-model", { data: { runtime: "ollama", ollamaUrl: ollama.url, ollamaModel: "gpt-oss:120b-cloud" } });
+    expect(cloud.status()).toBe(400);
+    await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+
+    // Check lists the models that run here (not the cloud one), then tries the picked one with a tiny prompt.
+    await card.getByLabel("Ollama address").fill(ollama.url);
+    await card.getByRole("button", { name: "Check Ollama" }).click();
+    const checkResult = card.getByRole("status", { name: "Ollama check" });
+    await expect(checkResult).toHaveText("Ollama has 2 models on this machine: llama3.2:3b, tinyllama:latest. Pick one, then check again to try it.");
+    await expect(card.getByLabel("Local model")).toHaveValue("llama3.2:3b");
+    await card.getByRole("button", { name: "Check Ollama" }).click();
+    await expect(checkResult).toContainText("llama3.2:3b answered a tiny prompt, locally and free. It can use tools");
+
+    await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
+    await expectToast(page, "Saved. The Assistant restarted with a local model on Ollama (llama3.2:3b): what it reads goes only to the model on this machine.");
+    await expect(card.getByText("Connected", { exact: true })).toBeVisible();
+    await expect(details(page)).toHaveText([
+      "Local model on Ollama: what it reads goes to no model provider",
+      "llama3.2:3b · up to 10 turns or 5 minutes a Task, free",
+      ollama.url,
+      "None (a local model needs none)",
+    ]);
+    await expect(card.getByRole("radio", { name: /Local \(Ollama\)/ })).toHaveAttribute("aria-checked", "true");
+    await expectAccessibleInBothThemes(page);
+
+    // The Assistant answers with the local model, which looked in the (demo) mail with its read-only tool, for $0.
+    const request = `Anything in my mail ${randomUUID()}`;
+    await page.goto("/assistant");
+    await page.getByLabel("Ask the Assistant").fill(request);
+    await page.getByRole("button", { name: "Ask" }).click();
+    const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
+    await expect(task).toContainText("[fake ollama llama3.2:3b] From gmail_search:");
+    await expect(task).toContainText("$0.00 · 98 tokens");
+    expect(ollama.requests.filter(({ path }) => path === "/api/chat").at(-1)!.body).toContain(request);
+
+    // Back to canned answers: the Assistant restarts again and answers canned.
+    await page.goto("/settings/connections");
+    await modelCard(page).getByRole("radio", { name: /Canned/ }).click();
+    await modelCard(page).getByRole("button", { name: "Save and restart the Assistant" }).click();
+    await expectToast(page, "Saved. The Assistant restarted with canned answers.");
+    await expect(details(page).first()).toHaveText("Canned answers (no model)");
+    const after = `After the local model ${randomUUID()}`;
+    await page.goto("/assistant");
+    await page.getByLabel("Ask the Assistant").fill(after);
+    await page.getByRole("button", { name: "Ask" }).click();
+    await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: after })).toContainText(`Canned research on "${after}"`);
+  } finally {
+    await ollama.close();
+  }
 });

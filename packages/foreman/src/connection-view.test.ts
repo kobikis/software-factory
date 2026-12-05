@@ -13,6 +13,9 @@ describe("connection views", () => {
     expect(
       connectionSummary({ name: "google-assistant", state: "needs-attention", details: { account: "me@example.com" }, problem: "Google refused the grant." }),
     ).toBe("Google for the Assistant: Needs attention, reading me@example.com. Google refused the grant.");
+    expect(connectionSummary({ name: "assistant-model", state: "connected", details: { runtime: "ollama", localModel: "qwen3:8b" } })).toBe(
+      "The Assistant's model: Connected, a local model on Ollama (qwen3:8b)",
+    );
     expect(connectionSummary({ name: "assistant-model", state: "from-env", details: { runtime: "canned" } })).toBe(
       "The Assistant's model: Set in the env file, canned answers (no model)",
     );
@@ -33,6 +36,44 @@ describe("connection views", () => {
       "Slack: Connected as @factory in Acme, posting in #factory. The Slack app lacks channels:read and groups:read, which the factory's manifest gained later. It still works; reinstall the app to add them.",
     );
     expect(slackReinstallHint({ name: "slack", state: "connected", details: { channel: "#factory" } })).toBeUndefined();
+  });
+
+  it("names Slack's owner on the card, and where it was set, but never in the one-line summary anyone in the channel sees", () => {
+    const fromCard = { name: "slack", state: "connected", details: { workspace: "Acme", channel: "#factory", owner: "U0OWNER" } } as const;
+    expect(connectionDetailRows(fromCard)).toEqual([
+      { label: "Workspace", value: "Acme" },
+      { label: "Channel", value: "#factory" },
+      { label: "Owner", value: "U0OWNER" },
+    ]);
+    expect(connectionDetailRows({ name: "slack", state: "from-env", details: { owner: "U0OWNER", ownerFromEnv: true } })).toEqual([
+      { label: "Owner", value: "U0OWNER (SLACK_OWNER_USER_ID in the env file)" },
+    ]);
+    // With the owner's Slack name, when Slack told it.
+    expect(connectionDetailRows({ name: "slack", state: "connected", details: { owner: "U0OWNER", ownerName: "Olive Owner" } })).toEqual([
+      { label: "Owner", value: "Olive Owner (U0OWNER)" },
+    ]);
+    expect(connectionDetailRows({ name: "slack", state: "from-env", details: { owner: "U0OWNER", ownerName: "Olive Owner", ownerFromEnv: true } })).toEqual([
+      { label: "Owner", value: "Olive Owner (U0OWNER, SLACK_OWNER_USER_ID in the env file)" },
+    ]);
+    expect(connectionSummary(fromCard)).not.toContain("U0OWNER");
+  });
+
+  it("names Telegram's bot and paired owner on the card, and the bot in the one-line summary", () => {
+    const paired = { name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } } as const;
+    expect(connectionDetailRows(paired)).toEqual([
+      { label: "Bot", value: "@acme_factory_bot" },
+      { label: "Owner", value: "Telegram user 4242" },
+    ]);
+    expect(connectionDetailRows({ name: "telegram", state: "connected", details: { bot: "acme_factory_bot", fake: true } })).toEqual([
+      { label: "Bot", value: "@acme_factory_bot (the fake Telegram the end-to-end tests use)" },
+      { label: "Owner", value: "Not paired yet" },
+    ]);
+    expect(connectionSummary(paired)).toBe("Telegram: Connected as @acme_factory_bot, paired with its owner");
+    expect(connectionSummary({ name: "telegram", state: "connected", details: { bot: "acme_factory_bot" } })).toBe(
+      "Telegram: Connected as @acme_factory_bot, not paired yet",
+    );
+    expect(connectionSummary(paired)).not.toContain("4242");
+    expect(connectionSummary({ name: "telegram", state: "not-connected", details: {} })).toBe("Telegram: Not connected");
   });
 
   it("says when a grant from a consent screen in Testing ends, and that a saved client is waiting to connect", () => {
@@ -133,6 +174,22 @@ describe("connection views", () => {
         { timeZone: "Asia/Jerusalem" },
       ).at(-1),
     ).toEqual({ label: "Token check", value: "Worked on 4 Dec at 11:30" });
+    expect(
+      connectionDetailRows({
+        name: "assistant-model",
+        state: "connected",
+        details: { runtime: "ollama", localModel: "llama3.2", localAddress: "http://127.0.0.1:11434", credentials: "claude-token" },
+      }),
+    ).toEqual([
+      { label: "Runtime", value: "Local model on Ollama: what it reads goes to no model provider" },
+      { label: "Model", value: "llama3.2 · up to 10 turns or 5 minutes a Task, free" },
+      { label: "Address", value: "http://127.0.0.1:11434" },
+      { label: "Credentials", value: "None (a local model needs none)" },
+    ]);
+    expect(connectionDetailRows({ name: "assistant-model", state: "needs-attention", details: { runtime: "ollama" } })).toEqual([
+      { label: "Runtime", value: "Local model on Ollama: what it reads goes to no model provider" },
+      { label: "Credentials", value: "None (a local model needs none)" },
+    ]);
     expect(connectionDetailRows({ name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" } })).toEqual([
       { label: "Workspace", value: "The fake Slack the end-to-end tests use" },
       { label: "Channel", value: "CFACTORY" },

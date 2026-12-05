@@ -98,21 +98,24 @@ export async function readGoogleFacts(secrets: ConnectionSecrets): Promise<{ gra
 type Env = Readonly<Record<string, string | undefined>>;
 
 /**
- * The env the Assistant's process is launched from. ASSISTANT_GOOGLE_API_BASE
- * points it at the test-only fake Google; it is dropped unless the factory
- * runs with that fake (FACTORY_FAKE_GOOGLE_ASSISTANT=1), so a stray value in
- * the env file can't send a real token anywhere but Google.
+ * The env the Assistant and its Assistant gateway are launched from.
+ * ASSISTANT_GOOGLE_API_BASE points the gateway at the test-only fake Google;
+ * it is dropped unless the factory runs with that fake
+ * (FACTORY_FAKE_GOOGLE_ASSISTANT=1), so a stray value in the env file can't
+ * send a real token anywhere but Google. The factory has no fake Anthropic,
+ * so ASSISTANT_ANTHROPIC_API_BASE is always dropped.
  */
 export function assistantLaunchEnv(env: Env): Env {
-  if (fakeGoogleAssistantOn(env) || env.ASSISTANT_GOOGLE_API_BASE === undefined) return env;
-  const { ASSISTANT_GOOGLE_API_BASE: _, ...rest } = env;
-  return rest;
+  const { ASSISTANT_GOOGLE_API_BASE: googleBase, ASSISTANT_ANTHROPIC_API_BASE: _anthropicBase, ...rest } = env;
+  return fakeGoogleAssistantOn(env) && googleBase !== undefined ? { ...rest, ASSISTANT_GOOGLE_API_BASE: googleBase } : rest;
 }
 
 export interface GoogleAssistantConnectionOptions extends ConnectorContext {
   readonly provider: GoogleAssistantProvider;
   /** One line per refusal, by reason only: never a code, a token or an address. */
   readonly log: (line: string) => void;
+  /** Why the running Assistant says it isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
+  readonly assistantConnectorsReason?: () => "gateway-down" | undefined;
 }
 
 /** A change from the card: words for the owner, never a secret. */
@@ -167,7 +170,12 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
     const { connections } = await changes.resolved();
     const facts = await readGoogleFacts(secrets);
     const assistantConnectors = foreman.assistantConnectors();
-    const state = googleState(connections["google-assistant"], { ...facts, ...(assistantConnectors !== undefined && { assistantConnectors }) });
+    const assistantConnectorsReason = options.assistantConnectorsReason?.();
+    const state = googleState(connections["google-assistant"], {
+      ...facts,
+      ...(assistantConnectors !== undefined && { assistantConnectors }),
+      ...(assistantConnectorsReason !== undefined && { assistantConnectorsReason }),
+    });
     if (reason !== "follow") await recordConnection(foreman, state, reason);
     else await recordConnection(foreman, state, assistantConnectors === "refused" ? "refused" : "changed", { onlyIfChanged: true });
   }

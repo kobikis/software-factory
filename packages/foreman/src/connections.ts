@@ -7,15 +7,19 @@ import {
   type AssistantSettingVariable,
 } from "./assistant-models.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
+import { ollamaAddressProblem, ollamaModelProblem } from "./local-model.ts";
+import { isSlackUserId } from "./slack-app.ts";
+import { isTelegramUserId, isTelegramUsername, TELEGRAM_TOKEN_PATTERN } from "./telegram-bot.ts";
 import type { ForemanContext } from "./context.ts";
 
 /**
  * The services the owner connects the factory to, in the order the
- * Connections page shows them: Slack (a Surface), Google for the Assistant
- * (its read-only Gmail, Calendar and Drive), and the Assistant's model (canned
- * or Claude, with its own credentials).
+ * Connections page shows them: Slack (a Surface), Telegram (an Assistant-only
+ * Surface), Google for the Assistant (its read-only Gmail, Calendar and
+ * Drive), and the Assistant's model (canned, Claude with its own credentials,
+ * or a local model on Ollama).
  */
-export const CONNECTION_NAMES = ["slack", "google-assistant", "assistant-model"] as const;
+export const CONNECTION_NAMES = ["slack", "telegram", "google-assistant", "assistant-model"] as const;
 
 export type ConnectionName = (typeof CONNECTION_NAMES)[number];
 
@@ -30,8 +34,8 @@ export const CONNECTION_STATES = ["connected", "not-connected", "needs-attention
 
 export type ConnectionState = (typeof CONNECTION_STATES)[number];
 
-/** The Assistant's runtime: canned answers, or Claude on the Agent SDK. */
-export const ASSISTANT_RUNTIMES = ["canned", "agent-sdk"] as const;
+/** The Assistant's runtime: canned answers, Claude on the Agent SDK, or a local model on Ollama (what it reads goes to no model provider). */
+export const ASSISTANT_RUNTIMES = ["canned", "agent-sdk", "ollama"] as const;
 
 export type AssistantRuntime = (typeof ASSISTANT_RUNTIMES)[number];
 
@@ -49,6 +53,24 @@ export interface SlackConnectionDetails {
   readonly appId?: string;
   /** Scopes the installed app lacks (`channels:read`, `groups:read` after an upgrade): reinstalling it adds them. */
   readonly missingScopes?: readonly string[];
+  /** The owner's Slack user id: the only person Slack takes Assistant requests and changes from. None until set. */
+  readonly owner?: string;
+  /** The owner's name in Slack, when Slack told it (the bot asks with `users:read`). */
+  readonly ownerName?: string;
+  /** True when the env file sets the owner (`SLACK_OWNER_USER_ID`), so the card can't change it. */
+  readonly ownerFromEnv?: boolean;
+  /** Why the owner set can't be used (not a Slack member id, an unreadable Keychain): Slack then takes requests from no one. */
+  readonly ownerProblem?: string;
+}
+
+/** Telegram's non-secret details: the bot, and who it's paired with. */
+export interface TelegramConnectionDetails {
+  /** The bot's username, without the `@`. */
+  readonly bot?: string;
+  /** The paired owner's Telegram user id: the only person the bot takes requests from. None until paired. */
+  readonly owner?: string;
+  /** True on the fake Telegram the end-to-end tests run against. */
+  readonly fake?: boolean;
 }
 
 /** Google for the Assistant's non-secret details: whose mail it reads, and with which permissions. */
@@ -82,10 +104,15 @@ export interface AssistantModelConnectionDetails {
   readonly taskBudgetUsd?: number;
   /** Which of the model and the budget the env file sets: those fields are read-only on the page. */
   readonly settingsFromEnv?: readonly AssistantSettingVariable[];
+  /** On a local model: its name as Ollama lists it. */
+  readonly localModel?: string;
+  /** On a local model: Ollama's address, on this machine's loopback. */
+  readonly localAddress?: string;
 }
 
 export interface ConnectionDetailsByName {
   readonly slack: SlackConnectionDetails;
+  readonly telegram: TelegramConnectionDetails;
   readonly "google-assistant": GoogleAssistantConnectionDetails;
   readonly "assistant-model": AssistantModelConnectionDetails;
 }
@@ -130,9 +157,21 @@ export type ConnectionReport = {
  * - `connected` / `disconnected`: the owner connected or disconnected it;
  * - `changed`: the owner changed it otherwise (a new token, the runtime, the client), or the factory found it changed;
  * - `checked`: the owner checked its token with the service;
- * - `refused`: the service refused it.
+ * - `refused`: the service refused it;
+ * - `owner-claimed` / `owner-typed` / `owner-cleared`: Slack's owner changed: claimed by a DM to the bot, typed on the
+ *   Slack card, or cleared there. The claim's code is never recorded.
  */
-export const CONNECTION_CHANGE_REASONS = ["start", "connected", "disconnected", "changed", "checked", "refused"] as const;
+export const CONNECTION_CHANGE_REASONS = [
+  "start",
+  "connected",
+  "disconnected",
+  "changed",
+  "checked",
+  "refused",
+  "owner-claimed",
+  "owner-typed",
+  "owner-cleared",
+] as const;
 
 export type ConnectionChangeReason = (typeof CONNECTION_CHANGE_REASONS)[number];
 
@@ -140,12 +179,13 @@ export type ConnectionChangeReason = (typeof CONNECTION_CHANGE_REASONS)[number];
 const MAX_TEXT = 300;
 
 /**
- * Shapes of the secrets connections use (Slack bot and app tokens, Anthropic
- * keys and tokens, Google refresh and access tokens, Google client secrets).
+ * Shapes of the secrets connections use (Slack bot and app tokens, Telegram
+ * bot tokens, Anthropic keys and tokens, Google refresh and access tokens,
+ * Google client secrets).
  * Connection state is for Surfaces to show, so anything shaped like one is
  * refused, wherever it appears.
  */
-const SECRET_SHAPES = [/xox[a-z]-/i, /xapp-/i, /sk-ant-/i, /\b1\/\/[\w-]{6,}/, /\bya29\./, /GOCSPX-/];
+const SECRET_SHAPES = [/xox[a-z]-/i, /xapp-/i, /sk-ant-/i, /\b1\/\/[\w-]{6,}/, /\bya29\./, /GOCSPX-/, TELEGRAM_TOKEN_PATTERN];
 
 type DetailCheck = (value: unknown) => string | undefined;
 
@@ -163,6 +203,15 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     appId: (value) => (typeof value === "string" && /^A[0-9A-Z]{2,30}$/.test(value) ? undefined : "is a Slack app id"),
     missingScopes: (value) =>
       Array.isArray(value) && value.length <= 20 && value.every((scope) => typeof scope === "string" && /^[a-z]+(:[a-z.]+)+$/.test(scope)) ? undefined : "must be a list of scopes",
+    owner: (value) => (isSlackUserId(value) ? undefined : "is a Slack user id"),
+    ownerName: text,
+    ownerFromEnv: flag,
+    ownerProblem: text,
+  },
+  telegram: {
+    bot: (value) => (isTelegramUsername(value) ? undefined : "is a Telegram bot username"),
+    owner: (value) => (isTelegramUserId(value) ? undefined : "is a Telegram user id"),
+    fake: flag,
   },
   "google-assistant": {
     account: text,
@@ -174,7 +223,7 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     demo: flag,
   },
   "assistant-model": {
-    runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.join(" or ")}`),
+    runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.slice(0, -1).join(", ")} or ${ASSISTANT_RUNTIMES.at(-1)}`),
     credentials: (value) => (value === "claude-token" || value === "api-key" ? undefined : "is claude-token or api-key"),
     tokenCheckedAt: time,
     tokenWorks: flag,
@@ -184,6 +233,8 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
       Array.isArray(value) && value.every((variable) => (ASSISTANT_SETTING_VARIABLES as readonly unknown[]).includes(variable))
         ? undefined
         : `must list ${ASSISTANT_SETTING_VARIABLES.join(" or ")}`,
+    localModel: (value) => (ollamaModelProblem(value) === undefined ? undefined : "is a model that runs on this machine, as Ollama lists it"),
+    localAddress: (value) => (ollamaAddressProblem(value) === undefined ? undefined : "is http on this machine's loopback"),
   },
 };
 

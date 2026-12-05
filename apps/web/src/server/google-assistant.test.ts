@@ -1,7 +1,7 @@
-import { assistantProcessEnv } from "@software-factory/assistant";
+import { assistantProcessEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FAKE_ASSISTANT_CLIENT, FakeGoogle, type FakeAssistantConsent } from "./fake-google";
 import { assistantLaunchEnv, createGoogleAssistantConnection, GOOGLE_ASSISTANT_SCOPES, grantedScopes, type GoogleAssistantProvider } from "./google-assistant";
 
@@ -29,21 +29,24 @@ async function setUp({
   const google = new FakeGoogle({ now: () => clock });
   const secrets = new InMemoryConnectionSecrets(stored);
   let connectionEnv: Readonly<Record<string, string | undefined>> = env;
-  /** The env each restarted Assistant process starts with. */
-  const restarts: Record<string, string>[] = [];
+  /** What each restart starts: the Assistant gateway with what it holds (if anything), and the Assistant's process with its env. */
+  const restarts: { gateway?: ReturnType<typeof gatewayConfigFromEnv>; assistant: Record<string, string> }[] = [];
+  let gatewayReason: "gateway-down" | undefined;
   const logged: string[] = [];
   const connection = createGoogleAssistantConnection({
     foreman,
     secrets,
     env: () => env,
     setConnectionEnv: (next) => void (connectionEnv = next),
-    // As the server's restartAssistant does: restart it, then ask it again what it reads.
+    // As the server's restartAssistant does: restart it (beside its gateway, as ProcessAssistant does), then ask it again what it reads.
     restartAssistant: async () => {
-      const started = assistantProcessEnv(connectionEnv, "/data");
-      restarts.push(started);
-      ports.assistant.restartWithConnectors(started.ASSISTANT_GOOGLE_REFRESH_TOKEN ? "connected" : "not-connected");
+      const gateway = gatewayConfigFromEnv(connectionEnv, "sf-gateway-test-key");
+      const assistant = assistantProcessEnv(connectionEnv, "/data", gateway && { holds: gateway.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" });
+      restarts.push({ ...(gateway !== undefined && { gateway }), assistant });
+      ports.assistant.restartWithConnectors(assistant.ASSISTANT_GATEWAY_GOOGLE === "1" ? "connected" : "not-connected");
       await foreman.refreshAssistantConnectors();
     },
+    assistantConnectorsReason: () => gatewayReason,
     provider: provider?.(google) ?? google,
     now: () => new Date(clock),
     log: (line) => logged.push(line),
@@ -69,6 +72,7 @@ async function setUp({
     secrets,
     connection,
     restarts,
+    gatewayDown: (down: boolean) => void (gatewayReason = down ? "gateway-down" : undefined),
     logged,
     card,
     connect,
@@ -104,7 +108,7 @@ describe("connecting Google for the Assistant", () => {
     expect(first.url).not.toContain(FAKE_ASSISTANT_CLIENT.clientSecret);
   });
 
-  it("keeps only the refresh token and the account, and hands the token to the Assistant alone, which restarts with it", async () => {
+  it("keeps only the refresh token and the account, and hands the token to the Assistant gateway alone; the Assistant restarts with the gateway's address", async () => {
     const { connect, secrets, restarts, card, logged } = await setUp();
     const processEnvBefore = JSON.stringify(process.env);
 
@@ -115,10 +119,19 @@ describe("connecting Google for the Assistant", () => {
     expect(JSON.parse((await secrets.read("google-assistant-grant"))!)).toEqual({ account: "owner@example.com", scopes: READ_SCOPES, grantedAt: "2026-12-04T10:00:00.000Z" });
     expect(restarts).toHaveLength(1);
     expect(restarts[0]).toEqual({
-      ASSISTANT_GOOGLE_CLIENT_ID: FAKE_ASSISTANT_CLIENT.clientId,
-      ASSISTANT_GOOGLE_CLIENT_SECRET: FAKE_ASSISTANT_CLIENT.clientSecret,
-      ASSISTANT_GOOGLE_REFRESH_TOKEN: await secrets.read("google-assistant-refresh"),
-      ASSISTANT_DATA_DIR: "/data",
+      gateway: {
+        holds: { google: true },
+        config: {
+          key: "sf-gateway-test-key",
+          google: { clientId: FAKE_ASSISTANT_CLIENT.clientId, clientSecret: FAKE_ASSISTANT_CLIENT.clientSecret, refreshToken: await secrets.read("google-assistant-refresh") },
+        },
+      },
+      assistant: {
+        ASSISTANT_DATA_DIR: "/data",
+        ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+        ASSISTANT_GATEWAY_KEY: "sf-gateway-test-key",
+        ASSISTANT_GATEWAY_GOOGLE: "1",
+      },
     });
     expect(card()).toMatchObject({ state: "connected", details: { account: "owner@example.com", scopes: READ_SCOPES, client: true } });
     expect(logged).toEqual([]);
@@ -359,6 +372,30 @@ describe("a grant Google stops taking", () => {
       problem: "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again.",
     });
   });
+
+  it("says when the Assistant isn't connected because its Assistant gateway is down, and follows it back", async () => {
+    const { ports, connection, foreman, card, gatewayDown } = await setUp({
+      stored: { ...CLIENT, "google-assistant-refresh": "1//kept-refresh", "google-assistant-grant": JSON.stringify({ account: "owner@example.com", scopes: READ_SCOPES, grantedAt: "2026-12-04T09:00:00.000Z" }) },
+    });
+    ports.assistant.restartWithConnectors("connected");
+    await foreman.refreshAssistantConnectors();
+    await connection.report("start");
+    expect(card().state).toBe("connected");
+
+    // Its gateway stops answering: the Assistant says it isn't connected, and why.
+    gatewayDown(true);
+    ports.assistant.changeConnectors("not-connected");
+
+    await vi.waitFor(() =>
+      expect(card()).toMatchObject({
+        state: "needs-attention",
+        problem: expect.stringMatching(/^The Assistant gateway, which holds its Google token, isn't running/),
+      }),
+    );
+    gatewayDown(false);
+    ports.assistant.changeConnectors("connected");
+    await vi.waitFor(() => expect(card().state).toBe("connected"));
+  });
 });
 
 describe("the Google card's history", () => {
@@ -391,7 +428,7 @@ describe("disconnecting Google", () => {
     expect(await secrets.read("google-assistant-refresh")).toBeUndefined();
     expect(await secrets.read("google-assistant-grant")).toBeUndefined();
     expect(await secrets.read("google-assistant-client-id")).toBe(FAKE_ASSISTANT_CLIENT.clientId);
-    expect(restarts.at(-1)).not.toHaveProperty("ASSISTANT_GOOGLE_REFRESH_TOKEN");
+    expect(restarts.at(-1)).toEqual({ assistant: { ASSISTANT_DATA_DIR: "/data" } });
     expect(card()).toMatchObject({ state: "not-connected", details: { client: true } });
   });
 
@@ -440,6 +477,13 @@ describe("where the Assistant's process sends its Google token", () => {
 
     expect(assistantLaunchEnv(env)).toEqual({ ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//t" });
     expect(assistantLaunchEnv({ ...env, FACTORY_FAKE_GOOGLE_ASSISTANT: "1" })).toMatchObject(env);
+  });
+
+  it("is never a fake Anthropic: the factory has none, so that address is always dropped", () => {
+    const env = { ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-t", ASSISTANT_ANTHROPIC_API_BASE: "http://127.0.0.1:9999" };
+
+    expect(assistantLaunchEnv(env)).toEqual({ ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-t" });
+    expect(assistantLaunchEnv({ ...env, FACTORY_FAKE_GOOGLE_ASSISTANT: "1" })).toEqual({ ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-t", FACTORY_FAKE_GOOGLE_ASSISTANT: "1" });
   });
 });
 

@@ -15,7 +15,7 @@ import {
   REWRITE_TARGET_REPO,
 } from "./render.ts";
 import { webClientSlackApi } from "./slack-api.ts";
-import { createSlackSurface, type MessageEvent, type SlackSurface } from "./slack-surface.ts";
+import { createSlackSurface, type MessageEvent, type SlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
 
 /** Routes the Bolt events the Slack Surface understands to it. */
 export function attachSlackSurface(app: App, surface: SlackSurface): void {
@@ -37,28 +37,32 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
         triggerId: body.trigger_id,
         channel: body.channel?.id ?? body.container?.channel_id,
         threadTs: body.message?.thread_ts ?? body.message?.ts,
+        userId: body.user?.id,
       });
     },
   );
-  app.view(REJECT_MODAL, async ({ ack, view }) => {
+  app.view(REJECT_MODAL, async ({ ack, view, body }) => {
     await ack();
     const backTo = view.state.values[REJECT_BACK_TO]?.[REJECT_BACK_TO]?.selected_option?.value;
     await surface.onRejectSubmitted({
+      userId: body.user?.id,
       privateMetadata: view.private_metadata,
       comment: view.state.values[REJECT_COMMENT]?.[REJECT_COMMENT]?.value ?? "",
       ...(backTo && { backTo }),
     });
   });
-  app.view(ANSWER_MODAL, async ({ ack, view }) => {
+  app.view(ANSWER_MODAL, async ({ ack, view, body }) => {
     await ack();
     await surface.onAnswerSubmitted({
+      userId: body.user?.id,
       privateMetadata: view.private_metadata,
       answer: view.state.values[ANSWER_INPUT]?.[ANSWER_INPUT]?.value ?? "",
     });
   });
-  app.view(REWRITE_MODAL, async ({ ack, view }) => {
+  app.view(REWRITE_MODAL, async ({ ack, view, body }) => {
     await ack();
     await surface.onRewriteSubmitted({
+      userId: body.user?.id,
       privateMetadata: view.private_metadata,
       request: view.state.values[REWRITE_REQUEST]?.[REWRITE_REQUEST]?.value ?? "",
       targetRepo: view.state.values[REWRITE_TARGET_REPO]?.[REWRITE_TARGET_REPO]?.value ?? "",
@@ -78,6 +82,10 @@ export interface SocketModeOptions {
   readonly messageStore?: StateStore;
   /** The factory UI's address, for links such as the Settings page. */
   readonly uiUrl?: string;
+  /** The owner's Slack user id, read at every message; with none, Slack refuses requests and changes. */
+  readonly owner: () => string | undefined;
+  /** Judges a `claim <code>` sent to the bot (see SlackSurfaceOptions). */
+  readonly claimOwnership?: NonNullable<SlackSurfaceOptions["claimOwnership"]>;
 }
 
 /** Connects the Slack Surface to Slack over Socket Mode: no public URL needed. */
@@ -92,6 +100,8 @@ export async function startSlackSocketMode(options: SocketModeOptions): Promise<
     foreman: options.foreman,
     slack: webClientSlackApi(app.client),
     factoryChannel: options.factoryChannel,
+    owner: options.owner,
+    ...(options.claimOwnership !== undefined && { claimOwnership: options.claimOwnership }),
     ...(options.messageStore !== undefined && { messageStore: options.messageStore }),
     ...(options.uiUrl !== undefined && { uiUrl: options.uiUrl }),
   });

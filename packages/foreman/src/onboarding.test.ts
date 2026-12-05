@@ -113,6 +113,15 @@ describe("Onboarding a Target Repo", () => {
     expect(prompt).toContain("Keep the finish-check steps");
   });
 
+  it("tells the Onboarding Run how the Run Recipe installs packages without running their install scripts", async () => {
+    const { ports, start } = factory();
+    await start();
+
+    const prompt = ports.agentRunner.runs[0]!.request.prompt;
+    expect(prompt).toContain("npm rebuild --ignore-scripts=false <package>");
+    expect(prompt).toContain("pip install --only-binary :all:");
+  });
+
   it("turns the Onboarding Run's branch into one PR that waits in the Inbox", async () => {
     const { ports, foreman, events, start, order } = factory();
     const orderId = await start();

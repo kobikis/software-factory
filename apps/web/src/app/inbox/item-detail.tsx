@@ -4,11 +4,13 @@ import type { DiffLine, InboxItem, OrderView } from "@software-factory/foreman";
 import {
   brainChangeDestination,
   createRepoText,
+  unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
   isDeliveredItem,
   plural,
   resolutionSummary,
+  scheduleWhen,
   usd,
 } from "@software-factory/foreman/client";
 import Link from "next/link";
@@ -298,6 +300,23 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           <InboxWords text={createRepoText(item.targetRepo)} />
         </Para>
       );
+    case "Schedule":
+      return (
+        <div className="flex flex-col gap-3">
+          <TextCard>{item.text}</TextCard>
+          <Para>When: {scheduleWhen(item)}</Para>
+          <Para>
+            Asked for in {item.from === "ui" ? "the UI" : "Slack"}. It never runs until you approve; nothing the Assistant reads can make a
+            schedule.
+          </Para>
+        </div>
+      );
+    case "UnknownSender":
+      return (
+        <Para>
+          <InboxWords text={unknownSenderText(item)} />
+        </Para>
+      );
     case "DeliveryRefused":
       return (
         <Para testId="delivery-refused">
@@ -305,6 +324,8 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           {item.reason} The factory tries again at <When at={item.nextTryAt} testId="delivery-next-try" />.
         </Para>
       );
+    case "SandboxGatewayDown":
+      return <Para testId="gateway-down">{item.reason}</Para>;
   }
 }
 

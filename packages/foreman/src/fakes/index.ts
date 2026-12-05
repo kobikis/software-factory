@@ -4,9 +4,16 @@ import type {
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
+  AssistantAccessEntry,
   AssistantConnectorState,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
+  AssistantMailQuery,
+  AssistantMemoryChange,
+  AssistantMemoryChangeOutcome,
+  AssistantMemoryEntry,
+  AssistantMemoryPage,
+  AssistantMemoryQuery,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -1105,6 +1112,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   failSandbox(runId: string, reason: string): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, sandbox: true }, "Failed");
   }
+  /** The Run doesn't start because the locked sandbox network's gateway is down (`gatewayDown: true`). */
+  failGatewayDown(runId: string, reason: string): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason, gatewayDown: true }, "Failed");
+  }
   /** The working Run reports its Cost so far; it keeps working. */
   reportCost(runId: string, cost: Cost): Promise<void> {
     return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");
@@ -1683,6 +1694,66 @@ export class ScriptedAssistant implements AssistantPort {
   /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
   restartWithConnectors(state: AssistantConnectorState): void {
     this.#connectors = Promise.resolve(state);
+  }
+
+  #accessEntries: AssistantAccessEntry[] = [];
+  #accessFailure: Error | undefined;
+  /** The Assistant looked something up: an entry for its access log. */
+  recordAccess(entry: AssistantAccessEntry): void {
+    this.#accessEntries.push(entry);
+  }
+  /** The Assistant can't read or clear its access log from now on (its process stopped, say). */
+  failAccessLog(error: Error): void {
+    this.#accessFailure = error;
+  }
+  /** Its access log, newest first: the latest recorded first among equal times. */
+  async accessLog(): Promise<readonly AssistantAccessEntry[]> {
+    if (this.#accessFailure) throw this.#accessFailure;
+    return this.#accessEntries.toReversed().sort((a, b) => b.at.localeCompare(a.at));
+  }
+  async clearAccessLog(): Promise<number> {
+    if (this.#accessFailure) throw this.#accessFailure;
+    const removed = this.#accessEntries.length;
+    this.#accessEntries = [];
+    return removed;
+  }
+
+  /** How many unread messages `countUnreadMail` finds, whatever the query. */
+  unreadMail = 0;
+  /** Set to make `countUnreadMail` fail with this reason. */
+  mailCountFailure: string | undefined;
+  /** What the factory asked the Assistant to count, oldest first. */
+  readonly mailCounts: AssistantMailQuery[] = [];
+  async countUnreadMail(query: AssistantMailQuery): Promise<number> {
+    this.mailCounts.push(query);
+    if (this.mailCountFailure !== undefined) throw new Error(this.mailCountFailure);
+    return this.unreadMail;
+  }
+
+  /** What the Assistant remembers, in the order it remembered it: tests put entries here. */
+  memory: AssistantMemoryEntry[] = [];
+  /** Whether the owner paused new memories. */
+  memoryPaused = false;
+  /** Set to make memory requests fail with this reason. */
+  memoryFailure: string | undefined;
+  /** What the factory asked to see of the memory, oldest first. */
+  readonly memoryQueries: AssistantMemoryQuery[] = [];
+  async listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage> {
+    this.memoryQueries.push(query);
+    if (this.memoryFailure !== undefined) throw new Error(this.memoryFailure);
+    const words = (query.search ?? "").toLowerCase().split(/\s+/).filter((word) => word !== "");
+    const matching = this.memory
+      .filter((entry) => words.every((word) => `${entry.request ?? ""} ${entry.content}`.toLowerCase().includes(word)))
+      .toSorted((a, b) => b.at.localeCompare(a.at));
+    return { entries: matching.slice(0, query.limit), total: matching.length, paused: this.memoryPaused };
+  }
+  async changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome> {
+    if (this.memoryFailure !== undefined) throw new Error(this.memoryFailure);
+    const before = this.memory.length;
+    if ("forget" in change) this.memory = this.memory.filter((entry) => entry.id !== change.forget);
+    if ("forgetEverything" in change) this.memory = [];
+    if ("paused" in change) this.memoryPaused = change.paused;
+    return { forgotten: before - this.memory.length, paused: this.memoryPaused };
   }
 
   #report(report: AssistantReport): Promise<void> {

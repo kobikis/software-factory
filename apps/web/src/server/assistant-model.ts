@@ -4,6 +4,8 @@ import {
   assistantModelProblem,
   assistantModelWords,
   connectionSecretValueProblem,
+  ollamaAddressProblem,
+  ollamaModelProblem,
   parseTaskBudget,
   type AssistantModelId,
   type AssistantRuntime,
@@ -12,10 +14,22 @@ import {
 } from "@software-factory/foreman";
 import { consoleKeyProblem, type ClaudeTokenCheck } from "./claude-token-check";
 import { connectionChanges, recordConnection, serialQueue, type ConnectorContext } from "./connection-changes";
-import { ASSISTANT_SETTINGS, assistantModelState, assistantSettingValues, type AssistantRunning, type ResolvedConnections, type TokenCheck } from "./connections";
+import {
+  ASSISTANT_SETTINGS,
+  assistantModelState,
+  assistantRuntimeOf,
+  assistantSettingValues,
+  localModelValues,
+  type AssistantRunning,
+  type ResolvedConnections,
+  type TokenCheck,
+} from "./connections";
+import type { OllamaCheck, OllamaCheckResult } from "./ollama-check";
 
 export interface AssistantModelConnectionOptions extends ConnectorContext {
   readonly checkToken: ClaudeTokenCheck;
+  /** Checks the local model on Ollama: the models it has, and a tiny prompt to the picked one (on this machine, free). */
+  readonly checkOllama: OllamaCheck;
   /** What the running Assistant says it runs (and on Claude, its model and budget), so the card shows that; undefined when it can't say. */
   readonly assistantRunning: () => Promise<AssistantRunning | undefined>;
   /** Where the owner's latest check of the token in use is kept, so it outlives a restart: the factory's data folder, never the Keychain. */
@@ -29,12 +43,18 @@ export type AssistantTokenCheckResult =
   | { readonly ok: true; readonly works: boolean; readonly message: string }
   | { readonly ok: false; readonly status: 400; readonly error: string };
 
-const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = { canned: "canned answers", "agent-sdk": "Claude on the Agent SDK" };
+const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {
+  canned: "canned answers",
+  "agent-sdk": "Claude on the Agent SDK",
+  ollama: "a local model on Ollama",
+};
 
-/** What the Assistant restarted with, in words: canned answers, or Claude with its model, budget and credentials. */
+/** What the Assistant restarted with, in words: canned answers, Claude with its model, budget and credentials, or a local model. */
 function restartedWith(connections: ResolvedConnections): string {
   const values = connections["assistant-model"].values;
-  if (values.ASSISTANT_RUNTIME !== "agent-sdk") return RUNTIME_WORDS.canned;
+  const runtime = assistantRuntimeOf(values.ASSISTANT_RUNTIME);
+  if (runtime === "ollama") return `${RUNTIME_WORDS.ollama} (${localModelValues(values).model}): what it reads goes only to the model on this machine`;
+  if (runtime !== "agent-sdk") return RUNTIME_WORDS.canned;
   const { model, taskBudgetUsd } = assistantSettingValues(connections.assistantSettings);
   const withToken = values.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN !== undefined ? " and its own Claude token" : "";
   return `${RUNTIME_WORDS["agent-sdk"]} (${assistantModelWords(model, taskBudgetUsd)})${withToken}`;
@@ -42,14 +62,15 @@ function restartedWith(connections: ResolvedConnections): string {
 
 /**
  * The Assistant's model as the Connections page changes it: its runtime
- * (canned or Claude on the Agent SDK) and its own Claude token, kept as
- * connection secrets. A change restarts the Assistant's process, which reads
+ * (canned, Claude on the Agent SDK, or a local model on Ollama), its own
+ * Claude token, and its local model's address and name, kept as connection
+ * secrets. A change restarts the Assistant's process, which reads
  * them from its own env and nowhere else. A token is checked with Claude only
  * when the owner asks, since a check costs a little. The env file wins: while
  * it sets any of these values, nothing here changes them.
  */
 export function createAssistantModelConnection(options: AssistantModelConnectionOptions) {
-  const { foreman, secrets, checkToken, now, checks } = options;
+  const { foreman, secrets, checkToken, checkOllama, now, checks } = options;
   const serially = serialQueue();
   const changes = connectionChanges(options, "assistant-model", "the Assistant's model");
   /**
@@ -94,16 +115,37 @@ export function createAssistantModelConnection(options: AssistantModelConnection
 
     /**
      * Saves what is given of the runtime, the token (otherwise the stored one
-     * stays), the Claude model and the Task budget, then restarts the
-     * Assistant if anything changed. A field the env file sets is refused.
+     * stays), the Claude model and the Task budget, and the local model's
+     * address and name, then restarts the Assistant if anything changed. A
+     * field the env file sets is refused, and so is an address off this
+     * machine or one of Ollama's cloud models.
      */
-    save(input: { readonly runtime?: unknown; readonly token?: unknown; readonly model?: unknown; readonly taskBudgetUsd?: unknown }): Promise<AssistantModelResult> {
+    save(input: {
+      readonly runtime?: unknown;
+      readonly token?: unknown;
+      readonly model?: unknown;
+      readonly taskBudgetUsd?: unknown;
+      readonly ollamaUrl?: unknown;
+      readonly ollamaModel?: unknown;
+    }): Promise<AssistantModelResult> {
       return serially(async () => {
         const runtime = input.runtime;
         if (runtime === undefined && input.token === undefined && input.model === undefined && input.taskBudgetUsd === undefined) {
           return { ok: false, status: 400, error: "Send the runtime, the model or the Task budget." };
         }
-        if (runtime !== undefined && !(ASSISTANT_RUNTIMES as readonly unknown[]).includes(runtime)) return { ok: false, status: 400, error: "The runtime is canned or agent-sdk." };
+        if (runtime !== undefined && !(ASSISTANT_RUNTIMES as readonly unknown[]).includes(runtime)) {
+          return { ok: false, status: 400, error: `The runtime is ${ASSISTANT_RUNTIMES.slice(0, -1).join(", ")} or ${ASSISTANT_RUNTIMES.at(-1)}.` };
+        }
+        if (input.ollamaUrl !== undefined) {
+          const problem = ollamaAddressProblem(input.ollamaUrl);
+          if (problem !== undefined) return { ok: false, status: 400, error: problem };
+        }
+        if (input.ollamaModel !== undefined) {
+          const problem = ollamaModelProblem(input.ollamaModel);
+          if (problem !== undefined) return { ok: false, status: 400, error: problem };
+        }
+        const ollamaUrl = input.ollamaUrl === undefined ? undefined : new URL((input.ollamaUrl as string).trim()).origin;
+        const ollamaModel = input.ollamaModel as string | undefined;
         const token = typeof input.token === "string" && input.token.trim() !== "" ? input.token.trim() : undefined;
         if (input.token !== undefined && typeof input.token !== "string") return { ok: false, status: 400, error: "The token must be text." };
         if (token !== undefined) {
@@ -131,9 +173,17 @@ export function createAssistantModelConnection(options: AssistantModelConnection
             return { ok: false, status: 409, error: `The env file sets the Assistant's ${what} (${variable}). Change it there, or remove it to choose it here.` };
           }
         }
-        const [storedRuntime, storedToken] = await Promise.all([secrets.read("assistant-runtime"), secrets.read("assistant-claude-token")]);
+        const [storedRuntime, storedToken, storedOllamaUrl, storedOllamaModel] = await Promise.all([
+          secrets.read("assistant-runtime"),
+          secrets.read("assistant-claude-token"),
+          secrets.read("assistant-ollama-url"),
+          secrets.read("assistant-ollama-model"),
+        ]);
         if (runtime === "agent-sdk" && token === undefined && storedToken === undefined) {
           return { ok: false, status: 400, error: "Paste the Assistant's Claude token first: on Claude it needs credentials of its own." };
+        }
+        if (runtime === "ollama" && ollamaModel === undefined && storedOllamaModel === undefined) {
+          return { ok: false, status: 400, error: "Pick the local model first: Check lists the models Ollama has." };
         }
         // The model and budget are compared as the Assistant would run with them: nothing stored is the default.
         const current = assistantSettingValues(settings);
@@ -142,6 +192,8 @@ export function createAssistantModelConnection(options: AssistantModelConnection
           token: token !== undefined && token !== storedToken,
           model: model !== undefined && model !== current.model,
           taskBudgetUsd: taskBudgetUsd !== undefined && taskBudgetUsd !== current.taskBudgetUsd,
+          ollamaUrl: ollamaUrl !== undefined && ollamaUrl !== storedOllamaUrl,
+          ollamaModel: ollamaModel !== undefined && ollamaModel !== storedOllamaModel,
         };
         if (!Object.values(changed).some(Boolean)) return { ok: true, message: "Nothing changed, so the Assistant didn't restart." };
         if (changed.runtime) await secrets.write("assistant-runtime", runtime as AssistantRuntime);
@@ -152,6 +204,8 @@ export function createAssistantModelConnection(options: AssistantModelConnection
         }
         if (changed.model) await secrets.write(ASSISTANT_SETTINGS.ASSISTANT_MODEL, model!);
         if (changed.taskBudgetUsd) await secrets.write(ASSISTANT_SETTINGS.ASSISTANT_TASK_BUDGET_USD, String(taskBudgetUsd));
+        if (changed.ollamaUrl) await secrets.write("assistant-ollama-url", ollamaUrl!);
+        if (changed.ollamaModel) await secrets.write("assistant-ollama-model", ollamaModel!);
         pending = undefined;
         const problem = await changes.restartAssistant();
         await report("changed");
@@ -173,6 +227,20 @@ export function createAssistantModelConnection(options: AssistantModelConnection
         if (problem !== undefined) return { ok: false, status: 500, error: `Removed, but ${problem}` };
         return { ok: true, message: "Removed the Assistant's token. It restarted with canned answers." };
       });
+    },
+
+    /**
+     * Checks the local model on Ollama at `ollamaUrl` (the saved address, or
+     * Ollama's own default, when none is given): the models it has, and with
+     * `ollamaModel` one tiny prompt to that model. Only on this machine, and
+     * free. It saves and restarts nothing.
+     */
+    async checkLocal(input: { readonly ollamaUrl?: unknown; readonly ollamaModel?: unknown }): Promise<OllamaCheckResult> {
+      const { connections } = await changes.resolved();
+      const address = input.ollamaUrl ?? localModelValues(connections["assistant-model"].values).address;
+      const problem = ollamaAddressProblem(address) ?? (input.ollamaModel === undefined ? undefined : ollamaModelProblem(input.ollamaModel));
+      if (problem !== undefined) return { ok: false, status: 400, error: problem };
+      return checkOllama(new URL((address as string).trim()).origin, input.ollamaModel as string | undefined);
     },
 
     /**
