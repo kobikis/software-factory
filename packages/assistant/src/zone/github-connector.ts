@@ -67,7 +67,7 @@ export interface GitHubReview {
 /** CI's overall result: something failed, something is still running, everything passed, or there is nothing to report. */
 export type GitHubCiResult = "failure" | "pending" | "success" | "none";
 
-/** A check or workflow run that failed (failure, timed out, cancelled, needing action, or failing to start). */
+/** A check run, workflow run or commit status that failed (failure, error, timed out, cancelled, needing action, or failing to start). */
 export interface GitHubFailedCheck {
   readonly name: string;
   /** GitHub's conclusion, e.g. `failure` or `timed_out`. */
@@ -75,7 +75,7 @@ export interface GitHubFailedCheck {
   readonly link: string;
 }
 
-/** How a commit's check runs (or workflow runs) went. Skipped and neutral ones count as passed. */
+/** How a commit's check runs (or workflow runs, or commit statuses) went. Skipped and neutral ones count as passed. */
 export interface GitHubCiTally {
   readonly result: GitHubCiResult;
   readonly total: number;
@@ -121,6 +121,9 @@ export interface GitHubItem {
   readonly reviews?: readonly GitHubReview[];
   /** Its head commit's check runs. */
   readonly checks?: GitHubCiTally | GitHubUnreadable;
+  /** How many files it changes, and the first GITHUB_PR_FILES_MAX of them by name (or why GitHub wouldn't list them). */
+  readonly changedFiles?: number;
+  readonly files?: readonly string[] | GitHubUnreadable;
 }
 
 export interface GitHubFileQuery {
@@ -171,16 +174,18 @@ export interface GitHubCiQuery {
   readonly ref?: string;
 }
 
-/** CI for one commit as github_ci reports it: overall, then its check runs and its workflow runs. */
+/** CI for one commit as github_ci reports it: overall, then its check runs, its workflow runs and its commit statuses. */
 export interface GitHubCiReport {
   readonly repo: string;
   /** What was asked about: `PR #14`, a ref, or `the default branch`. */
   readonly target: string;
   readonly sha: string;
-  /** Across both: failure if anything failed, else pending if anything runs, else success, or none. */
+  /** Across all three: failure if anything failed, else pending if anything runs, else success, or none. */
   readonly result: GitHubCiResult;
   readonly checkRuns: GitHubCiTally | GitHubUnreadable;
   readonly workflowRuns: GitHubCiTally | GitHubUnreadable;
+  /** Commit statuses, from services that report them instead of check runs: `failure` and `error` fail. */
+  readonly statuses: GitHubCiTally | GitHubUnreadable;
 }
 
 export interface GitHubConnector {
@@ -190,7 +195,7 @@ export interface GitHubConnector {
   read(ref: GitHubItemRef): Promise<GitHubItem>;
   /** A text file, or a folder's listing. */
   file(query: GitHubFileQuery): Promise<GitHubFile | GitHubFolder>;
-  /** A pull request's or a ref's CI: check runs and workflow runs. */
+  /** A pull request's or a ref's CI: check runs, workflow runs and commit statuses. */
   ci(query: GitHubCiQuery): Promise<GitHubCiReport>;
 }
 
@@ -203,6 +208,8 @@ export const GITHUB_COMMENT_MAX = 1_000;
 export const GITHUB_COMMENTS_MAX = 20;
 /** How many of the latest reviews it returns. */
 export const GITHUB_REVIEWS_MAX = 10;
+/** How many of a pull request's changed files it names. */
+export const GITHUB_PR_FILES_MAX = 100;
 /** The longest text github_file returns, in characters. */
 export const GITHUB_FILE_TEXT_MAX = 100_000;
 /** The largest file github_file reads, in bytes: GitHub sends no larger file's content this way. */
@@ -245,7 +252,8 @@ export function checkedNumber(number: number): number {
   return number;
 }
 
-const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
+/** Conclusions that fail: a check run's or workflow run's, and a commit status's `failure` or `error`. */
+const FAILED_CONCLUSIONS = new Set(["failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"]);
 
 /** A run as GitHub gives it, for tallying: its name, status, conclusion and link. */
 export interface GitHubRunFacts {
@@ -270,7 +278,7 @@ export function tally(runs: readonly GitHubRunFacts[]): GitHubCiTally {
   };
 }
 
-/** The overall result of check runs and workflow runs: what was readable of them. */
+/** The overall result of check runs, workflow runs and commit statuses: what was readable of them. */
 export function overall(...tallies: readonly (GitHubCiTally | GitHubUnreadable)[]): GitHubCiResult {
   const results = tallies.flatMap((one) => ("result" in one ? [one.result] : []));
   for (const result of ["failure", "pending", "success"] as const) if (results.includes(result)) return result;
@@ -401,15 +409,19 @@ export function demoGitHub(): GitHubConnector {
         base: "main",
         reviews: [{ author: "demo-reviewer", state: "changes_requested", submittedAt: "2026-12-01T08:00:00Z", body: "Demo: please add a test." }],
         checks: DEMO_CHECKS,
+        changedFiles: 1,
+        files: ["src/login.ts"],
       },
     ],
     files: [
       { kind: "folder", repo: "demo-org/demo", path: "", entries: [{ name: "README.md", path: "README.md", type: "file", size: 34 }], truncated: false },
       { kind: "file", repo: "demo-org/demo", path: "README.md", size: 34, text: "# Demo\n\nA made-up repo for demos.\n", truncated: false, link: "https://github.com/demo-org/demo/blob/main/README.md" },
     ],
-    ci: [{ repo: "demo-org/demo", target: "PR #7", sha: "d".repeat(40), result: "failure", checkRuns: DEMO_CHECKS, workflowRuns: DEMO_CHECKS }],
+    ci: [{ repo: "demo-org/demo", target: "PR #7", sha: "d".repeat(40), result: "failure", checkRuns: DEMO_CHECKS, workflowRuns: DEMO_CHECKS, statuses: NO_STATUSES }],
   });
 }
+
+const NO_STATUSES: GitHubCiTally = { result: "none", total: 0, passed: 0, failed: 0, pending: 0, failures: [] };
 
 const DEMO_CHECKS: GitHubCiTally = {
   result: "failure",

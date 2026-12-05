@@ -78,16 +78,16 @@ export {
 export type { GoogleConnectOutcome } from "./google-connection.ts";
 export {
   GITHUB_ASSISTANT_PERMISSIONS,
-  GITHUB_BEYOND_PERMISSIONS,
+  GITHUB_CHECKED_PERMISSIONS,
   GITHUB_NOTIFICATIONS_TOKEN_PAGE,
   GITHUB_PERMISSION_WORDS,
-  GITHUB_READ_PERMISSIONS,
+  GITHUB_PERMISSIONS_NOTE,
   GITHUB_TOKEN_GUIDE,
   GITHUB_TOKEN_PAGE,
   githubNotificationsTokenMessage,
   githubTokenMessage,
 } from "./github-connection.ts";
-export type { GitHubBeyondPermission, GitHubNotificationsTokenProblem, GitHubReadPermission, GitHubTokenProblem } from "./github-connection.ts";
+export type { GitHubCheckedPermission, GitHubNotificationsTokenProblem, GitHubTokenProblem } from "./github-connection.ts";
 export {
   SLACK_APP_MANIFEST,
   SLACK_BOT_SCOPES,

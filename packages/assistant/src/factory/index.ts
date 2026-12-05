@@ -14,6 +14,7 @@ export type { GatewayAccess, GatewayHolds } from "./process-gateway.ts";
 export type { AssistantConnectorReason, AssistantRuntimeName } from "../protocol.ts";
 export { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 export { assistantSettingsFromEnv } from "../assistant-settings.ts";
+export { githubOAuthScopes, githubRequestHeaders } from "../gateway-protocol.ts";
 
 /** Where the Assistant keeps its private data: ASSISTANT_DATA_DIR, or ~/.local/share/software-factory/assistant. */
 export function assistantDataDirFromEnv(env: Readonly<Record<string, string | undefined>>): string {

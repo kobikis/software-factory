@@ -45,11 +45,12 @@ const GRANT = {
   login: "octo-owner",
   repos: ["octo-org/widgets", "octo-org/gadgets"],
   repoCount: 2,
-  permissions: ["metadata", "issues", "pulls", "contents", "actions"],
+  permissions: ["metadata", "issues", "pulls", "contents", "actions", "statuses"],
+  checkedOn: "octo-org/widgets",
 };
 
 describe("checking a GitHub token", () => {
-  it("says whose a fine-grained token is, which repos it reaches and what it can read, asking GitHub with reads and writes that can't change anything", async () => {
+  it("says whose a fine-grained token is, which repos it reaches and what it can read, asking GitHub with reads alone", async () => {
     const github = new FakeGitHub();
 
     expect(await checkGitHubToken(fakeGitHubApi(github), pat())).toEqual({ ok: true, grant: GRANT });
@@ -61,23 +62,44 @@ describe("checking a GitHub token", () => {
       { method: "GET", path: "/repos/octo-org/widgets/pulls" },
       { method: "GET", path: "/repos/octo-org/widgets/contents/" },
       { method: "GET", path: "/repos/octo-org/widgets/actions/runs" },
-      { method: "PUT", path: "/repos/octo-org/widgets/contents/.software-factory-permission-check" },
-      { method: "POST", path: "/repos/octo-org/widgets/keys" },
+      { method: "GET", path: "/repos/octo-org/widgets/commits/main/status" },
     ]);
+  });
+
+  it("checks what it can read on a private repo when the token reaches one: a public repo's issues and pull requests read without the permission", async () => {
+    const github = new FakeGitHub();
+
+    expect(await checkGitHubToken(fakeGitHubApi(github), pat("publicfirst"))).toEqual({ ok: true, grant: { ...GRANT, checkedOn: "octo-org/gadgets" } });
+    expect(github.requests().filter((request) => request.path.startsWith("/repos/")).every((request) => request.path.startsWith("/repos/octo-org/gadgets"))).toBe(true);
+  });
+
+  it("says when it could only check on a public repo, so its reads of issues and pull requests aren't proof", async () => {
+    expect(await checkGitHubToken(fakeGitHubApi(new FakeGitHub()), pat("allpublic"))).toEqual({ ok: true, grant: { ...GRANT, checkedOnPublic: true } });
+  });
+
+  it("counts Contents as readable on a repo with no commits yet, saying the repo is empty", async () => {
+    expect(await checkGitHubToken(fakeGitHubApi(new FakeGitHub()), pat("emptyrepos"))).toEqual({ ok: true, grant: { ...GRANT, emptyRepo: true } });
+    // Without Contents, the empty repo still shows in its commit status having no commit to be on.
+    expect(await checkGitHubToken(fakeGitHubApi(new FakeGitHub()), pat("emptyreposnocontents"))).toEqual({
+      ok: true,
+      grant: { ...GRANT, permissions: ["metadata", "issues", "pulls", "actions", "statuses"], missing: ["contents"], emptyRepo: true },
+    });
   });
 
   it("says what the card asks for that a token can't read, without refusing it", async () => {
     expect(await checkGitHubToken(fakeGitHubApi(new FakeGitHub()), pat("noactions"))).toEqual({
       ok: true,
-      grant: { ...GRANT, permissions: ["metadata", "issues", "pulls", "contents"], missing: ["actions"] },
+      grant: { ...GRANT, permissions: ["metadata", "issues", "pulls", "contents", "statuses"], missing: ["actions"] },
+    });
+    expect(await checkGitHubToken(fakeGitHubApi(new FakeGitHub()), pat("nostatuses"))).toEqual({
+      ok: true,
+      grant: { ...GRANT, permissions: ["metadata", "issues", "pulls", "contents", "actions"], missing: ["statuses"] },
     });
   });
 
   it.each([
     ["a token GitHub refuses", pat("refused"), { problem: "refused" }],
     ["a classic token", classic, { problem: "classic" }],
-    ["a token that can administer the repos", pat("admin"), { problem: "beyond", beyond: ["administration:write"] }],
-    ["a token that can write the repos' files", pat("contentswriteadmin"), { problem: "beyond", beyond: ["contents:write", "administration:write"] }],
     ["something that isn't a personal access token", "hunter2", { problem: "not-a-token" }],
     ["an OAuth app's token", ["gho_", "PLANTED0123456789"].join(""), { problem: "not-a-token" }],
   ])("refuses %s, saying why", async (_what, token, refusal) => {
@@ -112,7 +134,6 @@ describe("the GitHub card", () => {
     for (const [token, message] of [
       [pat("refused"), "GitHub refused this token: it's wrong, expired or revoked. Make a new one and paste it."],
       [classic, "That's a classic token, which reaches every repo you can. Make a fine-grained token instead, for only the repos the Assistant should read."],
-      [pat("admin"), "This token can do more than the Assistant needs (write Administration). Make a new fine-grained token with only the permissions listed here."],
     ] as const) {
       expect(await connection.check(token)).toEqual({ ok: false, status: 422, tokenProblem: message });
       expect(await connection.connect(token)).toEqual({ ok: false, status: 422, tokenProblem: message });

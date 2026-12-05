@@ -103,9 +103,10 @@ describe("GitHub reads, on the canned runtime", () => {
         "CI for octo-org/widgets PR #14: failure",
         "Check runs: failure (2 of 4 failed): test https://github.com/octo-org/widgets/runs/202, lint https://github.com/octo-org/widgets/runs/203",
         "Workflow runs: failure (1 of 2 failed): CI https://github.com/octo-org/widgets/actions/runs/902",
+        "Commit statuses: failure (1 of 2 failed): ci/coverage https://ci.example.com/coverage/2",
       ].join("\n"),
     );
-    expect(logged).toEqual([{ ...at, tool: "github_ci", query: "octo-org/widgets · PR #14", results: 6 }]);
+    expect(logged).toEqual([{ ...at, tool: "github_ci", query: "octo-org/widgets · PR #14", results: 8 }]);
     expect(external).toBe(true);
   });
 
@@ -163,7 +164,7 @@ describe("GitHub reads, as the model's tools", () => {
     const { done, logged } = await task(callingTool("github_ci", { repo: "octo-org/widgets", ref: "dark-theme" }), "Is CI done on dark-theme?", github);
 
     expect(JSON.parse(done!.result!)).toMatchObject({ target: "dark-theme", result: "pending" });
-    expect(logged).toEqual([{ ...at, tool: "github_ci", query: "octo-org/widgets · ref dark-theme", results: 3 }]);
+    expect(logged).toEqual([{ ...at, tool: "github_ci", query: "octo-org/widgets · ref dark-theme", results: 4 }]);
   });
 
   it("are read-only lookups, like every other tool", () => {
@@ -215,6 +216,14 @@ describe("GitHub reads, on Claude", () => {
     }
     expect(GITHUB_PROMPTS["not-connected"]).toContain("Don't call github_search, github_read, github_file or github_ci.");
     expect(GITHUB_PROMPTS.refused).toContain("Don't call github_search, github_read, github_file or github_ci.");
+  });
+
+  it("is told its reads are direct and its comments and new issues are proposals the owner approves, never that GitHub is read-only", () => {
+    for (const state of ["connected", "demo"] as const) {
+      expect(GITHUB_PROMPTS[state]).not.toContain("read-only");
+      expect(GITHUB_PROMPTS[state]).toContain("propose");
+      expect(GITHUB_PROMPTS[state]).toContain("the owner approves");
+    }
   });
 });
 

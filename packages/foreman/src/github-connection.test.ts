@@ -16,7 +16,13 @@ async function factory() {
 const CONNECTED = {
   name: "github-assistant",
   state: "connected",
-  details: { login: "octo-owner", repos: ["octo-org/widgets", "octo-org/gadgets"], repoCount: 2, permissions: ["metadata", "issues", "pulls", "contents", "actions"] },
+  details: {
+    login: "octo-owner",
+    repos: ["octo-org/widgets", "octo-org/gadgets"],
+    repoCount: 2,
+    permissions: ["metadata", "issues", "pulls", "contents", "actions", "statuses"],
+    checkedOn: "octo-org/widgets",
+  },
 } as const;
 
 describe("GitHub for the Assistant, as a connection", () => {
@@ -40,7 +46,12 @@ describe("GitHub for the Assistant, as a connection", () => {
 
     expect(await set({ login: "has spaces" })).toEqual({ ok: false, error: "GitHub for the Assistant's login is a GitHub login." });
     expect(await set({ repos: ["not a repo"] })).toEqual({ ok: false, error: "GitHub for the Assistant's repos must be a list of owner/name repos." });
-    expect(await set({ permissions: ["administration"] })).toEqual({ ok: false, error: "GitHub for the Assistant's permissions must list metadata, issues, pulls, contents or actions." });
+    expect(await set({ permissions: ["administration"] })).toEqual({
+      ok: false,
+      error: "GitHub for the Assistant's permissions must list metadata, issues, pulls, contents, actions or statuses.",
+    });
+    expect(await set({ checkedOn: "not a repo" })).toEqual({ ok: false, error: "GitHub for the Assistant's checkedOn is an owner/name repo." });
+    expect(await set({ repos: ["-bad/name"] })).toEqual({ ok: false, error: "GitHub for the Assistant's repos must be a list of owner/name repos." });
     expect(await set({ repoCount: -1 })).toEqual({ ok: false, error: "GitHub for the Assistant's repoCount is a count." });
   });
 
@@ -59,16 +70,35 @@ describe("GitHub for the Assistant, as a connection", () => {
     expect(connectionDetailRows(CONNECTED)).toEqual([
       { label: "Account", value: "@octo-owner" },
       { label: "Repos", value: "octo-org/widgets, octo-org/gadgets" },
-      { label: "Permissions", value: "Read Metadata, Issues, Pull requests, Contents and Actions" },
+      { label: "Permissions", value: "Read Metadata, Issues, Pull requests, Contents, Actions and Commit statuses" },
+      { label: "Checked on", value: "octo-org/widgets" },
     ]);
     expect(connectionSummary(CONNECTED)).toBe("GitHub for the Assistant: Connected as @octo-owner, reaching 2 repos");
     expect(
       connectionDetailRows({ name: "github-assistant", state: "connected", details: { login: "octo-owner", repos: ["octo-org/widgets"], repoCount: 25, permissions: ["metadata", "issues"], missing: ["actions"] } }),
     ).toEqual([
       { label: "Account", value: "@octo-owner" },
-      { label: "Repos", value: "octo-org/widgets and 24 more" },
+      { label: "Repos", value: "octo-org/widgets and 24 more (all 25 repos it can reach)" },
       { label: "Permissions", value: "Read Metadata and Issues" },
       { label: "Can't read", value: "Actions" },
+    ]);
+    // GitHub lists at most 100 repos at once: past that the count is only a floor.
+    expect(
+      connectionDetailRows({ name: "github-assistant", state: "connected", details: { repos: ["octo-org/widgets"], repoCount: 100, moreRepos: true } }),
+    ).toEqual([{ label: "Repos", value: "octo-org/widgets and at least 99 more" }]);
+    // Checked on a public repo, its reads of issues and pull requests prove nothing; on an empty one, Contents has nothing to read.
+    expect(
+      connectionDetailRows({
+        name: "github-assistant",
+        state: "connected",
+        details: { permissions: ["metadata", "issues", "pulls", "contents"], checkedOn: "octo-org/widgets", checkedOnPublic: true, emptyRepo: true },
+      }),
+    ).toEqual([
+      { label: "Permissions", value: "Read Metadata, Issues, Pull requests and Contents (the repo is empty)" },
+      {
+        label: "Checked on",
+        value: "octo-org/widgets, a public repo: anyone can read its issues and pull requests, so that doesn't show the token can read them on your private repos",
+      },
     ]);
     expect(connectionDetailRows({ name: "github-assistant", state: "from-env", details: { demo: true } })).toEqual([{ label: "Data", value: "Made-up issues and pull requests (demo)" }]);
     expect(connectionSummary({ name: "github-assistant", state: "not-connected", details: {} })).toBe("GitHub for the Assistant: Not connected");
@@ -80,6 +110,7 @@ describe("GitHub for the Assistant, as a connection", () => {
       { name: "Pull requests", access: "Read and write" },
       { name: "Contents", access: "Read-only" },
       { name: "Actions", access: "Read-only" },
+      { name: "Commit statuses", access: "Read-only" },
       { name: "Metadata", access: "Read-only" },
     ]);
   });
@@ -88,9 +119,6 @@ describe("GitHub for the Assistant, as a connection", () => {
     expect(githubTokenMessage({ problem: "refused" })).toBe("GitHub refused this token: it's wrong, expired or revoked. Make a new one and paste it.");
     expect(githubTokenMessage({ problem: "classic" })).toBe(
       "That's a classic token, which reaches every repo you can. Make a fine-grained token instead, for only the repos the Assistant should read.",
-    );
-    expect(githubTokenMessage({ problem: "beyond", beyond: ["contents:write", "administration:write"] })).toBe(
-      "This token can do more than the Assistant needs (write Contents and write Administration). Make a new fine-grained token with only the permissions listed here.",
     );
     expect(githubTokenMessage({ problem: "not-a-token" })).toBe("That isn't a GitHub personal access token: a fine-grained one starts with github_pat_.");
     expect(githubTokenMessage({ problem: "no-repos" })).toBe("This token reaches no repos. Edit it on GitHub and pick the repos the Assistant should read.");

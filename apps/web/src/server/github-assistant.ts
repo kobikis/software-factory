@@ -1,7 +1,8 @@
 import {
   connectionSecretValueProblem,
-  GITHUB_READ_PERMISSIONS,
+  GITHUB_CHECKED_PERMISSIONS,
   githubNotificationsTokenMessage,
+  isGitHubRepo,
   githubTokenMessage,
   type ConnectionChangeReason,
   type ConnectionSecrets,
@@ -55,11 +56,23 @@ export type GitHubAssistantCheck = ({ readonly ok: true } & GitHubGrant) | Exclu
 export function parseGitHubGrant(stored: string | undefined): GitHubAssistantConnectionDetails | undefined {
   if (stored === undefined) return undefined;
   try {
-    const { login, repos, repoCount, permissions, missing } = JSON.parse(stored) as Record<string, unknown>;
+    const { login, repos, repoCount, moreRepos, permissions, missing, checkedOn, checkedOnPublic, emptyRepo } = JSON.parse(stored) as Record<string, unknown>;
     const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
-    const known = (value: unknown): value is GitHubGrant["permissions"] => strings(value) && value.every((item) => (GITHUB_READ_PERMISSIONS as readonly string[]).includes(item));
+    const known = (value: unknown): value is GitHubGrant["permissions"] =>
+      strings(value) && value.every((item) => (GITHUB_CHECKED_PERMISSIONS as readonly string[]).includes(item));
     if (typeof login !== "string" || !strings(repos) || typeof repoCount !== "number" || !known(permissions)) return undefined;
-    return { login, repos, repoCount, permissions, ...(known(missing) && missing.length > 0 && { missing }) };
+    return {
+      login,
+      repos,
+      repoCount,
+      ...(moreRepos === true && { moreRepos: true }),
+      permissions,
+      ...(known(missing) && missing.length > 0 && { missing }),
+      // A grant kept before the check named its repo has none.
+      ...(isGitHubRepo(checkedOn) && { checkedOn }),
+      ...(checkedOnPublic === true && { checkedOnPublic: true }),
+      ...(emptyRepo === true && { emptyRepo: true }),
+    };
   } catch {
     return undefined;
   }

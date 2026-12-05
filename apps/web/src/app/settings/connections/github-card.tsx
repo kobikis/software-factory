@@ -1,7 +1,14 @@
 "use client";
 
-import type { ConnectionView, GitHubReadPermission } from "@software-factory/foreman";
-import { connectionDetailRows, GITHUB_ASSISTANT_PERMISSIONS, GITHUB_NOTIFICATIONS_TOKEN_PAGE, GITHUB_TOKEN_GUIDE, GITHUB_TOKEN_PAGE } from "@software-factory/foreman/client";
+import type { ConnectionView, GitHubCheckedPermission } from "@software-factory/foreman";
+import {
+  connectionDetailRows,
+  GITHUB_ASSISTANT_PERMISSIONS,
+  GITHUB_NOTIFICATIONS_TOKEN_PAGE,
+  GITHUB_PERMISSIONS_NOTE,
+  GITHUB_TOKEN_GUIDE,
+  GITHUB_TOKEN_PAGE,
+} from "@software-factory/foreman/client";
 import { ExternalLink } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -19,8 +26,13 @@ interface GitHubFields {
   readonly login: string;
   readonly repos: readonly string[];
   readonly repoCount: number;
-  readonly permissions: readonly GitHubReadPermission[];
-  readonly missing: readonly GitHubReadPermission[];
+  readonly moreRepos: boolean;
+  readonly permissions: readonly GitHubCheckedPermission[];
+  readonly missing: readonly GitHubCheckedPermission[];
+  /** The repo the reads were tried on, whether it is public (so issues and pull requests prove nothing), and whether it is empty. */
+  readonly checkedOn: string;
+  readonly checkedOnPublic: boolean;
+  readonly emptyRepo: boolean;
   /** On a refusal: why the token isn't kept. */
   readonly tokenProblem: string;
 }
@@ -213,6 +225,10 @@ function ConnectGitHub({ again = false }: { again?: boolean }) {
             ...(checked.repoCount !== undefined && { repoCount: checked.repoCount }),
             ...(checked.permissions !== undefined && { permissions: checked.permissions }),
             ...(checked.missing !== undefined && { missing: checked.missing }),
+            ...(checked.moreRepos !== undefined && { moreRepos: checked.moreRepos }),
+            ...(checked.checkedOn !== undefined && { checkedOn: checked.checkedOn }),
+            ...(checked.checkedOnPublic !== undefined && { checkedOnPublic: checked.checkedOnPublic }),
+            ...(checked.emptyRepo !== undefined && { emptyRepo: checked.emptyRepo }),
           },
         })
       : [];
@@ -233,7 +249,7 @@ function ConnectGitHub({ again = false }: { again?: boolean }) {
               </li>
             ))}
           </ul>
-          <Hint>The Assistant only reads. Write on Issues and Pull requests is for comments you approve one by one, never on its own.</Hint>
+          <Hint>{GITHUB_PERMISSIONS_NOTE}</Hint>
           <div className="flex flex-wrap items-center gap-2.5">
             <Button asChild variant="outline" size="sm">
               <a href={GITHUB_TOKEN_PAGE} target="_blank" rel="noreferrer">

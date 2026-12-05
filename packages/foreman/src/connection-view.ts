@@ -1,5 +1,5 @@
 import { assistantModelWords, DEFAULT_ASSISTANT_MODEL, TASK_BUDGET_USD } from "./assistant-models.ts";
-import { GITHUB_PERMISSION_WORDS } from "./github-connection.ts";
+import { GITHUB_PERMISSION_WORDS, type GitHubCheckedPermission } from "./github-connection.ts";
 import type { AssistantModelConnectionDetails, AssistantRuntime, ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
 import { localTaskLimitWords } from "./local-model.ts";
 import { slackAppInstallUrl } from "./slack-app.ts";
@@ -91,15 +91,28 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       break;
     }
     case "github-assistant": {
-      const { login, repos, repoCount, permissions, missing, notifications, notificationsFromEnv, demo } = connection.details;
+      const { login, repos, repoCount, moreRepos, permissions, missing, checkedOn, checkedOnPublic, emptyRepo, notifications, notificationsFromEnv, demo } =
+        connection.details;
       add("Data", demo ? "Made-up issues and pull requests (demo)" : undefined);
       add("Account", login === undefined ? undefined : `@${login}`);
       if (repos !== undefined) {
-        const more = (repoCount ?? repos.length) - repos.length;
-        add("Repos", repos.length === 0 ? "None" : `${repos.join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
+        const count = repoCount ?? repos.length;
+        const more = count - repos.length;
+        const rest = moreRepos ? ` and at least ${more} more` : more > 0 ? ` and ${more} more (all ${count} repos it can reach)` : "";
+        add("Repos", repos.length === 0 ? "None" : `${repos.join(", ")}${rest}`);
       }
-      add("Permissions", permissions === undefined || permissions.length === 0 ? undefined : `Read ${listed(permissions.map((permission) => GITHUB_PERMISSION_WORDS[permission]))}`);
+      const permissionWords = (permission: GitHubCheckedPermission) =>
+        permission === "contents" && emptyRepo ? `${GITHUB_PERMISSION_WORDS.contents} (the repo is empty)` : GITHUB_PERMISSION_WORDS[permission];
+      add("Permissions", permissions === undefined || permissions.length === 0 ? undefined : `Read ${listed(permissions.map(permissionWords))}`);
       add("Can't read", missing === undefined || missing.length === 0 ? undefined : listed(missing.map((permission) => GITHUB_PERMISSION_WORDS[permission])));
+      add(
+        "Checked on",
+        checkedOn === undefined
+          ? undefined
+          : checkedOnPublic
+            ? `${checkedOn}, a public repo: anyone can read its issues and pull requests, so that doesn't show the token can read them on your private repos`
+            : checkedOn,
+      );
       add("Notifications", notifications === undefined ? undefined : notifications ? `Review requests and mentions${notificationsFromEnv ? " (set in the env file)" : ""}` : "Not connected");
       break;
     }

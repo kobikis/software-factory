@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { startFakeGitHub } from "../fake-github.ts";
 import { startGateway } from "../gateway/gateway.ts";
 import { NotConnectedError } from "./connectors.ts";
-import { demoGitHub, GITHUB_READ_BODY_CUT, GITHUB_COMMENT_MAX, GITHUB_COMMENTS_MAX, GITHUB_FILE_TEXT_MAX, GITHUB_FOLDER_MAX, NO_GITHUB } from "./github-connector.ts";
+import { demoGitHub, GITHUB_PR_FILES_MAX, GITHUB_READ_BODY_CUT, GITHUB_COMMENT_MAX, GITHUB_COMMENTS_MAX, GITHUB_FILE_TEXT_MAX, GITHUB_FOLDER_MAX, NO_GITHUB } from "./github-connector.ts";
 import { GatewayGitHub, GitHubRefusedError, githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
 
 // The Assistant's GitHub connector, reached only through its Assistant
@@ -212,6 +212,36 @@ describe("github_read, through the gateway", () => {
     });
   });
 
+  it("names a pull request's changed files, and how many it changes", async () => {
+    const { github, fake } = await connector();
+
+    const pr = await github.read({ repo: "octo-org/widgets", number: 14 });
+
+    expect(pr).toMatchObject({ changedFiles: 2, files: ["src/index.ts", "test/index.test.ts"] });
+    expect(fake.github.requests()).toContainEqual({ method: "GET", path: "/repos/octo-org/widgets/pulls/14/files" });
+  });
+
+  it("names at most GITHUB_PR_FILES_MAX of a pull request's changed files", async () => {
+    const names = Array.from({ length: GITHUB_PR_FILES_MAX + 20 }, (_, at) => ({ filename: `src/f${at}.ts` }));
+    const github = new GatewayGitHub({
+      key: KEY,
+      gatewayUrl: "http://127.0.0.1:4100",
+      fetch: async (url) => {
+        const { pathname } = new URL(url);
+        if (pathname.endsWith("/files")) return Response.json(names.slice(0, 100));
+        if (pathname.endsWith("/reviews") || pathname.endsWith("/comments")) return Response.json([]);
+        if (pathname.endsWith("/check-runs")) return Response.json({ check_runs: [] });
+        if (pathname.includes("/pulls/")) return Response.json({ head: { sha: "a".repeat(40) }, changed_files: names.length });
+        return Response.json({ number: 1, title: "Big", state: "open", user: { login: "a" }, pull_request: {}, comments: 0, labels: [] });
+      },
+    });
+
+    const pr = await github.read({ repo: "o/r", number: 1 });
+
+    expect(pr.changedFiles).toBe(GITHUB_PR_FILES_MAX + 20);
+    expect(pr.files).toHaveLength(GITHUB_PR_FILES_MAX);
+  });
+
   it("says a merged pull request is merged, and one whose checks are running is pending", async () => {
     const { github } = await connector();
 
@@ -389,11 +419,24 @@ describe("github_ci, through the gateway", () => {
         pending: 0,
         failures: [{ name: "CI", conclusion: "failure", link: "https://github.com/octo-org/widgets/actions/runs/902" }],
       },
+      // Commit statuses (from services that don't make check runs): an error counts as failed.
+      statuses: {
+        result: "failure",
+        total: 2,
+        passed: 1,
+        failed: 1,
+        pending: 0,
+        failures: [{ name: "ci/coverage", conclusion: "error", link: "https://ci.example.com/coverage/2" }],
+      },
     });
-    // The PR's head first, then its check runs and workflow runs side by side.
-    const [first, ...both] = fake.github.requests().map((request) => request.path);
+    // The PR's head first, then its check runs, workflow runs and commit statuses side by side.
+    const [first, ...all] = fake.github.requests().map((request) => request.path);
     expect(first).toBe("/repos/octo-org/widgets/pulls/14");
-    expect(both.toSorted()).toEqual(["/repos/octo-org/widgets/actions/runs", `/repos/octo-org/widgets/commits/${FIX}/check-runs`]);
+    expect(all.toSorted()).toEqual([
+      "/repos/octo-org/widgets/actions/runs",
+      `/repos/octo-org/widgets/commits/${FIX}/check-runs`,
+      `/repos/octo-org/widgets/commits/${FIX}/status`,
+    ]);
   });
 
   it("reports a branch, by its latest commit, and the default branch when none is named", async () => {
@@ -407,11 +450,17 @@ describe("github_ci, through the gateway", () => {
   it("says pending while something still runs, and none when a commit has no CI", async () => {
     const { github } = await connector();
 
-    expect(await github.ci({ repo: "octo-org/widgets", ref: "dark-theme" })).toMatchObject({ result: "pending", checkRuns: { pending: 1 }, workflowRuns: { pending: 1 } });
+    expect(await github.ci({ repo: "octo-org/widgets", ref: "dark-theme" })).toMatchObject({
+      result: "pending",
+      checkRuns: { pending: 1 },
+      workflowRuns: { pending: 1 },
+      statuses: { result: "pending", pending: 1 },
+    });
     expect(await github.ci({ repo: "octo-org/gadgets" })).toMatchObject({
       result: "none",
       checkRuns: { result: "none", total: 0 },
       workflowRuns: { result: "none", total: 0 },
+      statuses: { result: "none", total: 0 },
     });
   });
 
@@ -422,6 +471,17 @@ describe("github_ci, through the gateway", () => {
 
     expect(report).toMatchObject({ result: "failure", checkRuns: { failed: 2 } });
     expect(report.workflowRuns).toEqual({ unreadable: "GitHub answered 403 to /repos/octo-org/widgets/actions/runs: Resource not accessible by personal access token" });
+  });
+
+  it("goes on with check runs and workflow runs when the token can't read commit statuses, and says so", async () => {
+    const { github } = await connector({ token: token("nostatuses") });
+
+    const report = await github.ci({ repo: "octo-org/widgets", pr: 14 });
+
+    expect(report).toMatchObject({ result: "failure", checkRuns: { failed: 2 }, workflowRuns: { failed: 1 } });
+    expect(report.statuses).toEqual({
+      unreadable: `GitHub answered 403 to /repos/octo-org/widgets/commits/${FIX}/status: Resource not accessible by personal access token`,
+    });
   });
 
   it("says plainly when there's no such branch or pull request, and refuses to be given both", async () => {

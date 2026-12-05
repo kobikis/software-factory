@@ -12,8 +12,12 @@
  *   it contains `refused` (GitHub refuses it), `admin` (it can also
  *   administer the repos), `contentswrite` (it can also write their files),
  *   `noactions` (it can't read Actions), `nochecks` (it can't read check
- *   runs) or `readonly` (it can't write Issues, so an approved comment or
- *   issue is refused);
+ *   runs), `nostatuses` (it can't read commit statuses), `readonly` (it
+ *   can't write Issues, so an approved comment or issue is refused),
+ *   `publicfirst` (the first repo it reaches is public, where Issues and
+ *   Pull requests read without the permission), `allpublic` (every repo it
+ *   reaches is public) or `emptyrepos` (its repos have no commits yet, so
+ *   Contents answers 404);
  * - `ghp_…`: a classic token, with scope `repo`, or only `notifications`
  *   when it contains `notifications`; either reads the notifications
  *   (FAKE_GITHUB_NOTIFICATIONS), which a fine-grained token can't;
@@ -77,6 +81,8 @@ interface FakeThread {
   readonly head?: string;
   readonly base?: string;
   readonly merged?: boolean;
+  /** A PR's changed files, by name. */
+  readonly files?: readonly string[];
 }
 
 /** The fake's issue and PR threads, by `owner/name#number`. */
@@ -100,6 +106,7 @@ export const FAKE_GITHUB_THREADS: Readonly<Record<string, FakeThread>> = {
     ],
     head: "fix-empty-input",
     base: "main",
+    files: ["src/index.ts", "test/index.test.ts"],
   },
   "octo-org/widgets#15": { body: "A dark theme for the widget list.", createdAt: "2026-12-03T15:00:00Z", comments: [], head: "dark-theme", base: "main" },
   "octo-org/widgets#9": {
@@ -129,14 +136,24 @@ interface FakeRun {
   readonly conclusion: "success" | "failure" | "cancelled" | "skipped" | "timed_out" | null;
 }
 
-/** Each commit's check runs and workflow runs, by its SHA; a commit not here has none. */
-export const FAKE_GITHUB_CI: Readonly<Record<string, { readonly checkRuns: readonly FakeRun[]; readonly workflowRuns: readonly FakeRun[] }>> = {
+/** A commit status, as a service that makes no check runs reports it. */
+interface FakeStatus {
+  readonly context: string;
+  readonly state: "pending" | "success" | "failure" | "error";
+  readonly targetUrl: string;
+}
+
+/** Each commit's check runs, workflow runs and commit statuses, by its SHA; a commit not here has none. */
+export const FAKE_GITHUB_CI: Readonly<
+  Record<string, { readonly checkRuns: readonly FakeRun[]; readonly workflowRuns: readonly FakeRun[]; readonly statuses?: readonly FakeStatus[] }>
+> = {
   [sha("1")]: {
     checkRuns: [
       { id: 101, name: "build", status: "completed", conclusion: "success" },
       { id: 102, name: "test", status: "completed", conclusion: "success" },
     ],
     workflowRuns: [{ id: 901, name: "CI", status: "completed", conclusion: "success" }],
+    statuses: [{ context: "deploy/preview", state: "success", targetUrl: "https://ci.example.com/preview/1" }],
   },
   [sha("2")]: {
     checkRuns: [
@@ -149,6 +166,10 @@ export const FAKE_GITHUB_CI: Readonly<Record<string, { readonly checkRuns: reado
       { id: 902, name: "CI", status: "completed", conclusion: "failure" },
       { id: 903, name: "Docs", status: "completed", conclusion: "skipped" },
     ],
+    statuses: [
+      { context: "ci/coverage", state: "error", targetUrl: "https://ci.example.com/coverage/2" },
+      { context: "deploy/preview", state: "success", targetUrl: "https://ci.example.com/preview/2" },
+    ],
   },
   [sha("3")]: {
     checkRuns: [
@@ -156,6 +177,7 @@ export const FAKE_GITHUB_CI: Readonly<Record<string, { readonly checkRuns: reado
       { id: 302, name: "test", status: "in_progress", conclusion: null },
     ],
     workflowRuns: [{ id: 904, name: "CI", status: "in_progress", conclusion: null }],
+    statuses: [{ context: "ci/coverage", state: "pending", targetUrl: "https://ci.example.com/coverage/3" }],
   },
 };
 
@@ -244,27 +266,28 @@ interface FakeToken {
   readonly kind: "fine-grained" | "classic";
   readonly scopes?: readonly string[];
   readonly can: (permission: FakePermission) => boolean;
+  /** The repos it reaches that are public, where anyone reads Issues and Pull requests. */
+  readonly publicRepos: ReadonlySet<string>;
+  /** Its repos have no commits yet. */
+  readonly emptyRepos: boolean;
 }
 
-type FakePermission = "metadata" | "issues" | "pulls" | "contents" | "actions" | "checks" | "issues-write" | "contents-write" | "administration-write";
+type FakePermission = "metadata" | "issues" | "pulls" | "contents" | "actions" | "checks" | "statuses" | "issues-write";
 
-const ASKED: readonly FakePermission[] = ["metadata", "issues", "pulls", "contents", "actions", "checks"];
+const ASKED: readonly FakePermission[] = ["metadata", "issues", "pulls", "contents", "actions", "checks", "statuses"];
 
 function tokenOf(authorization: string | null): FakeToken | undefined {
   const token = /^(?:Bearer|token) (\S+)$/i.exec(authorization ?? "")?.[1];
   if (token === undefined || token.includes("refused")) return undefined;
   if (token.startsWith("github_pat_")) {
-    const granted = new Set<FakePermission>(
-      ASKED.filter((permission) => !(permission === "actions" && token.includes("noactions")) && !(permission === "checks" && token.includes("nochecks"))),
-    );
+    const granted = new Set<FakePermission>(ASKED.filter((permission) => !token.includes(`no${permission}`)));
     if (!token.includes("readonly")) granted.add("issues-write");
-    if (token.includes("admin")) granted.add("administration-write");
-    if (token.includes("contentswrite")) granted.add("contents-write");
-    return { kind: "fine-grained", can: (permission) => granted.has(permission) };
+    const publicRepos = new Set<string>(token.includes("allpublic") ? FAKE_GITHUB_REPOS : token.includes("publicfirst") ? [FAKE_GITHUB_REPOS[0]] : []);
+    return { kind: "fine-grained", can: (permission) => granted.has(permission), publicRepos, emptyRepos: token.includes("emptyrepos") };
   }
   if (token.startsWith("ghp_")) {
     const scopes = token.includes("notifications") ? ["notifications"] : ["repo"];
-    return { kind: "classic", scopes, can: (permission) => scopes.includes("repo") || permission === "metadata" };
+    return { kind: "classic", scopes, can: (permission) => scopes.includes("repo") || permission === "metadata", publicRepos: new Set(), emptyRepos: false };
   }
   return undefined;
 }
@@ -388,6 +411,25 @@ function contents(repo: string, path: string, ref: string | null): FakeGitHubAns
 /** The reads of a repo beyond search: an issue or PR and its thread, the latest commit on a ref, its CI, and files. */
 function repoRead(repo: string, rest: string, query: URLSearchParams, can: (permission: FakePermission) => boolean): FakeGitHubAnswer | undefined {
   let match: RegExpExecArray | null;
+  if ((match = /^\/pulls\/(\d+)\/files$/.exec(rest)) !== null) {
+    const issue = issueOf(repo, Number(match[1]));
+    const thread = FAKE_GITHUB_THREADS[`${repo}#${match[1]}`];
+    if (issue?.kind !== "pr" || thread === undefined) return notFound();
+    if (!can("pulls")) return notAccessible();
+    return answer(200, page(thread.files ?? [], query).map((filename) => ({ filename, status: "modified" })));
+  }
+  if ((match = /^\/commits\/([0-9a-f]{40})\/status$/.exec(rest)) !== null) {
+    if (!can("statuses")) return notAccessible();
+    const statuses = FAKE_GITHUB_CI[match[1]!]?.statuses ?? [];
+    const states = statuses.map((status) => status.state);
+    const state = states.some((one) => one === "failure" || one === "error") ? "failure" : states.includes("pending") || states.length === 0 ? "pending" : "success";
+    return answer(200, {
+      state,
+      sha: match[1],
+      total_count: statuses.length,
+      statuses: statuses.map((status) => ({ context: status.context, state: status.state, target_url: status.targetUrl, description: null })),
+    });
+  }
   if ((match = /^\/(issues|pulls)\/(\d+)(\/comments|\/reviews)?$/.exec(rest)) !== null) {
     const [, collection, number, sub] = match;
     const issue = issueOf(repo, Number(number));
@@ -415,7 +457,14 @@ function repoRead(repo: string, rest: string, query: URLSearchParams, can: (perm
     };
     if (collection === "issues") return answer(200, { ...common, ...(issue.kind === "pr" && { pull_request: { html_url: htmlOf(issue) } }) });
     const head = FAKE_GITHUB_BRANCHES[repo]?.[thread.head ?? ""];
-    return answer(200, { ...common, draft: issue.draft ?? false, merged: thread.merged ?? false, head: { ref: thread.head, sha: head }, base: { ref: thread.base } });
+    return answer(200, {
+      ...common,
+      draft: issue.draft ?? false,
+      merged: thread.merged ?? false,
+      head: { ref: thread.head, sha: head },
+      base: { ref: thread.base },
+      changed_files: thread.files?.length ?? 0,
+    });
   }
   if (rest === "/commits") {
     const commit = commitOf(repo, query.get("sha"));
@@ -488,16 +537,26 @@ export class FakeGitHub {
     }
     if (token.kind === "classic" && !token.scopes!.includes("repo")) return notFound();
     if (method === "GET" && path === "/user/repos") {
-      return answer(200, FAKE_GITHUB_REPOS.map((full_name) => ({ full_name, private: true })), scopes);
+      return answer(200, FAKE_GITHUB_REPOS.map((full_name) => ({ full_name, private: !token.publicRepos.has(full_name) })), scopes);
     }
     if (method === "GET" && path === "/search/issues") return search(request.query.get("q") ?? "", Number(request.query.get("per_page") ?? 30) || 30);
     const repo = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(path);
     if (repo === null || !(FAKE_GITHUB_REPOS as readonly string[]).includes(repo[1]!)) return notFound();
     const rest = repo[2] ?? "";
+    const isPublic = token.publicRepos.has(repo[1]!);
     const allowed = (permission: FakePermission, body: unknown) => (token.can(permission) ? answer(200, body, scopes) : notAccessible());
-    if (method === "GET" && rest === "") return allowed("metadata", { full_name: repo[1], private: true });
-    if (method === "GET" && rest === "/issues") return allowed("issues", []);
-    if (method === "GET" && rest === "/pulls") return allowed("pulls", []);
+    // On a public repo anyone reads issues and pull requests, with or without the permission.
+    const listed = (permission: FakePermission) => (isPublic ? answer(200, [], scopes) : allowed(permission, []));
+    if (method === "GET" && rest === "") return allowed("metadata", { full_name: repo[1], private: !isPublic, default_branch: "main" });
+    if (method === "GET" && rest === "/issues") return listed("issues");
+    if (method === "GET" && rest === "/pulls") return listed("pulls");
+    // A repo with no commits: no contents and no commits to have a status.
+    if (method === "GET" && token.emptyRepos && token.can("contents") && rest.startsWith("/contents")) return answer(404, { message: "This repository is empty." });
+    if (method === "GET" && token.emptyRepos && /^\/commits\/[^/]+\/status$/.test(rest)) {
+      return token.can("statuses") ? answer(409, { message: "Git Repository is empty." }) : notAccessible();
+    }
+    // The card's probe of commit statuses, at the default branch.
+    if (method === "GET" && rest === "/commits/main/status") return allowed("statuses", { state: "pending", total_count: 0, statuses: [] });
     if (method === "GET") {
       const read = repoRead(repo[1]!, rest, request.query, token.can);
       if (read !== undefined) return read;
@@ -505,9 +564,6 @@ export class FakeGitHub {
     // An approved comment on an issue or PR, or a new issue (ADR-0015): kept, and answered with its link.
     const comment = /^\/issues\/(\d+)\/comments$/.exec(rest);
     if (method === "POST" && (comment !== null || rest === "/issues")) return this.#write(request, repo[1]!, comment === null ? undefined : Number(comment[1]), token);
-    // A write with a body missing its required fields: GitHub checks the permission first, then refuses the body, so nothing is written.
-    if (method === "PUT" && rest.startsWith("/contents/")) return token.can("contents-write") ? answer(422, { message: "Invalid request." }) : notAccessible();
-    if (method === "POST" && rest === "/keys") return token.can("administration-write") ? answer(422, { message: "Invalid request." }) : notAccessible();
     return notFound();
   }
 }

@@ -142,7 +142,7 @@ export function assistantTools({ connectors, github, githubNotifications, recall
           ),
           lookupTool(
             "github_read",
-            "Read one of the owner's GitHub issues or pull requests (read-only): title, state, author, body and its latest comments, and for a pull request its branch, reviews and a summary of its checks naming each failed one. Long text is cut short.",
+            "Read one of the owner's GitHub issues or pull requests (read-only): title, state, author, body and its latest comments, and for a pull request its branch, reviews, a summary of its checks naming each failed one, and its changed files by name. Long text is cut short.",
             {
               repo: z.string().describe("The repo, as owner/name."),
               number: z.number().int().min(1).describe("The issue or pull request number."),
@@ -162,7 +162,7 @@ export function assistantTools({ connectors, github, githubNotifications, recall
           ),
           lookupTool(
             "github_ci",
-            "Report CI for a pull request or a branch in one of the owner's GitHub repos (read-only): its check runs and workflow runs, the overall result (failure, pending, success or none) and each failed one's name and link.",
+            "Report CI for a pull request or a branch in one of the owner's GitHub repos (read-only): its check runs, workflow runs and commit statuses, the overall result (failure, pending, success or none) and each failed one's name and link.",
             {
               repo: z.string().describe("The repo, as owner/name."),
               pr: z.number().int().min(1).optional().describe("A pull request number: its latest commit."),

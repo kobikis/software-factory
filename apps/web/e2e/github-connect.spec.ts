@@ -16,8 +16,7 @@ import { startOwnFactory, type OwnFactory } from "./own-factory";
 const TOKEN = ["github_pat_", "11PLANTEDe2e", "x9Kq2Lm0Zt"].join("");
 const CLASSIC = ["ghp_", "PLANTEDe2eclassic0123456789"].join("");
 const REFUSED = ["github_pat_", "11PLANTEDrefused", "x0123"].join("");
-const ADMIN = ["github_pat_", "11PLANTEDadmin", "x0123"].join("");
-const PLANTED = [TOKEN, CLASSIC, REFUSED, ADMIN];
+const PLANTED = [TOKEN, CLASSIC, REFUSED];
 
 test.describe.configure({ mode: "serial" });
 
@@ -84,13 +83,16 @@ test("the card walks the owner through a fine-grained token with exactly the per
     "Pull requestsRead and write",
     "ContentsRead-only",
     "ActionsRead-only",
+    "Commit statusesRead-only",
     "MetadataRead-only",
   ]);
+  await expect(
+    card.getByText("The factory uses this token only for the reads listed above and for comments and issues you approve; give it no more than these permissions."),
+  ).toBeVisible();
 
   for (const [token, problem] of [
     [REFUSED, "GitHub refused this token: it's wrong, expired or revoked. Make a new one and paste it."],
     [CLASSIC, "That's a classic token, which reaches every repo you can. Make a fine-grained token instead, for only the repos the Assistant should read."],
-    [ADMIN, "This token can do more than the Assistant needs (write Administration). Make a new fine-grained token with only the permissions listed here."],
   ] as const) {
     await paste(page, token);
     await expect(card.getByRole("alert")).toHaveText(problem);
@@ -106,14 +108,20 @@ test("the owner checks a token, sees whose it is and what it reaches, connects, 
 
   await paste(page, TOKEN);
   const found = card.getByRole("status", { name: "What GitHub says" });
-  await expect(found.getByRole("definition")).toHaveText(["@octo-owner", "octo-org/widgets, octo-org/gadgets", "Read Metadata, Issues, Pull requests, Contents and Actions"]);
+  await expect(found.getByRole("definition")).toHaveText([
+    "@octo-owner",
+    "octo-org/widgets, octo-org/gadgets",
+    "Read Metadata, Issues, Pull requests, Contents, Actions and Commit statuses",
+    "octo-org/widgets",
+  ]);
   await card.getByRole("button", { name: "Connect GitHub" }).click();
 
   await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(card.getByRole("definition")).toHaveText([
     "@octo-owner",
     "octo-org/widgets, octo-org/gadgets",
-    "Read Metadata, Issues, Pull requests, Contents and Actions",
+    "Read Metadata, Issues, Pull requests, Contents, Actions and Commit statuses",
+    "octo-org/widgets",
     // The optional notifications token (github-notifications.spec.ts).
     "Not connected",
   ]);
@@ -142,7 +150,7 @@ test("the owner checks a token, sees whose it is and what it reaches, connects, 
   await expect(tasks.filter({ hasText: ci })).toContainText("CI for octo-org/widgets PR #14: failure", { timeout: 30_000 });
   await expect(tasks.filter({ hasText: ci })).toContainText("test https://github.com/octo-org/widgets/runs/202");
   await page.getByRole("tab", { name: "Activity" }).click();
-  await expect(activity.getByRole("region", { name: `Task: ${ci}`, exact: true }).first().getByRole("listitem")).toHaveText([/GitHub CI “octo-org\/widgets · PR #14”: 6 results$/]);
+  await expect(activity.getByRole("region", { name: `Task: ${ci}`, exact: true }).first().getByRole("listitem")).toHaveText([/GitHub CI “octo-org\/widgets · PR #14”: 8 results$/]);
 });
 
 test("the token is nowhere: not in the page, the event stream, the checkpoint, the event log, the Assistant's memory or the server's log", async ({ page }) => {

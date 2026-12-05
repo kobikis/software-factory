@@ -1,25 +1,26 @@
+import { githubOAuthScopes, githubRequestHeaders } from "@software-factory/assistant";
 import {
-  GITHUB_READ_PERMISSIONS,
-  type GitHubBeyondPermission,
+  GITHUB_CHECKED_PERMISSIONS,
+  type GitHubCheckedPermission,
   type GitHubNotificationsTokenProblem,
-  type GitHubReadPermission,
   type GitHubTokenProblem,
 } from "@software-factory/foreman";
 
 /**
  * The GitHub card's check of a pasted token (README "GitHub for the
- * Assistant"): whose it is, which repos it reaches, what it can read, and
- * whether it can do more than the Assistant needs. Nothing it learns is
- * secret; the token itself goes only to GitHub, in the authorization header.
+ * Assistant"): whose it is, which repos it reaches and what it can read. It
+ * only reads: it never tries a write to learn whether the token could, so
+ * the card asks the owner to give no more than the permissions it lists.
+ * Nothing it learns is secret; the token itself goes only to GitHub, in the
+ * authorization header.
  */
 
-/** One request to GitHub's REST API, as the check makes it. */
+/** One request to GitHub's REST API, as the check makes it: a read. */
 export interface GitHubApiRequest {
-  readonly method: "GET" | "PUT" | "POST";
+  readonly method: "GET";
   /** Under the API's root, e.g. `/user`. */
   readonly path: string;
   readonly query?: Readonly<Record<string, string>>;
-  readonly body?: unknown;
 }
 
 /** GitHub's answer: the status, a classic token's scopes header, and the JSON body. */
@@ -39,9 +40,17 @@ export interface GitHubGrant {
   /** Up to 20 repos, as `owner/name`. */
   readonly repos: readonly string[];
   readonly repoCount: number;
-  readonly permissions: readonly GitHubReadPermission[];
+  /** GitHub listed a full page of repos, so the token may reach more than `repoCount`. */
+  readonly moreRepos?: true;
+  readonly permissions: readonly GitHubCheckedPermission[];
   /** What the card asks for that the token can't read, if anything. */
-  readonly missing?: readonly GitHubReadPermission[];
+  readonly missing?: readonly GitHubCheckedPermission[];
+  /** The repo the reads were tried on: a private one when the token reaches one. */
+  readonly checkedOn: string;
+  /** It is public, where anyone reads issues and pull requests: those two reads prove nothing. */
+  readonly checkedOnPublic?: true;
+  /** It has no commits yet: Contents (and commit statuses) had nothing to read, and count as readable. */
+  readonly emptyRepo?: true;
 }
 
 export type GitHubTokenCheck = { readonly ok: true; readonly grant: GitHubGrant } | { readonly ok: false; readonly refusal: GitHubTokenProblem };
@@ -50,26 +59,19 @@ const GITHUB_API = "https://api.github.com";
 const TIMEOUT_MS = 10_000;
 /** The repos shown on the card. */
 const SHOWN_REPOS = 20;
-/** A file the write probe names; its body lacks every required field, so GitHub writes nothing. */
-const PROBE_FILE = ".software-factory-permission-check";
+/** The most repos GitHub lists at once: a full page may mean more. */
+const REPOS_PAGE = 100;
 
 /** GitHub's REST API itself, or the test-only fake's address when the factory runs with it. No redirects are followed. */
 export function githubApi(base: string = GITHUB_API, fetchFn: typeof fetch = fetch): GitHubApi {
-  return async ({ method, path, query, body }, token) => {
+  return async ({ method, path, query }, token) => {
     const url = new URL(`${base.replace(/\/$/, "")}${path}`);
     if (query) url.search = new URLSearchParams(query).toString();
     const response = await fetchFn(url, {
       method,
       redirect: "manual",
       signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "software-factory",
-        ...(body !== undefined && { "content-type": "application/json" }),
-      },
-      ...(body !== undefined && { body: JSON.stringify(body) }),
+      headers: githubRequestHeaders(token, "software-factory"),
     });
     const scopes = response.headers.get("x-oauth-scopes");
     let parsed: unknown;
@@ -86,8 +88,8 @@ export function githubApi(base: string = GITHUB_API, fetchFn: typeof fetch = fet
 const FINE_GRAINED = /^github_pat_[A-Za-z0-9_]{1,250}$/;
 const CLASSIC = /^ghp_[A-Za-z0-9]{1,250}$/;
 
-/** What each read permission's probe reads on the first repo the token reaches. */
-const READ_PROBES: Readonly<Record<GitHubReadPermission, string>> = {
+/** What each permission's read asks of the checked repo; commit statuses are read at its default branch. */
+const READ_PROBES: Readonly<Record<Exclude<GitHubCheckedPermission, "statuses">, string>> = {
   metadata: "",
   issues: "/issues",
   pulls: "/pulls",
@@ -95,13 +97,17 @@ const READ_PROBES: Readonly<Record<GitHubReadPermission, string>> = {
   actions: "/actions/runs",
 };
 
+/** GitHub's answer to Contents on a repo with no commits. */
+const EMPTY_REPO_MESSAGE = "This repository is empty.";
+
 /**
- * Checks a token with GitHub: `GET /user` for whose it is (and, for a
- * classic token, its scopes), `GET /user/repos` for what it reaches, a read
- * per permission on the first repo, and two writes with bodies GitHub must
- * refuse (a file without content, a deploy key without a key), whose answer
- * says only whether the token holds that permission: 422 when it does, 403
- * when it doesn't. A classic token is refused unsent.
+ * Checks a token with GitHub, by reading only: `GET /user` for whose it is
+ * (and, for a classic token, its scopes), `GET /user/repos` for what it
+ * reaches, and a read per asked permission on one repo, a private one when
+ * it reaches one (on a public repo anyone reads issues and pull requests, so
+ * those reads would prove nothing). A repo with no commits answers Contents
+ * with a 404, counted as readable. Write on Issues and Pull requests is
+ * never tried. A classic token is refused unsent.
  */
 export async function checkGitHubToken(api: GitHubApi, token: string): Promise<GitHubTokenCheck> {
   const refuse = (refusal: GitHubTokenProblem): GitHubTokenCheck => ({ ok: false, refusal });
@@ -118,28 +124,47 @@ export async function checkGitHubToken(api: GitHubApi, token: string): Promise<G
     const listed = await api({ method: "GET", path: "/user/repos", query: { per_page: "100", sort: "pushed" } }, token);
     if (listed.status === 401) return refuse({ problem: "refused" });
     if (listed.status !== 200 || !Array.isArray(listed.body)) return refuse({ problem: "unreachable" });
-    const repos = listed.body.flatMap((repo: { full_name?: unknown }) => (typeof repo?.full_name === "string" ? [repo.full_name] : []));
-    if (repos.length === 0) return refuse({ problem: "no-repos" });
-    const probed = `/repos/${repos[0]}`;
+    const found = (listed.body as { full_name?: unknown; private?: unknown }[]).flatMap((repo) =>
+      typeof repo?.full_name === "string" ? [{ name: repo.full_name, private: repo.private === true }] : [],
+    );
+    if (found.length === 0) return refuse({ problem: "no-repos" });
+    const repos = found.map((repo) => repo.name);
+    const checked = found.find((repo) => repo.private) ?? found[0]!;
+    const probed = `/repos/${checked.name}`;
 
-    const permissions: GitHubReadPermission[] = [];
-    for (const permission of GITHUB_READ_PERMISSIONS) {
-      const read = await api({ method: "GET", path: `${probed}${READ_PROBES[permission]}`, ...(permission !== "metadata" && { query: { per_page: "1" } }) }, token);
+    const permissions: GitHubCheckedPermission[] = [];
+    let defaultBranch = "HEAD";
+    let emptyRepo = false;
+    for (const permission of GITHUB_CHECKED_PERMISSIONS) {
+      const path = permission === "statuses" ? `${probed}/commits/${encodeURIComponent(defaultBranch)}/status` : `${probed}${READ_PROBES[permission]}`;
+      const read = await api({ method: "GET", path, ...(permission !== "metadata" && { query: { per_page: "1" } }) }, token);
       if (read.status >= 500) return refuse({ problem: "unreachable" });
-      if (read.status === 200) permissions.push(permission);
+      const message = (read.body as { message?: unknown } | undefined)?.message;
+      if (permission === "metadata") {
+        const branch = (read.body as { default_branch?: unknown } | undefined)?.default_branch;
+        if (typeof branch === "string" && branch !== "") defaultBranch = branch;
+      }
+      // A repo with no commits: Contents answers 404 saying so, and a commit status has no commit to be on (409).
+      if ((permission === "contents" && read.status === 404 && message === EMPTY_REPO_MESSAGE) || (permission === "statuses" && read.status === 409)) {
+        emptyRepo = true;
+        permissions.push(permission);
+      } else if (read.status === 200) permissions.push(permission);
     }
 
-    const beyond: GitHubBeyondPermission[] = [];
-    const contentsWrite = await api({ method: "PUT", path: `${probed}/contents/${PROBE_FILE}`, body: {} }, token);
-    if (contentsWrite.status === 422) beyond.push("contents:write");
-    const administrationWrite = await api({ method: "POST", path: `${probed}/keys`, body: {} }, token);
-    if (administrationWrite.status === 422) beyond.push("administration:write");
-    if (beyond.length > 0) return refuse({ problem: "beyond", beyond });
-
-    const missing = GITHUB_READ_PERMISSIONS.filter((permission) => !permissions.includes(permission));
+    const missing = GITHUB_CHECKED_PERMISSIONS.filter((permission) => !permissions.includes(permission));
     return {
       ok: true,
-      grant: { login, repos: repos.slice(0, SHOWN_REPOS), repoCount: repos.length, permissions, ...(missing.length > 0 && { missing }) },
+      grant: {
+        login,
+        repos: repos.slice(0, SHOWN_REPOS),
+        repoCount: repos.length,
+        ...(listed.body.length >= REPOS_PAGE && { moreRepos: true as const }),
+        permissions,
+        ...(missing.length > 0 && { missing }),
+        checkedOn: checked.name,
+        ...(!checked.private && { checkedOnPublic: true as const }),
+        ...(emptyRepo && { emptyRepo: true as const }),
+      },
     };
   } catch {
     return refuse({ problem: "unreachable" });
@@ -166,10 +191,7 @@ export async function checkGitHubNotificationsToken(api: GitHubApi, token: strin
     if (user.oauthScopes === undefined) return refuse({ problem: "fine-grained" });
     const login = (user.body as { login?: unknown } | undefined)?.login;
     if (typeof login !== "string") return refuse({ problem: "unreachable" });
-    const scopes = user.oauthScopes
-      .split(",")
-      .map((scope) => scope.trim())
-      .filter((scope) => scope !== "");
+    const scopes = githubOAuthScopes(user.oauthScopes);
     const beyond = scopes.filter((scope) => scope !== "notifications");
     if (beyond.length > 0) return refuse({ problem: "beyond", scopes: beyond });
     if (!scopes.includes("notifications")) return refuse({ problem: "no-notifications" });

@@ -130,7 +130,7 @@ export class CannedResearchRuntime implements AssistantRuntime {
       }
       const [, repo = target, pr, ref] = /^([^#@\s]+)(?:#(\d+)|@(\S+))?$/.exec(target) ?? [];
       const report = await github.ci({ repo, ...(pr !== undefined && { pr: Number(pr) }), ...(ref !== undefined && { ref }) });
-      return [`CI for ${report.repo} ${report.target}: ${report.result}`, tallyText("Check runs", report.checkRuns), tallyText("Workflow runs", report.workflowRuns)].join("\n");
+      return [`CI for ${report.repo} ${report.target}: ${report.result}`, tallyText("Check runs", report.checkRuns), tallyText("Workflow runs", report.workflowRuns), tallyText("Commit statuses", report.statuses)].join("\n");
     } catch (error) {
       if (error instanceof NotConnectedError) return error.message;
       throw error;

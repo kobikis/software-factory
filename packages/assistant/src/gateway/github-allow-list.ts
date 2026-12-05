@@ -24,9 +24,12 @@ export const GITHUB_READ_PATHS: readonly RegExp[] = [
   repoPath(`\\/issues\\/${NUMBER}\\/comments`),
   repoPath(`\\/pulls\\/${NUMBER}`),
   repoPath(`\\/pulls\\/${NUMBER}\\/reviews`),
-  // The latest commit on a branch or tag (`?sha=<ref>&per_page=1`), a commit's check runs and its workflow runs (github_ci, and github_read's check summary).
+  // A pull request's changed files, by name (github_read).
+  repoPath(`\\/pulls\\/${NUMBER}\\/files`),
+  // The latest commit on a branch or tag (`?sha=<ref>&per_page=1`), a commit's check runs, its combined commit status and its workflow runs (github_ci, and github_read's check summary).
   repoPath(`\\/commits`),
   repoPath(`\\/commits\\/${SHA}\\/check-runs`),
+  repoPath(`\\/commits\\/${SHA}\\/status`),
   repoPath(`\\/actions\\/runs`),
   // A file or folder listing, at the default branch or `?ref=` (github_file). The gateway already refuses dot segments and encoded slashes.
   repoPath(`\\/contents(?:\\/[^/]+)*`),

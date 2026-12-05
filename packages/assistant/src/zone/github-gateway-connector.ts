@@ -16,6 +16,7 @@ import {
   checkedNumber,
   checkedRepo,
   DEFAULT_GITHUB_LIMIT,
+  GITHUB_PR_FILES_MAX,
   GITHUB_READ_BODY_CUT,
   GITHUB_COMMENT_MAX,
   GITHUB_COMMENTS_MAX,
@@ -192,10 +193,11 @@ export class GatewayGitHub implements GitHubConnector {
     const issue = await this.#json(`${base}/issues/${number}`);
     const pr = issue.pull_request !== undefined && issue.pull_request !== null;
     const commentCount = Number(issue.comments ?? 0);
-    const [comments, pull, reviews] = await Promise.all([
+    const [comments, pull, reviews, files] = await Promise.all([
       this.#latestComments(base, number, commentCount),
       pr ? this.#json(`${base}/pulls/${number}`) : undefined,
       pr ? this.#list(`${base}/pulls/${number}/reviews?per_page=100`) : undefined,
+      pr ? this.#readable(async () => (await this.#list(`${base}/pulls/${number}/files?per_page=${GITHUB_PR_FILES_MAX}`)).slice(0, GITHUB_PR_FILES_MAX).map((file) => String(file.filename ?? ""))) : undefined,
     ]);
     const body = bounded(String(issue.body ?? ""), GITHUB_READ_BODY_CUT);
     const item: GitHubItem = {
@@ -225,6 +227,8 @@ export class GatewayGitHub implements GitHubConnector {
       base: String(((pull.base ?? {}) as Json).ref ?? ""),
       reviews: (reviews ?? []).slice(-GITHUB_REVIEWS_MAX).map(reviewOf),
       checks: /^[0-9a-f]{40}$/.test(sha) ? await this.#readable(() => this.#checkRuns(base, sha)) : { unreadable: "GitHub gave no head commit for this pull request." },
+      ...(typeof pull.changed_files === "number" && { changedFiles: pull.changed_files }),
+      ...(files !== undefined && { files }),
     };
   }
 
@@ -232,6 +236,12 @@ export class GatewayGitHub implements GitHubConnector {
   async #workflowRuns(base: string, sha: string): Promise<GitHubCiTally> {
     const { workflow_runs: runs } = await this.#json(`${base}/actions/runs?${new URLSearchParams({ head_sha: sha, per_page: "100" })}`);
     return tally((Array.isArray(runs) ? (runs as Json[]) : []).map(runFacts));
+  }
+
+  /** A commit's combined status, tallied: each service's latest status, `pending` still running. */
+  async #statuses(base: string, sha: string): Promise<GitHubCiTally> {
+    const { statuses } = await this.#json(`${base}/commits/${sha}/status?per_page=100`);
+    return tally((Array.isArray(statuses) ? (statuses as Json[]) : []).map(statusFacts));
   }
 
   async ci(query: GitHubCiQuery): Promise<GitHubCiReport> {
@@ -252,8 +262,13 @@ export class GatewayGitHub implements GitHubConnector {
       sha = String(latest?.sha ?? "");
     }
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`GitHub gave no commit for ${target} on ${repo}.`);
-    const [checkRuns, workflowRuns] = await Promise.all([this.#readable(() => this.#checkRuns(base, sha)), this.#readable(() => this.#workflowRuns(base, sha))]);
-    return { repo, target, sha, result: overall(checkRuns, workflowRuns), checkRuns, workflowRuns };
+    // Each part on its own: a token that can't read one (check runs want a Checks permission fine-grained tokens may not get) still reports the rest.
+    const [checkRuns, workflowRuns, statuses] = await Promise.all([
+      this.#readable(() => this.#checkRuns(base, sha)),
+      this.#readable(() => this.#workflowRuns(base, sha)),
+      this.#readable(() => this.#statuses(base, sha)),
+    ]);
+    return { repo, target, sha, result: overall(checkRuns, workflowRuns, statuses), checkRuns, workflowRuns, statuses };
   }
 
   async file(query: GitHubFileQuery): Promise<GitHubFile | GitHubFolder> {
@@ -345,6 +360,12 @@ function checkedPath(path: string): string {
 /** A check run or workflow run, as tally() counts it. */
 function runFacts(run: Json): GitHubRunFacts {
   return { name: String(run.name ?? ""), status: String(run.status ?? ""), conclusion: typeof run.conclusion === "string" ? run.conclusion : null, link: String(run.html_url ?? "") };
+}
+
+/** A commit status, as tally() counts it: `pending` still runs; otherwise its state is its conclusion. */
+function statusFacts(status: Json): GitHubRunFacts {
+  const state = String(status.state ?? "");
+  return { name: String(status.context ?? ""), status: state === "pending" ? "in_progress" : "completed", conclusion: state === "pending" ? null : state, link: String(status.target_url ?? "") };
 }
 
 /** One search result as the Assistant sees it: its facts, never its body. */

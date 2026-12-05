@@ -227,7 +227,8 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
             "github_ci",
             described(query.repo, query.pr !== undefined && `PR #${query.pr}`, query.ref !== undefined && `ref ${query.ref}`),
             () => github.ci(query),
-            ({ checkRuns, workflowRuns }) => ("total" in checkRuns ? checkRuns.total : 0) + ("total" in workflowRuns ? workflowRuns.total : 0),
+            ({ checkRuns, workflowRuns, statuses }) =>
+              [checkRuns, workflowRuns, statuses].reduce((sum, part) => sum + ("total" in part ? part.total : 0), 0),
           ),
       },
     }),

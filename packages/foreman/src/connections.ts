@@ -7,7 +7,8 @@ import {
   type AssistantSettingVariable,
 } from "./assistant-models.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
-import { GITHUB_READ_PERMISSIONS, type GitHubReadPermission } from "./github-connection.ts";
+import { isGitHubRepo } from "./github-actions.ts";
+import { GITHUB_CHECKED_PERMISSIONS, type GitHubCheckedPermission } from "./github-connection.ts";
 import { ollamaAddressProblem, ollamaModelProblem } from "./local-model.ts";
 import { isSlackUserId } from "./slack-app.ts";
 import { SECRET_SHAPES } from "./secret-shapes.ts";
@@ -105,10 +106,18 @@ export interface GitHubAssistantConnectionDetails {
   readonly repos?: readonly string[];
   /** How many repos it reaches in all. */
   readonly repoCount?: number;
+  /** GitHub listed as many repos as it lists at once, so the token may reach more than `repoCount`. */
+  readonly moreRepos?: boolean;
   /** What the check found it can read. */
-  readonly permissions?: readonly GitHubReadPermission[];
+  readonly permissions?: readonly GitHubCheckedPermission[];
   /** What the card asks for that it can't read. */
-  readonly missing?: readonly GitHubReadPermission[];
+  readonly missing?: readonly GitHubCheckedPermission[];
+  /** The repo the check read: a private one when the token reaches one. */
+  readonly checkedOn?: string;
+  /** That repo is public, where anyone reads issues and pull requests: those reads prove nothing. */
+  readonly checkedOnPublic?: boolean;
+  /** That repo has no commits yet, so Contents had nothing to read. */
+  readonly emptyRepo?: boolean;
   /** Whether the Assistant holds a notifications token, for review requests and mentions (optional). */
   readonly notifications?: boolean;
   /** The env file sets the notifications token (ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN). */
@@ -217,9 +226,9 @@ const time: DetailCheck = (value) =>
   typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && !Number.isNaN(Date.parse(value)) ? undefined : "is an ISO-8601 time";
 
 const permissionList: DetailCheck = (value) =>
-  Array.isArray(value) && value.every((permission) => (GITHUB_READ_PERMISSIONS as readonly unknown[]).includes(permission))
+  Array.isArray(value) && value.every((permission) => (GITHUB_CHECKED_PERMISSIONS as readonly unknown[]).includes(permission))
     ? undefined
-    : `must list ${GITHUB_READ_PERMISSIONS.slice(0, -1).join(", ")} or ${GITHUB_READ_PERMISSIONS.at(-1)}`;
+    : `must list ${GITHUB_CHECKED_PERMISSIONS.slice(0, -1).join(", ")} or ${GITHUB_CHECKED_PERMISSIONS.at(-1)}`;
 
 const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof ConnectionDetailsByName[N], DetailCheck>> } = {
   slack: {
@@ -254,11 +263,14 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
   },
   "github-assistant": {
     login: (value) => (typeof value === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(value) ? undefined : "is a GitHub login"),
-    repos: (value) =>
-      Array.isArray(value) && value.length <= 20 && value.every((repo) => typeof repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(repo)) ? undefined : "must be a list of owner/name repos",
+    repos: (value) => (Array.isArray(value) && value.length <= 20 && value.every(isGitHubRepo) ? undefined : "must be a list of owner/name repos"),
     repoCount: (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? undefined : "is a count"),
+    moreRepos: flag,
     permissions: permissionList,
     missing: permissionList,
+    checkedOn: (value) => (isGitHubRepo(value) ? undefined : "is an owner/name repo"),
+    checkedOnPublic: flag,
+    emptyRepo: flag,
     notifications: flag,
     notificationsFromEnv: flag,
     demo: flag,
