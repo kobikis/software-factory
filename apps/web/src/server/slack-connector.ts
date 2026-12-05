@@ -1,5 +1,7 @@
 import {
+  slackAppIdFromToken,
   slackAppInstallUrl,
+  type ConnectionChangeReason,
   type ConnectionSecretName,
   type ConnectionSecrets,
   type ConnectionState,
@@ -7,7 +9,7 @@ import {
   type SlackConnectionDetails,
 } from "@software-factory/foreman";
 import { checkSlackTokens, listSlackChannels, slackChannelName, type SlackChannel, type SlackWebCalls } from "@software-factory/slack";
-import { reportConnections } from "./connections";
+import { recordConnection, serialQueue } from "./connection-changes";
 
 /** What the Slack Surface runs with. They are secrets, but the channel id. */
 export interface SlackValues {
@@ -55,6 +57,9 @@ export type SlackConnectAnswer =
 
 export type SlackDisconnectAnswer = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
+/** The words the Connections page shows when Slack's values are there but Slack wouldn't connect with them. */
+export const SLACK_REFUSED = "Slack refused to connect. The server log says why.";
+
 /** Why the page can't change Slack while the env file sets it. */
 export const SLACK_SET_IN_ENV =
   "Slack is set in the env file, which wins over this page. Change it there and restart the factory, or remove it to manage Slack here.";
@@ -74,17 +79,14 @@ const SLACK_SECRETS: Readonly<Record<keyof SlackValues, ConnectionSecretName>> =
 export function createSlackConnector(options: SlackConnectorOptions) {
   const { foreman, secrets, web } = options;
   let surface: SlackSurfaceHandle | undefined;
-  let queue: Promise<unknown> = Promise.resolve();
+  /** One change at a time. */
+  const inTurn = serialQueue();
 
-  /** Runs `task` after every earlier change has finished. */
-  function inTurn<T>(task: () => Promise<T>): Promise<T> {
-    const next = queue.then(task, task);
-    queue = next.catch(() => undefined);
-    return next;
-  }
-
-  async function report(state: { state: ConnectionState; details?: SlackConnectionDetails; problem?: string }): Promise<void> {
-    await reportConnections(foreman, [{ type: "SetConnectionState", name: "slack", ...state }]);
+  async function report(
+    reason: ConnectionChangeReason,
+    state: { state: ConnectionState; details?: SlackConnectionDetails; problem?: string },
+  ): Promise<void> {
+    await recordConnection(foreman, { name: "slack", ...state }, reason);
   }
 
   async function stopSurface(): Promise<void> {
@@ -105,6 +107,17 @@ export function createSlackConnector(options: SlackConnectorOptions) {
     const who = { ok: true as const, workspace, bot, ...(appId !== undefined && { appId }) };
     if (list.ok) return { ...who, channels: list.channels };
     return { ...who, channelsProblem: list.reason, ...(list.missingScopes !== undefined && { installUrl: slackAppInstallUrl(appId) }) };
+  }
+
+  /** The channel-list scopes the installed app lacks, if Slack says it lacks any. Anything else Slack says leaves the card as it is. */
+  async function scopesMissing(botToken: string): Promise<readonly string[] | undefined> {
+    try {
+      const list = await listSlackChannels(web, botToken);
+      return !list.ok && list.missingScopes !== undefined && list.missingScopes.length > 0 ? list.missingScopes : undefined;
+    } catch (error) {
+      console.error(`Couldn't ask Slack which channels the bot is in: ${errorWords(error)}`);
+      return undefined;
+    }
   }
 
   return {
@@ -129,7 +142,7 @@ export function createSlackConnector(options: SlackConnectorOptions) {
           surface = await options.startSurface(values);
         } catch (error) {
           console.error(`Slack Surface failed to connect: ${errorWords(error)}`);
-          await report({ state: "needs-attention", problem: "Slack refused to connect. The server log says why." });
+          await report("refused", { state: "needs-attention", problem: SLACK_REFUSED });
           return { ok: false, error: "Slack refused to connect with these tokens. The server log says why." };
         }
         try {
@@ -140,12 +153,12 @@ export function createSlackConnector(options: SlackConnectorOptions) {
           await stopSurface();
           // The Keychain adapter's errors name the secret and say why, never a value.
           const problem = `Couldn't save Slack's tokens: ${errorWords(error)}`;
-          await report({ state: "needs-attention", problem });
+          await report("changed", { state: "needs-attention", problem });
           return { ok: false, error: problem };
         }
         options.onValues?.(values);
         const details: SlackConnectionDetails = { workspace: checked.workspace, bot: checked.bot, channel: `#${channel.name}` };
-        await report({ state: "connected", details });
+        await report("connected", { state: "connected", details });
         return { ok: true };
       });
     },
@@ -160,10 +173,10 @@ export function createSlackConnector(options: SlackConnectorOptions) {
           for (const name of Object.values(SLACK_SECRETS)) await secrets.delete(name);
         } catch (error) {
           const problem = `Slack is off, but its tokens couldn't be deleted: ${errorWords(error)}`;
-          await report({ state: "needs-attention", problem });
+          await report("disconnected", { state: "needs-attention", problem });
           return { ok: false, error: problem };
         }
-        await report({ state: "not-connected" });
+        await report("disconnected", { state: "not-connected" });
         return { ok: true };
       });
     },
@@ -171,11 +184,13 @@ export function createSlackConnector(options: SlackConnectorOptions) {
     /**
      * Starts the Surface at server start, on values the env file or the
      * Keychain hold. With `describe`, it also asks Slack who the bot is and
-     * the channel's name, for the card.
+     * the channel's name, for the card. Either way it asks Slack whether the
+     * app may list channels: an app installed before the factory asked for
+     * channels:read and groups:read still runs, but its card says to reinstall it.
      */
     attach(values: SlackValues, { describe = false } = {}): Promise<{ details?: SlackConnectionDetails; problem?: string }> {
       return inTurn(async () => {
-        let details: SlackConnectionDetails | undefined;
+        let details: SlackConnectionDetails = { channel: values.channel };
         if (describe) {
           const tokenCheck = await checkSlackTokens(web, values);
           if (!tokenCheck.ok) {
@@ -184,14 +199,19 @@ export function createSlackConnector(options: SlackConnectorOptions) {
           const name = await slackChannelName(web, values.botToken, values.channel);
           details = { workspace: tokenCheck.workspace, bot: tokenCheck.bot, channel: name === undefined ? values.channel : `#${name}` };
         }
+        const missingScopes = await scopesMissing(values.botToken);
+        if (missingScopes !== undefined) {
+          const appId = slackAppIdFromToken(values.appToken);
+          details = { ...details, missingScopes, ...(appId !== undefined && { appId }) };
+        }
         try {
           surface = await options.startSurface(values);
         } catch (error) {
           // The UI keeps working without Slack.
           console.error(`Slack Surface failed to connect: ${errorWords(error)}`);
-          return { problem: "Slack refused to connect. The server log says why." };
+          return { problem: SLACK_REFUSED };
         }
-        return details === undefined ? {} : { details };
+        return { details };
       });
     },
 

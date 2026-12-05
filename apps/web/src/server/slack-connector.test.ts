@@ -173,6 +173,20 @@ describe("Slack's stored values at server start", () => {
     expect(surfaces).toHaveLength(1);
   });
 
+  it.each([
+    ["stored from the page", true],
+    ["set in the env file", false],
+  ])("still starts an app installed without the channel-list scopes (%s), and says which to add by reinstalling it", async (_where, describe) => {
+    const { connector, surfaces } = await setUp();
+
+    const attached = await connector.attach({ botToken: FAKE_SLACK_TOKENS.botWithoutChannelScopes, appToken: app, channel: "CFACTORY" }, { describe });
+
+    expect(attached).toEqual({
+      details: { ...(describe ? { workspace: "Acme", bot: "factory" } : {}), channel: describe ? expect.any(String) : "CFACTORY", missingScopes: ["channels:read", "groups:read"], appId: "AFAKEAPP" },
+    });
+    expect(surfaces).toHaveLength(1);
+  });
+
   it("says when Slack refuses the stored tokens", async () => {
     const { connector, surfaces } = await setUp();
 
@@ -180,6 +194,18 @@ describe("Slack's stored values at server start", () => {
 
     expect(attached).toEqual({ problem: expect.stringMatching(/^Slack refused the stored tokens: Slack doesn't recognise this bot token\..* Connect Slack again\.$/) });
     expect(surfaces).toEqual([]);
+  });
+});
+
+describe("Slack's history", () => {
+  it("records every connect and disconnect, even a connect that looks the same as before", async () => {
+    const { connector, events } = await setUp();
+
+    await connector.connect({ botToken: bot, appToken: app, channel: "CFACTORY" });
+    await connector.connect({ botToken: bot, appToken: app, channel: "CFACTORY" });
+    await connector.disconnect();
+
+    expect(events.flatMap((event) => (event.type === "ConnectionChanged" ? [event.reason] : []))).toEqual(["connected", "connected", "disconnected"]);
   });
 });
 

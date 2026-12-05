@@ -3,7 +3,7 @@ import { watchAssistantConnectors } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
-import { createConnections, type ConnectionView } from "./connections.ts";
+import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
 import type {
   AbandonOrder,
@@ -17,7 +17,6 @@ import type {
   StartAssistantTask,
   StartOrder,
   UpdateSettings,
-  SetConnectionState,
 } from "./commands.ts";
 import { createBrainChanges, guardClosedDossiers, isRepoLesson } from "./brain-changes.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
@@ -262,10 +261,21 @@ export interface Foreman {
   refreshAssistantConnectors(): Promise<AssistantConnectorState | undefined>;
   /**
    * Each connection (Slack, Google for the Assistant, the Assistant's model)
-   * and its state, as the server last reported it with SetConnectionState.
+   * and its state, as the server last reported it with setConnectionState.
    * Held in memory only: the server works it out again at each start.
    */
   connections(): readonly ConnectionView[];
+  /**
+   * Records a connection's state as the server's connectors found it, and
+   * tells the Surfaces why (ConnectionChanged). Only the server calls it:
+   * it is no command, so no Surface can set a connection's state. With
+   * `onlyIfChanged`, a report that changes nothing records nothing.
+   */
+  setConnectionState(
+    report: ConnectionReport,
+    reason: ConnectionChangeReason,
+    options?: { readonly onlyIfChanged?: boolean },
+  ): Promise<{ ok: true } | { ok: false; error: string }>;
   /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
@@ -2011,8 +2021,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             });
           case "StartAssistantTask":
             return assistantTasks.start(command as StartAssistantTask);
-          case "SetConnectionState":
-            return connections.set(command as SetConnectionState);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -2060,6 +2068,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     connections() {
       return connections.all();
+    },
+    setConnectionState(report, reason, options) {
+      return serially(() => connections.set(report, reason, options));
     },
     assistantConnectors() {
       return assistantConnectors.current();

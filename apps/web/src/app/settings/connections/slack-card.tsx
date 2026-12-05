@@ -1,15 +1,19 @@
 "use client";
 
 import type { ConnectionView } from "@software-factory/foreman";
-import { SLACK_APPS_URL, slackAppSettingsUrl, slackManifestJson, slackNewAppUrl } from "@software-factory/foreman/client";
-import { Copy, ExternalLink } from "lucide-react";
+import { SLACK_APPS_URL, slackAppSettingsUrl, slackManifestJson, slackNewAppUrl, slackReinstallHint } from "@software-factory/foreman/client";
+import { CircleAlert, Copy, ExternalLink } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { showToast } from "@/lib/show-toast";
+import { TONE_CLASSES } from "@/lib/tones";
+import { cn } from "@/lib/utils";
+import { Hint, Step } from "./card-parts";
 import { ConnectionCard } from "./connection-card";
+import { connectionRequest } from "./request";
 
 interface SlackChannel {
   readonly id: string;
@@ -33,25 +37,31 @@ interface SlackAnswer {
 }
 
 async function call(method: "POST" | "DELETE", path: string, body?: unknown): Promise<SlackAnswer> {
-  try {
-    const response = await fetch(path, {
-      method,
-      ...(body !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-    });
-    return (await response.json()) as SlackAnswer;
-  } catch {
-    return { ok: false, error: "Couldn't reach the factory. Check it is running and try again." };
-  }
+  return (await connectionRequest<Omit<SlackAnswer, "ok">>(method, path, body)) as SlackAnswer;
 }
 
-/** The Slack card: connect from the page (create the app, paste and check its tokens, pick the channel), or disconnect. */
+/**
+ * The Slack card: connect from the page (create the app, paste and check its
+ * tokens, pick the channel), disconnect, and reinstall the app when it lacks
+ * scopes the factory's manifest gained later. From the env file there's
+ * nothing to disconnect here: the card says to change the env file.
+ */
 export function SlackCard({ connection }: { connection: ConnectionView }) {
   const state = connection.state;
+  const reinstall = slackReinstallHint(connection);
   return (
-    <ConnectionCard
-      connection={connection}
-      controls={state === "not-connected" ? undefined : <DisconnectSlack disabled={state === "from-env"} />}
-    >
+    <ConnectionCard connection={connection} controls={state === "connected" || state === "needs-attention" ? <DisconnectSlack /> : undefined}>
+      {reinstall !== undefined && (
+        <p role="note" aria-label="Slack app scopes" className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
+          <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+          <span>
+            {reinstall.text}{" "}
+            <a href={reinstall.installUrl} target="_blank" rel="noreferrer" className="font-medium text-link underline">
+              Reinstall the app
+            </a>
+          </span>
+        </p>
+      )}
       {state === "not-connected" && <ConnectSlack />}
       {state === "needs-attention" && <ConnectSlack again />}
     </ConnectionCard>
@@ -59,7 +69,7 @@ export function SlackCard({ connection }: { connection: ConnectionView }) {
 }
 
 /** Disconnect, after the owner confirms: stops the Slack Surface and deletes the stored tokens. */
-function DisconnectSlack({ disabled }: { disabled: boolean }) {
+function DisconnectSlack() {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [sending, setSending] = useState(false);
@@ -77,13 +87,6 @@ function DisconnectSlack({ disabled }: { disabled: boolean }) {
     showToast({ kind: "success", title: "Slack disconnected", description: "Its tokens are deleted." });
   }
 
-  if (disabled) {
-    return (
-      <Button type="button" variant="outline" size="sm">
-        Disconnect
-      </Button>
-    );
-  }
   return (
     <Dialog
       open={open}
@@ -120,28 +123,6 @@ function DisconnectSlack({ disabled }: { disabled: boolean }) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function Step({ number, title, children }: { number: number; title: string; children: ReactNode }) {
-  return (
-    <li className="flex gap-3">
-      <span aria-hidden className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-semibold">
-        {number}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <h3 className="m-0 text-xs font-semibold">{title}</h3>
-        {children}
-      </div>
-    </li>
-  );
-}
-
-function Hint({ children, id }: { children: ReactNode; id?: string }) {
-  return (
-    <p id={id} className="m-0 text-xs leading-relaxed text-muted-foreground">
-      {children}
-    </p>
   );
 }
 

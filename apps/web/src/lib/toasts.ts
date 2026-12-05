@@ -19,7 +19,6 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   UpdateSettings: { done: "Settings saved", doing: "save the Settings" },
   StartAssistantTask: { done: "Sent to the Assistant", doing: "send it to the Assistant" },
   LinkSlackThread: { done: "Slack thread linked", doing: "link the Slack thread" },
-  SetConnectionState: { done: "Connection updated", doing: "update the connection" },
 };
 
 /** The toast for a command the UI posted, once the Foreman answered. */

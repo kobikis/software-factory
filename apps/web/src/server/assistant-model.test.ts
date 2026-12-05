@@ -1,13 +1,25 @@
 import { assistantProcessEnv } from "@software-factory/assistant";
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
-import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
+import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAssistantModelConnection } from "./assistant-model";
 import type { ClaudeTokenCheck } from "./claude-token-check";
 
 const TOKEN = "sk-ant-oat01-PLANTED-assistant-token";
 
-async function setUp({ env = {}, stored = {} }: { env?: Record<string, string>; stored?: ConstructorParameters<typeof InMemoryConnectionSecrets>[0] } = {}) {
+async function setUp({
+  env = {},
+  stored = {},
+  checks = new InMemoryStateStore(),
+  running: runningAtStart,
+}: {
+  env?: Record<string, string>;
+  stored?: ConstructorParameters<typeof InMemoryConnectionSecrets>[0];
+  /** The factory's data folder's last token check, as a restart finds it. */
+  checks?: InMemoryStateStore;
+  /** What the running Assistant says it runs before any restart. */
+  running?: "canned" | "agent-sdk";
+} = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   const foreman = createForeman(ports, { reconcileEveryMs: 0 });
   await foreman.ready();
@@ -17,6 +29,8 @@ async function setUp({ env = {}, stored = {} }: { env?: Record<string, string>; 
   /** The env the Assistant's process would start with after each restart. */
   const restarts: Record<string, string>[] = [];
   let connectionEnv: Readonly<Record<string, string | undefined>> = env;
+  /** What the running Assistant's process says answers the owner: what it was started with. */
+  let running = runningAtStart;
   const checked: string[] = [];
   const checkToken: ClaudeTokenCheck = async (token) => {
     checked.push(token);
@@ -29,12 +43,18 @@ async function setUp({ env = {}, stored = {} }: { env?: Record<string, string>; 
     secrets,
     env: () => env,
     setConnectionEnv: (next) => void (connectionEnv = next),
-    restartAssistant: async () => void restarts.push(assistantProcessEnv(connectionEnv, "/data")),
+    restartAssistant: async () => {
+      const started = assistantProcessEnv(connectionEnv, "/data");
+      restarts.push(started);
+      running = started.ASSISTANT_RUNTIME === "agent-sdk" ? "agent-sdk" : "canned";
+    },
+    assistantRuntime: async () => running,
+    checks,
     checkToken,
     now: () => new Date("2026-12-04T10:05:00Z"),
   });
   const card = () => foreman.connections().find((connection) => connection.name === "assistant-model") as Extract<ConnectionView, { name: "assistant-model" }>;
-  return { ports, foreman, events, secrets, model, restarts, checked, card, connectionEnv: () => connectionEnv };
+  return { ports, foreman, events, secrets, model, restarts, checked, card, checks, connectionEnv: () => connectionEnv };
 }
 
 describe("the Assistant's model, from the Connections page", () => {
@@ -141,6 +161,51 @@ describe("the Assistant's model, from the Connections page", () => {
       state: "needs-attention",
       details: { runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T10:05:00.000Z", tokenWorks: false },
       problem: "Claude refused its token at the last check. Paste a new one from `claude setup-token`.",
+    });
+  });
+
+  it("remembers the last check of the token in use across a restart of the factory, keeping nothing of the token", async () => {
+    const stored = { "assistant-runtime": "agent-sdk", "assistant-claude-token": TOKEN } as const;
+    const before = await setUp({ stored });
+    await before.model.check({});
+
+    // The factory restarts: a new server side, with the same Keychain and data folder.
+    const after = await setUp({ stored, checks: before.checks, running: "agent-sdk" });
+    await after.model.report("start");
+
+    expect(after.card().details).toEqual({ runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T10:05:00.000Z", tokenWorks: true });
+    expect(before.checks.text).not.toContain("PLANTED");
+    expect(JSON.parse(before.checks.text!)).toEqual({ at: "2026-12-04T10:05:00.000Z", works: true });
+  });
+
+  it("forgets the last check once a new token is saved or the token is removed", async () => {
+    const { model, card } = await setUp({ stored: { "assistant-runtime": "agent-sdk", "assistant-claude-token": TOKEN } });
+    await model.check({});
+
+    await model.save({ runtime: "agent-sdk", token: "sk-ant-oat01-another-PLANTED" });
+
+    expect(card().details).toEqual({ runtime: "agent-sdk", credentials: "claude-token" });
+  });
+
+  it("records every save, removal and check as a change, even when the card looks the same", async () => {
+    const { model, events } = await setUp({ stored: { "assistant-runtime": "agent-sdk", "assistant-claude-token": TOKEN } });
+
+    await model.save({ runtime: "agent-sdk", token: "sk-ant-oat01-second-PLANTED" });
+    await model.save({ runtime: "agent-sdk", token: "sk-ant-oat01-third-PLANTED" });
+    await model.remove();
+
+    expect(events.flatMap((event) => (event.type === "ConnectionChanged" ? [event.reason] : []))).toEqual(["changed", "changed", "disconnected"]);
+  });
+
+  it("shows the runtime the running Assistant says it runs, and needs attention when that isn't what is saved", async () => {
+    const { model, card } = await setUp({ stored: { "assistant-runtime": "agent-sdk", "assistant-claude-token": TOKEN }, running: "canned" });
+
+    await model.report("start");
+
+    expect(card()).toMatchObject({
+      state: "needs-attention",
+      details: { runtime: "canned", credentials: "claude-token" },
+      problem: "The Assistant is running canned answers, not Claude on the Agent SDK as set. Save again to restart it.",
     });
   });
 

@@ -1,5 +1,5 @@
 import { getGoogleAssistantConnection } from "@/server/google-assistant-connection";
-import { jsonBody, reply } from "../../assistant-model/body";
+import { jsonBody, reply } from "@/server/json-request";
 
 export const dynamic = "force-dynamic";
 

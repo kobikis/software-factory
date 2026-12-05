@@ -8,6 +8,11 @@ export type ClaudeTokenCheck = (token: string) => Promise<ClaudeTokenCheckResult
 
 type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
+/** Why `token` is a Console API key and not a Claude token, if it is one. The words never repeat it. */
+export function consoleKeyProblem(token: string): string | undefined {
+  return token.startsWith("sk-ant-api") ? "That's a Console API key, not a Claude token. Make a token with `claude setup-token`." : undefined;
+}
+
 /** The cheapest model: one token in reply costs a fraction of a cent. */
 const CHECK_MODEL = "claude-haiku-5-5";
 
@@ -19,9 +24,8 @@ const CHECK_MODEL = "claude-haiku-5-5";
  * command line or a log line. Only the owner's Check button runs it.
  */
 export async function checkClaudeToken(token: string, { fetch }: { readonly fetch?: Fetch } = {}): Promise<ClaudeTokenCheckResult> {
-  if (token.startsWith("sk-ant-api")) {
-    return { ok: false, message: "That's a Console API key, not a Claude token. Make a token with `claude setup-token`." };
-  }
+  const consoleKey = consoleKeyProblem(token);
+  if (consoleKey !== undefined) return { ok: false, message: consoleKey };
   const client = new Anthropic({
     authToken: token,
     // Explicit, so nothing in the server's env (ANTHROPIC_BASE_URL, a profile) changes where the token goes.

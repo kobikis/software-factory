@@ -58,7 +58,7 @@ async function setUp({
     if ("error" in answer) throw new Error(answer.error);
     const back = new URL(answer.redirect);
     const { query, attemptId } = tweak(back.searchParams, started.attemptId);
-    return connection.finish({ query, attemptId, origin: ORIGIN });
+    return connection.finish({ query, attemptId });
   }
 
   return {
@@ -106,6 +106,7 @@ describe("connecting Google for the Assistant", () => {
 
   it("keeps only the refresh token and the account, and hands the token to the Assistant alone, which restarts with it", async () => {
     const { connect, secrets, restarts, card, logged } = await setUp();
+    const processEnvBefore = JSON.stringify(process.env);
 
     const result = await connect({ email: "owner@example.com" });
 
@@ -121,6 +122,10 @@ describe("connecting Google for the Assistant", () => {
     });
     expect(card()).toMatchObject({ state: "connected", details: { account: "owner@example.com", scopes: READ_SCOPES, client: true } });
     expect(logged).toEqual([]);
+    // Only the Assistant's process gets it: the factory's own env never holds it.
+    const token = (await secrets.read("google-assistant-refresh"))!;
+    expect(JSON.stringify(process.env)).toBe(processEnvBefore);
+    expect(JSON.stringify(process.env)).not.toContain(token);
   });
 
   it("shows when the grant ends when the owner said the consent screen is in Testing", async () => {
@@ -191,7 +196,7 @@ describe("connecting Google for the Assistant", () => {
       const query = new URL(answer.redirect).searchParams;
       query.set("state", new URL(mine.url).searchParams.get("state")!);
 
-      const result = await connection.finish({ query, attemptId: mine.attemptId, origin: ORIGIN });
+      const result = await connection.finish({ query, attemptId: mine.attemptId });
 
       expect(result).toMatchObject({ outcome: "failed" });
       expect(logged).toEqual(["Google for the Assistant refused: code-exchange-failed"]);
@@ -206,22 +211,22 @@ describe("connecting Google for the Assistant", () => {
       if ("error" in answer) throw new Error(answer.error);
       const query = new URL(answer.redirect).searchParams;
 
-      expect(await connection.finish({ query, attemptId: undefined, origin: ORIGIN })).toMatchObject({ outcome: "expired" });
-      expect(await connection.finish({ query, attemptId: "made-up", origin: ORIGIN })).toMatchObject({ outcome: "expired" });
+      expect(await connection.finish({ query, attemptId: undefined })).toMatchObject({ outcome: "expired" });
+      expect(await connection.finish({ query, attemptId: "made-up" })).toMatchObject({ outcome: "expired" });
       const late = await connection.start(ORIGIN);
       if (!late.ok) throw new Error("refused");
       tick(11 * 60_000);
-      expect(await connection.finish({ query, attemptId: late.attemptId, origin: ORIGIN })).toMatchObject({ outcome: "expired" });
+      expect(await connection.finish({ query, attemptId: late.attemptId })).toMatchObject({ outcome: "expired" });
 
       const fresh = await connection.start(ORIGIN);
       if (!fresh.ok) throw new Error("refused");
       const freshAnswer = google.authorizeAssistant(new URL(fresh.url).searchParams, { email: "owner@example.com" });
       if ("error" in freshAnswer) throw new Error(freshAnswer.error);
       const freshQuery = new URL(freshAnswer.redirect).searchParams;
-      expect(await connection.finish({ query: freshQuery, attemptId: fresh.attemptId, origin: ORIGIN })).toMatchObject({ outcome: "connected" });
+      expect(await connection.finish({ query: freshQuery, attemptId: fresh.attemptId })).toMatchObject({ outcome: "connected" });
       await connection.disconnect();
       // The attempt is spent: the same callback again keeps nothing.
-      expect(await connection.finish({ query: freshQuery, attemptId: fresh.attemptId, origin: ORIGIN })).toMatchObject({ outcome: "expired" });
+      expect(await connection.finish({ query: freshQuery, attemptId: fresh.attemptId })).toMatchObject({ outcome: "expired" });
       expect(await secrets.read("google-assistant-refresh")).toBeUndefined();
       expect(logged).toEqual(["Google for the Assistant refused: no-attempt", "Google for the Assistant refused: no-attempt", "Google for the Assistant refused: attempt-expired", "Google for the Assistant refused: no-attempt"]);
     });
@@ -337,6 +342,40 @@ describe("a grant Google stops taking", () => {
     expect(await connect({ email: "owner@example.com" })).toMatchObject({ outcome: "connected" });
     expect(card()).toMatchObject({ state: "connected", details: { account: "owner@example.com" } });
     expect(card()).not.toHaveProperty("problem");
+  });
+
+  it("is never Connected while the Assistant says it isn't: a grant kept here but unused needs attention", async () => {
+    const { ports, connection, foreman, card } = await setUp({
+      stored: { ...CLIENT, "google-assistant-refresh": "1//kept-refresh", "google-assistant-grant": JSON.stringify({ account: "owner@example.com", scopes: READ_SCOPES, grantedAt: "2026-12-04T09:00:00.000Z" }) },
+    });
+    ports.assistant.restartWithConnectors("not-connected");
+    await foreman.refreshAssistantConnectors();
+
+    await connection.report("start");
+
+    expect(card()).toMatchObject({
+      state: "needs-attention",
+      details: { account: "owner@example.com" },
+      problem: "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again.",
+    });
+  });
+});
+
+describe("the Google card's history", () => {
+  it("records each connect and disconnect, saying which, and what the Assistant says only when it changes the card", async () => {
+    const { connection, connect, ports, events } = await setUp();
+
+    await connect({ email: "owner@example.com" });
+    ports.assistant.changeConnectors("refused");
+    await expect.poll(() => events.filter((event) => event.type === "ConnectionChanged").length).toBe(2);
+    ports.assistant.changeConnectors("refused");
+    await connection.disconnect();
+
+    expect(events.flatMap((event) => (event.type === "ConnectionChanged" ? [`${event.reason}: ${event.connection.state}`] : []))).toEqual([
+      "connected: connected",
+      "refused: needs-attention",
+      "disconnected: not-connected",
+    ]);
   });
 });
 

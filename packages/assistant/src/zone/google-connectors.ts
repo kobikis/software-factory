@@ -9,16 +9,11 @@
  * No third-party MCP server holds the token; the model reaches these through
  * the Assistant's own in-process tools.
  */
+import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { NotConnectedError, type CalendarEvent, type Connectors, type DriveFile, type MailMessage } from "./connectors.ts";
 
-export const GOOGLE_READ_ONLY_SCOPES = [
-  "https://www.googleapis.com/auth/gmail.readonly",
-  "https://www.googleapis.com/auth/calendar.readonly",
-  "https://www.googleapis.com/auth/drive.readonly",
-] as const;
-
-/** Who the owner is, which the factory asks for to show the account: they read nothing of the owner's data. */
-const IDENTITY_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/userinfo.email"];
+/** This machine's loopback, as a URL names it: where the test-only fake Google may be. */
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 
 /** Google's endpoints the connectors use: the token refresh, and the bases of the three APIs they read. */
 export interface GoogleEndpoints {
@@ -49,8 +44,8 @@ export function googleEndpoints(base: string | undefined): GoogleEndpoints {
   } catch {
     url = undefined;
   }
-  if (url === undefined || url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) || url.username || url.password) {
-    throw new Error("The Assistant talks only to Google, or to the test-only fake Google on this machine (http on 127.0.0.1 or localhost).");
+  if (url === undefined || url.protocol !== "http:" || !LOOPBACK_HOSTS.includes(url.hostname) || url.username || url.password) {
+    throw new Error("The Assistant talks only to Google, or to the test-only fake Google on this machine (http on 127.0.0.1, localhost or [::1]).");
   }
   const root = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
   return {
@@ -159,7 +154,7 @@ export class GoogleConnectors implements Connectors {
     const { access_token, expires_in, scope } = (await response.json()) as Json;
     const beyondReading = String(scope ?? "")
       .split(/\s+/)
-      .filter((granted) => granted !== "" && !(GOOGLE_READ_ONLY_SCOPES as readonly string[]).includes(granted) && !IDENTITY_SCOPES.includes(granted));
+      .filter((granted) => granted !== "" && !(GOOGLE_READ_ONLY_SCOPES as readonly string[]).includes(granted) && !(GOOGLE_IDENTITY_SCOPES as readonly string[]).includes(granted));
     if (beyondReading.length > 0) {
       throw new Error(
         `The Assistant's Google token can do more than read (${beyondReading.join(", ")}). Grant it only gmail.readonly, calendar.readonly and drive.readonly.`,

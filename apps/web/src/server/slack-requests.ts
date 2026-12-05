@@ -1,3 +1,4 @@
+import { jsonBody, reply } from "./json-request";
 import { SLACK_SET_IN_ENV, type SlackConnector } from "./slack-connector";
 import { getSlackConnector } from "./slack";
 
@@ -5,22 +6,18 @@ import { getSlackConnector } from "./slack";
 const MAX_LENGTH = 512;
 
 /**
- * The string fields of a Connections page request, or a Response saying
- * what's wrong. A value is never repeated back.
+ * The string fields of a Connections page request (JSON only), or a Response
+ * saying what's wrong. A value is never repeated back.
  */
 export async function slackFields<K extends string>(
   request: Request,
   fields: readonly K[],
 ): Promise<{ values: Record<K, string> } | { response: Response }> {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return { response: Response.json({ ok: false, error: "Send the values as JSON." }, { status: 400 }) };
-  }
+  const body = await jsonBody(request);
+  if (body instanceof Response) return { response: body };
   const values = {} as Record<K, string>;
   for (const field of fields) {
-    const value = typeof body === "object" && body !== null ? (body as Record<string, unknown>)[field] : undefined;
+    const value = body[field];
     if (typeof value !== "string" || value.length > MAX_LENGTH) {
       return { response: Response.json({ ok: false, error: `${field} must be some text.` }, { status: 400 }) };
     }
@@ -40,6 +37,5 @@ export function slackConnectorOrResponse(): { connector: SlackConnector } | { re
 
 /** An answer as a Response: 409 when the env file sets Slack, 422 for any other refusal. */
 export function slackAnswer(answer: { ok: boolean; error?: string }): Response {
-  const status = answer.ok ? 200 : answer.error === SLACK_SET_IN_ENV ? 409 : 422;
-  return Response.json(answer, { status });
+  return reply({ ...answer, ...(!answer.ok && answer.error === SLACK_SET_IN_ENV && { status: 409 }) }, 422);
 }

@@ -25,13 +25,12 @@ describe("Connections", () => {
   it("records each change of a connection's state as a ConnectionChanged event, with its details", async () => {
     const { foreman, events, ports } = await factory();
 
-    const result = await foreman.execute({
-      type: "SetConnectionState",
+    const result = await foreman.setConnectionState({
       name: "slack",
       state: "from-env",
       details: { channel: "C123" },
       envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
-    });
+    }, "start");
 
     expect(result).toEqual({ ok: true });
     const slack = {
@@ -42,31 +41,52 @@ describe("Connections", () => {
       changedAt: "2026-12-04T10:00:00.000Z",
     };
     expect(foreman.connections()[0]).toEqual(slack);
-    expect(events).toEqual([{ type: "ConnectionChanged", at: "2026-12-04T10:00:00.000Z", connection: slack }]);
+    expect(events).toEqual([{ type: "ConnectionChanged", at: "2026-12-04T10:00:00.000Z", reason: "start", connection: slack }]);
     expect((await ports.eventLog.read()).map((record) => record.type)).toEqual(["ConnectionChanged"]);
   });
 
-  it("sends no event when nothing changed", async () => {
+  it("records every change the owner makes, even when the card looks the same, saying why", async () => {
     const { foreman, events } = await factory();
-    const command = { type: "SetConnectionState", name: "assistant-model", state: "connected", details: { runtime: "agent-sdk" } } as const;
+    const state = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } } as const;
 
-    await foreman.execute(command);
-    await foreman.execute(command);
+    await foreman.setConnectionState(state, "start");
+    // A new token saved over the old one: the card reads the same, but the change is history.
+    await foreman.setConnectionState(state, "changed");
+    await foreman.setConnectionState(state, "checked");
 
-    expect(events).toHaveLength(1);
+    expect(events.map((event) => (event.type === "ConnectionChanged" ? event.reason : event.type))).toEqual(["start", "changed", "checked"]);
+  });
+
+  it("records what the factory finds by itself only when it changes the card", async () => {
+    const { foreman, events } = await factory();
+    const refused = { name: "google-assistant", state: "needs-attention", problem: "Google refused the Assistant's access." } as const;
+
+    await foreman.setConnectionState(refused, "refused", { onlyIfChanged: true });
+    await foreman.setConnectionState(refused, "refused", { onlyIfChanged: true });
+
+    expect(events.map((event) => event.type === "ConnectionChanged" && event.reason)).toEqual(["refused"]);
+  });
+
+  it("takes no connection state as a command: no Surface can set it, only the server", async () => {
+    const { foreman, events } = await factory();
+
+    const result = await foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected" } as never);
+
+    expect(result).toEqual({ ok: false, error: "Unknown command." });
+    expect(foreman.connections()[0]).toMatchObject({ state: "not-connected" });
+    expect(events).toEqual([]);
   });
 
   it("drops the details, problem and env variables the new state doesn't carry", async () => {
     const { foreman } = await factory();
-    await foreman.execute({
-      type: "SetConnectionState",
+    await foreman.setConnectionState({
       name: "google-assistant",
       state: "needs-attention",
       details: { account: "owner@example.com" },
       problem: "Google refused the stored grant.",
-    });
+    }, "changed");
 
-    await foreman.execute({ type: "SetConnectionState", name: "google-assistant", state: "not-connected" });
+    await foreman.setConnectionState({ name: "google-assistant", state: "not-connected" }, "changed");
 
     expect(foreman.connections()[1]).toEqual({
       name: "google-assistant",
@@ -80,11 +100,11 @@ describe("Connections", () => {
     const { foreman, events } = await factory();
 
     const refusals = await Promise.all([
-      foreman.execute({ type: "SetConnectionState", name: "github", state: "connected" } as never),
-      foreman.execute({ type: "SetConnectionState", name: "slack", state: "on" } as never),
-      foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected", details: { token: "abc" } } as never),
-      foreman.execute({ type: "SetConnectionState", name: "assistant-model", state: "connected", details: { runtime: "gpt" } } as never),
-      foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected", envVariables: ["SLACK_BOT_TOKEN"] }),
+      foreman.setConnectionState({ name: "github", state: "connected" } as never, "changed"),
+      foreman.setConnectionState({ name: "slack", state: "on" } as never, "changed"),
+      foreman.setConnectionState({ name: "slack", state: "connected", details: { token: "abc" } } as never, "changed"),
+      foreman.setConnectionState({ name: "assistant-model", state: "connected", details: { runtime: "gpt" } } as never, "changed"),
+      foreman.setConnectionState({ name: "slack", state: "connected", envVariables: ["SLACK_BOT_TOKEN"] }, "changed"),
     ]);
 
     expect(refusals.map((result) => result.ok)).toEqual([false, false, false, false, false]);
@@ -103,17 +123,16 @@ describe("Connections", () => {
     const planted = ["xoxb-1-planted", "xapp-1-planted", "sk-ant-oat01-planted", "1//0planted-refresh-token", "ya29.planted", "GOCSPX-planted"];
 
     for (const secret of planted) {
-      const result = await foreman.execute({
-        type: "SetConnectionState",
+      const result = await foreman.setConnectionState({
         name: "slack",
         state: "needs-attention",
         problem: `Slack said no to ${secret}`,
-      });
+      }, "changed");
       expect(result.ok).toBe(false);
       expect(JSON.stringify(result)).not.toContain(secret);
     }
-    const named = await foreman.execute({ type: "SetConnectionState", name: "xoxb-1-planted-as-name", state: "connected" } as never);
-    const field = await foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected", details: { "xapp-1-planted": 1 } } as never);
+    const named = await foreman.setConnectionState({ name: "xoxb-1-planted-as-name", state: "connected" } as never, "changed");
+    const field = await foreman.setConnectionState({ name: "slack", state: "connected", details: { "xapp-1-planted": 1 } } as never, "changed");
     expect(JSON.stringify([named, field])).not.toContain("planted");
     expect(events).toEqual([]);
   });
@@ -122,13 +141,12 @@ describe("Connections", () => {
     const { foreman } = await factory();
     const details = { runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } as const;
 
-    const accepted = await foreman.execute({ type: "SetConnectionState", name: "assistant-model", state: "connected", details });
-    const refused = await foreman.execute({
-      type: "SetConnectionState",
+    const accepted = await foreman.setConnectionState({ name: "assistant-model", state: "connected", details }, "changed");
+    const refused = await foreman.setConnectionState({
       name: "assistant-model",
       state: "connected",
       details: { ...details, tokenCheckedAt: "yesterday" },
-    });
+    }, "changed");
 
     expect(accepted).toEqual({ ok: true });
     expect(foreman.connections()[2]).toMatchObject({ details });
@@ -137,7 +155,7 @@ describe("Connections", () => {
 
   it("keeps connection state out of the checkpoint: the server works it out again at each start", async () => {
     const { foreman, ports } = await factory();
-    await foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected", details: { workspace: "Acme" } });
+    await foreman.setConnectionState({ name: "slack", state: "connected", details: { workspace: "Acme" } }, "changed");
     await foreman.execute({ type: "StartOrder", request: "Something to checkpoint", targetRepo: "kobikis/example-app" });
 
     expect(ports.stateStore.text).toBeDefined();

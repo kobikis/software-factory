@@ -266,6 +266,7 @@ describe("the Google the connectors talk to", () => {
       drive: "http://127.0.0.1:3555/api/fake-google/assistant/drive/v3/files",
     });
     expect(googleEndpoints("http://localhost:3555/api/fake-google/assistant/").token).toBe("http://localhost:3555/api/fake-google/assistant/token");
+    expect(googleEndpoints("http://[::1]:3555/api/fake-google/assistant").token).toBe("http://[::1]:3555/api/fake-google/assistant/token");
   });
 
   it.each(["https://evil.example.com/collect", "http://10.0.0.5:3555/api", "http://127.0.0.1.evil.example.com/x", "file:///etc/passwd", "not a url"])(

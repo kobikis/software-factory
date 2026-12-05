@@ -1,4 +1,3 @@
-import type { SetConnectionState } from "./commands.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
 import type { ForemanContext } from "./context.ts";
 
@@ -38,6 +37,10 @@ export interface SlackConnectionDetails {
   readonly channel?: string;
   /** True on the fake Slack the end-to-end tests run against. */
   readonly fake?: boolean;
+  /** The Slack app's id (not a secret: it is in the app's settings URL), for the link to reinstall it. */
+  readonly appId?: string;
+  /** Scopes the installed app lacks (`channels:read`, `groups:read` after an upgrade): reinstalling it adds them. */
+  readonly missingScopes?: readonly string[];
 }
 
 /** Google for the Assistant's non-secret details: whose mail it reads, and with which permissions. */
@@ -88,6 +91,37 @@ export interface ConnectionViewOf<N extends ConnectionName> {
 
 export type ConnectionView = { [N in ConnectionName]: ConnectionViewOf<N> }[ConnectionName];
 
+/**
+ * A connection's state as the server's connectors found it (env file,
+ * Keychain, the service's own answer). It never carries a secret. Only the
+ * server reports it, through `foreman.setConnectionState`: it is no command,
+ * so no Surface can send it.
+ */
+export type ConnectionReport = {
+  [N in ConnectionName]: {
+    readonly name: N;
+    readonly state: ConnectionState;
+    /** Its non-secret details; none when not given. */
+    readonly details?: ConnectionDetailsByName[N];
+    /** When its values come from the env file (`from-env`): the variables, by name only. */
+    readonly envVariables?: readonly string[];
+    /** What's wrong, in words. */
+    readonly problem?: string;
+  };
+}[ConnectionName];
+
+/**
+ * Why a connection's state was recorded, as the event history keeps it:
+ * - `start`: the server worked it out again as the factory started;
+ * - `connected` / `disconnected`: the owner connected or disconnected it;
+ * - `changed`: the owner changed it otherwise (a new token, the runtime, the client), or the factory found it changed;
+ * - `checked`: the owner checked its token with the service;
+ * - `refused`: the service refused it.
+ */
+export const CONNECTION_CHANGE_REASONS = ["start", "connected", "disconnected", "changed", "checked", "refused"] as const;
+
+export type ConnectionChangeReason = (typeof CONNECTION_CHANGE_REASONS)[number];
+
 /** The longest text a connection's detail or problem may hold. */
 const MAX_TEXT = 300;
 
@@ -107,7 +141,15 @@ const time: DetailCheck = (value) =>
   typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && !Number.isNaN(Date.parse(value)) ? undefined : "is an ISO-8601 time";
 
 const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof ConnectionDetailsByName[N], DetailCheck>> } = {
-  slack: { workspace: text, bot: text, channel: text, fake: flag },
+  slack: {
+    workspace: text,
+    bot: text,
+    channel: text,
+    fake: flag,
+    appId: (value) => (typeof value === "string" && /^A[0-9A-Z]{2,30}$/.test(value) ? undefined : "is a Slack app id"),
+    missingScopes: (value) =>
+      Array.isArray(value) && value.length <= 20 && value.every((scope) => typeof scope === "string" && /^[a-z]+(:[a-z.]+)+$/.test(scope)) ? undefined : "must be a list of scopes",
+  },
   "google-assistant": {
     account: text,
     scopes: (value) =>
@@ -134,12 +176,11 @@ function echoed(value: unknown): string {
 }
 
 /**
- * The connection a SetConnectionState command describes, or why it can't be
- * one. Commands may come as untyped JSON, so nothing about their shape is
- * trusted, and an error never repeats a value.
+ * The connection a report describes, or why it can't be one. Nothing about
+ * its shape is trusted, and an error never repeats a value.
  */
-export function connectionFromCommand(command: SetConnectionState): { connection: Omit<ConnectionView, "changedAt"> } | { error: string } {
-  const { name, state, details = {}, envVariables, problem } = command as unknown as Record<string, unknown>;
+export function connectionFromReport(report: ConnectionReport): { connection: Omit<ConnectionView, "changedAt"> } | { error: string } {
+  const { name, state, details = {}, envVariables, problem } = report as unknown as Record<string, unknown>;
   if (!(CONNECTION_NAMES as readonly unknown[]).includes(name)) {
     return { error: `There is no connection called ${echoed(name)}; they are ${CONNECTION_NAMES.join(", ")}.` };
   }
@@ -180,7 +221,7 @@ export function connectionFromCommand(command: SetConnectionState): { connection
   };
 }
 
-/** The Foreman's connection state: one view per connection, changed only by SetConnectionState. */
+/** The Foreman's connection state: one view per connection, changed only by the server's reports. */
 export function createConnections(context: Pick<ForemanContext, "now" | "emit">) {
   const views = new Map<ConnectionName, ConnectionView>(
     CONNECTION_NAMES.map((name) => [name, { name, state: "not-connected", details: {} } as ConnectionView]),
@@ -192,16 +233,29 @@ export function createConnections(context: Pick<ForemanContext, "now" | "emit">)
       return CONNECTION_NAMES.map((name) => views.get(name)!);
     },
 
-    /** Records the connection's new state, and tells the Surfaces when it changed. */
-    async set(command: SetConnectionState): Promise<{ ok: true } | { ok: false; error: string }> {
-      const parsed = connectionFromCommand(command);
+    /**
+     * Records the connection's new state, and tells the Surfaces with a
+     * ConnectionChanged saying why. Every report is recorded, even one that
+     * looks the same (a new token saved over the old one is still a change),
+     * except with `onlyIfChanged`: what the factory finds by itself (the
+     * Assistant's word on Google) is history only when it changes the card.
+     */
+    async set(
+      report: ConnectionReport,
+      reason: ConnectionChangeReason,
+      { onlyIfChanged = false }: { readonly onlyIfChanged?: boolean } = {},
+    ): Promise<{ ok: true } | { ok: false; error: string }> {
+      if (!(CONNECTION_CHANGE_REASONS as readonly unknown[]).includes(reason)) {
+        return { ok: false, error: `A change's reason is ${CONNECTION_CHANGE_REASONS.join(", ")}.` };
+      }
+      const parsed = connectionFromReport(report);
       if ("error" in parsed) return { ok: false, error: parsed.error };
       const { changedAt: _, ...current } = views.get(parsed.connection.name)!;
-      if (JSON.stringify(current) === JSON.stringify(parsed.connection)) return { ok: true };
+      if (onlyIfChanged && JSON.stringify(current) === JSON.stringify(parsed.connection)) return { ok: true };
       const at = context.now();
       const connection = { ...parsed.connection, changedAt: at } as ConnectionView;
       views.set(connection.name, connection);
-      await context.emit({ type: "ConnectionChanged", at, connection });
+      await context.emit({ type: "ConnectionChanged", at, reason, connection });
       return { ok: true };
     },
   };

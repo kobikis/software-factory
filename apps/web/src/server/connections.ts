@@ -1,22 +1,22 @@
-import { createHash } from "node:crypto";
 import {
   CONNECTION_NAMES,
   CONNECTION_TITLES,
+  listed,
   type AssistantConnectorState,
   type AssistantModelConnectionDetails,
+  type AssistantRuntime,
   type ConnectionName,
+  type ConnectionReport,
   type GoogleAssistantConnectionDetails,
   type ConnectionSecretName,
   type ConnectionSecrets,
-  type Foreman,
-  type SetConnectionState,
   type SlackConnectionDetails,
 } from "@software-factory/foreman";
 
 /** One value a connection needs: the env-file variable it is set by, and the connection secret that holds it when set from the UI. */
 interface ConnectionValue {
   readonly env: string;
-  /** None for a switch that only the env file sets, like ASSISTANT_CONNECTORS. */
+  /** None for a value only the env file sets, like ASSISTANT_CONNECTORS or the Assistant's Console API key. */
   readonly secret?: ConnectionSecretName;
 }
 
@@ -41,7 +41,8 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
   "assistant-model": [
     { env: "ASSISTANT_RUNTIME", secret: "assistant-runtime" },
     { env: "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", secret: "assistant-claude-token" },
-    { env: "ASSISTANT_ANTHROPIC_API_KEY", secret: "assistant-api-key" },
+    // The env file's alone: the page sets only the Assistant's own Claude token.
+    { env: "ASSISTANT_ANTHROPIC_API_KEY" },
   ],
 };
 
@@ -55,7 +56,7 @@ const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
 /**
  * Where one connection's values come from, and the values, by variable name.
  * They are secrets: they go to the one thing that uses them, never into a
- * command, an event or a log line.
+ * report, an event or a log line.
  */
 export type ResolvedConnection =
   | { readonly source: "env" | "keychain" | "none"; readonly values: Readonly<Record<string, string>> }
@@ -109,31 +110,22 @@ export function effectiveEnv(env: Env, resolved: ResolvedConnections): Record<st
 }
 
 /**
- * The owner's latest check of a Claude token: which token (by fingerprint
- * only), when, and whether Claude took it.
+ * The owner's latest check of the Claude token in use: when, and whether
+ * Claude took it. Kept in the factory's data folder, so it outlives a
+ * restart; it holds nothing of the token.
  */
 export interface TokenCheck {
-  readonly fingerprint: string;
   readonly at: string;
   readonly works: boolean;
 }
 
-/** A token's fingerprint, to tell whether a check was of the token in use without keeping the token. */
-export function tokenFingerprint(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
-}
-
-export interface ConnectionStateOptions {
+export interface SlackStateOptions {
   /** The fake Slack's factory channel, with FACTORY_FAKE_SLACK=1. */
   readonly fakeSlackChannel?: string;
   /** Slack's values are there, but the Slack Surface couldn't connect with them. */
   readonly slackProblem?: string;
-  /** The owner's latest check of the Assistant's Claude token. */
-  readonly assistantTokenCheck?: TokenCheck;
-  /** Who Slack is connected as and where it posts, when the server asked Slack at start. */
+  /** Who Slack is connected as, where it posts, and any scopes the app lacks, when the server asked Slack at start. */
   readonly slackDetails?: SlackConnectionDetails;
-  /** What the factory knows of the Assistant's Google grant besides its secrets, and what the Assistant last said of it. */
-  readonly google?: GoogleStateFacts;
 }
 
 /** The Assistant's Google grant's non-secret facts, kept beside its refresh token. */
@@ -150,26 +142,17 @@ export interface GoogleStateFacts {
   readonly grant?: GoogleGrant;
   /** The owner said the client's consent screen is in Testing, where Google ends grants after 7 days. */
   readonly testing?: boolean;
-  /** What the Assistant last said: `refused` when Google refused its token. */
+  /** What the running Assistant says it reads: the card never claims more. */
   readonly assistantConnectors?: AssistantConnectorState;
 }
 
 /** How long Google keeps a grant from a consent screen in Testing. */
 export const TESTING_GRANT_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** The state each connection is in, as SetConnectionState commands: no value in them, only which variables are set. */
-export function connectionStates(resolved: ResolvedConnections, options: ConnectionStateOptions = {}): SetConnectionState[] {
-  return [
-    slackState(resolved, options),
-    googleState(resolved["google-assistant"], options.google),
-    assistantModelState(resolved["assistant-model"], options.assistantTokenCheck),
-  ];
-}
-
-function slackState(resolved: ResolvedConnections, options: ConnectionStateOptions): SetConnectionState {
+/** Slack's state: the fake Slack, the env file's values, or the Keychain's; with the scopes its app lacks, if any. */
+export function slackState(resolved: ResolvedConnections, options: SlackStateOptions = {}): ConnectionReport {
   if (resolved.fakeSlack) {
     return {
-      type: "SetConnectionState",
       name: "slack",
       state: "from-env",
       details: { fake: true, ...(options.fakeSlackChannel !== undefined && { channel: options.fakeSlackChannel }) },
@@ -185,24 +168,32 @@ function slackState(resolved: ResolvedConnections, options: ConnectionStateOptio
 /**
  * Google for the Assistant's state. Its client may be saved before it is
  * connected; once connected it shows the account and scopes of the grant,
- * and when Google ends the grant if the consent screen is in Testing. If the
- * Assistant says Google refused its token, it needs attention (Reconnect).
+ * and when Google ends the grant if the consent screen is in Testing. It
+ * follows what the running Assistant says: if Google refused its token, or
+ * the Assistant says it isn't connected although a grant is kept, it needs
+ * attention (Reconnect).
  */
-export function googleState(connection: ResolvedConnection, facts: GoogleStateFacts = {}): SetConnectionState {
+export function googleState(connection: ResolvedConnection, facts: GoogleStateFacts = {}): ConnectionReport {
   const name = "google-assistant" as const;
   if (connection.values.ASSISTANT_CONNECTORS === "demo") {
-    return { type: "SetConnectionState", name, state: "from-env", details: { demo: true }, envVariables: setVariables(connection) };
+    return { name, state: "from-env", details: { demo: true }, envVariables: setVariables(connection) };
   }
   const refused = facts.assistantConnectors === "refused";
+  // A grant is kept, but the Assistant's process runs without it.
+  const unused = facts.assistantConnectors === "not-connected" && connection.values.ASSISTANT_GOOGLE_REFRESH_TOKEN !== undefined;
   if (connection.source === "env") {
-    const problem = refused ? "Google refused the Assistant's token from the env file: the grant was revoked or has expired. Put a new one there." : undefined;
+    const problem = refused
+      ? "Google refused the Assistant's token from the env file: the grant was revoked or has expired. Put a new one there."
+      : unused
+        ? "The Assistant says it isn't connected to Google, although the env file sets its token. Check ASSISTANT_GOOGLE_API_BASE and the server log, then restart the factory."
+        : undefined;
     return { name, ...common(name, connection, {}, problem) };
   }
   const { ASSISTANT_GOOGLE_CLIENT_ID: clientId, ASSISTANT_GOOGLE_CLIENT_SECRET: clientSecret, ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken } = connection.values;
   const client = clientId !== undefined && clientSecret !== undefined;
   const testing = facts.testing === true;
   if (connection.source === "keychain" && client && refreshToken === undefined) {
-    return { type: "SetConnectionState", name, state: "not-connected", details: { client: true, ...(testing && { testing }) } };
+    return { name, state: "not-connected", details: { client: true, ...(testing && { testing }) } };
   }
   const grant = facts.grant;
   const expiresAt = grant !== undefined && testing ? new Date(Date.parse(grant.grantedAt) + TESTING_GRANT_MS).toISOString() : undefined;
@@ -210,28 +201,53 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
     ...(grant !== undefined && { account: grant.account, scopes: grant.scopes }),
     ...(client && { client: true }),
     ...(testing && { testing }),
-    ...(expiresAt !== undefined && !refused && { expiresAt }),
+    ...(expiresAt !== undefined && !refused && !unused && { expiresAt }),
   };
-  const problem = refused ? "Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one." : undefined;
+  const problem = refused
+    ? "Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one."
+    : unused
+      ? "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again."
+      : undefined;
   return { name, ...common(name, connection, details, problem) };
 }
 
-/** The Assistant's model's state; `check` counts only if it was of the token in use. */
-export function assistantModelState(connection: ResolvedConnection, check?: TokenCheck): SetConnectionState {
-  const { ASSISTANT_RUNTIME: runtime, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: token, ASSISTANT_ANTHROPIC_API_KEY: apiKey } = connection.values;
+const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = { canned: "canned answers", "agent-sdk": "Claude on the Agent SDK" };
+
+export interface AssistantModelFacts {
+  /** The owner's latest check of the token in use. */
+  readonly check?: TokenCheck | undefined;
+  /** What the running Assistant says answers the owner: the card shows that, never only what is saved. */
+  readonly running?: AssistantRuntime | undefined;
+}
+
+/**
+ * The Assistant's model's state: the runtime the running Assistant says it
+ * runs, its credentials (a Claude token from the page or the env file, or a
+ * Console API key from the env file only), and the owner's latest token
+ * check. If the Assistant runs something other than what is saved, it needs
+ * attention.
+ */
+export function assistantModelState(connection: ResolvedConnection, { check, running }: AssistantModelFacts = {}): ConnectionReport {
+  const { ASSISTANT_RUNTIME: runtimeValue, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: token, ASSISTANT_ANTHROPIC_API_KEY: apiKey } = connection.values;
+  const saved: AssistantRuntime = runtimeValue === "agent-sdk" ? "agent-sdk" : "canned";
+  const runtime = running ?? saved;
   const credentials = token !== undefined ? "claude-token" : apiKey !== undefined ? "api-key" : undefined;
-  const checked = token !== undefined && check !== undefined && check.fingerprint === tokenFingerprint(token) ? check : undefined;
+  // A check is of the token kept in the Keychain; the page can't check the env file's.
+  const checked = token !== undefined && connection.source === "keychain" ? check : undefined;
   const details: AssistantModelConnectionDetails = {
-    runtime: runtime === "agent-sdk" ? "agent-sdk" : "canned",
+    runtime,
     ...(credentials !== undefined && { credentials }),
     ...(checked !== undefined && { tokenCheckedAt: checked.at, tokenWorks: checked.works }),
   };
+  const fix = connection.source === "env" ? "Restart the factory." : "Save again to restart it.";
   const problem =
-    details.runtime === "agent-sdk" && credentials === undefined
-      ? "The Assistant has no credentials of its own, so real Tasks fail."
-      : checked?.works === false
-        ? "Claude refused its token at the last check. Paste a new one from `claude setup-token`."
-        : undefined;
+    runtime !== saved
+      ? `The Assistant is running ${RUNTIME_WORDS[runtime]}, not ${RUNTIME_WORDS[saved]} as set. ${fix}`
+      : runtime === "agent-sdk" && credentials === undefined
+        ? "The Assistant has no credentials of its own, so real Tasks fail."
+        : checked?.works === false
+          ? "Claude refused its token at the last check. Paste a new one from `claude setup-token`."
+          : undefined;
   const state = common("assistant-model", connection, details, problem);
   // Without anything set, the Assistant still runs: canned.
   return { name: "assistant-model", ...state, ...(state.state === "not-connected" && { details }) };
@@ -239,34 +255,20 @@ export function assistantModelState(connection: ResolvedConnection, check?: Toke
 
 /** What every connection's state has in common, from where its values come from. */
 function common<D extends object>(name: ConnectionName, connection: ResolvedConnection, details: D, problem?: string) {
-  const type = "SetConnectionState" as const;
-  if (connection.source === "unreadable") return { type, state: "needs-attention" as const, problem: connection.problem };
-  if (connection.source === "none") return { type, state: "not-connected" as const };
+  if (connection.source === "unreadable") return { state: "needs-attention" as const, problem: connection.problem };
+  if (connection.source === "none") return { state: "not-connected" as const, ...(problem !== undefined && { details, problem }) };
   const missing = REQUIRED[name].filter((variable) => connection.values[variable] === undefined);
   if (connection.source === "env") {
     const incomplete = missing.length === 0 ? undefined : `${CONNECTION_TITLES[name]} is off: set ${listed(missing)} in the env file too.`;
     const why = incomplete ?? problem;
-    return { type, state: "from-env" as const, details, envVariables: setVariables(connection), ...(why !== undefined && { problem: why }) };
+    return { state: "from-env" as const, details, envVariables: setVariables(connection), ...(why !== undefined && { problem: why }) };
   }
-  if (missing.length > 0) return { type, state: "needs-attention" as const, problem: "The Keychain holds only some of its values. Connect it again." };
-  if (problem !== undefined) return { type, state: "needs-attention" as const, details, problem };
-  return { type, state: "connected" as const, details };
+  if (missing.length > 0) return { state: "needs-attention" as const, problem: "The Keychain holds only some of its values. Connect it again." };
+  if (problem !== undefined) return { state: "needs-attention" as const, details, problem };
+  return { state: "connected" as const, details };
 }
 
 /** The variables of a connection set in the env file, in CONNECTION_VALUES order. */
 function setVariables(connection: ResolvedConnection): string[] {
   return Object.keys(connection.values);
-}
-
-function listed(items: readonly string[]): string {
-  return items.length === 1 ? items[0]! : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-}
-
-/** Tells the Foreman each connection's state; it sends ConnectionChanged for those that changed. */
-export async function reportConnections(foreman: Foreman, states: readonly SetConnectionState[]): Promise<void> {
-  for (const state of states) {
-    const result = await foreman.execute(state);
-    // The Foreman's refusals never repeat a value.
-    if (!result.ok) console.error(`Couldn't record the ${state.name} connection's state: ${result.error}`);
-  }
 }

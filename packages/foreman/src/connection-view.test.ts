@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionDetailRows, connectionSummary, googleTestingWarning } from "./connection-view.ts";
+import { connectionDetailRows, connectionSummary, googleTestingWarning, slackReinstallHint } from "./connection-view.ts";
 
 describe("connection views", () => {
   it("sums a connection up in one line: its state in words, then what matters most", () => {
@@ -16,6 +16,23 @@ describe("connection views", () => {
     expect(connectionSummary({ name: "assistant-model", state: "from-env", details: { runtime: "canned" } })).toBe(
       "The Assistant's model: Set in the env file, canned answers (no model)",
     );
+  });
+
+  it("says when Slack's app lacks the channel-list scopes, with where to reinstall it, on the card and in the one-line summary", () => {
+    const slack = {
+      name: "slack",
+      state: "connected",
+      details: { workspace: "Acme", bot: "factory", channel: "#factory", appId: "AFAKEAPP", missingScopes: ["channels:read", "groups:read"] },
+    } as const;
+
+    expect(slackReinstallHint(slack)).toEqual({
+      text: "The Slack app lacks channels:read and groups:read, which the factory's manifest gained later. It still works; reinstall the app to add them.",
+      installUrl: "https://api.slack.com/apps/AFAKEAPP/install-on-team",
+    });
+    expect(connectionSummary(slack)).toBe(
+      "Slack: Connected as @factory in Acme, posting in #factory. The Slack app lacks channels:read and groups:read, which the factory's manifest gained later. It still works; reinstall the app to add them.",
+    );
+    expect(slackReinstallHint({ name: "slack", state: "connected", details: { channel: "#factory" } })).toBeUndefined();
   });
 
   it("says when a grant from a consent screen in Testing ends, and that a saved client is waiting to connect", () => {
@@ -91,7 +108,7 @@ describe("connection views", () => {
         { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } },
         { timeZone: "UTC" },
       ).at(-1),
-    ).toEqual({ label: "Token check", value: "Not checked since the factory started" });
+    ).toEqual({ label: "Token check", value: "Not checked yet" });
     expect(
       connectionDetailRows(
         { name: "assistant-model", state: "connected", details: { credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } },

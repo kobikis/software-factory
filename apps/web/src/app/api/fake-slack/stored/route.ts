@@ -1,4 +1,4 @@
-import { getConnectionSecrets } from "@/server/start-connections";
+import { getConnectionSecrets } from "@/server/connection-secrets";
 
 export const dynamic = "force-dynamic";
 

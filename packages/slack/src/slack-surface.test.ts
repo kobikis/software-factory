@@ -441,8 +441,8 @@ describe("the Order's conversation in its Slack thread", () => {
 
   it("lists each connection's state in the settings reply, and says connecting happens in the UI", async () => {
     const { slack, foreman } = setup();
-    await foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } });
-    await foreman.execute({ type: "SetConnectionState", name: "assistant-model", state: "from-env", details: { runtime: "canned" }, envVariables: ["ASSISTANT_RUNTIME"] });
+    await foreman.setConnectionState({ name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } }, "connected");
+    await foreman.setConnectionState({ name: "assistant-model", state: "from-env", details: { runtime: "canned" }, envVariables: ["ASSISTANT_RUNTIME"] }, "start");
 
     await slack.receive(mention(slack.botUserId, "settings"));
 

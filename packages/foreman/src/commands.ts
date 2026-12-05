@@ -1,4 +1,3 @@
-import type { ConnectionDetailsByName, ConnectionName, ConnectionState } from "./connections.ts";
 import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { SettingsChange } from "./settings.ts";
@@ -16,28 +15,7 @@ export type ForemanCommand =
   | AnswerQuestion
   | SetOrderCap
   | UpdateSettings
-  | StartAssistantTask
-  | SetConnectionState;
-
-/**
- * A connection's new state, as the server's connectors found it (env file,
- * Keychain, the service's own answer). It never carries a secret, and
- * `/api/commands` refuses it from a browser: only the server knows whether a
- * connection works.
- */
-export type SetConnectionState = {
-  [N in ConnectionName]: {
-    readonly type: "SetConnectionState";
-    readonly name: N;
-    readonly state: ConnectionState;
-    /** Its non-secret details; none when not given. */
-    readonly details?: ConnectionDetailsByName[N];
-    /** When its values come from the env file (`from-env`): the variables, by name only. */
-    readonly envVariables?: readonly string[];
-    /** What's wrong, in words. */
-    readonly problem?: string;
-  };
-}[ConnectionName];
+  | StartAssistantTask;
 
 /** The owner gives the Assistant a Task, such as read-only research. */
 export interface StartAssistantTask {
@@ -143,7 +121,7 @@ export interface CommandRefusal {
  * factory-wide; an Inbox item may or may not belong to an Order.
  */
 export type CommandResult<C extends ForemanCommand = ForemanCommand> =
-  | (C extends UpdateSettings | SetConnectionState
+  | (C extends UpdateSettings
       ? { readonly ok: true }
       : C extends ResolveInboxItem
         ? { readonly ok: true; readonly orderId?: string }

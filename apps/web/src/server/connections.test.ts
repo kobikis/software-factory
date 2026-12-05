@@ -2,7 +2,22 @@ import { assistantProcessEnv } from "@software-factory/assistant";
 import { createForeman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectionStates, effectiveEnv, reportConnections, resolveConnections } from "./connections";
+import { recordConnection } from "./connection-changes";
+import {
+  assistantModelState,
+  effectiveEnv,
+  googleState,
+  resolveConnections,
+  slackState,
+  type GoogleStateFacts,
+  type ResolvedConnections,
+  type SlackStateOptions,
+} from "./connections";
+
+/** Every card's state at once, as the factory works them out at start. */
+function connectionStates(resolved: ResolvedConnections, options: SlackStateOptions & { google?: GoogleStateFacts } = {}) {
+  return [slackState(resolved, options), googleState(resolved["google-assistant"], options.google), assistantModelState(resolved["assistant-model"])];
+}
 
 const SLACK_ENV = { SLACK_BOT_TOKEN: "xoxb-env-bot", SLACK_APP_TOKEN: "xapp-env-app", SLACK_FACTORY_CHANNEL: "CENV" };
 
@@ -11,9 +26,9 @@ describe("where each connection's values come from", () => {
     const resolved = await resolveConnections({}, new InMemoryConnectionSecrets());
 
     expect(connectionStates(resolved)).toEqual([
-      { type: "SetConnectionState", name: "slack", state: "not-connected" },
-      { type: "SetConnectionState", name: "google-assistant", state: "not-connected" },
-      { type: "SetConnectionState", name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
+      { name: "slack", state: "not-connected" },
+      { name: "google-assistant", state: "not-connected" },
+      { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
     ]);
   });
 
@@ -32,21 +47,18 @@ describe("where each connection's values come from", () => {
 
     expect(connectionStates(resolved)).toEqual([
       {
-        type: "SetConnectionState",
         name: "slack",
         state: "from-env",
         details: { channel: "CENV" },
         envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
       },
       {
-        type: "SetConnectionState",
         name: "google-assistant",
         state: "from-env",
         details: {},
         envVariables: ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
       },
       {
-        type: "SetConnectionState",
         name: "assistant-model",
         state: "from-env",
         details: { runtime: "agent-sdk", credentials: "claude-token" },
@@ -62,7 +74,6 @@ describe("where each connection's values come from", () => {
 
     expect(resolved.slack).toEqual({ source: "env", values: { SLACK_BOT_TOKEN: "xoxb-env-bot" } });
     expect(connectionStates(resolved)[0]).toEqual({
-      type: "SetConnectionState",
       name: "slack",
       state: "from-env",
       details: {},
@@ -77,7 +88,7 @@ describe("where each connection's values come from", () => {
       "slack-app": "xapp-keychain-app",
       "slack-channel": "CKEYCHAIN",
       "assistant-runtime": "agent-sdk",
-      "assistant-api-key": "sk-ant-api-keychain",
+      "assistant-claude-token": "sk-ant-oat01-keychain",
     });
 
     const resolved = await resolveConnections({}, secrets);
@@ -87,10 +98,21 @@ describe("where each connection's values come from", () => {
       values: { SLACK_BOT_TOKEN: "xoxb-keychain-bot", SLACK_APP_TOKEN: "xapp-keychain-app", SLACK_FACTORY_CHANNEL: "CKEYCHAIN" },
     });
     expect(connectionStates(resolved)).toEqual([
-      { type: "SetConnectionState", name: "slack", state: "connected", details: { channel: "CKEYCHAIN" } },
-      { type: "SetConnectionState", name: "google-assistant", state: "not-connected" },
-      { type: "SetConnectionState", name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key" } },
+      { name: "slack", state: "connected", details: { channel: "CKEYCHAIN" } },
+      { name: "google-assistant", state: "not-connected" },
+      { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } },
     ]);
+  });
+
+  it("takes the Assistant's Console API key from the env file only, and says so", async () => {
+    const resolved = await resolveConnections({ ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-api03-env" }, new InMemoryConnectionSecrets());
+
+    expect(connectionStates(resolved)[2]).toEqual({
+      name: "assistant-model",
+      state: "from-env",
+      details: { runtime: "agent-sdk", credentials: "api-key" },
+      envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_ANTHROPIC_API_KEY"],
+    });
   });
 
   it("needs attention when the Keychain holds only some of a connection's values, or can't be read", async () => {
@@ -106,13 +128,11 @@ describe("where each connection's values come from", () => {
     const [partial, unreadable] = await Promise.all([resolveConnections({}, secrets), resolveConnections({}, locked)]);
 
     expect(connectionStates(partial)[1]).toEqual({
-      type: "SetConnectionState",
       name: "google-assistant",
       state: "needs-attention",
       problem: "The Keychain holds only some of its values. Connect it again.",
     });
     expect(connectionStates(unreadable)[0]).toEqual({
-      type: "SetConnectionState",
       name: "slack",
       state: "needs-attention",
       problem: "Couldn't read slack-bot from the Keychain (security exit 51): User interaction is not allowed.",
@@ -123,9 +143,9 @@ describe("where each connection's values come from", () => {
     const resolved = await resolveConnections({ FACTORY_FAKE_SLACK: "1", ASSISTANT_CONNECTORS: "demo", ASSISTANT_RUNTIME: "canned" }, new InMemoryConnectionSecrets());
 
     expect(connectionStates(resolved, { fakeSlackChannel: "CFACTORY" })).toEqual([
-      { type: "SetConnectionState", name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" }, envVariables: ["FACTORY_FAKE_SLACK"] },
-      { type: "SetConnectionState", name: "google-assistant", state: "from-env", details: { demo: true }, envVariables: ["ASSISTANT_CONNECTORS"] },
-      { type: "SetConnectionState", name: "assistant-model", state: "from-env", details: { runtime: "canned" }, envVariables: ["ASSISTANT_RUNTIME"] },
+      { name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" }, envVariables: ["FACTORY_FAKE_SLACK"] },
+      { name: "google-assistant", state: "from-env", details: { demo: true }, envVariables: ["ASSISTANT_CONNECTORS"] },
+      { name: "assistant-model", state: "from-env", details: { runtime: "canned" }, envVariables: ["ASSISTANT_RUNTIME"] },
     ]);
   });
 
@@ -144,7 +164,6 @@ describe("where each connection's values come from", () => {
     const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ "slack-bot": "xoxb-1", "slack-app": "xapp-1", "slack-channel": "C1" }));
 
     expect(connectionStates(resolved, { slackDetails: { workspace: "Acme", bot: "factory", channel: "#factory" } })[0]).toEqual({
-      type: "SetConnectionState",
       name: "slack",
       state: "connected",
       details: { workspace: "Acme", bot: "factory", channel: "#factory" },
@@ -163,7 +182,6 @@ describe("where each connection's values come from", () => {
       const resolved = await resolveConnections({}, new InMemoryConnectionSecrets(CLIENT));
 
       expect(connectionStates(resolved, { google: { testing: true } })[1]).toEqual({
-        type: "SetConnectionState",
         name: "google-assistant",
         state: "not-connected",
         details: { client: true, testing: true },
@@ -174,7 +192,6 @@ describe("where each connection's values come from", () => {
       const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
 
       expect(connectionStates(resolved, { google: { grant: GRANT, testing: true, assistantConnectors: "connected" } })[1]).toEqual({
-        type: "SetConnectionState",
         name: "google-assistant",
         state: "connected",
         details: { account: "owner@example.com", scopes: GRANT.scopes, client: true, testing: true, expiresAt: "2026-12-11T10:00:00.000Z" },
@@ -187,7 +204,6 @@ describe("where each connection's values come from", () => {
       const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
 
       expect(connectionStates(resolved, { google: { grant: GRANT, assistantConnectors: "refused" } })[1]).toEqual({
-        type: "SetConnectionState",
         name: "google-assistant",
         state: "needs-attention",
         details: { account: "owner@example.com", scopes: GRANT.scopes, client: true },
@@ -253,7 +269,7 @@ describe("no secret leaves the server's connectors", () => {
     foreman.subscribe((event) => events.push(event));
 
     const resolved = await resolveConnections(planted.env, new InMemoryConnectionSecrets(planted.keychain));
-    await reportConnections(foreman, connectionStates(resolved, { slackProblem: "Slack refused to connect. The server log says why." }));
+    for (const state of connectionStates(resolved, { slackProblem: "Slack refused to connect. The server log says why." })) await recordConnection(foreman, state, "start");
     await foreman.execute({ type: "StartOrder", request: "Checkpoint this", targetRepo: "kobikis/example-app" });
 
     expect(events.filter((event) => event.type === "ConnectionChanged")).toHaveLength(3);

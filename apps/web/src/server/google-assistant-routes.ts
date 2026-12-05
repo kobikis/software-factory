@@ -51,7 +51,6 @@ export async function finishGoogleAssistant(request: Request): Promise<Response>
   const result = await getGoogleAssistantConnection().finish({
     query: new URL(request.url).searchParams,
     attemptId: cookie(request, GOOGLE_ASSISTANT_ATTEMPT_COOKIE),
-    origin: requestOrigin(request),
   });
   const back = new URLSearchParams({ google: result.outcome });
   if (result.extra !== undefined && result.extra.length > 0) back.set("extra", result.extra.join(" "));

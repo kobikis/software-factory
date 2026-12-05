@@ -1,28 +1,21 @@
+import { createHash } from "node:crypto";
 import {
   ASSISTANT_RUNTIMES,
   connectionSecretValueProblem,
-  errorText,
   type AssistantRuntime,
-  type ConnectionSecrets,
-  type Foreman,
+  type ConnectionChangeReason,
+  type StateStore,
 } from "@software-factory/foreman";
-import type { ClaudeTokenCheck } from "./claude-token-check";
-import { assistantModelState, effectiveEnv, reportConnections, resolveConnections, tokenFingerprint, type TokenCheck } from "./connections";
+import { consoleKeyProblem, type ClaudeTokenCheck } from "./claude-token-check";
+import { connectionChanges, recordConnection, serialQueue, type ConnectorContext } from "./connection-changes";
+import { assistantModelState, type TokenCheck } from "./connections";
 
-type Env = Readonly<Record<string, string | undefined>>;
-
-export interface AssistantModelConnectionOptions {
-  readonly foreman: Foreman;
-  /** Where the card's values are kept: the Keychain in production. */
-  readonly secrets: ConnectionSecrets;
-  /** The env file's values, which win over the Keychain's. */
-  readonly env: () => Env;
-  /** Hands the env with connection values filled in to whatever starts processes with it (the Assistant's launcher). */
-  readonly setConnectionEnv: (env: Env) => void;
-  /** Stops the Assistant's process and starts it again, with the connection env as it is now. */
-  readonly restartAssistant: () => Promise<void>;
+export interface AssistantModelConnectionOptions extends ConnectorContext {
   readonly checkToken: ClaudeTokenCheck;
-  readonly now: () => Date;
+  /** What the running Assistant says answers the owner, so the card shows that; undefined when it can't say. */
+  readonly assistantRuntime: () => Promise<AssistantRuntime | undefined>;
+  /** Where the owner's latest check of the token in use is kept, so it outlives a restart: the factory's data folder, never the Keychain. */
+  readonly checks: StateStore;
 }
 
 /** What a change from the card came to: words for the owner, never a secret. */
@@ -43,49 +36,45 @@ const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = { canned: "can
  * it sets any of these values, nothing here changes them.
  */
 export function createAssistantModelConnection(options: AssistantModelConnectionOptions) {
-  const { foreman, secrets, checkToken, now } = options;
-  /** The owner's latest check, of whichever token: kept in memory only, so a restart of the factory forgets it. */
-  let lastCheck: TokenCheck | undefined;
-  /** One change at a time, so two saves never interleave their writes and restarts. */
-  let queue: Promise<unknown> = Promise.resolve();
-  const serially = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = queue.then(work, work);
-    queue = next.catch(() => {});
-    return next;
-  };
+  const { foreman, secrets, checkToken, now, checks } = options;
+  const serially = serialQueue();
+  const changes = connectionChanges(options, "assistant-model", "the Assistant's model");
+  /**
+   * A check of a pasted token that isn't saved yet, by fingerprint, in
+   * memory only: it becomes the saved check if that token is saved next.
+   */
+  let pending: (TokenCheck & { readonly fingerprint: string }) | undefined;
 
-  async function resolved() {
-    const env = options.env();
-    return { env, connections: await resolveConnections(env, secrets) };
-  }
-
-  /** Refused while the env file sets the Assistant's model. */
-  async function envRefusal(): Promise<AssistantModelResult | undefined> {
-    const model = (await resolved()).connections["assistant-model"];
-    if (model.source !== "env") return undefined;
-    return {
-      ok: false,
-      status: 409,
-      error: `The env file sets the Assistant's model (${Object.keys(model.values).join(", ")}). Change it there, or remove it to manage it here.`,
-    };
-  }
-
-  /** Gives the Assistant its values as they are now, restarts it, and tells the Foreman the card's state. */
-  async function apply(): Promise<string | undefined> {
-    const { env, connections } = await resolved();
-    options.setConnectionEnv(effectiveEnv(env, connections));
-    let problem: string | undefined;
+  async function savedCheck(): Promise<TokenCheck | undefined> {
     try {
-      await options.restartAssistant();
+      const stored = (await checks.load()) as { at?: unknown; works?: unknown } | undefined;
+      if (typeof stored?.at !== "string" || Number.isNaN(Date.parse(stored.at)) || typeof stored.works !== "boolean") return undefined;
+      return { at: stored.at, works: stored.works };
     } catch (error) {
-      // The Assistant's launcher says why without naming a value.
-      problem = `The Assistant couldn't restart: ${errorText(error)}`;
+      console.error("Couldn't read the Assistant's last token check", error);
+      return undefined;
     }
-    await reportConnections(foreman, [assistantModelState(connections["assistant-model"], lastCheck)]);
-    return problem;
+  }
+
+  async function keepCheck(check: TokenCheck | undefined): Promise<void> {
+    try {
+      await checks.save(check ?? null);
+    } catch (error) {
+      console.error("Couldn't keep the Assistant's last token check", error);
+    }
+  }
+
+  /** Tells the Foreman the card's state as it is now, with the runtime the running Assistant says it runs. */
+  async function report(reason: ConnectionChangeReason): Promise<void> {
+    const { connections } = await changes.resolved();
+    const running = await options.assistantRuntime().catch(() => undefined);
+    await recordConnection(foreman, assistantModelState(connections["assistant-model"], { check: await savedCheck(), running }), reason);
   }
 
   return {
+    /** Reports the card's state, e.g. when the factory starts. */
+    report: (reason: ConnectionChangeReason) => serially(() => report(reason)),
+
     /** Saves the runtime, and the token if one is given (otherwise the stored one stays), then restarts the Assistant if anything changed. */
     save(input: { readonly runtime?: unknown; readonly token?: unknown }): Promise<AssistantModelResult> {
       return serially(async () => {
@@ -97,23 +86,25 @@ export function createAssistantModelConnection(options: AssistantModelConnection
           const problem = tokenProblem(token);
           if (problem !== undefined) return { ok: false, status: 400, error: problem };
         }
-        const refusal = await envRefusal();
+        const refusal = await changes.envRefusal();
         if (refusal) return refusal;
-        const [storedRuntime, storedToken, storedApiKey] = await Promise.all([
-          secrets.read("assistant-runtime"),
-          secrets.read("assistant-claude-token"),
-          secrets.read("assistant-api-key"),
-        ]);
-        if (runtime === "agent-sdk" && token === undefined && storedToken === undefined && storedApiKey === undefined) {
+        const [storedRuntime, storedToken] = await Promise.all([secrets.read("assistant-runtime"), secrets.read("assistant-claude-token")]);
+        if (runtime === "agent-sdk" && token === undefined && storedToken === undefined) {
           return { ok: false, status: 400, error: "Paste the Assistant's Claude token first: on Claude it needs credentials of its own." };
         }
         if (storedRuntime === runtime && (token === undefined || token === storedToken)) {
           return { ok: true, message: "Nothing changed, so the Assistant didn't restart." };
         }
         await secrets.write("assistant-runtime", runtime as AssistantRuntime);
-        if (token !== undefined) await secrets.write("assistant-claude-token", token);
-        const problem = await apply();
-        if (problem !== undefined) return { ok: false, status: 500, error: `Saved, but ${problem.charAt(0).toLowerCase()}${problem.slice(1)}` };
+        if (token !== undefined && token !== storedToken) {
+          await secrets.write("assistant-claude-token", token);
+          // The last check was of the old token; a check of this one, made before saving it, carries over.
+          await keepCheck(pending?.fingerprint === fingerprint(token) ? { at: pending.at, works: pending.works } : undefined);
+        }
+        pending = undefined;
+        const problem = await changes.restartAssistant();
+        await report("changed");
+        if (problem !== undefined) return { ok: false, status: 500, error: `Saved, but ${problem}` };
         const withToken = runtime === "agent-sdk" && (token ?? storedToken) !== undefined ? " and its own Claude token" : "";
         return { ok: true, message: `Saved. The Assistant restarted with ${RUNTIME_WORDS[runtime as AssistantRuntime]}${withToken}.` };
       });
@@ -122,11 +113,14 @@ export function createAssistantModelConnection(options: AssistantModelConnection
     /** Forgets the token and the runtime, so the Assistant restarts canned. */
     remove(): Promise<AssistantModelResult> {
       return serially(async () => {
-        const refusal = await envRefusal();
+        const refusal = await changes.envRefusal();
         if (refusal) return refusal;
-        await Promise.all([secrets.delete("assistant-claude-token"), secrets.delete("assistant-api-key"), secrets.delete("assistant-runtime")]);
-        const problem = await apply();
-        if (problem !== undefined) return { ok: false, status: 500, error: `Removed, but ${problem.charAt(0).toLowerCase()}${problem.slice(1)}` };
+        await Promise.all([secrets.delete("assistant-claude-token"), secrets.delete("assistant-runtime")]);
+        await keepCheck(undefined);
+        pending = undefined;
+        const problem = await changes.restartAssistant();
+        await report("disconnected");
+        if (problem !== undefined) return { ok: false, status: 500, error: `Removed, but ${problem}` };
         return { ok: true, message: "Removed the Assistant's token. It restarted with canned answers." };
       });
     },
@@ -139,29 +133,31 @@ export function createAssistantModelConnection(options: AssistantModelConnection
     check(input: { readonly token?: unknown }): Promise<AssistantTokenCheckResult> {
       return serially(async () => {
         const pasted = typeof input.token === "string" && input.token.trim() !== "" ? input.token.trim() : undefined;
-        const { connections } = await resolved();
-        const token = pasted ?? connections["assistant-model"].values.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN;
+        const { connections } = await changes.resolved();
+        const inUse = connections["assistant-model"].values.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN;
+        const token = pasted ?? inUse;
         if (token === undefined) return { ok: false, status: 400, error: "There's no token to check: paste one first." };
         const problem = tokenProblem(token);
         if (problem !== undefined) return { ok: false, status: 400, error: problem };
         const result = await checkToken(token);
-        lastCheck = { fingerprint: tokenFingerprint(token), at: now().toISOString(), works: result.ok };
-        await reportConnections(foreman, [assistantModelState(connections["assistant-model"], lastCheck)]);
+        const check: TokenCheck = { at: now().toISOString(), works: result.ok };
+        if (token === inUse) await keepCheck(check);
+        else pending = { ...check, fingerprint: fingerprint(token) };
+        await report("checked");
         return { ok: true, works: result.ok, message: result.message };
       });
-    },
-
-    /** The latest check, for the state the server reports at other times. */
-    lastCheck(): TokenCheck | undefined {
-      return lastCheck;
     },
   };
 }
 
 export type AssistantModelConnection = ReturnType<typeof createAssistantModelConnection>;
 
+/** A token's fingerprint, to tell whether a pasted token checked earlier is the one being saved. Kept in memory only. */
+function fingerprint(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
 /** Why `token` can't be the Assistant's Claude token, if it can't. The words never repeat it. */
 function tokenProblem(token: string): string | undefined {
-  if (token.startsWith("sk-ant-api")) return "That's a Console API key, not a Claude token. Make a token with `claude setup-token`.";
-  return connectionSecretValueProblem(token);
+  return consoleKeyProblem(token) ?? connectionSecretValueProblem(token);
 }

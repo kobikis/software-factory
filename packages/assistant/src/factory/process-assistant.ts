@@ -12,7 +12,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { FromAssistant } from "../protocol.ts";
+import type { AssistantRuntimeName, FromAssistant } from "../protocol.ts";
 
 /**
  * The Assistant process's entry point, a file beside this one. Worked out
@@ -89,12 +89,15 @@ interface Running {
   /** Decisions sent to the process, waiting to hear what came of them. */
   readonly decisions: Map<string, (outcome: AssistantActionOutcome) => void>;
   connectors?: AssistantConnectorState;
+  /** What answers the owner, as the process said when it started. */
+  runtime?: AssistantRuntimeName;
 }
 
 /** Why a Task in flight fails when the Assistant restarts with changed connections. */
 const RESTARTED = "The Assistant restarted with its new connections, so it stopped this Task.";
 
 const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected", "refused"];
+const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk"];
 
 /**
  * The Assistant as the factory reaches it: a child process in its own trust
@@ -137,6 +140,15 @@ export class ProcessAssistant implements AssistantPort {
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as its process said when it started (starting it if need be). */
   async connectors(): Promise<AssistantConnectorState> {
     return (await this.#ensureRunning()).connectors ?? "not-connected";
+  }
+
+  /**
+   * What answers the owner in the running process (canned answers, or Claude
+   * on the Agent SDK), as the process said when it started (starting it if
+   * need be): what the Assistant's model card shows.
+   */
+  async runtime(): Promise<AssistantRuntimeName> {
+    return (await this.#ensureRunning()).runtime ?? "canned";
   }
 
   /** Hears the running process say its connector state changed (Google refused its token). */
@@ -214,6 +226,7 @@ export class ProcessAssistant implements AssistantPort {
         running.info = { pid: message.pid, cwd: message.cwd };
         // Only one of the known words is taken: nothing else the process sends is kept.
         running.connectors = CONNECTOR_STATES.find((state) => state === message.connectors) ?? "not-connected";
+        running.runtime = RUNTIMES.find((runtime) => runtime === message.runtime) ?? "canned";
         markReady(running.info);
         return;
       }

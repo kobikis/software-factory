@@ -7,7 +7,8 @@
  * would send, create or change outside itself, and any Order it would start,
  * crosses only as a proposal that waits in the owner's Inbox; the factory
  * hands back the owner's decision on an action. When its process starts it
- * says, in one word, whether it reads the owner's Gmail, Calendar and Drive.
+ * says, in one word each, whether it reads the owner's Gmail, Calendar and
+ * Drive, and which runtime answers the owner.
  * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
  *
  * This file imports nothing, so both sides can share it without either
@@ -87,10 +88,22 @@ export interface OrderSuggestion {
  */
 export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
 
+/** What answers the owner: canned answers, or Claude on the Agent SDK. Only this word crosses, never a credential. */
+export type AssistantRuntimeName = "canned" | "agent-sdk";
+
 /** From the Assistant to the factory. */
 export type FromAssistant =
-  /** The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account. */
-  | { readonly type: "Ready"; readonly pid: number; readonly cwd: string; readonly connectors: AssistantConnectorState }
+  /**
+   * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account,
+   * and `runtime` what answers the owner.
+   */
+  | {
+      readonly type: "Ready";
+      readonly pid: number;
+      readonly cwd: string;
+      readonly connectors: AssistantConnectorState;
+      readonly runtime: AssistantRuntimeName;
+    }
   /** Its connector state changed while it ran: Google refused its token. */
   | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState }
   /** What the Task has cost so far, in total. */

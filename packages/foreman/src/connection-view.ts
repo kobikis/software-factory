@@ -1,5 +1,6 @@
 import type { ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
-import { clockTime } from "./text.ts";
+import { slackAppInstallUrl } from "./slack-app.ts";
+import { clockTime, listed } from "./text.ts";
 
 /**
  * How the Surfaces name and describe connections: the Connections page's
@@ -91,7 +92,7 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
         add(
           "Token check",
           tokenCheckedAt === undefined
-            ? "Not checked since the factory started"
+            ? "Not checked yet"
             : `${tokenWorks ? "Worked" : "Refused"} on ${dayAndTime(tokenCheckedAt, timeZone)}`,
         );
       }
@@ -119,7 +120,21 @@ export function connectionSummary(connection: ConnectionView): string {
   // Who Slack is connected as reads as one phrase with the state: "Connected as @factory in Acme".
   const who = connection.name === "slack" ? slackIdentity(connection.details) : "";
   const line = [`${CONNECTION_TITLES[connection.name]}: ${state}${who}`, ...summaryParts(connection)].join(", ");
-  return connection.problem === undefined ? line : `${line}. ${connection.problem}`;
+  const notes = [connection.problem, slackReinstallHint(connection)?.text].filter((note) => note !== undefined);
+  return [line, ...notes].join(". ");
+}
+
+/**
+ * What Slack's card says when its app lacks scopes the factory's manifest
+ * gained later (channels:read and groups:read): it still works, and
+ * reinstalling the app adds them.
+ */
+export function slackReinstallHint(connection: ConnectionView): { text: string; installUrl: string } | undefined {
+  if (connection.name !== "slack" || connection.details.missingScopes === undefined || connection.details.missingScopes.length === 0) return undefined;
+  return {
+    text: `The Slack app lacks ${listed(connection.details.missingScopes)}, which the factory's manifest gained later. It still works; reinstall the app to add them.`,
+    installUrl: slackAppInstallUrl(connection.details.appId),
+  };
 }
 
 function slackIdentity({ workspace, bot, fake }: SlackConnectionDetails): string {

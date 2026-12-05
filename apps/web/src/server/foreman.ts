@@ -11,6 +11,7 @@ import {
   hostTimeZone,
   systemClock,
   type AgentRunner,
+  type AssistantRuntime,
   type BrainStore,
   type Foreman,
   type ForemanOptions,
@@ -206,6 +207,11 @@ export async function restartAssistant(): Promise<void> {
   const foreman = getForeman();
   await holder.__softwareFactoryAssistant?.restart();
   await foreman.refreshAssistantConnectors();
+}
+
+/** What answers the owner in the running Assistant, as its process said: what the model card shows. */
+export async function assistantRuntime(): Promise<AssistantRuntime | undefined> {
+  return holder.__softwareFactoryAssistant?.runtime();
 }
 
 function assistant(): ProcessAssistant {

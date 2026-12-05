@@ -1,9 +1,10 @@
 import { setConnectionEnv } from "./connection-env";
+import { getConnectionSecrets } from "./connection-secrets";
 import { getFakeGoogle } from "./fake-google";
+import { fakeGoogleAssistantOn } from "./fake-google-flag";
 import { createGoogleAssistantConnection, type GoogleAssistantConnection } from "./google-assistant";
 import { RealGoogleAssistant } from "./google-provider";
 import { getForeman, restartAssistant } from "./foreman";
-import { getConnectionSecrets } from "./start-connections";
 
 // One per server, on globalThis like the Foreman: its attempts must survive dev-mode reloads between start and callback.
 const holder = globalThis as typeof globalThis & { __softwareFactoryGoogleAssistant?: GoogleAssistantConnection };
@@ -21,14 +22,9 @@ export function getGoogleAssistantConnection(): GoogleAssistantConnection {
     env: () => process.env,
     setConnectionEnv,
     restartAssistant,
-    provider: process.env.FACTORY_FAKE_GOOGLE_ASSISTANT === "1" ? getFakeGoogle() : new RealGoogleAssistant(),
+    provider: fakeGoogleAssistantOn() ? getFakeGoogle() : new RealGoogleAssistant(),
     now: () => new Date(),
     log: (line) => console.warn(line),
   });
   return holder.__softwareFactoryGoogleAssistant;
-}
-
-/** Whether the test-only fake Google stands in for Google for the Assistant. */
-export function fakeGoogleAssistantOn(): boolean {
-  return process.env.FACTORY_FAKE_GOOGLE_ASSISTANT === "1";
 }

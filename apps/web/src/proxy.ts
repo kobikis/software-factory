@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { fakeGoogleAssistantOn } from "@/server/fake-google-flag";
 import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy } from "@/server/owner-auth";
 
 /**
@@ -22,7 +23,7 @@ export function proxy(request: NextRequest): NextResponse {
   // ownerAuthPolicy refuses the fake Google with real agents or beyond loopback.
   if (path === "/api/fake-google/authorize" && process.env.FACTORY_FAKE_GOOGLE_LOGIN === "1") return NextResponse.next();
   // The Assistant's fake Google: its consent page, and the token refresh and APIs its process calls without a login.
-  if (process.env.FACTORY_FAKE_GOOGLE_ASSISTANT === "1" && (path === "/api/fake-google/authorize" || path.startsWith("/api/fake-google/assistant/"))) {
+  if (fakeGoogleAssistantOn() && (path === "/api/fake-google/authorize" || path.startsWith("/api/fake-google/assistant/"))) {
     return NextResponse.next();
   }
   if (isOwnerSession(request.cookies.get(OWNER_SESSION_COOKIE)?.value, policy.token)) return NextResponse.next();

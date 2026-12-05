@@ -6,7 +6,7 @@ export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
 export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./assistant-approvals.ts";
 export type * from "./commands.ts";
-export { ASSISTANT_RUNTIMES, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
+export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
 export type * from "./connections.ts";
 export {
   CONNECTION_PURPOSES,
@@ -15,11 +15,13 @@ export {
   connectionDetailRows,
   connectionSummary,
   googleTestingWarning,
+  slackReinstallHint,
 } from "./connection-view.ts";
 export type { ConnectionDetailRow } from "./connection-view.ts";
 export {
   GOOGLE_ASSISTANT_PERMISSIONS,
   GOOGLE_CONNECT_OUTCOMES,
+  GOOGLE_PERMISSIONS_PAGE,
   GOOGLE_SETUP_LINKS,
   googleConnectMessage,
   isGoogleConnectOutcome,
@@ -75,7 +77,7 @@ export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failur
 export type { TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
-export { clockTime, errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
+export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 export { eventRecord } from "./ports/event-log.ts";
 export {

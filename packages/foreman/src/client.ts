@@ -26,7 +26,7 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORIGIN_NAMES } from "./orders.ts";
-export { ASSISTANT_RUNTIMES, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
+export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
 export {
   CONNECTION_PURPOSES,
   CONNECTION_STATE_LABELS,
@@ -34,6 +34,7 @@ export {
   connectionDetailRows,
   connectionSummary,
   googleTestingWarning,
+  slackReinstallHint,
 } from "./connection-view.ts";
 export {
   GOOGLE_ASSISTANT_PERMISSIONS,
@@ -58,7 +59,7 @@ export { assistantConnectorsSummary } from "./assistant-connectors.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
-export { clockTime, errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
+export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";
 export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";

@@ -1,4 +1,5 @@
 import { FAKE_GOOGLE_EXTRA_SCOPES, FAKE_GOOGLE_TAMPERS, getFakeGoogle, type FakeGoogle, type FakeGoogleTamper } from "@/server/fake-google";
+import { fakeGoogleAssistantOn } from "@/server/fake-google-flag";
 import { googleLoginConfig } from "@/server/google-login";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 function fakeGoogle(query: URLSearchParams): FakeGoogle | undefined {
   const login = googleLoginConfig(process.env);
-  const assistant = process.env.FACTORY_FAKE_GOOGLE_ASSISTANT === "1";
+  const assistant = fakeGoogleAssistantOn();
   if (login?.fake) {
     const google = getFakeGoogle(login);
     return assistant || !google.isAssistantRequest(query) ? google : undefined;

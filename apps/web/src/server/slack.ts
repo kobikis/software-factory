@@ -1,11 +1,10 @@
 import { startSlackSocketMode, slackWebCalls, type SlackWebCalls } from "@software-factory/slack";
 import { createFakeSlack, FakeSlackWorkspace, type FakeSlack } from "@software-factory/slack/fakes";
-import { FileStateStore, type ConnectionSecrets, type SlackConnectionDetails } from "@software-factory/foreman";
+import { FileStateStore, type ConnectionSecrets, type Foreman, type SlackConnectionDetails } from "@software-factory/foreman";
 import { join } from "node:path";
 import { connectionEnv, setConnectionEnv } from "./connection-env";
 import { CONNECTION_VALUES } from "./connections";
 import { factoryDataDirFromEnv } from "./data-dir";
-import { getForeman } from "./foreman";
 import { createSlackConnector, type SlackConnector, type SlackSurfaceHandle, type SlackValues } from "./slack-connector";
 
 /**
@@ -24,7 +23,7 @@ export const FAKE_FACTORY_CHANNEL = "CFACTORY";
 // The Slack Surface attaches to the same in-process Foreman as the UI (ADR-0008).
 // Kept on globalThis, like the Foreman, so there is one per process.
 const holder = globalThis as typeof globalThis & {
-  __softwareFactorySlack?: { readonly connector?: SlackConnector; fake?: FakeSlack | undefined };
+  __softwareFactorySlack?: { readonly foreman: Foreman; readonly connector?: SlackConnector; fake?: FakeSlack | undefined };
 };
 
 /** What came of attaching the Slack Surface at start: a problem only when its values were there but it couldn't connect. */
@@ -34,8 +33,6 @@ export interface SlackAttachment {
   readonly details?: SlackConnectionDetails;
 }
 
-/** The words the Connections page shows when Slack's values are there but Slack wouldn't connect. */
-export const SLACK_REFUSED = "Slack refused to connect. The server log says why.";
 
 /**
  * `FACTORY_FAKE_SLACK_WORKSPACE=1` (end-to-end tests): Slack's Web API is a
@@ -54,8 +51,9 @@ function slackFromEnv(): boolean {
 
 async function startSurface(values: SlackValues): Promise<SlackSurfaceHandle> {
   const env = connectionEnv();
+  const foreman = holder.__softwareFactorySlack!.foreman;
   if (fakeWorkspace()) {
-    const fake = createFakeSlack({ foreman: getForeman(), factoryChannel: values.channel, messageStore: messageStore() });
+    const fake = createFakeSlack({ foreman, factoryChannel: values.channel, messageStore: messageStore() });
     holder.__softwareFactorySlack!.fake = fake;
     return {
       async stop() {
@@ -65,7 +63,7 @@ async function startSurface(values: SlackValues): Promise<SlackSurfaceHandle> {
     };
   }
   return startSlackSocketMode({
-    foreman: getForeman(),
+    foreman,
     botToken: values.botToken,
     appToken: values.appToken,
     factoryChannel: values.channel,
@@ -96,26 +94,28 @@ function useValues(values: SlackValues | undefined): void {
  * from the Keychain, so the card shows them after a restart).
  */
 export async function attachSlack(
+  foreman: Foreman,
   env: Readonly<Record<string, string | undefined>>,
   { secrets, describe = false }: { secrets: ConnectionSecrets; describe?: boolean },
 ): Promise<SlackAttachment> {
   if (holder.__softwareFactorySlack) return {};
   if (env.FACTORY_FAKE_SLACK === "1") {
     holder.__softwareFactorySlack = {
-      fake: createFakeSlack({ foreman: getForeman(), factoryChannel: FAKE_FACTORY_CHANNEL, messageStore: messageStore() }),
+      foreman,
+      fake: createFakeSlack({ foreman, factoryChannel: FAKE_FACTORY_CHANNEL, messageStore: messageStore() }),
     };
     return {};
   }
   const web: SlackWebCalls = fakeWorkspace() ? new FakeSlackWorkspace() : slackWebCalls();
   const connector = createSlackConnector({
-    foreman: getForeman(),
+    foreman,
     secrets,
     web,
     startSurface,
     fromEnv: slackFromEnv,
     onValues: useValues,
   });
-  holder.__softwareFactorySlack = { connector };
+  holder.__softwareFactorySlack = { foreman, connector };
   const { SLACK_BOT_TOKEN, SLACK_APP_TOKEN, SLACK_FACTORY_CHANNEL } = env;
   if (!SLACK_BOT_TOKEN || !SLACK_APP_TOKEN || !SLACK_FACTORY_CHANNEL) {
     if (SLACK_BOT_TOKEN || SLACK_APP_TOKEN || SLACK_FACTORY_CHANNEL) {

@@ -1,5 +1,5 @@
 import { getAssistantModelConnection } from "@/server/assistant-model-connection";
-import { jsonBody, reply } from "./body";
+import { jsonBody, reply } from "@/server/json-request";
 
 export const dynamic = "force-dynamic";
 

@@ -1,15 +1,20 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "@software-factory/assistant";
 import {
   connectionSecretValueProblem,
-  errorText,
+  GOOGLE_PERMISSIONS_PAGE,
   googleConnectMessage,
+  type ConnectionChangeReason,
   type ConnectionSecrets,
-  type Foreman,
   type GoogleConnectOutcome,
 } from "@software-factory/foreman";
-import { effectiveEnv, googleState, reportConnections, resolveConnections, type GoogleGrant } from "./connections";
+import { connectionChanges, recordConnection, serialQueue, type ConnectorContext } from "./connection-changes";
+import { googleState, type GoogleGrant } from "./connections";
+import { fakeGoogleAssistantOn } from "./fake-google-flag";
 import { codeChallenge, verifyIdToken } from "./google-login";
 import type { CodeExchange } from "./google-provider";
+import { isDesktopRedirectOrigin } from "./loopback";
+import { sameSecret } from "./owner-auth";
 
 /**
  * Google for the Assistant (README "Connections"): the owner's own Desktop
@@ -23,21 +28,12 @@ import type { CodeExchange } from "./google-provider";
  */
 
 /** What the factory asks Google for: read-only Gmail, Calendar and Drive, and who the owner is. */
-export const GOOGLE_ASSISTANT_SCOPES = [
-  "https://www.googleapis.com/auth/gmail.readonly",
-  "https://www.googleapis.com/auth/calendar.readonly",
-  "https://www.googleapis.com/auth/drive.readonly",
-  "openid",
-  "email",
-] as const;
+export const GOOGLE_ASSISTANT_SCOPES = [...GOOGLE_READ_ONLY_SCOPES, "openid", "email"] as const;
 
-const READ_SCOPES: Readonly<Record<string, string>> = {
-  "https://www.googleapis.com/auth/gmail.readonly": "Gmail",
-  "https://www.googleapis.com/auth/calendar.readonly": "Calendar",
-  "https://www.googleapis.com/auth/drive.readonly": "Drive",
-};
+/** Each read-only scope's product, in GOOGLE_READ_ONLY_SCOPES order. */
+const READ_SCOPES: ReadonlyMap<string, string> = new Map(GOOGLE_READ_ONLY_SCOPES.map((scope, index) => [scope, ["Gmail", "Calendar", "Drive"][index]!]));
 /** Who the owner is, as Google may name it in a grant. */
-const IDENTITY_SCOPES = new Set(["openid", "email", "https://www.googleapis.com/auth/userinfo.email"]);
+const IDENTITY_SCOPES: ReadonlySet<string> = new Set(GOOGLE_IDENTITY_SCOPES);
 
 export const GOOGLE_ASSISTANT_CALLBACK_PATH = "/api/connections/google/callback";
 /** The browser's attempt cookie: only an attempt id, which means nothing outside this server's memory. */
@@ -72,11 +68,11 @@ export interface GoogleAssistantProvider {
 /** Which scopes Google granted, read-only ones in order, or why the grant is refused. Scope names aren't secrets. */
 export function grantedScopes(granted: string): { ok: true; scopes: string[] } | { ok: false; outcome: "extra-scope" | "missing-scope"; scopes: string[] } {
   const scopes = new Set(granted.split(/\s+/).filter((scope) => scope !== ""));
-  const beyond = [...scopes].filter((scope) => READ_SCOPES[scope] === undefined && !IDENTITY_SCOPES.has(scope));
+  const beyond = [...scopes].filter((scope) => !READ_SCOPES.has(scope) && !IDENTITY_SCOPES.has(scope));
   if (beyond.length > 0) return { ok: false, outcome: "extra-scope", scopes: beyond.map((scope) => scope.replace(/^https:\/\/www\.googleapis\.com\/auth\//, "")) };
-  const missing = Object.keys(READ_SCOPES).filter((scope) => !scopes.has(scope));
-  if (missing.length > 0) return { ok: false, outcome: "missing-scope", scopes: missing.map((scope) => READ_SCOPES[scope]!) };
-  return { ok: true, scopes: Object.keys(READ_SCOPES) };
+  const missing = [...READ_SCOPES.keys()].filter((scope) => !scopes.has(scope));
+  if (missing.length > 0) return { ok: false, outcome: "missing-scope", scopes: missing.map((scope) => READ_SCOPES.get(scope)!) };
+  return { ok: true, scopes: [...READ_SCOPES.keys()] };
 }
 
 /** The grant's non-secret facts from where they are kept, if they are there and whole. */
@@ -108,23 +104,13 @@ type Env = Readonly<Record<string, string | undefined>>;
  * the env file can't send a real token anywhere but Google.
  */
 export function assistantLaunchEnv(env: Env): Env {
-  if (env.FACTORY_FAKE_GOOGLE_ASSISTANT === "1" || env.ASSISTANT_GOOGLE_API_BASE === undefined) return env;
+  if (fakeGoogleAssistantOn(env) || env.ASSISTANT_GOOGLE_API_BASE === undefined) return env;
   const { ASSISTANT_GOOGLE_API_BASE: _, ...rest } = env;
   return rest;
 }
 
-export interface GoogleAssistantConnectionOptions {
-  readonly foreman: Foreman;
-  /** Where the client, the refresh token and the grant's facts are kept: the Keychain in production. */
-  readonly secrets: ConnectionSecrets;
-  /** The env file's values, which win over the Keychain's. */
-  readonly env: () => Env;
-  /** Hands the env with connection values filled in to whatever starts processes with it (the Assistant's launcher). */
-  readonly setConnectionEnv: (env: Env) => void;
-  /** Restarts the Assistant's process with the connection env as it is now, and asks it again what it reads. */
-  readonly restartAssistant: () => Promise<void>;
+export interface GoogleAssistantConnectionOptions extends ConnectorContext {
   readonly provider: GoogleAssistantProvider;
-  readonly now: () => Date;
   /** One line per refusal, by reason only: never a code, a token or an address. */
   readonly log: (line: string) => void;
 }
@@ -155,21 +141,6 @@ interface Attempt {
 
 const random = () => randomBytes(32).toString("base64url");
 
-function sameSecret(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left, right);
-}
-
-function isLoopbackOrigin(origin: string): boolean {
-  try {
-    const url = new URL(origin);
-    return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-  } catch {
-    return false;
-  }
-}
-
 const GOOGLE_CLIENT_ID = /^[\w.-]+\.apps\.googleusercontent\.com$/;
 
 /**
@@ -182,58 +153,36 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
   const { foreman, secrets, provider, now, log } = options;
   /** Attempts waiting for Google's callback, by the id in the browser's cookie. In memory only: a restart forgets them. */
   const attempts = new Map<string, Attempt>();
-  let queue: Promise<unknown> = Promise.resolve();
-  const serially = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = queue.then(work, work);
-    queue = next.catch(() => {});
-    return next;
-  };
+  const serially = serialQueue();
+  const changes = connectionChanges(options, "google-assistant", "Google for the Assistant");
+  const envRefusal = changes.envRefusal;
 
-  async function resolved() {
-    const env = options.env();
-    return { env, connections: await resolveConnections(env, secrets) };
-  }
-
-  /** Refused while the env file sets Google for the Assistant. */
-  async function envRefusal(): Promise<{ ok: false; status: 409; error: string } | undefined> {
-    const google = (await resolved()).connections["google-assistant"];
-    if (google.source !== "env") return undefined;
-    return {
-      ok: false,
-      status: 409,
-      error: `The env file sets Google for the Assistant (${Object.keys(google.values).join(", ")}). Change it there, or remove it to manage it here.`,
-    };
-  }
-
-  /** Tells the Foreman the card's state as it is now. */
-  async function report(): Promise<void> {
-    const { connections } = await resolved();
+  /**
+   * Tells the Foreman the card's state as it is now, following what the
+   * running Assistant says it reads. `follow` is the factory following the
+   * Assistant by itself: recorded only if the card changes, as `refused`
+   * when Google refused its token.
+   */
+  async function report(reason: ConnectionChangeReason | "follow"): Promise<void> {
+    const { connections } = await changes.resolved();
     const facts = await readGoogleFacts(secrets);
     const assistantConnectors = foreman.assistantConnectors();
-    await reportConnections(foreman, [
-      googleState(connections["google-assistant"], { ...facts, ...(assistantConnectors !== undefined && { assistantConnectors }) }),
-    ]);
+    const state = googleState(connections["google-assistant"], { ...facts, ...(assistantConnectors !== undefined && { assistantConnectors }) });
+    if (reason !== "follow") await recordConnection(foreman, state, reason);
+    else await recordConnection(foreman, state, assistantConnectors === "refused" ? "refused" : "changed", { onlyIfChanged: true });
   }
 
   /** Gives the Assistant its values as they are now, restarts it, and reports the card's state. */
-  async function apply(): Promise<string | undefined> {
-    const { env, connections } = await resolved();
-    options.setConnectionEnv(effectiveEnv(env, connections));
-    let problem: string | undefined;
-    try {
-      await options.restartAssistant();
-    } catch (error) {
-      // The Assistant's launcher says why without naming a value.
-      problem = `the Assistant couldn't restart: ${errorText(error)}`;
-    }
-    await report();
+  async function apply(reason: ConnectionChangeReason): Promise<string | undefined> {
+    const problem = await changes.restartAssistant();
+    await report(reason);
     return problem;
   }
 
-  // The Assistant says when Google refuses its token, and again after each restart: the card follows.
+  // The Assistant says when Google refuses its token, and again after each restart: the card follows, recording only a change.
   foreman.subscribe((event) => {
     if (event.type !== "AssistantConnectorsReported") return;
-    serially(report).catch((error: unknown) => console.error("Couldn't report Google for the Assistant's state", error));
+    serially(() => report("follow")).catch((error: unknown) => console.error("Couldn't report Google for the Assistant's state", error));
   });
 
   function refused(reason: string, outcome: GoogleConnectOutcome = "failed"): GoogleAssistantFinish {
@@ -252,8 +201,8 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
   }
 
   return {
-    /** Reports the card's state, e.g. when the server starts. */
-    report: () => serially(report),
+    /** Reports the card's state, e.g. when the factory starts. */
+    report: (reason: ConnectionChangeReason) => serially(() => report(reason)),
 
     /**
      * Saves the owner's client ID and secret, and whether its consent screen
@@ -288,7 +237,7 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
         if (clientSecret !== "") await secrets.write("google-assistant-client-secret", clientSecret);
         if (input.testing === true) await secrets.write("google-assistant-testing", "true");
         else await secrets.delete("google-assistant-testing");
-        await report();
+        await report("changed");
         if (!changesClient && storedId !== undefined) {
           return { ok: true, message: input.testing === true ? "Saved: the consent screen is in Testing." : "Saved: the consent screen is in production." };
         }
@@ -309,7 +258,7 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
           secrets.delete("google-assistant-client-secret"),
           secrets.delete("google-assistant-testing"),
         ]);
-        await report();
+        await report("changed");
         return { ok: true, message: "Forgot your Google client." };
       });
     },
@@ -327,7 +276,7 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
         if (clientId === undefined || (await secrets.read("google-assistant-client-secret")) === undefined) {
           return { ok: false, status: 400, error: "Save your Google client's ID and secret first." };
         }
-        if (!isLoopbackOrigin(origin)) {
+        if (!isDesktopRedirectOrigin(origin)) {
           return {
             ok: false,
             status: 400,
@@ -370,7 +319,7 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
      * restarts the Assistant with them. Anything wrong keeps nothing, and a
      * grant refused for its scopes is revoked with Google.
      */
-    finish(input: { readonly query: URLSearchParams; readonly attemptId: string | undefined; readonly origin: string }): Promise<GoogleAssistantFinish> {
+    finish(input: { readonly query: URLSearchParams; readonly attemptId: string | undefined }): Promise<GoogleAssistantFinish> {
       return serially(async () => {
         const attempt = input.attemptId === undefined ? undefined : attempts.get(input.attemptId);
         // The attempt is spent, whatever happens.
@@ -426,7 +375,7 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
         await secrets.write("google-assistant-refresh", grant.refreshToken);
         // One line of printable text: an address with other characters is kept escaped.
         await secrets.write("google-assistant-grant", JSON.stringify(kept).replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`));
-        const problem = await apply();
+        const problem = await apply("connected");
         if (problem !== undefined) return { outcome: "connected", message: `Connected, but ${problem}` };
         return { outcome: "connected", message: googleConnectMessage("connected", [identity.email]) };
       });
@@ -447,10 +396,10 @@ export function createGoogleAssistantConnection(options: GoogleAssistantConnecti
           }
         }
         await Promise.all([secrets.delete("google-assistant-refresh"), secrets.delete("google-assistant-grant")]);
-        const problem = await apply();
+        const problem = await apply("disconnected");
         const message =
           revoked === "failed"
-            ? "Disconnected and deleted the token, but Google didn't confirm the revoke. Remove the access at myaccount.google.com/permissions."
+            ? `Disconnected and deleted the token, but Google didn't confirm the revoke. Remove the access at ${GOOGLE_PERMISSIONS_PAGE}.`
             : "Disconnected. Google revoked the Assistant's access, and its token is deleted.";
         if (problem !== undefined) return { ok: false, status: 500, error: `${message} But ${problem}` };
         return { ok: true, message };

@@ -17,7 +17,6 @@ export const CONNECTION_SECRET_NAMES = [
   "google-assistant-testing",
   "assistant-runtime",
   "assistant-claude-token",
-  "assistant-api-key",
 ] as const;
 
 export type ConnectionSecretName = (typeof CONNECTION_SECRET_NAMES)[number];

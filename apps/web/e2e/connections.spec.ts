@@ -22,19 +22,23 @@ test("Settings links to Connections, which shows each connection as the server f
   await expect(slack.getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY"]);
   await expect(slack).toContainText("FACTORY_FAKE_SLACK");
-  await expect(slack.getByRole("group", { name: "Slack controls" }).getByRole("button", { name: "Disconnect" })).toBeDisabled();
+  // Nothing to disconnect from the page: the card says to change the env file.
+  await expect(slack.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
 
   const google = card(page, "Google for the Assistant");
   await expect(google.getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(google).toContainText("Made-up mail, calendar and Drive (demo)");
   await expect(google).toContainText("ASSISTANT_CONNECTORS");
-  await expect(google.getByRole("button", { name: "Disconnect" })).toBeDisabled();
+  await expect(google.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
 
   // The env file leaves the Assistant's model alone, so this card can change it (assistant-restarts.spec.ts).
   const model = card(page, "The Assistant's model");
   await expect(model.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(model).toContainText("Canned answers (no model)");
   await expect(model.getByRole("button", { name: "Check token" })).toBeEnabled();
+
+  // The e2e servers keep connection secrets in memory, and the page says what that means.
+  await expect(page.getByRole("note", { name: "Where secrets are kept" })).toContainText("won't survive a restart");
 });
 
 test("a card set in the env file is read-only, the Assistant's model's controls included", async ({ page }) => {
@@ -67,12 +71,13 @@ test("Google for the Assistant set in the env file can't be connected, changed o
   }
 });
 
-test("a browser can't set a connection's state: only the server's connectors do", async ({ page }) => {
+test("a browser can't set a connection's state: it is no command, only the server's connectors report it", async ({ page }) => {
   const response = await page.request.post("/api/commands", {
     data: { type: "SetConnectionState", name: "slack", state: "connected", details: { workspace: "Forged" } },
   });
 
-  expect(response.status()).toBe(403);
+  expect(response.status()).toBe(422);
+  expect(await response.json()).toEqual({ ok: false, error: "Unknown command." });
   await page.goto("/settings/connections");
   await expect(card(page, "Slack").getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(card(page, "Slack")).not.toContainText("Forged");
@@ -120,7 +125,7 @@ test("each card says its state in words, with its details and what's wrong, and 
 
 test("a card follows its connection live", async ({ page }) => {
   const notConnected = STATES.map((connection) => ({ name: connection.name, state: "not-connected", details: {} }));
-  const changed = { type: "ConnectionChanged", at: new Date().toISOString(), connection: STATES[0] };
+  const changed = { type: "ConnectionChanged", at: new Date().toISOString(), reason: "connected", connection: STATES[0] };
   // The snapshot says Slack isn't connected; the event that follows says it is.
   await stubEvents(page, `${snapshot(notConnected)}data: ${JSON.stringify(changed)}\n\n`);
   await page.goto("/settings/connections");

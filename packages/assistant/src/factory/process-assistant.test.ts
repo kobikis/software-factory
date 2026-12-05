@@ -103,6 +103,16 @@ describe("the Assistant's process", () => {
     expect(statSync(join(dataDir, "memory")).mode & 0o777).toBe(0o700);
   });
 
+  describe("says which runtime its process runs, as the process itself chose it", () => {
+    it("canned, without ASSISTANT_RUNTIME", async () => {
+      expect(await assistant().instance.runtime()).toBe("canned");
+    });
+
+    it("Claude on the Agent SDK, with ASSISTANT_RUNTIME=agent-sdk", async () => {
+      expect(await assistant({ ASSISTANT_RUNTIME: "agent-sdk" }).instance.runtime()).toBe("agent-sdk");
+    });
+  });
+
   describe("says whether it reads the owner's Gmail, Calendar and Drive", () => {
     it("not connected, without Google credentials", async () => {
       expect(await assistant().instance.connectors()).toBe("not-connected");

@@ -23,7 +23,7 @@ import { mkdir } from "node:fs/promises";
 import * as http from "node:http";
 import * as https from "node:https";
 import { join } from "node:path";
-import type { AssistantConnectorState, FromAssistant } from "../protocol.ts";
+import type { AssistantConnectorState, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
@@ -154,8 +154,11 @@ const pinnedWebTransport: WebTransport = {
   },
 };
 
+/** Claude on the Agent SDK with ASSISTANT_RUNTIME=agent-sdk, canned answers otherwise: the factory hears which. */
+const runtimeName: AssistantRuntimeName = env.ASSISTANT_RUNTIME === "agent-sdk" ? "agent-sdk" : "canned";
+
 async function runtime(): Promise<AssistantRuntime> {
-  if (env.ASSISTANT_RUNTIME !== "agent-sdk") {
+  if (runtimeName === "canned") {
     return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0 });
   }
   const { AgentSdkRuntime } = await import("./agent-sdk-runtime.ts");
@@ -183,11 +186,11 @@ const assistant = createAssistant({
   now: () => new Date(),
   send,
   // Until a connector can act, an approved action is carried out only by the canned stand-in.
-  performer: env.ASSISTANT_RUNTIME === "agent-sdk" ? noConnectorPerformer : cannedPerformer,
+  performer: runtimeName === "agent-sdk" ? noConnectorPerformer : cannedPerformer,
 });
 process.on("message", (message) => {
   assistant.handle(message).catch((error: unknown) => console.error("The Assistant failed to handle a message", error));
 });
 // The factory went away: so does the Assistant.
 process.on("disconnect", () => process.exit(0));
-send({ type: "Ready", pid: process.pid, cwd: process.cwd(), connectors: connectorState });
+send({ type: "Ready", pid: process.pid, cwd: process.cwd(), connectors: connectorState, runtime: runtimeName });

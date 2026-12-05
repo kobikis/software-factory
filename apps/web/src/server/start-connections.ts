@@ -1,51 +1,61 @@
-import { KeychainConnectionSecrets } from "@software-factory/secret-store-keychain";
-import { InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
-import type { ConnectionSecrets, Foreman } from "@software-factory/foreman";
-import { setConnectionEnv } from "./connection-env";
-import { connectionStates, effectiveEnv, reportConnections, resolveConnections } from "./connections";
-import { readGoogleFacts } from "./google-assistant";
-import { attachSlack, FAKE_FACTORY_CHANNEL } from "./slack";
+import type { ConnectionChangeReason, ConnectionSecrets, Foreman } from "@software-factory/foreman";
+import { recordConnection, type Env } from "./connection-changes";
+import { effectiveEnv, resolveConnections, slackState, type ResolvedConnections } from "./connections";
+import type { SlackAttachment } from "./slack";
 
-const holder = globalThis as typeof globalThis & { __softwareFactoryConnectionSecrets?: ConnectionSecrets };
+/** A connection's server side, which reports its card's state. */
+interface ReportsState {
+  report(reason: ConnectionChangeReason): Promise<void>;
+}
 
-/**
- * Where connection secrets are kept (README "Connections"):
- * FACTORY_CONNECTION_SECRETS=keychain, the default on macOS, keeps them in
- * the login Keychain; `memory` keeps them in memory only, so a restart
- * forgets them (the end-to-end tests use it, and so does any other platform).
- */
-export function getConnectionSecrets(): ConnectionSecrets {
-  if (holder.__softwareFactoryConnectionSecrets) return holder.__softwareFactoryConnectionSecrets;
-  const choice = process.env.FACTORY_CONNECTION_SECRETS?.trim() || (process.platform === "darwin" ? "keychain" : "memory");
-  if (choice !== "keychain" && choice !== "memory") {
-    console.error(`Ignoring FACTORY_CONNECTION_SECRETS=${choice}: use keychain or memory. Keeping connection secrets in memory.`);
-  }
-  holder.__softwareFactoryConnectionSecrets = choice === "keychain" ? new KeychainConnectionSecrets() : new InMemoryConnectionSecrets();
-  return holder.__softwareFactoryConnectionSecrets;
+export interface FactoryStart {
+  /** The env file's values. */
+  readonly env: Env;
+  readonly secrets: ConnectionSecrets;
+  /** Hands the env with connection values filled in to whatever starts processes with it (the Assistant's launcher). */
+  readonly setConnectionEnv: (env: Env) => void;
+  /**
+   * Builds the Foreman (or finds the one built), whose Assistant process
+   * starts at once: called only once the connection env is set, so the
+   * Assistant's first process already has its Keychain values.
+   */
+  readonly foreman: () => Foreman;
+  /** Attaches the Slack Surface with the env's Slack values; `describe` asks Slack who it is, for the card. */
+  readonly attachSlack: (foreman: Foreman, env: Env, options: { readonly describe: boolean }) => Promise<SlackAttachment>;
+  /** The Assistant's connections' server sides (Google, the model), which follow the Assistant from then on. */
+  readonly connectors: (foreman: Foreman) => { readonly google: ReportsState; readonly model: ReportsState };
+  /** The fake Slack's factory channel, with FACTORY_FAKE_SLACK=1. */
+  readonly fakeSlackChannel?: string;
 }
 
 /**
- * At start: works out each connection's values (the env file first, then the
- * Keychain), gives them to what uses them (the Slack Surface now, the
- * Assistant's process when it starts), and tells the Foreman each
- * connection's state.
+ * Starts the factory with its connections (README "Connections"): works out
+ * each connection's values (the env file first, then the Keychain) and hands
+ * them on before anything uses them; only then builds the Foreman, whose
+ * Assistant process starts with them. It waits for the Assistant to say what
+ * it reads and runs, attaches the Slack Surface, and records each card's
+ * state (reason `start`), which never claims more than the Assistant says.
  */
-export async function startConnections(foreman: Foreman): Promise<void> {
-  const resolved = await resolveConnections(process.env, getConnectionSecrets());
-  const env = effectiveEnv(process.env, resolved);
-  setConnectionEnv(env);
-  const slack = await attachSlack(env, { secrets: getConnectionSecrets(), describe: resolved.slack.source === "keychain" });
-  const assistantConnectors = foreman.assistantConnectors();
-  await reportConnections(
+export async function startFactory(start: FactoryStart): Promise<Foreman> {
+  const resolved: ResolvedConnections = await resolveConnections(start.env, start.secrets);
+  const env = effectiveEnv(start.env, resolved);
+  start.setConnectionEnv(env);
+  const foreman = start.foreman();
+  await foreman.ready();
+  // The Assistant's process started with the Foreman: what it says it reads is what the Google card shows.
+  await foreman.refreshAssistantConnectors();
+  const slack = await start.attachSlack(foreman, env, { describe: resolved.slack.source === "keychain" });
+  await recordConnection(
     foreman,
-    connectionStates(resolved, {
-      fakeSlackChannel: FAKE_FACTORY_CHANNEL,
+    slackState(resolved, {
+      ...(start.fakeSlackChannel !== undefined && { fakeSlackChannel: start.fakeSlackChannel }),
       ...(slack.problem !== undefined && { slackProblem: slack.problem }),
       ...(slack.details !== undefined && { slackDetails: slack.details }),
-      google: { ...(await readGoogleFacts(getConnectionSecrets())), ...(assistantConnectors !== undefined && { assistantConnectors }) },
     }),
+    "start",
   );
-  // From now on the Google card follows the Assistant: it needs attention once Google refuses the Assistant's token.
-  const { getGoogleAssistantConnection } = await import("./google-assistant-connection");
-  await getGoogleAssistantConnection().report();
+  const { google, model } = start.connectors(foreman);
+  await google.report("start");
+  await model.report("start");
+  return foreman;
 }

@@ -185,7 +185,7 @@ test("when the env file sets Slack, the card is read-only and the server refuses
   const card = slackCard(page);
   await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(card.getByLabel("Bot token")).toHaveCount(0);
-  await expect(card.getByRole("group", { name: "Slack controls" }).getByRole("button", { name: "Disconnect" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
 
   const connect = await page.request.post("/api/connections/slack", { data: { botToken: TOKENS.bot, appToken: TOKENS.app, channel: "CFACTORY" } });
   const disconnect = await page.request.delete("/api/connections/slack");
@@ -194,4 +194,28 @@ test("when the env file sets Slack, the card is read-only and the server refuses
   expect(await connect.json()).toMatchObject({ ok: false, error: expect.stringContaining("Slack is set in the env file") });
   expect(disconnect.status()).toBe(409);
   expect((await page.request.get("/api/fake-slack")).ok()).toBe(true);
+});
+
+test("an app installed before the factory asked for channels:read and groups:read still runs, and its card says to reinstall it", async ({ page }) => {
+  test.setTimeout(90_000);
+  // Slack set in the env file, with an app installed from the old manifest.
+  const old = await startOwnFactory({
+    FACTORY_FAKE_SLACK_WORKSPACE: "1",
+    SLACK_BOT_TOKEN: TOKENS.botWithoutChannelScopes,
+    SLACK_APP_TOKEN: TOKENS.app,
+    SLACK_FACTORY_CHANNEL: "CFACTORY",
+  });
+  try {
+    await page.goto(`${old.url}/settings/connections`);
+    const card = slackCard(page);
+
+    await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();
+    const note = card.getByRole("note", { name: "Slack app scopes" });
+    await expect(note).toContainText("The Slack app lacks channels:read and groups:read");
+    await expect(note.getByRole("link", { name: "Reinstall the app" })).toHaveAttribute("href", "https://api.slack.com/apps/AFAKEAPP/install-on-team");
+    // The Surface runs all the same.
+    expect((await page.request.get(`${old.url}/api/fake-slack`)).ok()).toBe(true);
+  } finally {
+    old.stop();
+  }
 });

@@ -13,29 +13,18 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from "reac
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { showToast } from "@/lib/show-toast";
 import { TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
+import { Hint, Step } from "./card-parts";
 import { ConnectionCard } from "./connection-card";
+import { connectionRequest } from "./request";
 
 type GoogleView = Extract<ConnectionView, { name: "google-assistant" }>;
 
 const ENDPOINT = "/api/connections/google";
 
-/** What the server said: `{ok, message}` (or `{ok, url}` from start), or `{ok: false, error}`. */
-type Reply = { ok: true; message?: string; url?: string } | { ok: false; error: string };
-
-async function send(method: "PUT" | "POST" | "DELETE", path: string, body?: unknown): Promise<Reply> {
-  try {
-    const response = await fetch(path, {
-      method,
-      ...(body !== undefined && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-    });
-    return (await response.json()) as Reply;
-  } catch {
-    return { ok: false, error: "The factory didn't answer. Is it still running?" };
-  }
-}
 
 /** What came back from Google, from the page's `?google=` (set by the callback), once: the URL is tidied afterwards. */
 function useConnectOutcome(): { outcome: GoogleConnectOutcome; extra: string[] } | undefined {
@@ -71,11 +60,8 @@ export function GoogleCard({ connection }: { connection: GoogleView }) {
     <ConnectionCard
       connection={connection}
       controls={
-        state === "from-env" ? (
-          <Button type="button" variant="outline" size="sm">
-            Disconnect
-          </Button>
-        ) : tokenKept ? (
+        // From the env file there's nothing to disconnect here: the card says to change the env file.
+        tokenKept ? (
           <>
             {state === "needs-attention" && <ConnectButton label="Reconnect" />}
             <DisconnectGoogle />
@@ -110,7 +96,7 @@ function ConnectButton({ label }: { label: string }) {
   const [busy, setBusy] = useState(false);
   async function connect() {
     setBusy(true);
-    const reply = await send("POST", `${ENDPOINT}/start`, {});
+    const reply = await connectionRequest<{ url: string }>("POST", `${ENDPOINT}/start`, {});
     if (reply.ok && reply.url !== undefined) {
       window.location.assign(reply.url);
       return;
@@ -122,28 +108,6 @@ function ConnectButton({ label }: { label: string }) {
     <Button type="button" size="sm" disabled={busy} onClick={connect}>
       {busy ? "Opening Google…" : label}
     </Button>
-  );
-}
-
-function Hint({ children, id }: { children: ReactNode; id?: string }) {
-  return (
-    <p id={id} className="m-0 text-xs leading-relaxed text-muted-foreground">
-      {children}
-    </p>
-  );
-}
-
-function Step({ number, title, children }: { number: number; title: string; children: ReactNode }) {
-  return (
-    <li className="flex gap-3">
-      <span aria-hidden className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-semibold">
-        {number}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <h3 className="m-0 text-xs font-semibold">{title}</h3>
-        {children}
-      </div>
-    </li>
   );
 }
 
@@ -218,7 +182,7 @@ function ClientForm({ onSaved }: { onSaved?: () => void }) {
     event.preventDefault();
     setBusy(true);
     setError(undefined);
-    const reply = await send("PUT", `${ENDPOINT}/client`, { clientId, clientSecret, testing });
+    const reply = await connectionRequest("PUT", `${ENDPOINT}/client`, { clientId, clientSecret, testing });
     setBusy(false);
     if (!reply.ok) {
       setError(reply.error);
@@ -233,9 +197,7 @@ function ClientForm({ onSaved }: { onSaved?: () => void }) {
   return (
     <form onSubmit={save} aria-label="Google client" className="flex max-w-[480px] flex-col gap-3">
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={`${id}-id`} className="text-xs font-medium text-muted-foreground">
-          Client ID
-        </label>
+        <Label htmlFor={`${id}-id`}>Client ID</Label>
         <Input
           id={`${id}-id`}
           autoComplete="off"
@@ -247,9 +209,7 @@ function ClientForm({ onSaved }: { onSaved?: () => void }) {
         />
       </div>
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={`${id}-secret`} className="text-xs font-medium text-muted-foreground">
-          Client secret
-        </label>
+        <Label htmlFor={`${id}-secret`}>Client secret</Label>
         <Input
           id={`${id}-secret`}
           type="password"
@@ -292,7 +252,7 @@ function ReadyToConnect({ testing }: { testing: boolean }) {
 
   async function forget() {
     setBusy(true);
-    const reply = await send("DELETE", `${ENDPOINT}/client`);
+    const reply = await connectionRequest("DELETE", `${ENDPOINT}/client`);
     setBusy(false);
     if (reply.ok) showToast({ kind: "success", title: reply.message ?? "Forgot your Google client." });
     else showToast({ kind: "error", title: "Couldn't forget the client", description: reply.error });
@@ -325,7 +285,7 @@ function TestingChoice({ testing }: { testing: boolean }) {
   const [busy, setBusy] = useState(false);
   async function change(next: boolean) {
     setBusy(true);
-    const reply = await send("PUT", `${ENDPOINT}/client`, { testing: next });
+    const reply = await connectionRequest("PUT", `${ENDPOINT}/client`, { testing: next });
     setBusy(false);
     if (reply.ok) showToast({ kind: "success", title: reply.message ?? "Saved." });
     else showToast({ kind: "error", title: "Couldn't save that", description: reply.error });
@@ -347,7 +307,7 @@ function DisconnectGoogle() {
   async function disconnect() {
     setSending(true);
     setError(undefined);
-    const reply = await send("DELETE", ENDPOINT);
+    const reply = await connectionRequest("DELETE", ENDPOINT);
     setSending(false);
     if (!reply.ok) {
       setError(reply.error);

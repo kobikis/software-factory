@@ -1,5 +1,5 @@
 import { startGoogleAssistant } from "@/server/google-assistant-routes";
-import { jsonBody } from "../../assistant-model/body";
+import { jsonBody } from "@/server/json-request";
 
 export const dynamic = "force-dynamic";
 
