@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
-import { InMemoryConnectors, type CalendarEvent, type MailMessage } from "./connectors.ts";
+import { InMemoryConnectors, NO_CONNECTORS, type CalendarEvent, type MailMessage } from "./connectors.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 
 // Friday 4 December 2026, 08:00 in Jerusalem (06:00 UTC).
@@ -136,5 +136,43 @@ describe("the Assistant's heartbeat", () => {
     await zone.handle({ type: "Heartbeat", heartbeatId: "h1", at: EIGHT_AM, digest: true, timeZone: TZ });
 
     expect(sent).toEqual([{ type: "HeartbeatFailed", heartbeatId: "h1", reason: "Google said no." }]);
+  });
+
+  describe("without a Google connection", () => {
+    function unconnected() {
+      const sent: FromAssistant[] = [];
+      const zone = createAssistant({
+        runtime: { research: async () => "" },
+        connectors: NO_CONNECTORS,
+        memory: new InMemoryAssistantMemory(),
+        now: () => new Date(EIGHT_AM),
+        send: (message) => sent.push(message),
+      });
+      return {
+        async heartbeat(at: string, digest: boolean) {
+          await zone.handle({ type: "Heartbeat", heartbeatId: "h1", at, digest, timeZone: TZ });
+          return sent[0];
+        },
+      };
+    }
+
+    it("says in the digest that the calendar, mail and Drive aren't connected, rather than that there's nothing", async () => {
+      expect(await unconnected().heartbeat(EIGHT_AM, true)).toEqual({
+        type: "HeartbeatReported",
+        heartbeatId: "h1",
+        urgent: [],
+        digest: [
+          "Good morning. Your digest for Friday 4 December:",
+          "• Calendar: not connected.",
+          "• Mail: not connected.",
+          "• Drive: not connected.",
+          "Connect Google for the Assistant to see them here (README, Assistant section).",
+        ].join("\n"),
+      });
+    });
+
+    it("stays silent on the urgent checks", async () => {
+      expect(await unconnected().heartbeat(EIGHT_AM, false)).toEqual({ type: "HeartbeatReported", heartbeatId: "h1", urgent: [] });
+    });
   });
 });

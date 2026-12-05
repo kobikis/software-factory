@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { InMemoryConnectors } from "./connectors.ts";
+import { InMemoryConnectors, NO_CONNECTORS } from "./connectors.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 import { assistantTools, type AssistantTool } from "./tools.ts";
 
@@ -94,5 +94,20 @@ describe("the Assistant's tools", () => {
     const tool = tools.find((candidate) => candidate.name === "drive_read")!;
     const result = await tool.handler({ file_id: "nope" } as never, undefined);
     expect(result).toEqual({ isError: true, content: [{ type: "text", text: "There is no Drive file nope." }] });
+  });
+
+  describe("without a Google connection", () => {
+    const tools = assistantTools({ connectors: NO_CONNECTORS, memory: new InMemoryAssistantMemory() });
+    const README = "The owner can connect Google for the Assistant (see the README, Assistant section).";
+
+    it.each([
+      ["gmail_search", {}, `Gmail isn't connected, so I can't read mail. ${README}`],
+      ["calendar_events", { from: "2026-12-04T00:00:00Z", to: "2026-12-05T00:00:00Z" }, `Google Calendar isn't connected, so I can't see the calendar. ${README}`],
+      ["drive_search", { query: "plan" }, `Google Drive isn't connected, so I can't search files. ${README}`],
+      ["drive_read", { file_id: "f1" }, `Google Drive isn't connected, so I can't read files. ${README}`],
+    ])("%s says it isn't connected, rather than finding nothing", async (name, args, text) => {
+      const tool = tools.find((candidate) => candidate.name === name)!;
+      expect(await tool.handler(args as never, undefined)).toEqual({ content: [{ type: "text", text }] });
+    });
   });
 });

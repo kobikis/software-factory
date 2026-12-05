@@ -1,10 +1,10 @@
-import { ShieldCheck } from "lucide-react";
 import { SidePanel } from "@/components/resizable-panel";
 import { Page } from "@/components/shell/page";
 import { PANELS } from "@/lib/panels";
 import { SHORTCUTS } from "@/lib/shortcuts";
 import { AssistantChat } from "./assistant-chat";
 import { AssistantNotices } from "./assistant-notices";
+import { AssistantReach } from "./assistant-reach";
 
 export default function AssistantPage() {
   return (
@@ -19,13 +19,7 @@ export default function AssistantPage() {
           contentClassName="gap-5"
         >
           <AssistantNotices />
-          <p className="m-0 flex gap-2.5 rounded-xl border border-border-subtle bg-card px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
-            <ShieldCheck aria-hidden className="mt-px size-4 shrink-0 text-done" />
-            <span>
-              It can look things up on the web and, read-only, in your Gmail, Calendar and Drive, but can&apos;t run anything, reach your
-              repos or send anything. Whatever it proposes waits for you in the Inbox.
-            </span>
-          </p>
+          <AssistantReach />
         </SidePanel>
       </div>
     </Page>

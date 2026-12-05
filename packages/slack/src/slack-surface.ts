@@ -246,6 +246,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "OrderHeld":
       case "OrderReleased":
       case "SettingsChanged":
+      case "AssistantConnectorsReported":
         // Cap pauses reach Slack as Inbox items; the rest is for the UI's live views.
         return;
     }

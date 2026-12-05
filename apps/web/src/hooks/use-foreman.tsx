@@ -1,6 +1,6 @@
 "use client";
 
-import type { AssistantNotice, AssistantTaskView, ConnectionView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
+import type { AssistantConnectorState, AssistantNotice, AssistantTaskView, ConnectionView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
 import { withRecentlyResolved } from "@software-factory/foreman/client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { reconnectDelayMs, statusAfterDrop, type ConnectionStatus } from "@/lib/live-connection";
@@ -19,6 +19,8 @@ interface Snapshot {
   readonly assistantTasks: AssistantTaskView[];
   readonly assistantNotices: AssistantNotice[];
   readonly connections: ConnectionView[];
+  /** Missing until the Assistant has said. */
+  readonly assistantConnectors?: AssistantConnectorState;
 }
 
 /** The Foreman's state as the UI sees it, live. */
@@ -36,6 +38,8 @@ export interface ForemanState {
   readonly assistantNotices: readonly AssistantNotice[];
   /** Each connection (Slack, Google for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
   readonly connections: readonly ConnectionView[];
+  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive; undefined until it has said. */
+  readonly assistantConnectors?: AssistantConnectorState;
   /** The event stream's state, which the sidebar's connection dot shows. */
   readonly status: ConnectionStatus;
 }
@@ -140,6 +144,7 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   if (event.type === "ConnectionChanged") {
     change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
   }
+  if (event.type === "AssistantConnectorsReported") change.assistantConnectors = event.connectors;
   return change;
 }
 

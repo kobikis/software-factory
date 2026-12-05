@@ -146,8 +146,33 @@ export class InMemoryConnectors implements Connectors {
   };
 }
 
-/** No Google account: every connector finds nothing. */
-export const NO_CONNECTORS: Connectors = new InMemoryConnectors();
+/** Where the owner can find out how to connect Google for the Assistant. */
+export const CONNECT_GOOGLE_HINT = "The owner can connect Google for the Assistant (see the README, Assistant section).";
+
+/**
+ * A lookup the Assistant can't make because it has no Google access. Its
+ * message says so, for the model to relay, rather than "nothing found".
+ */
+export class NotConnectedError extends Error {
+  constructor(what: string) {
+    super(`${what} ${CONNECT_GOOGLE_HINT}`);
+    this.name = "NotConnectedError";
+  }
+}
+
+const notConnected = (what: string) => async (): Promise<never> => {
+  throw new NotConnectedError(what);
+};
+
+/** No Google account: every lookup says that Gmail, Calendar or Drive isn't connected. */
+export const NO_CONNECTORS: Connectors = {
+  mail: { search: notConnected("Gmail isn't connected, so I can't read mail.") },
+  calendar: { events: notConnected("Google Calendar isn't connected, so I can't see the calendar.") },
+  drive: {
+    search: notConnected("Google Drive isn't connected, so I can't search files."),
+    read: notConnected("Google Drive isn't connected, so I can't read files."),
+  },
+};
 
 /**
  * A small made-up mailbox, calendar and Drive around `now`, for trying the

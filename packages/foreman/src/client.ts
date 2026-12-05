@@ -45,6 +45,7 @@ export {
   slackManifestJson,
   slackNewAppUrl,
 } from "./slack-app.ts";
+export { assistantConnectorsSummary } from "./assistant-connectors.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";

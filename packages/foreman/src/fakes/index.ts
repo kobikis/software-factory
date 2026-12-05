@@ -4,6 +4,7 @@ import type {
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
+  AssistantConnectorState,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   AssistantPort,
@@ -1652,6 +1653,21 @@ export class ScriptedAssistant implements AssistantPort {
     if (!settle) throw new Error(`No approved action ${actionId}`);
     this.#settlers.delete(actionId);
     settle(outcome);
+  }
+
+  #sayConnectors: { resolve(state: AssistantConnectorState): void; reject(error: Error): void } | undefined;
+  readonly #connectors = new Promise<AssistantConnectorState>((resolve, reject) => (this.#sayConnectors = { resolve, reject }));
+  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive: it says once the test reports it. */
+  connectors(): Promise<AssistantConnectorState> {
+    return this.#connectors;
+  }
+  /** The Assistant says whether it reads the owner's Gmail, Calendar and Drive. */
+  reportConnectors(state: AssistantConnectorState): void {
+    this.#sayConnectors!.resolve(state);
+  }
+  /** The Assistant can't say, e.g. its process didn't start. */
+  failConnectors(error: Error): void {
+    this.#sayConnectors!.reject(error);
   }
 
   #report(report: AssistantReport): Promise<void> {

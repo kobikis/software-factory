@@ -1,5 +1,5 @@
 import type { HeartbeatMessage } from "../protocol.ts";
-import type { CalendarEvent, Connectors, MailMessage } from "./connectors.ts";
+import { NotConnectedError, type CalendarEvent, type Connectors, type MailMessage } from "./connectors.ts";
 import type { AssistantMemory } from "./memory.ts";
 
 const MINUTE = 60_000;
@@ -44,11 +44,21 @@ function eventLine(event: CalendarEvent, timeZone: string): string {
   return event.allDay ? `all day ${event.title}` : `${clock(new Date(event.start), timeZone)} ${event.title}`;
 }
 
-/** Urgent things, each with a key so it is reported once. */
+/** What a lookup found, or `undefined` when its connector isn't connected. Any other failure still fails the heartbeat. */
+async function unlessNotConnected<T>(lookup: Promise<T>): Promise<T | undefined> {
+  try {
+    return await lookup;
+  } catch (error) {
+    if (error instanceof NotConnectedError) return undefined;
+    throw error;
+  }
+}
+
+/** Urgent things, each with a key so it is reported once. A source that isn't connected has nothing urgent. */
 async function urgentNews(connectors: Connectors, at: Date, timeZone: string): Promise<{ key: string; text: string }[]> {
-  const [soon, mail] = await Promise.all([
-    connectors.calendar.events({ from: at.toISOString(), to: new Date(at.getTime() + MEETING_SOON_MS).toISOString() }),
-    connectors.mail.search({ unreadOnly: true, since: new Date(at.getTime() - DAY).toISOString() }),
+  const [soon = [], mail = []] = await Promise.all([
+    unlessNotConnected(connectors.calendar.events({ from: at.toISOString(), to: new Date(at.getTime() + MEETING_SOON_MS).toISOString() })),
+    unlessNotConnected(connectors.mail.search({ unreadOnly: true, since: new Date(at.getTime() - DAY).toISOString() })),
   ]);
   return [
     ...soon
@@ -72,23 +82,35 @@ async function digestFor(connectors: Connectors, memory: AssistantMemory, at: Da
   // Since the last digest (Friday's, on a Monday), or a day.
   const since = new Date(Math.max(at.getTime() - 3 * DAY, Math.min(at.getTime() - DAY, Date.parse(lastDigest?.at ?? "") || Infinity)));
   const [events, mail, files] = await Promise.all([
-    connectors.calendar.events({ from: at.toISOString(), to: endOfDay(at, timeZone).toISOString() }),
-    connectors.mail.search({ unreadOnly: true, since: since.toISOString(), limit: 50 }),
-    connectors.drive.search({ modifiedSince: since.toISOString(), limit: 10 }),
+    unlessNotConnected(connectors.calendar.events({ from: at.toISOString(), to: endOfDay(at, timeZone).toISOString() })),
+    unlessNotConnected(connectors.mail.search({ unreadOnly: true, since: since.toISOString(), limit: 50 })),
+    unlessNotConnected(connectors.drive.search({ modifiedSince: since.toISOString(), limit: 10 })),
   ]);
-  const unread = mail.filter((message) => message.unread);
+  const unread = mail?.filter((message) => message.unread);
   const day = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(at);
-  const shownMail = unread.slice(0, DIGEST_MAIL_SHOWN).map(mailLine);
-  if (unread.length > DIGEST_MAIL_SHOWN) shownMail.push(`and ${unread.length - DIGEST_MAIL_SHOWN} more`);
+  const shownMail = unread?.slice(0, DIGEST_MAIL_SHOWN).map(mailLine) ?? [];
+  if (unread && unread.length > DIGEST_MAIL_SHOWN) shownMail.push(`and ${unread.length - DIGEST_MAIL_SHOWN} more`);
+  const calendarLine = !events
+    ? "• Calendar: not connected."
+    : events.length === 0
+      ? "• Nothing on your calendar today."
+      : `• Calendar today (${events.length}): ${events.map((event) => eventLine(event, timeZone)).join("; ")}`;
+  const unreadLine = !unread
+    ? "• Mail: not connected."
+    : unread.length === 0
+      ? "• No unread mail."
+      : `• Unread mail (${unread.length}): ${shownMail.join("; ")}`;
+  const driveLine = !files
+    ? "• Drive: not connected."
+    : files.length === 0
+      ? "• Nothing changed in Drive since yesterday."
+      : `• Drive, changed since yesterday (${files.length}): ${files.map((file) => file.name).join("; ")}`;
   return [
     `Good morning. Your digest for ${day}:`,
-    events.length === 0
-      ? "• Nothing on your calendar today."
-      : `• Calendar today (${events.length}): ${events.map((event) => eventLine(event, timeZone)).join("; ")}`,
-    unread.length === 0 ? "• No unread mail." : `• Unread mail (${unread.length}): ${shownMail.join("; ")}`,
-    files.length === 0
-      ? "• Nothing changed in Drive since yesterday."
-      : `• Drive, changed since yesterday (${files.length}): ${files.map((file) => file.name).join("; ")}`,
+    calendarLine,
+    unreadLine,
+    driveLine,
+    ...(!events || !unread || !files ? ["Connect Google for the Assistant to see them here (README, Assistant section)."] : []),
   ].join("\n");
 }
 
