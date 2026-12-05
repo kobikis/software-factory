@@ -4,6 +4,8 @@ You describe a change you want in one of your GitHub repos. A team of AI agents 
 
 It runs on your own Mac. You watch and steer it from a web page, from Slack, or from Telegram. It also has a personal **Assistant** that can read your mail, calendar and files and answer questions. The Assistant only reads; anything it wants to send waits for your approval.
 
+![The factory's web page: the Orders list with one merged Order, and what the factory and the Assistant have cost today, this month and in all](docs/images/orders.png)
+
 > **New here?** Read "How it works", then try "Quick start, part 1". It uses pretend agents, so it costs nothing and touches nothing.
 
 ### Built on Matt Pocock's work
