@@ -106,6 +106,7 @@ import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tic
 import { createVerifying } from "./verifying.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
 import { errorText } from "./text.ts";
+import { createUnknownSenders, type UnknownSender, type UnknownSenderReport } from "./unknown-senders.ts";
 
 export type Unsubscribe = () => void;
 
@@ -277,6 +278,13 @@ export interface Foreman {
     options?: { readonly onlyIfChanged?: boolean },
   ): Promise<{ ok: true } | { ok: false; error: string }>;
   /**
+   * A chat Surface refused someone other than the owner (README "Slack"):
+   * opens an UnknownSender Inbox item, at most one per sender per day
+   * (`opened` says whether this one did). Only a Surface calls it, with who
+   * and where, never what they said: it is no command.
+   */
+  reportUnknownSender(sender: UnknownSender): Promise<UnknownSenderReport>;
+  /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
    */
@@ -354,6 +362,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   );
   /** What each connection's state is. Never checkpointed: the server reports it at each start. */
   const connections = createConnections(context);
+  /** Someone other than the owner tried a chat Surface: at most one Inbox item per sender per day. */
+  const unknownSenders = createUnknownSenders({
+    now: () => now(),
+    inbox: () => [...inbox.values()],
+    resolvedInbox: () => resolvedInbox,
+    openInboxItem: (fields) => openInboxItem(fields),
+    closeInboxItem: (item, fields) => closeInboxItem(item, fields),
+  });
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
   const pauses = createPauses({
     ...context,
@@ -1850,6 +1866,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
+    UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
     FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
@@ -2071,6 +2088,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     setConnectionState(report, reason, options) {
       return serially(() => connections.set(report, reason, options));
+    },
+    reportUnknownSender(sender) {
+      return serially(() => unknownSenders.report(sender));
     },
     assistantConnectors() {
       return assistantConnectors.current();

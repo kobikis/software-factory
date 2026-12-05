@@ -69,7 +69,14 @@ export interface FakeSlack {
  * The real Slack Surface and Bolt App, with Socket Mode replaced by direct
  * delivery and the Web API replaced by an in-memory recorder.
  */
-export function createFakeSlack(options: { foreman: Foreman; factoryChannel: string; messageStore?: StateStore }): FakeSlack {
+export function createFakeSlack(options: {
+  foreman: Foreman;
+  factoryChannel: string;
+  messageStore?: StateStore;
+  uiUrl?: string;
+  /** The owner's Slack user id, or a function reading it live; undefined when no owner is set (Slack then refuses requests and changes). */
+  ownerUserId: string | undefined | (() => string | undefined);
+}): FakeSlack {
   const botUserId = "UFACTORY";
   const receiver = new DirectReceiver();
   const app = new App({
@@ -81,7 +88,8 @@ export function createFakeSlack(options: { foreman: Foreman; factoryChannel: str
     logLevel: LogLevel.ERROR,
   });
   const slack = new InMemorySlackApi();
-  const surface = createSlackSurface({ ...options, slack });
+  const { ownerUserId, ...rest } = options;
+  const surface = createSlackSurface({ ...rest, slack, owner: typeof ownerUserId === "function" ? ownerUserId : () => ownerUserId });
   attachSlackSurface(app, surface);
   return {
     botUserId,

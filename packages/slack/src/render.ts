@@ -4,6 +4,7 @@ import {
   type AssistantTaskView,
   choiceText,
   createRepoText,
+  unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
@@ -89,6 +90,23 @@ export function renderAbandonRefusal(error: string): string {
 }
 
 export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
+
+/**
+ * What the Slack Surface says to someone other than the owner, by what they
+ * tried: neutral, naming no one and showing nothing of the owner's.
+ */
+export const OWNER_ONLY_REPLIES = {
+  assistant: "Only this factory's owner can ask the Assistant.",
+  change: "Only this factory's owner can change the factory from Slack.",
+  read: "Only this factory's owner can ask that here. The factory channel shows it to anyone in it.",
+} as const;
+
+/** Why Slack refuses everything that would change something while no owner is set, and where to set one. */
+export function renderNoOwner(uiUrl?: string): string {
+  const hint =
+    "Slack can't ask the Assistant or change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card under Settings → Connections, or SLACK_OWNER_USER_ID in the env file.";
+  return uiUrl === undefined ? hint : `${hint}\n<${uiUrl.replace(/\/$/, "")}/settings/connections|Open Connections>`;
+}
 
 export function renderAssistantRefusal(error: string): string {
   return `Couldn't ask the Assistant: ${escapeMrkdwn(error)}\nMention me with \`ask\` and what you want to know.`;
@@ -231,6 +249,7 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderSuggestion":
     case "CreateRepo":
     case "DeliveryRefused":
+    case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -321,6 +340,8 @@ function inboxDetail(item: InboxItem): string {
     }
     case "CreateRepo":
       return mrkdwnOf(createRepoText(item.targetRepo));
+    case "UnknownSender":
+      return mrkdwnOf(unknownSenderText(item));
     case "DeliveryRefused":
       return truncate(
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,

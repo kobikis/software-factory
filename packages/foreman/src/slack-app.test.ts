@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SLACK_APP_MANIFEST, slackAppIdFromToken, slackAppInstallUrl, slackAppSettingsUrl, slackManifestJson, slackNewAppUrl } from "./slack-app.ts";
+import { isSlackUserId, SLACK_APP_MANIFEST, slackAppIdFromToken, slackAppInstallUrl, slackAppSettingsUrl, slackManifestJson, slackNewAppUrl } from "./slack-app.ts";
 
 describe("the factory's Slack app", () => {
   it("asks for the scopes the Surface needs, including the channel list's", () => {
@@ -29,5 +29,12 @@ describe("the factory's Slack app", () => {
     expect(slackAppSettingsUrl("A0123ABCD")).toBe("https://api.slack.com/apps/A0123ABCD");
     expect(slackAppInstallUrl("A0123ABCD")).toBe("https://api.slack.com/apps/A0123ABCD/install-on-team");
     expect(slackAppInstallUrl(undefined)).toBe("https://api.slack.com/apps");
+  });
+
+  it("knows a Slack member id when it sees one, as Slack's Copy member ID gives it", () => {
+    for (const id of ["U0123ABCD", "W012A3CDE", "UOWNER"]) expect(isSlackUserId(id)).toBe(true);
+    for (const id of ["", "u0123abcd", "C0123ABCD", "B0123", "U0123 ABCD", "<@U0123ABCD>", "U", 42, undefined, `U${"A".repeat(40)}`]) {
+      expect(isSlackUserId(id)).toBe(false);
+    }
   });
 });

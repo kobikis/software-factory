@@ -36,7 +36,9 @@ import {
   renderAbandonRefusal,
   renderAnswerRefusal,
   renderMessage,
+  renderNoOwner,
   renderOrderStarted,
+  OWNER_ONLY_REPLIES,
   renderRefusal,
   renderStatus,
   unescapeMrkdwn,
@@ -56,10 +58,19 @@ export interface SlackSurfaceOptions {
   readonly messageStore?: StateStore;
   /** The factory UI's address, e.g. `http://localhost:3000`, for links such as the Settings page. */
   readonly uiUrl?: string;
+  /**
+   * The owner's Slack user id (`SLACK_OWNER_USER_ID`, or the Slack card's),
+   * read at every message so a change takes effect at once. Only the owner
+   * asks the Assistant or changes the factory; with none set, Slack refuses
+   * both (README "Slack").
+   */
+  readonly owner: () => string | undefined;
 }
 
 /** An `app_mention` event, as much of it as the Surface reads. */
 export interface MentionEvent {
+  /** Who mentioned the bot; Slack always says, but nothing is let through without it. */
+  readonly user?: string | undefined;
   readonly text: string;
   readonly channel: string;
   readonly ts: string;
@@ -70,6 +81,7 @@ export interface MentionEvent {
 export interface MessageEvent {
   readonly subtype?: string | undefined;
   readonly bot_id?: string | undefined;
+  readonly user?: string | undefined;
   readonly text?: string | undefined;
   readonly channel: string;
   readonly channel_type?: string | undefined;
@@ -86,10 +98,14 @@ export interface ButtonClick {
   /** Where the clicked message is. */
   readonly channel?: string | undefined;
   readonly threadTs?: string | undefined;
+  /** Who clicked. */
+  readonly userId?: string | undefined;
 }
 
 /** The owner submitted the reject modal. */
 export interface RejectSubmission {
+  /** Who submitted it. */
+  readonly userId?: string | undefined;
   /** The modal's `private_metadata`, as the Surface set it. */
   readonly privateMetadata: string;
   readonly comment: string;
@@ -99,6 +115,8 @@ export interface RejectSubmission {
 
 /** The owner submitted the answer modal for a Question. */
 export interface AnswerSubmission {
+  /** Who submitted it. */
+  readonly userId?: string | undefined;
   /** The modal's `private_metadata`, as the Surface set it. */
   readonly privateMetadata: string;
   readonly answer: string;
@@ -106,6 +124,8 @@ export interface AnswerSubmission {
 
 /** The owner submitted the rewrite modal for an Order suggestion. */
 export interface RewriteSubmission {
+  /** Who submitted it. */
+  readonly userId?: string | undefined;
   /** The modal's `private_metadata`, as the Surface set it. */
   readonly privateMetadata: string;
   readonly request: string;
@@ -114,7 +134,11 @@ export interface RewriteSubmission {
 
 /**
  * The Slack Surface: translates Slack events into Foreman commands and
- * Foreman events into Slack messages. It holds no rules of its own (ADR-0005).
+ * Foreman events into Slack messages. It holds no rules of its own
+ * (ADR-0005), but one: it takes requests from the owner only. Anyone else
+ * asking the Assistant or changing the factory gets a neutral reply, nothing
+ * runs, and the Foreman tells the owner (an UnknownSender Inbox item). Read-only
+ * `status` and `settings` answer anyone in the factory channel.
  */
 export interface SlackSurface {
   onAppMention(event: MentionEvent): Promise<void>;
@@ -140,7 +164,16 @@ const SETTINGS = /^\s*settings\??\s*$/i;
 /** A mention that starts with `ask` is an Assistant Task. */
 const ASK = /^\s*ask\b\s*/i;
 
-export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl }: SlackSurfaceOptions): SlackSurface {
+/** What someone tried: asking the Assistant, changing the factory, or a read-only question. */
+type Attempt = keyof typeof OWNER_ONLY_REPLIES;
+
+/** Where a refusal goes: a channel, threaded when there's a thread. */
+interface ReplyPlace {
+  readonly channel?: string | undefined;
+  readonly threadTs?: string | undefined;
+}
+
+export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl, owner }: SlackSurfaceOptions): SlackSurface {
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   const loaded = loadInboxMessages();
@@ -304,6 +337,39 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     await slack.postMessage({ ...order.slackThread, text: renderMessage(message) });
   }
 
+  /**
+   * True for the owner. Anyone else is refused with a neutral reply, and the
+   * Foreman is told who (never what they said); with no owner set, everyone
+   * is refused with a hint to set one, and nobody is reported.
+   */
+  async function fromOwner(userId: string | undefined, attempt: Attempt, where: ReplyPlace): Promise<boolean> {
+    const ownerId = owner()?.trim();
+    if (ownerId && userId === ownerId) return true;
+    if (where.channel !== undefined) {
+      await slack.postMessage({
+        channel: where.channel,
+        ...(where.threadTs !== undefined && { threadTs: where.threadTs }),
+        text: ownerId ? OWNER_ONLY_REPLIES[attempt] : renderNoOwner(uiUrl),
+      });
+    }
+    if (ownerId && userId !== undefined) {
+      const reported = await foreman.reportUnknownSender({ channel: "slack", senderId: userId, senderLabel: `Slack user ${userId}` });
+      if (!reported.ok) console.error(`Slack Surface could not tell the owner about a refused sender: ${reported.error}`);
+    }
+    return false;
+  }
+
+  /** Read-only questions answer anyone in the factory channel, and only the owner elsewhere. */
+  async function mayRead(userId: string | undefined, where: ReplyPlace & { readonly channel: string }): Promise<boolean> {
+    return where.channel === factoryChannel || fromOwner(userId, "read", where);
+  }
+
+  /** Asks the Assistant, answering in `thread`. */
+  async function ask(text: string, thread: { readonly channel: string; readonly threadTs: string }): Promise<void> {
+    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "slack", slackThread: thread });
+    if (!result.ok) await slack.postMessage({ ...thread, text: renderAssistantRefusal(result.error) });
+  }
+
   function orderInThread(channel: string, threadTs: string | undefined): OrderView | undefined {
     if (threadTs === undefined) return undefined;
     return foreman
@@ -325,24 +391,23 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     async onAppMention(event) {
       const threadTs = event.thread_ts ?? event.ts;
       const text = unescapeMrkdwn(event.text.replace(MENTION, " "));
+      const where = { channel: event.channel, threadTs };
       if (STATUS.test(text)) {
-        await slack.postMessage({ channel: event.channel, threadTs, text: renderStatus(foreman.status()) });
+        if (await mayRead(event.user, where)) await slack.postMessage({ ...where, text: renderStatus(foreman.status()) });
         return;
       }
       if (ASK.test(text)) {
-        const result = await foreman.execute({
-          type: "StartAssistantTask",
-          text: text.replace(ASK, "").trim(),
-          from: "slack",
-          slackThread: { channel: event.channel, threadTs },
-        });
-        if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderAssistantRefusal(result.error) });
+        if (await fromOwner(event.user, "assistant", where)) await ask(text.replace(ASK, "").trim(), where);
         return;
       }
       if (SETTINGS.test(text)) {
-        await slack.postMessage({ channel: event.channel, threadTs, text: renderSettings(foreman.settings(), uiUrl, foreman.connections()) });
+        if (await mayRead(event.user, where)) {
+          await slack.postMessage({ ...where, text: renderSettings(foreman.settings(), uiUrl, foreman.connections()) });
+        }
         return;
       }
+      // Everything else changes the factory.
+      if (!(await fromOwner(event.user, "change", where))) return;
       const cap = CAP.exec(text);
       if (cap) {
         const order = orderInThread(event.channel, event.thread_ts);
@@ -378,10 +443,17 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     async onMessage(event, botUserId) {
       if (event.subtype !== undefined || event.bot_id !== undefined || event.text === undefined) return;
       if (botUserId !== undefined && event.text.includes(`<@${botUserId}>`)) return;
+      const direct = event.channel_type === "im";
       if (!STATUS.test(event.text)) {
         // Anything else the owner says in an Order's thread answers its grilling.
         const order = orderInThread(event.channel, event.thread_ts);
-        if (!order || event.thread_ts === undefined) return;
+        if (!order || event.thread_ts === undefined) {
+          // A DM is an Assistant request, with or without `ask`; anything else said in a channel isn't for the factory.
+          if (!direct || !(await fromOwner(event.user, "assistant", { channel: event.channel }))) return;
+          await ask(unescapeMrkdwn(event.text).replace(ASK, "").trim(), { channel: event.channel, threadTs: event.thread_ts ?? event.ts });
+          return;
+        }
+        if (!(await fromOwner(event.user, "change", { channel: event.channel, threadTs: event.thread_ts }))) return;
         const result = await foreman.execute({
           type: "Answer",
           orderId: order.id,
@@ -398,7 +470,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       // Thread the answer on the question, except in a DM where a plain reply reads better.
-      const threadTs = event.thread_ts ?? (event.channel_type === "im" ? undefined : event.ts);
+      const threadTs = event.thread_ts ?? (direct ? undefined : event.ts);
+      if (!(await mayRead(event.user, { channel: event.channel, threadTs }))) return;
       await slack.postMessage({
         channel: event.channel,
         ...(threadTs !== undefined && { threadTs }),
@@ -406,6 +479,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       });
     },
     async onButtonClick(click) {
+      // Every button decides an item, or opens a modal showing what one holds.
+      if (!(await fromOwner(click.userId, "change", click))) return;
       if (click.actionId === APPROVE_ACTION) {
         await decide("approve", click.value, click);
         return;
@@ -443,7 +518,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         await slack.openModal({ triggerId: click.triggerId, view: rewriteModal(context, item.suggestion) });
       }
     },
-    async onRejectSubmitted({ privateMetadata, comment, backTo }) {
+    async onRejectSubmitted({ privateMetadata, comment, backTo, userId }) {
       let context: RejectContext;
       try {
         context = JSON.parse(privateMetadata) as RejectContext;
@@ -451,9 +526,10 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         console.error("Slack Surface got a reject modal it didn't open");
         return;
       }
+      if (!(await fromOwner(userId, "change", context))) return;
       await decide("reject", context.itemId, context, comment, backTo);
     },
-    async onAnswerSubmitted({ privateMetadata, answer }) {
+    async onAnswerSubmitted({ privateMetadata, answer, userId }) {
       let context: AnswerContext;
       try {
         context = JSON.parse(privateMetadata) as AnswerContext;
@@ -461,6 +537,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         console.error("Slack Surface got an answer modal it didn't open");
         return;
       }
+      if (!(await fromOwner(userId, "change", context))) return;
       const result = await foreman.execute({ type: "AnswerQuestion", itemId: context.itemId, text: answer, from: "slack" });
       if (result.ok || context.channel === undefined) return;
       await slack.postMessage({
@@ -469,7 +546,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         text: renderAnswerRefusal(result.error),
       });
     },
-    async onRewriteSubmitted({ privateMetadata, request, targetRepo }) {
+    async onRewriteSubmitted({ privateMetadata, request, targetRepo, userId }) {
       let context: RejectContext;
       try {
         context = JSON.parse(privateMetadata) as RejectContext;
@@ -477,6 +554,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         console.error("Slack Surface got a rewrite modal it didn't open");
         return;
       }
+      if (!(await fromOwner(userId, "change", context))) return;
       await decide("approve", context.itemId, context, undefined, undefined, { request, targetRepo });
     },
     stop: unsubscribe,

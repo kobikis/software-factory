@@ -114,6 +114,11 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["factory/order-1", "2 tries", "It is checked out.", "tries again at"],
     controls: ["Try now", "Stop…"],
   },
+  UnknownSender: {
+    item: { id: "i19", openedAt: base.openedAt, kind: "UnknownSender", title: "Slack user UCOLLEAGUE tried to use the factory from Slack", channel: "slack", senderId: "UCOLLEAGUE", senderLabel: "Slack user UCOLLEAGUE" },
+    shows: ["Slack user UCOLLEAGUE ( UCOLLEAGUE ) tried to ask the Assistant or change the factory from Slack", "nothing ran", "at most once a day"],
+    controls: ["Got it", "Dismiss…"],
+  },
 };
 
 /** The page's text, without tags, as a reader sees it. */

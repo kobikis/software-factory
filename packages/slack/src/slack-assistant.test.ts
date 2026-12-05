@@ -14,7 +14,7 @@ function setup() {
       return foreman.execute(command);
     },
   };
-  const slack = createFakeSlack({ foreman: recording, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman: recording, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   return { foreman: recording, commands, slack, ports };
 }
 

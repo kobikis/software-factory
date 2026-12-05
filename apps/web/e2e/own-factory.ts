@@ -58,6 +58,7 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
       SLACK_BOT_TOKEN: "",
       SLACK_APP_TOKEN: "",
       SLACK_FACTORY_CHANNEL: "",
+      SLACK_OWNER_USER_ID: "",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
       ...(typeof env === "function" ? env(url) : env),
     },

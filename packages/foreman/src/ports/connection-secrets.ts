@@ -8,6 +8,8 @@ export const CONNECTION_SECRET_NAMES = [
   "slack-bot",
   "slack-app",
   "slack-channel",
+  // Not secret, but kept beside Slack's tokens: the owner's Slack user id, the only person Slack takes requests from.
+  "slack-owner-user-id",
   "google-assistant-client-id",
   "google-assistant-client-secret",
   "google-assistant-refresh",

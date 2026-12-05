@@ -69,6 +69,16 @@ describe("connecting Slack from the Connections page", () => {
     expect(slackState()).toMatchObject({ state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory-private" } });
   });
 
+  it("keeps the owner on the card through connecting and disconnecting", async () => {
+    const { connector, slackState } = await setUp({ ownerDetails: () => ({ owner: "U0OWNER" }) });
+
+    await connector.connect({ botToken: bot, appToken: app, channel: "CFACTORY" });
+    expect(slackState()).toMatchObject({ state: "connected", details: { workspace: "Acme", channel: "#factory", owner: "U0OWNER" } });
+
+    await connector.disconnect();
+    expect(slackState()).toMatchObject({ state: "not-connected", details: { owner: "U0OWNER" } });
+  });
+
   it("stops the Surface and deletes the stored values on Disconnect", async () => {
     const { connector, secrets, surfaces, slackState, envValues } = await setUp();
     await connector.connect({ botToken: bot, appToken: app, channel: "CFACTORY" });
