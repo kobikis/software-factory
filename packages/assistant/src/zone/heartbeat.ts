@@ -77,7 +77,8 @@ async function urgentNews(
   const [soon = [], mail = [], notifications = []] = await Promise.all([
     unlessNotConnected(connectors.calendar.events({ from: at.toISOString(), to: new Date(at.getTime() + MEETING_SOON_MS).toISOString() })),
     unlessNotConnected(connectors.mail.search({ unreadOnly: true, since: new Date(at.getTime() - DAY).toISOString() })),
-    githubNotifications === undefined ? undefined : unlessNotConnected(githubNotifications.unread()),
+    // Notifications that can't be read never cost the owner the rest of the urgent check; the digest says why.
+    githubNotifications === undefined ? undefined : githubNotifications.unread().catch(() => undefined),
   ]);
   return [
     ...soon
@@ -103,8 +104,8 @@ async function urgentNews(
 
 /**
  * The digest's GitHub lines: the review requests and mentions waiting on the
- * owner, or why it can't say. None while GitHub for the Assistant isn't
- * connected at all.
+ * owner, or why it can't say (never failing the digest). None while GitHub
+ * for the Assistant isn't connected at all.
  */
 async function githubLines(githubNotifications: GitHubNotificationsConnector | undefined): Promise<string[]> {
   if (githubNotifications === undefined) return [];
@@ -118,7 +119,7 @@ async function githubLines(githubNotifications: GitHubNotificationsConnector | u
     if (error instanceof NotConnectedError) {
       return ["• GitHub notifications: not connected. Add a notifications token on the GitHub card (Settings → Connections) to see review requests and mentions here."];
     }
-    throw error;
+    return [`• GitHub notifications couldn't be read: ${error instanceof Error ? error.message : String(error)}`];
   }
   const line = (what: string, found: readonly GitHubNotification[]) =>
     found.length === 0 ? [] : [`• GitHub ${what} (${found.length}): ${found.map(notificationPlace).join("; ")}`];

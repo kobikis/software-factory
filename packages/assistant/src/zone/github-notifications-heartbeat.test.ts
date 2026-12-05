@@ -154,6 +154,26 @@ describe("the heartbeat, with GitHub notifications", () => {
     ]);
   });
 
+  it("still beats when notifications can't be read, saying why in the digest rather than failing the heartbeat", async () => {
+    const why = "The Assistant's notifications token isn't a classic token with only the notifications scope, so the Assistant gateway won't use it.";
+    const { heartbeat } = setup({
+      unread: async () => {
+        throw new Error(why);
+      },
+    });
+
+    const beat = await heartbeat(EIGHT_AM, false);
+    const digest = await heartbeat("2026-12-05T06:15:00.000Z", true);
+
+    expect(beat).toEqual({ type: "HeartbeatReported", heartbeatId: "h1", urgent: [] });
+    expect(digest).toMatchObject({ type: "HeartbeatReported", urgent: [] });
+    expect((digest as { digest: string }).digest.split("\n")).toEqual([
+      "Good morning. Your digest for Saturday 5 December:",
+      ...GOOGLE_NOT_CONNECTED,
+      `• GitHub notifications couldn't be read: ${why}`,
+    ]);
+  });
+
   it("leaves GitHub out of the digest while GitHub for the Assistant isn't connected at all", async () => {
     const { heartbeat } = setup(undefined);
 
