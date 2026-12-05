@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { sendCommand } from "../send-command";
 
@@ -60,7 +61,7 @@ export function AssistantActivity({ taskId }: { readonly taskId?: string | undef
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Label className="flex-row items-center gap-2 font-normal">
             Tool
             <select
               value={tool}
@@ -74,7 +75,7 @@ export function AssistantActivity({ taskId }: { readonly taskId?: string | undef
                 </option>
               ))}
             </select>
-          </label>
+          </Label>
           <Button variant="outline" size="sm" className="h-8" onClick={reload}>
             <RefreshCw aria-hidden className="size-3.5" />
             Refresh

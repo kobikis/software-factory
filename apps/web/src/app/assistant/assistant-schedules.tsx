@@ -188,10 +188,10 @@ function NewScheduleForm() {
           <legend className="mb-1.5 text-xs font-medium text-muted-foreground">Days</legend>
           <div className="flex flex-wrap gap-x-3 gap-y-1">
             {WEEKDAYS.map((day) => (
-              <label key={day} className="flex items-center gap-1 text-xs">
+              <Label key={day} className="flex-row items-center gap-1 font-normal text-foreground">
                 <input type="checkbox" checked={draft.days.includes(day)} onChange={(e) => toggleDay(day, e.target.checked)} />
                 {DAY_LABELS[day]}
-              </label>
+              </Label>
             ))}
           </div>
         </fieldset>
