@@ -26,6 +26,8 @@ export interface TelegramConnectorOptions {
   readonly log?: ((line: string) => void) | undefined;
   /** How long one long poll waits, in seconds. */
   readonly pollSeconds?: number;
+  /** Waits between failed polls; tests pass their own. */
+  readonly pollWait?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
 export type TelegramCheckAnswer = { readonly ok: true; readonly bot: string; readonly name: string } | { readonly ok: false; readonly tokenProblem: string };
@@ -124,6 +126,13 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
       pair: redeem,
       log,
       ...(options.pollSeconds !== undefined && { pollSeconds: options.pollSeconds }),
+      ...(options.pollWait !== undefined && { pollWait: options.pollWait }),
+      onConflict: (problem) => {
+        void inTurn(async () => {
+          if (startedOn !== generation) return;
+          await report("changed", problem === undefined || options.fromEnv() ? runningState() : "needs-attention", problem);
+        });
+      },
       onRefused: (problem) => {
         void inTurn(async () => {
           if (startedOn !== generation) return;

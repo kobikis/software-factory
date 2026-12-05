@@ -77,6 +77,8 @@ export class FakeTelegram implements TelegramBotApi {
   /** Presses not answered yet. */
   readonly #presses = new Set<string>();
   #waiters: Waiter[] = [];
+  /** Polls that will be refused as if another program polled this bot. */
+  #conflicts = 0;
   #nextUpdate = 5000;
   #nextMessage = 100;
   #nextPress = 1;
@@ -149,6 +151,11 @@ export class FakeTelegram implements TelegramBotApi {
     return update_id;
   }
 
+  /** The next `count` polls are refused (409) as if another program polled this bot with the same token. */
+  conflict(count: number): void {
+    this.#conflicts += count;
+  }
+
   async call<T>(
     token: string,
     method: TelegramMethod,
@@ -173,6 +180,10 @@ export class FakeTelegram implements TelegramBotApi {
   }
 
   async #getUpdates(params: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined): Promise<TelegramResult<TelegramUpdate[]>> {
+    if (this.#conflicts > 0) {
+      this.#conflicts -= 1;
+      return { ok: false, error_code: 409, description: "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running" };
+    }
     if (this.#polls > 0) {
       return { ok: false, error_code: 409, description: "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running" };
     }

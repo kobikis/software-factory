@@ -1,6 +1,7 @@
 import { createForeman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { FAKE_TELEGRAM_TOKENS, FakeTelegram } from "@software-factory/telegram/fakes";
+import { TELEGRAM_TOKEN_IN_USE } from "@software-factory/telegram";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTelegramConnector, TELEGRAM_SET_IN_ENV, type TelegramConnector, type TelegramConnectorOptions } from "./telegram-connector";
 
@@ -105,6 +106,17 @@ describe("connecting Telegram from the Connections page", () => {
 
     expect(telegram.polling()).toBeLessThanOrEqual(1);
     expect(lines.filter((line) => line.includes("409"))).toEqual([]);
+  });
+
+  it("says on the card when another program keeps polling with the bot's token, and clears it once the factory's poll works again", async () => {
+    const { connector, telegram, card } = await setUp({ pollWait: async () => undefined });
+    await connector.connect(TOKEN);
+
+    telegram.conflict(3);
+
+    await vi.waitFor(() => expect(card()).toMatchObject({ state: "needs-attention", problem: TELEGRAM_TOKEN_IN_USE }));
+    await vi.waitFor(() => expect(card().state).toBe("connected"));
+    expect(card().problem).toBeUndefined();
   });
 
   it("changes nothing while the env file sets Telegram", async () => {
