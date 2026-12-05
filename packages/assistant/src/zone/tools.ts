@@ -1,6 +1,6 @@
 import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
-import type { Connectors } from "./connectors.ts";
+import { NotConnectedError, type Connectors } from "./connectors.ts";
 import { recall, type AssistantMemory } from "./memory.ts";
 import type { WebPage } from "./web-fetch.ts";
 
@@ -35,11 +35,16 @@ function json(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
-/** Runs a lookup; a failure comes back to the model as an error result rather than ending the Task. */
+/**
+ * Runs a lookup; a failure comes back to the model as an error result rather
+ * than ending the Task. A connector that isn't connected says so plainly, so
+ * the model can tell the owner instead of reading it as "no results".
+ */
 async function lookup(run: () => Promise<unknown>) {
   try {
     return json(await run());
   } catch (error) {
+    if (error instanceof NotConnectedError) return { content: [{ type: "text" as const, text: error.message }] };
     return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
   }
 }

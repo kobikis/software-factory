@@ -3,6 +3,7 @@ import type {
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
+  AssistantConnectorState,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -77,7 +78,10 @@ interface Running {
   readonly child: ChildProcess;
   readonly ready: Promise<{ pid: number; cwd: string }>;
   info?: { pid: number; cwd: string };
+  connectors?: AssistantConnectorState;
 }
+
+const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected"];
 
 /**
  * The Assistant as the factory reaches it: a child process in its own trust
@@ -118,6 +122,11 @@ export class ProcessAssistant implements AssistantPort {
       this.#decisions.set(decision.actionId, resolveOutcome);
       running.child.send({ type: "DecideAction", actionId: decision.actionId, approved: decision.approved });
     });
+  }
+
+  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as its process said when it started (starting it if need be). */
+  async connectors(): Promise<AssistantConnectorState> {
+    return (await this.#ensureRunning()).connectors ?? "not-connected";
   }
 
   /** The running process's id and working folder, if it is running. */
@@ -163,6 +172,8 @@ export class ProcessAssistant implements AssistantPort {
     child.on("message", (message: FromAssistant) => {
       if (message.type === "Ready") {
         running.info = { pid: message.pid, cwd: message.cwd };
+        // Only one of the known words is taken: nothing else the process sends is kept.
+        running.connectors = CONNECTOR_STATES.find((state) => state === message.connectors) ?? "not-connected";
         markReady(running.info);
         return;
       }

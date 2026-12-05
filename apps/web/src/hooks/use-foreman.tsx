@@ -1,6 +1,6 @@
 "use client";
 
-import type { AssistantNotice, AssistantTaskView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
+import type { AssistantConnectorState, AssistantNotice, AssistantTaskView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
 import { withRecentlyResolved } from "@software-factory/foreman/client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { reconnectDelayMs, statusAfterDrop, type ConnectionStatus } from "@/lib/live-connection";
@@ -18,6 +18,8 @@ interface Snapshot {
   readonly settings: Settings;
   readonly assistantTasks: AssistantTaskView[];
   readonly assistantNotices: AssistantNotice[];
+  /** Missing until the Assistant has said. */
+  readonly assistantConnectors?: AssistantConnectorState;
 }
 
 /** The Foreman's state as the UI sees it, live. */
@@ -33,6 +35,8 @@ export interface ForemanState {
   readonly assistantTasks: readonly AssistantTaskView[];
   /** The Assistant's digests and urgent news, oldest first. */
   readonly assistantNotices: readonly AssistantNotice[];
+  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive; undefined until it has said. */
+  readonly assistantConnectors?: AssistantConnectorState;
   /** The event stream's state, which the sidebar's connection dot shows. */
   readonly status: ConnectionStatus;
 }
@@ -132,6 +136,7 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   const task = "task" in event ? event.task : event.type === "CostUpdated" ? event.assistantTask : undefined;
   if (task) change.assistantTasks = upsert(current.assistantTasks, task);
   if (event.type === "AssistantNoticePosted") change.assistantNotices = upsert(current.assistantNotices, event.notice);
+  if (event.type === "AssistantConnectorsReported") change.assistantConnectors = event.connectors;
   return change;
 }
 
