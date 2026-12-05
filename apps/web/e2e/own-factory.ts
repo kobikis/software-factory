@@ -25,6 +25,8 @@ async function freePort(): Promise<number> {
 
 export interface OwnFactory {
   readonly url: string;
+  /** The Assistant's private folder (ASSISTANT_DATA_DIR), unless `env` set another: its memory, workspace and Claude config. */
+  readonly assistantDataDir: string;
   stop(): void;
 }
 
@@ -37,6 +39,7 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
   const port = await freePort();
   const dataDir = join(mkdtempSync(join(tmpdir(), "sf-e2e-own-")), "state");
   const url = `http://127.0.0.1:${port}`;
+  const assistantDataDir = join(dataDir, "..", "assistant");
   const child: ChildProcess = spawn(process.execPath, [NEXT_BIN, "start", "-H", "127.0.0.1", "--port", String(port)], {
     cwd: WEB_DIR,
     detached: true,
@@ -47,7 +50,7 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
       FACTORY_BRAIN_PATH: "",
       FACTORY_CODING_HOURS: "off",
       FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0",
-      ASSISTANT_DATA_DIR: join(dataDir, "..", "assistant"),
+      ASSISTANT_DATA_DIR: assistantDataDir,
       ASSISTANT_RUNTIME: "canned",
       ASSISTANT_CONNECTORS: "demo",
       FACTORY_CONNECTION_SECRETS: "memory",
@@ -84,5 +87,5 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
     stop();
     throw error;
   }
-  return { url, stop };
+  return { url, stop, assistantDataDir };
 }

@@ -1,4 +1,4 @@
-import { assistantProcessEnv, assistantSettingsFromEnv } from "@software-factory/assistant";
+import { assistantProcessEnv, assistantSettingsFromEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,8 @@ import type { ClaudeTokenCheck } from "./claude-token-check";
 import type { AssistantRunning } from "./connections";
 
 const TOKEN = "sk-ant-oat01-PLANTED-assistant-token";
+/** What the Assistant's process gets from the credential gateway that holds its Claude token: the gateway's address, its key, and which kind it holds. */
+const GATEWAY_ENV = { ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100", ASSISTANT_GATEWAY_KEY: "sf-gateway-test-key", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" };
 
 async function setUp({
   env = {},
@@ -27,8 +29,8 @@ async function setUp({
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
   const secrets = new InMemoryConnectionSecrets(stored);
-  /** The env the Assistant's process would start with after each restart. */
-  const restarts: Record<string, string>[] = [];
+  /** What each restart starts: the Assistant's process with its env, and the Claude credential its gateway holds, if any. */
+  const restarts: { assistant: Record<string, string>; claude?: { kind: string; value: string } }[] = [];
   let connectionEnv: Readonly<Record<string, string | undefined>> = env;
   /** What the running Assistant's process says it runs: what it was started with, as its process reads it. */
   let running: AssistantRunning | undefined = runningAtStart === undefined ? undefined : startedWith(runningAtStart === "agent-sdk" ? { ASSISTANT_RUNTIME: "agent-sdk" } : {});
@@ -44,9 +46,11 @@ async function setUp({
     secrets,
     env: () => env,
     setConnectionEnv: (next) => void (connectionEnv = next),
+    // As ProcessAssistant does: its tokens to its credential gateway, the gateway's address and key to the Assistant.
     restartAssistant: async () => {
-      const started = assistantProcessEnv(connectionEnv, "/data");
-      restarts.push(started);
+      const gateway = gatewayConfigFromEnv(connectionEnv, "sf-gateway-test-key");
+      const started = assistantProcessEnv(connectionEnv, "/data", gateway && { holds: gateway.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" });
+      restarts.push({ assistant: started, ...(gateway?.config.claude !== undefined && { claude: { ...gateway.config.claude } }) });
       running = startedWith(started);
     },
     assistantRunning: async () => running,
@@ -77,7 +81,9 @@ describe("the Assistant's model, from the Connections page", () => {
     expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK (Sonnet 5.5 · up to $1 a Task) and its own Claude token." });
     expect(await secrets.read("assistant-runtime")).toBe("agent-sdk");
     expect(await secrets.read("assistant-claude-token")).toBe(TOKEN);
-    expect(restarts).toEqual([{ ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ASSISTANT_DATA_DIR: "/data" }]);
+    expect(restarts).toEqual([
+      { assistant: { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_DATA_DIR: "/data", ...GATEWAY_ENV }, claude: { kind: "oauth-token", value: TOKEN } },
+    ]);
     expect(card()).toMatchObject({
       state: "connected",
       details: { runtime: "agent-sdk", credentials: "claude-token", ...DEFAULTS },
@@ -92,7 +98,7 @@ describe("the Assistant's model, from the Connections page", () => {
 
     expect(switched).toEqual({ ok: true, message: "Saved. The Assistant restarted with canned answers." });
     expect(again).toEqual({ ok: true, message: "Nothing changed, so the Assistant didn't restart." });
-    expect(restarts).toEqual([{ ASSISTANT_RUNTIME: "canned", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ASSISTANT_DATA_DIR: "/data" }]);
+    expect(restarts).toEqual([{ assistant: { ASSISTANT_RUNTIME: "canned", ASSISTANT_DATA_DIR: "/data", ...GATEWAY_ENV }, claude: { kind: "oauth-token", value: TOKEN } }]);
     expect(card()).toMatchObject({ state: "connected", details: { runtime: "canned", credentials: "claude-token" } });
   });
 
@@ -141,7 +147,7 @@ describe("the Assistant's model, from the Connections page", () => {
     expect(result).toEqual({ ok: true, message: "Removed the Assistant's token. It restarted with canned answers." });
     expect(await secrets.read("assistant-claude-token")).toBeUndefined();
     expect(await secrets.read("assistant-runtime")).toBeUndefined();
-    expect(restarts).toEqual([{ ASSISTANT_DATA_DIR: "/data" }]);
+    expect(restarts).toEqual([{ assistant: { ASSISTANT_DATA_DIR: "/data" } }]);
     expect(card()).toMatchObject({ state: "not-connected", details: { runtime: "canned" } });
   });
 
@@ -231,7 +237,8 @@ describe("the Assistant's model, from the Connections page", () => {
       expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task) and its own Claude token." });
       expect(await secrets.read("assistant-model-id")).toBe("claude-opus-5-5");
       expect(await secrets.read("assistant-task-budget")).toBe("2.5");
-      expect(restarts).toEqual([{ ...restarts[0], ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" }]);
+      expect(restarts).toHaveLength(1);
+      expect(restarts[0]!.assistant).toMatchObject({ ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" });
       expect(card()).toMatchObject({ state: "connected", details: { runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5 } });
     });
 
@@ -292,7 +299,7 @@ describe("the Assistant's model, from the Connections page", () => {
       });
       expect(budget.ok).toBe(true);
       expect(await secrets.read("assistant-model-id")).toBeUndefined();
-      expect(restarts.at(-1)).toMatchObject({ ASSISTANT_MODEL: "claude-haiku-5-5", ASSISTANT_TASK_BUDGET_USD: "4" });
+      expect(restarts.at(-1)!.assistant).toMatchObject({ ASSISTANT_MODEL: "claude-haiku-5-5", ASSISTANT_TASK_BUDGET_USD: "4" });
       expect(card()).toMatchObject({
         state: "connected",
         details: { model: "claude-haiku-5-5", taskBudgetUsd: 4, settingsFromEnv: ["ASSISTANT_MODEL"] },
@@ -340,8 +347,9 @@ describe("the Assistant's token stays where it belongs", () => {
     ];
     await foreman.execute({ type: "StartOrder", request: "Checkpoint this", targetRepo: "kobikis/example-app" });
 
-    // The one place it goes: the env the Assistant's process starts with, and only as its own variable.
-    expect(restarts.at(-1)).toMatchObject({ ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
+    // The one place it goes: the credential gateway beside the Assistant, never the Assistant's own env.
+    expect(restarts.at(-1)!.claude).toEqual({ kind: "oauth-token", value: TOKEN });
+    expect(JSON.stringify(restarts.map(({ assistant }) => assistant))).not.toContain(TOKEN);
     expect(Object.entries(connectionEnv()).filter(([, value]) => value === TOKEN).map(([name]) => name)).toEqual(["ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN"]);
     expect(JSON.stringify(process.env)).toBe(processEnvBefore);
     expect(events.filter((event) => event.type === "ConnectionChanged").length).toBeGreaterThan(0);

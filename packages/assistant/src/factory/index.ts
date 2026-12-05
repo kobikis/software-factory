@@ -3,12 +3,15 @@ import { join } from "node:path";
 
 /**
  * The factory's side of the Assistant (ADR-0004): it starts the Assistant's
- * process and talks to it through the Foreman's Assistant port. The
- * Assistant's own code is in ../zone and never imports the factory.
+ * process, and beside it the credential gateway that holds its tokens, and
+ * talks to it through the Foreman's Assistant port. The Assistant's own code
+ * is in ../zone and the gateway's in ../gateway; neither imports the factory.
  */
 export { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
 export type { AssistantRunning, ProcessAssistantOptions } from "./process-assistant.ts";
-export type { AssistantRuntimeName } from "../protocol.ts";
+export { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv } from "./process-gateway.ts";
+export type { GatewayAccess, GatewayHolds } from "./process-gateway.ts";
+export type { AssistantConnectorReason, AssistantRuntimeName } from "../protocol.ts";
 export { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 export { assistantSettingsFromEnv } from "../assistant-settings.ts";
 
