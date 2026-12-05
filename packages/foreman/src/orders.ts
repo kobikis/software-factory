@@ -431,3 +431,18 @@ export function withRun(order: OrderView, runId: string, change: Partial<RunView
 export function latestAttempt(order: OrderView, ticketId: string): number {
   return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
 }
+
+/**
+ * The Implementer passes of `run`'s attempt at its Ticket, oldest first: the
+ * finished ones, and `run` itself whatever its status. What "this attempt's
+ * work" means for its changed files, its evidence map and its Diff checks.
+ */
+export function attemptPasses(order: OrderView, run: RunView): RunView[] {
+  return order.runs.filter(
+    (candidate) =>
+      candidate.ticketId === run.ticketId &&
+      candidate.reviewer !== true &&
+      (candidate.attempt ?? 1) === (run.attempt ?? 1) &&
+      (candidate.status === "Finished" || candidate.id === run.id),
+  );
+}

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkDiff, DEFAULT_DIFF_CHECK_RULES } from "@software-factory/foreman";
-import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
+import { gitChangedFiles, sandcastleSandbox } from "./sandcastle-sandbox.ts";
 
 // Real git, in a temp folder only: the Diff check must read what git itself prints.
 
@@ -91,5 +91,21 @@ describe("a pass's diff, as the real sandbox reads it", () => {
       { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: `a GitHub token, added in commit ${added}` },
     ]);
     expect(JSON.stringify(result)).not.toContain(token);
+  });
+});
+
+describe("the files a Run's commits changed, as the permission check reads them", () => {
+  it("names both sides of a rename, as the Foreman's GitRepo.changedFiles does", async () => {
+    const { dir, git, write } = await clone();
+    await write("src/cart.ts", "export const cart = 1;\n");
+    await git("add", ".");
+    await git("commit", "-q", "-m", "base");
+    await git("config", "diff.renames", "true");
+    await mkdir(join(dir, "lib"));
+    await git("mv", "src/cart.ts", "lib/cart.ts");
+    await git("commit", "-q", "-m", "move");
+    const sha = (await git("rev-parse", "HEAD")).trim();
+
+    expect([...(await gitChangedFiles(dir, [sha]))].sort()).toEqual(["lib/cart.ts", "src/cart.ts"]);
   });
 });

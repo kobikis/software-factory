@@ -1,6 +1,6 @@
 import { LENSES, lensAreaGlobs, routeLenses, type Lens, type RoutedLens } from "./lenses.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
-import type { OrderView, TicketView } from "./orders.ts";
+import { attemptPasses, type OrderView, type TicketView } from "./orders.ts";
 import type { Repo, RepoHost, Tracker } from "./ports/index.ts";
 import { DEFAULT_TICKET_RISK } from "./tickets.ts";
 import { errorText } from "./text.ts";
@@ -33,14 +33,7 @@ export function createLensRouting(deps: LensRoutingDeps) {
   /** Every file the commits of the Implementer Run's attempt changed, its finished passes' and its own. */
   async function changedPathsOf(order: OrderView, implementerRunId: string): Promise<{ readonly paths: readonly string[]; readonly problem?: string }> {
     const run = order.runs.find((candidate) => candidate.id === implementerRunId)!;
-    const passes = order.runs.filter(
-      (candidate) =>
-        candidate.ticketId === run.ticketId &&
-        candidate.reviewer !== true &&
-        (candidate.attempt ?? 1) === (run.attempt ?? 1) &&
-        (candidate.status === "Finished" || candidate.id === run.id),
-    );
-    const commits = [...new Set(passes.flatMap((pass) => pass.commits ?? []))];
+    const commits = [...new Set(attemptPasses(order, run).flatMap((pass) => pass.commits ?? []))];
     if (commits.length === 0) return { paths: [] };
     try {
       return { paths: await deps.repo.changedFiles(order.targetRepo, commits) };

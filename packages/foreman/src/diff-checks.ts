@@ -2,7 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, testsToRemove, type DiffCheckResult, type DiffCheckRules } from "./diff-check.ts";
 import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
-import type { OrderView, RunView, TicketView } from "./orders.ts";
+import { attemptPasses, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import type { RepoHost, Ticket, Tracker } from "./ports/index.ts";
 import { implementerPrompt } from "./roles.ts";
 import { errorText } from "./text.ts";
@@ -96,8 +96,7 @@ export function createDiffChecks(deps: DiffChecksDeps) {
 
   /** The Diff check results of the attempt's Implementer passes before `run`, oldest first. */
   function earlierResults(order: OrderView, run: RunView): DiffCheckResult[] {
-    const attempt = run.attempt ?? 1;
-    const passes = order.runs.filter((candidate) => candidate.ticketId === run.ticketId && candidate.reviewer !== true && (candidate.attempt ?? 1) === attempt);
+    const passes = attemptPasses(order, run);
     return passes
       .slice(0, passes.findIndex((candidate) => candidate.id === run.id))
       .flatMap((candidate) => (candidate.diffCheck === undefined ? [] : [candidate.diffCheck]));

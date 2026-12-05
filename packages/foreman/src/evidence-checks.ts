@@ -1,6 +1,6 @@
 import type { ForemanContext } from "./context.ts";
 import { acceptanceCriteria, checkEvidenceMap } from "./evidence-map.ts";
-import { withRun, type OrderView, type RunView, type TicketView } from "./orders.ts";
+import { attemptPasses, withRun, type OrderView, type TicketView } from "./orders.ts";
 import type { Repo, Ticket, Tracker } from "./ports/index.ts";
 import { implementerPrompt } from "./roles.ts";
 import { errorText } from "./text.ts";
@@ -35,17 +35,6 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
     } catch (error) {
       console.error(`Foreman could not comment the evidence map check on Ticket ${ticketId}`, error);
     }
-  }
-
-  /** The finished Implementer passes of the Run's attempt at its Ticket, the Run among them. */
-  function attemptPasses(order: OrderView, run: RunView): RunView[] {
-    return order.runs.filter(
-      (candidate) =>
-        candidate.ticketId === run.ticketId &&
-        candidate.reviewer !== true &&
-        (candidate.attempt ?? 1) === (run.attempt ?? 1) &&
-        (candidate.status === "Finished" || candidate.id === run.id),
-    );
   }
 
   /** Sends the work back to one more Implementer pass, unless the attempt ended while it was held. */

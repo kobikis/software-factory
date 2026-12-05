@@ -172,11 +172,16 @@ export function passHistoryArgs(work: { readonly branch: string; readonly baseBr
   ];
 }
 
-/** Every file the commits changed, by asking git in the host clone. */
-async function gitChangedFiles(cwd: string, commits: readonly string[]): Promise<readonly string[]> {
+/**
+ * Every file the commits changed, by asking git in the host clone. A rename
+ * counts as changing both its old and its new path (`--no-renames`, whatever
+ * the clone's git config says), as `GitRepo.changedFiles` reads it: moving a
+ * file out of a folder a Run may not edit changes that folder.
+ */
+export async function gitChangedFiles(cwd: string, commits: readonly string[]): Promise<readonly string[]> {
   const files = new Set<string>();
   for (const sha of commits) {
-    const { stdout } = await promisify(execFile)("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha], { cwd });
+    const { stdout } = await promisify(execFile)("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "--no-renames", sha], { cwd });
     for (const path of stdout.split("\n")) if (path !== "") files.add(path);
   }
   return [...files];
