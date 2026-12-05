@@ -1,0 +1,34 @@
+import { FileStateStore } from "@software-factory/foreman";
+import { join } from "node:path";
+import { createAssistantModelConnection, type AssistantModelConnection } from "./assistant-model";
+import { claudeTokenCheckFromEnv } from "./claude-token-check";
+import { setConnectionEnv } from "./connection-env";
+import { getConnectionSecrets } from "./connection-secrets";
+import { factoryDataDirFromEnv } from "./data-dir";
+import { assistantRuntime, getForeman, restartAssistant } from "./foreman";
+
+// One per server, on globalThis like the Foreman, so a pending check of a pasted token survives dev-mode reloads.
+const holder = globalThis as typeof globalThis & { __softwareFactoryAssistantModel?: AssistantModelConnection };
+
+/**
+ * The Assistant's model card's server side (README "Connections"): its
+ * values in the connection secrets, its token checked with Claude (or the
+ * fake Claude with FACTORY_FAKE_CLAUDE_CHECK=1), the last check of the token
+ * in use in `assistant-token-check.json` in FACTORY_DATA_DIR (when and
+ * whether it worked, nothing of the token), and the Assistant restarted when
+ * they change.
+ */
+export function getAssistantModelConnection(): AssistantModelConnection {
+  holder.__softwareFactoryAssistantModel ??= createAssistantModelConnection({
+    foreman: getForeman(),
+    secrets: getConnectionSecrets(),
+    env: () => process.env,
+    setConnectionEnv,
+    restartAssistant,
+    assistantRuntime,
+    checkToken: claudeTokenCheckFromEnv(process.env),
+    checks: new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), "assistant-token-check.json") }),
+    now: () => new Date(),
+  });
+  return holder.__softwareFactoryAssistantModel;
+}

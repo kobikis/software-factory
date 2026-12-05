@@ -3,6 +3,7 @@ import { watchAssistantConnectors } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createBudget } from "./budget.ts";
+import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
 import type {
   AbandonOrder,
@@ -253,6 +254,29 @@ export interface Foreman {
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
   assistantConnectors(): AssistantConnectorState | undefined;
   /**
+   * Asks the Assistant again whether it reads the owner's Gmail, Calendar and
+   * Drive (after the server restarts it with new connections), tells the
+   * Surfaces if that changed, and resolves with what is known.
+   */
+  refreshAssistantConnectors(): Promise<AssistantConnectorState | undefined>;
+  /**
+   * Each connection (Slack, Google for the Assistant, the Assistant's model)
+   * and its state, as the server last reported it with setConnectionState.
+   * Held in memory only: the server works it out again at each start.
+   */
+  connections(): readonly ConnectionView[];
+  /**
+   * Records a connection's state as the server's connectors found it, and
+   * tells the Surfaces why (ConnectionChanged). Only the server calls it:
+   * it is no command, so no Surface can set a connection's state. With
+   * `onlyIfChanged`, a report that changes nothing records nothing.
+   */
+  setConnectionState(
+    report: ConnectionReport,
+    reason: ConnectionChangeReason,
+    options?: { readonly onlyIfChanged?: boolean },
+  ): Promise<{ ok: true } | { ok: false; error: string }>;
+  /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
    */
@@ -328,6 +352,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     initial.settings,
   );
+  /** What each connection's state is. Never checkpointed: the server reports it at each start. */
+  const connections = createConnections(context);
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
   const pauses = createPauses({
     ...context,
@@ -2040,8 +2066,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantNotices() {
       return assistantHeartbeat?.notices() ?? [];
     },
+    connections() {
+      return connections.all();
+    },
+    setConnectionState(report, reason, options) {
+      return serially(() => connections.set(report, reason, options));
+    },
     assistantConnectors() {
       return assistantConnectors.current();
+    },
+    refreshAssistantConnectors() {
+      return assistantConnectors.refresh();
     },
     ready() {
       return recovered;

@@ -1,0 +1,42 @@
+"use client";
+
+import type { ConnectionView } from "@software-factory/foreman";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useForemanOrders } from "@/hooks/use-foreman";
+import { AssistantModelControls } from "./assistant-model-controls";
+import { ConnectionCard } from "./connection-card";
+import { GoogleCard } from "./google-card";
+import { SlackCard } from "./slack-card";
+
+/** The connections' cards, live from the Foreman's event stream. */
+export function Connections() {
+  const { connections } = useForemanOrders();
+  if (connections.length === 0) {
+    return (
+      <div aria-busy="true" aria-label="Loading connections" className="flex flex-col gap-4">
+        {[0, 1, 2].map((index) => (
+          <Skeleton key={index} className="h-32 rounded-xl" />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      {connections.map((connection) => (
+        <ConnectionFor key={connection.name} connection={connection} />
+      ))}
+    </div>
+  );
+}
+
+/** Each connection's own card: its controls are switched off while the env file sets it. */
+function ConnectionFor({ connection }: { connection: ConnectionView }) {
+  switch (connection.name) {
+    case "slack":
+      return <SlackCard connection={connection} />;
+    case "google-assistant":
+      return <GoogleCard connection={connection} />;
+    case "assistant-model":
+      return <ConnectionCard connection={connection} controls={<AssistantModelControls connection={connection} />} />;
+  }
+}

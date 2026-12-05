@@ -1,0 +1,142 @@
+import { ProcessAssistant } from "@software-factory/assistant";
+import { createForeman, type ConnectionView, type Foreman, type ForemanEvent } from "@software-factory/foreman";
+import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createAssistantModelConnection } from "./assistant-model";
+import type { Env } from "./connection-changes";
+import { FakeGoogle } from "./fake-google";
+import { assistantLaunchEnv, createGoogleAssistantConnection } from "./google-assistant";
+import { startFactory } from "./start-connections";
+
+const READ_SCOPES = [
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/calendar.readonly",
+  "https://www.googleapis.com/auth/drive.readonly",
+];
+
+/** What the owner saved from the Connections page before the factory restarted. */
+const SAVED = {
+  "google-assistant-client-id": "1234-abc.apps.googleusercontent.com",
+  "google-assistant-client-secret": "GOCSPX-saved-PLANTED",
+  "google-assistant-refresh": "1//saved-refresh-PLANTED",
+  "google-assistant-grant": JSON.stringify({
+    account: "owner@example.com",
+    scopes: READ_SCOPES,
+    grantedAt: "2026-12-04T09:00:00.000Z",
+  }),
+  "assistant-runtime": "agent-sdk",
+  "assistant-claude-token": "sk-ant-oat01-saved-PLANTED",
+} as const;
+
+const assistants: ProcessAssistant[] = [];
+afterEach(() => {
+  for (const assistant of assistants.splice(0)) assistant.stop();
+});
+
+/**
+ * A factory starting as the server does: the env file (nothing of the
+ * Assistant's in it), the connection secrets as the Keychain kept them, and
+ * the real Assistant process, launched from the connection env.
+ */
+async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionSecrets>[0]) {
+  const secrets = new InMemoryConnectionSecrets(saved);
+  const env: Env = { PATH: process.env.PATH ?? "" };
+  let connectionEnv: Env = env;
+  const dataDir = join(realpathSync(mkdtempSync(join(tmpdir(), "sf-start-factory-"))), "assistant");
+  const assistant = new ProcessAssistant({
+    dataDir,
+    forbiddenDirs: [],
+    env: () => assistantLaunchEnv(connectionEnv),
+  });
+  assistants.push(assistant);
+  const events: ForemanEvent[] = [];
+  const now = () => new Date("2026-12-04T10:00:00Z");
+  const context = (foreman: Foreman) => ({
+    foreman,
+    secrets,
+    env: () => env,
+    setConnectionEnv: (next: Env) => void (connectionEnv = next),
+    restartAssistant: async () => {
+      await assistant.restart();
+      await foreman.refreshAssistantConnectors();
+    },
+    now,
+  });
+
+  const foreman = await startFactory({
+    env,
+    secrets,
+    setConnectionEnv: (next) => void (connectionEnv = next),
+    foreman: () => {
+      const built = createForeman({ ...createFakePorts({ now: now() }), assistant }, { reconcileEveryMs: 0 });
+      built.subscribe((event) => events.push(event));
+      return built;
+    },
+    attachSlack: async () => ({}),
+    connectors: (built) => ({
+      google: createGoogleAssistantConnection({
+        ...context(built),
+        provider: new FakeGoogle({ now: () => now().getTime() }),
+        log: () => {},
+      }),
+      model: createAssistantModelConnection({
+        ...context(built),
+        assistantRuntime: () => assistant.runtime(),
+        checkToken: async () => ({
+          ok: true,
+          message: "Claude took the token.",
+        }),
+        checks: new InMemoryStateStore(),
+      }),
+    }),
+  });
+  const card = <N extends ConnectionView["name"]>(name: N) =>
+    foreman.connections().find((view) => view.name === name) as Extract<ConnectionView, { name: N }>;
+  return { foreman, assistant, card, events };
+}
+
+describe("a factory starting with values saved from the Connections page", () => {
+  it("starts the Assistant with the Keychain's values: it reads Google and runs Claude, and the cards say just that", async () => {
+    const { foreman, assistant, card } = await startWith(SAVED);
+
+    // The Assistant's own word: its first process already had the saved grant and runtime.
+    expect(foreman.assistantConnectors()).toBe("connected");
+    expect(await assistant.runtime()).toBe("agent-sdk");
+    expect(card("google-assistant")).toMatchObject({
+      state: "connected",
+      details: { account: "owner@example.com", scopes: READ_SCOPES },
+    });
+    expect(card("google-assistant")).not.toHaveProperty("problem");
+    expect(card("assistant-model")).toMatchObject({
+      state: "connected",
+      details: { runtime: "agent-sdk", credentials: "claude-token" },
+    });
+    expect(card("assistant-model")).not.toHaveProperty("problem");
+  });
+
+  it("records each card's state as the start, apart from any change the owner makes", async () => {
+    const { events } = await startWith(SAVED);
+
+    expect(events.flatMap((event) => (event.type === "ConnectionChanged" ? [`${event.connection.name}: ${event.reason}`] : []))).toEqual([
+      "slack: start",
+      "google-assistant: start",
+      "assistant-model: start",
+    ]);
+    expect(JSON.stringify(events)).not.toContain("PLANTED");
+  });
+
+  it("with nothing saved, starts the Assistant canned and without Google, and no card claims otherwise", async () => {
+    const { foreman, assistant, card } = await startWith({});
+
+    expect(foreman.assistantConnectors()).toBe("not-connected");
+    expect(await assistant.runtime()).toBe("canned");
+    expect(card("google-assistant")).toMatchObject({ state: "not-connected" });
+    expect(card("assistant-model")).toMatchObject({
+      state: "not-connected",
+      details: { runtime: "canned" },
+    });
+  });
+});

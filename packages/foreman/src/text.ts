@@ -50,3 +50,8 @@ export function clockTime(at: Date | string, { timeZone, seconds = false }: { re
     hourCycle: "h23",
   }).format(new Date(at));
 }
+
+/** Items as one phrase: "Gmail", "Gmail and Drive", "Gmail, Calendar and Drive". */
+export function listed(items: readonly string[]): string {
+  return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}

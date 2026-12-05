@@ -1,0 +1,70 @@
+/**
+ * The factory's Slack app: its manifest, and the links the Connections page's
+ * Slack card offers (README "Slack"). Plain values, so the browser can use them.
+ */
+
+/** The bot scopes the Slack Surface needs. `channels:read` and `groups:read` list the channels the bot is in, to pick the factory channel. */
+export const SLACK_BOT_SCOPES = [
+  "app_mentions:read",
+  "chat:write",
+  "channels:history",
+  "groups:history",
+  "im:history",
+  "channels:read",
+  "groups:read",
+] as const;
+
+/** The scopes the channel list needs; an app installed before they joined the manifest lacks them. */
+export const SLACK_CHANNEL_LIST_SCOPES = ["channels:read", "groups:read"] as const;
+
+/** The Slack app manifest: a bot on Socket Mode (no public URL), with interactivity for buttons and modals. */
+export const SLACK_APP_MANIFEST = {
+  display_information: {
+    name: "Software Factory",
+    description: "Start Orders, answer the factory and decide Inbox items from Slack.",
+  },
+  features: {
+    bot_user: { display_name: "factory", always_online: true },
+  },
+  oauth_config: {
+    scopes: { bot: [...SLACK_BOT_SCOPES] },
+  },
+  settings: {
+    event_subscriptions: { bot_events: ["app_mention", "message.channels", "message.groups", "message.im"] },
+    interactivity: { is_enabled: true },
+    org_deploy_enabled: false,
+    socket_mode_enabled: true,
+    token_rotation_enabled: false,
+  },
+} as const;
+
+/** The manifest as the JSON the owner pastes into Slack's "From an app manifest" box. */
+export function slackManifestJson(): string {
+  return JSON.stringify(SLACK_APP_MANIFEST, null, 2);
+}
+
+/** Every Slack app of the owner's. */
+export const SLACK_APPS_URL = "https://api.slack.com/apps";
+
+/** Slack's new-app page with the factory's manifest filled in. */
+export function slackNewAppUrl(): string {
+  return `${SLACK_APPS_URL}?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(SLACK_APP_MANIFEST))}`;
+}
+
+/** The app's settings page, or the list of the owner's apps when the app isn't known. */
+export function slackAppSettingsUrl(appId?: string): string {
+  return appId === undefined ? SLACK_APPS_URL : `${SLACK_APPS_URL}/${encodeURIComponent(appId)}`;
+}
+
+/** Where the owner (re)installs the app to the workspace, granting the manifest's scopes. */
+export function slackAppInstallUrl(appId?: string): string {
+  return appId === undefined ? SLACK_APPS_URL : `${SLACK_APPS_URL}/${encodeURIComponent(appId)}/install-on-team`;
+}
+
+/**
+ * The app's id, which Slack writes into every app-level token
+ * (`xapp-1-A0123ABCD-…`). Not a secret: it is in the app's settings URL.
+ */
+export function slackAppIdFromToken(appToken: string): string | undefined {
+  return /^xapp-\d+-(A[A-Z0-9]+)-/.exec(appToken)?.[1];
+}

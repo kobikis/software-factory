@@ -1,5 +1,7 @@
 import type { AssistantHeartbeatReport, AssistantReport } from "@software-factory/foreman";
 import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -41,6 +43,24 @@ describe("the Assistant's process", () => {
     expect(info.cwd).toBe(join(dataDir, "workspace"));
   });
 
+  it("reads the factory's env when its process starts, so values connected since the factory started reach it", async () => {
+    const dataDir = join(tempDir(), "assistant");
+    let env: Record<string, string> = { PATH: process.env.PATH ?? "" };
+    const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: () => env });
+    started.push(instance);
+    env = { ...env, ASSISTANT_CONNECTORS: "demo" };
+    const reports: AssistantHeartbeatReport[] = [];
+
+    await instance.heartbeat(
+      { heartbeatId: "h1", at: "2026-12-04T06:00:00.000Z", digest: true, timeZone: "Asia/Jerusalem" },
+      async (report) => void reports.push(report),
+    );
+
+    // The demo connectors, set after the factory made its launcher, have mail to report.
+    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    expect((reports[0] as { digest?: string }).digest).not.toContain("No unread mail.");
+  });
+
   it("keeps its memory in its own data folder", async () => {
     const { instance, dataDir } = assistant();
     const { reports, onReport } = collect();
@@ -72,7 +92,7 @@ describe("the Assistant's process", () => {
             "• Calendar: not connected.",
             "• Mail: not connected.",
             "• Drive: not connected.",
-            "Connect Google for the Assistant to see them here (README, Assistant section).",
+            "Connect Google for the Assistant on the Connections page (Settings → Connections) to see them here.",
           ].join("\n"),
         },
       ]),
@@ -81,6 +101,16 @@ describe("the Assistant's process", () => {
     // Private to the owner's user: other users, and sandboxes running as them, can't read it.
     expect(statSync(join(dataDir, "memory", "heartbeats.jsonl")).mode & 0o777).toBe(0o600);
     expect(statSync(join(dataDir, "memory")).mode & 0o777).toBe(0o700);
+  });
+
+  describe("says which runtime its process runs, as the process itself chose it", () => {
+    it("canned, without ASSISTANT_RUNTIME", async () => {
+      expect(await assistant().instance.runtime()).toBe("canned");
+    });
+
+    it("Claude on the Agent SDK, with ASSISTANT_RUNTIME=agent-sdk", async () => {
+      expect(await assistant({ ASSISTANT_RUNTIME: "agent-sdk" }).instance.runtime()).toBe("agent-sdk");
+    });
   });
 
   describe("says whether it reads the owner's Gmail, Calendar and Drive", () => {
@@ -102,6 +132,33 @@ describe("the Assistant's process", () => {
       const heard = JSON.stringify({ state, info: instance.processInfo() });
       for (const secret of Object.values(secrets)) expect(heard).not.toContain(secret);
     });
+
+    it("refused, once Google refuses its token while it looks something up: it says so by itself, in one word", async () => {
+      // A Google on loopback that refuses every refresh, as for a revoked grant.
+      const asked: string[] = [];
+      const google = createServer((request, response) => {
+        asked.push(`${request.method} ${request.url}`);
+        response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "invalid_grant" }));
+      });
+      await new Promise<void>((done) => google.listen(0, "127.0.0.1", done));
+      const { port } = google.address() as AddressInfo;
+      const secrets = { ASSISTANT_GOOGLE_CLIENT_ID: "client-id-y1", ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret-y2", ASSISTANT_GOOGLE_REFRESH_TOKEN: "refresh-token-y3" };
+      const { instance } = assistant({ ...secrets, ASSISTANT_GOOGLE_API_BASE: `http://127.0.0.1:${port}/google` });
+      const heard: string[] = [];
+      instance.onConnectorsChanged((state) => heard.push(state));
+
+      try {
+        expect(await instance.connectors()).toBe("connected");
+        await instance.heartbeat({ heartbeatId: "h1", at: "2026-12-04T06:00:00.000Z", digest: false, timeZone: "UTC" }, async () => {});
+
+        await vi.waitFor(() => expect(heard).toEqual(["refused"]));
+        expect(await instance.connectors()).toBe("refused");
+        expect(asked.every((request) => request === "POST /google/token")).toBe(true);
+        expect(asked.length).toBeGreaterThan(0);
+      } finally {
+        google.close();
+      }
+    });
   });
 
   it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {
@@ -117,6 +174,36 @@ describe("the Assistant's process", () => {
     const second = collect();
     await instance.startTask({ taskId: "t2", text: "again" }, second.onReport);
     expect(instance.processInfo()?.pid).toBeGreaterThan(0);
+  });
+
+  it("restarts with the env as it is now, failing the Tasks in flight as a restart does, and keeps the new process's Tasks", async () => {
+    const dataDir = join(tempDir(), "assistant");
+    let env: Record<string, string> = { PATH: process.env.PATH ?? "", ASSISTANT_CANNED_DELAY_MS: "10000" };
+    const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: () => env });
+    started.push(instance);
+    const first = collect();
+    await instance.startTask({ taskId: "t1", text: "slow" }, first.onReport);
+    const before = instance.processInfo()!.pid;
+
+    env = { PATH: process.env.PATH ?? "" };
+    await instance.restart();
+
+    const after = instance.processInfo()?.pid;
+    expect(after).toBeGreaterThan(0);
+    expect(after).not.toBe(before);
+    expect(first.reports).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant restarted with its new connections, so it stopped this Task." }]);
+    // The new process has no canned delay: it answers straight away, and the old process's exit doesn't touch its Task.
+    const second = collect();
+    await instance.startTask({ taskId: "t2", text: "again" }, second.onReport);
+    await vi.waitFor(() => expect(second.reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t2" }));
+  });
+
+  it("doesn't start a process on restart when none was running: the next Task starts it with the new env", async () => {
+    const { instance } = assistant();
+
+    await instance.restart();
+
+    expect(instance.processInfo()).toBeUndefined();
   });
 
   it("gets its own settings and credentials, and none of the factory's", () => {

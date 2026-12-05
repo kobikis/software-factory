@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import { connectionDetailRows, connectionSummary, googleTestingWarning, slackReinstallHint } from "./connection-view.ts";
+
+describe("connection views", () => {
+  it("sums a connection up in one line: its state in words, then what matters most", () => {
+    expect(connectionSummary({ name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } })).toBe(
+      "Slack: Connected as @factory in Acme, posting in #factory",
+    );
+    expect(connectionSummary({ name: "slack", state: "from-env", details: { channel: "C123" }, envVariables: ["SLACK_BOT_TOKEN"] })).toBe(
+      "Slack: Set in the env file, posting in C123",
+    );
+    expect(connectionSummary({ name: "google-assistant", state: "not-connected", details: {} })).toBe("Google for the Assistant: Not connected");
+    expect(
+      connectionSummary({ name: "google-assistant", state: "needs-attention", details: { account: "me@example.com" }, problem: "Google refused the grant." }),
+    ).toBe("Google for the Assistant: Needs attention, reading me@example.com. Google refused the grant.");
+    expect(connectionSummary({ name: "assistant-model", state: "from-env", details: { runtime: "canned" } })).toBe(
+      "The Assistant's model: Set in the env file, canned answers (no model)",
+    );
+  });
+
+  it("says when Slack's app lacks the channel-list scopes, with where to reinstall it, on the card and in the one-line summary", () => {
+    const slack = {
+      name: "slack",
+      state: "connected",
+      details: { workspace: "Acme", bot: "factory", channel: "#factory", appId: "AFAKEAPP", missingScopes: ["channels:read", "groups:read"] },
+    } as const;
+
+    expect(slackReinstallHint(slack)).toEqual({
+      text: "The Slack app lacks channels:read and groups:read, which the factory's manifest gained later. It still works; reinstall the app to add them.",
+      installUrl: "https://api.slack.com/apps/AFAKEAPP/install-on-team",
+    });
+    expect(connectionSummary(slack)).toBe(
+      "Slack: Connected as @factory in Acme, posting in #factory. The Slack app lacks channels:read and groups:read, which the factory's manifest gained later. It still works; reinstall the app to add them.",
+    );
+    expect(slackReinstallHint({ name: "slack", state: "connected", details: { channel: "#factory" } })).toBeUndefined();
+  });
+
+  it("says when a grant from a consent screen in Testing ends, and that a saved client is waiting to connect", () => {
+    expect(
+      connectionDetailRows(
+        {
+          name: "google-assistant",
+          state: "connected",
+          details: { account: "me@example.com", scopes: ["https://www.googleapis.com/auth/gmail.readonly"], testing: true, expiresAt: "2026-12-11T09:30:00.000Z" },
+        },
+        { timeZone: "UTC" },
+      ),
+    ).toEqual([
+      { label: "Account", value: "me@example.com" },
+      { label: "Permissions", value: "Read Gmail" },
+      { label: "Consent screen", value: "In Testing: Google ends this grant on 11 Dec at 09:30" },
+    ]);
+    expect(connectionDetailRows({ name: "google-assistant", state: "not-connected", details: { client: true } })).toEqual([
+      { label: "Client", value: "Your own Desktop app client is saved" },
+    ]);
+    expect(connectionSummary({ name: "google-assistant", state: "connected", details: { account: "me@example.com", expiresAt: "2026-12-11T09:30:00.000Z" } })).toBe(
+      "Google for the Assistant: Connected, reading me@example.com",
+    );
+  });
+
+  it("warns when a Testing grant ends, and only then", () => {
+    const connected = { name: "google-assistant", state: "connected", details: { account: "me@example.com", testing: true, expiresAt: "2026-12-11T09:30:00.000Z" } } as const;
+
+    expect(googleTestingWarning(connected, { timeZone: "UTC" })).toBe(
+      "Google ends this grant on 11 Dec at 09:30, because your consent screen is in Testing. Reconnect before then, or publish the app to production in Google Cloud.",
+    );
+    expect(googleTestingWarning({ ...connected, details: { account: "me@example.com" } })).toBeUndefined();
+    expect(googleTestingWarning({ ...connected, state: "needs-attention" })).toBeUndefined();
+    expect(googleTestingWarning({ name: "slack", state: "connected", details: {} })).toBeUndefined();
+  });
+
+  it("lists a connection's details as label and value rows", () => {
+    expect(
+      connectionDetailRows({
+        name: "google-assistant",
+        state: "connected",
+        details: { account: "me@example.com", scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"], testing: true },
+      }),
+    ).toEqual([
+      { label: "Account", value: "me@example.com" },
+      { label: "Permissions", value: "Read Gmail, openid" },
+      { label: "Consent screen", value: "In Testing: Google ends the grant after 7 days" },
+    ]);
+    expect(connectionDetailRows({ name: "assistant-model", state: "connected", details: { runtime: "agent-sdk" } })).toEqual([
+      { label: "Runtime", value: "Claude on the Agent SDK" },
+      { label: "Credentials", value: "None of its own: real Tasks fail" },
+    ]);
+    expect(connectionDetailRows({ name: "assistant-model", state: "not-connected", details: { runtime: "canned" } })).toEqual([
+      { label: "Runtime", value: "Canned answers (no model)" },
+      { label: "Credentials", value: "None (canned answers need none)" },
+    ]);
+    expect(
+      connectionDetailRows(
+        {
+          name: "assistant-model",
+          state: "connected",
+          details: { runtime: "canned", credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: false },
+        },
+        { timeZone: "UTC" },
+      ),
+    ).toEqual([
+      { label: "Runtime", value: "Canned answers (no model)" },
+      { label: "Credentials", value: "Its own Claude token" },
+      { label: "Token check", value: "Refused on 4 Dec at 09:30" },
+    ]);
+    expect(
+      connectionDetailRows(
+        { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } },
+        { timeZone: "UTC" },
+      ).at(-1),
+    ).toEqual({ label: "Token check", value: "Not checked yet" });
+    expect(
+      connectionDetailRows(
+        { name: "assistant-model", state: "connected", details: { credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } },
+        { timeZone: "Asia/Jerusalem" },
+      ).at(-1),
+    ).toEqual({ label: "Token check", value: "Worked on 4 Dec at 11:30" });
+    expect(connectionDetailRows({ name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" } })).toEqual([
+      { label: "Workspace", value: "The fake Slack the end-to-end tests use" },
+      { label: "Channel", value: "CFACTORY" },
+    ]);
+  });
+});

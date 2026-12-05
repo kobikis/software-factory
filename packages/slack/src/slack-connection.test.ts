@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { FAKE_SLACK_TOKENS, FakeSlackWorkspace } from "./fakes.ts";
+import { checkSlackTokens, listSlackChannels, slackChannelName, type SlackWebCalls } from "./slack-connection.ts";
+
+const { bot, app } = FAKE_SLACK_TOKENS;
+
+describe("checking Slack tokens before they are saved", () => {
+  it("says which workspace and bot the tokens belong to", async () => {
+    const check = await checkSlackTokens(new FakeSlackWorkspace(), { botToken: bot, appToken: app });
+
+    expect(check).toEqual({ ok: true, workspace: "Acme", bot: "factory", botUserId: "UFACTORY", appId: "AFAKEAPP" });
+  });
+
+  it("checks the bot token with auth.test and the app token with apps.connections.open", async () => {
+    const slack = new FakeSlackWorkspace();
+
+    await checkSlackTokens(slack, { botToken: bot, appToken: app });
+
+    expect(slack.calls.sort()).toEqual(["apps.connections.open", "auth.test"]);
+  });
+
+  it("says in plain words when Slack doesn't recognise the bot token", async () => {
+    const check = await checkSlackTokens(new FakeSlackWorkspace(), { botToken: "xoxb-typo", appToken: app });
+
+    expect(check).toEqual({
+      ok: false,
+      bot: "Slack doesn't recognise this bot token. Copy the Bot User OAuth Token from the app's OAuth & Permissions page.",
+    });
+  });
+
+  it("says in plain words when Slack doesn't recognise the app token", async () => {
+    const check = await checkSlackTokens(new FakeSlackWorkspace(), { botToken: bot, appToken: "xapp-1-AFAKEAPP-1-typo" });
+
+    expect(check).toEqual({
+      ok: false,
+      app: "Slack doesn't recognise this app token. Make one under the app's Basic Information → App-Level Tokens, with the connections:write scope.",
+    });
+  });
+
+  it("spots tokens pasted into the wrong boxes without asking Slack", async () => {
+    const slack = new FakeSlackWorkspace();
+
+    const check = await checkSlackTokens(slack, { botToken: app, appToken: bot });
+
+    expect(check).toEqual({
+      ok: false,
+      bot: "A bot token starts with xoxb-. Copy the Bot User OAuth Token from the app's OAuth & Permissions page.",
+      app: "An app token starts with xapp-. Make one under the app's Basic Information → App-Level Tokens, with the connections:write scope.",
+    });
+    expect(slack.calls).toEqual([]);
+  });
+
+  it("says when Slack can't be reached, without blaming the token", async () => {
+    const offline: SlackWebCalls = {
+      call: async () => {
+        throw new TypeError("fetch failed");
+      },
+    };
+
+    const check = await checkSlackTokens(offline, { botToken: bot, appToken: app });
+
+    expect(check).toEqual({
+      ok: false,
+      bot: "Couldn't reach Slack: the network failed. Check this machine's connection and try again.",
+      app: "Couldn't reach Slack: the network failed. Check this machine's connection and try again.",
+    });
+  });
+
+  it("never repeats a token in what it says", async () => {
+    const leaky: SlackWebCalls = { call: async (_method, token) => ({ ok: false, error: `bad ${token}` }) };
+
+    const check = await checkSlackTokens(leaky, { botToken: "xoxb-SECRET", appToken: "xapp-SECRET" });
+
+    expect(JSON.stringify(check)).not.toContain("SECRET");
+    expect(check).toMatchObject({ ok: false, bot: "Slack refused the request. Try again, or check the app's settings." });
+  });
+});
+
+describe("the channels the factory can post in", () => {
+  it("lists the public and private channels the bot is in, by name, leaving out archived ones", async () => {
+    const list = await listSlackChannels(new FakeSlackWorkspace(), bot);
+
+    expect(list).toEqual({
+      ok: true,
+      channels: [
+        { id: "CFACTORY", name: "factory", private: false },
+        { id: "GFACTORY", name: "factory-private", private: true },
+      ],
+    });
+  });
+
+  it("is empty when the bot hasn't been invited anywhere", async () => {
+    expect(await listSlackChannels(new FakeSlackWorkspace(), FAKE_SLACK_TOKENS.botInNoChannel)).toEqual({ ok: true, channels: [] });
+  });
+
+  it("says to reinstall the app when it was installed without the channel scopes", async () => {
+    const list = await listSlackChannels(new FakeSlackWorkspace(), FAKE_SLACK_TOKENS.botWithoutChannelScopes);
+
+    expect(list).toEqual({
+      ok: false,
+      missingScopes: ["channels:read", "groups:read"],
+      reason:
+        "Slack won't list the bot's channels: the app lacks channels:read and groups:read, which the factory's manifest gained later. Add them to the app's Bot Token Scopes (or update its manifest), then reinstall the app.",
+    });
+  });
+
+  it("names a channel by its id", async () => {
+    expect(await slackChannelName(new FakeSlackWorkspace(), bot, "GFACTORY")).toBe("factory-private");
+    expect(await slackChannelName(new FakeSlackWorkspace(), bot, "CNOPE")).toBeUndefined();
+  });
+});

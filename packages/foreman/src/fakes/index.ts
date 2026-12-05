@@ -65,6 +65,7 @@ import type {
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
+import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
@@ -895,6 +896,36 @@ export class InMemorySecretStore implements SecretStore {
   }
 }
 
+/**
+ * Connection secrets in memory: the end-to-end server's store, and the tests'.
+ * It checks names and values as the Keychain adapter does.
+ */
+export class InMemoryConnectionSecrets implements ConnectionSecrets {
+  readonly #values = new Map<ConnectionSecretName, string>();
+
+  constructor(initial: Partial<Record<ConnectionSecretName, string>> = {}) {
+    for (const [name, value] of Object.entries(initial)) {
+      assertConnectionSecretName(name);
+      assertConnectionSecretValue(value);
+      this.#values.set(name, value);
+    }
+  }
+
+  async read(name: ConnectionSecretName): Promise<string | undefined> {
+    assertConnectionSecretName(name);
+    return this.#values.get(name);
+  }
+  async write(name: ConnectionSecretName, value: string): Promise<void> {
+    assertConnectionSecretName(name);
+    assertConnectionSecretValue(value);
+    this.#values.set(name, value);
+  }
+  async delete(name: ConnectionSecretName): Promise<void> {
+    assertConnectionSecretName(name);
+    this.#values.delete(name);
+  }
+}
+
 function secretKey({ targetRepo, name, tier }: SecretRef): string {
   return JSON.stringify([targetRepo, tier, name]);
 }
@@ -1625,18 +1656,33 @@ export class ScriptedAssistant implements AssistantPort {
   }
 
   #sayConnectors: { resolve(state: AssistantConnectorState): void; reject(error: Error): void } | undefined;
-  readonly #connectors = new Promise<AssistantConnectorState>((resolve, reject) => (this.#sayConnectors = { resolve, reject }));
+  #connectors = new Promise<AssistantConnectorState>((resolve, reject) => (this.#sayConnectors = { resolve, reject }));
+  readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive: it says once the test reports it. */
   connectors(): Promise<AssistantConnectorState> {
     return this.#connectors;
+  }
+  onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void {
+    this.#connectorListeners.push(listener);
   }
   /** The Assistant says whether it reads the owner's Gmail, Calendar and Drive. */
   reportConnectors(state: AssistantConnectorState): void {
     this.#sayConnectors!.resolve(state);
   }
-  /** The Assistant can't say, e.g. its process didn't start. */
+  /** The Assistant can't say, e.g. its process didn't start. Asking again fails the same way. */
   failConnectors(error: Error): void {
     this.#sayConnectors!.reject(error);
+    this.#connectors = Promise.reject(error);
+    this.#connectors.catch(() => {});
+  }
+  /** The running Assistant says its connector state changed (Google refused its token, say). */
+  changeConnectors(state: AssistantConnectorState): void {
+    this.#connectors = Promise.resolve(state);
+    for (const listener of this.#connectorListeners) listener(state);
+  }
+  /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
+  restartWithConnectors(state: AssistantConnectorState): void {
+    this.#connectors = Promise.resolve(state);
   }
 
   #report(report: AssistantReport): Promise<void> {

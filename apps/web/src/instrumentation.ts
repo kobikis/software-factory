@@ -8,10 +8,32 @@ export async function register(): Promise<void> {
       console.error(`software-factory: refusing to start. ${policy.reason} Set it in the env file (README "Owner login").`);
       process.exit(1);
     }
-    // The Foreman recovers from its checkpoint first (ADR-0009), so every Surface sees the state it left off in.
-    const { getForeman } = await import("./server/foreman");
-    await getForeman().ready();
-    const { attachSlack } = await import("./server/slack");
-    await attachSlack();
+    // Connection secrets live in the Keychain on macOS; a mistyped choice would lose them at the next restart.
+    const { connectionSecretsChoice, getConnectionSecrets } = await import("./server/connection-secrets");
+    const secretsChoice = connectionSecretsChoice(process.env);
+    if ("refuse" in secretsChoice) {
+      console.error(`software-factory: refusing to start. ${secretsChoice.refuse} (README "Connections").`);
+      process.exit(1);
+    }
+    // Each connection's values come from the env file, else the Keychain, and are handed on before the Foreman
+    // starts the Assistant's process. The Foreman recovers from its checkpoint first (ADR-0009), so every Surface
+    // sees the state it left off in; then Slack attaches and each connection's card says where it stands.
+    const [{ getForeman }, { startFactory }, { setConnectionEnv }, { attachSlack, FAKE_FACTORY_CHANNEL }, google, model] = await Promise.all([
+      import("./server/foreman"),
+      import("./server/start-connections"),
+      import("./server/connection-env"),
+      import("./server/slack"),
+      import("./server/google-assistant-connection"),
+      import("./server/assistant-model-connection"),
+    ]);
+    await startFactory({
+      env: process.env,
+      secrets: getConnectionSecrets(),
+      setConnectionEnv,
+      foreman: getForeman,
+      attachSlack: (foreman, env, { describe }) => attachSlack(foreman, env, { secrets: getConnectionSecrets(), describe }),
+      connectors: () => ({ google: google.getGoogleAssistantConnection(), model: model.getAssistantModelConnection() }),
+      fakeSlackChannel: FAKE_FACTORY_CHANNEL,
+    });
   }
 }

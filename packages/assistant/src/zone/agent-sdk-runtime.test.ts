@@ -160,8 +160,15 @@ describe("the Assistant on the Agent SDK", () => {
       const prompt = (await optionsFor({ connectors: "not-connected" })).systemPrompt as string;
       expect(prompt).toContain("Not connected: Gmail, Calendar and Drive.");
       expect(prompt).toContain("Don't call gmail_search, calendar_events, drive_search or drive_read");
-      expect(prompt).toContain("see the README, Assistant section");
+      expect(prompt).toContain("on the factory's Connections page (Settings → Connections)");
       expect(prompt).not.toContain("Connected, read-only");
+    });
+
+    it("is told when Google refused its token, so it says so and where to reconnect instead of looking", async () => {
+      const prompt = (await optionsFor({ connectors: "refused" })).systemPrompt as string;
+      expect(prompt).toContain("Google refused your access to the owner's Gmail, Calendar and Drive: the grant was revoked or has expired.");
+      expect(prompt).toContain("Don't call gmail_search, calendar_events, drive_search or drive_read");
+      expect(prompt).toContain("reconnect Google for the Assistant on the factory's Connections page (Settings → Connections)");
     });
 
     it("is told when Gmail, Calendar and Drive hold made-up demo data", async () => {

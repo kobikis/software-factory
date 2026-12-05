@@ -1,5 +1,6 @@
 import type { AssistantNotice } from "./assistant-heartbeat.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
+import type { ConnectionChangeReason, ConnectionView } from "./connections.ts";
 import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
@@ -36,7 +37,22 @@ export type ForemanEvent =
   | AssistantTaskFailed
   | AssistantApprovalChanged
   | AssistantNoticePosted
+  | ConnectionChanged
   | AssistantConnectorsReported;
+
+/**
+ * A connection's state was recorded: the owner changed it, the factory
+ * started, or the service refused it (`reason`, a fixed word). `connection`
+ * is its view then, which never holds a secret.
+ */
+export interface ConnectionChanged {
+  readonly type: "ConnectionChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly reason: ConnectionChangeReason;
+  readonly connection: ConnectionView;
+  readonly order?: undefined;
+}
 
 /** The Assistant said whether it reads the owner's Gmail, Calendar and Drive. */
 export interface AssistantConnectorsReported {

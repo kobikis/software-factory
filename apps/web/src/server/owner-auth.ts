@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { isIP } from "node:net";
+import { fakeGoogleAssistantOn } from "./fake-google-flag";
+import { isLoopbackHost } from "./loopback";
 
 /** The cookie that proves the owner logged in on this browser. */
 export const OWNER_SESSION_COOKIE = "sf_owner";
@@ -22,9 +23,13 @@ export type OwnerAuthPolicy =
  */
 export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>>): OwnerAuthPolicy {
   const host = env.FACTORY_LISTEN_HOST?.trim() || "127.0.0.1";
-  if (env.FACTORY_FAKE_GOOGLE_LOGIN === "1" && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopback(host))) {
+  if (env.FACTORY_FAKE_GOOGLE_LOGIN === "1" && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
     // The fake signs anyone in as any address: it is for the end-to-end tests only.
     return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_LOGIN is a test-only fake Google: never use it with real agents or beyond loopback." };
+  }
+  if (fakeGoogleAssistantOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
+    // Its consent page and APIs answer without a login: they are for the end-to-end tests only.
+    return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_ASSISTANT is a test-only fake Google: never use it with real agents or beyond loopback." };
   }
   const token = env.FACTORY_OWNER_TOKEN?.trim() ?? "";
   if (token !== "") {
@@ -36,17 +41,10 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
   if (env.FACTORY_AGENT_RUNNER === "sandcastle") {
     return { mode: "refuse", reason: "FACTORY_OWNER_TOKEN is not set: real agents can reach this server, so it needs the owner's login." };
   }
-  if (!isLoopback(host)) {
+  if (!isLoopbackHost(host)) {
     return { mode: "refuse", reason: `FACTORY_OWNER_TOKEN is not set and the UI listens on ${host}, beyond loopback.` };
   }
   return { mode: "open" };
-}
-
-function isLoopback(host: string): boolean {
-  if (host === "localhost") return true;
-  if (isIP(host) === 4) return host.startsWith("127.");
-  if (isIP(host) === 6) return host === "::1" || host === "0:0:0:0:0:0:0:1";
-  return false;
 }
 
 /** The session cookie's value: an HMAC keyed by the token, so the cookie never holds the token itself. */

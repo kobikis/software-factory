@@ -1,6 +1,6 @@
 "use client";
 
-import type { AssistantConnectorState, AssistantNotice, AssistantTaskView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
+import type { AssistantConnectorState, AssistantNotice, AssistantTaskView, ConnectionView, CostReport, ForemanEvent, InboxItem, OrderView, Settings } from "@software-factory/foreman";
 import { withRecentlyResolved } from "@software-factory/foreman/client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { reconnectDelayMs, statusAfterDrop, type ConnectionStatus } from "@/lib/live-connection";
@@ -18,6 +18,7 @@ interface Snapshot {
   readonly settings: Settings;
   readonly assistantTasks: AssistantTaskView[];
   readonly assistantNotices: AssistantNotice[];
+  readonly connections: ConnectionView[];
   /** Missing until the Assistant has said. */
   readonly assistantConnectors?: AssistantConnectorState;
 }
@@ -35,6 +36,8 @@ export interface ForemanState {
   readonly assistantTasks: readonly AssistantTaskView[];
   /** The Assistant's digests and urgent news, oldest first. */
   readonly assistantNotices: readonly AssistantNotice[];
+  /** Each connection (Slack, Google for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
+  readonly connections: readonly ConnectionView[];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive; undefined until it has said. */
   readonly assistantConnectors?: AssistantConnectorState;
   /** The event stream's state, which the sidebar's connection dot shows. */
@@ -49,6 +52,7 @@ const INITIAL: ForemanState = {
   settings: undefined,
   assistantTasks: [],
   assistantNotices: [],
+  connections: [],
   status: "Connecting…",
 };
 
@@ -80,7 +84,8 @@ export function ForemanProvider({ children }: { children: ReactNode }) {
       opened.addEventListener("snapshot", (message) => {
         const snapshot = JSON.parse(message.data) as Snapshot;
         failures = 0;
-        setState({ ...snapshot, status: "Live" });
+        // Over INITIAL, so a field an older server leaves out keeps its empty value.
+        setState({ ...INITIAL, ...snapshot, status: "Live" });
       });
       opened.onmessage = (message) => {
         const event = JSON.parse(message.data) as ForemanEvent;
@@ -136,6 +141,9 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   const task = "task" in event ? event.task : event.type === "CostUpdated" ? event.assistantTask : undefined;
   if (task) change.assistantTasks = upsert(current.assistantTasks, task);
   if (event.type === "AssistantNoticePosted") change.assistantNotices = upsert(current.assistantNotices, event.notice);
+  if (event.type === "ConnectionChanged") {
+    change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
+  }
   if (event.type === "AssistantConnectorsReported") change.assistantConnectors = event.connectors;
   return change;
 }
@@ -146,8 +154,8 @@ function upsert<T extends { readonly id: string }>(items: readonly T[], item: T)
 }
 
 /**
- * The Orders, the Inbox, the Cost totals, the Settings and the Assistant Tasks
- * as the Foreman reports them, live, plus the stream's status. Every page in
+ * The Orders, the Inbox, the Cost totals, the Settings, the Assistant Tasks and
+ * the connections as the Foreman reports them, live, plus the stream's status. Every page in
  * the app shell shares one connection (ForemanProvider in the root layout).
  */
 export function useForemanOrders(): ForemanState {

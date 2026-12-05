@@ -1,0 +1,61 @@
+import type { ConnectionChangeReason, ConnectionSecrets, Foreman } from "@software-factory/foreman";
+import { recordConnection, type Env } from "./connection-changes";
+import { effectiveEnv, resolveConnections, slackState, type ResolvedConnections } from "./connections";
+import type { SlackAttachment } from "./slack";
+
+/** A connection's server side, which reports its card's state. */
+interface ReportsState {
+  report(reason: ConnectionChangeReason): Promise<void>;
+}
+
+export interface FactoryStart {
+  /** The env file's values. */
+  readonly env: Env;
+  readonly secrets: ConnectionSecrets;
+  /** Hands the env with connection values filled in to whatever starts processes with it (the Assistant's launcher). */
+  readonly setConnectionEnv: (env: Env) => void;
+  /**
+   * Builds the Foreman (or finds the one built), whose Assistant process
+   * starts at once: called only once the connection env is set, so the
+   * Assistant's first process already has its Keychain values.
+   */
+  readonly foreman: () => Foreman;
+  /** Attaches the Slack Surface with the env's Slack values; `describe` asks Slack who it is, for the card. */
+  readonly attachSlack: (foreman: Foreman, env: Env, options: { readonly describe: boolean }) => Promise<SlackAttachment>;
+  /** The Assistant's connections' server sides (Google, the model), which follow the Assistant from then on. */
+  readonly connectors: (foreman: Foreman) => { readonly google: ReportsState; readonly model: ReportsState };
+  /** The fake Slack's factory channel, with FACTORY_FAKE_SLACK=1. */
+  readonly fakeSlackChannel?: string;
+}
+
+/**
+ * Starts the factory with its connections (README "Connections"): works out
+ * each connection's values (the env file first, then the Keychain) and hands
+ * them on before anything uses them; only then builds the Foreman, whose
+ * Assistant process starts with them. It waits for the Assistant to say what
+ * it reads and runs, attaches the Slack Surface, and records each card's
+ * state (reason `start`), which never claims more than the Assistant says.
+ */
+export async function startFactory(start: FactoryStart): Promise<Foreman> {
+  const resolved: ResolvedConnections = await resolveConnections(start.env, start.secrets);
+  const env = effectiveEnv(start.env, resolved);
+  start.setConnectionEnv(env);
+  const foreman = start.foreman();
+  await foreman.ready();
+  // The Assistant's process started with the Foreman: what it says it reads is what the Google card shows.
+  await foreman.refreshAssistantConnectors();
+  const slack = await start.attachSlack(foreman, env, { describe: resolved.slack.source === "keychain" });
+  await recordConnection(
+    foreman,
+    slackState(resolved, {
+      ...(start.fakeSlackChannel !== undefined && { fakeSlackChannel: start.fakeSlackChannel }),
+      ...(slack.problem !== undefined && { slackProblem: slack.problem }),
+      ...(slack.details !== undefined && { slackDetails: slack.details }),
+    }),
+    "start",
+  );
+  const { google, model } = start.connectors(foreman);
+  await google.report("start");
+  await model.report("start");
+  return foreman;
+}

@@ -1,0 +1,88 @@
+import { expect } from "@playwright/test";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+// A factory of a test's own: a second `next start` of the build the main
+// e2e server made, with its own data folder and env, for tests that need a
+// different setup from the main server's (which runs on FACTORY_FAKE_SLACK=1).
+
+const WEB_DIR = resolve(import.meta.dirname, "..");
+const NEXT_BIN = resolve(WEB_DIR, "../../node_modules/next/dist/bin/next");
+
+async function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer();
+    server.on("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address ? done(address.port) : fail(new Error("no port"))));
+    });
+  });
+}
+
+export interface OwnFactory {
+  readonly url: string;
+  stop(): void;
+}
+
+/**
+ * Starts a factory on fakes, in a temp data folder, with connection secrets
+ * in memory (never the Keychain), plus `env` (or `env(url)`, for values that name the factory's own address). It shares the main server's
+ * owner token, so the saved login works on it too.
+ */
+export async function startOwnFactory(env: Readonly<Record<string, string>> | ((url: string) => Readonly<Record<string, string>>)): Promise<OwnFactory> {
+  const port = await freePort();
+  const dataDir = join(mkdtempSync(join(tmpdir(), "sf-e2e-own-")), "state");
+  const url = `http://127.0.0.1:${port}`;
+  const child: ChildProcess = spawn(process.execPath, [NEXT_BIN, "start", "-H", "127.0.0.1", "--port", String(port)], {
+    cwd: WEB_DIR,
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      FACTORY_DATA_DIR: dataDir,
+      FACTORY_BRAIN_PATH: "",
+      FACTORY_CODING_HOURS: "off",
+      FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0",
+      ASSISTANT_DATA_DIR: join(dataDir, "..", "assistant"),
+      ASSISTANT_RUNTIME: "canned",
+      ASSISTANT_CONNECTORS: "demo",
+      FACTORY_CONNECTION_SECRETS: "memory",
+      FACTORY_FAKE_SLACK: "",
+      SLACK_BOT_TOKEN: "",
+      SLACK_APP_TOKEN: "",
+      SLACK_FACTORY_CHANNEL: "",
+      FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
+      ...(typeof env === "function" ? env(url) : env),
+    },
+  });
+  const stop = () => {
+    if (child.pid === undefined) return;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  };
+  try {
+    await expect
+      .poll(
+        async () => {
+          try {
+            return (await fetch(url)).ok;
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+  } catch (error) {
+    stop();
+    throw error;
+  }
+  return { url, stop };
+}

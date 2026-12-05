@@ -8,19 +8,25 @@ export interface SecurityResult {
   readonly stderr: string;
 }
 
-/** Runs one `security` command. Tests stand in a fake, so they never touch a real Keychain. */
-export type SecurityExec = (args: readonly string[]) => Promise<SecurityResult>;
+export interface SecurityExecOptions {
+  /** Written to the command's stdin, which is how a value reaches `security -i` without appearing on a command line. */
+  readonly input?: string;
+}
 
-/** Runs macOS's own `/usr/bin/security`. Its output is a secret: it is returned, never logged. */
-export const runSecurity: SecurityExec = (args) =>
+/** Runs one `security` command. Tests stand in a fake, so they never touch a real Keychain. */
+export type SecurityExec = (args: readonly string[], options?: SecurityExecOptions) => Promise<SecurityResult>;
+
+/** Runs macOS's own `/usr/bin/security`. Its input and output are secrets: they are passed and returned, never logged. */
+export const runSecurity: SecurityExec = (args, options = {}) =>
   new Promise((resolve, reject) => {
-    const child = spawn("/usr/bin/security", [...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("/usr/bin/security", [...args], { stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
     child.on("error", reject);
     child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    if (options.input !== undefined) child.stdin?.end(options.input);
   });
 
 export interface KeychainSecretStoreOptions {

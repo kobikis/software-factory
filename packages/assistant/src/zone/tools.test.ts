@@ -98,7 +98,7 @@ describe("the Assistant's tools", () => {
 
   describe("without a Google connection", () => {
     const tools = assistantTools({ connectors: NO_CONNECTORS, memory: new InMemoryAssistantMemory() });
-    const README = "The owner can connect Google for the Assistant (see the README, Assistant section).";
+    const README = "The owner can connect Google for the Assistant on the factory's Connections page (Settings → Connections).";
 
     it.each([
       ["gmail_search", {}, `Gmail isn't connected, so I can't read mail. ${README}`],

@@ -11,6 +11,7 @@ import {
   hostTimeZone,
   systemClock,
   type AgentRunner,
+  type AssistantRuntime,
   type BrainStore,
   type Foreman,
   type ForemanOptions,
@@ -51,6 +52,8 @@ import { settingsFromEnv } from "./settings-from-env";
 import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { factoryDataDirFromEnv } from "./data-dir";
+import { connectionEnv } from "./connection-env";
+import { assistantLaunchEnv } from "./google-assistant";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -81,6 +84,7 @@ const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
   __softwareFactoryEvidence?: DirectoryEvidenceStore | InMemoryEvidenceStore;
+  __softwareFactoryAssistant?: ProcessAssistant;
 };
 
 /** The Brain the Foreman commits to. The Brain browser reads it; only the Foreman writes it. */
@@ -193,16 +197,36 @@ function supervisorOptions(): SupervisorOptions {
   return { assessEveryMs: seconds * 1000 };
 }
 
+/**
+ * Restarts the Assistant's process, which starts again with the connection
+ * env as it is now: how a change on the Connections page reaches it. Then
+ * asks it again whether it reads Gmail, Calendar and Drive, so the Google
+ * card and the Assistant page show what the new process says.
+ */
+export async function restartAssistant(): Promise<void> {
+  const foreman = getForeman();
+  await holder.__softwareFactoryAssistant?.restart();
+  await foreman.refreshAssistantConnectors();
+}
+
+/** What answers the owner in the running Assistant, as its process said: what the model card shows. */
+export async function assistantRuntime(): Promise<AssistantRuntime | undefined> {
+  return holder.__softwareFactoryAssistant?.runtime();
+}
+
 function assistant(): ProcessAssistant {
-  return new ProcessAssistant({
+  holder.__softwareFactoryAssistant = new ProcessAssistant({
     dataDir: assistantDataDirFromEnv(process.env),
     forbiddenDirs: [
       sandcastleConfigFromEnv(process.env).reposDir,
       ...(process.env.FACTORY_BRAIN_PATH?.trim() ? [process.env.FACTORY_BRAIN_PATH.trim()] : []),
       factoryDataDirFromEnv(process.env),
     ],
-    env: process.env,
+    // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in
+    // (and the fake Google's address only while the factory runs with it).
+    env: () => assistantLaunchEnv(connectionEnv()),
   });
+  return holder.__softwareFactoryAssistant;
 }
 
 /**

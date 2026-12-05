@@ -34,6 +34,8 @@ import {
   type OrderPhase,
   type OrderView,
   type Settings,
+  connectionSummary,
+  type ConnectionView,
 } from "@software-factory/foreman";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
 
@@ -117,10 +119,15 @@ export function renderCapRefusal(error: string): string {
   return `Couldn't set the cap: ${escapeMrkdwn(error)}`;
 }
 
-/** The current Settings, read-only: they are changed in the UI (ADR-0005). */
-export function renderSettings(settings: Settings, uiUrl?: string): string {
+/**
+ * The current Settings and each connection's state, read-only: both are
+ * changed in the UI, and connecting is UI-only (ADR-0005).
+ */
+export function renderSettings(settings: Settings, uiUrl?: string, connections: readonly ConnectionView[] = []): string {
   const hours = settings.codingHours;
-  const where = uiUrl === undefined ? "`/settings` in the factory UI" : `<${uiUrl.replace(/\/$/, "")}/settings|Settings in the factory UI>`;
+  const link = (path: string, label: string) =>
+    uiUrl === undefined ? `\`${path}\` in the factory UI` : `<${uiUrl.replace(/\/$/, "")}${path}|${label} in the factory UI>`;
+  const where = link("/settings", "Settings");
   return [
     "*Settings*",
     `Run budget: ${usd(settings.runBudgetUsd)}`,
@@ -133,6 +140,14 @@ export function renderSettings(settings: Settings, uiUrl?: string): string {
       .join(", ")}`,
     `Coding Hours: ${hours.days.join(", ")} ${hours.start}–${hours.end} (${escapeMrkdwn(hours.timeZone)})`,
     `Change them in ${where}.`,
+    ...(connections.length === 0
+      ? []
+      : [
+          "",
+          "*Connections*",
+          ...connections.map((connection) => escapeMrkdwn(connectionSummary(connection))),
+          `Connect or disconnect them in ${link("/settings/connections", "Connections")}.`,
+        ]),
   ].join("\n");
 }
 

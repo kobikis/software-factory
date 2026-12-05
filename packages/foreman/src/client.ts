@@ -26,11 +26,40 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORIGIN_NAMES } from "./orders.ts";
+export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
+export {
+  CONNECTION_PURPOSES,
+  CONNECTION_STATE_LABELS,
+  CONNECTION_TITLES,
+  connectionDetailRows,
+  connectionSummary,
+  googleTestingWarning,
+  slackReinstallHint,
+} from "./connection-view.ts";
+export {
+  GOOGLE_ASSISTANT_PERMISSIONS,
+  GOOGLE_CONNECT_OUTCOMES,
+  GOOGLE_SETUP_LINKS,
+  googleConnectMessage,
+  isGoogleConnectOutcome,
+} from "./google-connection.ts";
+export type { GoogleConnectOutcome } from "./google-connection.ts";
+export {
+  SLACK_APP_MANIFEST,
+  SLACK_APPS_URL,
+  SLACK_BOT_SCOPES,
+  SLACK_CHANNEL_LIST_SCOPES,
+  slackAppIdFromToken,
+  slackAppInstallUrl,
+  slackAppSettingsUrl,
+  slackManifestJson,
+  slackNewAppUrl,
+} from "./slack-app.ts";
 export { assistantConnectorsSummary } from "./assistant-connectors.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
-export { clockTime, errorText, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
+export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";
 export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
