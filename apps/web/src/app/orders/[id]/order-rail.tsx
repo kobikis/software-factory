@@ -1,10 +1,11 @@
 "use client";
 
 import type { InboxItem, OrderView } from "@software-factory/foreman";
-import { decisionLabels, INBOX_RESOLUTION, isOpenOrder, orderCapUse, orderWaitingOn, plural, ticketProgress, usd } from "@software-factory/foreman/client";
+import { decisionLabels, INBOX_RESOLUTION, isDeletableOrder, isOpenOrder, orderCapUse, orderWaitingOn, plural, ticketProgress, usd } from "@software-factory/foreman/client";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
+import { DeleteOrderButton } from "@/components/delete-order-dialog";
 import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -19,10 +20,11 @@ import { Card, Meter } from "./parts";
 
 /**
  * The right rail: what the Order waits on (with the owner's action), its
- * progress, and Abandon. Resizable and collapsible on wide screens; collapsed,
+ * progress, and Abandon (or Delete, once it is finished or abandoned). Resizable and collapsible on wide screens; collapsed,
  * its strip still shows when the owner is needed.
  */
 export function OrderRail({ order }: { order: OrderView }) {
+  const router = useRouter();
   return (
     <SidePanel
       panel={PANELS.orderRail}
@@ -35,6 +37,7 @@ export function OrderRail({ order }: { order: OrderView }) {
       <WaitingOn order={order} />
       <Progress order={order} />
       {isOpenOrder(order) && <AbandonButton orderId={order.id} />}
+      {isDeletableOrder(order) && <DeleteOrderButton orderId={order.id} trigger="button" onDeleted={() => router.push("/")} />}
     </SidePanel>
   );
 }

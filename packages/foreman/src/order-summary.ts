@@ -92,6 +92,15 @@ export function isOpenOrder(order: Pick<OrderView, "phase">): boolean {
   return !DONE_PHASES.includes(order.phase);
 }
 
+/**
+ * True for an Order the owner may delete: finished (Closed) or Abandoned. One
+ * in Retro is done with but not finished yet, so it can't be deleted until its
+ * Retro closes it. The one definition the Foreman and every Surface use.
+ */
+export function isDeletableOrder<T extends Pick<OrderView, "phase">>(order: T): order is T & { readonly phase: "Closed" | "Abandoned" } {
+  return order.phase === "Closed" || order.phase === "Abandoned";
+}
+
 export function summarizeOrder(order: OrderView, inbox: readonly InboxItem[]): OrderSummary {
   const items = orderInboxItems(order, inbox);
   const group: OrderGroup = items.length > 0 || order.awaitingAnswer ? "NeedsYou" : isOpenOrder(order) ? "Working" : "Done";

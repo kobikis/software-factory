@@ -224,11 +224,11 @@ export function createVerifying(deps: VerifyingDeps) {
     });
   }
 
-  /** The round's backoff is over: its next attempt starts, unless the Order moved on meanwhile. */
+  /** The round's backoff is over: its next attempt starts, unless the Order moved on (or was deleted) meanwhile. */
   async function retryRound(orderId: string, number: number): Promise<void> {
-    const order = deps.order(orderId);
-    const round = order.holdout?.rounds.find((candidate) => candidate.number === number);
-    if (order.phase !== "Verifying" || round?.retryAt === undefined) return;
+    const order = deps.order(orderId) as OrderView | undefined;
+    const round = order?.holdout?.rounds.find((candidate) => candidate.number === number);
+    if (order?.phase !== "Verifying" || round?.retryAt === undefined) return;
     const { retryAt: _, ...rest } = round;
     const ready = deps.save({
       ...order,

@@ -1,12 +1,16 @@
 import type { CommandResult, DeleteOrder } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import { orderBranchPrefix } from "./branches.ts";
+import { isDeletableOrder } from "./order-summary.ts";
 import type { OrderView } from "./orders.ts";
 import type { ForemanPorts } from "./ports/index.ts";
 import { errorText } from "./text.ts";
 
 /** Why DeleteOrder refuses an Order that is still open. */
 export const ABANDON_FIRST = "Abandon the Order first.";
+
+/** Why DeleteOrder refuses a merged Order whose Retro hasn't closed it yet. */
+export const STILL_IN_RETRO = "The Order is still in its Retro. Delete it once the Retro closes it.";
 
 /** The Foreman's record of an Order the owner deleted, kept in the checkpoint. */
 export interface DeletedOrder {
@@ -71,7 +75,8 @@ export function createOrderDeletion(deps: OrderDeletionDeps) {
       if (deleted.has(orderId)) return { ok: false, error: "That Order is already deleted." };
       const order = deps.order(orderId);
       if (!order) return { ok: false, error: "There is no such Order." };
-      if (order.phase !== "Closed" && order.phase !== "Abandoned") return { ok: false, error: ABANDON_FIRST };
+      if (order.phase === "Retro") return { ok: false, error: STILL_IN_RETRO };
+      if (!isDeletableOrder(order)) return { ok: false, error: ABANDON_FIRST };
 
       for (const item of deps.inbox().filter((candidate) => candidate.orderId === order.id)) {
         await deps.closeInboxItem(item, { outcome: "Withdrawn", from: "ui" });

@@ -253,7 +253,7 @@ export {
   verifyingRoundSummary,
 } from "./inbox-view.ts";
 export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.ts";
-export { boardColumns, groupOrders, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
+export { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";

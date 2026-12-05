@@ -43,7 +43,7 @@ function lastRunOf({ ports }: Factory, orderId: string) {
  * its own branch), verified, merged at its Gate and closed by its Retro, which
  * left a lesson waiting in the Inbox.
  */
-async function closedOrder(context = factory(), request = "Add a dark mode toggle") {
+async function closedOrder(context = factory(), request = "Add a dark mode toggle", { untilRetro = false } = {}) {
   const { ports, foreman } = context;
   await foreman.ready();
   const started = await foreman.execute({ type: "StartOrder", request, targetRepo: REPO });
@@ -66,6 +66,7 @@ async function closedOrder(context = factory(), request = "Add a dark mode toggl
   const gate = foreman.inbox().find((item) => item.kind === "MergeGate" && item.orderId === orderId)!;
   await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
   const retro = lastRunOf(context, orderId);
+  if (untilRetro) return { ...context, orderId, order, verifierRunId: verifier.runId };
   await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Grill about themes", text: "Ask early." });
   await ports.agentRunner.finish(retro.runId, "## Retro\n\nIt went smoothly.");
   if (order().phase !== "Closed") throw new Error(`The Order is ${order().phase}, not Closed`);
@@ -138,6 +139,17 @@ describe("deleting an Order", () => {
     expect(result).toEqual({ ok: false, error: "Abandon the Order first." });
     expect(events).toHaveLength(before);
     expect(foreman.orders().map((order) => order.id)).toEqual([started.orderId]);
+  });
+
+  it("refuses a merged Order still in its Retro: it is deleted once the Retro closes it", async () => {
+    const { foreman, events, orderId, order } = await closedOrder(factory(), "Add a dark mode toggle", { untilRetro: true });
+    expect(order().phase).toBe("Retro");
+    const before = events.length;
+
+    const result = await foreman.execute({ type: "DeleteOrder", orderId, from: "ui" });
+
+    expect(result).toEqual({ ok: false, error: "The Order is still in its Retro. Delete it once the Retro closes it." });
+    expect(events).toHaveLength(before);
   });
 
   it.each(["slack", "telegram", undefined, "cli"])("refuses a delete from %s: only the web UI deletes", async (from) => {
