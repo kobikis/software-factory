@@ -4,6 +4,7 @@ import type { BudgetState } from "./budget.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { MergeGateState } from "./merge-gate.ts";
 import type { OnboardingState } from "./onboarding.ts";
+import type { DeletedOrder } from "./order-deletion.ts";
 import type { OrderView, TicketView } from "./orders.ts";
 import type { PausesState } from "./pauses.ts";
 import type { Ticket } from "./ports/index.ts";
@@ -50,6 +51,8 @@ export interface Checkpoint {
    * taken again. Missing from older checkpoints.
    */
   readonly passSummaries?: readonly (readonly [string, { readonly runId: string; readonly summary: string }])[];
+  /** The Orders the owner deleted, which `orders` no longer holds. Missing from checkpoints saved before deleting existed. */
+  readonly deletedOrders?: readonly DeletedOrder[];
 }
 
 /** The checkpoint in `saved`, or undefined if there is none or it is from another version or isn't one. */

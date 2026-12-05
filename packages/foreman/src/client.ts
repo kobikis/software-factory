@@ -152,6 +152,7 @@ export {
 export {
   boardColumns,
   groupOrders,
+  isDeletableOrder,
   isOpenOrder,
   ORDER_GROUPS,
   ORDER_PHASE_LABELS,

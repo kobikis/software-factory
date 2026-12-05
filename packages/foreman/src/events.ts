@@ -17,6 +17,7 @@ export type ForemanEvent =
   | OrderCreated
   | SlackThreadLinked
   | OrderPhaseChanged
+  | OrderDeleted
   | RunStarted
   | RunFinished
   | RunFailed
@@ -228,6 +229,25 @@ interface OrderEvent {
 
 export interface OrderCreated extends OrderEvent {
   readonly type: "OrderCreated";
+}
+
+/**
+ * The owner deleted a Closed or Abandoned Order: it is gone from every view.
+ * The event names it but carries no Order view, so no Surface brings it back;
+ * the log keeps it as the record that the Order existed and was deleted.
+ */
+export interface OrderDeleted {
+  readonly type: "OrderDeleted";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly orderId: string;
+  /** The owner's request, so the record says what the Order was. */
+  readonly request: string;
+  readonly targetRepo: string;
+  /** The phase it was deleted in. */
+  readonly phase: "Closed" | "Abandoned";
+  readonly from: Surface;
+  readonly order?: undefined;
 }
 
 /** An Order started elsewhere now has its own Slack thread. */

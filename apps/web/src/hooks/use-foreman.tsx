@@ -78,7 +78,8 @@ const ForemanContext = createContext<ForemanState | undefined>(undefined);
 /**
  * Holds the UI's one connection to the Foreman's event stream, for every page
  * inside the app shell. It holds no rules: it keeps the snapshot it is sent,
- * replaces an Order or an Assistant Task whenever an event carries one, adds or
+ * replaces an Order or an Assistant Task whenever an event carries one, drops a
+ * deleted Order (and its Inbox items), adds or
  * drops Inbox items as they open and resolve (keeping the latest resolved ones), and keeps the latest totals and
  * Settings. When the stream drops it reconnects with backoff (a fresh snapshot
  * replaces everything), and it toasts each Inbox item that opens.
@@ -147,6 +148,13 @@ export function ForemanProvider({ children }: { children: ReactNode }) {
 function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState> {
   const change: { -readonly [K in keyof ForemanState]?: ForemanState[K] } = {};
   if (event.order) change.orders = upsert(current.orders, event.order);
+  if (event.type === "OrderDeleted") {
+    // A deleted Order leaves every page at once, with anything of it in the Inbox.
+    const other = <T extends { readonly orderId?: string }>(item: T) => item.orderId !== event.orderId;
+    change.orders = current.orders.filter((order) => order.id !== event.orderId);
+    change.inbox = current.inbox.filter(other);
+    change.resolvedInbox = current.resolvedInbox.filter(other);
+  }
   if (event.type === "InboxItemOpened") change.inbox = [...current.inbox.filter((item) => item.id !== event.item.id), event.item];
   if (event.type === "InboxItemUpdated") change.inbox = current.inbox.map((item) => (item.id === event.item.id ? event.item : item));
   if (event.type === "InboxItemResolved") {

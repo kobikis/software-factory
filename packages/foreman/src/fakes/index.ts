@@ -34,6 +34,7 @@ import type {
   EvidenceStore,
   FileChange,
   ForemanPorts,
+  BranchDeletion,
   DeliveredBranch,
   LocalRepoResolution,
   LocalRepos,
@@ -80,7 +81,7 @@ import { assertConnectionSecretName, assertConnectionSecretValue, type Connectio
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
-import { deliveredBranchFor } from "../branches.ts";
+import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
 
@@ -348,6 +349,20 @@ export class InMemoryRepo implements Repo {
   async changedFiles(targetRepo: string, commits: readonly string[]): Promise<readonly string[]> {
     const { commits: known } = this.#repo(targetRepo);
     return [...new Set(commits.flatMap((sha) => Object.keys(known.get(sha)?.changes ?? {})))];
+  }
+
+  async deleteBranches(targetRepo: string, prefix: string): Promise<BranchDeletion> {
+    const refusal = branchPrefixRefusal(prefix, this.defaultBranch);
+    if (refusal !== undefined) throw new Error(refusal);
+    const { branches } = this.#repo(targetRepo);
+    const deleted = [...branches.keys()].filter((branch) => branch.startsWith(`${prefix}/`));
+    for (const branch of deleted) branches.delete(branch);
+    return { deleted, failed: [] };
+  }
+
+  /** Every branch the Target Repo has, sorted, for tests to look at. */
+  branches(targetRepo: string): readonly string[] {
+    return [...this.#repo(targetRepo).branches.keys()].sort();
   }
 
   /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
@@ -970,6 +985,9 @@ export class InMemoryEvidenceStore implements EvidenceStore {
     if (evidencePathSegments(path) === undefined) return undefined;
     const content = this.#runs.get(runId)?.get(path);
     return content === undefined ? undefined : { contentType: evidenceContentType(path), content: new Uint8Array(content) };
+  }
+  async remove(runId: string): Promise<void> {
+    if (isEvidenceRunId(runId)) this.#runs.delete(runId);
   }
 }
 

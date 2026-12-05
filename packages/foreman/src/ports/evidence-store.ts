@@ -25,6 +25,11 @@ export interface EvidenceStore {
    * that would leave the Run's folder, or a run id that isn't one folder name, finds nothing.
    */
   read(runId: string, path: string): Promise<EvidenceContent | undefined>;
+  /**
+   * Removes the Run's whole evidence folder, when its Order is deleted. A Run
+   * that kept nothing is fine; a run id that isn't one folder name removes nothing.
+   */
+  remove(runId: string): Promise<void>;
 }
 
 export interface EvidenceContent {
