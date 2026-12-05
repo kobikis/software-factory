@@ -548,3 +548,56 @@ describe("A lesson that recurs", () => {
     ]);
   });
 });
+
+const BELOW_ID = "2026-11-02-name-the-flag-in-the-spec";
+
+/** The prompt's request for Diff check rules, or undefined when it makes none. */
+function ruleRequest(prompt: string): string | undefined {
+  const start = prompt.indexOf("## Lessons to enforce");
+  if (start === -1) return undefined;
+  const end = prompt.indexOf("\n## ", start + 1);
+  return prompt.slice(start, end === -1 ? undefined : end);
+}
+
+describe("A lesson that recurred promoteAfter times", () => {
+  it("makes the Retro ask for a Diff check rule for it (at 3 recurrences by default), and not for a lesson below that", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 3 });
+    await seedLesson(context.ports, { id: BELOW_ID, title: "Name the flag in the spec", recurrences: 2 });
+    const { orderId } = await mergedOrder(context);
+
+    const request = ruleRequest(lastRunOf(context, orderId).request.prompt)!;
+    expect(request).toContain(`<diff-check-rule lesson="<lesson id>">pattern <name>: /<regex>/<flags> in <paths></diff-check-rule>`);
+    expect(request).toContain(`- \`${LESSON_ID}\`: ${LESSON_TITLE} (recurred 3 times)`);
+    expect(request).toContain("new files up to 500 lines; a pass up to 800 changed lines");
+    expect(request).not.toContain(BELOW_ID);
+  });
+
+  it("asks for nothing when no lesson has reached it", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 2 });
+    const { orderId } = await mergedOrder(context);
+
+    expect(ruleRequest(lastRunOf(context, orderId).request.prompt)).toBeUndefined();
+  });
+
+  it("is a Setting the owner can change, a whole number of at least 1", async () => {
+    const context = factory();
+    const { foreman } = context;
+    expect(foreman.settings().promoteAfter).toBe(3);
+    expect(await foreman.execute({ type: "UpdateSettings", settings: { promoteAfter: 0 }, from: "ui" })).toMatchObject({ ok: false, error: expect.stringContaining("whole number") });
+    expect(await foreman.execute({ type: "UpdateSettings", settings: { promoteAfter: 2 }, from: "ui" })).toMatchObject({ ok: true });
+    await seedLesson(context.ports, { id: BELOW_ID, title: "Name the flag in the spec", recurrences: 2 });
+    const { orderId } = await mergedOrder(context);
+
+    expect(ruleRequest(lastRunOf(context, orderId).request.prompt)).toContain(BELOW_ID);
+  });
+
+  it("isn't asked about again once the Target Repo's Run Recipe enforces it", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 4, enforced: `kobikis/other-app, ${REPO}` });
+    const { orderId } = await mergedOrder(context);
+
+    expect(ruleRequest(lastRunOf(context, orderId).request.prompt)).toBeUndefined();
+  });
+});

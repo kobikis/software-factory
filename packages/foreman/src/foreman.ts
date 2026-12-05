@@ -912,6 +912,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     brain,
     brainChanges,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    promoteAfter: () => budget.settings().promoteAfter,
     async startRun(order, request) {
       const started = await launchRun(orders.get(order.id)!, request, {}, "pm");
       if (!started) return undefined;

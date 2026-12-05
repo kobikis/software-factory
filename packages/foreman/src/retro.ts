@@ -8,6 +8,8 @@ import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./hold
 import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
 import { lessonId, readBrainLessons, type BrainLesson } from "./lessons.ts";
+import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
+import { ruleRequest, shouldEnforce } from "./lesson-rules.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
@@ -55,6 +57,8 @@ export interface RetroDeps extends Pick<ForemanContext, "now" | "order" | "save"
   /** Starts the Retro Run when the Order may start Runs (caps, plan limits, Coding Hours). Undefined if it couldn't start. */
   startRun(order: OrderView, request: { readonly role: string; readonly prompt: string; readonly readOnly: true }): Promise<string | undefined>;
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
+  /** The Setting: how many recurrences make a lesson a Diff check rule. */
+  promoteAfter(): number;
 }
 
 /** The Run as one line of the record: who, on what, how it ended, and what it cost. */
@@ -143,6 +147,7 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
     "The owner approves or rejects each one.",
     "",
     ...knownLessons(options.lessons ?? []),
+    ...(options.enforce ? ruleRequest(options.enforce.lessons, order.targetRepo, options.enforce.settings, options.enforce.promoteAfter) : []),
     ...(options.asksForTestCommand === true ? testCommandRequest() : []),
     "End with the retro as your final message: the candidates in order of severity, in markdown. It is kept in the Order's Dossier.",
   ].join("\n");
@@ -154,6 +159,8 @@ export interface RetroPromptOptions {
   readonly asksForTestCommand?: boolean;
   /** The Brain's lessons, listed by id so the Retro can say one recurred. */
   readonly lessons?: readonly BrainLesson[];
+  /** Lessons that recurred `promoteAfter` times, for which the Retro is asked for Diff check rules against the Run Recipe's settings. */
+  readonly enforce?: { readonly lessons: readonly BrainLesson[]; readonly settings: DiffCheckSettings; readonly promoteAfter: number };
 }
 
 /** The Brain's lessons by id, the most-recurring first, and how to say this Order repeated one. */
@@ -200,9 +207,12 @@ export function createRetro(deps: RetroDeps) {
     await deps.startWhenAllowed(deps.order(orderId), async () => {
       const order = deps.order(orderId);
       if (order.phase !== "Retro") return;
-      const asksForTestCommand = lacksTestSection(await runRecipe(order.targetRepo));
+      const recipe = await runRecipe(order.targetRepo);
       const lessons = await readBrainLessons(brain);
-      const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt: retroPrompt(order, { asksForTestCommand, lessons }), readOnly: true });
+      const promoteAfter = deps.promoteAfter();
+      const enforce = { lessons: lessons.filter((lesson) => shouldEnforce(lesson, order.targetRepo, promoteAfter)), settings: diffCheckSettings(recipe), promoteAfter };
+      const prompt = retroPrompt(order, { asksForTestCommand: lacksTestSection(recipe), lessons, enforce });
+      const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt, readOnly: true });
       if (runId === undefined) {
         await close(orderId, "The Retro Run couldn't start, so there is no retro.");
         return;
