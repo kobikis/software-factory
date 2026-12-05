@@ -126,7 +126,7 @@ describe("Connections", () => {
       expect.stringMatching(/no connection called "github"/),
       expect.stringMatching(/connected, not-connected, needs-attention or from-env/),
       expect.stringMatching(/Slack has no detail called "token"/),
-      expect.stringMatching(/runtime is canned or agent-sdk/),
+      expect.stringMatching(/runtime is canned, agent-sdk or ollama\./),
       expect.stringMatching(/Only a connection set in the env file names env variables/),
     ]);
     expect(events).toEqual([]);

@@ -223,7 +223,7 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     demo: flag,
   },
   "assistant-model": {
-    runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.join(" or ")}`),
+    runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.slice(0, -1).join(", ")} or ${ASSISTANT_RUNTIMES.at(-1)}`),
     credentials: (value) => (value === "claude-token" || value === "api-key" ? undefined : "is claude-token or api-key"),
     tokenCheckedAt: time,
     tokenWorks: flag,
