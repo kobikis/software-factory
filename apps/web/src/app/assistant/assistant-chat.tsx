@@ -1,7 +1,7 @@
 "use client";
 
 import type { AssistantApprovalView, AssistantTaskView } from "@software-factory/foreman";
-import { ORIGIN_NAMES } from "@software-factory/foreman/client";
+import { ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
 import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -20,7 +20,7 @@ import { sendCommand } from "../send-command";
  * and the box to ask a new one, pinned to the bottom. ⌘↵ (Ctrl+↵) asks.
  */
 export function AssistantChat() {
-  const { assistantTasks, status } = useForemanOrders();
+  const { assistantTasks, schedules, status } = useForemanOrders();
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -38,7 +38,9 @@ export function AssistantChat() {
     if (sending) return;
     setSending(true);
     setError(null);
-    const result = await sendCommand({ type: "StartAssistantTask", text, from: "ui" });
+    // `schedule every monday 8:00 …` is the owner asking for a schedule, which waits for their approval in the Inbox; the Assistant never sees it.
+    const words = scheduleWords(text);
+    const result = await sendCommand(words === undefined ? { type: "StartAssistantTask", text, from: "ui" } : { type: "ScheduleFromChat", words, from: "ui" });
     if (result.ok) setText("");
     else setError(result.error);
     setSending(false);
@@ -62,7 +64,7 @@ export function AssistantChat() {
         ) : (
           <ol aria-label="Assistant Tasks" className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0">
             {assistantTasks.map((task) => (
-              <AssistantTask key={task.id} task={task} />
+              <AssistantTask key={task.id} task={task} scheduleNumber={schedules.find((schedule) => schedule.id === task.scheduleId)?.number} />
             ))}
           </ol>
         )}
@@ -82,7 +84,7 @@ export function AssistantChat() {
           onChange={(e) => setText(e.target.value)}
           onKeyDown={submitOnModEnter}
           rows={3}
-          placeholder="Ask the Assistant to look something up…"
+          placeholder="Ask the Assistant to look something up, or: schedule every monday 8:00 summarise my mail"
           aria-describedby="assistant-ask-hint"
           className="resize-y"
         />
@@ -105,7 +107,7 @@ export function AssistantChat() {
   );
 }
 
-function AssistantTask({ task }: { task: AssistantTaskView }) {
+function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; scheduleNumber: number | undefined }) {
   return (
     <li className="flex flex-col gap-4 border-b border-border-subtle px-[18px] py-4 last:border-0">
       <Message
@@ -114,6 +116,8 @@ function AssistantTask({ task }: { task: AssistantTaskView }) {
         meta={
           <>
             <strong className="font-semibold text-foreground">Owner</strong> · via {ORIGIN_NAMES[task.from]}
+            {task.scheduleId !== undefined && <> · scheduled{scheduleNumber !== undefined && ` (#${scheduleNumber})`}</>}
+            {task.late && <> · late: missed while the factory was off</>}
             <time dateTime={task.startedAt}> · {new Date(task.startedAt).toLocaleString()}</time>
           </>
         }

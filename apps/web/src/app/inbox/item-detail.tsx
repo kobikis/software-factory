@@ -9,6 +9,7 @@ import {
   isDeliveredItem,
   plural,
   resolutionSummary,
+  scheduleWhen,
   usd,
 } from "@software-factory/foreman/client";
 import Link from "next/link";
@@ -297,6 +298,17 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
         <Para>
           <InboxWords text={createRepoText(item.targetRepo)} />
         </Para>
+      );
+    case "Schedule":
+      return (
+        <div className="flex flex-col gap-3">
+          <TextCard>{item.text}</TextCard>
+          <Para>When: {scheduleWhen(item)}</Para>
+          <Para>
+            Asked for in {item.from === "ui" ? "the UI" : "Slack"}. It never runs until you approve; nothing the Assistant reads can make a
+            schedule.
+          </Para>
+        </div>
       );
     case "DeliveryRefused":
       return (

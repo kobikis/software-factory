@@ -114,6 +114,11 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["factory/order-1", "2 tries", "It is checked out.", "tries again at"],
     controls: ["Try now", "Stop…"],
   },
+  Schedule: {
+    item: { id: "i19", openedAt: base.openedAt, kind: "Schedule", title: "Approve a schedule: every Monday at 08:00", scheduleId: "s1", text: "Summarise my mail", rule: { kind: "weekly", days: ["mon"], time: "08:00" }, timeZone: "Asia/Jerusalem", from: "slack" },
+    shows: ["Summarise my mail", "every Monday at 08:00 (Asia/Jerusalem)", "Asked for in Slack", "It never runs until you approve"],
+    controls: ["Approve", "Reject…"],
+  },
 };
 
 /** The page's text, without tags, as a reader sees it. */

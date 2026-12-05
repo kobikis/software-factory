@@ -29,6 +29,8 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
     case "AssistantAction":
     case "OrderSuggestion":
       return "The Assistant";
+    case "Schedule":
+      return "An Assistant schedule";
   }
   const order = orders.find((candidate) => candidate.id === item.orderId);
   return order?.request ?? `Order ${item.orderId}`;

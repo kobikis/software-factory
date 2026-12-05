@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bot,
   Brain,
+  CalendarClock,
   CirclePause,
   CircleHelp,
   FileText,
@@ -43,6 +44,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   OrderSuggestion: Lightbulb,
   CreateRepo: FolderPlus,
   DeliveryRefused: AlertTriangle,
+  Schedule: CalendarClock,
 };
 
 export function kindStyle(item: InboxItem): { readonly icon: LucideIcon; readonly tone: Tone } {
