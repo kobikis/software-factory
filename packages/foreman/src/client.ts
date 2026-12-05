@@ -122,7 +122,7 @@ export {
   assistantActivityTitle,
   latestAssistantActivity,
 } from "./assistant-activity.ts";
-export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
+export { AGENT_MODES, DEFAULT_SANDBOX_IMAGE, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
 export {

@@ -442,6 +442,8 @@ describe("Settings", () => {
         graceMinutes: 5,
       },
       promoteAfter: 3,
+      agentMode: "pretend",
+      sandboxImage: "software-factory-sandbox",
     });
   });
 
