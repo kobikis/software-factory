@@ -1,0 +1,253 @@
+import { describe, expect, it } from "vitest";
+import { checkDiff, DEFAULT_DIFF_CHECK_RULES, type DiffCheckFinding } from "./diff-check.ts";
+
+// Fixtures are unified diffs as `git diff -M -U0` prints them.
+
+/** A new file with these lines. */
+function added(path: string, lines: readonly string[]): string {
+  return [
+    `diff --git a/${path} b/${path}`,
+    "new file mode 100644",
+    "index 0000000..1111111",
+    "--- /dev/null",
+    `+++ b/${path}`,
+    `@@ -0,0 +1,${lines.length} @@`,
+    ...lines.map((line) => `+${line}`),
+  ].join("\n");
+}
+
+/** A changed file: `lines` added at line `at` (in the new file), `removed` lines taken out just before. */
+function changed(path: string, at: number, lines: readonly string[], removed: readonly string[] = []): string {
+  return [
+    `diff --git a/${path} b/${path}`,
+    "index 1111111..2222222 100644",
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    `@@ -${at},${removed.length} +${at},${lines.length} @@`,
+    ...removed.map((line) => `-${line}`),
+    ...lines.map((line) => `+${line}`),
+  ].join("\n");
+}
+
+/** A deleted file that had these lines. */
+function deleted(path: string, lines: readonly string[]): string {
+  return [
+    `diff --git a/${path} b/${path}`,
+    "deleted file mode 100644",
+    "index 1111111..0000000",
+    `--- a/${path}`,
+    "+++ /dev/null",
+    `@@ -1,${lines.length} +0,0 @@`,
+    ...lines.map((line) => `-${line}`),
+  ].join("\n");
+}
+
+/** A file renamed without changes. */
+function renamed(from: string, to: string): string {
+  return [`diff --git a/${from} b/${to}`, "similarity index 100%", `rename from ${from}`, `rename to ${to}`].join("\n");
+}
+
+const diff = (...files: readonly string[]) => `${files.join("\n")}\n`;
+const check = (text: string, rules = DEFAULT_DIFF_CHECK_RULES) => checkDiff(text, rules).findings;
+const rulesOf = (findings: readonly DiffCheckFinding[]) => findings.map((finding) => finding.rule);
+
+describe("the Diff check's suppression rule", () => {
+  it.each([
+    ["src/app.ts", "  // @ts-ignore"],
+    ["src/app.ts", "  // @ts-expect-error the types are wrong"],
+    ["src/app.tsx", "/* eslint-disable react/no-danger */"],
+    ["src/app.js", "foo(); // eslint-disable-line no-console"],
+    ["tools/run.py", "import os  # noqa"],
+    ["tools/run.py", "x = f()  # type: ignore"],
+    ["cmd/main.go", "x := f() //nolint"],
+  ])("fails a new suppression in a code file: %s %j", (path, line) => {
+    expect(check(diff(changed(path, 10, ["const a = 1;", line])))).toEqual([
+      { rule: "suppression", severity: "fail", path, line: 11, detail: expect.any(String) },
+    ]);
+  });
+
+  it("lets prose files mention the markers", () => {
+    const text = diff(
+      added("docs/testing.md", ["Never add `@ts-ignore` or `# noqa`; `eslint-disable` is banned too."]),
+      added("docs/guide.rst", ["Avoid // @ts-expect-error."]),
+      added("docs/guide.adoc", ["Avoid //nolint."]),
+    );
+
+    expect(check(text)).toEqual([]);
+  });
+
+  it("ignores suppressions the pass removed", () => {
+    expect(check(diff(changed("src/app.ts", 3, ["const a = f();"], ["// @ts-ignore", "const a = f();"])))).toEqual([]);
+  });
+});
+
+describe("the Diff check's skipped-test rule", () => {
+  it.each([
+    ["src/cart.test.ts", '  it.skip("adds an item", () => {'],
+    ["src/cart.spec.tsx", 'describe.only("cart", () => {'],
+    ["test/cart.js", 'xit("adds an item", () => {'],
+    ["src/__tests__/cart.ts", 'xdescribe("cart", () => {'],
+    ["e2e/cart.ts", 'test.todo("removes an item");'],
+  ])("fails a skipped or focused test in a test file: %s %j", (path, line) => {
+    expect(check(diff(changed(path, 4, [line])))).toEqual([{ rule: "skipped-test", severity: "fail", path, line: 4, detail: expect.any(String) }]);
+  });
+
+  it("lets a helper named skip, and names that end in a marker, pass", () => {
+    const text = diff(
+      changed("src/cart.test.ts", 7, ["const rest = skip(items, 2);", "process.exit(1);", "const box = maxdescribe(1);", 'it("adds", () => {});']),
+    );
+
+    expect(check(text)).toEqual([]);
+  });
+
+  it("counts skip markers in test files only", () => {
+    expect(check(diff(changed("src/query.ts", 1, ["return rows.skip(10).only(5);"])))).toEqual([]);
+  });
+
+  it("lets a test folder's prose mention them", () => {
+    expect(check(diff(added("tests/README.md", ["Never commit `.only(` or `xit(`."])))).toEqual([]);
+  });
+});
+
+describe("the Diff check's deleted-test rule", () => {
+  it("fails a deleted test file", () => {
+    expect(check(diff(deleted("src/cart.test.ts", ['it("adds", () => {});'])))).toEqual([
+      { rule: "deleted-test", severity: "fail", path: "src/cart.test.ts" },
+    ]);
+  });
+
+  it("lets a test file be renamed, or a file that isn't a test be deleted", () => {
+    expect(check(diff(renamed("src/cart.test.ts", "src/basket.test.ts"), deleted("src/legacy.ts", ["export {};"])))).toEqual([]);
+  });
+
+  it("lets a test file the Ticket says to remove be deleted", () => {
+    const rules = { ...DEFAULT_DIFF_CHECK_RULES, removableTests: ["src/legacy/**"] };
+
+    expect(check(diff(deleted("src/legacy/old.test.ts", ['it("x", () => {});'])), rules)).toEqual([]);
+  });
+});
+
+describe("the Diff check's credential rule", () => {
+  // Planted fakes, assembled at run time so this file holds no credential-shaped literal.
+  const SLACK = ["xoxb", "1234567890", "abcdefghijkl"].join("-");
+  const GITHUB = `ghp_${"A1b2C3d4E5".repeat(4)}`;
+  const AWS = ["AKIA", "ABCDEFGH12345678"].join("");
+  const ANTHROPIC = ["sk", "ant", `api03${"x".repeat(30)}`].join("-");
+  const KEY = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+
+  it.each([
+    ["src/config.ts", `const token = "${SLACK}";`],
+    ["src/config.ts", `GITHUB_TOKEN=${GITHUB}`],
+    ["infra/main.tf", `access_key = "${AWS}"`],
+    ["src/claude.py", `KEY = '${ANTHROPIC}'`],
+    ["deploy/id_rsa", KEY],
+  ])("fails anything shaped like a credential: %s", (path, line) => {
+    expect(check(diff(added(path, ["// config", line])))).toEqual([
+      { rule: "credential", severity: "fail", path, line: 2, detail: expect.stringMatching(/^an? /) },
+    ]);
+  });
+
+  it("never carries the value it matched", () => {
+    const result = checkDiff(diff(added("src/config.ts", [`const token = "${SLACK}";`])), DEFAULT_DIFF_CHECK_RULES);
+
+    expect(JSON.stringify(result)).not.toContain(SLACK);
+    expect(JSON.stringify(result)).not.toContain("1234567890");
+  });
+
+  it("fails one in prose, in an ignored file, and in warn mode too", () => {
+    const rules = { ...DEFAULT_DIFF_CHECK_RULES, ignoredFiles: ["vendor/**"], sizeMode: "warn" as const };
+    const text = diff(added("docs/setup.md", [`Use ${GITHUB}.`]), added("vendor/lib.js", [`k="${AWS}"`]));
+
+    expect(check(text, rules)).toEqual([
+      expect.objectContaining({ rule: "credential", severity: "fail", path: "docs/setup.md" }),
+      expect.objectContaining({ rule: "credential", severity: "fail", path: "vendor/lib.js" }),
+    ]);
+  });
+
+  it("lets code that only checks a token's prefix pass", () => {
+    const text = diff(
+      changed("src/slack.ts", 3, ['if (!bot.startsWith("xoxb-")) return "A bot token starts with xoxb-.";', "const key = process.env.AWS_ACCESS_KEY_ID;"]),
+    );
+
+    expect(check(text)).toEqual([]);
+  });
+});
+
+describe("the Diff check's size rules", () => {
+  const lines = (count: number) => Array.from({ length: count }, (_, index) => `export const line${index} = ${index};`);
+
+  it("fail a new file over 500 lines, and pass one of 500", () => {
+    expect(check(diff(added("src/big.ts", lines(501))))).toEqual([
+      { rule: "file-too-long", severity: "fail", path: "src/big.ts", detail: "501 lines; the limit is 500" },
+    ]);
+    expect(check(diff(added("src/ok.ts", lines(500))))).toEqual([]);
+  });
+
+  it("fail a change over 800 lines, added and removed, over all files", () => {
+    const text = diff(changed("src/a.ts", 1, lines(400), lines(1)), added("src/b.ts", lines(400)));
+
+    expect(check(text)).toEqual([{ rule: "change-too-large", severity: "fail", detail: "801 changed lines; the limit is 800" }]);
+  });
+
+  it("don't count generated files, such as lockfiles and snapshots", () => {
+    const text = diff(added("package-lock.json", lines(900)), added("src/__snapshots__/view.test.ts.snap", lines(600)));
+
+    expect(check(text)).toEqual([]);
+  });
+
+  it("only warn in warn mode, with other limits", () => {
+    const rules = { ...DEFAULT_DIFF_CHECK_RULES, maxNewFileLines: 10, maxChangeLines: 20, sizeMode: "warn" as const };
+    const findings = check(diff(added("src/a.ts", lines(21))), rules);
+
+    expect(rulesOf(findings)).toEqual(["file-too-long", "change-too-large"]);
+    expect(findings.every((finding) => finding.severity === "warn")).toBe(true);
+  });
+});
+
+describe("the Diff check's rules are data", () => {
+  it("that can add markers and test-file classes", () => {
+    const rules = {
+      ...DEFAULT_DIFF_CHECK_RULES,
+      markers: [...DEFAULT_DIFF_CHECK_RULES.markers, { rule: "skipped-test" as const, text: "t.Skip(", files: "tests" as const }],
+      testFiles: [...DEFAULT_DIFF_CHECK_RULES.testFiles, "checks/**"],
+    };
+
+    expect(check(diff(changed("checks/cart.go", 9, ['\tt.Skip("later")'])), rules)).toEqual([
+      { rule: "skipped-test", severity: "fail", path: "checks/cart.go", line: 9, detail: "t.Skip(" },
+    ]);
+  });
+
+  it("that can ignore files for every rule but credentials", () => {
+    const rules = { ...DEFAULT_DIFF_CHECK_RULES, ignoredFiles: ["vendor/**"] };
+
+    expect(check(diff(added("vendor/lib.ts", ["// @ts-ignore", ...Array.from({ length: 900 }, () => "x;")])), rules)).toEqual([]);
+  });
+});
+
+describe("the Diff check's result", () => {
+  it("lists every finding of a pass, by file and line, with how many files it changed", () => {
+    const result = checkDiff(
+      diff(changed("src/a.ts", 2, ["// @ts-ignore", "x;", "// eslint-disable-next-line"]), changed("src/a.test.ts", 5, ['it.only("x", () => {});'])),
+      DEFAULT_DIFF_CHECK_RULES,
+    );
+
+    expect(result).toEqual({
+      files: 2,
+      findings: [
+        { rule: "suppression", severity: "fail", path: "src/a.ts", line: 2, detail: "@ts-ignore" },
+        { rule: "suppression", severity: "fail", path: "src/a.ts", line: 4, detail: "eslint-disable" },
+        { rule: "skipped-test", severity: "fail", path: "src/a.test.ts", line: 5, detail: ".only(" },
+      ],
+    });
+  });
+
+  it("reads a diff whose removed lines look like file headers", () => {
+    const text = diff(changed("src/a.ts", 1, ["// @ts-ignore"], ["-- a/x", "++ b/y"]));
+
+    expect(check(text)).toEqual([{ rule: "suppression", severity: "fail", path: "src/a.ts", line: 1, detail: "@ts-ignore" }]);
+  });
+
+  it("is clean for an empty diff", () => {
+    expect(checkDiff("", DEFAULT_DIFF_CHECK_RULES)).toEqual({ files: 0, findings: [] });
+  });
+});

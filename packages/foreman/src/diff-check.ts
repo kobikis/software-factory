@@ -1,0 +1,242 @@
+import { pathMatchesAny } from "./roles.ts";
+import { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
+
+/**
+ * The Diff check (ADR-0014): a deterministic scan of an Implementer pass's
+ * changes against the Integration Branch it started from, run by code, no
+ * agent, before any Reviewer. The agent runner runs it over the pass's
+ * unified diff (`git diff -M -U0`); the Foreman sends a failing pass back.
+ *
+ * Everything it enforces is data in `DiffCheckRules`, so a Target Repo's Run
+ * Recipe can change limits, markers and path classes; only the credential
+ * shapes are fixed, and nothing turns them off.
+ *
+ * A finding names its rule, path and line, never what matched: a credential's
+ * value is never shown, logged or stored.
+ */
+
+/** What tripped the Diff check. */
+export type DiffCheckRule =
+  /** A new lint or type suppression in a code file. */
+  | "suppression"
+  /** A new skipped or focused test in a test file. */
+  | "skipped-test"
+  /** A test file deleted, not renamed, that the Ticket didn't say to remove. */
+  | "deleted-test"
+  /** Something shaped like a credential, in any file. Always fails. */
+  | "credential"
+  /** A new file over the line limit. */
+  | "file-too-long"
+  /** The pass changes more lines than the limit, over all its files. */
+  | "change-too-large";
+
+/** A finding that fails the pass, or only warns (size findings, when the rules say so). */
+export type DiffCheckSeverity = "fail" | "warn";
+
+/** One thing the Diff check found. Never carries the text that matched. */
+export interface DiffCheckFinding {
+  readonly rule: DiffCheckRule;
+  readonly severity: DiffCheckSeverity;
+  /** The file, relative to the repo root; none for the change as a whole. */
+  readonly path?: string;
+  /** The line in the new file; none for a whole file. */
+  readonly line?: number;
+  /** What the rule saw, in the rule's own words: its marker, a credential's kind, a count. */
+  readonly detail?: string;
+}
+
+/** The Diff check of one pass, as the runner reports it on the Run. */
+export interface DiffCheckResult {
+  readonly findings: readonly DiffCheckFinding[];
+  /** How many files the pass changed. */
+  readonly files: number;
+}
+
+/** A fixed text no added line may carry: in any code file, or only in test files. */
+export interface DiffCheckMarker {
+  readonly rule: "suppression" | "skipped-test";
+  /** Matched as written; one starting with a letter only where no letter, digit, `_` or `$` comes before it. */
+  readonly text: string;
+  readonly files: "code" | "tests";
+}
+
+/** What the Diff check enforces, as plain JSON: the defaults, which a Run Recipe can change. */
+export interface DiffCheckRules {
+  readonly markers: readonly DiffCheckMarker[];
+  /** A new file may have at most this many lines. */
+  readonly maxNewFileLines: number;
+  /** A pass may add and remove at most this many lines in all. */
+  readonly maxChangeLines: number;
+  /** Whether size findings fail the pass or only warn. Credentials fail whatever this says. */
+  readonly sizeMode: DiffCheckSeverity;
+  /** Globs of test files: skip markers count there, and deleting one is a finding. */
+  readonly testFiles: readonly string[];
+  /** Globs of prose files, which may mention every marker. */
+  readonly proseFiles: readonly string[];
+  /** Globs of generated files (lockfiles, snapshots): never counted toward the size limits. */
+  readonly generatedFiles: readonly string[];
+  /** Globs of files no rule but the credential rule looks at. */
+  readonly ignoredFiles: readonly string[];
+  /** Globs of test files this Ticket says to remove: deleting them is no finding. */
+  readonly removableTests: readonly string[];
+}
+
+export const DEFAULT_DIFF_CHECK_RULES: DiffCheckRules = {
+  markers: [
+    ...["@ts-ignore", "@ts-expect-error", "eslint-disable", "# noqa", "# type: ignore", "//nolint"].map(
+      (text) => ({ rule: "suppression", text, files: "code" }) as const,
+    ),
+    ...[".skip(", ".only(", "xit(", "xdescribe(", "test.todo("].map((text) => ({ rule: "skipped-test", text, files: "tests" }) as const),
+  ],
+  maxNewFileLines: 500,
+  maxChangeLines: 800,
+  sizeMode: "fail",
+  testFiles: [
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/*_test.*",
+    "**/test_*.py",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/spec/**",
+    "**/e2e/**",
+  ],
+  proseFiles: ["**/*.md", "**/*.mdx", "**/*.markdown", "**/*.rst", "**/*.adoc", "**/*.txt"],
+  generatedFiles: [
+    "**/package-lock.json",
+    "**/npm-shrinkwrap.json",
+    "**/yarn.lock",
+    "**/pnpm-lock.yaml",
+    "**/bun.lockb",
+    "**/Cargo.lock",
+    "**/poetry.lock",
+    "**/uv.lock",
+    "**/Pipfile.lock",
+    "**/Gemfile.lock",
+    "**/composer.lock",
+    "**/go.sum",
+    "**/*.min.js",
+    "**/*.min.css",
+    "**/__snapshots__/**",
+    "**/*.snap",
+  ],
+  ignoredFiles: [],
+  removableTests: [],
+};
+
+/** One file of a pass's diff. */
+interface ChangedFile {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed";
+  /** Each added line, by its number in the new file. */
+  readonly added: { readonly line: number; readonly text: string }[];
+  removed: number;
+}
+
+const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/** A path as git prints it in a diff header, unquoted, without its `a/` or `b/`. */
+function headerPath(raw: string): string {
+  const text = raw.startsWith('"') && raw.endsWith('"') ? unquote(raw.slice(1, -1)) : raw;
+  return text.replace(/^[ab]\//, "");
+}
+
+function unquote(text: string): string {
+  return text.replace(/\\(["\\tn])/g, (_, char: string) => (char === "t" ? "\t" : char === "n" ? "\n" : char));
+}
+
+/** The files of a unified diff, as `git diff -M -U0` prints it. */
+function parseDiff(diff: string): ChangedFile[] {
+  const files: ChangedFile[] = [];
+  let file: ChangedFile | undefined;
+  /** Lines still due in the current hunk: removed (old side) and added or kept (new side). */
+  let oldLeft = 0;
+  let newLeft = 0;
+  let newLine = 0;
+  for (const line of diff.split("\n")) {
+    if (file && (oldLeft > 0 || newLeft > 0)) {
+      if (line.startsWith("+")) {
+        file.added.push({ line: newLine++, text: line.slice(1) });
+        newLeft--;
+      } else if (line.startsWith("-")) {
+        file.removed++;
+        oldLeft--;
+      } else if (line.startsWith(" ")) {
+        newLine++;
+        newLeft--;
+        oldLeft--;
+      }
+      continue;
+    }
+    if (line.startsWith("diff --git ")) {
+      const halves = / b\/(.*)$/.exec(line);
+      file = { path: halves ? headerPath(halves[1]!) : "", status: "modified", added: [], removed: 0 };
+      files.push(file);
+      continue;
+    }
+    if (!file) continue;
+    const hunk = HUNK.exec(line);
+    if (hunk) {
+      oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
+    } else if (line.startsWith("new file mode")) file.status = "added";
+    else if (line.startsWith("deleted file mode")) file.status = "deleted";
+    else if (line.startsWith("rename to ")) {
+      file.status = "renamed";
+      file.path = headerPath(line.slice("rename to ".length));
+    } else if (line.startsWith("+++ ") && line !== "+++ /dev/null") file.path = headerPath(line.slice(4));
+    else if (line.startsWith("--- ") && line !== "--- /dev/null" && file.status === "deleted") file.path = headerPath(line.slice(4));
+  }
+  return files;
+}
+
+const IDENTIFIER = /[A-Za-z0-9_$]/;
+
+/** Where `marker` first appears in `text` as a marker, not inside a longer name (`exit(` isn't `xit(`); -1 if nowhere. */
+function markerAt(text: string, marker: string): number {
+  const bounded = IDENTIFIER.test(marker[0]!);
+  for (let at = text.indexOf(marker); at !== -1; at = text.indexOf(marker, at + 1)) {
+    if (!bounded || at === 0 || !IDENTIFIER.test(text[at - 1]!)) return at;
+  }
+  return -1;
+}
+
+/** The Diff check of a pass's unified diff (`git diff -M -U0 <base>...<branch>`) under `rules`. Pure. */
+export function checkDiff(diff: string, rules: DiffCheckRules): DiffCheckResult {
+  const files = parseDiff(diff);
+  const findings: DiffCheckFinding[] = [];
+  const sizeSeverity = rules.sizeMode;
+  let changeLines = 0;
+  for (const file of files) {
+    const { path } = file;
+    // Credentials first, everywhere: no class of file and no setting lets one through.
+    for (const { line, text } of file.added) {
+      const shape = CREDENTIAL_SHAPES.find(({ pattern }) => pattern.test(text));
+      if (shape) findings.push({ rule: "credential", severity: "fail", path, line, detail: shape.name });
+    }
+    if (pathMatchesAny(path, rules.ignoredFiles)) continue;
+    const prose = pathMatchesAny(path, rules.proseFiles);
+    const test = pathMatchesAny(path, rules.testFiles);
+    if (file.status === "deleted" && test && !pathMatchesAny(path, rules.removableTests)) {
+      findings.push({ rule: "deleted-test", severity: "fail", path });
+    }
+    if (!prose) {
+      const markers = rules.markers.filter((marker) => marker.files === "code" || test);
+      for (const { line, text } of file.added) {
+        const marker = markers.find((candidate) => markerAt(text, candidate.text) !== -1);
+        if (marker) findings.push({ rule: marker.rule, severity: "fail", path, line, detail: marker.text });
+      }
+    }
+    if (pathMatchesAny(path, rules.generatedFiles)) continue;
+    changeLines += file.added.length + file.removed;
+    if (file.status === "added" && file.added.length > rules.maxNewFileLines) {
+      findings.push({ rule: "file-too-long", severity: sizeSeverity, path, detail: `${file.added.length} lines; the limit is ${rules.maxNewFileLines}` });
+    }
+  }
+  if (changeLines > rules.maxChangeLines) {
+    findings.push({ rule: "change-too-large", severity: sizeSeverity, detail: `${changeLines} changed lines; the limit is ${rules.maxChangeLines}` });
+  }
+  return { findings, files: files.length };
+}
