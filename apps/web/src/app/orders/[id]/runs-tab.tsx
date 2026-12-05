@@ -134,7 +134,7 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
         </ol>
       )}
       {run.finishCheck && <FinishCheckResult check={run.finishCheck} />}
-      {run.diffCheck && <DiffCheck result={run.diffCheck} />}
+      {run.diffCheck && <DiffCheck result={run.diffCheck} settingsProblem={run.diffCheckProblem} />}
       {run.supervision && <SupervisorScores supervision={run.supervision} />}
     </section>
   );
@@ -159,8 +159,8 @@ function FinishCheckResult({ check }: { check: FinishCheck }) {
   );
 }
 
-/** The pass's Diff check: clean, or each finding by file and line (never what matched). */
-function DiffCheck({ result }: { result: DiffCheckResult }) {
+/** The pass's Diff check: clean, or each finding by file and line (never what matched); and why it used the defaults, if it did. */
+function DiffCheck({ result, settingsProblem }: { result: DiffCheckResult; settingsProblem?: string | undefined }) {
   const tone: Tone = diffCheckFailed(result) ? "failed" : result.findings.length > 0 ? "needsYou" : "done";
   return (
     <section aria-label="Diff check" className={cn("mx-4 mb-3 rounded-lg border px-3 py-2.5 text-xs leading-normal", TONE_CLASSES[tone].border, TONE_CLASSES[tone].tint)}>
@@ -175,6 +175,11 @@ function DiffCheck({ result }: { result: DiffCheckResult }) {
             </li>
           ))}
         </ol>
+      )}
+      {settingsProblem !== undefined && (
+        <p data-testid="run-diff-check-settings" className="m-0 mt-1 text-muted-foreground">
+          {settingsProblem}
+        </p>
       )}
     </section>
   );

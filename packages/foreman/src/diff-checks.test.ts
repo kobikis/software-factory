@@ -333,6 +333,19 @@ describe("the Run Recipe's Diff check settings", () => {
     ]);
   });
 
+  it("in the fake world, are set by a diff-check-settings… repo's Run Recipe, and malformed in a diff-check-malformed… one", async () => {
+    const ports = createFakePorts();
+    const foreman = createForeman(ports);
+    for (const targetRepo of ["kobikis/diff-check-settings-demo", "kobikis/diff-check-malformed-demo"]) {
+      expect((await foreman.execute({ type: "StartOrder", request: "Add a footer", targetRepo })).ok).toBe(true);
+    }
+
+    const [malformed, tuned] = await foreman.diffCheckSettings();
+
+    expect(tuned!.settings.rules).toMatchObject({ maxNewFileLines: 400, patterns: [{ name: "no-console" }] });
+    expect(malformed!.settings).toMatchObject({ rules: DEFAULT_DIFF_CHECK_RULES, problem: expect.stringContaining("mode must be fail or warn") });
+  });
+
   it("fall back to the defaults when the Run Recipe can't be read, and the Ticket says so", async () => {
     const { ports, request, run, comments, finishPass } = await building({ diffCheckSection: SETTINGS });
     vi.spyOn(ports.repoHost, "readFile").mockRejectedValue(new Error("the host is down"));

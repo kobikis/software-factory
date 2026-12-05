@@ -649,7 +649,7 @@ export class InMemoryRepoHost implements RepoHost {
     const content = this.#contents.get(targetRepo)?.get(path);
     if (content !== undefined) return content;
     // An onboarded repo's Run Recipe says how to boot its app, as Onboarding asks.
-    return path === ONBOARDING_FILES.runRecipe ? CANNED_RUN_RECIPE : "";
+    return path === ONBOARDING_FILES.runRecipe ? cannedRunRecipe(targetRepo) : "";
   }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
@@ -1361,6 +1361,28 @@ export const CANNED_RUN_RECIPE = [
   "```",
   "",
 ].join("\n");
+
+/** The Diff check section of a fake Target Repo named `diff-check-settings…`, so the Settings page has something to show. */
+export const CANNED_DIFF_CHECK_SECTION = [
+  "## Diff check",
+  "",
+  "- new file lines: 400",
+  "- change lines: 1200",
+  "- ignored: vendor/**",
+  "- pattern no-console: /console\\.log\\(/ in src/**",
+  "",
+].join("\n");
+
+/**
+ * The Run Recipe of an onboarded fake Target Repo: CANNED_RUN_RECIPE, with
+ * CANNED_DIFF_CHECK_SECTION for a repo named `diff-check-settings…` and a
+ * malformed Diff check section for one named `diff-check-malformed…`.
+ */
+export function cannedRunRecipe(targetRepo: string): string {
+  if (/\/diff-check-settings/.test(targetRepo)) return `${CANNED_RUN_RECIPE}\n${CANNED_DIFF_CHECK_SECTION}`;
+  if (/\/diff-check-malformed/.test(targetRepo)) return `${CANNED_RUN_RECIPE}\n## Diff check\n\n- mode: strict\n`;
+  return CANNED_RUN_RECIPE;
+}
 
 /** What canned tests print when they pass. */
 export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 passed (12)";
