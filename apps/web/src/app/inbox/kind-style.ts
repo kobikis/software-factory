@@ -43,6 +43,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   OrderSuggestion: Lightbulb,
   CreateRepo: FolderPlus,
   DeliveryRefused: AlertTriangle,
+  SandboxGatewayDown: AlertTriangle,
 };
 
 export function kindStyle(item: InboxItem): { readonly icon: LucideIcon; readonly tone: Tone } {

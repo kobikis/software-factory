@@ -21,7 +21,8 @@ import type {
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
  * pauses, the merge Gate, the Assistant's actions and Order suggestions, and a
- * GitHub Target Repo that doesn't exist yet, and a Local repo's branch the owner's folder refused.
+ * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
+ * and a Run the sandbox gateway kept from starting.
  */
 export type InboxItem =
   | SpecGateItem
@@ -40,7 +41,8 @@ export type InboxItem =
   | AssistantActionItem
   | OrderSuggestionItem
   | CreateRepoItem
-  | DeliveryRefusedItem;
+  | DeliveryRefusedItem
+  | SandboxGatewayDownItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -63,6 +65,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   OrderSuggestion: "Order suggestion",
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
+  SandboxGatewayDown: "Sandbox gateway down",
 };
 
 /** The kinds of item the owner answers in words, rather than deciding on. */
@@ -382,6 +385,24 @@ export interface DeliveryRefusedItem extends InboxItemBase {
   readonly nextTryAt: string;
 }
 
+/**
+ * A Run didn't start because the sandbox network is locked and its credential
+ * gateway, a sandbox's only way out, is down (ADR-0012): the factory fails
+ * closed. It isn't a failed attempt and isn't retried by itself. Approving
+ * (Retry) starts the Run again, as the same attempt; rejecting (Stop) fails it
+ * as a failed attempt would, so a Ticket's goes to the owner as a Failed Ticket.
+ */
+export interface SandboxGatewayDownItem extends InboxItemBase {
+  readonly kind: "SandboxGatewayDown";
+  readonly orderId: string;
+  readonly runId: string;
+  readonly role: string;
+  /** The Ticket whose Run it was; none for a PM, Onboarding, Verifier or Retro Run. */
+  readonly ticketId?: string;
+  /** Why the gateway is down, and how to fix it. */
+  readonly reason: string;
+}
+
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
   readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
@@ -426,6 +447,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
+  SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
 };
 
 /**
@@ -455,6 +477,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   OrderSuggestion: "suggestion",
   CreateRepo: "choose",
   DeliveryRefused: "choose",
+  SandboxGatewayDown: "choose",
 };
 
 /** What each choice on an item does, in the words every Surface shows next to its controls. */
@@ -476,6 +499,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
+  SandboxGatewayDown: "Retry starts the Run again once you have fixed the gateway; Stop fails the Run as a failed attempt would.",
 };
 
 /**
@@ -596,5 +620,6 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
+  SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
 };
 

@@ -231,6 +231,7 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderSuggestion":
     case "CreateRepo":
     case "DeliveryRefused":
+    case "SandboxGatewayDown":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -326,6 +327,8 @@ function inboxDetail(item: InboxItem): string {
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
         SECTION_LIMIT,
       );
+    case "SandboxGatewayDown":
+      return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
   }
 }
 

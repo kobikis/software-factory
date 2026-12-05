@@ -94,6 +94,7 @@ import {
 } from "./retries.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
+import { createSandboxGateway } from "./sandbox-gateway.ts";
 import { implementerPermissions, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
@@ -634,12 +635,25 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     retryTicket,
     retryReviewer: (orderId, ticketId, failedRunId) => reviews.retryReviewer(orderId, ticketId, failedRunId),
     reconcile,
-    async startAgain(orderId, run) {
-      const order = orders.get(orderId);
-      if (!order || order.phase === "Abandoned" || order.phase === "Closed") return;
-      if (onboarding.owns(run.id) && order.phase !== "Onboarding") return;
-      await startWorkAgain(orderId, run);
-    },
+    startAgain: startOrderRunAgain,
+  });
+
+  /** Starts the work of a Run of no Ticket again, unless its Order moved on. */
+  async function startOrderRunAgain(orderId: string, run: RunView): Promise<void> {
+    const order = orders.get(orderId);
+    if (!order || order.phase === "Abandoned" || order.phase === "Closed") return;
+    if (onboarding.owns(run.id) && order.phase !== "Onboarding") return;
+    await startWorkAgain(orderId, run);
+  }
+
+  const sandboxGateway = createSandboxGateway({
+    ...context,
+    changeTicket,
+    failRun,
+    endReview,
+    retryTicket,
+    retryReviewer: (orderId, ticketId, failedRunId) => reviews.retryReviewer(orderId, ticketId, failedRunId),
+    startAgain: startOrderRunAgain,
   });
 
   const onboarding = createOnboarding({
@@ -916,6 +930,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "RunFailed":
         if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
         else if (event.sandbox) await sandboxFailures.failed(order, run, event.reason);
+        else if (event.gatewayDown) await sandboxGateway.down(order, run, event.reason);
         else await failRun(run.id, event.reason, event.retry === false ? { retry: false } : {});
         return;
       case "RunCostUpdated":
@@ -1621,6 +1636,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       "VerifyingEscalation",
       "VerifierFailed",
       "CreateRepo",
+      // A Run of the Order's own the sandbox gateway kept from starting starts again only on the owner's Retry.
+      "SandboxGatewayDown",
     ];
     return [...inbox.values()].some((item) => item.orderId === orderId && kinds.includes(item.kind));
   }
@@ -1850,6 +1867,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
+    SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
     FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
