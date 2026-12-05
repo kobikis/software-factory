@@ -57,7 +57,7 @@ export interface DiffChecksDeps extends Pick<ForemanContext, "order"> {
   /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
   readonly failRun: (runId: string, reason: string) => Promise<void>;
   /** The pass's Diff check is clean: it goes on to the next brakes and its Reviewers (evidence-checks.ts, reviews.ts). */
-  readonly clean: (order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string) => Promise<void>;
+  readonly clean: (order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string, again: boolean) => Promise<void>;
 }
 
 /** Whether two results found the same things, finding for finding. */
@@ -130,17 +130,19 @@ export function createDiffChecks(deps: DiffChecksDeps) {
      * A Ticket's Implementer pass finished, with its Diff check on its Run:
      * the result goes on the Ticket, and the pass goes on, back to the
      * Implementer, or fails its attempt. A pass without a result (its runner
-     * had no rules for it) goes on.
+     * had no rules for it) goes on. `again`: a restart takes this step once
+     * more, because what came next was held or about to start, and the
+     * Ticket already has the result.
      */
-    async finished(order: OrderView, run: RunView, branch: string | undefined, summary: string): Promise<void> {
+    async finished(order: OrderView, run: RunView, branch: string | undefined, summary: string, again = false): Promise<void> {
       const ticketId = run.ticketId!;
       const result = run.diffCheck;
-      if (result !== undefined) {
+      if (result !== undefined && !again) {
         const settings = run.diffCheckProblem === undefined ? "" : `\n\n${run.diffCheckProblem}`;
         await comment(order, ticketId, `${diffCheckText(result)}${settings}`);
       }
       if (result === undefined || !diffCheckFailed(result)) {
-        await deps.clean(deps.order(order.id), run.id, ticketId, branch, summary);
+        await deps.clean(deps.order(order.id), run.id, ticketId, branch, summary, again);
         return;
       }
       const earlier = earlierResults(order, run);

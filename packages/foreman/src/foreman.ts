@@ -368,6 +368,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const pmSteps = new Map<string, PmStep>();
   /** The owner's merge Gate comment that each feedback Ticketing PM Run cuts into Tickets. */
   const feedback = new Map<string, string>();
+  /**
+   * The summary of each Ticket's latest finished Implementer pass, by Order and
+   * Ticket, so a restart can take the pass's next step again when it was held
+   * (see `resumeHeldSteps`).
+   */
+  const passSummaries = new Map<string, { readonly runId: string; readonly summary: string }>();
   /** Open Inbox items, oldest first. */
   const inbox = new Map<string, InboxItem>();
   /** The latest resolved Inbox items, newest first. */
@@ -464,6 +470,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       assistant: assistantTasks.snapshot(),
       assistantNotices: assistantHeartbeat?.notices() ?? [],
       schedules: schedules.snapshot(),
+      // Only a Ticket still being worked can have a step to take again.
+      passSummaries: [...passSummaries].filter(([ticketKey]) => {
+        const [orderId, ticketId] = ticketKey.split("#");
+        const state = orders.get(orderId!)?.tickets.find((ticket) => ticket.id === ticketId)?.state;
+        return state === "Running" || state === "InReview";
+      }),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -752,8 +764,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     changeTicket,
     failRun,
     // A clean pass goes on: its evidence map is checked, then its Reviewers start.
-    async clean(order, runId, ticketId, branch, summary) {
-      const proven = await evidenceChecks.implementerFinished(order, runId, ticketId, summary);
+    async clean(order, runId, ticketId, branch, summary, again) {
+      const proven = await evidenceChecks.implementerFinished(order, runId, ticketId, summary, again);
       if (proven === undefined) return;
       await reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, branch, proven);
     },
@@ -1181,6 +1193,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }),
     );
     await emit({ type: "RunFinished", at: now(), order: finished, runId });
+    passSummaries.set(`${order.id}#${ticketId}`, { runId, summary });
     await diffChecks.finished(finished, finished.runs.find((run) => run.id === runId)!, event.branch, summary);
   }
 
@@ -1607,6 +1620,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantHeartbeat?.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
+    for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
 
     const open = () => [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
     /** Orders whose lost Runs' work was started again: they have taken their next step. */
@@ -1626,6 +1640,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const lost = lostRuns.get(order.id);
       if (lost === undefined) await takeNextStep(order.id);
       else for (const run of lost) await startWorkAgain(order.id, run);
+      await resumeHeldSteps(order.id);
     }
     await pauses.restore(checkpoint.pauses);
     await repoQueue.releaseAll();
@@ -1729,7 +1744,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const asked = (ticketId: string) => [...inbox.values()].some((item) => item.kind === "Question" && item.ticketId === ticketId);
     for (const ticket of orders.get(orderId)!.tickets) {
       const stale =
-        ((ticket.state === "Running" || ticket.state === "InReview") && !active(ticket.id)) ||
+        ((ticket.state === "Running" || ticket.state === "InReview") && !active(ticket.id) && heldStep(orders.get(orderId)!, ticket) === undefined) ||
         (ticket.state === "NeedsInfo" && !asked(ticket.id));
       if (stale) {
         reviews.forget(orderId, ticket.id);
@@ -1750,6 +1765,43 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await emit({ type: "OrderPhaseChanged", at: now(), order: building });
     }
     await verifyIfAllDone(orderId);
+  }
+
+  /**
+   * The step a Running or InReview Ticket was due to take when the factory
+   * went down, held (an Order cap, the monthly ceiling) or about to start: its
+   * latest Run finished and nothing has started since. An Implementer pass's
+   * finish (the Diff check, evidence check and Reviewers that follow it), or
+   * its review round's (a contradicted Reviewer asked again, the round's end).
+   * Undefined when there is none, or the Foreman can't take it again.
+   */
+  function heldStep(order: OrderView, ticket: TicketView): { readonly kind: "pass"; readonly run: RunView; readonly summary: string } | { readonly kind: "review" } | undefined {
+    if (ticket.state !== "Running" && ticket.state !== "InReview") return undefined;
+    const runs = order.runs.filter((run) => run.ticketId === ticket.id);
+    if (runs.some((run) => run.status === "Running" || run.status === "WaitingOnOwner")) return undefined;
+    const latest = runs.at(-1);
+    if (latest?.status !== "Finished") return undefined;
+    if (latest.reviewer === true) return reviews.inProgress(order.id, ticket.id) ? { kind: "review" } : undefined;
+    const pass = passSummaries.get(`${order.id}#${ticket.id}`);
+    return pass?.runId === latest.id ? { kind: "pass", run: latest, summary: pass.summary } : undefined;
+  }
+
+  /**
+   * After a restart, each Ticket whose next step was held or about to start
+   * takes it again (ADR-0009): the held starts lived only in memory. Each
+   * starts when the Order may start Runs, as it would have.
+   */
+  async function resumeHeldSteps(orderId: string): Promise<void> {
+    for (const ticket of orders.get(orderId)!.tickets) {
+      const order = orders.get(orderId)!;
+      // A round with Reviewers at work may still have a contradicted one to ask again.
+      if (ticket.state === "InReview" && reviews.inProgress(orderId, ticket.id)) {
+        await reviews.resume(orderId, ticket.id);
+        continue;
+      }
+      const step = heldStep(order, ticket);
+      if (step?.kind === "pass") await diffChecks.finished(order, step.run, step.run.branch, step.summary, true);
+    }
   }
 
   /** The Brain holds the Order's Dossier even if the factory went down before it noted the path. */

@@ -44,6 +44,12 @@ export interface Checkpoint {
   readonly assistantNotices: readonly AssistantNotice[];
   /** Missing from checkpoints saved before schedules existed. */
   readonly schedules?: SchedulesState;
+  /**
+   * The summary of each Running or InReview Ticket's latest finished
+   * Implementer pass, by `<order id>#<ticket id>`, so a held next step can be
+   * taken again. Missing from older checkpoints.
+   */
+  readonly passSummaries?: readonly (readonly [string, { readonly runId: string; readonly summary: string }])[];
 }
 
 /** The checkpoint in `saved`, or undefined if there is none or it is from another version or isn't one. */

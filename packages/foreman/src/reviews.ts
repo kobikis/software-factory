@@ -119,6 +119,8 @@ export function createReviews(deps: ReviewsDeps) {
   const reviewing = new Map<string, string>();
   /** Reviewer Runs asked again because their verdict contradicted their findings, with their Ticket's key: they get no third chance. */
   const verdictRetries = new Map<string, string>();
+  /** Contradicted Reviewer Runs whose Role is due to be asked again, until the new Run starts: their Ticket's key and the contradiction. */
+  const askingAgain = new Map<string, readonly [string, string]>();
   const key = (orderId: string, ticketId: string) => `${orderId}#${ticketId}`;
 
   async function published(order: OrderView, ticketId: string): Promise<Ticket | undefined> {
@@ -144,6 +146,7 @@ export function createReviews(deps: ReviewsDeps) {
     order = deps.order(order.id);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
     if (ticket.roles.length === 0 && lenses.length === 0) {
+      pass.delete(key(order.id, ticketId));
       await deps.land(order, ticketId, implementerRunId, branch, summary);
       return;
     }
@@ -183,6 +186,8 @@ export function createReviews(deps: ReviewsDeps) {
       reviewerRunIds.push(runId);
     }
     reviews.set(key(order.id, ticketId), { ...review, reviewerRunIds });
+    // The round started; until now a restart takes the Implementer's finish again, into this same round.
+    pass.delete(key(order.id, ticketId));
   }
 
   /** One Role's Reviewer, or one Lens, of the review's work starts. Returns its Run's id, or undefined if it couldn't start. */
@@ -221,6 +226,7 @@ export function createReviews(deps: ReviewsDeps) {
     reviewing.delete(key(orderId, ticketId));
     pass.delete(key(orderId, ticketId));
     for (const [runId, ticketKey] of verdictRetries) if (ticketKey === key(orderId, ticketId)) verdictRetries.delete(runId);
+    for (const [runId, [ticketKey]] of askingAgain) if (ticketKey === key(orderId, ticketId)) askingAgain.delete(runId);
   }
 
   /**
@@ -242,6 +248,7 @@ export function createReviews(deps: ReviewsDeps) {
         await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket #${ticketId} again.`);
         return;
       }
+      askingAgain.delete(previousRunId);
       // A Reviewer asked again keeps that standing if its sandbox fails and it starts once more.
       if (contradiction !== undefined || verdictRetries.has(previousRunId)) verdictRetries.set(runId, key(orderId, ticketId));
       reviews.set(key(orderId, ticketId), {
@@ -265,6 +272,7 @@ export function createReviews(deps: ReviewsDeps) {
     const finished = deps.save(withRun(order, run.id, { status: "Finished" }));
     await deps.emit({ type: "RunFinished", at: deps.now(), order: finished, runId: run.id });
     const ticketId = run.ticketId!;
+    askingAgain.set(run.id, [key(order.id, ticketId), contradiction]);
     await comment(finished, ticketId, `The ${reviewerName(run.role)}'s verdict contradicted its findings (${contradiction}), so it is asked again.`);
     await startReviewerAgain(order.id, ticketId, run.id, contradiction);
   }
@@ -287,8 +295,7 @@ export function createReviews(deps: ReviewsDeps) {
       await failAttempt(order, ticketId, review.implementerRunId, `Couldn't read Ticket #${ticketId} to send its Reviewers' findings back.`);
       return;
     }
-    // The round is over; the next pass starts when the Order may start Runs.
-    reviews.delete(key(order.id, ticketId));
+    // The round is over; the next pass starts when the Order may start Runs. The review is kept until it does, so a restart can start it.
     await deps.startWhenAllowed(order, () => startPass(order.id, ticketId, review, reviewers, tracked));
   }
 
@@ -306,6 +313,7 @@ export function createReviews(deps: ReviewsDeps) {
       await failAttempt(order, ticketId, review.implementerRunId, `Couldn't start another Implementer pass on Ticket #${ticketId}.`);
       return;
     }
+    reviews.delete(key(order.id, ticketId));
     reviewing.delete(key(order.id, ticketId));
     pass.set(key(order.id, ticketId), review.round + 1);
     await deps.changeTicket(deps.order(order.id), ticketId, { state: "Running", runId });
@@ -322,6 +330,7 @@ export function createReviews(deps: ReviewsDeps) {
         passes: [...pass],
         reviewing: [...reviewing],
         verdictRetries: [...verdictRetries],
+        askingAgain: [...askingAgain],
       };
     },
 
@@ -331,6 +340,29 @@ export function createReviews(deps: ReviewsDeps) {
       for (const [key, round] of state.passes) pass.set(key, round);
       for (const [key, runId] of state.reviewing) reviewing.set(key, runId);
       for (const [runId, key] of state.verdictRetries ?? []) verdictRetries.set(runId, key);
+      for (const [runId, asking] of state.askingAgain ?? []) askingAgain.set(runId, asking);
+    },
+
+    /** Whether the Ticket has a review round in progress, its Reviewers started. */
+    inProgress(orderId: string, ticketId: string): boolean {
+      return reviews.has(key(orderId, ticketId));
+    },
+
+    /**
+     * After a restart: the step a review round was due to take, held or about
+     * to start when the factory went down, is taken again. A contradicted
+     * Reviewer is asked again; a round whose Reviewers have all given their
+     * verdicts ends (the work lands, or its findings go to a new Implementer
+     * pass). Reviewers still at work, or starting again, carry on as they are.
+     */
+    async resume(orderId: string, ticketId: string): Promise<void> {
+      const review = reviews.get(key(orderId, ticketId));
+      if (!review) return;
+      const order = deps.order(orderId);
+      const reviewers = review.reviewerRunIds.map((runId) => order.runs.find((run) => run.id === runId));
+      const askAgain = reviewers.filter((run) => run?.status === "Finished" && run.verdict === undefined);
+      for (const run of askAgain) await startReviewerAgain(orderId, ticketId, run!.id, askingAgain.get(run!.id)?.[1]);
+      if (askAgain.length === 0 && reviewers.every((run) => run !== undefined && run.status === "Finished")) await endRound(order, ticketId, review);
     },
 
     /**
@@ -345,7 +377,6 @@ export function createReviews(deps: ReviewsDeps) {
     /** A Ticket's Implementer finished: its Reviewers start. */
     async implementerFinished(order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string) {
       const round = pass.get(key(order.id, ticketId)) ?? 1;
-      pass.delete(key(order.id, ticketId));
       await startRound(order, ticketId, round, implementerRunId, branch, summary);
     },
 
@@ -413,4 +444,6 @@ export interface ReviewsState {
   readonly reviewing: readonly (readonly [string, string])[];
   /** Reviewer Runs asked again after a contradictory verdict, with their Ticket's key. Missing from older checkpoints. */
   readonly verdictRetries?: readonly (readonly [string, string])[];
+  /** Contradicted Reviewer Runs due to be asked again: their Ticket's key and the contradiction. Missing from older checkpoints. */
+  readonly askingAgain?: readonly (readonly [string, readonly [string, string]])[];
 }

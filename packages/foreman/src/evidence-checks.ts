@@ -54,9 +54,10 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
     /**
      * A Ticket's Implementer pass finished. Returns its summary without the
      * evidence map when its work may go on to review, or undefined when the
-     * pass went back to the Implementer or its attempt failed.
+     * pass went back to the Implementer or its attempt failed. `again`: a
+     * restart takes this step once more, and the Ticket was already told.
      */
-    async implementerFinished(order: OrderView, runId: string, ticketId: string, summary: string): Promise<string | undefined> {
+    async implementerFinished(order: OrderView, runId: string, ticketId: string, summary: string, again = false): Promise<string | undefined> {
       let tracked: Ticket | undefined;
       try {
         tracked = await deps.trackerOf(order).getTicket(ticketId);
@@ -91,13 +92,10 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
         await deps.failRun(runId, `A second bad evidence map: ${check.problems.join(" ")}`);
         return undefined;
       }
-      await comment(
-        checked,
-        ticketId,
-        ["The evidence map doesn't hold up, so the work goes back to the Implementer once:", "", ...check.problems.map((problem) => `- ${problem}`)].join(
-          "\n",
-        ),
-      );
+      if (!again) {
+        const problems = check.problems.map((problem) => `- ${problem}`);
+        await comment(checked, ticketId, ["The evidence map doesn't hold up, so the work goes back to the Implementer once:", "", ...problems].join("\n"));
+      }
       const ticket = tracked;
       await deps.startWhenAllowed(checked, () => sendBack(order.id, ticketId, runId, ticket, check.problems));
       return undefined;
