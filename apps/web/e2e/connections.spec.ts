@@ -20,7 +20,7 @@ test("Settings links to Connections, which shows each connection as the server f
 
   const slack = card(page, "Slack");
   await expect(slack.getByText("Set in the env file", { exact: true })).toBeVisible();
-  await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY"]);
+  await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY", "UOWNER (SLACK_OWNER_USER_ID in the env file)"]);
   await expect(slack).toContainText("FACTORY_FAKE_SLACK");
   // Nothing to disconnect from the page: the card says to change the env file.
   await expect(slack.getByRole("button", { name: "Disconnect" })).toHaveCount(0);

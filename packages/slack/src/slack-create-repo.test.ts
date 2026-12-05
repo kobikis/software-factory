@@ -11,7 +11,7 @@ async function orderOnMissingRepo() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   ports.repoHost.removeRepo(MISSING);
   const foreman = createForeman(ports);
-  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   await slack.receive({
     type: "event_callback",
     team_id: "T1",

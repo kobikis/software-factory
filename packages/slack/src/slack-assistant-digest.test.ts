@@ -9,7 +9,7 @@ const HOUR = 3_600_000;
 function setup() {
   const ports = createFakePorts({ now: new Date("2026-12-03T05:00:00Z") });
   const foreman = createForeman(ports, { assistantHeartbeat: { everyMinutes: 60, digestAt: "08:00", timeZone: "Asia/Jerusalem" } });
-  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   return { ports, slack };
 }
 

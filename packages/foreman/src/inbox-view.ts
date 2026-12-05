@@ -5,6 +5,7 @@ import type { ChangeSize, Check } from "./ports/index.ts";
 
 export type { ChangeSize };
 import { plural } from "./text.ts";
+import { SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 
 /**
  * Summaries a Surface shows for Inbox items at a glance (the web UI's
@@ -31,6 +32,8 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
       return "The Assistant";
     case "Schedule":
       return "An Assistant schedule";
+    case "UnknownSender":
+      return `${item.senderLabel} on ${SENDER_CHANNEL_TITLES[item.channel]}`;
   }
   const order = orders.find((candidate) => candidate.id === item.orderId);
   return order?.request ?? `Order ${item.orderId}`;

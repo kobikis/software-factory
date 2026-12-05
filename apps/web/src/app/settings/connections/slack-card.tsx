@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { Hint, Step } from "./card-parts";
 import { ConnectionCard } from "./connection-card";
 import { connectionRequest } from "./request";
+import { SlackOwner } from "./slack-owner";
 
 interface SlackChannel {
   readonly id: string;
@@ -62,6 +63,7 @@ export function SlackCard({ connection }: { connection: ConnectionView }) {
           </span>
         </p>
       )}
+      {connection.name === "slack" && <SlackOwner details={connection.details} slackFromEnv={state === "from-env"} />}
       {state === "not-connected" && <ConnectSlack />}
       {state === "needs-attention" && <ConnectSlack again />}
     </ConnectionCard>

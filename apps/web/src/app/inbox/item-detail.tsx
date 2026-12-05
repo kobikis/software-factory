@@ -4,6 +4,7 @@ import type { DiffLine, InboxItem, OrderView } from "@software-factory/foreman";
 import {
   brainChangeDestination,
   createRepoText,
+  unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
   isDeliveredItem,
@@ -309,6 +310,12 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             schedule.
           </Para>
         </div>
+      );
+    case "UnknownSender":
+      return (
+        <Para>
+          <InboxWords text={unknownSenderText(item)} />
+        </Para>
       );
     case "DeliveryRefused":
       return (

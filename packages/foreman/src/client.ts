@@ -6,6 +6,7 @@
 export {
   choiceText,
   createRepoText,
+  unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
@@ -62,6 +63,7 @@ export {
   SLACK_APPS_URL,
   SLACK_BOT_SCOPES,
   SLACK_CHANNEL_LIST_SCOPES,
+  isSlackUserId,
   slackAppIdFromToken,
   slackAppInstallUrl,
   slackAppSettingsUrl,
@@ -123,3 +125,4 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";

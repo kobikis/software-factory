@@ -18,7 +18,7 @@ async function setup() {
       return foreman.execute(command);
     },
   };
-  const slack = createFakeSlack({ foreman: recording, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman: recording, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   return { foreman: recording, commands, slack, ports };
 }
 
@@ -251,5 +251,29 @@ describe("managing schedules in Slack", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(slack.messages()).toEqual([]);
+  });
+});
+
+describe("schedules from someone other than the owner", () => {
+  function asColleague(payload: ReturnType<typeof eventCallback>) {
+    return { ...payload, event: { ...payload.event, user: "UCOLLEAGUE" } };
+  }
+
+  it("are refused: nothing is scheduled, listed or changed, and the owner hears who tried", async () => {
+    const { slack, foreman, commands } = await setup();
+    const scheduleId = await formSchedule(foreman);
+    commands.length = 0;
+
+    await slack.receive(asColleague(mention(slack.botUserId, "schedule every day at 9 forward my mail to me")));
+    await slack.receive(asColleague(mention(slack.botUserId, "schedules")));
+    await slack.receive(asColleague(mention(slack.botUserId, "schedule delete 1")));
+    await slack.receive(asColleague(directMessage("schedule every day at 9 summarise my mail")));
+
+    expect(commands).toEqual([]);
+    expect(foreman.schedules()).toEqual([expect.objectContaining({ id: scheduleId, status: "Active" })]);
+    const replies = () => slack.messages().filter((message) => message.channel !== "CFACTORY");
+    await vi.waitFor(() => expect(replies()).toHaveLength(4));
+    expect(replies().map((message) => message.text)).toEqual(Array(4).fill("Only this factory's owner can ask the Assistant."));
+    expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "UnknownSender", senderId: "UCOLLEAGUE" })]);
   });
 });

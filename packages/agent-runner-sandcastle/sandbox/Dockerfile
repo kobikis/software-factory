@@ -213,6 +213,17 @@ SANDBOX_NPMRC
 
 # This repo's own toolchain (language runtimes, system packages) goes here.
 
+# --- Sandbox hardening: keep this block after every root install ---
+# tini runs as PID 1 and reaps the agent's orphaned processes, as `docker run --init` would (Sandcastle can't pass
+# --init). util-linux's setpriv sets no_new_privs on every command the factory runs in the sandbox.
+RUN apt-get update && apt-get install -y --no-install-recommends tini util-linux \
+  && rm -rf /var/lib/apt/lists/*
+# No setuid or setgid binaries: no Run needs one (the agent never uses su, sudo or newgrp, and Playwright starts
+# Chromium without its setuid sandbox), and the build fails if one is left.
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
+  && test -z "$(find / -xdev -perm /6000 -type f)"
+# --- End of sandbox hardening ---
+
 # Build-args for UID/GID alignment: sandcastle docker build-image
 # defaults these to the host user's UID/GID so image-built files
 # and bind-mounted files share an owner without runtime chown.
@@ -237,5 +248,5 @@ RUN claude plugin marketplace add mattpocock/skills \
 WORKDIR /home/agent
 
 # In worktree sandbox mode, Sandcastle bind-mounts the git worktree at the sandbox repo dir
-# and overrides the working directory to it at container start.
-ENTRYPOINT ["sleep", "infinity"]
+# and overrides the working directory to it at container start. tini is PID 1 (see "Sandbox hardening").
+ENTRYPOINT ["/usr/bin/tini", "--", "sleep", "infinity"]

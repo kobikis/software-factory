@@ -88,6 +88,8 @@ export default defineConfig({
   webServer: {
     env: {
       FACTORY_FAKE_SLACK: "1",
+      // The Slack user every test's Slack payloads come from: only the owner may ask the Assistant or change the factory.
+      SLACK_OWNER_USER_ID: "UOWNER",
       // Connection secrets in memory, never the owner's Keychain.
       FACTORY_CONNECTION_SECRETS: "memory",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,

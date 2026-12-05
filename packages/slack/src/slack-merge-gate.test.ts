@@ -18,7 +18,7 @@ async function atMergeGate() {
   const real = createForeman(ports);
   const commands: ForemanCommand[] = [];
   const foreman: Foreman = { ...real, execute: (command) => (commands.push(command), real.execute(command)) };
-  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   await slack.receive({
     type: "event_callback",
     team_id: "T1",
