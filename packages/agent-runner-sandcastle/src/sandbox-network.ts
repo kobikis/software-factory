@@ -144,6 +144,7 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
   let networksMade = false;
   /** The relay is started afresh by each factory process, since the gateway's port changes. */
   let relayStarted = false;
+  let checking: Promise<void> = Promise.resolve();
 
   async function ensureNetwork(name: string, internal: boolean): Promise<void> {
     let state: string | undefined;
@@ -214,33 +215,40 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
     brainMcpUrl: `${GATEWAY_URL}/brain-mcp`,
     reservedNames,
     holdsCredential: (value) => credentials.includes(value),
-    async ready() {
-      try {
-        if (gateway === undefined || !gateway.listening()) {
-          gateway = undefined;
-          const started = await startGateway({
-            allow: options.allow,
-            credentials: options.credentials,
-            key,
-            ...(options.brainMcpUrl !== undefined && { brainMcpUrl: options.brainMcpUrl }),
-          });
-          gateway = started;
-          relayStarted = false;
-        }
-        if (!networksMade) {
-          await ensureNetwork(SANDBOX_NETWORK, true);
-          await ensureNetwork(GATEWAY_EGRESS_NETWORK, false);
-          networksMade = true;
-        }
-        if (!relayStarted || !(await relayRunning())) await startRelay(gateway.port);
-      } catch (error) {
-        throw new SandboxGatewayDown(
-          `The sandbox gateway isn't running, so the Run was not started: ${errorText(error)}. ` +
-            "Sandboxes reach the network only through it (README \"Sandbox network\"). Fix that, then retry; " +
-            "or set FACTORY_SANDBOX_EGRESS=open in the env file to run sandboxes without it, as before.",
-          { cause: error },
-        );
-      }
+    ready() {
+      // One check at a time: Runs that start together share one gateway and one relay.
+      const check = checking.catch(() => undefined).then(makeReady);
+      checking = check;
+      return check;
     },
   };
+
+  /** Starts whatever of the gateway, the networks and the relay isn't up; rejects with `SandboxGatewayDown` saying why when it can't. */
+  async function makeReady(): Promise<void> {
+    try {
+      if (gateway === undefined || !gateway.listening()) {
+        gateway = undefined;
+        gateway = await startGateway({
+          allow: options.allow,
+          credentials: options.credentials,
+          key,
+          ...(options.brainMcpUrl !== undefined && { brainMcpUrl: options.brainMcpUrl }),
+        });
+        relayStarted = false;
+      }
+      if (!networksMade) {
+        await ensureNetwork(SANDBOX_NETWORK, true);
+        await ensureNetwork(GATEWAY_EGRESS_NETWORK, false);
+        networksMade = true;
+      }
+      if (!relayStarted || !(await relayRunning())) await startRelay(gateway.port);
+    } catch (error) {
+      throw new SandboxGatewayDown(
+        `The sandbox gateway isn't running, so the Run was not started: ${errorText(error)}. ` +
+          "Sandboxes reach the network only through it (README \"Sandbox network\"). Fix that, then retry; " +
+          "or set FACTORY_SANDBOX_EGRESS=open in the env file to run sandboxes without it, as before.",
+        { cause: error },
+      );
+    }
+  }
 }

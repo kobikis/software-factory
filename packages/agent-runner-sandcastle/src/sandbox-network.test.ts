@@ -125,6 +125,15 @@ describe("the locked sandbox network", () => {
     expect(commands).toEqual([["inspect", "--format", "{{.State.Running}}", GATEWAY_RELAY]]);
   });
 
+  it("starts one gateway and one relay for Runs that start together", async () => {
+    const { locked, gateways, commands } = network();
+
+    await Promise.all([locked.ready(), locked.ready(), locked.ready()]);
+
+    expect(gateways).toHaveLength(1);
+    expect(commands.filter((command) => command[0] === "run")).toHaveLength(1);
+  });
+
   it("starts the gateway again when it stopped listening", async () => {
     const { locked, gateways, stop } = network();
     await locked.ready();
