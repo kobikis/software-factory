@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { fakeGitHubAssistantOn } from "./fake-github-flag";
 import { fakeGoogleAssistantOn } from "./fake-google-flag";
 import { isLoopbackHost } from "./loopback";
 
@@ -30,6 +31,10 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
   if (fakeGoogleAssistantOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
     // Its consent page and APIs answer without a login: they are for the end-to-end tests only.
     return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_ASSISTANT is a test-only fake Google: never use it with real agents or beyond loopback." };
+  }
+  if (fakeGitHubAssistantOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
+    // Its API answers without a login: it is for the end-to-end tests only.
+    return { mode: "refuse", reason: "FACTORY_FAKE_GITHUB_ASSISTANT is a test-only fake GitHub: never use it with real agents or beyond loopback." };
   }
   const token = env.FACTORY_OWNER_TOKEN?.trim() ?? "";
   if (token !== "") {

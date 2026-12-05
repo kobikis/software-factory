@@ -11,6 +11,7 @@ import {
 import { connectionChanges, recordConnection, serialQueue, type ConnectorContext } from "./connection-changes";
 import { googleState, type GoogleGrant } from "./connections";
 import { fakeGoogleAssistantOn } from "./fake-google-flag";
+import { githubLaunchEnv } from "./github-assistant";
 import { codeChallenge, verifyIdToken } from "./google-login";
 import type { CodeExchange } from "./google-provider";
 import { isDesktopRedirectOrigin } from "./loopback";
@@ -103,10 +104,11 @@ type Env = Readonly<Record<string, string | undefined>>;
  * it is dropped unless the factory runs with that fake
  * (FACTORY_FAKE_GOOGLE_ASSISTANT=1), so a stray value in the env file can't
  * send a real token anywhere but Google. The factory has no fake Anthropic,
- * so ASSISTANT_ANTHROPIC_API_BASE is always dropped.
+ * so ASSISTANT_ANTHROPIC_API_BASE is always dropped. The fake GitHub's
+ * address is dropped the same way (githubLaunchEnv).
  */
 export function assistantLaunchEnv(env: Env): Env {
-  const { ASSISTANT_GOOGLE_API_BASE: googleBase, ASSISTANT_ANTHROPIC_API_BASE: _anthropicBase, ...rest } = env;
+  const { ASSISTANT_GOOGLE_API_BASE: googleBase, ASSISTANT_ANTHROPIC_API_BASE: _anthropicBase, ...rest } = githubLaunchEnv(env);
   return fakeGoogleAssistantOn(env) && googleBase !== undefined ? { ...rest, ASSISTANT_GOOGLE_API_BASE: googleBase } : rest;
 }
 

@@ -75,6 +75,16 @@ export {
 } from "./google-connection.ts";
 export type { GoogleConnectOutcome } from "./google-connection.ts";
 export {
+  GITHUB_ASSISTANT_PERMISSIONS,
+  GITHUB_BEYOND_PERMISSIONS,
+  GITHUB_PERMISSION_WORDS,
+  GITHUB_READ_PERMISSIONS,
+  GITHUB_TOKEN_GUIDE,
+  GITHUB_TOKEN_PAGE,
+  githubTokenMessage,
+} from "./github-connection.ts";
+export type { GitHubBeyondPermission, GitHubReadPermission, GitHubTokenProblem } from "./github-connection.ts";
+export {
   SLACK_APP_MANIFEST,
   SLACK_BOT_SCOPES,
   SLACK_CHANNEL_LIST_SCOPES,

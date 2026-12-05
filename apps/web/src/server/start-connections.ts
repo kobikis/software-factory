@@ -24,8 +24,8 @@ export interface FactoryStart {
   readonly attachSlack: (foreman: Foreman, env: Env, options: { readonly describe: boolean }) => Promise<SlackAttachment>;
   /** Starts the Telegram bot with the env's Telegram token, if any (README "Telegram"). */
   readonly attachTelegram?: (foreman: Foreman, env: Env) => Promise<TelegramStateFacts>;
-  /** The Assistant's connections' server sides (Google, the model), which follow the Assistant from then on. */
-  readonly connectors: (foreman: Foreman) => { readonly google: ReportsState; readonly model: ReportsState };
+  /** The Assistant's connections' server sides (Google, GitHub, the model), which follow the Assistant from then on. */
+  readonly connectors: (foreman: Foreman) => { readonly google: ReportsState; readonly github?: ReportsState; readonly model: ReportsState };
   /** The fake Slack's factory channel, with FACTORY_FAKE_SLACK=1. */
   readonly fakeSlackChannel?: string;
 }
@@ -59,8 +59,9 @@ export async function startFactory(start: FactoryStart): Promise<Foreman> {
   );
   const telegram = (await start.attachTelegram?.(foreman, env)) ?? {};
   await recordConnection(foreman, telegramState(resolved.telegram, telegram), "start");
-  const { google, model } = start.connectors(foreman);
+  const { google, github, model } = start.connectors(foreman);
   await google.report("start");
+  await github?.report("start");
   await model.report("start");
   return foreman;
 }

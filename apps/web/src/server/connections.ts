@@ -20,6 +20,7 @@ import {
   type AssistantRuntime,
   type ConnectionName,
   type ConnectionReport,
+  type GitHubAssistantConnectionDetails,
   type GoogleAssistantConnectionDetails,
   type ConnectionSecretName,
   type ConnectionSecrets,
@@ -59,6 +60,8 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
     { env: "ASSISTANT_GOOGLE_REFRESH_TOKEN", secret: "google-assistant-refresh" },
     { env: "ASSISTANT_CONNECTORS" },
   ],
+  // The Assistant's own fine-grained token, which only its Assistant gateway gets. ASSISTANT_CONNECTORS=demo gives it made-up issues instead.
+  "github-assistant": [{ env: "ASSISTANT_GITHUB_TOKEN", secret: "github-assistant-token" }, { env: "ASSISTANT_CONNECTORS" }],
   "assistant-model": [
     { env: "ASSISTANT_RUNTIME", secret: "assistant-runtime" },
     { env: "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", secret: "assistant-claude-token" },
@@ -112,6 +115,7 @@ const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
   telegram: ["TELEGRAM_BOT_TOKEN"],
   "google-assistant": ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
+  "github-assistant": ["ASSISTANT_GITHUB_TOKEN"],
   "assistant-model": [],
 };
 
@@ -401,6 +405,19 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
         ? "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again."
         : undefined;
   return { name, ...common(name, connection, details, problem) };
+}
+
+/**
+ * GitHub for the Assistant's state: the env file's token (which wins), or the
+ * Keychain's with what the card's check found (`details`), or the demo's
+ * made-up issues. Never the token.
+ */
+export function githubState(connection: ResolvedConnection, details: GitHubAssistantConnectionDetails = {}): ConnectionReport {
+  const name = "github-assistant" as const;
+  if (connection.values.ASSISTANT_CONNECTORS === "demo") {
+    return { name, state: "from-env", details: { demo: true }, envVariables: setVariables(connection) };
+  }
+  return { name, ...common(name, connection, connection.source === "env" ? {} : details) };
 }
 
 const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {
