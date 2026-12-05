@@ -68,3 +68,11 @@ export function slackAppInstallUrl(appId?: string): string {
 export function slackAppIdFromToken(appToken: string): string | undefined {
   return /^xapp-\d+-(A[A-Z0-9]+)-/.exec(appToken)?.[1];
 }
+
+/**
+ * Whether `value` is a Slack member id, as Slack's profile menu (⋯ → Copy
+ * member ID) gives it: `U…`, or `W…` in an Enterprise Grid org.
+ */
+export function isSlackUserId(value: unknown): value is string {
+  return typeof value === "string" && /^[UW][A-Z0-9]{2,30}$/.test(value);
+}

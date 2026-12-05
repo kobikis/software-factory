@@ -10,7 +10,7 @@ const LIMIT = { message: "You've hit your session limit · resets 3:45pm", reset
 async function planLimitHit() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   const foreman = createForeman(ports);
-  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
   await ports.agentRunner.fail("run-1", LIMIT.message, LIMIT);
   const item = foreman.inbox().find((candidate) => candidate.kind === "PlanLimit")!;

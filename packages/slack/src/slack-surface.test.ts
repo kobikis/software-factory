@@ -18,7 +18,7 @@ function setup() {
       return foreman.execute(command);
     },
   };
-  const slack = createFakeSlack({ foreman: recording, factoryChannel: FACTORY_CHANNEL });
+  const slack = createFakeSlack({ foreman: recording, factoryChannel: FACTORY_CHANNEL, ownerUserId: "UOWNER" });
   return { foreman: recording, commands, slack, ports };
 }
 
@@ -239,7 +239,7 @@ describe("a local folder path as the Target Repo", () => {
   it("starts the Order on what the path resolves to, and says so in the thread", async () => {
     const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: "/Users/owner/PycharmProjects" });
     ports.localRepos.add("/Users/owner/PycharmProjects/turncall", "kobikis/turncall");
-    const slack = createFakeSlack({ foreman: createForeman(ports), factoryChannel: FACTORY_CHANNEL });
+    const slack = createFakeSlack({ foreman: createForeman(ports), factoryChannel: FACTORY_CHANNEL, ownerUserId: "UOWNER" });
     const payload = mention(slack.botUserId, "Add a dark mode toggle repo:~/PycharmProjects/turncall/");
 
     await slack.receive(payload);

@@ -16,7 +16,7 @@ async function setup() {
       return foreman.execute(command);
     },
   };
-  const slack = createFakeSlack({ foreman: recording, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman: recording, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   const asked = await foreman.execute({ type: "StartAssistantTask", text: "Anything urgent in my email?", from: "slack", slackThread: THREAD });
   if (!asked.ok) throw new Error(asked.error);
   const item = <K extends InboxItem["kind"]>(kind: K) => foreman.inbox().find((candidate) => candidate.kind === kind) as Extract<InboxItem, { kind: K }>;

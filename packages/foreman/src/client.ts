@@ -63,6 +63,7 @@ export {
   SLACK_APPS_URL,
   SLACK_BOT_SCOPES,
   SLACK_CHANNEL_LIST_SCOPES,
+  isSlackUserId,
   slackAppIdFromToken,
   slackAppInstallUrl,
   slackAppSettingsUrl,
