@@ -8,7 +8,8 @@
  * - The factory hands the gateway its tokens as one JSON line on stdin
  *   (`GatewayConfig`), never in its env or on its command line, and hears
  *   back over IPC where it listens (`FromGateway`).
- * - The Assistant sends every Google read to `<url>/google/…`, every
+ * - The Assistant sends every Google read to `<url>/google/…`, every GitHub
+ *   read to `<url>/github/…`, every
  *   Claude request to `<url>/anthropic/…` (as ANTHROPIC_BASE_URL), and on a
  *   local model every Ollama request to `<url>/ollama/…`, carrying
  *   the key as `authorization: Bearer <key>` or `x-api-key: <key>`. The
@@ -24,6 +25,8 @@
 export const GATEWAY_GOOGLE_PATH = "/google";
 /** Where the gateway forwards the Anthropic API: the Assistant's ANTHROPIC_BASE_URL. */
 export const GATEWAY_ANTHROPIC_PATH = "/anthropic";
+/** Where the gateway forwards GitHub reads: GitHub's REST API paths on its allow-list, under the same paths as GitHub's own. */
+export const GATEWAY_GITHUB_PATH = "/github";
 /** Where the gateway forwards the local model's requests: Ollama on this machine's loopback. */
 export const GATEWAY_OLLAMA_PATH = "/ollama";
 /** The header on every answer the gateway makes itself, naming why. */
@@ -32,14 +35,15 @@ export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
 /**
  * Why the gateway answered itself rather than forwarding:
  * - `unauthorized`: the caller didn't carry the gateway's key;
- * - `refused-write`: anything but a GET to Google;
- * - `refused-api`: a Google API other than reading Gmail, Calendar and Drive, or an Anthropic path other than its API;
+ * - `refused-write`: anything but a GET to Google or GitHub;
+ * - `refused-api`: a Google API other than reading Gmail, Calendar and Drive, a GitHub path off its allow-list, or an Anthropic path other than its API;
  * - `refused-path`: anywhere else (another host, an odd path);
  * - `refused-model`: a local-model request naming no model, or one of Ollama's cloud models (which run on ollama.com);
- * - `not-held`: the gateway holds no credential for that (no Google grant, no Claude token);
+ * - `not-held`: the gateway holds no credential for that (no Google grant, no GitHub token, no Claude token);
  * - `google-refused`: Google refused the refresh token (the grant was revoked or has expired);
  * - `google-scope`: Google says the token can do more than read, so the gateway won't use it;
- * - `upstream-failed`: Google, Anthropic or the local model couldn't be reached.
+ * - `github-refused`: GitHub refused the Assistant's token (revoked, expired or deleted);
+ * - `upstream-failed`: Google, GitHub, Anthropic or the local model couldn't be reached.
  */
 export type GatewayRefusal =
   | "unauthorized"
@@ -50,6 +54,7 @@ export type GatewayRefusal =
   | "not-held"
   | "google-refused"
   | "google-scope"
+  | "github-refused"
   | "upstream-failed";
 
 /** Which kind of Claude credential the gateway holds, so the Assistant knows which placeholder to hand Claude Code. */
@@ -65,6 +70,12 @@ export interface GatewayConfig {
     readonly clientSecret: string;
     readonly refreshToken: string;
     /** The test-only fake Google on loopback (plain http), instead of Google. */
+    readonly apiBase?: string;
+  };
+  /** The Assistant's own GitHub token (a fine-grained personal access token), for the reads on the gateway's allow-list. */
+  readonly github?: {
+    readonly token: string;
+    /** The test-only fake GitHub on loopback (plain http), instead of api.github.com. */
     readonly apiBase?: string;
   };
   /** The Assistant's own Claude credential. */

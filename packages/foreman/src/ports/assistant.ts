@@ -103,7 +103,7 @@ export interface AssistantMailQuery {
 }
 
 /** The lookups the Assistant's access log records. */
-export type AssistantLookupTool = "gmail_search" | "calendar_events" | "drive_search" | "drive_read" | "web_fetch" | "web_search" | "memory_recall";
+export type AssistantLookupTool = "gmail_search" | "calendar_events" | "drive_search" | "drive_read" | "github_search" | "web_fetch" | "web_search" | "memory_recall";
 
 /** What a lookup was for: one of the owner's Tasks, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
 export type AssistantLookupSource = "task" | "heartbeat" | "digest" | "schedule";

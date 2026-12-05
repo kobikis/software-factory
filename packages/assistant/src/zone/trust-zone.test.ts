@@ -32,7 +32,7 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
   it("is a process of its own: it imports nothing of the factory or of the Assistant, only Node and the files they share", () => {
     const outside = gatewayImports()
       .map(({ specifier }) => specifier)
-      .filter((specifier) => !specifier.startsWith("node:") && !["./gateway.ts", "../gateway-protocol.ts", "../google-scopes.ts", "../local-model.ts"].includes(specifier));
+      .filter((specifier) => !specifier.startsWith("node:") && !["./gateway.ts", "./github-allow-list.ts", "../gateway-protocol.ts", "../google-scopes.ts", "../local-model.ts"].includes(specifier));
     expect(outside).toEqual([]);
     expect(gatewayImports().map(({ specifier }) => specifier)).toEqual(expect.arrayContaining(["node:http", "./gateway.ts", "../gateway-protocol.ts"]));
   });

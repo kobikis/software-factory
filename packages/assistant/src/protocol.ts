@@ -81,6 +81,8 @@ export const LOOKUP_TOOLS = {
   calendar_events: { external: true, private: true },
   drive_search: { external: true, private: true },
   drive_read: { external: true, private: true },
+  // The owner's repos may be private, and anyone can write an issue.
+  github_search: { external: true, private: true },
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },

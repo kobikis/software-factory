@@ -162,7 +162,7 @@ function recordLookup(
 
 /**
  * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
- * search or read, a web page, a memory recall, a web search the runtime ran)
+ * search or read, a GitHub search, a web page, a memory recall, a web search the runtime ran)
  * records exactly one entry in `log` for `context` (`watchedLookup`).
  */
 export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessContext, now: () => Date = () => new Date()): Lookups {
@@ -195,8 +195,20 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
     },
   };
   const web = lookups.web;
+  const github = lookups.github;
   return {
     connectors,
+    ...(github !== undefined && {
+      github: {
+        search: (query) =>
+          watched(
+            "github_search",
+            described(query.text, query.kind, query.state, query.limit !== undefined && `limit ${query.limit}`),
+            () => github.search(query),
+            length,
+          ),
+      },
+    }),
     recall: (query, limit) => watched("memory_recall", described(query, limit !== undefined && `limit ${limit}`), () => lookups.recall(query, limit), length),
     ...(web !== undefined && { web: (url: string) => watched("web_fetch", url, () => web(url), one) }),
     searchedWeb: ({ query, results, failed }) => {

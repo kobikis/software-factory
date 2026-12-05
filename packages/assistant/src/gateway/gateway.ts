@@ -6,6 +6,8 @@
  * key; the gateway swaps it for the real credential, and forwards only:
  * - GETs that read Gmail, Calendar and Drive, with an access token it
  *   refreshes itself (and checks carries only the read-only scopes);
+ * - GETs on its GitHub allow-list (github-allow-list.ts), with the
+ *   Assistant's GitHub token, to api.github.com only;
  * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL;
  * - on a local model, Ollama's chat, model details and model list, on this
  *   machine's loopback only, and never for one of Ollama's cloud models
@@ -22,6 +24,7 @@ import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import {
   GATEWAY_ANTHROPIC_PATH,
+  GATEWAY_GITHUB_PATH,
   GATEWAY_GOOGLE_PATH,
   GATEWAY_OLLAMA_PATH,
   GATEWAY_REFUSAL_HEADER,
@@ -30,6 +33,7 @@ import {
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
+import { githubReadAllowed } from "./github-allow-list.ts";
 
 /** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
 interface Upstreams {
@@ -37,6 +41,8 @@ interface Upstreams {
   /** The base for a Google read path (`/gmail/v1/…`, `/calendar/v3/…`, `/drive/v3/…`). */
   readonly googleApi: (path: string) => string;
   readonly anthropic: string;
+  /** GitHub's REST API: api.github.com, or the test-only fake on loopback. */
+  readonly github: string;
   /** Ollama on this machine's loopback, when the Assistant runs on a local model. */
   readonly ollama?: string;
 }
@@ -45,6 +51,9 @@ const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
 const GMAIL = "https://gmail.googleapis.com";
 const GOOGLE_APIS = "https://www.googleapis.com";
 const ANTHROPIC = "https://api.anthropic.com";
+const GITHUB = "https://api.github.com";
+/** The REST API version the gateway asks GitHub for. */
+const GITHUB_API_VERSION = "2022-11-28";
 
 /** Google read APIs the gateway forwards, by path prefix: the owner's own mailbox, primary calendar and Drive files. */
 const GOOGLE_READS = ["/gmail/v1/users/me/", "/calendar/v3/calendars/primary/", "/drive/v3/files/"];
@@ -98,17 +107,19 @@ function loopbackBase(base: string, what: string): string {
 function upstreams(config: GatewayConfig): Upstreams {
   const googleBase = config.google?.apiBase === undefined ? undefined : loopbackBase(config.google.apiBase, "Google requests");
   const anthropicBase = config.anthropicApiBase === undefined ? undefined : loopbackBase(config.anthropicApiBase, "Anthropic requests");
+  const githubBase = config.github?.apiBase === undefined ? undefined : loopbackBase(config.github.apiBase, "GitHub requests");
   return {
     googleToken: googleBase === undefined ? GOOGLE_TOKEN : `${googleBase}/token`,
     googleApi: (path) => (googleBase !== undefined ? `${googleBase}${path}` : `${path.startsWith("/gmail/") ? GMAIL : GOOGLE_APIS}${path}`),
     anthropic: anthropicBase ?? ANTHROPIC,
+    github: githubBase ?? GITHUB,
     // On loopback only, always: there is no "real host" for a local model.
     ...(config.ollamaBase !== undefined && { ollama: ollamaBase(config.ollamaBase) }),
   };
 }
 
 export interface GatewayOptions {
-  /** One line per refusal: method, path (never the query) and why. Never a credential. */
+  /** One line per refusal (method, path and why) and per GitHub read forwarded (method and path): never a query, a body or a credential. */
   readonly log?: (line: string) => void;
   readonly now?: () => number;
 }
@@ -179,6 +190,30 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       google.forget();
       response = await read(await google.accessToken());
     }
+    return response;
+  }
+
+  async function forwardGitHub(request: IncomingMessage, path: string, query: string): Promise<Response> {
+    if (request.method !== "GET") {
+      throw new Refusal(405, "refused-write", "The Assistant gateway only reads GitHub: it forwards GETs on its allow-list and nothing else.");
+    }
+    if (!githubReadAllowed(path)) throw new Refusal(403, "refused-api", "The Assistant gateway forwards only the GitHub reads on its allow-list.");
+    const github = config.github;
+    if (github === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no GitHub token for the Assistant.");
+    const response = await upstreamFetch(`${targets.github}${path}${query}`, {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${github.token}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": GITHUB_API_VERSION,
+        "user-agent": "software-factory-assistant",
+      },
+    });
+    if (response.status === 401) {
+      await response.body?.cancel();
+      throw new Refusal(401, "github-refused", "GitHub refused the Assistant's token: it was revoked, has expired or was deleted.");
+    }
+    log(`The Assistant gateway forwarded GET ${GATEWAY_GITHUB_PATH}${path}`);
     return response;
   }
 
@@ -276,9 +311,10 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     if (!carriesKey(request.headers, config.key)) throw new Refusal(401, "unauthorized", "The Assistant gateway answers only the Assistant.");
     let upstream: Response;
     if (path.startsWith(`${GATEWAY_GOOGLE_PATH}/`)) upstream = await forwardGoogle(request, path.slice(GATEWAY_GOOGLE_PATH.length), query);
+    else if (path.startsWith(`${GATEWAY_GITHUB_PATH}/`)) upstream = await forwardGitHub(request, path.slice(GATEWAY_GITHUB_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
-    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google reads, the Anthropic API and the local model.");
+    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API and the local model.");
     const headers: Record<string, string> = {};
     upstream.headers.forEach((value, name) => {
       if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;

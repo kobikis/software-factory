@@ -1,16 +1,19 @@
 import { join } from "node:path";
 import type { TaskCost } from "../protocol.ts";
 import type { Connectors } from "./connectors.ts";
+import type { GitHubConnector } from "./github-connector.ts";
 import type { RememberedTask } from "./memory.ts";
 import type { WebPage } from "./web-fetch.ts";
 
 /**
  * What the model may look things up in for one Task: the owner's Gmail,
- * Calendar and Drive (read-only), its own memory, and the public web. Each
+ * Calendar and Drive and GitHub (read-only), its own memory, and the public web. Each
  * Task gets its own, so the access log knows which Task every lookup was for.
  */
 export interface Lookups {
   readonly connectors: Connectors;
+  /** The owner's GitHub, read-only. Without it, no GitHub tools. */
+  readonly github?: GitHubConnector | undefined;
   /** The remembered Tasks that best match some words (memory.ts, `recall`). */
   readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
   /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */

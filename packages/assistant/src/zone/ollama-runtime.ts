@@ -2,7 +2,7 @@ import { z } from "zod";
 import { GATEWAY_OLLAMA_PATH } from "../gateway-protocol.ts";
 import { LOCAL_TASK_LIMITS, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
 import { lookupsWhere, type AssistantConnectorState, type TaskCost } from "../protocol.ts";
-import { CONNECTOR_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
+import { CONNECTOR_PROMPTS, GITHUB_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
@@ -33,7 +33,7 @@ const SYSTEM_PROMPT = [
 
 const WITH_TOOLS = [
   "Use the tools you're given to look things up, and memory_recall for earlier Tasks. There is no web search.",
-  "You can read a public web page with web_fetch only until you read anything private (mail, the calendar, Drive or your memory):",
+  "You can read a public web page with web_fetch only until you read anything private (mail, the calendar, Drive, GitHub or your memory):",
   "after that the web is closed for the rest of the Task, so nothing private leaves this machine.",
 ].join(" ");
 
@@ -91,6 +91,8 @@ export interface OllamaRuntimeConfig {
   readonly fetch?: LocalModelFetchFn | undefined;
   /** Whether its Gmail, Calendar and Drive lookups reach anything; not connected by default. */
   readonly connectors?: AssistantConnectorState;
+  /** Whether its GitHub lookups reach anything, as it stands now; not connected by default. */
+  readonly github?: (() => AssistantConnectorState) | undefined;
   /** Tests replace it. */
   readonly now?: () => number;
 }
@@ -132,7 +134,7 @@ export class OllamaRuntime implements AssistantRuntime {
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: [SYSTEM_PROMPT, this.#toolUse ? WITH_TOOLS : WITHOUT_TOOLS, this.#toolUse ? CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"] : "", OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS]
+        content: [SYSTEM_PROMPT, this.#toolUse ? WITH_TOOLS : WITHOUT_TOOLS, this.#toolUse ? CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"] : "", this.#toolUse ? GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"] : "", OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS]
           .filter(Boolean)
           .join("\n"),
       },

@@ -1,5 +1,6 @@
 import type { TaskCost } from "../protocol.ts";
 import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
+import type { GitHubConnector } from "./github-connector.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 
 /** What each canned Task costs. */
@@ -17,8 +18,8 @@ const SUGGEST = /^\s*suggest an order:\s*/i;
 const SEND = /^\s*send\s+([^:]+):\s*([\s\S]*)$/i;
 const REPO = /\s*\brepo:(\S+)/i;
 
-/** "look up mail: <words>", "look up calendar" or "look up drive: <words>" makes the canned Assistant read its connectors. */
-const LOOK_UP = /^\s*look up (mail|calendar|drive)\s*(?::\s*([\s\S]*))?$/i;
+/** "look up mail: <words>", "look up calendar", "look up drive: <words>" or "look up github: <search>" makes the canned Assistant read its connectors. */
+const LOOK_UP = /^\s*look up (mail|calendar|drive|github)\s*(?::\s*([\s\S]*))?$/i;
 
 /**
  * A stand-in for the model, for running the factory without credentials and
@@ -60,10 +61,25 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /** What GitHub's search says: matches, or why it can't look (not connected, refused, gateway down). */
+  async #searchGitHub(github: GitHubConnector | undefined, words: string): Promise<string> {
+    if (github === undefined) return "GitHub isn't connected, so I can't search issues and pull requests.";
+    try {
+      const hits = await github.search({ text: words, limit: 5 });
+      if (hits.length === 0) return `GitHub issues and PRs matching "${words}": none.`;
+      const lines = hits.map((hit) => `• ${hit.kind === "pr" ? "PR" : "Issue"} ${hit.repo}#${hit.number} ${hit.title} (${hit.state}, by ${hit.author}) ${hit.link}`);
+      return `GitHub issues and PRs matching "${words}":\n${lines.join("\n")}`;
+    } catch (error) {
+      if (error instanceof NotConnectedError) return error.message;
+      throw error;
+    }
+  }
+
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
     const lookUp = LOOK_UP.exec(text);
+    if (lookUp?.[1]!.toLowerCase() === "github") return this.#searchGitHub(lookups?.github, (lookUp[2] ?? "").trim());
     if (lookUp) return this.#lookUp(lookups?.connectors ?? this.#connectors, lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
     if (SUGGEST.test(text)) {
       const rest = text.replace(SUGGEST, "");

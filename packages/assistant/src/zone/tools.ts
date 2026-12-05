@@ -55,10 +55,10 @@ async function lookup(run: () => Promise<unknown>) {
 
 /**
  * The tools the Assistant's model may call beyond web research: read-only
- * lookups in the owner's Gmail, Calendar and Drive, and recall from its own
+ * lookups in the owner's Gmail, Calendar, Drive and GitHub, and recall from its own
  * private memory. None of them sends, creates or changes anything.
  */
-export function assistantTools({ connectors, recall, web }: AssistantToolbox): readonly AssistantTool[] {
+export function assistantTools({ connectors, github, recall, web }: AssistantToolbox): readonly AssistantTool[] {
   return [
     ...(web === undefined
       ? []
@@ -118,6 +118,29 @@ export function assistantTools({ connectors, recall, web }: AssistantToolbox): r
       { file_id: z.string() },
       (args) => lookup(async () => ({ text: await connectors.drive.read(args.file_id) })),
     ),
+    ...(github === undefined
+      ? []
+      : [
+          lookupTool(
+            "github_search",
+            "Search the owner's GitHub issues and pull requests (read-only) with GitHub's search syntax, e.g. `repo:owner/name is:open`. Returns repo, number, title, state, author and link, most recently updated first.",
+            {
+              query: z.string().describe("Words and GitHub search qualifiers, e.g. `repo:owner/name author:login label:bug`."),
+              kind: z.enum(["issue", "pr"]).optional().describe("Only issues, or only pull requests; both when left out."),
+              state: z.enum(["open", "closed"]).optional(),
+              limit: z.number().int().min(1).max(50).optional(),
+            },
+            (args) =>
+              lookup(() =>
+                github.search({
+                  text: args.query,
+                  ...(args.kind !== undefined && { kind: args.kind }),
+                  ...(args.state !== undefined && { state: args.state }),
+                  ...(args.limit !== undefined && { limit: args.limit }),
+                }),
+              ),
+          ),
+        ]),
     lookupTool(
       "memory_recall",
       "Recall the owner's earlier Assistant Tasks and their answers that match some words, best match first.",

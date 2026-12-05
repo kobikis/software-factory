@@ -274,6 +274,70 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
     expect(first!.env.ASSISTANT_GATEWAY_KEY).not.toBe(second!.env.ASSISTANT_GATEWAY_KEY);
   }, 30_000);
 
+  it("searches GitHub through its gateway, and the GitHub token reaches none of its env, argv, memory folder, logs or protocol messages", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    // Built at run time: no token-shaped text sits in the source.
+    const token = ["github_pat_", "PLANTEDassistantToken", "x9Kq2"].join("");
+    const dataDir = join(tempDir(), "assistant");
+    const instance = new ProcessAssistant({
+      dataDir,
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+
+    await instance.startTask({ taskId: "t-github", text: "look up github: repo:octo-org/widgets is:pr is:open" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+
+    expect((reports.at(-1) as { result: string }).result).toBe(
+      [
+        'GitHub issues and PRs matching "repo:octo-org/widgets is:pr is:open":',
+        "• PR octo-org/widgets#14 Fix the crash on empty input (open, by sam) https://github.com/octo-org/widgets/pull/14",
+        "• PR octo-org/widgets#15 Add a dark theme (open, by lee) https://github.com/octo-org/widgets/pull/15",
+      ].join("\n"),
+    );
+    expect(github.github.requests()).toEqual([{ method: "GET", path: "/search/issues" }]);
+    const [assistant] = assistantLaunch();
+    expect(assistant!.env).toMatchObject({ ASSISTANT_GATEWAY_GITHUB: "1" });
+    expect(assistant!.env).not.toHaveProperty("ASSISTANT_GITHUB_TOKEN");
+    expect(assistant!.env).not.toHaveProperty("ASSISTANT_GITHUB_API_BASE");
+    expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env), [token]);
+    expectNoPlanted("The Assistant's argv", JSON.stringify(assistant!.args), [token]);
+    expectNoPlanted("The Assistant's log", assistant!.output.join(""), [token]);
+    expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard), [token]);
+    expectNoPlanted("What the factory heard", JSON.stringify(reports), [token]);
+    for (const { path, text } of filesUnder(dataDir)) expectNoPlanted(path, text, [token]);
+    const [gateway] = gatewayLaunch();
+    expectNoPlanted("The gateway's env", JSON.stringify(gateway!.env), [token]);
+    expectNoPlanted("The gateway's argv", JSON.stringify(gateway!.args), [token]);
+    // The gateway logs the read by method and path only.
+    expect(gateway!.output.join("")).toContain("The Assistant gateway forwarded GET /github/search/issues");
+    expectNoPlanted("The gateway's log", gateway!.output.join(""), [token]);
+  }, 30_000);
+
+  it("says GitHub refused its token rather than finding nothing", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    const instance = new ProcessAssistant({
+      dataDir: join(tempDir(), "assistant"),
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: ["github_pat_", "refusedToken0123"].join(""), ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+
+    await instance.startTask({ taskId: "t1", text: "look up github: crash is:issue" }, async (report) => void reports.push(report));
+
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+    expect((reports.at(-1) as { result: string }).result).toBe(
+      "GitHub refused the Assistant's token: it was revoked, has expired or was deleted. The owner can connect GitHub for the Assistant again on the factory's Connections page (Settings → Connections).",
+    );
+  }, 30_000);
+
   it("stops its gateway with it", async () => {
     const google = await fakeGoogle();
     const instance = new ProcessAssistant({
