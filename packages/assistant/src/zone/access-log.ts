@@ -160,10 +160,7 @@ export async function watchedLookup<T>(
   count: (found: T) => number,
   now: () => Date = () => new Date(),
 ): Promise<T> {
-  const record = (fields: Pick<AccessEntry, "results" | "outcome">) =>
-    log
-      .record({ at: now().toISOString(), ...context, tool, query: query.slice(0, ACCESS_QUERY_MAX), ...fields })
-      .catch((error: unknown) => console.error(`The Assistant could not write its access log: ${error instanceof Error ? error.message : String(error)}`));
+  const record = (fields: Pick<AccessEntry, "results" | "outcome">) => recordLookup(log, context, tool, query, fields, now);
   let found: T;
   try {
     found = await run();
@@ -175,10 +172,24 @@ export async function watchedLookup<T>(
   return found;
 }
 
+/** Records one lookup's entry, its query cut short; a log that can't be written is reported, never thrown. */
+function recordLookup(
+  log: AccessLog,
+  context: AccessContext,
+  tool: AccessTool,
+  query: string,
+  fields: Pick<AccessEntry, "results" | "outcome">,
+  now: () => Date,
+): Promise<void> {
+  return log
+    .record({ at: now().toISOString(), ...context, tool, query: query.slice(0, ACCESS_QUERY_MAX), ...fields })
+    .catch((error: unknown) => console.error(`The Assistant could not write its access log: ${error instanceof Error ? error.message : String(error)}`));
+}
+
 /**
  * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
- * search or read, a web page, a memory recall) records exactly one entry in
- * `log` for `context` (`watchedLookup`).
+ * search or read, a web page, a memory recall, a web search the runtime ran)
+ * records exactly one entry in `log` for `context` (`watchedLookup`).
  */
 export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessContext, now: () => Date = () => new Date()): Lookups {
   const watched = <T>(tool: AccessTool, query: string, run: () => Promise<T>, count: (found: T) => number) =>
@@ -214,5 +225,8 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
     connectors,
     recall: (query, limit) => watched("memory_recall", described(query, limit !== undefined && `limit ${limit}`), () => lookups.recall(query, limit), length),
     ...(web !== undefined && { web: (url: string) => watched("web_fetch", url, () => web(url), one) }),
+    searchedWeb: ({ query, results, failed }) => {
+      void recordLookup(log, context, "web_search", query, failed ? { results: 0, outcome: "failed" } : { results }, now);
+    },
   };
 }

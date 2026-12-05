@@ -22,6 +22,19 @@ export interface Lookups {
    * runtime calls this for what doesn't go through them, such as web search.
    */
   readonly readExternal?: (() => void) | undefined;
+  /**
+   * Tells the Task a web search its runtime ran itself (Claude Code's
+   * WebSearch) is done: the query, and how many hits came back or that it
+   * failed. The access log records it like the other lookups.
+   */
+  readonly searchedWeb?: ((search: WebSearchDone) => void) | undefined;
+}
+
+/** A web search the runtime ran: its query, and how many hits came back, or that it failed. */
+export interface WebSearchDone {
+  readonly query: string;
+  readonly results: number;
+  readonly failed?: true;
 }
 
 /** Claude Code's config folder for the Assistant (its CLAUDE_CONFIG_DIR), in the Assistant's data folder. */

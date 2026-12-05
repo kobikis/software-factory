@@ -135,6 +135,45 @@ function usesExternalTool(message: SDKMessage): boolean {
   );
 }
 
+/**
+ * Watches the stream for Claude Code's WebSearch: each call's query, then
+ * its result, told to `lookups.searchedWeb` (the hits counted, never kept).
+ * A search that never got its result is told as failed at `finish`.
+ */
+function webSearchWatcher(lookups: Lookups | undefined) {
+  const pending = new Map<string, string>();
+  return {
+    see(message: SDKMessage): void {
+      if (lookups?.searchedWeb === undefined || (message.type !== "assistant" && message.type !== "user")) return;
+      const content: unknown = message.message.content;
+      if (!Array.isArray(content)) return;
+      for (const block of content as { type?: unknown; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown; is_error?: unknown }[]) {
+        if (message.type === "assistant" && block.type === "tool_use" && block.name === "WebSearch" && typeof block.id === "string") {
+          const query = (block.input as { query?: unknown } | undefined)?.query;
+          pending.set(block.id, typeof query === "string" ? query : "");
+        }
+        if (message.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string" && pending.has(block.tool_use_id)) {
+          const query = pending.get(block.tool_use_id)!;
+          pending.delete(block.tool_use_id);
+          const hits = webSearchHits(message.tool_use_result);
+          lookups.searchedWeb(block.is_error === true || hits === undefined ? { query, results: 0, failed: true } : { query, results: hits });
+        }
+      }
+    },
+    finish(): void {
+      for (const query of pending.values()) lookups?.searchedWeb?.({ query, results: 0, failed: true });
+      pending.clear();
+    },
+  };
+}
+
+/** How many hits a WebSearch output holds (its `results`, hits and commentary), or undefined when it isn't one. */
+function webSearchHits(output: unknown): number | undefined {
+  const results = (output as { results?: unknown } | null | undefined)?.results;
+  if (!Array.isArray(results)) return undefined;
+  return results.reduce((sum: number, result: unknown) => sum + (Array.isArray((result as { content?: unknown } | null)?.content) ? (result as { content: unknown[] }).content.length : 0), 0);
+}
+
 function costOf(result: SDKResultMessage): TaskCost {
   const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: result.total_cost_usd };
   for (const usage of Object.values(result.modelUsage ?? {})) {
@@ -203,16 +242,20 @@ export class AgentSdkRuntime implements AssistantRuntime {
     for (const dir of ["workspace", "home", "claude"]) await mkdir(join(dataDir, dir), { recursive: true, mode: 0o700 });
     const query = this.#config.query ?? (sdkQuery as QueryFn);
     let result: SDKResultMessage | undefined;
+    const searches = webSearchWatcher(lookups);
     try {
       const tools = lookups === undefined ? [] : assistantTools(lookups);
       for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway, tools) })) {
         if (message.type === "result") result = message;
+        searches.see(message);
         // A tool call only reaches the tool once canUseTool allows it, and only allowed tools are counted.
         if (usesExternalTool(message)) lookups?.readExternal?.();
       }
     } catch (error) {
       // A single-shot query throws after an error result; the result says more.
       if (!result) throw error;
+    } finally {
+      searches.finish();
     }
     if (!result) throw new Error("The Assistant stopped without an answer.");
     reportCost(costOf(result));

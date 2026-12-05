@@ -44,7 +44,7 @@ export interface AssistantOptions {
  */
 function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
   const { mail, calendar, drive } = lookups.connectors;
-  const { web, recall } = lookups;
+  const { web, recall, searchedWeb } = lookups;
   const reading =
     <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> => {
@@ -59,6 +59,10 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
       drive: { search: reading((query) => drive.search(query)), read: reading((fileId) => drive.read(fileId)) },
     },
     web: web === undefined ? undefined : reading((url: string) => web(url)),
+    searchedWeb(search) {
+      readExternal();
+      searchedWeb?.(search);
+    },
     async recall(query, limit) {
       const tasks = await recall(query, limit);
       if (tasks.some((task) => task.external === true)) readExternal();

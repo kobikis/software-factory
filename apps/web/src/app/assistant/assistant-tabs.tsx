@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ASSISTANT_TABS, type AssistantTab } from "./assistant-tab";
 
@@ -10,6 +10,8 @@ export function AssistantTabs({ initial, panels }: { initial: AssistantTab; pane
   const router = useRouter();
   const pathname = usePathname();
   const [tab, setTab] = useState(initial);
+  // A link to another tab (a Task's "What it looked up") renders the page again with it.
+  useEffect(() => setTab(initial), [initial]);
   const select = (next: string) => {
     const chosen = ASSISTANT_TABS.find((candidate) => candidate.id === next)?.id ?? "chat";
     setTab(chosen);

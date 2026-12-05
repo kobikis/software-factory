@@ -65,7 +65,7 @@ export type AccessLogRequestMessage =
 
 
 /** The lookups the access log records: one entry per call. */
-export const ACCESS_TOOLS = ["gmail_search", "calendar_events", "drive_search", "drive_read", "web_fetch", "memory_recall"] as const;
+export const ACCESS_TOOLS = ["gmail_search", "calendar_events", "drive_search", "drive_read", "web_fetch", "web_search", "memory_recall"] as const;
 export type AccessTool = (typeof ACCESS_TOOLS)[number];
 /** What a lookup was for: an owner's Task, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
 export const ACCESS_SOURCES = ["task", "heartbeat", "digest", "schedule"] as const;

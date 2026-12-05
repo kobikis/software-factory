@@ -100,7 +100,22 @@ describe("the summary both Surfaces show", () => {
 
   it("filters by tool", () => {
     const entries = [entry({ tool: "drive_read" }), entry({ tool: "gmail_search" })];
-    expect(assistantActivityGroups(entries, TASKS, "drive_read").flatMap((group) => group.entries.map((one) => one.tool))).toEqual(["drive_read"]);
+    expect(assistantActivityGroups(entries, TASKS, { tool: "drive_read" }).flatMap((group) => group.entries.map((one) => one.tool))).toEqual(["drive_read"]);
+  });
+
+  it("filters to one Task's lookups, as a Task's link to them asks", () => {
+    const entries = [
+      entry({ sourceId: "t2", tool: "drive_read" }),
+      entry({ source: "heartbeat", sourceId: "t1" }),
+      entry({ sourceId: "t1", tool: "web_search", query: "toml parsers" }),
+    ];
+    expect(assistantActivityGroups(entries, TASKS, { taskId: "t1" }).map((group) => [group.title, group.entries.map((one) => one.tool)])).toEqual([
+      ["Task: Find the November invoice from Dana", ["web_search"]],
+    ]);
+  });
+
+  it("words a web search like the other lookups", () => {
+    expect(assistantActivityLine(entry({ tool: "web_search", query: "smol-toml", results: 8 }))).toBe("Web search “smol-toml”: 8 results");
   });
 
   it("takes the latest few for Slack, each with what it was for", () => {

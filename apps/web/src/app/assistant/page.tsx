@@ -12,7 +12,7 @@ import { assistantTab } from "./assistant-tab";
 import { AssistantTabs } from "./assistant-tabs";
 
 export default async function AssistantPage({ searchParams }: PageProps<"/assistant">) {
-  const { tab } = await searchParams;
+  const { tab, task } = await searchParams;
   return (
     <Page title="Assistant" summary="Read-only research, in its own trust zone" className="redesigned pb-0">
       <AssistantTabs
@@ -35,7 +35,7 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
             </div>
           ),
           memory: <AssistantMemory />,
-          activity: <AssistantActivity />,
+          activity: <AssistantActivity taskId={typeof task === "string" ? task : undefined} />,
         }}
       />
     </Page>

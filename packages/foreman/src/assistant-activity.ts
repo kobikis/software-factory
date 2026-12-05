@@ -34,6 +34,7 @@ export const ASSISTANT_LOOKUP_LABELS: Record<AssistantLookupTool, string> = {
   drive_search: "Drive search",
   drive_read: "Drive read",
   web_fetch: "Web page",
+  web_search: "Web search",
   memory_recall: "Memory recall",
 };
 
@@ -81,16 +82,18 @@ export interface AssistantActivityGroup {
 
 /**
  * The lookups grouped by what they were for, the group with the latest
- * lookup first; with `tool`, only that tool's lookups.
+ * lookup first; with `tool`, only that tool's lookups; with `taskId`, only
+ * that Task's.
  */
 export function assistantActivityGroups(
   entries: readonly AssistantAccessEntry[],
   tasks: readonly AssistantTaskView[],
-  tool?: AssistantLookupTool,
+  { tool, taskId }: { readonly tool?: AssistantLookupTool | undefined; readonly taskId?: string | undefined } = {},
 ): AssistantActivityGroup[] {
   const groups = new Map<string, { title: string; taskId?: string; entries: AssistantAccessEntry[] }>();
   for (const entry of entries.toSorted((a, b) => b.at.localeCompare(a.at))) {
     if (tool !== undefined && entry.tool !== tool) continue;
+    if (taskId !== undefined && (entry.source !== "task" || entry.sourceId !== taskId)) continue;
     const key = `${entry.source}:${entry.sourceId}`;
     let group = groups.get(key);
     if (group === undefined) {

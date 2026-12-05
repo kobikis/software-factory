@@ -14,6 +14,7 @@ import { keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
+import { taskActivityHref } from "./assistant-tab";
 
 /**
  * The Assistant chat: every Assistant Task, from either Surface, oldest first,
@@ -146,6 +147,10 @@ function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; sche
                 · {usd(task.cost.estimatedUsd)} · {tokens(task.cost)}
               </span>
             )}
+            {" · "}
+            <Link href={taskActivityHref(task.id)} className="text-link underline underline-offset-2">
+              What it looked up
+            </Link>
           </>
         }
       >

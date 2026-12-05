@@ -100,8 +100,33 @@ test("filters the lookups by tool", async ({ page }) => {
   await expect(activity(page).getByRole("listitem").filter({ hasText: "Gmail search" })).toHaveCount(0);
 });
 
+test("each Task in the chat links to its own lookups, and the filter clears", async ({ page }) => {
+  const text = `look up mail: demo ${randomUUID().slice(0, 8)}`;
+  await askAndWait(page, text);
+  await page.goto("/assistant");
+
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: text }).first();
+  await task.getByRole("link", { name: "What it looked up" }).click();
+
+  await expect(page).toHaveURL(/\?tab=activity&task=[^&]+$/);
+  await expect(page.getByRole("tab", { name: "Activity", selected: true })).toBeVisible();
+  await expect(activity(page).getByRole("region")).toHaveCount(1);
+  await expect(taskGroup(page, text).getByRole("listitem")).toHaveText([/Gmail search “demo [0-9a-f]{8} · limit 5”: no results$/]);
+  await expect(activity(page)).toContainText(`Showing only the lookups for Task: ${text}`);
+
+  await activity(page).getByRole("button", { name: "Show all lookups" }).click();
+
+  await expect(page).toHaveURL(/\?tab=activity$/);
+  await expect(activity(page).getByRole("region", { name: "Heartbeat (urgent check)" }).first()).toBeVisible();
+  await expect(taskGroup(page, text)).toBeVisible();
+});
+
 test("Slack's `assistant activity` shows the same entries, in the same words, by DM", async ({ page, request: api }) => {
   await askAndWait(page, "look up mail: demo");
+  // Slack lists the latest 10: wait for that many, as heartbeats add theirs (this file can run alone).
+  await expect
+    .poll(async () => ((await (await page.request.get("/api/assistant/activity")).json()) as { entries: unknown[] }).entries.length, { timeout: 20_000 })
+    .toBeGreaterThanOrEqual(10);
   const { botUserId } = await fakeSlack(api);
   const ts = newTs();
   await api.post("/api/fake-slack", {

@@ -1,6 +1,11 @@
+import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AccessEntry, FromAssistant } from "../protocol.ts";
 import { InMemoryAccessLog } from "./access-log.ts";
+import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { InMemoryConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
@@ -135,6 +140,44 @@ describe("the access log: one entry per lookup, the shape and never the contents
         ["fast-task", "fast"],
       ]),
     );
+  });
+
+  it("logs Claude's web searches as web_search, with the query and how many hits came back, and never the hits", async () => {
+    const search = (id: string, query: string): SDKMessage =>
+      ({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "WebSearch", input: { query } }] }, parent_tool_use_id: null }) as unknown as SDKMessage;
+    const searched = (id: string, output: unknown, isError = false): SDKMessage =>
+      ({
+        type: "user",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "Web search results", ...(isError && { is_error: true }) }] },
+        parent_tool_use_id: null,
+        tool_use_result: output,
+      }) as unknown as SDKMessage;
+    const hit = (n: number) => ({ title: `${PLANTED.pageText} ${n}`, url: `https://example.com/${PLANTED.fileName}/${n}` });
+    const claude = new AgentSdkRuntime({
+      dataDir: join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant"),
+      claude: { kind: "api-key", gateway: { url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" } },
+      model: "claude-sonnet-5-5",
+      taskBudgetUsd: 1,
+      path: "/usr/bin:/bin",
+      query: (_params: { prompt: string; options: Options }) =>
+        (async function* () {
+          yield search("s1", "toml parsers");
+          yield searched("s1", { query: "toml parsers", results: [{ tool_use_id: "srv1", content: [hit(1), hit(2)] }, "Some commentary", { tool_use_id: "srv2", content: [hit(3)] }], durationSeconds: 1 });
+          yield search("s2", "smol-toml");
+          yield searched("s2", "Error: search failed", true);
+          yield { type: "result", subtype: "success", is_error: false, result: "Done.", total_cost_usd: 0.01, modelUsage: {} } as unknown as SDKMessage;
+        })(),
+    });
+    const { zone, accessLog } = await setup(claude);
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "find a TOML parser" });
+
+    const entries = await accessLog.entries();
+    expect(entries.toSorted((a, b) => a.query.localeCompare(b.query))).toEqual([
+      task({ tool: "web_search", query: "smol-toml", results: 0, outcome: "failed" }),
+      task({ tool: "web_search", query: "toml parsers", results: 3 }),
+    ]);
+    expectNothingPlanted(JSON.stringify(entries));
   });
 
   it("logs the canned Assistant's lookups too: a Drive look-up is a search and a read", async () => {

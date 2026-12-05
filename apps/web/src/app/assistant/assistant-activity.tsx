@@ -3,6 +3,7 @@
 import type { AssistantAccessEntry, AssistantLookupTool } from "@software-factory/foreman";
 import { ASSISTANT_LOOKUP_LABELS, ASSISTANT_LOOKUP_TOOLS, assistantActivityGroups, assistantActivityLine } from "@software-factory/foreman/client";
 import { CircleAlert, RefreshCw } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
@@ -25,15 +26,18 @@ async function readActivity(): Promise<Loaded> {
 /**
  * What the Assistant read (README "What the Assistant read"): every lookup it
  * made in the last 30 days, grouped by the Task (or heartbeat, or digest) it
- * was for, newest first, with a filter by tool. Each entry is the lookup's
+ * was for, newest first, with a filter by tool, and one by Task (`?task=`,
+ * where each Task in the chat links). Each entry is the lookup's
  * shape, never what it read; Slack's `assistant activity` lists the latest
  * ten in the same words. The log lives with the Assistant: this asks for it
  * again whenever a Task ends, a notice arrives or the log is cleared.
  */
-export function AssistantActivity() {
+export function AssistantActivity({ taskId }: { readonly taskId?: string | undefined }) {
   const { assistantTasks, assistantNotices, assistantActivityClearedAt } = useForemanOrders();
   const [loaded, setLoaded] = useState<Loaded | undefined>(undefined);
   const [tool, setTool] = useState<AssistantLookupTool | "">("");
+  const router = useRouter();
+  const pathname = usePathname();
   const reload = useCallback(() => {
     void readActivity().then(setLoaded);
   }, []);
@@ -43,7 +47,8 @@ export function AssistantActivity() {
   useEffect(reload, [reload, ended, assistantNotices.length, assistantActivityClearedAt]);
 
   const entries = loaded && "entries" in loaded ? loaded.entries : [];
-  const groups = assistantActivityGroups(entries, assistantTasks, tool === "" ? undefined : tool);
+  const groups = assistantActivityGroups(entries, assistantTasks, { tool: tool === "" ? undefined : tool, taskId });
+  const taskTitle = taskId === undefined ? undefined : `Task: ${assistantTasks.find((task) => task.id === taskId)?.text ?? taskId}`;
 
   return (
     <section aria-labelledby="assistant-activity-heading" className="flex min-w-0 flex-col gap-4">
@@ -77,6 +82,14 @@ export function AssistantActivity() {
           <ClearLog count={entries.length} onCleared={reload} />
         </div>
       </header>
+      {taskTitle !== undefined && (
+        <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
+          <span className="min-w-0 break-words">Showing only the lookups for {taskTitle}</span>
+          <Button variant="outline" size="sm" className="h-7" onClick={() => router.replace(`${pathname}?tab=activity`, { scroll: false })}>
+            Show all lookups
+          </Button>
+        </p>
+      )}
       {loaded === undefined ? (
         <p className="m-0 text-sm text-muted-foreground" role="status">
           Asking the Assistant…
@@ -88,7 +101,11 @@ export function AssistantActivity() {
         </p>
       ) : groups.length === 0 ? (
         <p className="m-0 rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-          {entries.length === 0 ? "The Assistant hasn't looked anything up in the last 30 days." : "No lookups with that tool."}
+          {entries.length === 0
+            ? "The Assistant hasn't looked anything up in the last 30 days."
+            : taskId !== undefined && tool === ""
+              ? "This Task looked nothing up (or its lookups were cleared)."
+              : "No lookups with that tool."}
         </p>
       ) : (
         <ol aria-label="Lookups by Task" className="m-0 flex list-none flex-col gap-3 p-0">
