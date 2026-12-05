@@ -15,9 +15,10 @@ import type { AgentStreamEvent } from "./sandbox.ts";
  * repo. Never run by default, nor by implementers:
  *
  *   make image
- *   SF_SANDBOX_NETWORK_CONTRACT=1 FACTORY_SANDBOX_IMAGE=software-factory-sandbox CLAUDE_CODE_OAUTH_TOKEN=… \
+ *   SF_SANDBOX_NETWORK_CONTRACT=1 FACTORY_SANDBOX_IMAGE=software-factory-sandbox ANTHROPIC_API_KEY=… \
  *     npx vitest run packages/agent-runner-sandcastle/src/sandbox-network.contract.test.ts
  *
+ * CLAUDE_CODE_OAUTH_TOKEN=… (a subscription token, personal use only) works in place of the API key.
  * GH_TOKEN is optional: without it, GitHub is reached anonymously.
  */
 const enabled = process.env.SF_SANDBOX_NETWORK_CONTRACT === "1";

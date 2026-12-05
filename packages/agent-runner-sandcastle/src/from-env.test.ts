@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  claudeCredentialFromEnv,
+  claudeCredentialNotice,
   DEFAULT_EGRESS_ALLOW,
   localClones,
   sandboxEgressFromEnv,
@@ -8,6 +10,9 @@ import {
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
 } from "./index.ts";
+
+/** Built at runtime so no key-shaped literal sits in the source. */
+const API_KEY = ["sk-ant-api03-", "PLANTED-REAL-API-KEY"].join("");
 
 describe("localClones", () => {
   function clones(existing: string[] = []) {
@@ -109,6 +114,33 @@ describe("sandcastleConfigFromEnv", () => {
       brainMcpUrl: "http://host.docker.internal:3000/api/mcp",
     });
   });
+
+  it("gives agents the API key alone when ANTHROPIC_API_KEY is set, even beside the subscription token", () => {
+    expect(sandcastleConfigFromEnv({ ANTHROPIC_API_KEY: API_KEY }).agentEnv).toEqual({ ANTHROPIC_API_KEY: API_KEY });
+    expect(sandcastleConfigFromEnv({ ANTHROPIC_API_KEY: API_KEY, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED" }).agentEnv).toEqual({ ANTHROPIC_API_KEY: API_KEY });
+  });
+});
+
+describe("claudeCredentialFromEnv", () => {
+  it("prefers ANTHROPIC_API_KEY, falls back to CLAUDE_CODE_OAUTH_TOKEN, and ignores blank values", () => {
+    expect(claudeCredentialFromEnv({ ANTHROPIC_API_KEY: API_KEY, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED" })).toEqual({ name: "ANTHROPIC_API_KEY", value: API_KEY });
+    expect(claudeCredentialFromEnv({ ANTHROPIC_API_KEY: "  ", CLAUDE_CODE_OAUTH_TOKEN: " sk-ant-oat01-PLANTED\n" })).toEqual({
+      name: "CLAUDE_CODE_OAUTH_TOKEN",
+      value: "sk-ant-oat01-PLANTED",
+    });
+    expect(claudeCredentialFromEnv({})).toBeUndefined();
+  });
+
+  it("has a start notice only for a setup on the subscription token: an API key is the recommended method", () => {
+    expect(claudeCredentialNotice({ ANTHROPIC_API_KEY: API_KEY, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED" })).toBeUndefined();
+    expect(claudeCredentialNotice({})).toBeUndefined();
+    const notice = claudeCredentialNotice({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED" })!;
+    expect(notice).toMatch(/CLAUDE_CODE_OAUTH_TOKEN/);
+    expect(notice).toMatch(/ANTHROPIC_API_KEY/);
+    expect(notice).toMatch(/recommended/);
+    expect(notice).toMatch(/personal use only/i);
+    expect(notice).not.toContain("PLANTED");
+  });
 });
 
 describe("sandboxEgressFromEnv", () => {
@@ -165,6 +197,22 @@ describe("sandboxNetworkFromEnv", () => {
     expect(JSON.stringify([network!.env, network!.agentEnv])).not.toContain("PLANTED");
     expect(brainMcpUrl).toBe("http://sf-gateway:8080/brain-mcp");
     expect(brainMcpUpstream).toBe("http://127.0.0.1:3100/api/mcp");
+  });
+
+  it("gives ANTHROPIC_API_KEY to the gateway alone, which wins over the subscription token: the agent holds only an API-key placeholder", () => {
+    const { network, agentEnv } = sandboxNetworkFromEnv({ ...ENV, ANTHROPIC_API_KEY: API_KEY }, { uid: 501, gid: 20 });
+
+    expect(agentEnv).toEqual({});
+    expect(network!.holdsCredential(API_KEY)).toBe(true);
+    expect(Object.keys(network!.agentEnv)).toContain("ANTHROPIC_API_KEY");
+    expect(Object.keys(network!.agentEnv)).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(JSON.stringify([network!.env, network!.agentEnv])).not.toContain("PLANTED");
+  });
+
+  it("gives an open sandbox the API key alone when both are set", () => {
+    const { agentEnv } = sandboxNetworkFromEnv({ ...ENV, ANTHROPIC_API_KEY: API_KEY, FACTORY_SANDBOX_EGRESS: "open" }, { uid: 501, gid: 20 });
+
+    expect(agentEnv).toEqual({ ANTHROPIC_API_KEY: API_KEY });
   });
 
   it("takes GITHUB_TOKEN when GH_TOKEN isn't set", () => {

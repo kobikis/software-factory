@@ -37,6 +37,7 @@ import {
 } from "@software-factory/foreman/fakes";
 import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
+  claudeCredentialNotice,
   DirectoryEvidenceStore,
   evidenceStoreFromEnv,
   localClones,
@@ -121,6 +122,9 @@ function localRepos(): GitLocalRepos {
 function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; repo: Repo; repoHost: RepoHost; repoDocs?: RepoDocs } {
   const evidence = getEvidenceStore();
   if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
+    // Once at start: a setup on the subscription token keeps working, and hears that an API key is recommended.
+    const notice = claudeCredentialNotice(process.env);
+    if (notice !== undefined) console.warn(notice);
     const localRepoClones = (targetRepo: string) => local.clone(targetRepo);
     const repoDir = localClones(sandcastleConfigFromEnv(process.env).reposDir, undefined, localRepoClones);
     return {
@@ -172,7 +176,7 @@ function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
 
 /**
  * The Supervisor's decision model: Claude (Haiku by default, the supervisor
- * model in Settings) on the factory's subscription with real agents, the
+ * model in Settings) on the factory's Claude credential with real agents, the
  * canned Supervisor with canned ones, which steers one Run in each Order.
  */
 function supervisor(): SupervisorModel {

@@ -16,12 +16,13 @@ import { DirectoryEvidenceStore, SandcastleAgentRunner, sandcastleConfigFromEnv,
  * evidence files. Two scenarios must pass, the About page one must fail.
  *
  * It needs Docker, the factory's sandbox image (with Playwright) and a Claude
- * subscription token, and it spends real tokens (one Opus Verifier turn). The
+ * credential (ANTHROPIC_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN for personal use),
+ * and it spends real tokens (one Opus Verifier turn). The
  * sample repo is copied into a temp git repo, so no GitHub repo is involved:
  *
  *   docker build -t sandcastle:factory packages/agent-runner-sandcastle/sandbox \
  *     --build-arg AGENT_UID=$(id -u) --build-arg AGENT_GID=$(id -g)
- *   SF_VERIFIER_E2E=1 FACTORY_SANDBOX_IMAGE=sandcastle:factory CLAUDE_CODE_OAUTH_TOKEN=… \
+ *   SF_VERIFIER_E2E=1 FACTORY_SANDBOX_IMAGE=sandcastle:factory ANTHROPIC_API_KEY=… \
  *     npx vitest run packages/agent-runner-sandcastle/src/verifier.e2e.test.ts
  */
 const FIXTURE = new URL("../fixtures/sample-target-repo/", import.meta.url);

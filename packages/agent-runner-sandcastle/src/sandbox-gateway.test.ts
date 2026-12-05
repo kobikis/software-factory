@@ -7,6 +7,8 @@ import { DEFAULT_EGRESS_ALLOW, startSandboxGateway, type SandboxGateway, type Sa
 const CLAUDE_TOKEN = "sk-ant-oat01-PLANTED-REAL-CLAUDE-TOKEN";
 const GITHUB_TOKEN = "ghp_PLANTEDREALGITHUBTOKEN0000000000";
 const KEY = "sf-gateway-PLANTED-PLACEHOLDER-KEY";
+/** Built at runtime so no key-shaped literal sits in the source. */
+const API_KEY = ["sk-ant-api03-", "PLANTED-REAL-API-KEY"].join("");
 const BRAIN_TOKEN = "brain-mcp-token";
 
 interface Received {
@@ -53,7 +55,7 @@ async function gateway(options: Partial<SandboxGatewayOptions> & Pick<SandboxGat
   const started = await startSandboxGateway({
     allow: DEFAULT_EGRESS_ALLOW,
     key: KEY,
-    credentials: { anthropic: CLAUDE_TOKEN, github: GITHUB_TOKEN },
+    credentials: { claudeOAuthToken: CLAUDE_TOKEN, github: GITHUB_TOKEN },
     log: (entry) => logs.push(entry),
     ...options,
   });
@@ -105,7 +107,7 @@ function tunnel(gatewayPort: number, target: string): Promise<{ statusLine: stri
 
 /** Every planted value in the text, by name. */
 function plantedIn(text: string): string[] {
-  return Object.entries({ CLAUDE_TOKEN, GITHUB_TOKEN, KEY })
+  return Object.entries({ CLAUDE_TOKEN, API_KEY, GITHUB_TOKEN, KEY })
     .filter(([, value]) => text.includes(value))
     .map(([name]) => name);
 }
@@ -129,6 +131,64 @@ describe("the sandbox gateway forwards allowlisted requests with the factory's c
     expect(forwarded).toMatchObject({ method: "POST", url: "/v1/messages?beta=true", body: '{"model":"claude-sonnet-5-5"}' });
     expect(forwarded!.headers).toMatchObject({ authorization: `Bearer ${CLAUDE_TOKEN}`, "anthropic-beta": "oauth-2025-04-20", host: "api.anthropic.com" });
     expect(forwarded!.headers["x-api-key"]).toBeUndefined();
+  });
+});
+
+describe("the sandbox gateway with an Anthropic API key (the recommended credential)", () => {
+  it("sends a Claude Code request carrying the placeholder as x-api-key to Anthropic with the real key as x-api-key", async () => {
+    const upstreams = await fakeUpstreams(["api.anthropic.com"]);
+    const { gateway: started } = await gateway({ upstream: upstreams.upstream, credentials: { anthropicApiKey: API_KEY, github: GITHUB_TOKEN } });
+
+    const reply = await send(started.port, "POST", "/anthropic/v1/messages?beta=true", { "x-api-key": KEY, "content-type": "application/json" }, '{"model":"claude-sonnet-5-5"}');
+
+    expect(reply).toMatchObject({ status: 200, body: "hello from api.anthropic.com" });
+    const [forwarded] = upstreams.received;
+    expect(forwarded!.headers).toMatchObject({ "x-api-key": API_KEY, host: "api.anthropic.com" });
+    expect(forwarded!.headers.authorization).toBeUndefined();
+  });
+
+  it("uses the API key when the factory holds both, so the OAuth token never leaves the gateway", async () => {
+    const upstreams = await fakeUpstreams(["api.anthropic.com"]);
+    const { gateway: started } = await gateway({ upstream: upstreams.upstream, credentials: { anthropicApiKey: API_KEY, claudeOAuthToken: CLAUDE_TOKEN } });
+
+    await send(started.port, "POST", "/anthropic/v1/messages", { "x-api-key": KEY }, "{}");
+    await send(started.port, "POST", "/anthropic/v1/messages", { authorization: `Bearer ${KEY}` }, "{}");
+
+    expect(upstreams.received.map((r) => [r.headers["x-api-key"], r.headers.authorization])).toEqual([
+      [API_KEY, undefined],
+      [API_KEY, undefined],
+    ]);
+    expect(plantedIn(JSON.stringify(upstreams.received))).toEqual(["API_KEY"]);
+  });
+
+  it("refuses a request whose x-api-key isn't the gateway key, adding nothing", async () => {
+    const upstreams = await fakeUpstreams(["api.anthropic.com"]);
+    const { gateway: started, logs } = await gateway({ upstream: upstreams.upstream, credentials: { anthropicApiKey: API_KEY } });
+
+    const reply = await send(started.port, "POST", "/anthropic/v1/messages", { "x-api-key": "sk-ant-api03-attacker" }, "{}");
+
+    expect(reply.status).toBe(401);
+    expect(upstreams.received).toEqual([]);
+    expect(logs).toEqual([{ host: "api.anthropic.com", outcome: "refused", reason: "the request doesn't carry the gateway key" }]);
+  });
+
+  it("logs nothing but host names, and sends the key to Anthropic alone", async () => {
+    const upstreams = await fakeUpstreams(["api.anthropic.com", "github.com", "api.github.com", "registry.npmjs.org"]);
+    const { gateway: started, logs } = await gateway({ upstream: upstreams.upstream, credentials: { anthropicApiKey: API_KEY, github: GITHUB_TOKEN } });
+    const auth = { authorization: `Bearer ${KEY}`, "x-api-key": KEY };
+
+    await send(started.port, "POST", "/anthropic/v1/messages", auth, "{}");
+    await send(started.port, "GET", "/github/kobikis/app.git/info/refs?service=git-upload-pack", auth);
+    await send(started.port, "GET", "/github-api/user", auth);
+    await send(started.port, "GET", "/npm/left-pad", auth);
+    await send(started.port, "POST", "/anthropic/v1/nope/../x", auth, "{}");
+
+    const leaked = (host: string) => plantedIn(JSON.stringify(upstreams.received.filter((r) => r.host === host).map((r) => [r.headers, r.url, r.body])));
+    expect(leaked("api.anthropic.com")).toEqual(["API_KEY"]);
+    expect(leaked("github.com")).toEqual([]);
+    expect(leaked("api.github.com")).toEqual(["GITHUB_TOKEN"]);
+    expect(leaked("registry.npmjs.org")).toEqual([]);
+    expect(plantedIn(JSON.stringify(logs))).toEqual([]);
   });
 });
 
@@ -288,7 +348,7 @@ describe("GitHub through the gateway: fetches and reads with the factory's token
 
   it("goes out anonymously when the factory has no GitHub token", async () => {
     const upstreams = await fakeUpstreams(["github.com"]);
-    const { gateway: started } = await gateway({ upstream: upstreams.upstream, credentials: { anthropic: CLAUDE_TOKEN } });
+    const { gateway: started } = await gateway({ upstream: upstreams.upstream, credentials: { claudeOAuthToken: CLAUDE_TOKEN } });
 
     await send(started.port, "GET", "/github/kobikis/public.git/info/refs?service=git-upload-pack", { authorization: `Bearer ${KEY}` });
 

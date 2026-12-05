@@ -22,13 +22,24 @@ export const DEFAULT_EGRESS_ALLOW: readonly string[] = [
 
 /** The factory's own credentials, which the gateway adds to requests and no sandbox ever holds. */
 export interface GatewayCredentials {
-  /** The Claude Code OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`), added to requests to Anthropic. */
-  readonly anthropic?: string;
+  /**
+   * An Anthropic API key from the Claude Console (`ANTHROPIC_API_KEY`), added
+   * to requests to Anthropic as `x-api-key`. The recommended credential: it
+   * wins over the OAuth token when both are set.
+   */
+  readonly anthropicApiKey?: string;
+  /**
+   * A Claude subscription's OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`, from
+   * `claude setup-token`), added to requests to Anthropic as a bearer token
+   * when there is no API key. For personal use only, under Anthropic's terms.
+   */
+  readonly claudeOAuthToken?: string;
   /** A GitHub token, added to git fetches and GitHub API reads. Without one they go out anonymously. */
   readonly github?: string;
 }
 
-type Credential = keyof GatewayCredentials;
+/** Which of the factory's credentials a route adds. */
+type Credential = "anthropic" | "github";
 
 /**
  * A route: base-URL redirection to one upstream host. A sandbox's tool is
@@ -245,6 +256,17 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     handle(req, res).catch(() => refuse(res, 502, GATEWAY_ITSELF, "the request failed"));
   });
 
+  /**
+   * Whether the request carries the gateway key: as a bearer token, or, on
+   * Anthropic's route, as `x-api-key` (how Claude Code sends ANTHROPIC_API_KEY).
+   */
+  function carriesKey(req: IncomingMessage, credential: Credential): boolean {
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    if (bearer !== undefined && sameSecret(bearer, options.key)) return true;
+    const apiKey = req.headers["x-api-key"];
+    return credential === "anthropic" && typeof apiKey === "string" && sameSecret(apiKey, options.key);
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = req.url ?? "/";
     // An absolute URL is a plain-HTTP proxy request (HTTP_PROXY): nothing goes out unencrypted.
@@ -263,13 +285,12 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     const route = Object.hasOwn(ROUTES, name) ? ROUTES[name] : undefined;
     if (route === undefined) return refuse(res, 404, GATEWAY_ITSELF, "no such route");
     if (!allows(options.allow, route.host)) return refuse(res, 403, route.host, "not on the egress allowlist");
-    let credential: string | undefined;
+    let added: OutgoingHttpHeaders = {};
     if (route.credential !== undefined) {
-      const given = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-      const keyed = given !== undefined && sameSecret(given, options.key);
+      const keyed = carriesKey(req, route.credential);
       if (!keyed && route.anonymousWithoutKey !== true) return refuse(res, 401, route.host, "the request doesn't carry the gateway key");
-      if (keyed) credential = options.credentials[route.credential];
-      if (credential === undefined && route.credential === "anthropic") return refuse(res, 503, route.host, "the factory has no Claude token to add");
+      if (keyed) added = credentialHeader(route, options.credentials);
+      if (Object.keys(added).length === 0 && route.credential === "anthropic") return refuse(res, 503, route.host, "the factory has no Claude credential to add");
     }
     let body: Buffer | undefined;
     let json: Record<string, unknown> | undefined;
@@ -284,7 +305,6 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     };
     const why = await route.refuses(req.method ?? "GET", path, readBody, json);
     if (why !== undefined) return refuse(res, 403, route.host, why);
-    const added = credential === undefined ? {} : { authorization: authorizationFor(route, credential) };
     return forward(req, res, route.host, `${upstream(route.host)}${path}`, { added, body, rewriteFrom: `https://${route.host}/`, rewriteTo: `/${name}/` });
   }
 
@@ -369,10 +389,21 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
   };
 }
 
-function authorizationFor(route: Route, value: string): string {
+/**
+ * The header that carries the factory's credential for a route, or none when
+ * the factory has none for it. Anthropic: the API key as `x-api-key` when the
+ * factory has one, else the OAuth token as a bearer token.
+ */
+function credentialHeader(route: Route, credentials: GatewayCredentials): OutgoingHttpHeaders {
+  if (route.credential === "anthropic") {
+    if (credentials.anthropicApiKey) return { "x-api-key": credentials.anthropicApiKey };
+    return credentials.claudeOAuthToken ? { authorization: `Bearer ${credentials.claudeOAuthToken}` } : {};
+  }
+  const token = credentials.github;
+  if (!token) return {};
   // git sends HTTP Basic; GitHub takes its `x-access-token` user with a token as the password.
-  if (route.scheme === "basic") return `Basic ${Buffer.from(`x-access-token:${value}`).toString("base64")}`;
-  return `Bearer ${value}`;
+  if (route.scheme === "basic") return { authorization: `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` };
+  return { authorization: `Bearer ${token}` };
 }
 
 /** The upstream's answer headers, without hop-by-hop ones, and with a redirect to the routed host pointed back at its route. */

@@ -3,11 +3,13 @@ import { createForeman, type ConnectionView, type ForemanEvent } from "@software
 import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAssistantModelConnection } from "./assistant-model";
-import type { ClaudeTokenCheck } from "./claude-token-check";
+import type { ClaudeCredentialCheck } from "./claude-credential-check";
 import type { OllamaCheck } from "./ollama-check";
 import type { AssistantRunning } from "./connections";
 
 const TOKEN = "sk-ant-oat01-PLANTED-assistant-token";
+/** Built at runtime so no key-shaped literal sits in the source. */
+const API_KEY = ["sk-ant-api03-", "PLANTED-assistant-key"].join("");
 /** What the Assistant's process gets from the Assistant gateway that holds its Claude token: the gateway's address, its key, and which kind it holds. */
 const GATEWAY_ENV = { ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100", ASSISTANT_GATEWAY_KEY: "sf-gateway-test-key", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" };
 
@@ -41,11 +43,11 @@ async function setUp({
   /** What the running Assistant's process says it runs: what it was started with, as its process reads it. */
   let running: AssistantRunning | undefined = runningAtStart === undefined ? undefined : startedWith(runningAtStart === "agent-sdk" ? { ASSISTANT_RUNTIME: "agent-sdk" } : {});
   const checked: string[] = [];
-  const checkToken: ClaudeTokenCheck = async (token) => {
-    checked.push(token);
-    return token.includes("refused")
-      ? { ok: false, message: "Claude refused the token: it's wrong, expired or revoked." }
-      : { ok: true, message: "Claude took the token." };
+  /** Each credential checked: a token as it is, an API key marked as one. */
+  const checkCredential: ClaudeCredentialCheck = async ({ kind, value }) => {
+    checked.push(kind === "api-key" ? `api-key:${value}` : value);
+    const named = kind === "api-key" ? "the API key" : "the token";
+    return value.includes("refused") ? { ok: false, message: `Claude refused ${named}: it's wrong, expired or revoked.` } : { ok: true, message: `Claude took ${named}.` };
   };
   const model = createAssistantModelConnection({
     foreman,
@@ -61,7 +63,7 @@ async function setUp({
     },
     assistantRunning: async () => running,
     checks,
-    checkToken,
+    checkCredential,
     checkOllama,
     now: () => new Date("2026-12-04T10:05:00Z"),
   });
@@ -121,9 +123,9 @@ describe("the Assistant's model, from the Connections page", () => {
     ]);
 
     expect(results).toEqual([
-      { ok: false, status: 400, error: "Paste the Assistant's Claude token first: on Claude it needs credentials of its own." },
+      { ok: false, status: 400, error: "Paste the Assistant's API key (or a subscription token) first: on Claude it needs credentials of its own." },
       { ok: false, status: 400, error: "The runtime is canned, agent-sdk or ollama." },
-      { ok: false, status: 400, error: "That's a Console API key, not a Claude token. Make a token with `claude setup-token`." },
+      { ok: false, status: 400, error: "That's a Console API key: paste it as the API key, the recommended option, not as a subscription token." },
       { ok: false, status: 400, error: "A connection secret must be one line of printable text." },
     ]);
     expect(await secrets.read("assistant-runtime")).toBeUndefined();
@@ -152,7 +154,7 @@ describe("the Assistant's model, from the Connections page", () => {
 
     const result = await model.remove();
 
-    expect(result).toEqual({ ok: true, message: "Removed the Assistant's token. It restarted with canned answers." });
+    expect(result).toEqual({ ok: true, message: "Removed the Assistant's credential. It restarted with canned answers." });
     expect(await secrets.read("assistant-claude-token")).toBeUndefined();
     expect(await secrets.read("assistant-runtime")).toBeUndefined();
     expect(restarts).toEqual([{ assistant: { ASSISTANT_DATA_DIR: "/data" } }]);
@@ -421,11 +423,120 @@ describe("the Assistant's model, from the Connections page", () => {
     });
   });
 
-  it("has nothing to check without a token", async () => {
+  it("has nothing to check without a credential", async () => {
     const { model, checked } = await setUp();
 
-    expect(await model.check({})).toEqual({ ok: false, status: 400, error: "There's no token to check: paste one first." });
+    expect(await model.check({})).toEqual({ ok: false, status: 400, error: "There's nothing to check: paste an API key or a token first." });
     expect(checked).toEqual([]);
+  });
+});
+
+describe("the Assistant on a Console API key, the recommended option", () => {
+  it("saves the key in the Keychain and restarts the Assistant, whose gateway holds it as an API key", async () => {
+    const { model, secrets, restarts, card } = await setUp();
+
+    const result = await model.save({ runtime: "agent-sdk", apiKey: API_KEY });
+
+    expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK (Sonnet 5.5 · up to $1 a Task) and its own Anthropic API key." });
+    expect(await secrets.read("assistant-anthropic-api-key")).toBe(API_KEY);
+    expect(restarts).toEqual([
+      { assistant: { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_DATA_DIR: "/data", ...GATEWAY_ENV, ASSISTANT_GATEWAY_CLAUDE: "api-key" }, claude: { kind: "api-key", value: API_KEY } },
+    ]);
+    expect(card()).toMatchObject({ state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", ...DEFAULTS } });
+  });
+
+  it("keeps one credential at a time: an API key replaces the token, and a token replaces the API key", async () => {
+    const { model, secrets, restarts, card } = await setUp({ stored: { "assistant-runtime": "agent-sdk", "assistant-claude-token": TOKEN } });
+
+    await model.save({ apiKey: API_KEY });
+    expect([await secrets.read("assistant-anthropic-api-key"), await secrets.read("assistant-claude-token")]).toEqual([API_KEY, undefined]);
+    expect(card().details).toMatchObject({ credentials: "api-key" });
+
+    await model.save({ token: TOKEN });
+    expect([await secrets.read("assistant-anthropic-api-key"), await secrets.read("assistant-claude-token")]).toEqual([undefined, TOKEN]);
+    expect(card().details).toMatchObject({ credentials: "claude-token" });
+    expect(restarts.map((restart) => restart.claude?.kind)).toEqual(["api-key", "oauth-token"]);
+  });
+
+  it("refuses a value that isn't a Console API key as the API key, and both at once, saving nothing", async () => {
+    const { model, secrets, restarts } = await setUp();
+
+    const results = [
+      await model.save({ runtime: "agent-sdk", apiKey: "sk-ant-oat01-PLANTED-not-a-key" }),
+      await model.save({ runtime: "agent-sdk", apiKey: API_KEY, token: TOKEN }),
+      await model.save({ runtime: "agent-sdk", apiKey: 42 }),
+    ];
+
+    expect(results).toEqual([
+      { ok: false, status: 400, error: "That isn't a Console API key (they start sk-ant-api). Make one in the Claude Console." },
+      { ok: false, status: 400, error: "Send the API key or the token, not both: the Assistant keeps one." },
+      { ok: false, status: 400, error: "The API key must be text." },
+    ]);
+    expect(await secrets.read("assistant-anthropic-api-key")).toBeUndefined();
+    expect(restarts).toEqual([]);
+    expect(JSON.stringify(results)).not.toContain("PLANTED");
+  });
+
+  it("checks a pasted API key before it is saved, as a token is, and the card says when once it is saved", async () => {
+    const { model, checked, card, restarts } = await setUp();
+
+    const result = await model.check({ apiKey: API_KEY });
+
+    expect(result).toEqual({ ok: true, works: true, message: "Claude took the API key." });
+    expect(checked).toEqual([`api-key:${API_KEY}`]);
+    expect(restarts).toEqual([]);
+
+    await model.save({ runtime: "agent-sdk", apiKey: API_KEY });
+    expect(card().details).toEqual({ runtime: "agent-sdk", credentials: "api-key", tokenCheckedAt: "2026-12-04T10:05:00.000Z", tokenWorks: true, ...DEFAULTS });
+  });
+
+  it("checks the saved API key, and says it needs attention when Claude refuses it", async () => {
+    const refused = ["sk-ant-api03-", "refused-PLANTED"].join("");
+    const { model, card, checked } = await setUp({ stored: { "assistant-runtime": "agent-sdk", "assistant-anthropic-api-key": refused } });
+
+    const result = await model.check({});
+
+    expect(checked).toEqual([`api-key:${refused}`]);
+    expect(result).toMatchObject({ ok: true, works: false });
+    expect(card()).toMatchObject({
+      state: "needs-attention",
+      details: { credentials: "api-key", tokenWorks: false },
+      problem: "Claude refused its API key at the last check. Make a new one in the Claude Console and paste it.",
+    });
+  });
+
+  it("uses the API key when the Keychain holds both, as the gateway does", async () => {
+    const { model, card, checked } = await setUp({
+      stored: { "assistant-runtime": "agent-sdk", "assistant-anthropic-api-key": API_KEY, "assistant-claude-token": TOKEN },
+      running: "agent-sdk",
+    });
+
+    await model.report("start");
+    await model.check({});
+
+    expect(card().details).toMatchObject({ credentials: "api-key" });
+    expect(checked).toEqual([`api-key:${API_KEY}`]);
+  });
+
+  it("from the env file: ASSISTANT_ANTHROPIC_API_KEY wins over ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", async () => {
+    const { model, card } = await setUp({
+      env: { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_ANTHROPIC_API_KEY: API_KEY, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN },
+      running: "agent-sdk",
+    });
+
+    await model.report("start");
+
+    expect(card()).toMatchObject({ state: "from-env", details: { credentials: "api-key" } });
+  });
+
+  it("removes either credential, so the Assistant restarts canned", async () => {
+    const { model, secrets, card } = await setUp({ stored: { "assistant-runtime": "agent-sdk", "assistant-anthropic-api-key": API_KEY } });
+
+    const result = await model.remove();
+
+    expect(result).toEqual({ ok: true, message: "Removed the Assistant's credential. It restarted with canned answers." });
+    expect(await secrets.read("assistant-anthropic-api-key")).toBeUndefined();
+    expect(card()).toMatchObject({ state: "not-connected", details: { runtime: "canned" } });
   });
 });
 
@@ -465,6 +576,40 @@ describe("the Assistant's token stays where it belongs", () => {
       connections: foreman.connections(),
     });
     expect(ports.stateStore.text).toBeDefined();
+    expect(everything).not.toContain("PLANTED");
+  });
+
+  it("nor does its API key: only the Assistant gateway holds it, and nothing else ever sees it", async () => {
+    const logged: unknown[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args));
+    }
+    const { model, ports, foreman, events, restarts, connectionEnv, checks } = await setUp();
+    const processEnvBefore = JSON.stringify(process.env);
+
+    const replies = [
+      await model.check({ apiKey: API_KEY }),
+      await model.save({ runtime: "agent-sdk", apiKey: API_KEY }),
+      await model.check({}),
+      await model.save({ runtime: "canned" }),
+    ];
+    await foreman.execute({ type: "StartOrder", request: "Checkpoint this", targetRepo: "kobikis/example-app" });
+
+    expect(restarts.at(-1)!.claude).toEqual({ kind: "api-key", value: API_KEY });
+    expect(JSON.stringify(restarts.map(({ assistant }) => assistant))).not.toContain(API_KEY);
+    expect(Object.entries(connectionEnv()).filter(([, value]) => value === API_KEY).map(([name]) => name)).toEqual(["ASSISTANT_ANTHROPIC_API_KEY"]);
+    expect(JSON.stringify(process.env)).toBe(processEnvBefore);
+    const brain = await Promise.all((await ports.brainStore.list("")).map((path) => ports.brainStore.read(path)));
+    const everything = JSON.stringify({
+      replies,
+      events,
+      eventLog: await ports.eventLog.read(),
+      checkpoint: ports.stateStore.text,
+      checks: checks.text,
+      brain,
+      logged,
+      connections: foreman.connections(),
+    });
     expect(everything).not.toContain("PLANTED");
   });
 });

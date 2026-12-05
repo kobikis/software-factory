@@ -31,7 +31,7 @@ export function SandboxNetwork({ view }: { view: SandboxNetworkView }) {
           title: "Sandbox network: open",
           text: (
             <>
-              Agents in their sandboxes can reach any host, and hold the factory&apos;s Claude token. Remove{" "}
+              Agents in their sandboxes can reach any host, and hold the factory&apos;s Claude credential (API key or token). Remove{" "}
               <code className="font-mono">FACTORY_SANDBOX_EGRESS=open</code> from the env file to lock them to the gateway.
             </>
           ),

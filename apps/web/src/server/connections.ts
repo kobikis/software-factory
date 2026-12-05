@@ -65,9 +65,10 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
   "github-assistant": [{ env: "ASSISTANT_GITHUB_TOKEN", secret: "github-assistant-token" }, { env: "ASSISTANT_CONNECTORS" }],
   "assistant-model": [
     { env: "ASSISTANT_RUNTIME", secret: "assistant-runtime" },
+    // Its Claude credential: a Console API key (recommended, and it wins when both are set, as in its gateway),
+    // or a Claude subscription token (personal use only, under Anthropic's terms).
+    { env: "ASSISTANT_ANTHROPIC_API_KEY", secret: "assistant-anthropic-api-key" },
     { env: "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", secret: "assistant-claude-token" },
-    // The env file's alone: the page sets only the Assistant's own Claude token.
-    { env: "ASSISTANT_ANTHROPIC_API_KEY" },
     // On a local model: Ollama's address (on this machine's loopback) and the model, as Ollama lists it.
     { env: "ASSISTANT_OLLAMA_URL", secret: "assistant-ollama-url" },
     { env: "ASSISTANT_OLLAMA_MODEL", secret: "assistant-ollama-model" },
@@ -513,9 +514,9 @@ const ENV_SETTING_PROBLEMS: Readonly<Record<AssistantSettingVariable, string>> =
 
 /**
  * The Assistant's model's state: the runtime the running Assistant says it
- * runs, its credentials (a Claude token from the page or the env file, or a
- * Console API key from the env file only), and the owner's latest token
- * check. If the Assistant runs something other than what is saved, it needs
+ * runs, its credentials (a Console API key, which wins, or a Claude
+ * subscription token, from the page or the env file), and the owner's latest
+ * check of the one in use. If the Assistant runs something other than what is saved, it needs
  * attention.
  */
 export function assistantModelState(connection: ResolvedConnection, { check, running, settings }: AssistantModelFacts = {}): ConnectionReport {
@@ -532,9 +533,10 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
           ...(ollamaAddressProblem(local.address) === undefined && { localAddress: local.address }),
         }
       : {};
-  const credentials = token !== undefined ? "claude-token" : apiKey !== undefined ? "api-key" : undefined;
-  // A check is of the token kept in the Keychain; the page can't check the env file's.
-  const checked = token !== undefined && connection.source === "keychain" ? check : undefined;
+  // The API key wins, as it does in the Assistant gateway.
+  const credentials = apiKey !== undefined ? "api-key" : token !== undefined ? "claude-token" : undefined;
+  // A check is of the credential kept in the Keychain; the page can't check the env file's.
+  const checked = credentials !== undefined && connection.source === "keychain" ? check : undefined;
   const set = settings === undefined ? undefined : assistantSettingValues(settings);
   // What it runs on: what the running Assistant says on Claude, otherwise what is set.
   const inUse = set === undefined ? undefined : { model: running?.model ?? set.model, taskBudgetUsd: running?.taskBudgetUsd ?? set.taskBudgetUsd };
@@ -565,7 +567,9 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
         : runtime === "agent-sdk" && credentials === undefined
         ? "The Assistant has no credentials of its own, so real Tasks fail."
         : checked?.works === false
-          ? "Claude refused its token at the last check. Paste a new one from `claude setup-token`."
+          ? credentials === "api-key"
+            ? "Claude refused its API key at the last check. Make a new one in the Claude Console and paste it."
+            : "Claude refused its token at the last check. Paste a new one from `claude setup-token`."
           : modelDiffers
             ? `The Assistant is running ${assistantModelWords(inUse.model, inUse.taskBudgetUsd)}, not ${assistantModelWords(set.model, set.taskBudgetUsd)} as set. ${fix}`
             : runtime === "agent-sdk" && wrongInEnv.length > 0

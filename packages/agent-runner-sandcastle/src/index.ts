@@ -9,6 +9,8 @@ export type { CloneLocks } from "./clone-locks.ts";
 export { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 export type { SandcastleSandboxOptions } from "./sandcastle-sandbox.ts";
 export {
+  claudeCredentialFromEnv,
+  claudeCredentialNotice,
   evidenceStoreFromEnv,
   localClones,
   sandboxEgressFromEnv,
@@ -16,7 +18,7 @@ export {
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
 } from "./from-env.ts";
-export type { CloneHost, LocalRepoClones, SandboxEgress, SandboxNetworkSettings, SandcastleConfig } from "./from-env.ts";
+export type { ClaudeCredential, CloneHost, LocalRepoClones, SandboxEgress, SandboxNetworkSettings, SandcastleConfig } from "./from-env.ts";
 export { DEFAULT_EGRESS_ALLOW, startSandboxGateway } from "./sandbox-gateway.ts";
 export type { SandboxGateway, SandboxGatewayOptions, GatewayCredentials, GatewayLogEntry } from "./sandbox-gateway.ts";
 export { GATEWAY_URL, lockedSandboxNetwork, SANDBOX_NETWORK } from "./sandbox-network.ts";

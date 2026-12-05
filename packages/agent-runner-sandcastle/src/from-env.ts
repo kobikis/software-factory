@@ -72,6 +72,39 @@ export interface SandcastleConfig {
 
 const MODEL_VAR = /^FACTORY_MODEL_([A-Z0-9_]+)$/;
 
+/** The credential the factory's agents (and the Supervisor) reach Claude with, by its env-file name. */
+export interface ClaudeCredential {
+  readonly name: "ANTHROPIC_API_KEY" | "CLAUDE_CODE_OAUTH_TOKEN";
+  readonly value: string;
+}
+
+/**
+ * The factory's Claude credential from the env file: an Anthropic API key
+ * (ANTHROPIC_API_KEY, the recommended method, which wins when both are set),
+ * else a Claude subscription token (CLAUDE_CODE_OAUTH_TOKEN, personal use only).
+ */
+export function claudeCredentialFromEnv(env: Readonly<Record<string, string | undefined>>): ClaudeCredential | undefined {
+  const apiKey = env.ANTHROPIC_API_KEY?.trim();
+  if (apiKey) return { name: "ANTHROPIC_API_KEY", value: apiKey };
+  const token = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  return token ? { name: "CLAUDE_CODE_OAUTH_TOKEN", value: token } : undefined;
+}
+
+/** The line the factory logs once at start when its agents run on a subscription token, which keeps working. */
+export function claudeCredentialNotice(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  if (claudeCredentialFromEnv(env)?.name !== "CLAUDE_CODE_OAUTH_TOKEN") return undefined;
+  return (
+    "Claude: the coding agents and the Supervisor are using CLAUDE_CODE_OAUTH_TOKEN, a Claude subscription token, which is for personal use only under Anthropic's terms. " +
+    "An Anthropic API key (ANTHROPIC_API_KEY in the env file, made in the Claude Console) is the recommended method (README \"Quick start\")."
+  );
+}
+
+/** Env for an agent process that holds the real credential (open sandboxes only): the one that wins. */
+function claudeAgentEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string> | undefined {
+  const credential = claudeCredentialFromEnv(env);
+  return credential === undefined ? undefined : { [credential.name]: credential.value };
+}
+
 /** The real runner's settings, from the factory's env file (see README "Real agent runner"). */
 export function sandcastleConfigFromEnv(
   env: Readonly<Record<string, string | undefined>>,
@@ -82,12 +115,13 @@ export function sandcastleConfigFromEnv(
     const role = MODEL_VAR.exec(key)?.[1];
     if (role && value) models[role.toLowerCase()] = value;
   }
+  const agentEnv = claudeAgentEnv(env);
   return {
     reposDir: env.FACTORY_REPOS_DIR || join(home, ".local", "share", "software-factory", "repos"),
     evidenceDir: env.FACTORY_EVIDENCE_DIR || join(home, ".local", "share", "software-factory", "evidence"),
     ...(env.FACTORY_SANDBOX_IMAGE && { imageName: env.FACTORY_SANDBOX_IMAGE }),
     models,
-    ...(env.CLAUDE_CODE_OAUTH_TOKEN && { agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN } }),
+    ...(agentEnv !== undefined && { agentEnv }),
     // Docker Desktop forwards host.docker.internal to this Mac's loopback, where the UI server listens.
     brainMcpUrl: env.FACTORY_BRAIN_MCP_URL || `http://host.docker.internal:${env.FACTORY_PORT || "3000"}/api/mcp`,
   };
@@ -123,7 +157,7 @@ export function sandboxEgressFromEnv(env: Readonly<Record<string, string | undef
 export interface SandboxNetworkSettings {
   /** The locked network, or undefined when open. */
   readonly network: LockedSandboxNetwork | undefined;
-  /** Secret env for every agent process: when open, the OAuth token; when locked, nothing (the gateway holds it). */
+  /** Secret env for every agent process: when open, the Claude credential; when locked, nothing (the gateway holds it). */
   readonly agentEnv: Readonly<Record<string, string>>;
   /** Where agents reach the Brain's MCP server. */
   readonly brainMcpUrl: string;
@@ -133,9 +167,10 @@ export interface SandboxNetworkSettings {
 
 /**
  * The sandbox network from the env file. Locked (the default), the factory's
- * Claude token (CLAUDE_CODE_OAUTH_TOKEN) and GitHub token (GH_TOKEN, else
- * GITHUB_TOKEN) go to the gateway alone, and no agent gets them. Open, the
- * agent gets the OAuth token as before, and a warning is logged.
+ * Claude credential (ANTHROPIC_API_KEY, else CLAUDE_CODE_OAUTH_TOKEN) and
+ * GitHub token (GH_TOKEN, else GITHUB_TOKEN) go to the gateway alone, and no
+ * agent gets them. Open, the agent gets the Claude credential as before, and a
+ * warning is logged.
  */
 export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | undefined>>, user: AgentUser = hostAgentUser()): SandboxNetworkSettings {
   const egress = sandboxEgressFromEnv(env);
@@ -143,15 +178,18 @@ export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | unde
   const brainMcpUpstream = env.FACTORY_BRAIN_MCP_URL || `http://127.0.0.1:${env.FACTORY_PORT || "3000"}/api/mcp`;
   if (egress.mode === "open") {
     console.warn(
-      "FACTORY_SANDBOX_EGRESS=open: agent sandboxes can reach any host and hold the factory's Claude token. Remove it to lock them to the gateway (README \"Sandbox network\").",
+      "FACTORY_SANDBOX_EGRESS=open: agent sandboxes can reach any host and hold the factory's Claude credential. Remove it to lock them to the gateway (README \"Sandbox network\").",
     );
     return { network: undefined, agentEnv: config.agentEnv ?? {}, brainMcpUrl: config.brainMcpUrl, brainMcpUpstream };
   }
   const github = env.GH_TOKEN || env.GITHUB_TOKEN;
+  const claude = claudeCredentialFromEnv(env);
   const network = lockedSandboxNetwork({
     allow: egress.allow,
     credentials: {
-      ...(env.CLAUDE_CODE_OAUTH_TOKEN && { anthropic: env.CLAUDE_CODE_OAUTH_TOKEN }),
+      ...(claude?.name === "ANTHROPIC_API_KEY" && { anthropicApiKey: claude.value }),
+      // Held too, though never sent while there is an API key, so a Run's secret holding it is still refused.
+      ...(env.CLAUDE_CODE_OAUTH_TOKEN?.trim() && { claudeOAuthToken: env.CLAUDE_CODE_OAUTH_TOKEN.trim() }),
       ...(github && { github }),
     },
     brainMcpUrl: brainMcpUpstream,

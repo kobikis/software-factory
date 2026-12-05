@@ -121,8 +121,9 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
     no_proxy: noProxy,
   };
   const agentEnv = {
-    // Claude Code sends it as its bearer token; the gateway swaps in the real one.
-    CLAUDE_CODE_OAUTH_TOKEN: key,
+    // Claude Code sends it as its credential, of the kind the gateway holds (an API key as
+    // x-api-key, which wins, else an OAuth token as a bearer token); the gateway swaps in the real one.
+    ...(options.credentials.anthropicApiKey ? { ANTHROPIC_API_KEY: key } : { CLAUDE_CODE_OAUTH_TOKEN: key }),
     // For anything else that calls a credential route, e.g. curl -H "Authorization: Bearer $FACTORY_GATEWAY_TOKEN" "$FACTORY_GITHUB_API_URL/…".
     FACTORY_GATEWAY_TOKEN: key,
     GIT_CONFIG_COUNT: "4",
@@ -133,6 +134,7 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
     ...Object.keys(env),
     ...Object.keys(agentEnv),
     "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
     "ANTHROPIC_AUTH_TOKEN",
     "ALL_PROXY",
     "all_proxy",

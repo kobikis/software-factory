@@ -6,12 +6,14 @@ import type { CreateSandboxOptions, RunOptions, RunResult, Sandbox as Sandcastle
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { sandcastleSandbox, type SandcastleSandboxOptions } from "./index.ts";
 import { GATEWAY_URL, lockedSandboxNetwork, SANDBOX_NETWORK } from "./sandbox-network.ts";
-import type { SandboxGateway } from "./sandbox-gateway.ts";
+import type { GatewayCredentials, SandboxGateway } from "./sandbox-gateway.ts";
 import type { SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
 /** Planted: the factory's real tokens, which must never reach a sandbox's env, mounts or command line. */
 const CLAUDE_TOKEN = "sk-ant-oat01-PLANTED-REAL-CLAUDE-TOKEN";
 const GITHUB_TOKEN = "ghp_PLANTEDREALGITHUBTOKEN0000000000";
+/** Built at runtime so no key-shaped literal sits in the source. */
+const API_KEY = ["sk-ant-api03-", "PLANTED-REAL-API-KEY"].join("");
 const HOME = "/Users/owner";
 const CLONE = `${HOME}/.local/share/software-factory/repos/kobikis/example-app`;
 
@@ -43,11 +45,11 @@ interface Mount {
 }
 
 /** A locked network whose Docker and gateway are scripted: Docker answers as if the network and relay were made. */
-function scriptedNetwork(options: { gatewayFails?: boolean } = {}) {
+function scriptedNetwork(options: { gatewayFails?: boolean; credentials?: GatewayCredentials } = {}) {
   const dockerCommands: string[][] = [];
   const network = lockedSandboxNetwork({
     allow: ["api.anthropic.com", "github.com"],
-    credentials: { anthropic: CLAUDE_TOKEN, github: GITHUB_TOKEN },
+    credentials: options.credentials ?? { claudeOAuthToken: CLAUDE_TOKEN, github: GITHUB_TOKEN },
     relayImage: "software-factory-sandbox",
     agentUser: { uid: 501, gid: 20 },
     docker: async (args) => {
@@ -138,7 +140,7 @@ function recorded(options: Partial<SandcastleSandboxOptions> = {}) {
 
 /** Every planted token in the text, by name. */
 function plantedIn(text: string): string[] {
-  return Object.entries({ CLAUDE_TOKEN, GITHUB_TOKEN })
+  return Object.entries({ CLAUDE_TOKEN, API_KEY, GITHUB_TOKEN })
     .filter(([, value]) => text.includes(value))
     .map(([name]) => name);
 }
@@ -187,6 +189,33 @@ describe("a locked sandbox joins the internal network and holds placeholders, ne
     expect(mountedFiles[0]).toContain(`export CLAUDE_CODE_OAUTH_TOKEN='${network.agentEnv.CLAUDE_CODE_OAUTH_TOKEN}'`);
     expect(mountedFiles[0]).toContain("export DATABASE_URL='postgres://dev:pw@db'");
     expect(mountedFiles[0]).toContain(`export GIT_CONFIG_VALUE_3='Authorization: Bearer ${network.agentEnv.FACTORY_GATEWAY_TOKEN}'`);
+  });
+
+  it.each(Object.entries(RUNS))(
+    "%s Run with the gateway holding an API key (and the OAuth token): only the API-key placeholder reaches the agent, no real key anywhere",
+    async (_, overrides) => {
+      const { network } = scriptedNetwork({ credentials: { anthropicApiKey: API_KEY, claudeOAuthToken: CLAUDE_TOKEN, github: GITHUB_TOKEN } });
+      const { sandbox, dockers, mounted, mountedFiles, agentVisible } = recorded({ network, agentEnv: {} });
+
+      await sandbox.invoke(invocation(overrides));
+
+      expect(plantedIn(JSON.stringify([dockers, mounted, agentVisible()]))).toEqual([]);
+      expect(plantedIn(mountedFiles.join("\n"))).toEqual([]);
+      expect(mountedFiles[0]).toContain(`export ANTHROPIC_API_KEY='${network.agentEnv.ANTHROPIC_API_KEY}'`);
+      expect(mountedFiles[0]).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    },
+  );
+
+  it("refuses a Run whose secret holds the factory's API key, naming the secret and never the value", async () => {
+    const { network } = scriptedNetwork({ credentials: { anthropicApiKey: API_KEY } });
+    const { sandbox, runs } = recorded({ network });
+
+    const refused = sandbox.invoke(invocation({ env: { MY_CLAUDE_KEY: API_KEY } }));
+
+    const error = (await refused.catch((caught: unknown) => caught)) as Error;
+    expect(error).toMatchObject({ name: "SandboxRefused", message: expect.stringContaining("MY_CLAUDE_KEY") });
+    expect(plantedIn(error.message)).toEqual([]);
+    expect(runs).toEqual([]);
   });
 
   it("puts the placeholder over a real token the factory's own agent env still carries", async () => {

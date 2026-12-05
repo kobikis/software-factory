@@ -90,19 +90,20 @@ Look around **Settings**, the **Brain** and the **Assistant** too. The pretend a
 
 ### Part 2: run real agents
 
-Real agents use your Claude subscription. By default an Order stops at **$20** and the factory stops starting new work at **$300 a month**; you can lower both in Settings. **Start with a throwaway repo.**
+Real agents reach Claude with an **Anthropic API key**, billed to your Claude Console account. By default an Order stops at **$20** and the factory stops starting new work at **$300 a month**; you can lower both in Settings. **Start with a throwaway repo.**
 
-You need Docker Desktop running, the GitHub CLI signed in (`gh auth login`), and the `claude` CLI.
+You need Docker Desktop running and the GitHub CLI signed in (`gh auth login`).
 
-1. Make a token for the agents, and the settings file:
+1. Make an API key in the [Claude Console](https://platform.claude.com/settings/keys) (**API keys → Create key**), and the settings file:
    ```sh
-   claude setup-token     # prints a token
    make env-file          # creates ~/.config/software-factory/env (only you can read it)
    ```
 2. Open `~/.config/software-factory/env` and set:
-   - `CLAUDE_CODE_OAUTH_TOKEN`: the token from step 1.
+   - `ANTHROPIC_API_KEY`: the key from step 1. The coding agents and the Supervisor use it; only the factory's gateway holds it, never an agent's container.
    - `FACTORY_BRAIN_PATH`: a folder for the Brain, such as `~/factory-brain`.
    The file already has `FACTORY_OWNER_TOKEN`: that's your password for the web page.
+
+   **Alternative, for personal use only:** instead of an API key you can set `CLAUDE_CODE_OAUTH_TOKEN` to a token from your own Claude subscription (`claude setup-token` prints one). That is at your own risk under Anthropic's terms, which say developers building on the Agent SDK "should use API key authentication", that "Anthropic does not permit third-party developers to offer Claude.ai login into their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users", and that developers "may not collect, store, or intermediate Claude.ai credentials or session tokens" ([Anthropic's legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance)). If both are set, the API key wins. A setup with only the token keeps working, and the factory's log says once at start that an API key is the recommended method.
 3. Build the agents' container and start:
    ```sh
    make image             # builds the sandbox (takes a few minutes the first time)
@@ -167,7 +168,7 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.
-- **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine.
+- **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs a credential of its own, set on **Settings → Connections → The Assistant's model**: an Anthropic API key from the Claude Console (recommended), or, for personal use only and under Anthropic's terms, a token from your own Claude subscription (`claude setup-token`). The card checks either with Claude before you save it.
 
 It runs as its own process with its own credentials, kept apart from the coding agents and the factory's tokens.
 

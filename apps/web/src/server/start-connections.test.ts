@@ -97,7 +97,7 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
       model: createAssistantModelConnection({
         ...context(built),
         assistantRunning: () => assistant.running(),
-        checkToken: async () => ({
+        checkCredential: async () => ({
           ok: true,
           message: "Claude took the token.",
         }),

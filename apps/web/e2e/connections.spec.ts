@@ -42,7 +42,7 @@ test("Settings links to Connections, which shows each connection as the server f
   const model = card(page, "The Assistant's model");
   await expect(model.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(model).toContainText("Canned answers (no model)");
-  await expect(model.getByRole("button", { name: "Check token" })).toBeEnabled();
+  await expect(model.getByRole("button", { name: "Check API key" })).toBeEnabled();
 
   // Telegram isn't set up: the card says what Telegram sees before anything else, then how to connect.
   const telegram = card(page, "Telegram");
@@ -99,7 +99,8 @@ test("a card set in the env file is read-only and looks it, on every card, the A
     model.getByRole("radio", { name: /Claude/ }),
     model.getByRole("radio", { name: /Opus 5.5/ }),
     model.getByLabel("Task budget ($)"),
-    model.getByLabel("Claude token"),
+    model.getByLabel("Claude subscription token"),
+    model.getByRole("radio", { name: /Anthropic API key/ }),
     model.getByRole("button", { name: "Save and restart the Assistant" }),
     model.getByRole("button", { name: "Check token" }),
   ]) {
