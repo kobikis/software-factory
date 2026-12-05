@@ -169,6 +169,21 @@ describe("a Run's log", () => {
       { kind: "Supervisor", text: "Supervisor: 3 errors in a row", tone: "muted" },
     ]);
   });
+
+  it("ends a finished Implementer pass with its Diff check, before why its attempt failed", () => {
+    const at = "2026-12-04T10:05:00.000Z";
+    const failing = { files: 2, findings: [{ rule: "skipped-test", severity: "fail", path: "src/a.test.ts", line: 3, detail: ".skip(" }] } as const;
+    const warning = { files: 1, findings: [{ rule: "file-too-long", severity: "warn", path: "src/big.ts", detail: "612 lines; the limit is 500" }] } as const;
+
+    expect(runLog(run({ status: "Finished", diffCheck: { files: 2, findings: [] }, lastActivityAt: at }))).toEqual([
+      { at, kind: "Diff check", text: "Diff check: clean (2 files).", tone: "done" },
+    ]);
+    expect(runLog(run({ status: "Finished", diffCheck: warning }))).toEqual([{ kind: "Diff check", text: "Diff check: clean, 1 warning (1 file).", tone: "warning" }]);
+    expect(runLog(run({ status: "Failed", diffCheck: failing, failure: "Its Diff check is not converging." }))).toEqual([
+      { kind: "Diff check", text: "Diff check: 1 finding.", tone: "failed" },
+      { kind: "Failed", text: "Its Diff check is not converging.", tone: "failed" },
+    ]);
+  });
 });
 
 /** Each step as "label:state", with a note after a slash. */

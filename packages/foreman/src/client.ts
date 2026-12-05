@@ -146,6 +146,8 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { diffCheckFailed, diffCheckFindingText, diffCheckText } from "./diff-check.ts";
+export type { DiffCheckFinding, DiffCheckResult } from "./diff-check.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
   TELEGRAM_BOT_GUIDE_URL,

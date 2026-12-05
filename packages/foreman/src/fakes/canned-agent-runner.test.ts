@@ -96,4 +96,31 @@ describe("the canned agent runner", () => {
     await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
     await vi.waitFor(() => expect(foreman.orders()[0]?.awaitingAnswer).toBe(true));
   });
+
+  it("trips the Diff check once per Ticket in a diff-check repo: each first pass goes back, and the next one is clean", async () => {
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, ticketQuestions: {} });
+    const ports = createFakePorts({ agentRunner });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/diff-check-demo" });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+    for (const answer of ["1 yes, 2 yes", "1 an e2e test"]) {
+      await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
+      await foreman.execute({ type: "Answer", orderId: order().id, text: answer, from: "ui" });
+    }
+    await vi.waitFor(() => expect(foreman.inbox()).toHaveLength(1));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(order().phase).toBe("MergeGate"));
+    for (const ticket of order().tickets) {
+      const passes = order().runs.filter((run) => run.ticketId === ticket.id && run.reviewer !== true);
+      expect(passes.map((run) => run.diffCheck)).toEqual([
+        {
+          files: 2,
+          findings: [{ rule: "skipped-test", severity: "fail", path: `tests/ticket-${ticket.id}.test.ts`, line: 3, detail: ".only(" }],
+        },
+        { files: 1, findings: [] },
+      ]);
+    }
+  });
 });

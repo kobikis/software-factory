@@ -70,7 +70,7 @@ import type {
   WorkInProgress,
 } from "../ports/index.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
-import type { DiffCheckResult } from "../diff-check.ts";
+import { checkDiff, type DiffCheckResult } from "../diff-check.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
@@ -1431,7 +1431,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
         // The sandbox's finish check runs the repo's tests as the Implementer says it's done; canned tests pass.
         const { finishCheck } = request;
         if (finishCheck !== undefined) await this.progress(runId, { kind: "finishCheck", check: { outcome: "passed", command: finishCheck.command } });
-        await this.finish(runId, `Canned work on Ticket #${ticketId}.`, work);
+        const diffCheck = request.diffCheck === undefined ? undefined : checkDiff(this.#cannedDiff(request, ticketId), request.diffCheck);
+        await this.finish(runId, `Canned work on Ticket #${ticketId}.`, { ...work, ...(diffCheck !== undefined && { diffCheck }) });
       };
       this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${ticketId}.` }));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
@@ -1488,6 +1489,21 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
     else if (this.#asked.has(runId)) this.#next(runId);
   }
+  /**
+   * The canned pass's diff, which the real Diff check engine reads: the
+   * Ticket's canned change, plus, on the first pass of a Ticket of a Target
+   * Repo named `diff-check…` (e.g. kobikis/diff-check-demo), a focused test,
+   * so the demo shows a pass sent back and then passing.
+   */
+  #cannedDiff(request: RunRequest, ticketId: string): string {
+    const note = cannedNewFile(`tickets/${ticketId}.md`, [`Canned work on Ticket #${ticketId}.`]);
+    const key = `${request.orderId}#${ticketId}`;
+    const trips = /\/diff-check/.test(request.targetRepo ?? "") && !this.#trippedDiffChecks.has(key);
+    if (!trips) return note;
+    this.#trippedDiffChecks.add(key);
+    return note + cannedNewFile(`tests/ticket-${ticketId}.test.ts`, ['import { it } from "vitest";', "", `it.only("works on Ticket #${ticketId}", () => {});`]);
+  }
+  readonly #trippedDiffChecks = new Set<string>();
   /** Commits the Ticket's canned change on its branch, named as the real runner names it. */
   async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
     if (!this.#repo || request.targetRepo === undefined) return {};
@@ -1527,6 +1543,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       speak().catch((error: unknown) => console.error("Canned agent failed to speak", error));
     }, ms);
   }
+}
+
+/** A new file in a unified diff, as `git diff -M -U0` prints it. */
+function cannedNewFile(path: string, lines: readonly string[]): string {
+  return [`diff --git a/${path} b/${path}`, "new file mode 100644", "--- /dev/null", `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((text) => `+${text}`), ""].join("\n");
 }
 
 /** Scores where nothing is wrong: the Supervisor's model would let the Run continue. */

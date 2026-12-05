@@ -1,8 +1,11 @@
 "use client";
 
-import type { FinishCheck, OrderView, RunSummary, RunSupervision } from "@software-factory/foreman";
+import type { DiffCheckResult, FinishCheck, OrderView, RunSummary, RunSupervision } from "@software-factory/foreman";
 import {
   clockTime,
+  diffCheckFailed,
+  diffCheckFindingText,
+  diffCheckText,
   durationText,
   finishCheckText,
   orderRuns,
@@ -26,7 +29,7 @@ const logTime = (at: string) => clockTime(at, { seconds: true });
  * Every Run the Order started, newest first (`?run=` selects one, else the
  * newest working Run), beside the selected Run's log: what its agent did,
  * with timestamps, and inline its finish checks, the Supervisor's
- * interventions, and why it stopped. The log updates live.
+ * interventions, its Diff check, and why it stopped. The log updates live.
  */
 export function RunsTab({ order }: { order: OrderView }) {
   const searchParams = useSearchParams();
@@ -131,6 +134,7 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
         </ol>
       )}
       {run.finishCheck && <FinishCheckResult check={run.finishCheck} />}
+      {run.diffCheck && <DiffCheck result={run.diffCheck} />}
       {run.supervision && <SupervisorScores supervision={run.supervision} />}
     </section>
   );
@@ -152,6 +156,27 @@ function FinishCheckResult({ check }: { check: FinishCheck }) {
         </details>
       )}
     </div>
+  );
+}
+
+/** The pass's Diff check: clean, or each finding by file and line (never what matched). */
+function DiffCheck({ result }: { result: DiffCheckResult }) {
+  const tone: Tone = diffCheckFailed(result) ? "failed" : result.findings.length > 0 ? "needsYou" : "done";
+  return (
+    <section aria-label="Diff check" className={cn("mx-4 mb-3 rounded-lg border px-3 py-2.5 text-xs leading-normal", TONE_CLASSES[tone].border, TONE_CLASSES[tone].tint)}>
+      <p data-testid="run-diff-check" className="m-0">
+        {diffCheckText(result).split("\n")[0]}
+      </p>
+      {result.findings.length > 0 && (
+        <ol aria-label="Diff check findings" className="m-0 mt-1 list-decimal pl-5">
+          {result.findings.map((finding, index) => (
+            <li key={index} className="break-words">
+              {diffCheckFindingText(finding)}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
 
