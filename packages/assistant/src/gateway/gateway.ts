@@ -15,8 +15,12 @@
  * Everything else is refused: writes, other Google APIs, other hosts and
  * paths, and callers without the key. It never follows a redirect, so a
  * credential can't be carried to another host.
+ *
+ * Its one write is not on that HTTP route at all (ADR-0015): a GitHub comment
+ * or new issue the owner approved, handed to it by the factory over IPC
+ * (`writeGitHub`, served by main.ts), and made once.
  */
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Socket } from "node:net";
@@ -28,8 +32,12 @@ import {
   GATEWAY_GOOGLE_PATH,
   GATEWAY_OLLAMA_PATH,
   GATEWAY_REFUSAL_HEADER,
+  checkGitHubWrite,
   type GatewayConfig,
   type GatewayRefusal,
+  type GitHubWrite,
+  type GitHubWriteRefusal,
+  type GitHubWriteResult,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
@@ -127,6 +135,13 @@ export interface GatewayOptions {
 export interface RunningGateway {
   /** The loopback port it listens on. */
   readonly port: number;
+  /**
+   * Makes one write the owner approved (ADR-0015), with the Assistant's
+   * GitHub token: the factory's word, reaching the gateway over IPC from
+   * the factory (main.ts), never from the Assistant. Each `writeId` is made
+   * once; a repeat, or different content under the same id, is refused.
+   */
+  writeGitHub(writeId: string, write: GitHubWrite): Promise<GitHubWriteResult>;
   close(): Promise<void>;
 }
 
@@ -354,14 +369,92 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => resolve());
   });
+  /** Each approved write's id, with a digest of its content: made (or tried) once, never again. */
+  const written = new Map<string, string>();
+
+  async function writeGitHub(writeId: string, value: GitHubWrite): Promise<GitHubWriteResult> {
+    const refuse = (refusal: GitHubWriteRefusal, reason: string): GitHubWriteResult => {
+      log(`The Assistant gateway refused an approved GitHub write: ${refusal}`);
+      return { ok: false, refusal, reason };
+    };
+    const write = checkGitHubWrite(value);
+    if (write === undefined || typeof writeId !== "string" || writeId === "" || writeId.length > 200) {
+      return refuse("invalid", "The Assistant gateway makes only a comment on an issue or pull request, or a new issue, each checked field by field.");
+    }
+    const digest = createHash("sha256").update(JSON.stringify(write)).digest("hex");
+    const before = written.get(writeId);
+    if (before !== undefined) {
+      return before === digest
+        ? refuse("repeat", "The Assistant gateway already made this write once, so it didn't post it again.")
+        : refuse("altered", "The Assistant gateway refused a write that differs from the one approved under the same id.");
+    }
+    written.set(writeId, digest);
+    const github = config.github;
+    if (github === undefined) return refuse("not-held", "GitHub isn't connected for the Assistant, so nothing was posted.");
+    const repo = write.repo.split("/").map(encodeURIComponent).join("/");
+    const path = write.op === "comment" ? `/repos/${repo}/issues/${write.number}/comments` : `/repos/${repo}/issues`;
+    const where = write.op === "comment" ? `${write.repo}#${write.number}` : write.repo;
+    let response: Response;
+    try {
+      response = await upstreamFetch(`${targets.github}${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${github.token}`,
+          accept: "application/vnd.github+json",
+          "content-type": "application/json",
+          "x-github-api-version": GITHUB_API_VERSION,
+          "user-agent": "software-factory-assistant",
+        },
+        body: Buffer.from(JSON.stringify(write.op === "comment" ? { body: write.body } : { title: write.title, body: write.body })),
+      });
+    } catch {
+      return refuse("upstream-failed", "The Assistant gateway couldn't reach GitHub, so nothing was posted.");
+    }
+    let answer: unknown;
+    try {
+      answer = await response.json();
+    } catch {
+      answer = undefined;
+    }
+    if (response.status === 201) {
+      log(`The Assistant gateway made an approved GitHub write: POST ${GATEWAY_GITHUB_PATH}${path} (201)`);
+      return { ok: true, url: githubLink(answer, write) };
+    }
+    if (response.status === 401) return refuse("github-refused", "GitHub refused the Assistant's token: it was revoked, has expired or was deleted. Nothing was posted.");
+    if ((response.status === 403 || response.status === 429) && response.headers.get("x-ratelimit-remaining") === "0") {
+      return refuse("github-refused", "GitHub is limiting the Assistant's requests right now. Nothing was posted.");
+    }
+    if (response.status === 403) {
+      return refuse(
+        "no-permission",
+        `The Assistant's GitHub token can't write to ${write.repo}. Give it Issues and Pull requests write on that repo (on GitHub's token page) and ask again.`,
+      );
+    }
+    if (response.status === 404) return refuse("not-found", `GitHub found no ${where}, or the Assistant's token can't see that repo. Nothing was posted.`);
+    return refuse("github-refused", `GitHub refused the write (${response.status}). Nothing was posted.`);
+  }
+
   return {
     port: (server.address() as AddressInfo).port,
+    writeGitHub,
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
         server.close(() => resolve());
       }),
   };
+}
+
+/**
+ * The link to what an approved write made: GitHub's own `html_url` when it is
+ * on github.com, else the issue's page worked out from the write, so the
+ * owner is never sent anywhere else.
+ */
+function githubLink(answer: unknown, write: GitHubWrite): string {
+  const { html_url: link, number } = (typeof answer === "object" && answer !== null ? answer : {}) as { html_url?: unknown; number?: unknown };
+  if (typeof link === "string" && link.startsWith("https://github.com/") && !/\s/.test(link)) return link;
+  const issue = write.op === "comment" ? write.number : Number.isSafeInteger(number) && (number as number) > 0 ? (number as number) : undefined;
+  return `https://github.com/${write.repo}/issues${issue === undefined ? "" : `/${issue}`}`;
 }
 
 /** A fetch that never follows a redirect, so no credential is carried to another host; a network failure is a refusal. */
