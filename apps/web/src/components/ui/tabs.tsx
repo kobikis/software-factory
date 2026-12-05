@@ -87,4 +87,8 @@ function TabsContent({
   )
 }
 
-export { Tabs, TabsList, TabsTrigger, TabsContent, tabsListVariants }
+/** A page's section tabs (an Order's, the Assistant's): underlined when chosen, on a `variant="line"` list. */
+const SECTION_TAB_TRIGGER =
+  "h-9 flex-none rounded-none border-0 border-b-2 border-transparent px-3 text-sm text-muted-foreground after:hidden data-[state=active]:border-primary data-[state=active]:text-foreground"
+
+export { Tabs, TabsList, TabsTrigger, TabsContent, tabsListVariants, SECTION_TAB_TRIGGER }

@@ -1,4 +1,4 @@
-import { errorText, isSlackUserId, type ConnectionChangeReason, type ConnectionSecrets, type Foreman } from "@software-factory/foreman";
+import { errorText, isSlackUserId, NOT_A_SLACK_MEMBER_ID, type ConnectionChangeReason, type ConnectionSecrets, type Foreman } from "@software-factory/foreman";
 import type { OwnershipClaim } from "@software-factory/slack";
 import { recordConnection, serialQueue, type Env } from "./connection-changes";
 import { ENV_OWNER_PROBLEM, SLACK_OWNER_SECRET, SLACK_OWNER_VARIABLE, withSlackOwner, type SlackOwnerDetails } from "./connections";
@@ -30,9 +30,6 @@ export type SlackOwnerAnswer = { readonly ok: true } | { readonly ok: false; rea
 export type ClaimStart =
   | { readonly ok: true; readonly code: string; readonly expiresAt: string }
   | { readonly ok: false; readonly status: 409; readonly error: string; readonly confirm?: true };
-
-const NOT_A_MEMBER_ID =
-  "That isn't a Slack member ID. In Slack, open your profile, choose ⋯ More, then Copy member ID: it looks like U0123ABCD.";
 
 const SET_IN_ENV = `The env file sets Slack's owner (${SLACK_OWNER_VARIABLE}), which wins over this page. Change it there and restart the factory, or remove it to set the owner here.`;
 
@@ -119,7 +116,7 @@ export function createSlackOwner(options: SlackOwnerOptions) {
         const refusal = envRefusal();
         if (refusal !== undefined) return refusal;
         const owner = typeof value === "string" ? value.trim() : "";
-        if (!isSlackUserId(owner)) return { ok: false, status: 400, error: NOT_A_MEMBER_ID };
+        if (!isSlackUserId(owner)) return { ok: false, status: 400, error: NOT_A_SLACK_MEMBER_ID };
         try {
           await secrets.write(SLACK_OWNER_SECRET, owner);
         } catch (error) {

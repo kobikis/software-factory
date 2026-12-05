@@ -81,3 +81,7 @@ export function slackAppIdFromToken(appToken: string): string | undefined {
 export function isSlackUserId(value: unknown): value is string {
   return typeof value === "string" && /^[UW][A-Z0-9]{2,30}$/.test(value);
 }
+
+/** What the Slack card and its route say to a typed owner that isn't a member id. */
+export const NOT_A_SLACK_MEMBER_ID =
+  "That isn't a Slack member ID. In Slack, open your profile, choose ⋯ More, then Copy member ID: it looks like U0123ABCD.";

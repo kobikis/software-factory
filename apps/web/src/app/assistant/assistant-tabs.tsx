@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SECTION_TAB_TRIGGER, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ASSISTANT_TABS, type AssistantTab } from "./assistant-tab";
 
 /** The Assistant page's tabs; the selected one is in `?tab=`, Chat by default. */
@@ -25,7 +25,7 @@ export function AssistantTabs({ initial, panels }: { initial: AssistantTab; pane
           <TabsTrigger
             key={id}
             value={id}
-            className="h-9 flex-none rounded-none border-0 border-b-2 border-transparent px-3 text-sm text-muted-foreground after:hidden data-[state=active]:border-primary data-[state=active]:text-foreground"
+            className={SECTION_TAB_TRIGGER}
           >
             {label}
           </TabsTrigger>

@@ -1,4 +1,4 @@
-import { jsonBody, reply } from "./json-request";
+import { jsonBody, reply, stillStarting } from "./json-request";
 import { getTelegramConnector } from "./telegram";
 import { TELEGRAM_SET_IN_ENV, type TelegramConnector } from "./telegram-connector";
 
@@ -9,7 +9,7 @@ const MAX_LENGTH = 256;
 export function telegramConnectorOrResponse(): { connector: TelegramConnector } | { response: Response } {
   const connector = getTelegramConnector();
   if (connector !== undefined) return { connector };
-  return { response: Response.json({ ok: false, error: "The factory is still starting. Try again in a moment." }, { status: 503 }) };
+  return { response: stillStarting() };
 }
 
 /** The bot token from a Connections page request (JSON only), or a Response saying what's wrong. It is never repeated back. */

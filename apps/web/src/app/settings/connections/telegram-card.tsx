@@ -18,25 +18,21 @@ import { Label } from "@/components/ui/label";
 import { showToast } from "@/lib/show-toast";
 import { Hint, Step } from "./card-parts";
 import { ConnectionCard } from "./connection-card";
-import { connectionRequest } from "./request";
+import { connectionRequest, type ConnectionReply } from "./request";
 
-/** What the server's Telegram routes answer (apps/web/src/server/telegram-connector.ts). */
-interface TelegramAnswer {
-  readonly ok: boolean;
+/** What the server's Telegram routes answer, besides `ok` and `error` (apps/web/src/server/telegram-connector.ts). */
+interface TelegramFields {
   /** On a check: the bot's username and name. */
-  readonly bot?: string;
-  readonly name?: string;
+  readonly bot: string;
+  readonly name: string;
   /** On a refusal: what's wrong with the token. */
-  readonly token?: string;
-  readonly error?: string;
+  readonly token: string;
   /** On a pairing: the one-time code and when it stops working. */
-  readonly code?: string;
-  readonly expiresAt?: string;
+  readonly code: string;
+  readonly expiresAt: string;
 }
 
-async function call(method: "POST" | "DELETE", path: string, body?: unknown): Promise<TelegramAnswer> {
-  return (await connectionRequest<Omit<TelegramAnswer, "ok">>(method, path, body)) as TelegramAnswer;
-}
+type TelegramAnswer = ConnectionReply<TelegramFields>;
 
 /**
  * The Telegram card: says plainly that Telegram bot chats aren't end-to-end
@@ -76,8 +72,8 @@ function ExternalLinkButton({ href, children }: { href: string; children: ReactN
 function ConnectTelegram({ again = false }: { again?: boolean }) {
   const id = useId();
   const [token, setToken] = useState("");
-  const [checked, setChecked] = useState<TelegramAnswer | undefined>();
-  const [problems, setProblems] = useState<TelegramAnswer | undefined>();
+  const [checked, setChecked] = useState<Extract<TelegramAnswer, { ok: true }> | undefined>();
+  const [problems, setProblems] = useState<Extract<TelegramAnswer, { ok: false }> | undefined>();
   const [busy, setBusy] = useState<"checking" | "connecting" | undefined>();
 
   function changeToken(value: string) {
@@ -90,7 +86,7 @@ function ConnectTelegram({ again = false }: { again?: boolean }) {
     event.preventDefault();
     setBusy("checking");
     setProblems(undefined);
-    const answer = await call("POST", "/api/connections/telegram/check", { token });
+    const answer = await connectionRequest<TelegramFields>("POST", "/api/connections/telegram/check", { token });
     setBusy(undefined);
     if (!answer.ok) {
       setChecked(undefined);
@@ -103,7 +99,7 @@ function ConnectTelegram({ again = false }: { again?: boolean }) {
   async function connect() {
     setBusy("connecting");
     setProblems(undefined);
-    const answer = await call("POST", "/api/connections/telegram", { token });
+    const answer = await connectionRequest<TelegramFields>("POST", "/api/connections/telegram", { token });
     setBusy(undefined);
     if (!answer.ok) {
       setProblems(answer);
@@ -212,10 +208,14 @@ function PairTelegram({ bot, owner }: { bot: string; owner: string | undefined }
   async function makeCode() {
     setBusy(true);
     setError(undefined);
-    const answer = await call("POST", "/api/connections/telegram/pairing", {});
+    const answer = await connectionRequest<TelegramFields>("POST", "/api/connections/telegram/pairing", {});
     setBusy(false);
-    if (!answer.ok || answer.code === undefined || answer.expiresAt === undefined) {
-      setError(answer.error ?? "The factory didn't make a code.");
+    if (!answer.ok) {
+      setError(answer.error);
+      return;
+    }
+    if (answer.code === undefined || answer.expiresAt === undefined) {
+      setError("The factory didn't make a code.");
       return;
     }
     setPairing({ code: answer.code, expiresAt: answer.expiresAt, owner });
@@ -277,7 +277,7 @@ function DisconnectTelegram() {
   async function disconnect() {
     setSending(true);
     setError(undefined);
-    const answer = await call("DELETE", "/api/connections/telegram");
+    const answer = await connectionRequest<TelegramFields>("DELETE", "/api/connections/telegram");
     setSending(false);
     if (!answer.ok) {
       setError(answer.error ?? "Telegram didn't disconnect.");

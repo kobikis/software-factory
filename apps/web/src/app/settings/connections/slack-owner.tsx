@@ -1,7 +1,7 @@
 "use client";
 
 import type { SlackConnectionDetails } from "@software-factory/foreman";
-import { isSlackUserId } from "@software-factory/foreman/client";
+import { clockTime, isSlackUserId, NOT_A_SLACK_MEMBER_ID } from "@software-factory/foreman/client";
 import { CircleAlert } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -27,10 +27,6 @@ interface ShownClaim {
 /** The owner as the card names them: their Slack name and member ID, or the ID alone. */
 function ownerWords(owner: string, ownerName: string | undefined): string {
   return ownerName === undefined ? owner : `${ownerName} (${owner})`;
-}
-
-function clockTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 /**
@@ -96,7 +92,7 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
     event.preventDefault();
     const typed = value.trim();
     if (!isSlackUserId(typed)) {
-      setError("That isn't a Slack member ID. In Slack, open your profile, choose ⋯ More, then Copy member ID: it looks like U0123ABCD.");
+      setError(NOT_A_SLACK_MEMBER_ID);
       return;
     }
     setBusy("saving");
