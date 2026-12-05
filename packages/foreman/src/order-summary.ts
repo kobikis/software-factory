@@ -202,6 +202,7 @@ function waitingOn(item: InboxItem): string {
     case "MonthlyCeiling":
     case "AssistantAction":
     case "OrderSuggestion":
+    case "UnknownSender":
       return `${INBOX_KIND_LABELS[item.kind]} · waiting on you`;
   }
 }

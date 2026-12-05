@@ -1,4 +1,5 @@
 import type { DiffLine } from "./line-diff.ts";
+import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
 import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
@@ -21,7 +22,8 @@ import type {
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
  * pauses, the merge Gate, the Assistant's actions and Order suggestions, and a
- * GitHub Target Repo that doesn't exist yet, and a Local repo's branch the owner's folder refused.
+ * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused, and
+ * someone other than the owner trying to use a chat channel.
  */
 export type InboxItem =
   | SpecGateItem
@@ -40,7 +42,8 @@ export type InboxItem =
   | AssistantActionItem
   | OrderSuggestionItem
   | CreateRepoItem
-  | DeliveryRefusedItem;
+  | DeliveryRefusedItem
+  | UnknownSenderItem;
 
 export type InboxItemKind = InboxItem["kind"];
 
@@ -63,6 +66,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   OrderSuggestion: "Order suggestion",
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
+  UnknownSender: "Unknown sender",
 };
 
 /** The kinds of item the owner answers in words, rather than deciding on. */
@@ -382,6 +386,22 @@ export interface DeliveryRefusedItem extends InboxItemBase {
   readonly nextTryAt: string;
 }
 
+/**
+ * Someone other than the owner tried to ask the Assistant or change the
+ * factory from a chat channel (Slack). The Surface refused them with a
+ * neutral reply; this tells the owner, at most once per sender per day. It
+ * holds who and where, never what they said. Got it and Dismiss both close
+ * it; neither lets the sender in.
+ */
+export interface UnknownSenderItem extends InboxItemBase {
+  readonly kind: "UnknownSender";
+  readonly channel: SenderChannel;
+  /** The channel's id for the sender, e.g. a Slack user id. */
+  readonly senderId: string;
+  /** How Surfaces name the sender, e.g. "Slack user U0123". */
+  readonly senderLabel: string;
+}
+
 export interface InboxResolution {
   /** Withdrawn: the item stopped mattering, e.g. its Order was abandoned or its cap raised. */
   readonly outcome: "Approved" | "Rejected" | "Answered" | "Withdrawn";
@@ -426,6 +446,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
+  UnknownSender: { approve: "Got it", reject: "Dismiss" },
 };
 
 /**
@@ -455,6 +476,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   OrderSuggestion: "suggestion",
   CreateRepo: "choose",
   DeliveryRefused: "choose",
+  UnknownSender: "choose",
 };
 
 /** What each choice on an item does, in the words every Surface shows next to its controls. */
@@ -476,6 +498,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
+  UnknownSender: "They were refused and nothing ran. Got it or Dismiss closes this; neither lets them use the factory.",
 };
 
 /**
@@ -493,6 +516,15 @@ export function createRepoText(targetRepo: string): InboxText {
     " a private repo on GitHub, with a README on ",
     { code: "main" },
     " and the request as its description, and the Order goes on to Onboarding. Nothing runs until you choose.",
+  ];
+}
+
+/** An UnknownSender item's detail: who tried, where, and that nothing ran. Never what they said. */
+export function unknownSenderText(item: Pick<UnknownSenderItem, "channel" | "senderId" | "senderLabel">): InboxText {
+  return [
+    `${item.senderLabel} (`,
+    { code: item.senderId },
+    `) tried to ask the Assistant or change the factory from ${SENDER_CHANNEL_TITLES[item.channel]}. Only you can. They got a neutral reply, nothing ran, and nothing about you was shown. You hear about each sender at most once a day.`,
   ];
 }
 
@@ -596,5 +628,6 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
+  UnknownSender: { Approved: "Noted", Rejected: "Dismissed" },
 };
 

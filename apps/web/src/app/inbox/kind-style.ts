@@ -15,6 +15,7 @@ import {
   PackageOpen,
   RotateCcw,
   ShieldAlert,
+  UserX,
   Wallet,
   type LucideIcon,
 } from "lucide-react";
@@ -43,6 +44,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   OrderSuggestion: Lightbulb,
   CreateRepo: FolderPlus,
   DeliveryRefused: AlertTriangle,
+  UnknownSender: UserX,
 };
 
 export function kindStyle(item: InboxItem): { readonly icon: LucideIcon; readonly tone: Tone } {

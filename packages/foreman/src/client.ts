@@ -6,6 +6,7 @@
 export {
   choiceText,
   createRepoText,
+  unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
@@ -113,3 +114,4 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";

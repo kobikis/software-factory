@@ -4,6 +4,7 @@ import {
   type AssistantTaskView,
   choiceText,
   createRepoText,
+  unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
@@ -231,6 +232,7 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderSuggestion":
     case "CreateRepo":
     case "DeliveryRefused":
+    case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
 }
@@ -321,6 +323,8 @@ function inboxDetail(item: InboxItem): string {
     }
     case "CreateRepo":
       return mrkdwnOf(createRepoText(item.targetRepo));
+    case "UnknownSender":
+      return mrkdwnOf(unknownSenderText(item));
     case "DeliveryRefused":
       return truncate(
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
