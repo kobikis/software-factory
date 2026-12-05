@@ -8,7 +8,7 @@
  *   so even a bug here can't write;
  * - the GitHubConnector interface has no method that writes.
  */
-import { GATEWAY_GITHUB_PATH, GATEWAY_REFUSAL_HEADER } from "../gateway-protocol.ts";
+import { GATEWAY_GITHUB_PATH, GATEWAY_REFUSAL_HEADER, type GatewayRefusal } from "../gateway-protocol.ts";
 import { NotConnectedError } from "./connectors.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import {
@@ -99,8 +99,9 @@ export function githubReadOnlyFetch(inner: GitHubFetchFn, gatewayUrl: string): G
   };
 }
 
+/** How a GitHub connector reaches the Assistant gateway: the main token's and the notifications token's alike. */
 export interface GatewayGitHubOptions {
-  /** The gateway's key: what the Assistant carries in place of the GitHub token. */
+  /** The gateway's key: what the Assistant carries in place of the GitHub tokens. */
   readonly key: string;
   /** ASSISTANT_GATEWAY_URL. */
   readonly gatewayUrl: string;
@@ -112,41 +113,62 @@ export interface GatewayGitHubOptions {
   readonly onGatewayDown?: () => void;
 }
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
+
+/** What a read means by GitHub refusing its token, and by the gateway holding none. */
+export interface GatewayGitHubRefusals {
+  /** The gateway's refusal saying GitHub refused this read's token, and the error to throw then. */
+  readonly refusedBy: GatewayRefusal;
+  readonly refused: () => Error;
+  /** The error to throw when the gateway holds no token for it; otherwise the gateway's own words. */
+  readonly notHeld?: () => Error;
+}
+
+/**
+ * One GET through the Assistant gateway's `/github`: GitHub's JSON body
+ * (undefined when it sent none), or an error saying why not: the gateway is
+ * down, GitHub refused the token (after `onRefused`), the gateway refused the
+ * read, or GitHub answered with an error.
+ */
+export async function gatewayGitHubGet(options: GatewayGitHubOptions, path: string, refusals: GatewayGitHubRefusals): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await options.fetch(`${gatewayBase(options.gatewayUrl)}${GATEWAY_GITHUB_PATH}${path}`, { headers: { authorization: `Bearer ${options.key}` } });
+  } catch (error) {
+    if (error instanceof GitHubReadOnlyError) throw error;
+    options.onGatewayDown?.();
+    throw new GitHubGatewayDownError();
+  }
+  const refusal = response.headers.get(GATEWAY_REFUSAL_HEADER);
+  const body = (await response.json().catch(() => undefined)) as unknown;
+  const said = (body ?? {}) as Json;
+  if (refusal === refusals.refusedBy) {
+    options.onRefused?.();
+    throw refusals.refused();
+  }
+  if (refusal === "not-held" && refusals.notHeld !== undefined) throw refusals.notHeld();
+  if (refusal !== null) {
+    const message = (said.error as { message?: unknown } | undefined)?.message;
+    throw new Error(typeof message === "string" ? message : `The Assistant gateway refused that (${refusal}).`);
+  }
+  if (!response.ok) {
+    const message = typeof said.message === "string" ? `: ${said.message}` : ".";
+    throw new Error(`GitHub answered ${response.status} to ${path.split("?")[0]}${message}`);
+  }
+  return body;
+}
+
+const MAIN_TOKEN: GatewayGitHubRefusals = { refusedBy: "github-refused", refused: () => new GitHubRefusedError() };
 
 export class GatewayGitHub implements GitHubConnector {
   readonly #options: GatewayGitHubOptions;
-  readonly #root: string;
 
   constructor(options: GatewayGitHubOptions) {
     this.#options = options;
-    this.#root = `${gatewayBase(options.gatewayUrl)}${GATEWAY_GITHUB_PATH}`;
   }
 
   async #json(path: string): Promise<Json> {
-    let response: Response;
-    try {
-      response = await this.#options.fetch(`${this.#root}${path}`, { headers: { authorization: `Bearer ${this.#options.key}` } });
-    } catch (error) {
-      if (error instanceof GitHubReadOnlyError) throw error;
-      this.#options.onGatewayDown?.();
-      throw new GitHubGatewayDownError();
-    }
-    const refusal = response.headers.get(GATEWAY_REFUSAL_HEADER);
-    const body = (await response.json().catch(() => ({}))) as Json;
-    if (refusal === "github-refused") {
-      this.#options.onRefused?.();
-      throw new GitHubRefusedError();
-    }
-    if (refusal !== null) {
-      const message = (body.error as { message?: unknown } | undefined)?.message;
-      throw new Error(typeof message === "string" ? message : `The Assistant gateway refused that (${refusal}).`);
-    }
-    if (!response.ok) {
-      const message = typeof body.message === "string" ? `: ${body.message}` : ".";
-      throw new Error(`GitHub answered ${response.status} to ${path.split("?")[0]}${message}`);
-    }
-    return body;
+    return ((await gatewayGitHubGet(this.#options, path, MAIN_TOKEN)) ?? {}) as Json;
   }
 
   async #list(path: string): Promise<Json[]> {

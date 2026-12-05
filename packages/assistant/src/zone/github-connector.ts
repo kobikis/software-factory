@@ -357,9 +357,15 @@ export class InMemoryGitHub implements GitHubConnector {
   }
 }
 
-/** A few made-up issues and pull requests on `demo-org/demo`, for trying the Assistant without a GitHub token. */
-export function demoGitHub(): GitHubConnector {
-  return new InMemoryGitHub([
+/** What search finds of an issue or pull request: its facts, never its body. */
+function hitOfItem(item: GitHubItem): GitHubIssueHit {
+  const { repo, number, kind, title, state, author, updatedAt, link, labels, commentCount, draft } = item;
+  return { repo, number, kind, title, state, author, updatedAt, link, labels, comments: commentCount, ...(draft === true && { draft }) };
+}
+
+/** A few made-up issues and pull requests on `demo-org/demo`, for trying the Assistant without a GitHub token: what the demo's search, reads and notifications show. */
+export function demoGitHubItems(): readonly GitHubItem[] {
+  return [
     {
       repo: "demo-org/demo",
       number: 7,
@@ -367,10 +373,24 @@ export function demoGitHub(): GitHubConnector {
       title: "Demo: fix the login page",
       state: "open",
       author: "demo-dev",
+      createdAt: "2026-11-30T10:00:00Z",
       updatedAt: "2026-12-01T09:00:00Z",
       link: "https://github.com/demo-org/demo/pull/7",
       labels: [],
-      comments: 2,
+      body: "Demo: makes the login page load faster. Fixes #5.",
+      commentCount: 2,
+      comments: [
+        { author: "demo-user", createdAt: "2026-11-30T11:00:00Z", body: "Demo: thanks!" },
+        { author: "demo-dev", createdAt: "2026-12-01T09:00:00Z", body: "Demo: the tests fail, looking." },
+      ],
+      draft: false,
+      merged: false,
+      head: "demo-fix-login",
+      base: "main",
+      reviews: [{ author: "demo-reviewer", state: "changes_requested", submittedAt: "2026-12-01T08:00:00Z", body: "Demo: please add a test." }],
+      checks: DEMO_CHECKS,
+      changedFiles: 1,
+      files: ["src/login.ts"],
     },
     {
       repo: "demo-org/demo",
@@ -379,40 +399,22 @@ export function demoGitHub(): GitHubConnector {
       title: "Demo: the login page is slow",
       state: "open",
       author: "demo-user",
+      createdAt: "2026-11-29T09:00:00Z",
       updatedAt: "2026-11-30T09:00:00Z",
       link: "https://github.com/demo-org/demo/issues/5",
       labels: ["bug"],
-      comments: 1,
+      body: "Demo: the login page takes ten seconds to load.",
+      commentCount: 1,
+      comments: [{ author: "demo-dev", createdAt: "2026-11-30T09:00:00Z", body: "Demo: I'll look at it." }],
     },
-  ], {
-    items: [
-      {
-        repo: "demo-org/demo",
-        number: 7,
-        kind: "pr",
-        title: "Demo: fix the login page",
-        state: "open",
-        author: "demo-dev",
-        createdAt: "2026-11-30T10:00:00Z",
-        updatedAt: "2026-12-01T09:00:00Z",
-        link: "https://github.com/demo-org/demo/pull/7",
-        labels: [],
-        body: "Demo: makes the login page load faster. Fixes #5.",
-        commentCount: 2,
-        comments: [
-          { author: "demo-user", createdAt: "2026-11-30T11:00:00Z", body: "Demo: thanks!" },
-          { author: "demo-dev", createdAt: "2026-12-01T09:00:00Z", body: "Demo: the tests fail, looking." },
-        ],
-        draft: false,
-        merged: false,
-        head: "demo-fix-login",
-        base: "main",
-        reviews: [{ author: "demo-reviewer", state: "changes_requested", submittedAt: "2026-12-01T08:00:00Z", body: "Demo: please add a test." }],
-        checks: DEMO_CHECKS,
-        changedFiles: 1,
-        files: ["src/login.ts"],
-      },
-    ],
+  ];
+}
+
+/** The demo's issues and pull requests (demoGitHubItems), searched and read in memory. */
+export function demoGitHub(): GitHubConnector {
+  const items = demoGitHubItems();
+  return new InMemoryGitHub(items.map(hitOfItem), {
+    items,
     files: [
       { kind: "folder", repo: "demo-org/demo", path: "", entries: [{ name: "README.md", path: "README.md", type: "file", size: 34 }], truncated: false },
       { kind: "file", repo: "demo-org/demo", path: "README.md", size: 34, text: "# Demo\n\nA made-up repo for demos.\n", truncated: false, link: "https://github.com/demo-org/demo/blob/main/README.md" },

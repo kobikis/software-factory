@@ -4,6 +4,7 @@ import { createForeman, type ConnectionView, type ForemanEvent } from "@software
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
 import { fakeGitHubApi } from "./fake-github";
+import { assistantLaunchEnv } from "./assistant-launch-env";
 import { createGitHubAssistantConnection, githubLaunchEnv } from "./github-assistant";
 import { checkGitHubToken, type GitHubApi } from "./github-token-check";
 
@@ -259,5 +260,7 @@ describe("the Assistant's launch env", () => {
 
     expect(githubLaunchEnv(env)).toEqual({ ASSISTANT_GITHUB_TOKEN: pat() });
     expect(githubLaunchEnv({ ...env, FACTORY_FAKE_GITHUB_ASSISTANT: "1" })).toEqual({ ...env, FACTORY_FAKE_GITHUB_ASSISTANT: "1" });
+    // The Assistant's whole launch env drops it the same way.
+    expect(assistantLaunchEnv(env)).toEqual({ ASSISTANT_GITHUB_TOKEN: pat() });
   });
 });

@@ -6,10 +6,9 @@
  * `notifications` scope, and uses it for `GET /notifications` alone. This
  * interface can't mark anything read or unsubscribe: it only lists.
  */
-import { GATEWAY_GITHUB_PATH, GATEWAY_REFUSAL_HEADER } from "../gateway-protocol.ts";
 import { NotConnectedError } from "./connectors.ts";
-import { gatewayBase } from "./gateway-address.ts";
-import { GitHubGatewayDownError, type GitHubFetchFn } from "./github-gateway-connector.ts";
+import { demoGitHubItems } from "./github-connector.ts";
+import { gatewayGitHubGet, GitHubGatewayDownError, type GatewayGitHubOptions, type GatewayGitHubRefusals, type Json } from "./github-gateway-connector.ts";
 
 /** One unread notification: why it reached the owner, where and what, never its contents. */
 export interface GitHubNotification {
@@ -105,81 +104,42 @@ export class InMemoryGitHubNotifications implements GitHubNotificationsConnector
   }
 }
 
-/** A made-up comment and mention on `demo-org/demo`, for trying the Assistant without a GitHub token. */
+/** A made-up comment and mention on the demo's pull request and issue (demoGitHubItems), for trying the Assistant without a GitHub token. */
 export function demoGitHubNotifications(): GitHubNotificationsConnector {
   // No review request: the demo's urgent news is its mail alone, which the end-to-end tests count on.
-  return new InMemoryGitHubNotifications([
-    {
-      id: "demo-1",
-      reason: "comment",
-      repo: "demo-org/demo",
-      kind: "pr",
-      title: "Demo: fix the login page",
-      link: "https://github.com/demo-org/demo/pull/7",
-      updatedAt: "2026-12-01T09:00:00Z",
-    },
-    {
-      id: "demo-2",
-      reason: "mention",
-      repo: "demo-org/demo",
-      kind: "issue",
-      title: "Demo: the login page is slow",
-      link: "https://github.com/demo-org/demo/issues/5",
-      updatedAt: "2026-11-30T09:00:00Z",
-    },
-  ]);
+  const reasons: Readonly<Record<string, string>> = { pr: "comment", issue: "mention" };
+  return new InMemoryGitHubNotifications(
+    demoGitHubItems().map((item, at) => ({
+      id: `demo-${at + 1}`,
+      reason: reasons[item.kind]!,
+      repo: item.repo,
+      kind: item.kind,
+      title: item.title,
+      link: item.link,
+      updatedAt: item.updatedAt,
+    })),
+  );
 }
 
-export interface GatewayGitHubNotificationsOptions {
-  /** The gateway's key: what the Assistant carries in place of the tokens. */
-  readonly key: string;
-  /** ASSISTANT_GATEWAY_URL. */
-  readonly gatewayUrl: string;
-  /** Should be `githubReadOnlyFetch(...)` for the same gateway. */
-  readonly fetch: GitHubFetchFn;
-  /** GitHub refused the notifications token, so the Assistant can say "refused" from then on. */
-  readonly onRefused?: () => void;
-  /** The gateway didn't answer. */
-  readonly onGatewayDown?: () => void;
-}
+/** The notifications token's refusals: GitHub refusing it, and the gateway holding none, which means notifications aren't connected. */
+const NOTIFICATIONS_TOKEN: GatewayGitHubRefusals = {
+  refusedBy: "github-notifications-refused",
+  refused: () => new GitHubNotificationsRefusedError(),
+  notHeld: () => new NotConnectedError(NOT_CONNECTED, CONNECT_GITHUB_NOTIFICATIONS_HINT),
+};
 
-type Json = Record<string, unknown>;
-
-/** The owner's notifications through the Assistant gateway, which holds the notifications token. */
+/** The owner's notifications through the Assistant gateway, which holds the notifications token. `onRefused` is about that token. */
 export class GatewayGitHubNotifications implements GitHubNotificationsConnector {
-  readonly #options: GatewayGitHubNotificationsOptions;
-  readonly #root: string;
+  readonly #options: GatewayGitHubOptions;
 
-  constructor(options: GatewayGitHubNotificationsOptions) {
+  constructor(options: GatewayGitHubOptions) {
     this.#options = options;
-    this.#root = `${gatewayBase(options.gatewayUrl)}${GATEWAY_GITHUB_PATH}`;
   }
 
   async unread(limit = DEFAULT_NOTIFICATIONS_LIMIT): Promise<readonly GitHubNotification[]> {
     const path = `/notifications?${new URLSearchParams({ per_page: String(Math.min(Math.max(1, limit), 50)) })}`;
-    let response: Response;
-    try {
-      response = await this.#options.fetch(`${this.#root}${path}`, { headers: { authorization: `Bearer ${this.#options.key}` } });
-    } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
-      this.#options.onGatewayDown?.();
-      throw new GitHubGatewayDownError();
-    }
-    const refusal = response.headers.get(GATEWAY_REFUSAL_HEADER);
-    const body = (await response.json().catch(() => undefined)) as unknown;
-    if (refusal === "not-held") throw new NotConnectedError(NOT_CONNECTED, CONNECT_GITHUB_NOTIFICATIONS_HINT);
-    if (refusal === "github-notifications-refused") {
-      this.#options.onRefused?.();
-      throw new GitHubNotificationsRefusedError();
-    }
-    if (refusal !== null) {
-      const message = ((body as Json | undefined)?.error as { message?: unknown } | undefined)?.message;
-      throw new Error(typeof message === "string" ? message : `The Assistant gateway refused that (${refusal}).`);
-    }
-    if (!response.ok || !Array.isArray(body)) {
-      const message = typeof (body as Json | undefined)?.message === "string" ? `: ${(body as Json).message as string}` : ".";
-      throw new Error(`GitHub answered ${response.status} to /notifications${message}`);
-    }
+    const body = await gatewayGitHubGet(this.#options, path, NOTIFICATIONS_TOKEN);
+    if (!Array.isArray(body)) throw new Error("GitHub gave no list of notifications.");
     return (body as Json[])
       .filter((thread) => thread.unread !== false)
       .map(notificationOf)

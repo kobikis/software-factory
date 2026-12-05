@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createAssistantModelConnection } from "./assistant-model";
 import type { Env } from "./connection-changes";
 import { FakeGoogle } from "./fake-google";
-import { assistantLaunchEnv, createGoogleAssistantConnection } from "./google-assistant";
+import { assistantLaunchEnv } from "./assistant-launch-env";
+import { createGoogleAssistantConnection } from "./google-assistant";
 import { startFactory } from "./start-connections";
 import { createTelegramConnector, type TelegramConnector } from "./telegram-connector";
 
