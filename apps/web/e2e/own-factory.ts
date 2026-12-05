@@ -25,12 +25,12 @@ async function freePort(): Promise<number> {
 
 export interface OwnFactory {
   readonly url: string;
+  /** Its data folder: the checkpoint and event log are in it. */
+  readonly dataDir: string;
+  /** The file its server's output goes to: every log line. */
+  readonly logFile: string;
   /** The Assistant's private folder (ASSISTANT_DATA_DIR), unless `env` set another: its memory, workspace and Claude config. */
   readonly assistantDataDir: string;
-  /** Its data folder (FACTORY_DATA_DIR): the checkpoint, the event log and the rest of its state. */
-  readonly dataDir: string;
-  /** Where the server's output (stdout and stderr) goes. */
-  readonly logFile: string;
   stop(): void;
 }
 
@@ -41,11 +41,12 @@ export interface OwnFactory {
  */
 export async function startOwnFactory(env: Readonly<Record<string, string>> | ((url: string) => Readonly<Record<string, string>>)): Promise<OwnFactory> {
   const port = await freePort();
-  const dataDir = join(mkdtempSync(join(tmpdir(), "sf-e2e-own-")), "state");
+  const home = mkdtempSync(join(tmpdir(), "sf-e2e-own-"));
+  const dataDir = join(home, "state");
+  const logFile = join(home, "server.log");
+  const log = openSync(logFile, "a");
   const url = `http://127.0.0.1:${port}`;
   const assistantDataDir = join(dataDir, "..", "assistant");
-  const logFile = join(dataDir, "..", "server.log");
-  const log = openSync(logFile, "a");
   const child: ChildProcess = spawn(process.execPath, [NEXT_BIN, "start", "-H", "127.0.0.1", "--port", String(port)], {
     cwd: WEB_DIR,
     detached: true,
@@ -65,8 +66,11 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
       SLACK_APP_TOKEN: "",
       SLACK_FACTORY_CHANNEL: "",
       SLACK_OWNER_USER_ID: "",
+      // Never real Telegram, whatever the test's own env says.
+      TELEGRAM_BOT_TOKEN: "",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
       ...(typeof env === "function" ? env(url) : env),
+      FACTORY_FAKE_TELEGRAM: "1",
     },
   });
   closeSync(log);

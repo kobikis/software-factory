@@ -90,6 +90,9 @@ export default defineConfig({
       FACTORY_FAKE_SLACK: "1",
       // The Slack user every test's Slack payloads come from: only the owner may ask the Assistant or change the factory.
       SLACK_OWNER_USER_ID: "UOWNER",
+      // Telegram's Bot API is a fake in the server's process: nothing a test does can reach Telegram.
+      FACTORY_FAKE_TELEGRAM: "1",
+      TELEGRAM_BOT_TOKEN: "",
       // Connection secrets in memory, never the owner's Keychain.
       FACTORY_CONNECTION_SECRETS: "memory",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,

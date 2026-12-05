@@ -21,6 +21,7 @@ import {
   type ConnectionSecretName,
   type ConnectionSecrets,
   type SlackConnectionDetails,
+  type TelegramConnectionDetails,
 } from "@software-factory/foreman";
 
 /** One value a connection needs: the env-file variable it is set by, and the connection secret that holds it when set from the UI. */
@@ -42,6 +43,8 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
     { env: "SLACK_APP_TOKEN", secret: "slack-app" },
     { env: "SLACK_FACTORY_CHANNEL", secret: "slack-channel" },
   ],
+  // The paired owner isn't among them: it's kept in the Keychain even when the env file sets the token (README "Telegram").
+  telegram: [{ env: "TELEGRAM_BOT_TOKEN", secret: "telegram-bot" }],
   "google-assistant": [
     { env: "ASSISTANT_GOOGLE_CLIENT_ID", secret: "google-assistant-client-id" },
     { env: "ASSISTANT_GOOGLE_CLIENT_SECRET", secret: "google-assistant-client-secret" },
@@ -96,6 +99,7 @@ export type ResolvedSlackOwner =
 /** The variables a connection needs all of to work. */
 const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
+  telegram: ["TELEGRAM_BOT_TOKEN"],
   "google-assistant": ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
   "assistant-model": [],
 };
@@ -311,6 +315,17 @@ export function slackState(resolved: ResolvedConnections, options: SlackStateOpt
   const state = { name: "slack" as const, ...common("slack", connection, details, problem) };
   // An owner set before Slack is connected still shows on the card.
   return state.state === "not-connected" && Object.keys(owner).length > 0 ? { ...state, details } : state;
+}
+
+/** What came of starting the Telegram bot: who it is and who it's paired with, or why it couldn't start. */
+export interface TelegramStateFacts {
+  readonly details?: TelegramConnectionDetails;
+  readonly problem?: string;
+}
+
+/** Telegram's state: the env file's token, or the Keychain's, with the bot and its paired owner once it started. */
+export function telegramState(connection: ResolvedConnection, facts: TelegramStateFacts = {}): ConnectionReport {
+  return { name: "telegram", ...common("telegram", connection, facts.details ?? {}, facts.problem) };
 }
 
 /**

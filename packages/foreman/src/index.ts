@@ -199,4 +199,16 @@ export { boardColumns, groupOrders, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABEL
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
+export { isTelegramDecidable, TELEGRAM_ASSISTANT_ONLY } from "./telegram-scope.ts";
+export {
+  isTelegramBotToken,
+  isTelegramUserId,
+  isTelegramUsername,
+  TELEGRAM_BOT_GUIDE_URL,
+  TELEGRAM_BOTFATHER_URL,
+  TELEGRAM_PAIRING_MINUTES,
+  TELEGRAM_PRIVACY_NOTE,
+  TELEGRAM_TOKEN_PATTERN,
+  telegramPairCommand,
+} from "./telegram-bot.ts";
 export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";

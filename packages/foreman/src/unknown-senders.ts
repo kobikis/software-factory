@@ -3,15 +3,14 @@ import type { InboxItem, InboxResolution, NewInboxItem, UnknownSenderItem } from
 
 /**
  * The chat channels a Surface takes requests from, where only the owner may
- * ask the Assistant or change the factory. A channel added later (Telegram)
- * joins this list and SENDER_CHANNEL_TITLES.
+ * ask the Assistant or change the factory.
  */
-export const SENDER_CHANNELS = ["slack"] as const;
+export const SENDER_CHANNELS = ["slack", "telegram"] as const;
 
 export type SenderChannel = (typeof SENDER_CHANNELS)[number];
 
 /** What each channel is called in words: "Slack". */
-export const SENDER_CHANNEL_TITLES: Readonly<Record<SenderChannel, string>> = { slack: "Slack" };
+export const SENDER_CHANNEL_TITLES: Readonly<Record<SenderChannel, string>> = { slack: "Slack", telegram: "Telegram" };
 
 /**
  * Someone other than the owner, as a Surface knows them: the channel, the
@@ -19,7 +18,7 @@ export const SENDER_CHANNEL_TITLES: Readonly<Record<SenderChannel, string>> = { 
  */
 export interface UnknownSender {
   readonly channel: SenderChannel;
-  /** The channel's id for the sender, e.g. a Slack user id. */
+  /** The channel's id for the sender, e.g. a Slack user id, or a Telegram user or group chat id. */
   readonly senderId: string;
   /** How Surfaces name the sender, e.g. "Slack user U0123". */
   readonly senderLabel: string;

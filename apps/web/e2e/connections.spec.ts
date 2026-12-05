@@ -37,6 +37,13 @@ test("Settings links to Connections, which shows each connection as the server f
   await expect(model).toContainText("Canned answers (no model)");
   await expect(model.getByRole("button", { name: "Check token" })).toBeEnabled();
 
+  // Telegram isn't set up: the card says what Telegram sees before anything else, then how to connect.
+  const telegram = card(page, "Telegram");
+  await expect(telegram.getByText("Not connected", { exact: true })).toBeVisible();
+  await expect(telegram.getByRole("note", { name: "Telegram privacy" })).toContainText("not end-to-end encrypted");
+  await expect(telegram.getByRole("link", { name: "Open @BotFather" })).toHaveAttribute("href", "https://t.me/BotFather");
+  await expect(telegram.getByRole("button", { name: "Check token" })).toBeDisabled();
+
   // The e2e servers keep connection secrets in memory, and the page says what that means.
   await expect(page.getByRole("note", { name: "Where secrets are kept" })).toContainText("won't survive a restart");
 });
@@ -180,6 +187,7 @@ const STATES = [
     problem: "Google refused the stored grant. Connect it again.",
   },
   { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
+  { name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } },
 ];
 
 /** Serves `body` as the event stream once; a reconnect fails, so what the page shows is what that one stream said. */
@@ -207,6 +215,9 @@ test("each card says its state in words, with its details and what's wrong, and 
   await expect(google).toContainText("Google refused the stored grant.");
   await expect(google).toContainText("In Testing: Google ends the grant after 7 days");
   await expect(card(page, "The Assistant's model").getByText("Not connected", { exact: true })).toBeVisible();
+  const telegram = card(page, "Telegram");
+  await expect(telegram.getByRole("definition")).toHaveText(["@acme_factory_bot", "Telegram user 4242"]);
+  await expect(telegram.getByRole("button", { name: "Pair another account" })).toBeVisible();
   await expectAccessibleInBothThemes(page);
 });
 

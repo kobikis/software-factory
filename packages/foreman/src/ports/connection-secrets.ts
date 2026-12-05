@@ -1,6 +1,6 @@
 /**
  * The connection secrets the factory knows by name: Slack's two tokens and
- * factory channel, the Assistant's own Google client and grant, and the
+ * factory channel, Telegram's bot token and paired owner, the Assistant's own Google client and grant, and the
  * Assistant's runtime, Claude credentials, model and Task budget. A name is lowercase words
  * joined by dashes; later connections add theirs here.
  */
@@ -10,6 +10,9 @@ export const CONNECTION_SECRET_NAMES = [
   "slack-channel",
   // Not secret, but kept beside Slack's tokens: the owner's Slack user id, the only person Slack takes requests from.
   "slack-owner-user-id",
+  "telegram-bot",
+  // Not secret, but kept beside the bot's token: the paired owner's Telegram user id, the only person the bot takes requests from.
+  "telegram-owner-user-id",
   "google-assistant-client-id",
   "google-assistant-client-secret",
   "google-assistant-refresh",
