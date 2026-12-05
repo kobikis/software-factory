@@ -157,7 +157,7 @@ export { dossierPath, repoPagePath } from "./dossier.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
 export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_PATH } from "./sandbox-npm.ts";
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
-export { deliveredBranchFor, integrationBranchOf, runBranch } from "./branches.ts";
+export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, orderBranchPrefix, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
 export { checkDiffWith, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, MAX_SCANNED_LINE, testsToRemove } from "./diff-check.ts";
 export { checkDiff, PATTERN_SCAN_TIMEOUT_MS, scanPatternsOffThread } from "./diff-check-patterns.ts";
@@ -253,7 +253,7 @@ export {
   verifyingRoundSummary,
 } from "./inbox-view.ts";
 export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.ts";
-export { boardColumns, groupOrders, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
+export { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";

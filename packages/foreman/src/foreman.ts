@@ -14,6 +14,7 @@ import type {
   AnswerQuestion,
   ClearAssistantActivity,
   CommandResult,
+  DeleteOrder,
   ForemanCommand,
   LinkSlackThread,
   ResolveInboxItem,
@@ -57,6 +58,7 @@ import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
 import { createRetro } from "./retro.ts";
 import { createOnboarding } from "./onboarding.ts";
+import { createOrderDeletion } from "./order-deletion.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
 import { newRunsStatus } from "./factory-summary.ts";
 import { createPauses } from "./pauses.ts";
@@ -476,6 +478,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         const state = orders.get(orderId!)?.tickets.find((ticket) => ticket.id === ticketId)?.state;
         return state === "Running" || state === "InReview";
       }),
+      deletedOrders: orderDeletion.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -502,6 +505,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     repoDocs: ports.repoDocs,
     targetRepos: () => [...orders.values()].map((order) => order.targetRepo),
     now: () => ports.clock.now().getTime(),
+    hidden: (path) => orderDeletion.isHidden(path),
   });
 
   async function emit(event: ForemanEvent): Promise<void> {
@@ -1621,6 +1625,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
+    orderDeletion.restore(checkpoint.deletedOrders);
 
     const open = () => [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
     /** Orders whose lost Runs' work was started again: they have taken their next step. */
@@ -2032,6 +2037,25 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await repoQueue.release(abandoned.targetRepo);
   }
 
+  const orderDeletion = createOrderDeletion({
+    ...context,
+    ports,
+    order: (orderId) => orders.get(orderId),
+    forget: (order) => forgetOrder(order),
+  });
+
+  /** Drops a deleted Order from everything the Foreman holds, so no view or checkpoint has it again. */
+  function forgetOrder(order: OrderView): void {
+    orders.delete(order.id);
+    for (const run of order.runs) {
+      runOrders.delete(run.id);
+      pmSteps.delete(run.id);
+      feedback.delete(run.id);
+    }
+    for (const ticketKey of [...passSummaries.keys()]) if (ticketKey.startsWith(`${order.id}#`)) passSummaries.delete(ticketKey);
+    resolvedInbox = resolvedInbox.filter((item) => item.orderId !== order.id);
+  }
+
   async function resolveInboxItem(command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
     if (!isSurface(command.from)) return { ok: false, error: "A decision must say which Surface it came from." };
     if (command.decision !== "approve" && command.decision !== "reject") {
@@ -2229,6 +2253,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return answer(command as Answer);
           case "AbandonOrder":
             return abandonOrder(command as AbandonOrder);
+          case "DeleteOrder":
+            return orderDeletion.delete(command as DeleteOrder);
           case "ResolveInboxItem":
             return resolveInboxItem(command as ResolveInboxItem);
           case "AnswerQuestion":

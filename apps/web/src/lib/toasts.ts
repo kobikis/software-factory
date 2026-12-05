@@ -12,6 +12,7 @@ export interface Toast {
 const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: string; readonly doing: string }>> = {
   StartOrder: { done: "Order started", doing: "start the Order" },
   AbandonOrder: { done: "Order abandoned", doing: "abandon the Order" },
+  DeleteOrder: { done: "Order deleted", doing: "delete the Order" },
   Answer: { done: "Answer sent", doing: "send the answer" },
   AnswerQuestion: { done: "Answer sent", doing: "send the answer" },
   ResolveInboxItem: { done: "Decision sent", doing: "send the decision" },

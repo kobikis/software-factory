@@ -1,12 +1,13 @@
 "use client";
 
 import type { BoardColumn, OrderGroup, OrderSummary } from "@software-factory/foreman";
-import { boardColumns, groupOrders, isOpenOrder, ORDER_GROUPS, orderAge, ticketProgress, usd } from "@software-factory/foreman/client";
+import { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, orderAge, ticketProgress, usd } from "@software-factory/foreman/client";
 import { CircleCheck, CircleX, LoaderCircle, MessageSquare, Plus, TriangleAlert, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Page } from "@/components/shell/page";
+import { DeleteOrderButton } from "@/components/delete-order-dialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
@@ -60,7 +61,9 @@ function toneOf({ group, order }: OrderSummary): RowTone {
 /**
  * The Orders page (the mockup's Orders screen): every Order, live, grouped
  * into Needs you, Working and Done with filter chips, or on a Board by phase;
- * the New Order button; and the factory's Cost totals. In the List, J and K
+ * the New Order button; and the factory's Cost totals. A finished (Closed) or
+ * abandoned Order's row in the List has a Delete button (the Board shows
+ * open Orders only). In the List, J and K
  * move a selection through the rows shown and Enter opens the selected Order.
  */
 export function OrdersBoard() {
@@ -246,12 +249,13 @@ function OrderRow({ summary, selected, now }: { summary: OrderSummary; selected:
   const tone = TONE_CLASSES[toneOf(summary)];
   const Icon = TONE_ICONS[toneOf(summary)];
   const { done, total } = ticketProgress(order);
+  const deletable = isDeletableOrder(order);
   return (
-    <li className="border-t border-border-subtle first:border-t-0">
+    <li className="flex items-center border-t border-border-subtle first:border-t-0">
       <Link
         href={orderHref(order.id)}
         aria-current={selected || undefined}
-        className="grid grid-cols-[22px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-2 px-4 py-3 text-foreground no-underline hover:bg-accent/50 focus-visible:bg-accent/50 aria-[current=true]:bg-accent aria-[current=true]:shadow-[inset_2px_0_0_var(--color-primary)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring md:grid-cols-[22px_minmax(0,1fr)_120px_170px_120px_64px_44px]"
+        className="grid min-w-0 grow grid-cols-[22px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-2 px-4 py-3 text-foreground no-underline hover:bg-accent/50 focus-visible:bg-accent/50 aria-[current=true]:bg-accent aria-[current=true]:shadow-[inset_2px_0_0_var(--color-primary)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring md:grid-cols-[22px_minmax(0,1fr)_120px_170px_120px_64px_44px]"
       >
         <Icon aria-hidden className={cn("size-4", tone.text)} strokeWidth={2} />
         <span className="flex min-w-0 flex-col gap-0.5">
@@ -279,6 +283,7 @@ function OrderRow({ summary, selected, now }: { summary: OrderSummary; selected:
           </time>
         </span>
       </Link>
+      {deletable && <DeleteOrderButton orderId={order.id} trigger="icon" className="mx-2" />}
     </li>
   );
 }

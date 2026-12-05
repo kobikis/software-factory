@@ -39,6 +39,21 @@ export interface Repo {
    * as changing both its old and its new path, as the agent runner's permission check reads a Run's changes. Reads only.
    */
   changedFiles(targetRepo: string, commits: readonly string[]): Promise<readonly string[]>;
+  /**
+   * Deletes every local branch under `prefix/` (e.g. a deleted Order's
+   * `factory/order-<id8>`) in the factory's clone, first removing any
+   * worktree checked out on one, such as a Run's kept sandbox worktree. Only
+   * local: it never pushes or deletes anything on the remote. A prefix with
+   * fewer than two segments (so `factory/order-1`, never `factory`) or that is
+   * the default branch is refused. A branch that can't be deleted is named in
+   * `failed` and the rest still go.
+   */
+  deleteBranches(targetRepo: string, prefix: string): Promise<BranchDeletion>;
+}
+
+export interface BranchDeletion {
+  readonly deleted: readonly string[];
+  readonly failed: readonly { readonly branch: string; readonly error: string }[];
 }
 
 export interface FileChange {

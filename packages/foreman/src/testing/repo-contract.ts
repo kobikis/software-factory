@@ -218,5 +218,30 @@ export function repoContract(
       expect(await repo.changedFiles(targetRepo, [second])).toEqual(["src/toggle.ts"]);
       expect(await repo.changedFiles(targetRepo, [])).toEqual([]);
     });
+
+    it("deletes every branch under a prefix, and nothing else", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      await commit("factory/order-1/ticket-1", "Work", { "a.ts": "1\n" }, integration);
+      await commit("factory/order-10/ticket-1", "Another Order's work", { "b.ts": "1\n" }, defaultBranch);
+      await commit("factory/order-2/ticket-1", "Another Order's work", { "c.ts": "1\n" }, defaultBranch);
+
+      const outcome = await repo.deleteBranches(targetRepo, "factory/order-1");
+
+      expect([...outcome.deleted].sort()).toEqual([integration, "factory/order-1/ticket-1"]);
+      expect(outcome.failed).toEqual([]);
+      expect(await repo.readFile(targetRepo, "factory/order-1/ticket-1", "a.ts")).toBeUndefined();
+      expect(await repo.log(targetRepo, "factory/order-1/ticket-1")).toEqual([]);
+      expect(await repo.readFile(targetRepo, "factory/order-10/ticket-1", "b.ts")).toBe("1\n");
+      expect(await repo.readFile(targetRepo, "factory/order-2/ticket-1", "c.ts")).toBe("1\n");
+      expect(await repo.deleteBranches(targetRepo, "factory/order-1")).toEqual({ deleted: [], failed: [] });
+    });
+
+    it("refuses a prefix that would reach the default branch or every branch", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch } = await makeSubject();
+      for (const prefix of ["", defaultBranch, "factory", "factory/"]) {
+        await expect(repo.deleteBranches(targetRepo, prefix), prefix).rejects.toThrow();
+      }
+    });
   });
 }

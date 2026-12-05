@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CommitSummary, FileChange, MergeOutcome, MergeRequest, Repo } from "@software-factory/foreman";
+import { branchPrefixRefusal, type BranchDeletion, type CommitSummary, type FileChange, type MergeOutcome, type MergeRequest, type Repo } from "@software-factory/foreman";
 
 /** Who the factory's own merge commits are by. */
 const FACTORY_IDENTITY = {
@@ -106,6 +106,43 @@ export class GitRepo implements Repo {
       for (const path of names.split("\n")) if (path !== "") files.add(path);
     }
     return [...files];
+  }
+
+  /**
+   * Local only: removes each worktree checked out on a branch under `prefix/`
+   * (a Run's kept sandbox worktree), then deletes the branch. Never pushes and
+   * never touches origin's branches.
+   */
+  async deleteBranches(targetRepo: string, prefix: string): Promise<BranchDeletion> {
+    const dir = await this.#repoDir(targetRepo);
+    const refusal = branchPrefixRefusal(prefix, (await defaultBranch(dir)).name);
+    if (refusal !== undefined) throw new Error(refusal);
+    const under = (branch: string) => branch.startsWith(`${prefix}/`);
+    const branches = (await git(dir, ["for-each-ref", "--format=%(refname)", `refs/heads/${prefix}/`]))
+      .split("\n")
+      .filter((ref) => ref.startsWith("refs/heads/"))
+      .map((ref) => ref.slice("refs/heads/".length))
+      .filter(under);
+    const worktrees = (await git(dir, ["worktree", "list", "--porcelain"]))
+      .split("\n\n")
+      .map((block) => ({ path: /^worktree (.+)$/m.exec(block)?.[1], branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] }))
+      .filter((worktree): worktree is { path: string; branch: string } => worktree.path !== undefined && worktree.branch !== undefined && under(worktree.branch));
+    const deleted: string[] = [];
+    const failed: { branch: string; error: string }[] = [];
+    for (const branch of branches) {
+      try {
+        for (const worktree of worktrees.filter((candidate) => candidate.branch === branch)) {
+          await git(dir, ["worktree", "remove", "--force", "--force", worktree.path]);
+        }
+        await git(dir, ["branch", "-D", "--", branch]);
+        deleted.push(branch);
+      } catch (error) {
+        failed.push({ branch, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    // A worktree folder deleted by hand leaves git a record; it would keep its branch from being deleted next time.
+    await git(dir, ["worktree", "prune"]).catch(() => {});
+    return { deleted, failed };
   }
 
   /**

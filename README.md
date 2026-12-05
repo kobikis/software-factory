@@ -122,7 +122,8 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 ### The web page
 
 - **Orders**: every Order, with its step and cost. Press **N** for a new one.
-- **An Order's page**: the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost.
+- **An Order's page**: the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost. **Abandon Order** stops an open one.
+- **Deleting an Order**: a finished or abandoned Order has a **Delete Order** button on its page and its row in the Orders list. It disappears from the factory, and its leftovers on your Mac (agent sandboxes, the factory's local branches for it, test evidence) are removed. Its PRs, issues and branches on GitHub stay, its cost still counts in your totals, and the factory's log keeps a note that it existed. Abandon an open Order first. Only the web page can delete, not Slack or Telegram.
 - **Inbox**: everything waiting on you.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules, what it looked up, and what it remembers.

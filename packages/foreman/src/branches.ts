@@ -13,6 +13,25 @@ function orderPrefix(orderId: string): string {
   return `factory/order-${orderId.slice(0, 8)}`;
 }
 
+/** Under this prefix are every branch the factory made for the Order in its clone: what deleting the Order removes. */
+export function orderBranchPrefix(orderId: string): string {
+  return orderPrefix(orderId);
+}
+
+/**
+ * Why `Repo.deleteBranches` refuses a prefix, if it does: it must have at
+ * least two segments (`factory/order-1`, never `factory`) and never be or
+ * hold the default branch.
+ */
+export function branchPrefixRefusal(prefix: string, defaultBranch: string): string | undefined {
+  const segments = prefix.split("/");
+  if (segments.length < 2 || segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return `Refusing to delete branches under ${JSON.stringify(prefix)}: name one Order's prefix, such as factory/order-1`;
+  }
+  if (defaultBranch === prefix || defaultBranch.startsWith(`${prefix}/`)) return `Refusing to delete the default branch ${defaultBranch}`;
+  return undefined;
+}
+
 /** The Order's Integration Branch. It sits beside its Runs' branches, and is never the default branch. */
 export function integrationBranchOf(orderId: string): string {
   return `${orderPrefix(orderId)}/integration`;
