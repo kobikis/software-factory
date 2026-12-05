@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FromGateway, GatewayClaudeKind, GatewayConfig } from "../gateway-protocol.ts";
-import { DEFAULT_OLLAMA_URL, ollamaAddressProblem } from "../local-model.ts";
+import { DEFAULT_OLLAMA_URL, ollamaAddressProblem, ollamaBase } from "../local-model.ts";
 
 /**
  * The factory's side of the Assistant gateway (ADR-0004,
@@ -72,7 +72,7 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       : undefined;
   const local = value("ASSISTANT_RUNTIME") === "ollama";
   const ollamaUrl = value("ASSISTANT_OLLAMA_URL") ?? DEFAULT_OLLAMA_URL;
-  const ollamaBase = local && ollamaAddressProblem(ollamaUrl) === undefined ? new URL(ollamaUrl).origin : undefined;
+  const ollama = local && ollamaAddressProblem(ollamaUrl) === undefined ? ollamaBase(ollamaUrl) : undefined;
   const apiKey = value("ASSISTANT_ANTHROPIC_API_KEY");
   const oauthToken = value("ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN");
   const claude = local
@@ -82,7 +82,7 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       : oauthToken !== undefined
         ? ({ kind: "oauth-token", value: oauthToken } as const)
         : undefined;
-  if (google === undefined && claude === undefined && ollamaBase === undefined) return undefined;
+  if (google === undefined && claude === undefined && ollama === undefined) return undefined;
   const anthropicApiBase = claude === undefined ? undefined : value("ASSISTANT_ANTHROPIC_API_BASE");
   return {
     config: {
@@ -90,9 +90,9 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       ...(google !== undefined && { google }),
       ...(claude !== undefined && { claude }),
       ...(anthropicApiBase !== undefined && { anthropicApiBase }),
-      ...(ollamaBase !== undefined && { ollamaBase }),
+      ...(ollama !== undefined && { ollamaBase: ollama }),
     },
-    holds: { google: google !== undefined, ...(claude !== undefined && { claude: claude.kind }), ...(ollamaBase !== undefined && { ollama: true }) },
+    holds: { google: google !== undefined, ...(claude !== undefined && { claude: claude.kind }), ...(ollama !== undefined && { ollama: true }) },
   };
 }
 

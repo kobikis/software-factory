@@ -16,18 +16,24 @@ export const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
 /** A local Task has no Cost to stop at: it stops after this many model turns, or this long. */
 export const LOCAL_TASK_LIMITS = { turns: 10, minutes: 5 } as const;
 
-const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+/** This machine's loopback, as a URL names it. */
+export const LOOPBACK_HOSTS: readonly string[] = ["127.0.0.1", "localhost", "[::1]"];
 
-/** Why `value` can't be Ollama's address, if it can't: plain http on this machine's loopback, nothing but a host and port. */
-export function ollamaAddressProblem(value: unknown): string | undefined {
+/** `value` as a URL when it is plain http on this machine's loopback, with no user or password; else undefined. */
+export function loopbackHttpUrl(value: unknown): URL | undefined {
   let url: URL | undefined;
   try {
     url = typeof value === "string" ? new URL(value.trim()) : undefined;
   } catch {
     url = undefined;
   }
-  const plain = url !== undefined && url.protocol === "http:" && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash;
-  if (!plain || !LOOPBACK_HOSTS.includes(url!.hostname)) {
+  return url !== undefined && url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname) && !url.username && !url.password ? url : undefined;
+}
+
+/** Why `value` can't be Ollama's address, if it can't: plain http on this machine's loopback, nothing but a host and port. */
+export function ollamaAddressProblem(value: unknown): string | undefined {
+  const url = loopbackHttpUrl(value);
+  if (url === undefined || url.pathname !== "/" || url.search || url.hash) {
     return "The local model's address must be on this machine: http on 127.0.0.1, localhost or [::1], like http://127.0.0.1:11434.";
   }
   return undefined;

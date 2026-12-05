@@ -29,7 +29,7 @@ import {
   type GatewayRefusal,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
-import { ollamaBase, ollamaModelProblem } from "../local-model.ts";
+import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
 
 /** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
 interface Upstreams {
@@ -86,17 +86,10 @@ const MAX_BODY_BYTES = 32 * 1024 * 1024;
 /** How long before Google's expiry the gateway refreshes an access token. */
 const EARLY_REFRESH_MS = 60_000;
 
-const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
-
 /** A test-only fake's base: plain http on this machine's loopback, so a real token can't be sent anywhere but Google or Anthropic. */
 function loopbackBase(base: string, what: string): string {
-  let url: URL | undefined;
-  try {
-    url = new URL(base);
-  } catch {
-    url = undefined;
-  }
-  if (url === undefined || url.protocol !== "http:" || !LOOPBACK_HOSTS.includes(url.hostname) || url.username || url.password) {
+  const url = loopbackHttpUrl(base);
+  if (url === undefined) {
     throw new Error(`The Assistant gateway sends ${what} only to its real host, or to a test-only fake on this machine (http on 127.0.0.1, localhost or [::1]).`);
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;

@@ -1,5 +1,4 @@
-/** This machine's loopback, as a URL names it: where the Assistant gateway listens. */
-const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+import { loopbackHttpUrl } from "../local-model.ts";
 
 /**
  * The Assistant gateway's base URL (ASSISTANT_GATEWAY_URL), without a
@@ -8,13 +7,8 @@ const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
  * anywhere else.
  */
 export function gatewayBase(gatewayUrl: string): string {
-  let url: URL | undefined;
-  try {
-    url = new URL(gatewayUrl);
-  } catch {
-    url = undefined;
-  }
-  if (url === undefined || url.protocol !== "http:" || !LOOPBACK_HOSTS.includes(url.hostname) || url.username || url.password) {
+  const url = loopbackHttpUrl(gatewayUrl);
+  if (url === undefined) {
     throw new Error("The Assistant reaches Google and Claude only through its Assistant gateway on this machine (http on 127.0.0.1, localhost or [::1]).");
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;

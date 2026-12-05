@@ -47,6 +47,7 @@ export type { AssistantModelId, AssistantSettingVariable } from "./assistant-mod
 export {
   DEFAULT_OLLAMA_URL,
   LOCAL_TASK_LIMITS,
+  LOOPBACK_HOSTS,
   isCloudModel,
   localTaskLimitWords,
   ollamaAddressProblem,
