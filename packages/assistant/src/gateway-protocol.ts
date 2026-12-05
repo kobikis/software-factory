@@ -43,6 +43,8 @@ export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
  * - `google-refused`: Google refused the refresh token (the grant was revoked or has expired);
  * - `google-scope`: Google says the token can do more than read, so the gateway won't use it;
  * - `github-refused`: GitHub refused the Assistant's token (revoked, expired or deleted);
+ * - `github-notifications-refused`: GitHub refused the Assistant's notifications token (revoked, expired or deleted);
+ * - `github-scope`: GitHub says the notifications token isn't a classic token with only the `notifications` scope, so the gateway won't use it;
  * - `upstream-failed`: Google, GitHub, Anthropic or the local model couldn't be reached.
  */
 export type GatewayRefusal =
@@ -55,6 +57,8 @@ export type GatewayRefusal =
   | "google-refused"
   | "google-scope"
   | "github-refused"
+  | "github-notifications-refused"
+  | "github-scope"
   | "upstream-failed";
 
 /** Which kind of Claude credential the gateway holds, so the Assistant knows which placeholder to hand Claude Code. */
@@ -75,6 +79,8 @@ export interface GatewayConfig {
   /** The Assistant's own GitHub token (a fine-grained personal access token), for the reads on the gateway's allow-list. */
   readonly github?: {
     readonly token: string;
+    /** Its notifications token (a classic token with only the `notifications` scope), for `GET /notifications` alone. */
+    readonly notificationsToken?: string;
     /** The test-only fake GitHub on loopback (plain http), instead of api.github.com. */
     readonly apiBase?: string;
   };

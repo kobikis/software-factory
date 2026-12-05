@@ -24,7 +24,6 @@ export const GATEWAY_HELD_VARIABLES = [
   "ASSISTANT_ANTHROPIC_API_BASE",
   "ASSISTANT_GITHUB_TOKEN",
   "ASSISTANT_GITHUB_API_BASE",
-  // Never the Assistant's, whether or not the gateway holds it yet.
   "ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN",
 ] as const;
 
@@ -33,6 +32,8 @@ export interface GatewayHolds {
   readonly google: boolean;
   /** It holds the Assistant's GitHub token. */
   readonly github?: boolean;
+  /** It holds the Assistant's GitHub notifications token too. */
+  readonly githubNotifications?: boolean;
   readonly claude?: GatewayClaudeKind;
   /** It forwards to the local model (Ollama on loopback). */
   readonly ollama?: boolean;
@@ -56,7 +57,8 @@ export function newGatewayKey(): string {
  * What the gateway would hold, from the factory's env: the Assistant's
  * Google access when all three of its values are set (and its connectors
  * aren't the demo ones), its GitHub token (ASSISTANT_GITHUB_TOKEN, likewise
- * not with demo connectors), and its Claude credential (the Console API key
+ * not with demo connectors) with its notifications token beside it
+ * (ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN, never without the GitHub token), and its Claude credential (the Console API key
  * ahead of a subscription token, as the Assistant has always taken them).
  * On a local model (ASSISTANT_RUNTIME=ollama) it holds no Claude credential
  * at all, so nothing the Assistant reads can reach Anthropic, and forwards
@@ -79,8 +81,11 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       : undefined;
   const githubToken = value("ASSISTANT_GITHUB_TOKEN");
   const githubBase = value("ASSISTANT_GITHUB_API_BASE");
+  const notificationsToken = value("ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN");
   const github =
-    value("ASSISTANT_CONNECTORS") !== "demo" && githubToken !== undefined ? { token: githubToken, ...(githubBase !== undefined && { apiBase: githubBase }) } : undefined;
+    value("ASSISTANT_CONNECTORS") !== "demo" && githubToken !== undefined
+      ? { token: githubToken, ...(notificationsToken !== undefined && { notificationsToken }), ...(githubBase !== undefined && { apiBase: githubBase }) }
+      : undefined;
   const local = value("ASSISTANT_RUNTIME") === "ollama";
   const ollamaUrl = value("ASSISTANT_OLLAMA_URL") ?? DEFAULT_OLLAMA_URL;
   const ollama = local && ollamaAddressProblem(ollamaUrl) === undefined ? ollamaBase(ollamaUrl) : undefined;
@@ -104,7 +109,13 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       ...(anthropicApiBase !== undefined && { anthropicApiBase }),
       ...(ollama !== undefined && { ollamaBase: ollama }),
     },
-    holds: { google: google !== undefined, ...(github !== undefined && { github: true }), ...(claude !== undefined && { claude: claude.kind }), ...(ollama !== undefined && { ollama: true }) },
+    holds: {
+      google: google !== undefined,
+      ...(github !== undefined && { github: true }),
+      ...(github?.notificationsToken !== undefined && { githubNotifications: true }),
+      ...(claude !== undefined && { claude: claude.kind }),
+      ...(ollama !== undefined && { ollama: true }),
+    },
   };
 }
 

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ConnectionView, GitHubReadPermission } from "@software-factory/foreman";
-import { connectionDetailRows, GITHUB_ASSISTANT_PERMISSIONS, GITHUB_TOKEN_GUIDE, GITHUB_TOKEN_PAGE } from "@software-factory/foreman/client";
+import { connectionDetailRows, GITHUB_ASSISTANT_PERMISSIONS, GITHUB_NOTIFICATIONS_TOKEN_PAGE, GITHUB_TOKEN_GUIDE, GITHUB_TOKEN_PAGE } from "@software-factory/foreman/client";
 import { ExternalLink } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -31,15 +31,127 @@ type GitHubAnswer = ConnectionReply<GitHubFields>;
  * The GitHub for the Assistant card: walks the owner through making a
  * fine-grained token with exactly the permissions asked, checks a pasted
  * token with GitHub (whose it is, which repos, what it can read), connects
- * and disconnects. Read-only while the env file sets it.
+ * and disconnects; once connected, it takes an optional notifications token.
+ * Read-only while the env file sets it.
  */
 export function GitHubCard({ connection }: { connection: ConnectionView }) {
   const state = connection.state;
+  const details = connection.name === "github-assistant" ? connection.details : {};
   return (
     <ConnectionCard connection={connection} controls={state === "connected" || state === "needs-attention" ? <DisconnectGitHub /> : undefined}>
       {state === "not-connected" && <ConnectGitHub />}
       {state === "needs-attention" && <ConnectGitHub again />}
+      {state === "connected" && !details.notificationsFromEnv && <GitHubNotifications connected={details.notifications === true} />}
     </ConnectionCard>
+  );
+}
+
+/**
+ * The optional notifications token: GitHub's notifications API takes classic
+ * tokens only, so it is a second token with nothing but the `notifications`
+ * scope. The server checks it with GitHub before saving it.
+ */
+function GitHubNotifications({ connected }: { connected: boolean }) {
+  const id = useId();
+  const [token, setToken] = useState("");
+  const [problem, setProblem] = useState<{ token?: string; error?: string } | undefined>();
+  const [busy, setBusy] = useState(false);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setProblem(undefined);
+    const answer = await connectionRequest<GitHubFields>("POST", "/api/connections/github/notifications", { token });
+    setBusy(false);
+    if (!answer.ok) {
+      setProblem({ ...(answer.tokenProblem !== undefined && { token: answer.tokenProblem }), ...(answer.error !== undefined && { error: answer.error }) });
+      return;
+    }
+    setToken("");
+    showToast({ kind: "success", title: "Notifications connected", description: answer.message ?? "The Assistant reads your GitHub notifications." });
+  }
+
+  async function remove() {
+    setBusy(true);
+    setProblem(undefined);
+    const answer = await connectionRequest<GitHubFields>("DELETE", "/api/connections/github/notifications");
+    setBusy(false);
+    if (!answer.ok) {
+      setProblem({ error: answer.error ?? "The notifications token wasn't removed." });
+      return;
+    }
+    showToast({ kind: "success", title: "Notifications disconnected", description: answer.message ?? "The notifications token is deleted." });
+  }
+
+  return (
+    <section aria-label="GitHub notifications" className="flex flex-col gap-3 border-t border-border-subtle pt-4">
+      <h3 className="m-0 text-xs font-semibold">Notifications (optional)</h3>
+      {connected ? (
+        <>
+          <Hint>
+            The Assistant reads your unread notifications: the morning digest lists review requests and mentions, and a review request waiting on you
+            is urgent news once.
+          </Hint>
+          <div>
+            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={remove}>
+              Remove notifications token
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <Hint>
+            Notifications aren&apos;t connected. To have the Assistant tell you about review requests and mentions, add a second token: GitHub&apos;s
+            notifications API takes classic tokens only, so make a classic token with only the notifications scope ticked, nothing else.
+          </Hint>
+          <div>
+            <Button asChild variant="outline" size="sm">
+              <a href={GITHUB_NOTIFICATIONS_TOKEN_PAGE} target="_blank" rel="noreferrer">
+                Make a classic token on GitHub
+                <ExternalLink aria-hidden className="size-3.5" />
+              </a>
+            </Button>
+          </div>
+          <form onSubmit={save} aria-label="Notifications token" className="flex max-w-[480px] flex-col gap-3">
+            <Label>
+              Classic token, notifications scope only
+              <Input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="ghp_…"
+                value={token}
+                aria-invalid={problem?.token !== undefined}
+                aria-describedby={problem?.token !== undefined ? `${id}-notifications` : `${id}-notifications-hint`}
+                onChange={(event) => {
+                  setToken(event.target.value);
+                  setProblem(undefined);
+                }}
+              />
+              {problem?.token !== undefined ? (
+                <span id={`${id}-notifications`} role="alert" className="text-xs font-normal leading-relaxed text-failed">
+                  {problem.token}
+                </span>
+              ) : (
+                <span id={`${id}-notifications-hint`} className="font-normal">
+                  It starts with ghp_. The factory checks it with GitHub before saving it, and only the Assistant gateway gets it.
+                </span>
+              )}
+            </Label>
+            <div>
+              <Button type="submit" variant="outline" size="sm" disabled={busy || token === ""}>
+                {busy ? "Checking…" : "Check and save"}
+              </Button>
+            </div>
+          </form>
+        </>
+      )}
+      {problem?.error !== undefined && (
+        <p role="alert" className="m-0 text-xs leading-relaxed text-failed">
+          {problem.error}
+        </p>
+      )}
+    </section>
   );
 }
 

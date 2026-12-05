@@ -88,6 +88,7 @@ export const LOOKUP_TOOLS = {
   github_file: { external: true, private: true },
   // Check names come from workflow files, which a pull request can change.
   github_ci: { external: true, private: true },
+  github_notifications: { external: true, private: true },
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },

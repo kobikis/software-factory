@@ -119,6 +119,7 @@ export type AssistantLookupTool =
   | "github_read"
   | "github_file"
   | "github_ci"
+  | "github_notifications"
   | "web_fetch"
   | "web_search"
   | "memory_recall";

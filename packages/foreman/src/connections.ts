@@ -109,6 +109,10 @@ export interface GitHubAssistantConnectionDetails {
   readonly permissions?: readonly GitHubReadPermission[];
   /** What the card asks for that it can't read. */
   readonly missing?: readonly GitHubReadPermission[];
+  /** Whether the Assistant holds a notifications token, for review requests and mentions (optional). */
+  readonly notifications?: boolean;
+  /** The env file sets the notifications token (ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN). */
+  readonly notificationsFromEnv?: boolean;
   /** Made-up issues and pull requests instead of GitHub (`ASSISTANT_CONNECTORS=demo`). */
   readonly demo?: boolean;
 }
@@ -255,6 +259,8 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     repoCount: (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? undefined : "is a count"),
     permissions: permissionList,
     missing: permissionList,
+    notifications: flag,
+    notificationsFromEnv: flag,
     demo: flag,
   },
   "assistant-model": {

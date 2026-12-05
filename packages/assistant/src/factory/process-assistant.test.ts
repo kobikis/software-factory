@@ -345,7 +345,7 @@ describe("the Assistant's process", () => {
 
   it("hands the gateway the Assistant's GitHub token (with the fake GitHub's base), and the Assistant only the word that it holds one", () => {
     const token = ["github_pat_", "assistantToken0123456789"].join("");
-    const env = { PATH: "/usr/bin", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_API_BASE: "http://127.0.0.1:1/github", ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: "ghp_notifications" };
+    const env = { PATH: "/usr/bin", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_API_BASE: "http://127.0.0.1:1/github" };
 
     expect(gatewayConfigFromEnv(env, "k")).toEqual({ holds: { google: false, github: true }, config: { key: "k", github: { token, apiBase: "http://127.0.0.1:1/github" } } });
     // Demo connectors read nothing of GitHub's either.
@@ -359,6 +359,29 @@ describe("the Assistant's process", () => {
       ASSISTANT_GATEWAY_GITHUB: "1",
     });
     expect(assistantProcessEnv({ ASSISTANT_GATEWAY_GITHUB: "1" }, "/data/assistant")).toEqual({ ASSISTANT_DATA_DIR: "/data/assistant" });
+  });
+
+  it("hands the gateway the notifications token beside the GitHub token, and the Assistant only the word that it holds one", () => {
+    const token = ["github_pat_", "assistantToken0123456789"].join("");
+    const notificationsToken = ["ghp_", "notificationsToken0123456789"].join("");
+    const env = { PATH: "/usr/bin", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: notificationsToken };
+
+    const gateway = gatewayConfigFromEnv(env, "k");
+    expect(gateway).toEqual({ holds: { google: false, github: true, githubNotifications: true }, config: { key: "k", github: { token, notificationsToken } } });
+    // Notifications come with GitHub for the Assistant, never on their own.
+    expect(gatewayConfigFromEnv({ ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: notificationsToken }, "k")).toBeUndefined();
+
+    const assistant = assistantProcessEnv(env, "/data/assistant", { holds: gateway!.holds, url: "http://127.0.0.1:4100", key: "gateway-key" });
+    expect(assistant).toEqual({
+      PATH: "/usr/bin",
+      ASSISTANT_DATA_DIR: "/data/assistant",
+      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+      ASSISTANT_GATEWAY_KEY: "gateway-key",
+      ASSISTANT_GATEWAY_GITHUB: "1",
+      ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS: "1",
+    });
+    expect(JSON.stringify(assistant)).not.toContain(notificationsToken);
+    expect(assistantProcessEnv({ ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS: "1" }, "/data/assistant")).toEqual({ ASSISTANT_DATA_DIR: "/data/assistant" });
   });
 
   it("refuses a data folder inside the Brain or the Target Repo clones, or one that holds them", () => {

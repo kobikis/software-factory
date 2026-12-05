@@ -54,6 +54,7 @@ const FACTORY_SET_VARIABLES = [
   "ASSISTANT_GATEWAY_KEY",
   "ASSISTANT_GATEWAY_GOOGLE",
   "ASSISTANT_GATEWAY_GITHUB",
+  "ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS",
   "ASSISTANT_GATEWAY_CLAUDE",
   "ASSISTANT_GATEWAY_OLLAMA",
 ];
@@ -99,6 +100,7 @@ export function assistantProcessEnv(env: Readonly<Record<string, string | undefi
   }
   if (gateway?.holds.google) result.ASSISTANT_GATEWAY_GOOGLE = "1";
   if (gateway?.holds.github) result.ASSISTANT_GATEWAY_GITHUB = "1";
+  if (gateway?.holds.githubNotifications) result.ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS = "1";
   if (gateway?.holds.claude !== undefined) result.ASSISTANT_GATEWAY_CLAUDE = gateway.holds.claude;
   if (gateway?.holds.ollama) result.ASSISTANT_GATEWAY_OLLAMA = "1";
   return result;

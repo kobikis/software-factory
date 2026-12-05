@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { TaskCost } from "../protocol.ts";
 import type { Connectors } from "./connectors.ts";
 import type { GitHubConnector } from "./github-connector.ts";
+import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { RememberedTask } from "./memory.ts";
 import type { WebPage } from "./web-fetch.ts";
 
@@ -14,6 +15,8 @@ export interface Lookups {
   readonly connectors: Connectors;
   /** The owner's GitHub, read-only. Without it, no GitHub tools. */
   readonly github?: GitHubConnector | undefined;
+  /** The owner's GitHub notifications, read-only. Without them, no `github_notifications` tool. */
+  readonly githubNotifications?: GitHubNotificationsConnector | undefined;
   /** The remembered Tasks that best match some words (memory.ts, `recall`). */
   readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
   /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */

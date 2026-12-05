@@ -110,7 +110,13 @@ test("the owner checks a token, sees whose it is and what it reaches, connects, 
   await card.getByRole("button", { name: "Connect GitHub" }).click();
 
   await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(card.getByRole("definition")).toHaveText(["@octo-owner", "octo-org/widgets, octo-org/gadgets", "Read Metadata, Issues, Pull requests, Contents and Actions"]);
+  await expect(card.getByRole("definition")).toHaveText([
+    "@octo-owner",
+    "octo-org/widgets, octo-org/gadgets",
+    "Read Metadata, Issues, Pull requests, Contents and Actions",
+    // The optional notifications token (github-notifications.spec.ts).
+    "Not connected",
+  ]);
 
   // The restarted Assistant searches the fake GitHub through its gateway.
   await page.goto(`${factory.url}/assistant`);

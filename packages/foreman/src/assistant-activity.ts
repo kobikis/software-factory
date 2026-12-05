@@ -37,6 +37,7 @@ export const ASSISTANT_LOOKUP_LABELS: Record<AssistantLookupTool, string> = {
   github_read: "GitHub issue or PR",
   github_file: "GitHub file",
   github_ci: "GitHub CI",
+  github_notifications: "GitHub notifications",
   web_fetch: "Web page",
   web_search: "Web search",
   memory_recall: "Memory recall",

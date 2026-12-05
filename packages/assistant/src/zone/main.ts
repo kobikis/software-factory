@@ -16,7 +16,8 @@
  * - set by the factory only: ASSISTANT_GATEWAY_URL and ASSISTANT_GATEWAY_KEY, where its
  *   Assistant gateway listens on loopback and the key it carries there; ASSISTANT_GATEWAY_GOOGLE=1
  *   when the gateway holds its read-only Google access, ASSISTANT_GATEWAY_GITHUB=1 when it holds its
- *   GitHub token, and ASSISTANT_GATEWAY_CLAUDE
+ *   GitHub token, ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS=1 when it holds its GitHub notifications token too,
+ *   and ASSISTANT_GATEWAY_CLAUDE
  *   (`api-key` or `oauth-token`) when it holds its Claude credential; ASSISTANT_GATEWAY_OLLAMA=1 when it forwards to
  *   the local model (and then it holds no Claude credential at all).
  * It never holds a token itself: not Google's, not GitHub's, not Claude's (ADR-0004,
@@ -41,6 +42,13 @@ import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts"
 import { gatewayDownConnectors, gatewayEndpoints, GoogleConnectors, readOnlyFetch, type FetchFn, type GoogleEndpoints } from "./google-connectors.ts";
 import { demoGitHub, NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import { GatewayGitHub, GITHUB_GATEWAY_DOWN, githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
+import {
+  demoGitHubNotifications,
+  GatewayGitHubNotifications,
+  GITHUB_NOTIFICATIONS_GATEWAY_DOWN,
+  NO_GITHUB_NOTIFICATIONS,
+  type GitHubNotificationsConnector,
+} from "./github-notifications.ts";
 import { FileAssistantMemory } from "./memory.ts";
 import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { LocalModelFetchFn } from "./ollama-runtime.ts";
@@ -112,29 +120,44 @@ if (connectorReason === "gateway-down") console.error("The Assistant has Google 
  * Assistant's GitHub token, if it does; and whether it reaches it. Without
  * a token every lookup says GitHub isn't connected; with a gateway that is
  * down, it says that; once GitHub refuses the token, the model is told so.
+ * Its notifications likewise, with the notifications token the gateway holds
+ * beside it: none at all while GitHub isn't connected, and "not connected"
+ * without that second token.
  */
-function ownerGitHub(): { github: GitHubConnector; state: AssistantConnectorState } {
-  if (env.ASSISTANT_CONNECTORS === "demo") return { github: demoGitHub(), state: "demo" };
-  if (env.ASSISTANT_GATEWAY_GITHUB !== "1") return { github: NO_GITHUB, state: "not-connected" };
-  if (gateway === undefined) return { github: GITHUB_GATEWAY_DOWN, state: "connected" };
+function ownerGitHub(): {
+  github: GitHubConnector;
+  state: AssistantConnectorState;
+  notifications?: GitHubNotificationsConnector;
+  notificationsState: AssistantConnectorState;
+} {
+  if (env.ASSISTANT_CONNECTORS === "demo") return { github: demoGitHub(), state: "demo", notifications: demoGitHubNotifications(), notificationsState: "demo" };
+  if (env.ASSISTANT_GATEWAY_GITHUB !== "1") return { github: NO_GITHUB, state: "not-connected", notificationsState: "not-connected" };
+  const notificationsHeld = env.ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS === "1";
+  const down = {
+    github: GITHUB_GATEWAY_DOWN,
+    state: "connected" as const,
+    notifications: notificationsHeld ? GITHUB_NOTIFICATIONS_GATEWAY_DOWN : NO_GITHUB_NOTIFICATIONS,
+    notificationsState: notificationsHeld ? ("connected" as const) : ("not-connected" as const),
+  };
+  if (gateway === undefined) return down;
   try {
+    const readOnly = { key: gateway.key, gatewayUrl: gateway.url, fetch: githubReadOnlyFetch(globalThis.fetch as GitHubFetchFn, gateway.url) };
     return {
-      github: new GatewayGitHub({
-        key: gateway.key,
-        gatewayUrl: gateway.url,
-        fetch: githubReadOnlyFetch(globalThis.fetch as GitHubFetchFn, gateway.url),
-        onRefused: () => (githubState = "refused"),
-      }),
+      github: new GatewayGitHub({ ...readOnly, onRefused: () => (githubState = "refused") }),
       state: "connected",
+      notifications: notificationsHeld ? new GatewayGitHubNotifications({ ...readOnly, onRefused: () => (githubNotificationsState = "refused") }) : NO_GITHUB_NOTIFICATIONS,
+      notificationsState: notificationsHeld ? "connected" : "not-connected",
     };
   } catch (error) {
     console.error(`The Assistant ignores its Assistant gateway for GitHub: ${error instanceof Error ? error.message : String(error)}`);
-    return { github: GITHUB_GATEWAY_DOWN, state: "connected" };
+    return down;
   }
 }
 let githubState: AssistantConnectorState;
+let githubNotificationsState: AssistantConnectorState;
 const ownedGitHub = ownerGitHub();
 githubState = ownedGitHub.state;
+githubNotificationsState = ownedGitHub.notificationsState;
 
 const WEB_TIMEOUT_MS = 20_000;
 
@@ -232,6 +255,7 @@ async function runtime(): Promise<AssistantRuntime> {
       fetch: localGateway === undefined ? undefined : localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url),
       connectors: connectorState,
       github: () => githubState,
+      githubNotifications: () => githubNotificationsState,
     });
   }
   const { AgentSdkRuntime } = await import("./agent-sdk-runtime.ts");
@@ -245,6 +269,7 @@ async function runtime(): Promise<AssistantRuntime> {
     path: env.PATH ?? "/usr/bin:/bin",
     connectors: connectorState,
     github: () => githubState,
+    githubNotifications: () => githubNotificationsState,
   });
 }
 
@@ -254,6 +279,7 @@ const assistant = createAssistant({
   memory,
   connectors,
   github: ownedGitHub.github,
+  ...(ownedGitHub.notifications !== undefined && { githubNotifications: ownedGitHub.notifications }),
   web: (url) => fetchPublicPage(url, { transport: pinnedWebTransport }),
   // What it looked up, never what it read: the factory reads it only by asking (README "What the Assistant read").
   accessLog: new FileAccessLog(join(dataDir, "access-log.jsonl")),

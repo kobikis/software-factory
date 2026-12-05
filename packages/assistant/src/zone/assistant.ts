@@ -10,6 +10,7 @@ import {
 import { describedQuery, InMemoryAccessLog, watchedLookup, watchLookups, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
+import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
@@ -26,6 +27,12 @@ export interface AssistantOptions {
   readonly connectors?: Connectors;
   /** The owner's GitHub, read-only. By default it isn't connected. */
   readonly github?: GitHubConnector;
+  /**
+   * The owner's GitHub notifications, read-only: what the model lists with
+   * github_notifications and the heartbeat reads for review requests and
+   * mentions. Left out while GitHub isn't connected at all.
+   */
+  readonly githubNotifications?: GitHubNotificationsConnector;
   /** Reads one public web page. Without it, the model has no `web_fetch`. */
   readonly web?: (url: string) => Promise<WebPage>;
   /** Where every lookup is recorded, shape only (access-log.ts). By default, in memory. */
@@ -47,7 +54,7 @@ export interface AssistantOptions {
  */
 function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
   const { mail, calendar, drive } = lookups.connectors;
-  const { web, recall, searchedWeb, github } = lookups;
+  const { web, recall, searchedWeb, github, githubNotifications } = lookups;
   const reading =
     <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> => {
@@ -70,6 +77,7 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
             file: reading((query) => github.file(query)),
             ci: reading((query) => github.ci(query)),
           },
+    githubNotifications: githubNotifications === undefined ? undefined : { unread: reading((limit?: number) => githubNotifications.unread(limit)) },
     web: web === undefined ? undefined : reading((url: string) => web(url)),
     searchedWeb(search) {
       readExternal();
@@ -100,6 +108,7 @@ export function createAssistant({
   memory,
   connectors = NO_CONNECTORS,
   github = NO_GITHUB,
+  githubNotifications,
   web,
   accessLog = new InMemoryAccessLog(),
   now,
@@ -107,7 +116,7 @@ export function createAssistant({
   performer = noConnectorPerformer,
 }: AssistantOptions) {
   const outbox = createOutbox(send, performer);
-  const lookups: Lookups = { connectors, github, recall: (query, limit) => recall(memory, query, limit), web };
+  const lookups: Lookups = { connectors, github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web };
   const watched = (context: AccessContext) => watchLookups(lookups, accessLog, context, now);
 
   // One heartbeat at a time: each reads what earlier ones reported before it remembers its own, so overlapping
@@ -120,9 +129,13 @@ export function createAssistant({
 
   async function beat(message: HeartbeatMessage): Promise<void> {
     try {
+      const forHeartbeat = watched({ source: "heartbeat", sourceId: message.heartbeatId });
+      const forDigest = watched({ source: "digest", sourceId: message.heartbeatId });
       const outcome = await heartbeat(message, {
-        connectors: watched({ source: "heartbeat", sourceId: message.heartbeatId }).connectors,
-        digestConnectors: watched({ source: "digest", sourceId: message.heartbeatId }).connectors,
+        connectors: forHeartbeat.connectors,
+        digestConnectors: forDigest.connectors,
+        githubNotifications: forHeartbeat.githubNotifications,
+        digestGitHubNotifications: forDigest.githubNotifications,
         memory,
       });
       send({ type: "HeartbeatReported", heartbeatId: message.heartbeatId, ...outcome });

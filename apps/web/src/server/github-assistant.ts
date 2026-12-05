@@ -1,8 +1,16 @@
-import { connectionSecretValueProblem, GITHUB_READ_PERMISSIONS, githubTokenMessage, type ConnectionChangeReason, type ConnectionSecrets, type GitHubAssistantConnectionDetails } from "@software-factory/foreman";
+import {
+  connectionSecretValueProblem,
+  GITHUB_READ_PERMISSIONS,
+  githubNotificationsTokenMessage,
+  githubTokenMessage,
+  type ConnectionChangeReason,
+  type ConnectionSecrets,
+  type GitHubAssistantConnectionDetails,
+} from "@software-factory/foreman";
 import { connectionChanges, recordConnection, serialQueue, type ConnectorContext, type Env } from "./connection-changes";
-import { githubState } from "./connections";
+import { GITHUB_NOTIFICATIONS_SECRET, GITHUB_NOTIFICATIONS_VARIABLE, githubState } from "./connections";
 import { fakeGitHubAssistantOn } from "./fake-github-flag";
-import { checkGitHubToken, type GitHubApi, type GitHubGrant } from "./github-token-check";
+import { checkGitHubNotificationsToken, checkGitHubToken, type GitHubApi, type GitHubGrant } from "./github-token-check";
 
 /**
  * GitHub for the Assistant (README "GitHub for the Assistant"): the owner
@@ -10,7 +18,11 @@ import { checkGitHubToken, type GitHubApi, type GitHubGrant } from "./github-tok
  * GitHub before keeping anything, and keeps it as the connection secret
  * `github-assistant-token`, which reaches only the Assistant gateway
  * (ADR-0004, amendment). ASSISTANT_GITHUB_TOKEN in the env file wins and
- * makes the card read-only.
+ * makes the card read-only. An optional second token, a classic one with
+ * only the `notifications` scope (GitHub's notifications API takes classic
+ * tokens only), is checked and kept the same way as
+ * `github-assistant-notifications-token`; ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN
+ * in the env file wins over it.
  */
 
 /**
@@ -69,7 +81,25 @@ export function createGitHubAssistantConnection(options: GitHubAssistantConnecti
 
   async function report(reason: ConnectionChangeReason): Promise<void> {
     const { connections } = await changes.resolved();
-    await recordConnection(foreman, githubState(connections["github-assistant"], await readGrant(secrets)), reason);
+    await recordConnection(foreman, githubState(connections["github-assistant"], await readGrant(secrets), connections.githubNotifications), reason);
+  }
+
+  /** Refused while the env file sets the notifications token, or while GitHub itself isn't connected from the card. */
+  async function notificationsRefusal(): Promise<Exclude<GitHubAssistantResult, { ok: true }> | undefined> {
+    const refusal = await changes.envRefusal();
+    if (refusal) return refusal;
+    const { connections } = await changes.resolved();
+    if (connections.githubNotifications.source === "env") {
+      return {
+        ok: false,
+        status: 409,
+        error: `The env file sets the notifications token (${GITHUB_NOTIFICATIONS_VARIABLE}). Change it there, or remove it to manage it here.`,
+      };
+    }
+    if (connections["github-assistant"].values.ASSISTANT_GITHUB_TOKEN === undefined) {
+      return { ok: false, status: 409, error: "Connect GitHub for the Assistant first, then add its notifications token." };
+    }
+    return undefined;
   }
 
   /** Checks a pasted token with GitHub, and records that it was checked, unless it is about to be connected. */
@@ -113,10 +143,57 @@ export function createGitHubAssistantConnection(options: GitHubAssistantConnecti
       return serially(async () => {
         const refusal = await changes.envRefusal();
         if (refusal) return refusal;
-        await Promise.all([secrets.delete("github-assistant-token"), secrets.delete("github-assistant-grant")]);
+        await Promise.all([secrets.delete("github-assistant-token"), secrets.delete("github-assistant-grant"), secrets.delete(GITHUB_NOTIFICATIONS_SECRET)]);
         const problem = await changes.restartAssistant();
         await report("disconnected");
         const message = "Disconnected. The Assistant's GitHub token is deleted; revoke it on GitHub too if you won't use it again.";
+        if (problem !== undefined) return { ok: false, status: 500, error: `${message} But ${problem}` };
+        return { ok: true, message };
+      });
+    },
+
+    /**
+     * Checks a notifications token with GitHub (a classic token with only the
+     * `notifications` scope, of the same account as the GitHub token), keeps
+     * it, and restarts the Assistant with it (its gateway holds it).
+     */
+    connectNotifications(input: unknown): Promise<GitHubAssistantResult> {
+      return serially(async () => {
+        const refusal = await notificationsRefusal();
+        if (refusal) return refusal;
+        const token = typeof input === "string" ? input.trim() : "";
+        if (token === "") return { ok: false, status: 400, error: "Paste the notifications token first." };
+        const refuse = async (message: string): Promise<GitHubAssistantResult> => {
+          await report("checked");
+          return { ok: false, status: 422, tokenProblem: message };
+        };
+        if (connectionSecretValueProblem(token) !== undefined) return refuse(githubNotificationsTokenMessage({ problem: "not-a-token" }));
+        const checked = await checkGitHubNotificationsToken(api, token);
+        if (!checked.ok) return refuse(githubNotificationsTokenMessage(checked.refusal));
+        const expected = (await readGrant(secrets)).login;
+        if (expected !== undefined && expected.toLowerCase() !== checked.login.toLowerCase()) {
+          return refuse(githubNotificationsTokenMessage({ problem: "other-account", login: checked.login, expected }));
+        }
+        await secrets.write(GITHUB_NOTIFICATIONS_SECRET, token);
+        const problem = await changes.restartAssistant();
+        await report("changed");
+        if (problem !== undefined) return { ok: true, message: `Notifications connected, but ${problem}` };
+        return {
+          ok: true,
+          message: "Notifications connected. The Assistant restarted: your digest lists review requests and mentions, and a review request waiting on you is urgent news.",
+        };
+      });
+    },
+
+    /** Deletes the notifications token alone, and restarts the Assistant without it. GitHub's own copy is the owner's to revoke. */
+    disconnectNotifications(): Promise<GitHubAssistantResult> {
+      return serially(async () => {
+        const refusal = await notificationsRefusal();
+        if (refusal) return refusal;
+        await secrets.delete(GITHUB_NOTIFICATIONS_SECRET);
+        const problem = await changes.restartAssistant();
+        await report("changed");
+        const message = "Notifications disconnected. The notifications token is deleted; revoke it on GitHub too if you won't use it again.";
         if (problem !== undefined) return { ok: false, status: 500, error: `${message} But ${problem}` };
         return { ok: true, message };
       });

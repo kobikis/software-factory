@@ -1,6 +1,7 @@
 import type { TaskCost } from "../protocol.ts";
 import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
+import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 
 /** What each canned Task costs. */
@@ -56,6 +57,9 @@ function fileText(found: GitHubFile | GitHubFolder): string {
   if (found.kind === "file") return `${where}\n${found.text}`;
   return [where, ...found.entries.map((entry) => `• ${entry.type} ${entry.name}`)].join("\n");
 }
+
+/** "look up github notifications" makes the canned Assistant list them. */
+const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
 
 /**
  * A stand-in for the model, for running the factory without credentials and
@@ -133,9 +137,23 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /** The unread notifications, or why it can't list them (not connected, refused, gateway down). */
+  async #listNotifications(notifications: GitHubNotificationsConnector | undefined): Promise<string> {
+    if (notifications === undefined) return "GitHub isn't connected, so I can't list your notifications.";
+    try {
+      const unread = await notifications.unread(10);
+      if (unread.length === 0) return "No unread GitHub notifications.";
+      return `Unread GitHub notifications (${unread.length}):\n${unread.map((notification) => `• ${notificationLine(notification)}`).join("\n")}`;
+    } catch (error) {
+      if (error instanceof NotConnectedError) return error.message;
+      throw error;
+    }
+  }
+
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
+    if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
     const read = GITHUB_READ.exec(text);
     if (read) return this.#readGitHub(lookups?.github, read[1]!.toLowerCase(), read[2]!.trim());
     const lookUp = LOOK_UP.exec(text);
