@@ -37,7 +37,7 @@ async function factory({ paired = true, heartbeat = false }: { paired?: boolean;
     owner: () => owner,
     pair: async (code, userId) => {
       pairings.push(code);
-      if (code !== "K7QXM2PD") return false;
+      if (code !== "k7qx-m2pd") return false;
       owner = userId;
       return true;
     },
@@ -260,7 +260,7 @@ describe("pairing", () => {
       expect.stringContaining("That pairing code didn't work."),
       "Paired: you're this factory's owner on Telegram. Send me a message to ask the Assistant.",
     ]);
-    expect(pairings).toEqual(["WRONGCODE", "K7QXM2PD"]);
+    expect(pairings).toEqual(["WRONG-CODE", "k7qx-m2pd"]);
     expect(owner()).toBe("4242");
     expect(items("UnknownSender")).toEqual([]);
   });

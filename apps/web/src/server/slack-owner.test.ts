@@ -1,7 +1,8 @@
 import { createForeman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSlackOwner, CLAIM_MINUTES, MAX_WRONG_CLAIMS } from "./slack-owner";
+import { ONE_TIME_CODE_MINUTES as CLAIM_MINUTES, ONE_TIME_CODE_WRONG_TRIES as MAX_WRONG_CLAIMS } from "./one-time-code";
+import { createSlackOwner } from "./slack-owner";
 
 type Env = Readonly<Record<string, string | undefined>>;
 

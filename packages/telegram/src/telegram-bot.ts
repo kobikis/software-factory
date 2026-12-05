@@ -34,7 +34,7 @@ export interface TelegramBotOptions {
    * goes. With none, the bot takes requests from no one.
    */
   owner(): string | undefined;
-  /** Tries a pairing code (spaces and dashes gone, upper case) for the sender; true if it made them the owner. */
+  /** Tries a pairing code, as the sender typed it, for the sender; true if it made them the owner. */
   pair(code: string, userId: string): Promise<boolean>;
   /** Telegram refused the token while polling: the bot has stopped. */
   onRefused?(problem: string): void;
@@ -104,7 +104,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     const text = message.text?.trim() ?? "";
     const pairing = PAIR.exec(text);
     if (pairing !== null) {
-      const code = (pairing[1] ?? "").replace(/[\s-]/g, "").toUpperCase().slice(0, 64);
+      const code = (pairing[1] ?? "").trim().slice(0, 64);
       if (code !== "" && (await options.pair(code, sender))) {
         await send(message.chat.id, TELEGRAM_WORDS.paired);
         return;

@@ -1,8 +1,6 @@
-import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import {
   errorText,
   isTelegramUserId,
-  TELEGRAM_PAIRING_MINUTES,
   type ConnectionChangeReason,
   type ConnectionSecrets,
   type ConnectionState,
@@ -11,6 +9,7 @@ import {
 } from "@software-factory/foreman";
 import { checkTelegramToken, startTelegramBot, withoutTokens, type TelegramBotApi, type TelegramBotHandle } from "@software-factory/telegram";
 import { recordConnection, serialQueue } from "./connection-changes";
+import { createOneTimeCode, PAIRING_CODE } from "./one-time-code";
 
 export interface TelegramConnectorOptions {
   readonly foreman: Foreman;
@@ -42,29 +41,6 @@ export type TelegramPairingAnswer =
 export const TELEGRAM_SET_IN_ENV =
   "The env file sets Telegram's bot token (TELEGRAM_BOT_TOKEN), which wins over this page. Change it there and restart the factory, or remove it to manage Telegram here.";
 
-/** Wrong guesses a pairing code survives. */
-const PAIRING_TRIES = 5;
-
-/** Letters and digits that can't be mistaken for each other (no 0/O, 1/I/L). */
-const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-
-/** A code to show: eight random characters (about 40 bits) as XXXX-XXXX. */
-function newCode(): string {
-  const characters = Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]);
-  return `${characters.slice(0, 4).join("")}-${characters.slice(4).join("")}`;
-}
-
-/** The code as the bot passes it on: no dash, upper case. */
-function normalized(code: string): string {
-  return code.replace(/[\s-]/g, "").toUpperCase();
-}
-
-/** Compares two codes in constant time, whatever their lengths. */
-function sameCode(a: string, b: string): boolean {
-  const digest = (value: string) => createHash("sha256").update(value).digest();
-  return timingSafeEqual(digest(a), digest(b));
-}
-
 /**
  * Connects and disconnects the Telegram bot while the server runs (README
  * "Telegram"): checks the token with `getMe`, stores it as a connection
@@ -80,7 +56,8 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
   let running: TelegramBotHandle | undefined;
   let bot: string | undefined;
   let owner: string | undefined;
-  let pairing: { code: string; expiresAt: number; triesLeft: number } | undefined;
+  // One-time-code.ts: kept only as a keyed hash, once, for 10 minutes, void after 5 wrong tries.
+  const pairing = createOneTimeCode({ format: PAIRING_CODE, now: () => options.now().getTime() });
   /** Bumped on every connect and disconnect, so a pairing that finishes after one doesn't land on the wrong bot. */
   let generation = 0;
 
@@ -111,7 +88,7 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
   async function stop(): Promise<void> {
     const handle = running;
     running = undefined;
-    pairing = undefined;
+    pairing.cancel();
     generation += 1;
     try {
       await handle?.stop();
@@ -122,19 +99,7 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
 
   /** Tries a pairing code for a Telegram user; true if it made them the owner. Wrong, expired and used codes are refused alike. */
   async function redeem(code: string, userId: string): Promise<boolean> {
-    const open = pairing;
-    if (open === undefined || !isTelegramUserId(userId)) return false;
-    if (options.now().getTime() > open.expiresAt) {
-      pairing = undefined;
-      return false;
-    }
-    if (!sameCode(normalized(code), open.code)) {
-      open.triesLeft -= 1;
-      if (open.triesLeft <= 0 && pairing === open) pairing = undefined;
-      return false;
-    }
-    // Works once.
-    pairing = undefined;
+    if (!isTelegramUserId(userId) || !pairing.redeem(code)) return false;
     const pairedOn = generation;
     try {
       await secrets.write("telegram-owner-user-id", userId);
@@ -249,12 +214,11 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
     },
 
     /** A new one-time pairing code, replacing any earlier one: it works once, for 10 minutes. */
-    async startPairing(): Promise<TelegramPairingAnswer> {
-      if (running === undefined) return { ok: false, status: 409, error: "Connect Telegram first." };
-      const code = newCode();
-      const expiresAt = options.now().getTime() + TELEGRAM_PAIRING_MINUTES * 60_000;
-      pairing = { code: normalized(code), expiresAt, triesLeft: PAIRING_TRIES };
-      return { ok: true, code, expiresAt: new Date(expiresAt).toISOString() };
+    startPairing(): Promise<TelegramPairingAnswer> {
+      return inTurn(async () => {
+        if (running === undefined) return { ok: false, status: 409, error: "Connect Telegram first." };
+        return { ok: true, ...pairing.start() };
+      });
     },
 
     /** The paired owner's Telegram user id, if any. */

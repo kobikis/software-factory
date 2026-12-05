@@ -1,8 +1,8 @@
 import { errorText, isSlackUserId, type ConnectionChangeReason, type ConnectionSecrets, type Foreman } from "@software-factory/foreman";
 import type { OwnershipClaim } from "@software-factory/slack";
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { recordConnection, serialQueue, type Env } from "./connection-changes";
 import { ENV_OWNER_PROBLEM, SLACK_OWNER_SECRET, SLACK_OWNER_VARIABLE, withSlackOwner, type SlackOwnerDetails } from "./connections";
+import { createOneTimeCode, SIX_DIGITS } from "./one-time-code";
 
 export interface SlackOwnerOptions {
   readonly foreman: Foreman;
@@ -31,37 +31,10 @@ export type ClaimStart =
   | { readonly ok: true; readonly code: string; readonly expiresAt: string }
   | { readonly ok: false; readonly status: 409; readonly error: string; readonly confirm?: true };
 
-/** How long a claim's code works. */
-export const CLAIM_MINUTES = 10;
-
-/** Wrong codes, from anyone, that cancel a claim. */
-export const MAX_WRONG_CLAIMS = 5;
-
 const NOT_A_MEMBER_ID =
   "That isn't a Slack member ID. In Slack, open your profile, choose ⋯ More, then Copy member ID: it looks like U0123ABCD.";
 
 const SET_IN_ENV = `The env file sets Slack's owner (${SLACK_OWNER_VARIABLE}), which wins over this page. Change it there and restart the factory, or remove it to set the owner here.`;
-
-/** Six random digits, from the system's secure random source. */
-function randomCode(): string {
-  return String(randomInt(0, 1_000_000)).padStart(6, "0");
-}
-
-/**
- * The claim in progress: the code only as a keyed hash (the key, like the
- * hash, lives in this process's memory only), when it expires, and how many
- * wrong codes it has had.
- */
-interface Claim {
-  readonly key: Buffer;
-  readonly hash: Buffer;
-  readonly expiresAt: number;
-  wrong: number;
-}
-
-function codeHash(key: Buffer, code: string): Buffer {
-  return createHmac("sha256", key).update(code).digest();
-}
 
 /**
  * Slack's owner from the Slack card (README "Slack"): the one person the
@@ -73,17 +46,15 @@ function codeHash(key: Buffer, code: string): Buffer {
  * env file's `SLACK_OWNER_USER_ID` wins; Slack's tokens coming from the env
  * file don't stop the card. One change at a time.
  *
- * The code is never kept, logged or recorded: only its hash, in memory. It
- * works once, for CLAIM_MINUTES; a new claim cancels it, and so do
- * MAX_WRONG_CLAIMS wrong codes, the code said anywhere but a DM, and typing
- * or clearing the owner.
+ * The code is a one-time code (one-time-code.ts: six digits, kept only as a
+ * keyed hash, once, for 10 minutes, void after 5 wrong tries); a new claim
+ * cancels it, and so do the code said anywhere but a DM, and typing or
+ * clearing the owner.
  */
 export function createSlackOwner(options: SlackOwnerOptions) {
   const { foreman, secrets } = options;
-  const now = options.now ?? Date.now;
-  const newCode = options.newCode ?? randomCode;
   const inTurn = serialQueue();
-  let claim: Claim | undefined;
+  const claim = createOneTimeCode({ format: SIX_DIGITS, ...(options.now && { now: options.now }), ...(options.newCode && { newCode: options.newCode }) });
   /** The owner's Slack name, once Slack told it. */
   let named: { readonly owner: string; readonly name: string } | undefined;
 
@@ -154,7 +125,7 @@ export function createSlackOwner(options: SlackOwnerOptions) {
         } catch (error) {
           return { ok: false, status: 500, error: `Couldn't save Slack's owner: ${errorText(error)}` };
         }
-        claim = undefined;
+        claim.cancel();
         await use(owner, "owner-typed");
         return { ok: true };
       });
@@ -164,7 +135,7 @@ export function createSlackOwner(options: SlackOwnerOptions) {
       return inTurn(async () => {
         const refusal = envRefusal();
         if (refusal !== undefined) return refusal;
-        claim = undefined;
+        claim.cancel();
         // Slack refuses everyone from now on, even if the Keychain then fails to forget it.
         await use(undefined, "owner-cleared");
         try {
@@ -181,7 +152,7 @@ export function createSlackOwner(options: SlackOwnerOptions) {
       return inTurn(async () => {
         const refusal = envRefusal();
         if (refusal !== undefined) return refusal;
-        claim = undefined;
+        claim.cancel();
         const owner = currentOwner();
         if (owner !== undefined && !replace) {
           await lookUpName();
@@ -192,18 +163,14 @@ export function createSlackOwner(options: SlackOwnerOptions) {
             error: `Replace the current owner? ${ownerWords(owner)} owns this factory. Confirm to start a claim that replaces them.`,
           };
         }
-        const code = newCode();
-        const key = randomBytes(32);
-        const expiresAt = now() + CLAIM_MINUTES * 60_000;
-        claim = { key, hash: codeHash(key, code), expiresAt, wrong: 0 };
-        return { ok: true, code, expiresAt: new Date(expiresAt).toISOString() };
+        return { ok: true, ...claim.start() };
       });
     },
 
     /** Cancels the claim in progress, if any. */
     cancelClaim(): Promise<SlackOwnerAnswer> {
       return inTurn(async () => {
-        claim = undefined;
+        claim.cancel();
         return { ok: true };
       });
     },
@@ -215,23 +182,10 @@ export function createSlackOwner(options: SlackOwnerOptions) {
      */
     claim({ userId, code, direct }: OwnershipClaim): Promise<"claimed" | "refused"> {
       return inTurn(async () => {
-        const current = claim;
-        if (current === undefined || !isSlackUserId(userId) || setInEnv()) return "refused";
-        if (now() >= current.expiresAt) {
-          claim = undefined;
-          return "refused";
-        }
-        const matches = timingSafeEqual(codeHash(current.key, String(code).trim()), current.hash);
-        if (!direct) {
-          // Said where others read it: whoever saw it could claim with it.
-          if (matches) claim = undefined;
-          else current.wrong += 1;
-        } else if (!matches) {
-          current.wrong += 1;
-        }
-        if (current.wrong >= MAX_WRONG_CLAIMS) claim = undefined;
+        if (!claim.pending() || !isSlackUserId(userId) || setInEnv()) return "refused";
+        // Said where others read it, the right code is used up all the same: whoever saw it could claim with it.
+        const matches = claim.redeem(String(code));
         if (!direct || !matches) return "refused";
-        claim = undefined;
         try {
           await secrets.write(SLACK_OWNER_SECRET, userId);
         } catch (error) {
