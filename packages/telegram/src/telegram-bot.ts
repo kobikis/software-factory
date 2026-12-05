@@ -1,11 +1,14 @@
 import {
   INBOX_OUTCOME_WORDS,
   isTelegramDecidable,
+  scheduleWords,
   type AssistantActionItem,
   type Foreman,
   type ForemanEvent,
   type InboxItem,
   type OrderSuggestionItem,
+  type ScheduleChange,
+  type ScheduleItem,
 } from "@software-factory/foreman";
 import { TelegramBot, TelegramUnreachable, withoutTokens, type TelegramBotApi, type TelegramCallbackQuery, type TelegramMessage, type TelegramUpdate } from "./bot-api.ts";
 import { startTelegramPolling } from "./polling.ts";
@@ -17,6 +20,11 @@ import {
   renderDecidedProposal,
   renderNotice,
   renderProposal,
+  renderScheduleChanged,
+  renderScheduleChangeRefusal,
+  renderScheduledTaskStarted,
+  renderScheduleRefusal,
+  renderSchedules,
   renderTaskEnded,
   telegramGroupLabel,
   telegramSenderLabel,
@@ -58,7 +66,14 @@ export interface TelegramBotHandle {
   stop(): Promise<void>;
 }
 
-type ProposalItem = AssistantActionItem | OrderSuggestionItem;
+type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
+
+/** `schedules`, `schedule list` or `/schedules` lists them. */
+const SCHEDULE_LIST = /^\s*\/?(?:schedules|schedule\s+list|list\s+schedules)(?:@\w+)?\s*\??\s*$/i;
+/** `schedule pause 3` (or resume, delete) changes one, by its number. */
+const SCHEDULE_CHANGE = /^\s*schedule\s+(pause|resume|delete)\s+#?(\d+)\s*$/i;
+/** `/schedule …`, as Telegram sends a command, read as `schedule …`. */
+const SCHEDULE_COMMAND = /^\/schedule(?:@\w+)?\b/i;
 
 /** `/pair <code>`, or `/pair@bot_name <code>` as Telegram sends a command picked from the menu. */
 const PAIR = /^\/pair(?:@\w+)?(?:\s+(.*))?$/is;
@@ -153,12 +168,41 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       await send(message.chat.id, TELEGRAM_WORDS.textOnly, "the text-only reply");
       return;
     }
+    if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), message.chat.id)) return;
     if (COMMAND.test(text)) {
       await send(message.chat.id, TELEGRAM_WORDS.help, "the help reply");
       return;
     }
     const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram" });
     if (!result.ok) await send(message.chat.id, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
+  }
+
+  /**
+   * The owner's `schedules`, `schedule pause|resume|delete <n>`, or
+   * `schedule <when> <what>` (which waits for their approval, here and in
+   * the Inbox). False when the text is none of them.
+   */
+  async function onScheduleCommand(text: string, chatId: number): Promise<boolean> {
+    if (SCHEDULE_LIST.test(text)) {
+      await send(chatId, renderSchedules(foreman.schedules(), foreman.assistantTasks()), "the list of schedules");
+      return true;
+    }
+    const change = SCHEDULE_CHANGE.exec(text);
+    if (change) {
+      const verb = change[1]!.toLowerCase() as ScheduleChange;
+      const scheduleId = change[2]!;
+      const before = foreman.schedules().find((schedule) => schedule.number === Number(scheduleId));
+      const result = await foreman.execute({ type: "ChangeSchedule", scheduleId, change: verb, from: "telegram" });
+      const after = foreman.schedules().find((schedule) => schedule.number === Number(scheduleId)) ?? before;
+      const reply = result.ok && after ? renderScheduleChanged(verb, after) : renderScheduleChangeRefusal(scheduleId, result.ok ? "" : result.error);
+      await send(chatId, reply, "how a schedule changed");
+      return true;
+    }
+    const words = scheduleWords(text);
+    if (words === undefined) return false;
+    const result = await foreman.execute({ type: "ScheduleFromChat", words, from: "telegram" });
+    if (!result.ok) await send(chatId, renderScheduleRefusal(result.error), "why a schedule couldn't be made");
+    return true;
   }
 
   async function onPress(press: TelegramCallbackQuery): Promise<void> {
@@ -200,9 +244,14 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       case "AssistantTaskFailed": {
         // Only Tasks asked on Telegram are answered there; the UI's Assistant page shows them all.
         if (event.task.from !== "telegram") return;
+        const scheduled = event.task.scheduleId === undefined ? undefined : foreman.schedules().find((schedule) => schedule.id === event.task.scheduleId);
         await send(
           ownerId,
-          event.type === "AssistantTaskStarted" ? TELEGRAM_WORDS.working : renderTaskEnded(event.task),
+          event.type !== "AssistantTaskStarted"
+            ? renderTaskEnded(event.task)
+            : event.task.scheduleId === undefined
+              ? TELEGRAM_WORDS.working
+              : renderScheduledTaskStarted(event.task.text, scheduled, event.task.late === true),
           event.type === "AssistantTaskStarted" ? '"working on it"' : event.type === "AssistantTaskFinished" ? "the Assistant's answer" : "why the Assistant's Task failed",
         );
         return;

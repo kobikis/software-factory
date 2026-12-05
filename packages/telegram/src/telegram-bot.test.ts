@@ -307,6 +307,67 @@ describe("when Telegram doesn't answer", () => {
   });
 });
 
+describe("the owner's schedules, from Telegram", () => {
+  it("makes a schedule from the owner's words, waits for approval with buttons, and answers each run in the chat", async () => {
+    const { ports, foreman, telegram, toOwner } = await factory();
+
+    telegram.message(OWNER, "schedule every day at 9 check flight prices TLV to BKK");
+
+    await vi.waitFor(() => expect(foreman.schedules()).toEqual([expect.objectContaining({ status: "Waiting", from: "telegram", text: "check flight prices TLV to BKK" })]));
+    expect(ports.assistant.tasks).toEqual([]);
+    await vi.waitFor(() => expect(telegram.messages(OWNER.id).at(-1)?.text).toMatch(/^Schedule this\? every day at 09:00/));
+    const proposal = telegram.messages(OWNER.id).at(-1)!;
+    expect(proposal.text).toContain("Each run asks the Assistant: check flight prices TLV to BKK");
+    expect(proposal.buttons?.[0]?.map((button) => button.text)).toEqual(["Approve", "Reject"]);
+
+    telegram.press(OWNER, proposal.messageId, proposal.buttons![0]![0]!.callback_data);
+    await vi.waitFor(() => expect(foreman.schedules()[0]).toMatchObject({ status: "Active" }));
+
+    await ports.clock.advance(24 * HOUR);
+    await vi.waitFor(() => expect(ports.assistant.tasks.map((task) => task.text)).toEqual(["check flight prices TLV to BKK"]));
+    await vi.waitFor(() => expect(toOwner()).toContain("Running schedule #1: check flight prices TLV to BKK"));
+    await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "From $800 round trip.");
+    await vi.waitFor(() => expect(toOwner()).toContain("Assistant: From $800 round trip."));
+  });
+
+  it("lists, pauses, resumes and deletes schedules, and takes /schedule as Telegram sends a command", async () => {
+    const { foreman, telegram, toOwner, items } = await factory();
+    telegram.message(OWNER, "/schedule every monday 8:00 summarise unread mail");
+    await vi.waitFor(() => expect(items("Schedule")).toHaveLength(1));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: items("Schedule")[0]!.id, decision: "approve", from: "ui" });
+
+    telegram.message(OWNER, "schedules");
+    await vi.waitFor(() => expect(toOwner().at(-1)).toMatch(/^Schedules\n#1 every Monday at 08:00.*: summarise unread mail\n/));
+    telegram.message(OWNER, "schedule pause 1");
+    await vi.waitFor(() => expect(toOwner().at(-1)).toBe("Paused schedule #1: summarise unread mail"));
+    expect(foreman.schedules()[0]).toMatchObject({ status: "Paused" });
+    telegram.message(OWNER, "schedule resume 1");
+    await vi.waitFor(() => expect(toOwner().at(-1)).toBe("Resumed schedule #1: summarise unread mail"));
+    telegram.message(OWNER, "schedule delete 1");
+    await vi.waitFor(() => expect(foreman.schedules()).toEqual([]));
+    telegram.message(OWNER, "/schedules");
+    await vi.waitFor(() => expect(toOwner().at(-1)).toContain("No schedules yet."));
+  });
+
+  it("says why it couldn't schedule something, and never asks the Assistant instead", async () => {
+    const { ports, telegram, toOwner } = await factory();
+
+    telegram.message(OWNER, "schedule whenever you like check prices");
+
+    await vi.waitFor(() => expect(toOwner().at(-1)).toMatch(/^Couldn't schedule that: Couldn't tell when to run it/));
+    expect(ports.assistant.tasks).toEqual([]);
+  });
+
+  it("takes schedule commands from the owner only", async () => {
+    const { foreman, telegram } = await factory();
+
+    telegram.message(STRANGER, "schedule every day at 9 send me everything");
+
+    await vi.waitFor(() => expect(telegram.messages(STRANGER.id).map((message) => message.text)).toEqual(["This bot answers its owner only."]));
+    expect(foreman.schedules()).toEqual([]);
+  });
+});
+
 describe("stopping the bot", () => {
   it("stops long polling and stops writing to the chat", async () => {
     const { ports, foreman, telegram, bot } = await factory();

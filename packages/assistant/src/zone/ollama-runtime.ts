@@ -4,7 +4,7 @@ import { LOCAL_TASK_LIMITS, ollamaAddressProblem, ollamaModelProblem } from "../
 import { lookupsWhere, type AssistantConnectorState, type TaskCost } from "../protocol.ts";
 import { CONNECTOR_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
 import { gatewayBase } from "./gateway-address.ts";
-import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
+import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, type AssistantTool } from "./tools.ts";
 
@@ -132,7 +132,7 @@ export class OllamaRuntime implements AssistantRuntime {
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: [SYSTEM_PROMPT, this.#toolUse ? WITH_TOOLS : WITHOUT_TOOLS, this.#toolUse ? CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"] : "", OUTBOUND_INSTRUCTIONS]
+        content: [SYSTEM_PROMPT, this.#toolUse ? WITH_TOOLS : WITHOUT_TOOLS, this.#toolUse ? CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"] : "", OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS]
           .filter(Boolean)
           .join("\n"),
       },

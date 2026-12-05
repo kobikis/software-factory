@@ -61,6 +61,31 @@ describe("Telegram reaches the Assistant only (ADR-0005)", () => {
     expect(foreman.inbox()).toHaveLength(1);
   });
 
+  it("makes, approves and changes the owner's schedules from Telegram, whose runs answer there", async () => {
+    const { ports, foreman } = await factory();
+
+    const made = await foreman.execute({ type: "ScheduleFromChat", words: "every day at 9 check flight prices", from: "telegram" });
+
+    expect(made.ok).toBe(true);
+    const item = foreman.inbox().find((candidate) => candidate.kind === "Schedule")!;
+    expect(item).toMatchObject({ from: "telegram" });
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "telegram" })).toMatchObject({ ok: true });
+    const scheduleId = foreman.schedules()[0]!.id;
+    expect(await foreman.execute({ type: "ChangeSchedule", scheduleId, change: "pause", from: "telegram" })).toMatchObject({ ok: true });
+    expect(await foreman.execute({ type: "ChangeSchedule", scheduleId, change: "resume", from: "telegram" })).toMatchObject({ ok: true });
+
+    await ports.clock.advance(24 * 3_600_000);
+    expect(foreman.assistantTasks()).toEqual([expect.objectContaining({ text: "check flight prices", from: "telegram", scheduleId })]);
+  });
+
+  it("still refuses the Schedules form from Telegram: it is the UI's", async () => {
+    const { foreman } = await factory();
+
+    const created = await foreman.execute({ type: "CreateSchedule", text: "Anything urgent?", rule: { kind: "daily", time: "08:00" }, from: "telegram" });
+
+    expect(created).toEqual({ ok: false, error: "Telegram reaches the Assistant only. Decide the factory's Orders and Gates in the UI or Slack." });
+  });
+
   it("tells the owner about strangers on Telegram", async () => {
     const { foreman } = await factory();
 

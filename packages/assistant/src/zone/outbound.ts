@@ -14,6 +14,20 @@ export const OUTBOUND_INSTRUCTIONS = [
 ].join("\n");
 
 /**
+ * What the model is told about doing something later or again (README
+ * "Scheduled Assistant Tasks"): it can't set a schedule, by design (an email
+ * must never be able to make one), but the owner can, so it says how.
+ */
+export const SCHEDULING_INSTRUCTIONS = [
+  "You can't run on a timer, check back later or make a schedule yourself, but the owner can schedule a Task:",
+  "once, every day, every weekday, on chosen days of the week, or monthly (never more often than daily).",
+  "Each run is a new Task for you, and its answer reaches the owner where they made the schedule (the Assistant page, Slack or Telegram).",
+  "When the owner asks for something later or regularly (a reminder, a price to watch, a weekly summary), do any useful part now,",
+  "then give them the exact line to send, for example `schedule every day at 9 check the price of …`, `schedule every monday 8:00 summarise …`",
+  "or `schedule tomorrow at 9 remind me …`. They can also use the Schedules form on the Assistant page. If they asked for more often than daily, say daily is the most often.",
+].join("\n");
+
+/**
  * Carries out an action the owner approved, through one of the Assistant's
  * own connectors. Returns what it did, for the owner; throws with why it
  * couldn't.
