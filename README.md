@@ -147,7 +147,7 @@ Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 
 ### The Assistant
 
-Ask it things on the Assistant page, in Slack, or in Telegram. It can search the web and, once connected (**Settings → Connections → Google for the Assistant**), read your Gmail, Calendar and Drive. It **only reads**: if it wants to send something or start an Order, that waits in your Inbox.
+Ask it things on the Assistant page, in Slack, or in Telegram. It can search the web and, once connected (**Settings → Connections → Google for the Assistant**), read your Gmail, Calendar and Drive. Connect **GitHub for the Assistant** there too, with a fine-grained token you make for it, and it searches your issues and pull requests. It **only reads**: if it wants to send something or start an Order, that waits in your Inbox.
 
 - **Digest:** every weekday at 08:00 it sends a summary of your day; every 30 minutes it checks for anything urgent.
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
