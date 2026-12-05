@@ -114,6 +114,10 @@ _Avoid_: Order, chore, errand
 An Assistant Task the owner set to run once or on a repeating rule. Each run is an ordinary Assistant Task. Only the owner makes one; one asked for in chat waits for approval in the Inbox.
 _Avoid_: Cron job, reminder, routine
 
+**Assistant memory**:
+What the Assistant remembers of its past Tasks and digests, in its own trust zone, and recalls in later Tasks. The owner can review it, forget entries and pause it; the factory keeps none of it. Not the Brain.
+_Avoid_: Brain, history, context
+
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. Runs are billed to the Claude subscription, so Cost is a measure, not a charge.
 _Avoid_: Spend, bill, price
