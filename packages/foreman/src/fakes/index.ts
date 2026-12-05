@@ -341,6 +341,11 @@ export class InMemoryRepo implements Repo {
     return this.fileAt(targetRepo, branch, path);
   }
 
+  async changedFiles(targetRepo: string, commits: readonly string[]): Promise<readonly string[]> {
+    const { commits: known } = this.#repo(targetRepo);
+    return [...new Set(commits.flatMap((sha) => Object.keys(known.get(sha)?.changes ?? {})))];
+  }
+
   /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
   fileAt(targetRepo: string, branch: string, path: string): string | undefined {
     const repo = this.#repo(targetRepo);

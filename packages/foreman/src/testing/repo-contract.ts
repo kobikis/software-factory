@@ -206,5 +206,17 @@ export function repoContract(
       expect(await repo.readFile(targetRepo, "factory/order-1/devops-1", "missing.md")).toBeUndefined();
       expect(await repo.readFile(targetRepo, "factory/no-such-branch", "docs/recipe.md")).toBeUndefined();
     });
+
+    it("names the files the given commits changed, each once, and nothing for no commits", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      await commit(integration, "Someone else's work", { "src/other.ts": "other\n" }, integration);
+      const first = await commit("factory/order-1/ticket-1", "Toggle", { "src/toggle.ts": "1\n", "src/toggle.test.ts": "t\n" }, integration);
+      const second = await commit("factory/order-1/ticket-1", "Fix toggle", { "src/toggle.ts": "2\n" }, integration);
+
+      expect([...(await repo.changedFiles(targetRepo, [first, second]))].sort()).toEqual(["src/toggle.test.ts", "src/toggle.ts"]);
+      expect(await repo.changedFiles(targetRepo, [second])).toEqual(["src/toggle.ts"]);
+      expect(await repo.changedFiles(targetRepo, [])).toEqual([]);
+    });
   });
 }
