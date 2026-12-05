@@ -19,6 +19,8 @@ import {
   renderCapSet,
   renderSettings,
   ASSISTANT_WORKING,
+  renderAssistantMemory,
+  renderAssistantMemoryRefusal,
   renderAssistantNotice,
   renderAssistantRefusal,
   renderAssistantTaskEnded,
@@ -172,6 +174,10 @@ const SETTINGS = /^\s*settings\??\s*$/i;
 const ASK = /^\s*ask\b\s*/i;
 /** `schedules` or `schedule list` lists them. */
 const SCHEDULE_LIST = /^\s*(?:schedules|schedule\s+list|list\s+schedules)\s*\??\s*$/i;
+/** `assistant memory` lists the newest things the Assistant remembers. */
+const ASSISTANT_MEMORY = /^\s*(?:ask\s+)?assistant\s+memory\s*\??\s*$/i;
+/** How many memories `assistant memory` lists. */
+const SLACK_MEMORY_ENTRIES = 10;
 /** `schedule pause 3` (or resume, delete) changes one, by its number. */
 const SCHEDULE_CHANGE = /^\s*schedule\s+(pause|resume|delete)\s+#?(\d+)\s*$/i;
 
@@ -393,6 +399,24 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     if (!result.ok) await slack.postMessage({ ...thread, text: renderAssistantRefusal(result.error) });
   }
 
+  /**
+   * `assistant memory`: the newest things the Assistant remembers, for the
+   * owner only, read from the Assistant now and kept nowhere. False when the
+   * text is something else.
+   */
+  async function onMemoryCommand(text: string, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
+    if (!ASSISTANT_MEMORY.test(text)) return false;
+    if (!(await fromOwner(userId, "assistant", where))) return true;
+    let reply: string;
+    try {
+      reply = renderAssistantMemory(await foreman.assistantMemory({ limit: SLACK_MEMORY_ENTRIES }), foreman.assistantTasks(), uiUrl);
+    } catch (error) {
+      reply = renderAssistantMemoryRefusal(error instanceof Error ? error.message : String(error));
+    }
+    await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text: reply });
+    return true;
+  }
+
   function orderInThread(channel: string, threadTs: string | undefined): OrderView | undefined {
     if (threadTs === undefined) return undefined;
     return foreman
@@ -458,6 +482,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         if (await mayRead(event.user, where)) await slack.postMessage({ ...where, text: renderStatus(foreman.status()) });
         return;
       }
+      if (await onMemoryCommand(text, where, event.user)) return;
       if (await onScheduleCommand(text.replace(ASK, ""), where, event.user)) return;
       if (ASK.test(text)) {
         if (await fromOwner(event.user, "assistant", where)) await ask(text.replace(ASK, "").trim(), where);
@@ -507,7 +532,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       if (event.subtype !== undefined || event.bot_id !== undefined || event.text === undefined) return;
       if (botUserId !== undefined && event.text.includes(`<@${botUserId}>`)) return;
       const direct = event.channel_type === "im";
-      // In a DM the owner schedules without mentioning the factory.
+      // In a DM the owner reviews memory and schedules without mentioning the factory.
+      if (direct && (await onMemoryCommand(unescapeMrkdwn(event.text), { channel: event.channel }, event.user))) return;
       if (direct && (await onScheduleCommand(unescapeMrkdwn(event.text), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
       }

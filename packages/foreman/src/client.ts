@@ -71,6 +71,8 @@ export {
   slackNewAppUrl,
 } from "./slack-app.ts";
 export { assistantConnectorsSummary } from "./assistant-connectors.ts";
+export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
+export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";

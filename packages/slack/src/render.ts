@@ -1,4 +1,9 @@
 import {
+  type AssistantMemoryPage,
+  MEMORY_EXTERNAL_LABEL,
+  memoryEntrySource,
+  memoryEntryTitle,
+  memoryPageSummary,
   type AssistantNotice,
   type AssistantApprovalView,
   type AssistantTaskView,
@@ -115,6 +120,32 @@ export function renderNoOwner(uiUrl?: string): string {
 
 export function renderAssistantRefusal(error: string): string {
   return `Couldn't ask the Assistant: ${escapeMrkdwn(error)}\nMention me with \`ask\` and what you want to know.`;
+}
+
+/** How much of each memory `assistant memory` shows. */
+const MEMORY_PREVIEW_CHARS = 200;
+
+/**
+ * `assistant memory`: the newest things the Assistant remembers, each with
+ * the Task it came from and the "from external content" mark, and where to
+ * forget them.
+ */
+export function renderAssistantMemory(page: AssistantMemoryPage, tasks: readonly AssistantTaskView[], uiUrl?: string): string {
+  const where = uiUrl === undefined ? "the Assistant page's Memory tab" : `<${uiUrl.replace(/\/$/, "")}/assistant?tab=memory|the Assistant page's Memory tab>`;
+  const lines = page.entries.flatMap((entry) => {
+    const content = entry.content.replace(/\s+/g, " ").trim();
+    const preview = content.length > MEMORY_PREVIEW_CHARS ? `${content.slice(0, MEMORY_PREVIEW_CHARS - 1)}…` : content;
+    return [
+      `• *${entry.at.slice(0, 10)}* _${escapeMrkdwn(memoryEntryTitle(entry))}_${entry.external ? ` · ${MEMORY_EXTERNAL_LABEL}` : ""}`,
+      `      ${entry.failed ? "Failed: " : ""}${escapeMrkdwn(preview)}`,
+      `      ${escapeMrkdwn(memoryEntrySource(entry, tasks))}`,
+    ];
+  });
+  return ["*What the Assistant remembers*", memoryPageSummary(page), ...lines, `_Forget on ${where}._`].join("\n");
+}
+
+export function renderAssistantMemoryRefusal(error: string): string {
+  return `Couldn't read the Assistant's memory: ${escapeMrkdwn(error)}`;
 }
 
 /** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */

@@ -6,6 +6,7 @@ export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
 export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./assistant-approvals.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
+export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export type * from "./schedules.ts";
 export {
   checkScheduleRule,
