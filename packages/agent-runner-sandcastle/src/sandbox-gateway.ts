@@ -38,6 +38,9 @@ export interface GatewayCredentials {
   readonly github?: string;
 }
 
+/** The Claude credential one turn's key carries: the one its Run started with (an API key, else a subscription token). */
+export type TurnClaudeCredential = Pick<GatewayCredentials, "anthropicApiKey" | "claudeOAuthToken">;
+
 /** Which of the factory's credentials a route adds. */
 type Credential = "anthropic" | "github";
 
@@ -176,6 +179,13 @@ export interface SandboxGatewayOptions {
    * can reach the gateway, get the factory's credentials added.
    */
   readonly key: string;
+  /**
+   * Keys of one turn each (a live map the sandbox network keeps), with the
+   * Claude credential that turn's Run started with. A request carrying one
+   * gets that credential on Anthropic's route, and `credentials.github` on
+   * GitHub's; once the turn is over its key is gone and refused.
+   */
+  readonly turnKeys?: ReadonlyMap<string, TurnClaudeCredential>;
   /** The factory's own Brain MCP server (`http://127.0.0.1:<port>/api/mcp`), reached at `<gateway>/brain-mcp`. */
   readonly brainMcpUrl?: string;
   /** Default: one console line per refusal. */
@@ -257,14 +267,28 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
   });
 
   /**
-   * Whether the request carries the gateway key: as a bearer token, or, on
-   * Anthropic's route, as `x-api-key` (how Claude Code sends ANTHROPIC_API_KEY).
+   * The gateway key or turn key the request carries, if any: as a bearer
+   * token, or, on Anthropic's route, as `x-api-key` (how Claude Code sends
+   * ANTHROPIC_API_KEY). Every key is compared in constant time.
    */
-  function carriesKey(req: IncomingMessage, credential: Credential): boolean {
+  function carriedKey(req: IncomingMessage, credential: Credential): string | undefined {
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-    if (bearer !== undefined && sameSecret(bearer, options.key)) return true;
     const apiKey = req.headers["x-api-key"];
-    return credential === "anthropic" && typeof apiKey === "string" && sameSecret(apiKey, options.key);
+    const given = [bearer, credential === "anthropic" && typeof apiKey === "string" ? apiKey : undefined].filter((value) => value !== undefined);
+    const keys = [options.key, ...(options.turnKeys?.keys() ?? [])];
+    return keys.find((key) => given.some((value) => sameSecret(value, key)));
+  }
+
+  /** The credentials a request carrying `key` gets: a turn's own Claude credential, with the factory's GitHub token. */
+  function credentialsFor(key: string): GatewayCredentials {
+    const turn = key === options.key ? undefined : options.turnKeys?.get(key);
+    if (turn === undefined) return options.credentials;
+    return { ...turn, ...(options.credentials.github !== undefined && { github: options.credentials.github }) };
+  }
+
+  /** Whether a header's value holds a key sandboxes are given: never forwarded. */
+  function holdsAKey(value: string): boolean {
+    return value.includes(options.key) || [...(options.turnKeys?.keys() ?? [])].some((key) => value.includes(key));
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -287,9 +311,9 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     if (!allows(options.allow, route.host)) return refuse(res, 403, route.host, "not on the egress allowlist");
     let added: OutgoingHttpHeaders = {};
     if (route.credential !== undefined) {
-      const keyed = carriesKey(req, route.credential);
-      if (!keyed && route.anonymousWithoutKey !== true) return refuse(res, 401, route.host, "the request doesn't carry the gateway key");
-      if (keyed) added = credentialHeader(route, options.credentials);
+      const key = carriedKey(req, route.credential);
+      if (key === undefined && route.anonymousWithoutKey !== true) return refuse(res, 401, route.host, "the request doesn't carry the gateway key");
+      if (key !== undefined) added = credentialHeader(route, credentialsFor(key));
       if (Object.keys(added).length === 0 && route.credential === "anthropic") return refuse(res, 503, route.host, "the factory has no Claude credential to add");
     }
     let body: Buffer | undefined;
@@ -322,7 +346,7 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
       for (const [header, value] of Object.entries(req.headers)) {
         if (value === undefined || HOP_BY_HOP.has(header)) continue;
         if (CREDENTIAL_HEADERS.has(header) && !(how.keepAuthorization === true && header === "authorization")) continue;
-        if ([value].flat().some((part) => part.includes(options.key))) continue;
+        if ([value].flat().some(holdsAKey)) continue;
         headers[header] = value;
       }
       // A routed host's own name, even when tests stand in a fake upstream.

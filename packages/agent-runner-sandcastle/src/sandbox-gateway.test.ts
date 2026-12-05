@@ -541,3 +541,54 @@ describe("the factory's Brain MCP server through the gateway", () => {
     expect(upstreams.received.map((r) => [r.method, r.url, r.headers.authorization, r.headers["x-key"]])).toEqual([["POST", "/api/mcp", `Bearer ${BRAIN_TOKEN}`, undefined]]);
   });
 });
+
+describe("the sandbox gateway with a key per turn (a Run keeps the Claude credential it started with)", () => {
+  const TURN_KEY = "sf-gateway-turn-PLANTED-TURN-KEY";
+  /** Built at runtime so no key-shaped literal sits in the source: the key a newer Run started with. */
+  const NEWER_KEY = ["sk-ant-api03-", "PLANTED-NEWER-API-KEY"].join("");
+
+  it("adds the turn's own Claude credential, and the factory's GitHub token, to requests carrying the turn's key", async () => {
+    const upstreams = await fakeUpstreams(["api.anthropic.com", "api.github.com"]);
+    const turnKeys = new Map([[TURN_KEY, { anthropicApiKey: NEWER_KEY }]]);
+    const { gateway: started } = await gateway({ upstream: upstreams.upstream, credentials: { anthropicApiKey: API_KEY, github: GITHUB_TOKEN }, turnKeys });
+
+    await send(started.port, "POST", "/anthropic/v1/messages", { "x-api-key": TURN_KEY, "x-turn": TURN_KEY }, "{}");
+    await send(started.port, "POST", "/anthropic/v1/messages", { "x-api-key": KEY }, "{}");
+    await send(started.port, "GET", "/github-api/repos/o/r", { authorization: `Bearer ${TURN_KEY}` });
+
+    expect(upstreams.received.map((r) => [r.host, r.headers["x-api-key"], r.headers.authorization])).toEqual([
+      ["api.anthropic.com", NEWER_KEY, undefined],
+      ["api.anthropic.com", API_KEY, undefined],
+      ["api.github.com", undefined, `Bearer ${GITHUB_TOKEN}`],
+    ]);
+    // A header that held the turn's key never reaches the host.
+    expect(JSON.stringify(upstreams.received)).not.toContain(TURN_KEY);
+  });
+
+  it("sends a turn's subscription token as a bearer token, and refuses a turn without a Claude credential", async () => {
+    const upstreams = await fakeUpstreams(["api.anthropic.com"]);
+    const turnKeys = new Map<string, { anthropicApiKey?: string; claudeOAuthToken?: string }>([
+      [TURN_KEY, { claudeOAuthToken: CLAUDE_TOKEN }],
+      ["sf-gateway-turn-EMPTY", {}],
+    ]);
+    const { gateway: started } = await gateway({ upstream: upstreams.upstream, credentials: { github: GITHUB_TOKEN }, turnKeys });
+
+    await send(started.port, "POST", "/anthropic/v1/messages", { authorization: `Bearer ${TURN_KEY}` }, "{}");
+    const none = await send(started.port, "POST", "/anthropic/v1/messages", { "x-api-key": "sf-gateway-turn-EMPTY" }, "{}");
+
+    expect(upstreams.received.map((r) => r.headers.authorization)).toEqual([`Bearer ${CLAUDE_TOKEN}`]);
+    expect(none.status).toBe(503);
+  });
+
+  it("refuses a turn's key once the turn is over and its key released", async () => {
+    const upstreams = await fakeUpstreams(["api.anthropic.com"]);
+    const turnKeys = new Map([[TURN_KEY, { anthropicApiKey: NEWER_KEY }]]);
+    const { gateway: started } = await gateway({ upstream: upstreams.upstream, turnKeys });
+
+    turnKeys.delete(TURN_KEY);
+    const reply = await send(started.port, "POST", "/anthropic/v1/messages", { "x-api-key": TURN_KEY }, "{}");
+
+    expect(reply.status).toBe(401);
+    expect(upstreams.received).toEqual([]);
+  });
+});

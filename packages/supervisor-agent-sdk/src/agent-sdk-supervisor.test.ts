@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { SUPERVISOR_INSTRUCTIONS } from "@software-factory/foreman";
 import { describe, expect, it } from "vitest";
-import { AgentSdkSupervisor, agentSdkSupervisorFromEnv } from "./index.ts";
+import { AgentSdkSupervisor, agentSdkSupervisorFromEnv, type SupervisorClaudeCredential } from "./index.ts";
 
 /** Built at runtime so no key-shaped literal sits in the source. */
 const API_KEY = ["sk-ant-api03-", "PLANTED-SUPERVISOR-KEY"].join("");
@@ -79,10 +79,46 @@ describe("the Agent SDK Supervisor", () => {
     await expect(model.assess(REQUEST)).rejects.toThrow(/without an answer/);
   });
 
-  it("refuses to start without a Claude credential, naming both", () => {
-    const start = () => agentSdkSupervisorFromEnv({ ANTHROPIC_API_KEY: " ", CLAUDE_CODE_OAUTH_TOKEN: "" }, "/tmp/factory");
-    expect(start).toThrow(/ANTHROPIC_API_KEY/);
-    expect(start).toThrow(/CLAUDE_CODE_OAUTH_TOKEN/);
+  it("starts without a Claude credential, and refuses each assessment in plain words, naming the card and the env variable", async () => {
+    const calls: unknown[] = [];
+    const model = agentSdkSupervisorFromEnv({ ANTHROPIC_API_KEY: " ", CLAUDE_CODE_OAUTH_TOKEN: "" }, mkdtempSync(join(tmpdir(), "sf-supervisor-")), undefined, (params) => {
+      calls.push(params);
+      return (async function* () {})();
+    });
+
+    await expect(model.assess(REQUEST)).rejects.toThrow(
+      "The Supervisor has no Claude credential, so it can't assess Runs: paste an Anthropic API key on Settings → Connections → Claude for the factory, or set ANTHROPIC_API_KEY in the env file. It uses it from the next assessment, without a restart.",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("asks for the credential at each assessment, for the Run it assesses: a key saved after it started is used without a new Supervisor", async () => {
+    let saved: SupervisorClaudeCredential | undefined;
+    const asked: string[] = [];
+    const envs: Record<string, string | undefined>[] = [];
+    const model = agentSdkSupervisorFromEnv(
+      { PATH: "/usr/bin" },
+      mkdtempSync(join(tmpdir(), "sf-supervisor-")),
+      (runId) => {
+        asked.push(runId);
+        return saved;
+      },
+      (params) => {
+        envs.push(params.options.env ?? {});
+        return (async function* () {
+          yield result({ result: "{}" });
+        })();
+      },
+    );
+
+    await expect(model.assess(REQUEST)).rejects.toThrow(/Claude for the factory/);
+    saved = { kind: "api-key", value: API_KEY };
+    await model.assess(REQUEST);
+
+    expect(asked).toEqual(["run-4", "run-4"]);
+    expect(envs).toHaveLength(1);
+    expect(envs[0]!.ANTHROPIC_API_KEY).toBe(API_KEY);
+    expect(envs[0]).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
   });
 
   it("runs on ANTHROPIC_API_KEY, preferred over CLAUDE_CODE_OAUTH_TOKEN, and passes only that one to the model's process", () => {

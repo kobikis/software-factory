@@ -1,4 +1,4 @@
-export { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
+export { NO_CLAUDE_CREDENTIAL, SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
 export type { SandcastleAgentRunnerOptions } from "./sandcastle-agent-runner.ts";
 export type * from "./sandbox.ts";
 export { SANDBOX_EVIDENCE_DIR, sandcastleSandbox } from "./sandcastle-sandbox.ts";

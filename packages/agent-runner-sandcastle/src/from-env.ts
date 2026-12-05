@@ -10,6 +10,7 @@ import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry } from "./sandbox-gateway.ts";
 import { hostAgentUser, sandboxLimitsFromEnv, type AgentUser } from "./sandbox-hardening.ts";
 import { lockedSandboxNetwork, type LockedSandboxNetwork } from "./sandbox-network.ts";
 import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
+import type { ClaudeCredential } from "./sandbox.ts";
 
 const TARGET_REPO = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
 
@@ -72,11 +73,7 @@ export interface SandcastleConfig {
 
 const MODEL_VAR = /^FACTORY_MODEL_([A-Z0-9_]+)$/;
 
-/** The credential the factory's agents (and the Supervisor) reach Claude with, by its env-file name. */
-export interface ClaudeCredential {
-  readonly name: "ANTHROPIC_API_KEY" | "CLAUDE_CODE_OAUTH_TOKEN";
-  readonly value: string;
-}
+export type { ClaudeCredential } from "./sandbox.ts";
 
 /**
  * The factory's Claude credential from the env file: an Anthropic API key
@@ -90,9 +87,21 @@ export function claudeCredentialFromEnv(env: Readonly<Record<string, string | un
   return token ? { name: "CLAUDE_CODE_OAUTH_TOKEN", value: token } : undefined;
 }
 
-/** The line the factory logs once at start when its agents run on a subscription token, which keeps working. */
+/**
+ * The line the factory logs once at start, from the connection env (the env
+ * file's values with the Claude for the factory card's key filled in): when
+ * its agents run on a subscription token, which keeps working, and when they
+ * have no credential at all, which the factory starts without.
+ */
 export function claudeCredentialNotice(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  if (claudeCredentialFromEnv(env)?.name !== "CLAUDE_CODE_OAUTH_TOKEN") return undefined;
+  const credential = claudeCredentialFromEnv(env);
+  if (credential === undefined) {
+    return (
+      "Claude: the coding agents and the Supervisor have no Claude credential yet, so real Runs are refused. Paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
+      "or set ANTHROPIC_API_KEY in the env file; Runs started after that use it, without a restart."
+    );
+  }
+  if (credential.name !== "CLAUDE_CODE_OAUTH_TOKEN") return undefined;
   return (
     "Claude: the coding agents and the Supervisor are using CLAUDE_CODE_OAUTH_TOKEN, a Claude subscription token, which is for personal use only under Anthropic's terms. " +
     "An Anthropic API key (ANTHROPIC_API_KEY in the env file, made in the Claude Console) is the recommended method (README \"Quick start\")."
@@ -209,7 +218,10 @@ export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undef
  * The real agent runner, configured from the environment. Its Verifier Runs
  * keep evidence in `evidence`; it keeps Runs waiting on the owner in `store`;
  * its agents call the Brain's MCP server with `brainMcpToken`; Local repos'
- * clones come from `localRepoClones`.
+ * clones come from `localRepoClones`. Each Run reaches Claude with the credential `claudeCredential`
+ * gives when it starts (by default the env file's): the factory passes the
+ * connection env's, so a key saved on the Claude for the factory card reaches
+ * the Runs that start after, without a restart. It starts without any.
  */
 export function sandcastleAgentRunnerFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -217,6 +229,7 @@ export function sandcastleAgentRunnerFromEnv(
   store?: StateStore,
   brainMcpToken?: string,
   localRepoClones?: LocalRepoClones,
+  claudeCredential: () => ClaudeCredential | undefined = () => claudeCredentialFromEnv(env),
 ): SandcastleAgentRunner {
   const config = sandcastleConfigFromEnv(env);
   // Read only for the real runner, so a bad value stops it from starting but nothing else.
@@ -224,6 +237,7 @@ export function sandcastleAgentRunnerFromEnv(
   const { network, agentEnv, brainMcpUrl } = sandboxNetworkFromEnv(env);
   return new SandcastleAgentRunner({
     models: config.models,
+    claudeCredential,
     evidenceFolder: (runId) => evidence.folderFor(runId),
     ...(store !== undefined && { store }),
     sandbox: sandcastleSandbox({

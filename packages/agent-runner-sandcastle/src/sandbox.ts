@@ -73,6 +73,12 @@ export interface BranchWork {
   readonly diff?: string;
 }
 
+/** The credential the factory's agents (and the Supervisor) reach Claude with, by its env-file name. A secret. */
+export interface ClaudeCredential {
+  readonly name: "ANTHROPIC_API_KEY" | "CLAUDE_CODE_OAUTH_TOKEN";
+  readonly value: string;
+}
+
 export interface SandboxInvocation {
   /** The Target Repo, as `owner/name`, whose clone the sandbox works in. */
   readonly targetRepo: string;
@@ -90,6 +96,12 @@ export interface SandboxInvocation {
    * Passed at run time only; never written to the repo or baked into an image.
    */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * The factory's Claude credential the Run started with. Locked, only the
+   * sandbox gateway holds it, for this turn's placeholder; open, the agent
+   * process gets it like the Run's secrets.
+   */
+  readonly claude?: ClaudeCredential;
   /** Claude Code stops the turn once its estimate reaches this many dollars (`--max-budget-usd`). */
   readonly maxBudgetUsd?: number;
   /** The agent may read the clone but not edit it or commit, e.g. a Reviewer. */
