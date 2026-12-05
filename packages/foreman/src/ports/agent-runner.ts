@@ -192,7 +192,7 @@ export interface AgentQuestion {
 
 /**
  * The tokens a Run consumed and Claude Code's API-equivalent dollar estimate
- * for them. Runs bill to the subscription, so this is a measure, not a charge.
+ * for them. On a subscription token this is a measure, not a charge; on an API key it is what Anthropic bills.
  */
 export interface Cost {
   readonly inputTokens: number;
