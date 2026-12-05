@@ -2,7 +2,7 @@ import { createForeman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ONE_TIME_CODE_MINUTES as CLAIM_MINUTES, ONE_TIME_CODE_WRONG_TRIES as MAX_WRONG_CLAIMS } from "./one-time-code";
-import { createSlackOwner } from "./slack-owner";
+import { CLAIM_REFUSALS, createSlackOwner } from "./slack-owner";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -358,5 +358,90 @@ describe("the claim's code never leaks", () => {
     expect(events.length).toBeGreaterThan(0);
     expect(everywhere).toContain("U0NEW");
     expect(everywhere).not.toContain(PLANTED);
+  });
+});
+
+describe("a refused claim says why, on the card and in the factory's log", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function refusedWith(prepare: (s: Awaited<ReturnType<typeof setup>>) => Promise<void>, env: Env = {}) {
+    const warnings: string[] = [];
+    vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    });
+    const s = await setup(env);
+    await prepare(s);
+    const details = s.slackCard()?.details as Record<string, unknown> | undefined;
+    return { ...s, warnings, details };
+  }
+
+  it("no claim running", async () => {
+    const { details, warnings, reasons } = await refusedWith(async ({ owner }) => {
+      await owner.claim({ userId: "U0NEW", code: "482913", direct: true });
+    });
+    expect(details).toMatchObject({ claimRefusal: CLAIM_REFUSALS.noClaim, claimEnded: true, claimRefusedAt: "2026-12-04T10:00:00.000Z" });
+    expect(warnings).toEqual([`Slack claim refused: ${CLAIM_REFUSALS.noClaim}`]);
+    expect(reasons()).toContain("owner-claim-refused");
+  });
+
+  it("an expired code", async () => {
+    const { details } = await refusedWith(async ({ owner, advance }) => {
+      const code = await started(owner);
+      advance(CLAIM_MINUTES * 60_000 + 1);
+      await owner.claim({ userId: "U0NEW", code, direct: true });
+    });
+    expect(details).toMatchObject({ claimRefusal: CLAIM_REFUSALS.expired, claimEnded: true });
+  });
+
+  it("a wrong code, with the tries left, and the claim still running", async () => {
+    const { details, owner } = await refusedWith(async ({ owner }) => {
+      await started(owner);
+      await owner.claim({ userId: "U0NEW", code: "111111", direct: true });
+      await owner.claim({ userId: "U0NEW", code: "111112", direct: true });
+    });
+    expect(details).toMatchObject({ claimRefusal: CLAIM_REFUSALS.wrong(MAX_WRONG_CLAIMS - 2) });
+    expect(details?.claimEnded).toBeUndefined();
+    expect(CLAIM_REFUSALS.wrong(1)).toContain("1 try left");
+    expect(await owner.claim({ userId: "U0NEW", code: "482913", direct: true })).toBe("claimed");
+  });
+
+  it(`${MAX_WRONG_CLAIMS} wrong codes`, async () => {
+    const { details } = await refusedWith(async ({ owner }) => {
+      await started(owner);
+      for (let attempt = 0; attempt < MAX_WRONG_CLAIMS; attempt += 1) await owner.claim({ userId: "U0A", code: "123456", direct: true });
+    });
+    expect(details).toMatchObject({ claimRefusal: CLAIM_REFUSALS.voided, claimEnded: true });
+  });
+
+  it("the code posted outside a DM", async () => {
+    const { details } = await refusedWith(async ({ owner }) => {
+      const code = await started(owner);
+      await owner.claim({ userId: "U0NEW", code, direct: false });
+    });
+    expect(details).toMatchObject({ claimRefusal: CLAIM_REFUSALS.notDirect, claimEnded: true });
+  });
+
+  it("the env file setting the owner", async () => {
+    const { details } = await refusedWith(
+      async ({ owner }) => {
+        await owner.claim({ userId: "U0NEW", code: "482913", direct: true });
+      },
+      { SLACK_OWNER_USER_ID: "U0OWNER" },
+    );
+    expect(details).toMatchObject({ claimRefusal: CLAIM_REFUSALS.setInEnv });
+  });
+
+  it("goes away when a new claim starts, and when a claim works", async () => {
+    const { owner, slackCard } = await refusedWith(async ({ owner }) => {
+      await owner.claim({ userId: "U0NEW", code: "482913", direct: true });
+    });
+    const code = await started(owner);
+    expect((slackCard()?.details as Record<string, unknown>).claimRefusal).toBeUndefined();
+
+    await owner.claim({ userId: "U0NEW", code: "000000", direct: true });
+    expect((slackCard()?.details as Record<string, unknown>).claimRefusal).toBeDefined();
+    await owner.claim({ userId: "U0NEW", code, direct: true });
+    expect(slackCard()?.details).toMatchObject({ owner: "U0NEW" });
+    expect((slackCard()?.details as Record<string, unknown>).claimRefusal).toBeUndefined();
   });
 });

@@ -2,7 +2,7 @@ import { errorText, isSlackUserId, NOT_A_SLACK_MEMBER_ID, type ConnectionChangeR
 import type { OwnershipClaim } from "@software-factory/slack";
 import { recordConnection, serialQueue, type Env } from "./connection-changes";
 import { ENV_OWNER_PROBLEM, SLACK_OWNER_SECRET, SLACK_OWNER_VARIABLE, withSlackOwner, type SlackOwnerDetails } from "./connections";
-import { createOneTimeCode, SIX_DIGITS } from "./one-time-code";
+import { createOneTimeCode, ONE_TIME_CODE_WRONG_TRIES, SIX_DIGITS } from "./one-time-code";
 
 export interface SlackOwnerOptions {
   readonly foreman: Foreman;
@@ -31,6 +31,22 @@ export type ClaimStart =
   | { readonly ok: true; readonly code: string; readonly expiresAt: string }
   | { readonly ok: false; readonly status: 409; readonly error: string; readonly confirm?: true };
 
+/**
+ * Why a `claim <code>` was refused, as the factory's log and the Slack card
+ * say it. The sender is told the same thing whatever the reason, and none of
+ * these hold the code or who sent it.
+ */
+export const CLAIM_REFUSALS = {
+  noClaim: "A claim code reached the bot, but no claim was running. Start one here first: restarting the factory cancels a claim.",
+  expired: "The code reached the bot after it expired. Claim again for a new one.",
+  wrong: (triesLeft: number) => `Someone sent the bot a wrong code. ${triesLeft} ${triesLeft === 1 ? "try" : "tries"} left before the claim is cancelled.`,
+  voided: `The bot got ${ONE_TIME_CODE_WRONG_TRIES} wrong codes, so the claim is cancelled. Claim again for a new one.`,
+  notDirect: "The code was posted outside a direct message, so it no longer works: others may have seen it. Claim again and DM the new code to the bot.",
+  notMember: "The code came from someone Slack didn't name as a member. Claim again and DM the code from your own account.",
+  setInEnv: `The env file sets Slack's owner (${SLACK_OWNER_VARIABLE}), so claims are refused.`,
+  notSaved: "The code was right, but the owner couldn't be saved. See the factory's log, then claim again.",
+} as const;
+
 const SET_IN_ENV = `The env file sets Slack's owner (${SLACK_OWNER_VARIABLE}), which wins over this page. Change it there and restart the factory, or remove it to set the owner here.`;
 
 /**
@@ -54,6 +70,9 @@ export function createSlackOwner(options: SlackOwnerOptions) {
   const claim = createOneTimeCode({ format: SIX_DIGITS, ...(options.now && { now: options.now }), ...(options.newCode && { newCode: options.newCode }) });
   /** The owner's Slack name, once Slack told it. */
   let named: { readonly owner: string; readonly name: string } | undefined;
+  /** Why the last claim sent to the bot was refused, until a claim starts, works, or the owner changes here. */
+  let refused: { readonly reason: string; readonly at: string; readonly ended: boolean } | undefined;
+  const now = options.now ?? Date.now;
 
   function setInEnv(): boolean {
     return Boolean(options.env()[SLACK_OWNER_VARIABLE]?.trim());
@@ -70,11 +89,21 @@ export function createSlackOwner(options: SlackOwnerOptions) {
 
   /** The card's owner details, as the running Surface has them. */
   function details(): SlackOwnerDetails {
+    const lastRefusal: SlackOwnerDetails =
+      refused === undefined ? {} : { claimRefusal: refused.reason, claimRefusedAt: refused.at, ...(refused.ended && { claimEnded: true }) };
     const fromEnv = options.env()[SLACK_OWNER_VARIABLE]?.trim();
-    if (fromEnv && !isSlackUserId(fromEnv)) return { ownerProblem: ENV_OWNER_PROBLEM, ownerFromEnv: true };
+    if (fromEnv && !isSlackUserId(fromEnv)) return { ownerProblem: ENV_OWNER_PROBLEM, ownerFromEnv: true, ...lastRefusal };
     const owner = currentOwner();
-    if (owner === undefined) return {};
-    return { owner, ...(named?.owner === owner && { ownerName: named.name }), ...(setInEnv() && { ownerFromEnv: true }) };
+    if (owner === undefined) return lastRefusal;
+    return { owner, ...(named?.owner === owner && { ownerName: named.name }), ...(setInEnv() && { ownerFromEnv: true }), ...lastRefusal };
+  }
+
+  /** Says why a claim was refused: in the factory's log and on the card, never the code or who sent it. */
+  async function refuse(reason: string, ended: boolean): Promise<"refused"> {
+    console.warn(`Slack claim refused: ${reason}`);
+    refused = { reason, at: new Date(now()).toISOString(), ended };
+    await use(currentOwner(), "owner-claim-refused");
+    return "refused";
   }
 
   /** Asks Slack the owner's name; Slack being down or refusing leaves the card with the member ID. */
@@ -94,6 +123,7 @@ export function createSlackOwner(options: SlackOwnerOptions) {
 
   /** Gives the Surface the owner (or none), and the card its details, keeping the rest of Slack's state as it is. */
   async function use(owner: string | undefined, reason: ConnectionChangeReason): Promise<void> {
+    if (reason !== "owner-claim-refused") refused = undefined;
     options.setConnectionEnv({ ...options.connectionEnv(), [SLACK_OWNER_VARIABLE]: owner });
     await lookUpName();
     const slack = foreman.connections().find((connection) => connection.name === "slack");
@@ -150,6 +180,10 @@ export function createSlackOwner(options: SlackOwnerOptions) {
         const refusal = envRefusal();
         if (refusal !== undefined) return refusal;
         claim.cancel();
+        if (refused !== undefined) {
+          refused = undefined;
+          await use(currentOwner(), "changed");
+        }
         const owner = currentOwner();
         if (owner !== undefined && !replace) {
           await lookUpName();
@@ -179,15 +213,24 @@ export function createSlackOwner(options: SlackOwnerOptions) {
      */
     claim({ userId, code, direct }: OwnershipClaim): Promise<"claimed" | "refused"> {
       return inTurn(async () => {
-        if (!claim.pending() || !isSlackUserId(userId) || setInEnv()) return "refused";
-        // Said where others read it, the right code is used up all the same: whoever saw it could claim with it.
-        const matches = claim.redeem(String(code));
-        if (!direct || !matches) return "refused";
+        if (setInEnv()) return refuse(CLAIM_REFUSALS.setInEnv, true);
+        // Said where others read it, the code is used up all the same: whoever saw it could claim with it.
+        if (!direct) {
+          if (!claim.pending()) return refuse(CLAIM_REFUSALS.noClaim, true);
+          claim.cancel();
+          return refuse(CLAIM_REFUSALS.notDirect, true);
+        }
+        if (!isSlackUserId(userId)) return refuse(claim.pending() ? CLAIM_REFUSALS.notMember : CLAIM_REFUSALS.noClaim, !claim.pending());
+        const attempt = claim.attempt(String(code));
+        if (!attempt.ok) {
+          if (attempt.why === "wrong") return refuse(CLAIM_REFUSALS.wrong(attempt.triesLeft), false);
+          return refuse(attempt.why === "voided" ? CLAIM_REFUSALS.voided : attempt.why === "expired" ? CLAIM_REFUSALS.expired : CLAIM_REFUSALS.noClaim, true);
+        }
         try {
           await secrets.write(SLACK_OWNER_SECRET, userId);
         } catch (error) {
           console.error(`Couldn't store Slack's claimed owner: ${errorText(error)}`);
-          return "refused";
+          return refuse(CLAIM_REFUSALS.notSaved, true);
         }
         await use(userId, "owner-claimed");
         return "claimed";

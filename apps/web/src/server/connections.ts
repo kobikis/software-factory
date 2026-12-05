@@ -206,11 +206,23 @@ export function slackOwnerDetails(owner: ResolvedSlackOwner, ownerName?: string)
 }
 
 /** The part of Slack's details about its owner, which changes on its own (the Slack card's owner form). */
-export type SlackOwnerDetails = Pick<SlackConnectionDetails, "owner" | "ownerName" | "ownerFromEnv" | "ownerProblem">;
+export type SlackOwnerDetails = Pick<
+  SlackConnectionDetails,
+  "owner" | "ownerName" | "ownerFromEnv" | "ownerProblem" | "claimRefusal" | "claimRefusedAt" | "claimEnded"
+>;
 
 /** Slack's details with the owner's replaced. */
 export function withSlackOwner(details: SlackConnectionDetails, owner: SlackOwnerDetails): SlackConnectionDetails {
-  const { owner: _owner, ownerName: _name, ownerFromEnv: _fromEnv, ownerProblem: _problem, ...rest } = details;
+  const {
+    owner: _owner,
+    ownerName: _name,
+    ownerFromEnv: _fromEnv,
+    ownerProblem: _problem,
+    claimRefusal: _refusal,
+    claimRefusedAt: _refusedAt,
+    claimEnded: _ended,
+    ...rest
+  } = details;
   return { ...rest, ...owner };
 }
 
