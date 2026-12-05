@@ -64,6 +64,10 @@ _Avoid_: Completion gate, pre-commit check
 A deterministic scan of each Implementer pass's changes against the Integration Branch it started from, run by code before any Reviewer: new suppressions, skipped or focused tests, deleted test files, anything shaped like a credential, and oversized files and changes. A failing pass goes back to the Implementer with each finding's file and line (ADR-0014).
 _Avoid_: Lint gate, diff lint, static review
 
+**Evidence map**:
+The fenced block an Implementer ends its pass with, giving each of its Ticket's acceptance criteria (by number) the committed test or file that proves it, with the commit. The Foreman checks it before review: a criterion without proof, or a file or commit the attempt's work didn't make, sends the work back once; a second bad map fails the attempt. Reviewers get the map, and the owner sees it on the Ticket page and in its landing comment. Not the Verifier's evidence (screenshots and logs of Holdout Scenarios).
+_Avoid_: Proof list, test matrix, traceability matrix
+
 **Sandbox gateway**:
 The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012). Not the Assistant gateway, which holds the Assistant's own credentials, apart (ADR-0004).
 _Avoid_: Credential gateway, proxy, egress proxy
@@ -99,7 +103,7 @@ The single agent allowed to write code for a Ticket during a Run.
 _Avoid_: Developer agent, coder
 
 **Reviewer**:
-A read-only agent that judges a Run's result from one Role's perspective. It sees only work that passed its Diff check.
+A read-only agent that judges a Run's result from one Role's perspective. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review. It sees only work that passed its Diff check.
 _Avoid_: QA agent
 
 **Verifier**:

@@ -16,8 +16,8 @@ export interface DiffChecksDeps extends Pick<ForemanContext, "order"> {
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
   /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
   readonly failRun: (runId: string, reason: string) => Promise<void>;
-  /** The pass's Diff check is clean: its Reviewers start (see reviews.ts). */
-  readonly review: (order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string) => Promise<void>;
+  /** The pass's Diff check is clean: it goes on to the next brakes and its Reviewers (evidence-checks.ts, reviews.ts). */
+  readonly clean: (order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string) => Promise<void>;
 }
 
 /** Whether two results found the same things, finding for finding. */
@@ -29,7 +29,7 @@ function sameFindings(a: DiffCheckResult, b: DiffCheckResult): boolean {
  * The Foreman's side of the Diff check (ADR-0014; the check itself is
  * diff-check.ts, run by the agent runner): every Implementer pass gets the
  * rules, and its result decides what happens next, before any Reviewer.
- * A clean pass (warnings at most) goes on to review. A failing one goes back
+ * A clean pass (warnings at most) goes on to its evidence map check and review. A failing one goes back
  * to a new Implementer pass on the same branch with its findings, at most
  * `MAX_DIFF_CHECK_SEND_BACKS` times per attempt; the same findings twice in
  * a row fail the attempt as not converging. Each result is commented on the
@@ -83,16 +83,16 @@ export function createDiffChecks(deps: DiffChecksDeps) {
 
     /**
      * A Ticket's Implementer pass finished, with its Diff check on its Run:
-     * the result goes on the Ticket, and the pass goes on to review, back to
-     * the Implementer, or fails its attempt. A pass without a result (its
-     * runner had no rules for it) goes on to review.
+     * the result goes on the Ticket, and the pass goes on, back to the
+     * Implementer, or fails its attempt. A pass without a result (its runner
+     * had no rules for it) goes on.
      */
     async finished(order: OrderView, run: RunView, branch: string | undefined, summary: string): Promise<void> {
       const ticketId = run.ticketId!;
       const result = run.diffCheck;
       if (result !== undefined) await comment(order, ticketId, diffCheckText(result));
       if (result === undefined || !diffCheckFailed(result)) {
-        await deps.review(deps.order(order.id), run.id, ticketId, branch, summary);
+        await deps.clean(deps.order(order.id), run.id, ticketId, branch, summary);
         return;
       }
       const earlier = earlierResults(order, run);

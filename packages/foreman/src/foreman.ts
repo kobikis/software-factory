@@ -49,6 +49,8 @@ import {
   type SeamCheckItem,
 } from "./inbox.ts";
 import { landTicketRun } from "./integration.ts";
+import { createEvidenceChecks } from "./evidence-checks.ts";
+import { describeEvidenceMap } from "./evidence-map.ts";
 import { integrationBranchOf } from "./branches.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
@@ -695,6 +697,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     land: landTicket,
   });
 
+  const evidenceChecks = createEvidenceChecks({
+    ...context,
+    repo: ports.repo,
+    trackerOf,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    startRun: startTicketPass,
+    changeTicket,
+    failRun,
+  });
+
   const diffChecks = createDiffChecks({
     ...context,
     trackerOf,
@@ -708,7 +720,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         {
           role,
           ticketId: ticket.id,
-          prompt: implementerPrompt(ticket, roles, findings, "diffCheck"),
+          prompt: implementerPrompt(ticket, roles, findings, undefined, "diffCheck"),
           ...(editablePaths !== undefined && { editablePaths }),
           ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
         },
@@ -718,7 +730,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     changeTicket,
     failRun,
-    review: (order, runId, ticketId, branch, summary) => reviews.implementerFinished(order, runId, ticketId, branch, summary),
+    // A clean pass goes on: its evidence map is checked, then its Reviewers start.
+    async clean(order, runId, ticketId, branch, summary) {
+      const proven = await evidenceChecks.implementerFinished(order, runId, ticketId, summary);
+      if (proven === undefined) return;
+      await reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, branch, proven);
+    },
   });
 
   const sandboxFailures = createSandboxFailures({
@@ -1381,8 +1398,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     summary: string,
     commits: readonly CommitSummary[],
   ): Promise<void> {
+    const evidenceMap = order.tickets.find((ticket) => ticket.id === ticketId)?.evidenceMap;
+    const landing = [summary, ...(evidenceMap === undefined ? [] : [describeEvidenceMap(evidenceMap)])].filter((part) => part !== "").join("\n\n");
     try {
-      if (summary !== "") await trackerOf(order).comment(ticketId, summary);
+      if (landing !== "") await trackerOf(order).comment(ticketId, landing);
       await trackerOf(order).closeTicket(ticketId);
     } catch (error) {
       const posted = await post(order, {

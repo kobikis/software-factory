@@ -164,6 +164,24 @@ describe("the Diff check", () => {
     expect(ticket().state).toBe("InReview");
   });
 
+  it("runs before the evidence map check, and a pass sent back for its evidence map is Diff-checked too", async () => {
+    const body = "Rework the cart.\n\n## Acceptance criteria\n\n- [ ] Adding an item shows it in the cart.";
+    const { ticket, request, comments, reviewers, finishPass } = await building({ body });
+
+    await finishPass(SKIPPED, "Reworked the cart, no evidence map.");
+
+    expect(ticket().runId).toBe("run-5");
+    expect(request("run-5").prompt).toContain("Fix the Diff check findings on");
+    expect(await comments()).not.toContainEqual(expect.stringContaining("evidence map"));
+
+    await finishPass(CLEAN, "Fixed it, still no evidence map.");
+
+    expect(reviewers()).toEqual([]);
+    expect(ticket().runId).toBe("run-6");
+    expect(request("run-6").prompt).toContain("Fix the evidence map of");
+    expect(request("run-6").diffCheck).toEqual(request("run-4").diffCheck);
+  });
+
   it("keeps its findings, and its send-back count, across a restart", async () => {
     const { ports, finishPass, order, branch } = await building();
     const failing = (line: number): DiffCheckResult => ({ files: 1, findings: [{ ...SKIPPED.findings[0]!, line }] });

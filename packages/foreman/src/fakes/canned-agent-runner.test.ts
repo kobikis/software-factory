@@ -48,6 +48,10 @@ describe("the canned agent runner", () => {
     // Each canned Implementer commits on its Ticket's branch, which lands on the Integration Branch.
     for (const ticket of order().tickets) {
       expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);
+      // ...and ends with an evidence map proving the Ticket's one acceptance criterion with that commit.
+      expect(ticket.evidenceMap).toEqual({
+        criteria: [{ number: 1, text: expect.any(String), proofs: [{ path: `tickets/${ticket.id}.md`, commit: ticket.commits![0]!.sha, note: expect.any(String) }] }],
+      });
     }
     expect(await repo.log("kobikis/app", order().integrationBranch!)).toHaveLength(CANNED_TICKETS.length);
     // The canned PM wrote Holdout Scenarios while grilling, and the canned Verifier booted the app and passed every
@@ -98,8 +102,10 @@ describe("the canned agent runner", () => {
   });
 
   it("trips the Diff check once per Ticket in a diff-check repo: each first pass goes back, and the next one is clean", async () => {
-    const agentRunner = new CannedAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, ticketQuestions: {} });
-    const ports = createFakePorts({ agentRunner });
+    // With a repo, each canned pass commits and proves its criterion with an evidence map.
+    const repo = new InMemoryRepo();
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, ticketQuestions: {}, repo });
+    const ports = createFakePorts({ agentRunner, repo });
     const foreman = createForeman(ports);
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/diff-check-demo" });
     if (!started.ok) throw new Error(started.error);
