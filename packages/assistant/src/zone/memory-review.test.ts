@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -215,6 +215,20 @@ describe("searching, forgetting and pausing the Assistant's memory", () => {
       entries: [],
     });
     expect(await memory.heartbeats()).toEqual([]);
+  });
+
+  it("forgets everything, Claude Code's transcripts of earlier Tasks included", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sf-memory-"));
+    const transcripts = join(dir, "claude", "projects");
+    mkdirSync(join(transcripts, "-workspace"), { recursive: true });
+    writeFileSync(join(transcripts, "-workspace", "session.jsonl"), '{"message":"Your bank statement says…"}\n');
+    const { zone, ask } = zoneWith(new FileAssistantMemory(join(dir, "memory"), { transcripts }));
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers" });
+
+    await ask({ type: "ForgetAllMemory" });
+
+    expect(existsSync(transcripts)).toBe(false);
+    expect(await new FileAssistantMemory(join(dir, "memory")).tasks()).toEqual([]);
   });
 
   it("makes no new memories while paused, and does again once resumed", async () => {

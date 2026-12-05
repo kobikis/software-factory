@@ -171,9 +171,12 @@ const PAUSED = "paused";
  */
 export class FileAssistantMemory implements AssistantMemory {
   readonly #dir: string;
+  readonly #transcripts: string | undefined;
   #queue: Promise<unknown> = Promise.resolve();
-  constructor(dataDir: string) {
+  /** `transcripts`: a folder of Claude Code session transcripts that Forget everything deletes too (runtime.ts, `claudeTranscripts`). */
+  constructor(dataDir: string, { transcripts }: { readonly transcripts?: string } = {}) {
     this.#dir = dataDir;
+    this.#transcripts = transcripts;
   }
   remember(task: RememberedTask): Promise<void> {
     return this.#serially(() => this.#append(TASKS, task));
@@ -204,6 +207,7 @@ export class FileAssistantMemory implements AssistantMemory {
       const heartbeats = await this.#read<RememberedHeartbeat>(HEARTBEATS);
       await rm(join(this.#dir, TASKS), { force: true });
       await rm(join(this.#dir, HEARTBEATS), { force: true });
+      if (this.#transcripts !== undefined) await rm(this.#transcripts, { recursive: true, force: true });
       return tasks.length + heartbeats.filter((heartbeat) => heartbeat.digest !== undefined).length;
     });
   }

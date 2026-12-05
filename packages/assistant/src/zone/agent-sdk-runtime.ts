@@ -13,7 +13,7 @@ import { GATEWAY_ANTHROPIC_PATH, type GatewayClaudeKind } from "../gateway-proto
 import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
-import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import { claudeConfigDir, type AssistantRuntime, type Lookups } from "./runtime.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
 
 export { isPublicWebUrl } from "./web-fetch.ts";
@@ -171,6 +171,8 @@ export class AgentSdkRuntime implements AssistantRuntime {
       cwd: join(dataDir, "workspace"),
       maxBudgetUsd: taskBudgetUsd,
       maxTurns: 30,
+      // No transcript on disk: what a Task read stays only in the memory the owner reviews (and forgets).
+      persistSession: false,
       // The SDK replaces the environment with exactly this. Claude Code reaches the Anthropic API at
       // ANTHROPIC_BASE_URL (the SDK's `env` option and its "customEndpoint" provider: "ANTHROPIC_BASE_URL … such as an
       // LLM gateway", sdk.d.ts), here the credential gateway, carrying the gateway's key where it would carry the
@@ -178,7 +180,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
       env: {
         PATH: path,
         HOME: join(dataDir, "home"),
-        CLAUDE_CONFIG_DIR: join(dataDir, "claude"),
+        CLAUDE_CONFIG_DIR: claudeConfigDir(dataDir),
         CLAUDE_AGENT_SDK_CLIENT_APP: "software-factory-assistant",
         // No telemetry, error reports or update checks: its only traffic is to the gateway.
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

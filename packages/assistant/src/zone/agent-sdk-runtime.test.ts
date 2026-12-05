@@ -7,7 +7,7 @@ import type { TaskCost } from "../protocol.ts";
 import { AgentSdkRuntime, isPublicWebUrl, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
 import { InMemoryConnectors } from "./connectors.ts";
 import { InMemoryAssistantMemory, recall } from "./memory.ts";
-import type { Lookups } from "./runtime.ts";
+import { claudeTranscripts, type Lookups } from "./runtime.ts";
 
 const DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant");
 
@@ -214,6 +214,13 @@ describe("the Assistant on the Agent SDK", () => {
         ANTHROPIC_BASE_URL: "http://127.0.0.1:4100/anthropic",
         ANTHROPIC_API_KEY: GATEWAY.key,
       });
+    });
+
+    it("keeps no Claude Code transcript of a Task, and says where older ones are, so Forget everything can delete them", async () => {
+      const options = await optionsFor();
+
+      expect(options.persistSession).toBe(false);
+      expect(claudeTranscripts(DATA_DIR)).toBe(`${options.env!.CLAUDE_CONFIG_DIR}/projects`);
     });
 
     it("hands Claude Code the gateway's key as a subscription token when the gateway holds one", async () => {

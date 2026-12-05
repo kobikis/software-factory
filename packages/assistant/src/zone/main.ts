@@ -41,7 +41,7 @@ import { gatewayDownConnectors, gatewayEndpoints, GoogleConnectors, readOnlyFetc
 import { FileAssistantMemory } from "./memory.ts";
 import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { LocalModelFetchFn } from "./ollama-runtime.ts";
-import type { AssistantRuntime } from "./runtime.ts";
+import { claudeTranscripts, type AssistantRuntime } from "./runtime.ts";
 import { fetchPublicPage, type WebTransport } from "./web-fetch.ts";
 
 const env = process.env;
@@ -51,7 +51,7 @@ if (!dataDir || !process.send) {
   process.exit(1);
 }
 const send = (message: FromAssistant) => process.send!(message);
-const memory = new FileAssistantMemory(join(dataDir, "memory"));
+const memory = new FileAssistantMemory(join(dataDir, "memory"), { transcripts: claudeTranscripts(dataDir) });
 
 /** Where the credential gateway listens and the key the Assistant carries there, if the factory started one. */
 const gateway = env.ASSISTANT_GATEWAY_URL && env.ASSISTANT_GATEWAY_KEY ? { url: env.ASSISTANT_GATEWAY_URL, key: env.ASSISTANT_GATEWAY_KEY } : undefined;

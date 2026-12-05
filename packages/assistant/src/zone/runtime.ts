@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { TaskCost } from "../protocol.ts";
 import type { Connectors } from "./connectors.ts";
 import type { RememberedTask } from "./memory.ts";
@@ -21,6 +22,20 @@ export interface Lookups {
    * runtime calls this for what doesn't go through them, such as web search.
    */
   readonly readExternal?: (() => void) | undefined;
+}
+
+/** Claude Code's config folder for the Assistant (its CLAUDE_CONFIG_DIR), in the Assistant's data folder. */
+export function claudeConfigDir(dataDir: string): string {
+  return join(dataDir, "claude");
+}
+
+/**
+ * Where Claude Code keeps session transcripts under that folder. The
+ * Assistant keeps none now (`persistSession: false`); Forget everything
+ * deletes any an earlier version left, since they hold what Tasks read.
+ */
+export function claudeTranscripts(dataDir: string): string {
+  return join(claudeConfigDir(dataDir), "projects");
 }
 
 /**
