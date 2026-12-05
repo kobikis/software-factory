@@ -96,6 +96,21 @@ describe("SandcastleAgentRunner", () => {
     });
   });
 
+  it("reports every file the Run's turns changed when it finishes, for routing its Ticket's Lenses", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const { runId } = await runner.startRun({ ...PM_REQUEST, role: "backend", ticketId: "7" }, onEvent);
+    const first = await sandbox.next();
+    first.stream(line.init("s"), line.result({ text: "Which store?", sessionId: "s" })).exit({ commits: ["a1"], changedFiles: ["src/a.ts", "package.json"] });
+    await reported("RunAsked");
+
+    await runner.resumeRun(runId, "Postgres.");
+    (await sandbox.next())
+      .stream(line.init("s"), line.result({ text: "Done.\n<promise>COMPLETE</promise>", sessionId: "s" }))
+      .exit({ commits: ["b2"], changedFiles: ["src/a.ts", "db/migrations/1.sql"] });
+
+    expect(await reported("RunFinished")).toMatchObject({ commits: ["a1", "b2"], changedFiles: ["src/a.ts", "package.json", "db/migrations/1.sql"] });
+  });
+
   it("treats a turn that ends in plain words as one question to the owner", async () => {
     const { sandbox, runner, onEvent, reported } = harness();
     const { runId } = await runner.startRun(PM_REQUEST, onEvent);

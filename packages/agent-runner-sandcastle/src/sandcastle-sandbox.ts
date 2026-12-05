@@ -373,9 +373,20 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     }
     const sessionId = result.iterations.at(-1)?.sessionId;
     const commits = result.commits.map((commit) => commit.sha);
-    // A Run kept to some paths is judged on what its commits changed.
+    // A Run that may commit is judged on what its commits changed: against its editable paths, and for its Ticket's Lenses.
+    // Only the editable paths need the answer; without them, files that can't be read are just unknown.
+    const readChangedFiles = () => (options.changedFiles ?? gitChangedFiles)(cwd, commits);
     const changedFiles =
-      invocation.editablePaths === undefined ? undefined : commits.length === 0 ? [] : await (options.changedFiles ?? gitChangedFiles)(cwd, commits);
+      invocation.readOnly === true
+        ? undefined
+        : commits.length === 0
+          ? []
+          : invocation.editablePaths !== undefined
+            ? await readChangedFiles()
+            : await readChangedFiles().catch((error: unknown) => {
+                console.error(`The sandbox could not read the files ${invocation.branch}'s commits changed`, error);
+                return undefined;
+              });
     return {
       branch: result.branch,
       commits,

@@ -72,7 +72,7 @@ export interface SandboxInvocation {
   readonly maxBudgetUsd?: number;
   /** The agent may read the clone but not edit it or commit, e.g. a Reviewer. */
   readonly readOnly?: boolean;
-  /** Globs of the only files the agent's commits may change; the sandbox then reports `changedFiles`. */
+  /** Globs of the only files the agent's commits may change (checked against `changedFiles`). */
   readonly editablePaths?: readonly string[];
   /**
    * An Implementer's finish check: the test command and time limit the
@@ -102,7 +102,7 @@ export interface SandboxResult {
   readonly branch: string;
   /** Commits the invocation made, oldest first, by sha. */
   readonly commits: readonly string[];
-  /** Every file those commits changed, relative to the repo root, when the invocation had `editablePaths`. */
+  /** Every file those commits changed, relative to the repo root, unless the invocation was read-only. */
   readonly changedFiles?: readonly string[];
   /** The captured Claude Code session, if Sandcastle reported it. */
   readonly sessionId?: string;

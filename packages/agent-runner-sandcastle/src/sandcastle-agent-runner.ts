@@ -63,6 +63,7 @@ interface SavedRun {
   readonly sessionId?: string;
   readonly cost: Cost;
   readonly commits: readonly string[];
+  readonly changedFiles?: readonly string[];
   readonly evidenceDir?: string;
 }
 
@@ -84,6 +85,8 @@ interface Run {
   sessionId?: string;
   cost: Cost;
   commits: string[];
+  /** Every file its turns' commits changed, once a turn reported them. */
+  changedFiles?: string[];
   /** The host folder its evidence files go in, for a Run that collects evidence. */
   evidenceDir?: string;
   controller?: AbortController;
@@ -152,6 +155,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       this.#runs.set(kept.id, {
         ...kept,
         commits: [...kept.commits],
+        ...(kept.changedFiles !== undefined && { changedFiles: [...kept.changedFiles] }),
         state: "WaitingOnOwner",
         // Until the Foreman re-attaches it, nobody listens.
         onEvent: async () => {},
@@ -179,6 +183,7 @@ export class SandcastleAgentRunner implements AgentRunner {
               ...(run.sessionId !== undefined && { sessionId: run.sessionId }),
               cost: run.cost,
               commits: run.commits,
+              ...(run.changedFiles !== undefined && { changedFiles: run.changedFiles }),
               ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
             };
           });
@@ -368,6 +373,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     const sessionId = transcript.sessionId ?? result?.sessionId ?? run.sessionId;
     if (sessionId !== undefined) run.sessionId = sessionId;
     if (result) run.commits = [...run.commits, ...result.commits.filter((sha) => !run.commits.includes(sha))];
+    if (result?.changedFiles) run.changedFiles = [...new Set([...(run.changedFiles ?? []), ...result.changedFiles])];
     this.#account(run, transcript);
 
     const interruption = run.interruption;
@@ -471,6 +477,7 @@ export class SandcastleAgentRunner implements AgentRunner {
           ...(reply.summary !== undefined && { summary: reply.summary }),
           branch: result?.branch ?? run.branch,
           commits: run.commits,
+          ...(run.changedFiles !== undefined && { changedFiles: run.changedFiles }),
         });
         return;
       }
