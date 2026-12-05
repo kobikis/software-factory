@@ -315,7 +315,7 @@ export interface RunView {
   readonly status: RunStatus;
   /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective, or through a Lens. */
   readonly reviewer?: boolean;
-  /** Set on a Reviewer Run that is one of its Ticket's Lenses rather than a Reviewer by Role. */
+  /** Set on a Reviewer Run that is one of its Ticket's Lenses rather than a Role Reviewer. */
   readonly lens?: Lens;
   /** A finished Reviewer Run's verdict. */
   readonly verdict?: ReviewVerdict;
@@ -432,7 +432,7 @@ export function latestAttempt(order: OrderView, ticketId: string): number {
   return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
 }
 
-/** Where a Reviewer Run (by Role or Lens) stands in its review round. */
+/** Where a Reviewer Run (a Role Reviewer or a Lens) stands in its review round. */
 export type ReviewerState = "reviewing" | "starting again" | "passed" | "changes requested" | "failed" | "stopped";
 
 /**

@@ -6,7 +6,7 @@ import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type 
 
 /**
  * Lenses (ADR-0002): read-only Reviewers chosen by a Ticket's risk and by what
- * it touches, beside its Reviewers by Role. Each has its own review focus
+ * it touches, beside its Role Reviewers. Each has its own review focus
  * (`LENS_PACKS` in roles.ts).
  */
 export const LENSES = ["security", "privacy", "doubt"] as const;

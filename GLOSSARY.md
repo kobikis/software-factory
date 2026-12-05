@@ -103,7 +103,7 @@ The single agent allowed to write code for a Ticket during a Run.
 _Avoid_: Developer agent, coder
 
 **Reviewer**:
-A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Reviewer by Role, one per Role on the Ticket), or through a Lens. Any Reviewer can send the work back, within one shared round limit. It sees only work that passed its Diff check. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
+A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Role Reviewer, one per Role on the Ticket), or through a Lens. Any Reviewer can send the work back, within one shared round limit. It sees only work that passed its Diff check. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
 _Avoid_: QA agent
 
 **Lens**:
@@ -155,7 +155,7 @@ _Avoid_: Order log, history, report
 ## Interaction
 
 **Surface**:
-A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, Forget, Forget everything, Pause memory, Clear log and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant, never Orders or Gates (ADR-0005).
+A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, aiming a lesson (editing its audience and areas before approving it; Slack approves it as proposed), Forget, Forget everything, Pause memory, Clear log and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant, never Orders or Gates (ADR-0005).
 _Avoid_: Channel, client, frontend
 
 **Coding Hours**:

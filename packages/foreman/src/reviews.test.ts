@@ -56,7 +56,7 @@ async function building(options: { maxReviewRounds?: number; settings?: { orderC
   return { foreman, ports, events, orderId, order, ticket, branch, integrationBranch, implement, reviewers };
 }
 
-describe("Reviewers by Role", () => {
+describe("Role Reviewers", () => {
   it("start when the Implementer finishes: one read-only Reviewer Run per Role label, on the Implementer's work", async () => {
     const { ports, order, ticket, branch, integrationBranch, implement, reviewers, events } = await building();
 

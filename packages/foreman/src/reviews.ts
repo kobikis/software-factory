@@ -74,7 +74,7 @@ export interface Review {
 export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "save" | "emit"> {
   /** The tracker of an Order's Target Repo. */
   readonly trackerOf: (order: OrderView) => Tracker;
-  /** The Lenses the Implementer Run's pass goes through, beside the Ticket's Reviewers by Role (see lens-routing.ts). */
+  /** The Lenses the Implementer Run's pass goes through, beside the Ticket's Role Reviewers (see lens-routing.ts). */
   readonly lensesFor: (order: OrderView, ticketId: string, implementerRunId: string) => Promise<readonly Lens[]>;
   readonly maxRounds: number;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
@@ -94,7 +94,7 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
 }
 
 /**
- * Reviewers by Role (ADR-0002): when a Ticket's Implementer finishes, one
+ * Role Reviewers (ADR-0002): when a Ticket's Implementer finishes, one
  * read-only Reviewer Run per Role on the Ticket, and one per Lens its risk and
  * changed files call for, judges the work, before anything lands. When all of
  * them pass, the work lands; when any requests changes, their findings go to

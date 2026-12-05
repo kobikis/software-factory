@@ -451,7 +451,7 @@ Send-backs are counted from the attempt's own Runs, so the count survives a rest
 
 ### Lenses
 
-Reviewers by Role judge a Ticket from its Roles' perspectives, whatever it touches. Lenses add Reviewers chosen by risk and by what the change touches, so a change to auth or personal data gets security or privacy eyes.
+Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches. Lenses add Reviewers chosen by risk and by what the change touches, so a change to auth or personal data gets security or privacy eyes.
 
 **Risk and areas.** The to-tickets PM rates each Ticket's `risk` (`low`, `medium`, `high`) and names the `areas` it touches (any of `auth`, `data`, `api`, `infra`, `deps`, `ui`) in its JSON. A Ticket without them is medium risk, touching no named area; an unknown value is refused like an unknown Role. Both are kept on the Ticket (`TicketView.risk`, `.areas`) and shown on its card in the Order page's Tickets tab.
 
