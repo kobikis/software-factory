@@ -53,6 +53,11 @@ export function selectLessons(lessons: readonly BrainLesson[], reader: LessonRea
     .slice(0, limit);
 }
 
+/** True for a lesson's own page, as opposed to the lessons index or another page. */
+export function isLessonPage(path: string): boolean {
+  return path.startsWith(`${BRAIN_PATHS.lessons}/`) && path !== `${BRAIN_PATHS.lessons}/index.md`;
+}
+
 /** The lines the Foreman writes under a lesson's title: when it was learned and from which Order. */
 const BOOKKEEPING = /^(?:- (?:Learned|Order): .*\n)+\n?/;
 
@@ -132,8 +137,7 @@ export function lessonReader(
 /** Every lesson page in the Brain. A page that can't be read is left out; a Brain that can't be listed has none. */
 export async function readBrainLessons(brain: Pick<BrainStore, "list" | "read">): Promise<BrainLesson[]> {
   try {
-    const index = `${BRAIN_PATHS.lessons}/index.md`;
-    const paths = (await brain.list(BRAIN_PATHS.lessons)).filter((path) => path !== index);
+    const paths = (await brain.list(BRAIN_PATHS.lessons)).filter(isLessonPage);
     const pages = await Promise.all(paths.map(async (path) => [path, await brain.read(path)] as const));
     return pages.flatMap(([path, page]) => (page === undefined ? [] : [readLessonPage(path, page)]));
   } catch (error) {

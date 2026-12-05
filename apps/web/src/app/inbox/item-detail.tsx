@@ -8,6 +8,8 @@ import {
   inboxItemSubject,
   INBOX_KIND_LABELS,
   isDeliveredItem,
+  lessonTags,
+  lessonTagsText,
   plural,
   resolutionSummary,
   scheduleWhen,
@@ -242,6 +244,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             )}
             .
           </Para>
+          {proposal.kind === "lesson" && proposal.scope !== "repo" && <Para testId="lesson-tags">{lessonTagsText(lessonTags(proposal))}</Para>}
           {proposal.kind === "lesson" && proposal.scope === "repo" && (
             <Para testId="lesson-destination">
               Approving opens a pull request adding it to the Target Repo&apos;s{" "}

@@ -176,7 +176,7 @@ export { BOOT_ENTRY, EVIDENCE_DIR_VAR, parseVerdict, readHoldoutPage, verifierPr
 export type { HoldoutScenario, ScenarioVerdict } from "./holdout.ts";
 export { CREDENTIALS_ROLE } from "./secrets.ts";
 export { closeDossier, isDossierClosed, parseBrainProposal } from "./brain-changes.ts";
-export { LESSON_LIMIT, readLessonPage, splitFrontMatter } from "./lessons.ts";
+export { isLessonPage, LESSON_LIMIT, readLessonPage, splitFrontMatter } from "./lessons.ts";
 export type { BrainLesson } from "./lessons.ts";
 export {
   ALL_AREAS,

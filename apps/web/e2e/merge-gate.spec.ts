@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { expectAccessibleInBothThemes } from "./axe";
 import { inboxRows, openInboxItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
 
@@ -57,7 +58,7 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
   await expect(inboxRows(inbox, request, "Merge Gate")).toHaveCount(0);
 });
 
-test("after the merge, the Retro's lessons wait in the Inbox, the Order closes into a frozen Dossier, and a repo lesson becomes a PR", async ({
+test("after the merge, the Retro's lessons wait in the Inbox, the Order closes into a frozen Dossier, a repo lesson becomes a PR, and a Brain lesson keeps the audience and areas the owner chose", async ({
   page,
   context,
 }) => {
@@ -82,6 +83,31 @@ test("after the merge, the Retro's lessons wait in the Inbox, the Order closes i
 
   await expect(conversation).toContainText(new RegExp(`Opened PR #\\d+ on ${targetRepo} with the lesson "Point agents at the agent map"\\.`));
   await expect(lessons).toHaveCount(1);
+
+  // The Brain lesson says who it's for and where it applies; the owner aims it before approving.
+  const brainLesson = await openInboxItem(inbox, "Approve a lesson: Ask where settings are saved while grilling");
+  await expect(brainLesson.getByTestId("lesson-tags")).toHaveText("For PM · Areas: all");
+  const readers = brainLesson.getByRole("group", { name: "Who reads it" });
+  const areas = brainLesson.getByRole("group", { name: "Areas of code" });
+  await expect(readers.getByLabel("PM")).toBeChecked();
+  await expect(areas.getByLabel("all")).toBeChecked();
+  await expectAccessibleInBothThemes(inbox);
+  await readers.getByLabel("Implementers").check();
+  await areas.getByLabel("all").uncheck();
+  await areas.getByLabel("ui").check();
+  await brainLesson.getByRole("button", { name: "Approve" }).click();
+  await expect(lessons).toHaveCount(0);
+
+  // The Brain browser shows the lesson with the audience and areas the owner chose.
+  await inbox.goto("/brain/lessons");
+  await expect(inbox.getByTestId("brain-page")).toContainText("Ask where settings are saved while grilling · For PM, Implementers · Areas: ui");
+  await inbox.getByRole("list", { name: "Pages" }).getByRole("link", { name: "Ask where settings are saved while grilling" }).last().click();
+  await expect(inbox.getByRole("heading", { level: 1, name: "Ask where settings are saved while grilling" })).toBeVisible();
+  const tags = inbox.getByTestId("lesson-tags");
+  await expect(tags).toContainText("ForPM, Implementers");
+  await expect(tags).toContainText("Areasui");
+  await expect(inbox.getByTestId("brain-page")).not.toContainText("audience:");
+  await expectAccessibleInBothThemes(inbox);
 
   // The closed Dossier has its final sections and is marked closed.
   await page.getByRole("link", { name: "Dossier" }).click();
