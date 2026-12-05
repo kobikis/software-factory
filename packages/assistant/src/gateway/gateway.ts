@@ -7,7 +7,9 @@
  * - GETs that read Gmail, Calendar and Drive, with an access token it
  *   refreshes itself (and checks carries only the read-only scopes);
  * - GETs on its GitHub allow-list (github-allow-list.ts), with the
- *   Assistant's GitHub token, to api.github.com only;
+ *   Assistant's GitHub token, to api.github.com only; and `GET /notifications`
+ *   with its notifications token alone, used only while GitHub says that
+ *   token is a classic one with nothing but the `notifications` scope;
  * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL;
  * - on a local model, Ollama's chat, model details and model list, on this
  *   machine's loopback only, and never for one of Ollama's cloud models
@@ -33,7 +35,7 @@ import {
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
-import { githubReadAllowed } from "./github-allow-list.ts";
+import { githubNotificationsPath, githubReadAllowed } from "./github-allow-list.ts";
 
 /** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
 interface Upstreams {
@@ -197,21 +199,57 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     if (request.method !== "GET") {
       throw new Refusal(405, "refused-write", "The Assistant gateway only reads GitHub: it forwards GETs on its allow-list and nothing else.");
     }
+    if (githubNotificationsPath(path)) return forwardGitHubNotifications(path, query);
     if (!githubReadAllowed(path)) throw new Refusal(403, "refused-api", "The Assistant gateway forwards only the GitHub reads on its allow-list.");
     const github = config.github;
     if (github === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no GitHub token for the Assistant.");
-    const response = await upstreamFetch(`${targets.github}${path}${query}`, {
+    const response = await githubFetch(`${path}${query}`, github.token);
+    if (response.status === 401) {
+      await response.body?.cancel();
+      throw new Refusal(401, "github-refused", "GitHub refused the Assistant's token: it was revoked, has expired or was deleted.");
+    }
+    log(`The Assistant gateway forwarded GET ${GATEWAY_GITHUB_PATH}${path}`);
+    return response;
+  }
+
+  function githubFetch(pathAndQuery: string, token: string): Promise<Response> {
+    return upstreamFetch(`${targets.github}${pathAndQuery}`, {
       method: "GET",
       headers: {
-        authorization: `Bearer ${github.token}`,
+        authorization: `Bearer ${token}`,
         accept: "application/vnd.github+json",
         "x-github-api-version": GITHUB_API_VERSION,
         "user-agent": "software-factory-assistant",
       },
     });
+  }
+
+  /**
+   * The owner's notifications, with the notifications token, never the main
+   * one. GitHub names a classic token's scopes on every answer: anything but
+   * `notifications` alone (a broader classic token, or a fine-grained one,
+   * which names none) and the answer is dropped, so a token pasted into the
+   * env file is held to what the card would have checked.
+   */
+  async function forwardGitHubNotifications(path: string, query: string): Promise<Response> {
+    const token = config.github?.notificationsToken;
+    if (token === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no GitHub notifications token for the Assistant.");
+    const response = await githubFetch(`${path}${query}`, token);
     if (response.status === 401) {
       await response.body?.cancel();
-      throw new Refusal(401, "github-refused", "GitHub refused the Assistant's token: it was revoked, has expired or was deleted.");
+      throw new Refusal(401, "github-notifications-refused", "GitHub refused the Assistant's notifications token: it was revoked, has expired or was deleted.");
+    }
+    const scopes = (response.headers.get("x-oauth-scopes") ?? "")
+      .split(",")
+      .map((scope) => scope.trim())
+      .filter((scope) => scope !== "");
+    if (scopes.length !== 1 || scopes[0] !== "notifications") {
+      await response.body?.cancel();
+      throw new Refusal(
+        403,
+        "github-scope",
+        "The Assistant's notifications token isn't a classic token with only the notifications scope, so the Assistant gateway won't use it.",
+      );
     }
     log(`The Assistant gateway forwarded GET ${GATEWAY_GITHUB_PATH}${path}`);
     return response;

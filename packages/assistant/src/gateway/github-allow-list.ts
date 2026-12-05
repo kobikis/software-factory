@@ -15,3 +15,19 @@ export const GITHUB_READ_PATHS: readonly RegExp[] = [
 export function githubReadAllowed(path: string): boolean {
   return GITHUB_READ_PATHS.some((pattern) => pattern.test(path));
 }
+
+/**
+ * GitHub's notifications, which the gateway forwards with the notifications
+ * token (a classic token with only the `notifications` scope) and never with
+ * the main token; the notifications token goes nowhere else. GETs only, like
+ * every GitHub read.
+ */
+export const GITHUB_NOTIFICATION_PATHS: readonly RegExp[] = [
+  // The owner's unread notifications (github_notifications, the heartbeat).
+  /^\/notifications$/,
+];
+
+/** Whether this GitHub path is a notifications read, which goes out with the notifications token. */
+export function githubNotificationsPath(path: string): boolean {
+  return GITHUB_NOTIFICATION_PATHS.some((pattern) => pattern.test(path));
+}

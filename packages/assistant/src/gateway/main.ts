@@ -43,9 +43,9 @@ function parseConfig(value: unknown): GatewayConfig {
     config.google = { clientId, clientSecret, refreshToken, ...(text(apiBase) && { apiBase }) };
   }
   if (github !== undefined) {
-    const { token, apiBase } = github as Record<string, unknown>;
+    const { token, notificationsToken, apiBase } = github as Record<string, unknown>;
     if (!text(token)) throw new Error("bad github");
-    config.github = { token, ...(text(apiBase) && { apiBase }) };
+    config.github = { token, ...(text(notificationsToken) && { notificationsToken }), ...(text(apiBase) && { apiBase }) };
   }
   if (claude !== undefined) {
     const { kind, value: credential } = claude as Record<string, unknown>;

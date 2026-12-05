@@ -13,7 +13,8 @@
  *   administer the repos), `contentswrite` (it can also write their files)
  *   or `noactions` (it can't read Actions);
  * - `ghp_…`: a classic token, with scope `repo`, or only `notifications`
- *   when it contains `notifications`;
+ *   when it contains `notifications`; either reads the notifications
+ *   (FAKE_GITHUB_NOTIFICATIONS), which a fine-grained token can't;
  * - anything else is refused.
  * It keeps each request's method and path (never a token), so a test can see
  * what reached it.
@@ -47,6 +48,40 @@ export const FAKE_GITHUB_ISSUES: readonly FakeIssue[] = [
   { repo: "octo-org/widgets", number: 9, kind: "pr", title: "Speed up the widget list", state: "closed", author: "sam", updatedAt: "2026-11-20T10:00:00Z", labels: [], comments: 4 },
   { repo: "octo-org/gadgets", number: 3, kind: "issue", title: "Gadget docs are out of date", state: "open", author: "dana", updatedAt: "2026-12-01T12:00:00Z", labels: ["docs"], comments: 0 },
 ];
+
+interface FakeNotification {
+  readonly id: string;
+  /** GitHub's reason: `review_requested`, `mention`, `team_mention`, `subscribed`… */
+  readonly reason: string;
+  readonly repo: string;
+  readonly number: number;
+  readonly kind: "issue" | "pr";
+  readonly title: string;
+  readonly updatedAt: string;
+}
+
+/** The owner's unread notifications on the fake, newest first. */
+export const FAKE_GITHUB_NOTIFICATIONS: readonly FakeNotification[] = [
+  { id: "9001", reason: "review_requested", repo: "octo-org/widgets", number: 14, kind: "pr", title: "Fix the crash on empty input", updatedAt: "2026-12-05T08:30:00Z" },
+  { id: "9002", reason: "mention", repo: "octo-org/gadgets", number: 3, kind: "issue", title: "Gadget docs are out of date", updatedAt: "2026-12-04T17:00:00Z" },
+  { id: "9003", reason: "subscribed", repo: "octo-org/widgets", number: 12, kind: "issue", title: "Widgets crash on empty input", updatedAt: "2026-12-04T09:00:00Z" },
+];
+
+/** GitHub's notification threads, as `GET /notifications` lists them. */
+function notifications(perPage: number): FakeGitHubAnswer["body"] {
+  return FAKE_GITHUB_NOTIFICATIONS.slice(0, perPage).map((notification) => ({
+    id: notification.id,
+    unread: true,
+    reason: notification.reason,
+    updated_at: notification.updatedAt,
+    subject: {
+      title: notification.title,
+      type: notification.kind === "pr" ? "PullRequest" : "Issue",
+      url: `${API}/repos/${notification.repo}/${notification.kind === "pr" ? "pulls" : "issues"}/${notification.number}`,
+    },
+    repository: { full_name: notification.repo, html_url: `https://github.com/${notification.repo}`, private: true },
+  }));
+}
 
 /** A request as the fake sees it. */
 export interface FakeGitHubRequest {
@@ -155,6 +190,10 @@ export class FakeGitHub {
     const scopes = token.kind === "classic" ? { "x-oauth-scopes": token.scopes!.join(", ") } : {};
     const { method, path } = request;
     if (method === "GET" && path === "/user") return answer(200, { login: FAKE_GITHUB_LOGIN, type: "User" }, scopes);
+    // GitHub's notifications API takes classic tokens only (with `notifications` or `repo`).
+    if (method === "GET" && path === "/notifications") {
+      return token.kind === "classic" ? answer(200, notifications(Number(request.query.get("per_page") ?? 50) || 50), scopes) : notAccessible();
+    }
     if (token.kind === "classic" && !token.scopes!.includes("repo")) return notFound();
     if (method === "GET" && path === "/user/repos") {
       return answer(200, FAKE_GITHUB_REPOS.map((full_name) => ({ full_name, private: true })), scopes);
