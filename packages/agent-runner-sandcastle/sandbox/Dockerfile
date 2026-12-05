@@ -197,6 +197,20 @@ COPY <<'FINISH_CHECK_SETTINGS' /etc/claude-code/managed-settings.json
 }
 FINISH_CHECK_SETTINGS
 
+# --- Supply-chain guards (README "Supply-chain guards") ---
+# The agent's global npm config: no version published under 3 days ago, and no dependency install
+# scripts. A step below that needs one package's install script runs
+# `npm rebuild --ignore-scripts=false <package>` after installing it.
+RUN npm install -g npm@11.21.3
+COPY <<'SANDBOX_NPMRC' /usr/local/etc/npmrc
+# The Software Factory's npm defaults for agents. Installed by the sandbox image; don't edit.
+# No version published under 3 days ago (npm 11.10+).
+min-release-age=3
+# No dependency install scripts. Run one package's with: npm rebuild --ignore-scripts=false <package>
+ignore-scripts=true
+SANDBOX_NPMRC
+# --- End of supply-chain guards ---
+
 # This repo's own toolchain (language runtimes, system packages) goes here.
 
 # --- Sandbox hardening: keep this block after every root install ---

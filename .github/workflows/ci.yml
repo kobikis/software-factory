@@ -38,7 +38,11 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
 
+      # The repo's .npmrc applies: no versions under 3 days old, no dependency install scripts.
       - run: npm ci
+
+      - name: Run the allowed install scripts
+        run: npm run allowed-install-scripts
 
       - name: Typecheck
         run: npm run typecheck
@@ -77,6 +81,9 @@ jobs:
           git config --global init.defaultBranch main
 
       - run: npm ci
+
+      - name: Run the allowed install scripts
+        run: npm run allowed-install-scripts
 
       # Chromium is downloaded once per Playwright version; its system libraries are installed every time.
       - name: Cache Playwright's browsers
