@@ -176,6 +176,41 @@ describe("the Assistant's process", () => {
     });
   });
 
+  describe("says whether it reads the owner's GitHub, and its notifications", () => {
+    it("not connected, without a GitHub token; demo, with demo connectors", async () => {
+      expect(await assistant().instance.github()).toEqual({ github: "not-connected", notifications: "not-connected" });
+      expect(await assistant({ ASSISTANT_CONNECTORS: "demo" }).instance.github()).toEqual({ github: "demo", notifications: "demo" });
+    });
+
+    it("refused, once GitHub refuses a token while it looks something up: it says so by itself, for each token, in one word", async () => {
+      // A GitHub on loopback that refuses every token, as for a revoked one.
+      const github = createServer((request, response) => {
+        request.resume();
+        response.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ message: "Bad credentials" }));
+      });
+      await new Promise<void>((done) => github.listen(0, "127.0.0.1", done));
+      const { port } = github.address() as AddressInfo;
+      const tokens = { ASSISTANT_GITHUB_TOKEN: ["github_pat_", "revokedToken0123456789"].join(""), ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: ["ghp_", "revokedNotifications0123"].join("") };
+      const { instance } = assistant({ ...tokens, ASSISTANT_GITHUB_API_BASE: `http://127.0.0.1:${port}` });
+      const heard: unknown[] = [];
+      instance.onGitHubChanged((state) => heard.push(state));
+      const { reports, onReport } = collect();
+
+      try {
+        expect(await instance.github()).toEqual({ github: "connected", notifications: "connected" });
+        await instance.startTask({ taskId: "t1", text: "look up github: crash" }, onReport);
+        await vi.waitFor(() => expect(heard).toEqual([{ github: "refused", notifications: "connected" }]));
+        await instance.startTask({ taskId: "t2", text: "look up github notifications" }, onReport);
+        await vi.waitFor(() => expect(heard.at(-1)).toEqual({ github: "refused", notifications: "refused" }));
+
+        expect(await instance.github()).toEqual({ github: "refused", notifications: "refused" });
+        expect(JSON.stringify({ heard, reports })).not.toContain(tokens.ASSISTANT_GITHUB_TOKEN);
+      } finally {
+        github.close();
+      }
+    });
+  });
+
   it("counts unread mail for a schedule's skip check in its process", async () => {
     const { instance } = assistant({ ASSISTANT_CONNECTORS: "demo" });
     expect(await instance.countUnreadMail({ from: "ops@example.com" })).toBe(1);

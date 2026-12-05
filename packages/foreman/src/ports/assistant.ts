@@ -38,6 +38,13 @@ export interface AssistantPort {
    * changed: Google refused its token, say. Only the word crosses.
    */
   onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void;
+  /** Whether the Assistant reads the owner's GitHub, and its notifications, as it says itself. Never a credential. */
+  github(): Promise<AssistantGitHubState>;
+  /**
+   * Calls `listener` whenever the running Assistant says its GitHub state
+   * changed: GitHub refused one of its tokens, say. Only the words cross.
+   */
+  onGitHubChanged(listener: (state: AssistantGitHubState) => void): void;
   /**
    * How many unread messages the owner has from a sender and/or matching some
    * words, counted through the Assistant's own read-only connectors without
@@ -154,6 +161,17 @@ export interface AssistantAccessEntry {
  * revoked or has expired).
  */
 export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
+
+/**
+ * Whether the Assistant reads the owner's GitHub through its own token
+ * (`github`), and the owner's notifications through its notifications token
+ * (`notifications`), each as a connector state: `refused` once GitHub refused
+ * that token (revoked, expired or deleted).
+ */
+export interface AssistantGitHubState {
+  readonly github: AssistantConnectorState;
+  readonly notifications: AssistantConnectorState;
+}
 
 export interface AssistantHeartbeatRequest {
   readonly heartbeatId: string;

@@ -79,10 +79,25 @@ export function createGitHubAssistantConnection(options: GitHubAssistantConnecti
   const serially = serialQueue();
   const changes = connectionChanges(options, "github-assistant", "GitHub for the Assistant");
 
-  async function report(reason: ConnectionChangeReason): Promise<void> {
+  /**
+   * Tells the Foreman the card's state as it is now, following what the
+   * running Assistant says of GitHub. `follow` is the factory following the
+   * Assistant by itself: recorded only if the card changes, as `refused` when
+   * GitHub refused one of its tokens.
+   */
+  async function report(reason: ConnectionChangeReason | "follow"): Promise<void> {
     const { connections } = await changes.resolved();
-    await recordConnection(foreman, githubState(connections["github-assistant"], await readGrant(secrets), connections.githubNotifications), reason);
+    const assistant = foreman.assistantGitHub();
+    const state = githubState(connections["github-assistant"], await readGrant(secrets), connections.githubNotifications, assistant);
+    if (reason !== "follow") await recordConnection(foreman, state, reason);
+    else await recordConnection(foreman, state, state.problem !== undefined ? "refused" : "changed", { onlyIfChanged: true });
   }
+
+  // The Assistant says when GitHub refuses one of its tokens, and again after each restart: the card follows, recording only a change.
+  foreman.subscribe((event) => {
+    if (event.type !== "AssistantGitHubReported") return;
+    serially(() => report("follow")).catch((error: unknown) => console.error("Couldn't report GitHub for the Assistant's state", error));
+  });
 
   /** Refused while the env file sets the notifications token, or while GitHub itself isn't connected from the card. */
   async function notificationsRefusal(): Promise<Exclude<GitHubAssistantResult, { ok: true }> | undefined> {

@@ -16,6 +16,7 @@ import {
   type AssistantModelId,
   type AssistantSettingVariable,
   type AssistantConnectorState,
+  type AssistantGitHubState,
   type AssistantModelConnectionDetails,
   type AssistantRuntime,
   type ConnectionName,
@@ -434,16 +435,23 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
   return { name, ...common(name, connection, details, problem) };
 }
 
+/** What the card says when GitHub refused the Assistant's token, or its notifications token, while it ran. */
+export const GITHUB_REFUSED_PROBLEM = "GitHub refused the token; check or replace it.";
+export const GITHUB_NOTIFICATIONS_REFUSED_PROBLEM = "GitHub refused the notifications token; check or replace it.";
+
 /**
  * GitHub for the Assistant's state: the env file's token (which wins), or the
  * Keychain's with what the card's check found (`details`), or the demo's
  * made-up issues; and, while it has a token, whether it has a notifications
- * token too, and from where. Never a token.
+ * token too, and from where. Never a token. It follows what the running
+ * Assistant says (`assistant`): if GitHub refused either token, it needs
+ * attention, saying which.
  */
 export function githubState(
   connection: ResolvedConnection,
   details: GitHubAssistantConnectionDetails = {},
   notifications: ResolvedGitHubNotifications = { source: "none" },
+  assistant?: AssistantGitHubState,
 ): ConnectionReport {
   const name = "github-assistant" as const;
   if (connection.values.ASSISTANT_CONNECTORS === "demo") {
@@ -454,7 +462,14 @@ export function githubState(
     ...(connection.source === "env" ? {} : details),
     ...(held && { notifications: notifications.source !== "none", ...(notifications.source === "env" && { notificationsFromEnv: true }) }),
   };
-  return { name, ...common(name, connection, withNotifications) };
+  const problem = !held
+    ? undefined
+    : assistant?.github === "refused"
+      ? GITHUB_REFUSED_PROBLEM
+      : assistant?.notifications === "refused" && notifications.source !== "none"
+        ? GITHUB_NOTIFICATIONS_REFUSED_PROBLEM
+        : undefined;
+  return { name, ...common(name, connection, withNotifications, problem) };
 }
 
 const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {

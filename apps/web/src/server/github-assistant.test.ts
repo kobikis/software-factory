@@ -2,7 +2,7 @@ import { assistantProcessEnv, gatewayConfigFromEnv } from "@software-factory/ass
 import { FakeGitHub } from "@software-factory/assistant/fake-github";
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fakeGitHubApi } from "./fake-github";
 import { createGitHubAssistantConnection, githubLaunchEnv } from "./github-assistant";
 import { checkGitHubToken, type GitHubApi } from "./github-token-check";
@@ -194,6 +194,41 @@ describe("the GitHub card", () => {
     await connection.report("start");
 
     expect(card()).toMatchObject({ state: "connected", details: GRANT });
+  });
+
+  it("needs attention once GitHub refuses the Assistant's token while it runs, and says why", async () => {
+    const { connection, card, ports, events } = await setUp({ stored: { "github-assistant-token": pat(), "github-assistant-grant": JSON.stringify(GRANT) } });
+    await connection.report("start");
+    ports.assistant.reportGitHub({ github: "connected", notifications: "not-connected" });
+
+    ports.assistant.changeGitHub({ github: "refused", notifications: "not-connected" });
+
+    await vi.waitFor(() => expect(card()).toMatchObject({ state: "needs-attention", details: GRANT, problem: "GitHub refused the token; check or replace it." }));
+    expect(events.filter((event) => event.type === "ConnectionChanged").at(-1)).toMatchObject({ reason: "refused" });
+  });
+
+  it("needs attention once GitHub refuses the notifications token while it runs", async () => {
+    const { connection, card, ports } = await setUp({
+      stored: { "github-assistant-token": pat(), "github-assistant-grant": JSON.stringify(GRANT), "github-assistant-notifications-token": classic },
+    });
+    await connection.report("start");
+    ports.assistant.reportGitHub({ github: "connected", notifications: "connected" });
+
+    ports.assistant.changeGitHub({ github: "connected", notifications: "refused" });
+
+    await vi.waitFor(() =>
+      expect(card()).toMatchObject({ state: "needs-attention", details: { notifications: true }, problem: "GitHub refused the notifications token; check or replace it." }),
+    );
+  });
+
+  it("says so on the card when GitHub refuses the env file's token, which stays read-only", async () => {
+    const { connection, card, ports } = await setUp({ env: { ASSISTANT_GITHUB_TOKEN: pat() } });
+    await connection.report("start");
+    ports.assistant.reportGitHub({ github: "connected", notifications: "not-connected" });
+
+    ports.assistant.changeGitHub({ github: "refused", notifications: "not-connected" });
+
+    await vi.waitFor(() => expect(card()).toMatchObject({ state: "from-env", problem: "GitHub refused the token; check or replace it." }));
   });
 });
 

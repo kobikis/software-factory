@@ -7,6 +7,7 @@ import type {
   AssistantActionDecision,
   AssistantActionOutcome,
   AssistantConnectorState,
+  AssistantGitHubState,
   AssistantMailQuery,
   AssistantMemoryChange,
   AssistantMemoryChangeOutcome,
@@ -171,6 +172,8 @@ interface Running {
   readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
   connectors?: AssistantConnectorState;
   connectorsReason?: AssistantConnectorReason | undefined;
+  /** Whether it reads the owner's GitHub, and its notifications, as it said when it started or since. */
+  github?: AssistantGitHubState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
   running?: AssistantRunning;
 }
@@ -224,6 +227,8 @@ const GATEWAY_STOPPED = "The Assistant gateway stopped, so the Assistant restart
 
 const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected", "refused"];
 const CONNECTOR_REASONS: readonly AssistantConnectorReason[] = ["gateway-down"];
+/** What a process that says nothing of GitHub reads of it. */
+const NO_GITHUB: AssistantGitHubState = { github: "not-connected", notifications: "not-connected" };
 const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk", "ollama"];
 
 /** Waits for a child process to exit, if it hasn't. */
@@ -247,6 +252,9 @@ export class ProcessAssistant implements AssistantPort {
   readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
   /** The connector state last heard from any of its processes, so a replacement that says otherwise is passed on. */
   #lastConnectors: AssistantConnectorState | undefined;
+  readonly #githubListeners: ((state: AssistantGitHubState) => void)[] = [];
+  /** The GitHub state last heard from any of its processes, likewise. */
+  #lastGitHub: AssistantGitHubState | undefined;
 
   constructor(options: ProcessAssistantOptions) {
     this.#options = options;
@@ -365,6 +373,30 @@ export class ProcessAssistant implements AssistantPort {
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as its process said when it started (starting it if need be). */
   async connectors(): Promise<AssistantConnectorState> {
     return (await this.#ensureRunning()).connectors ?? "not-connected";
+  }
+
+  /** Whether the Assistant reads the owner's GitHub and its notifications, as its process said (starting it if need be). */
+  async github(): Promise<AssistantGitHubState> {
+    return (await this.#ensureRunning()).github ?? NO_GITHUB;
+  }
+
+  /** Hears the running process say its GitHub state changed (GitHub refused one of its tokens). */
+  onGitHubChanged(listener: (state: AssistantGitHubState) => void): void {
+    this.#githubListeners.push(listener);
+  }
+
+  /** Takes a GitHub state the process said, if it is one, and passes on a change from what was last heard. */
+  #takeGitHub(running: Running, github: unknown, notifications: unknown): void {
+    const state: AssistantGitHubState = {
+      github: CONNECTOR_STATES.find((known) => known === github) ?? "not-connected",
+      notifications: CONNECTOR_STATES.find((known) => known === notifications) ?? "not-connected",
+    };
+    running.github = state;
+    const previous = this.#lastGitHub;
+    this.#lastGitHub = state;
+    if (previous !== undefined && (previous.github !== state.github || previous.notifications !== state.notifications)) {
+      for (const listener of this.#githubListeners) listener(state);
+    }
   }
 
   /** Why the running Assistant isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
@@ -590,6 +622,7 @@ export class ProcessAssistant implements AssistantPort {
         const previous = this.#lastConnectors;
         this.#lastConnectors = running.connectors;
         if (previous !== undefined && previous !== running.connectors) for (const listener of this.#connectorListeners) listener(running.connectors);
+        this.#takeGitHub(running, message.github, message.githubNotifications);
         markReady(running.info);
         return;
       }
@@ -602,6 +635,11 @@ export class ProcessAssistant implements AssistantPort {
         running.connectors = state;
         this.#lastConnectors = state;
         for (const listener of this.#connectorListeners) listener(state);
+        return;
+      }
+      if (message.type === "GitHubReported") {
+        // Only words from the process that is running now count.
+        if (this.#running === running) this.#takeGitHub(running, message.github, message.notifications);
         return;
       }
       if (message.type === "HeartbeatReported" || message.type === "HeartbeatFailed") {

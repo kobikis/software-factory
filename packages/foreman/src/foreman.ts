@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createAssistantActivity } from "./assistant-activity.ts";
-import { watchAssistantConnectors } from "./assistant-connectors.ts";
+import { watchAssistantConnectors, watchAssistantGitHub } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
@@ -79,6 +79,7 @@ import {
 import type {
   AssistantAccessEntry,
   AssistantConnectorState,
+  AssistantGitHubState,
   AssistantMemoryPage,
   CommitSummary,
   ForemanPorts,
@@ -282,6 +283,8 @@ export interface Foreman {
   schedules(): readonly ScheduleView[];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
   assistantConnectors(): AssistantConnectorState | undefined;
+  /** Whether the Assistant reads the owner's GitHub and its notifications, as it said; undefined until it has. */
+  assistantGitHub(): AssistantGitHubState | undefined;
   /**
    * What the Assistant read (README "What the Assistant read"): its access
    * log, newest first, asked of the Assistant each time and never kept by the
@@ -291,7 +294,8 @@ export interface Foreman {
   /**
    * Asks the Assistant again whether it reads the owner's Gmail, Calendar and
    * Drive (after the server restarts it with new connections), tells the
-   * Surfaces if that changed, and resolves with what is known.
+   * Surfaces if that changed, and resolves with what is known. It asks about
+   * GitHub too, without waiting for that answer.
    */
   refreshAssistantConnectors(): Promise<AssistantConnectorState | undefined>;
   /**
@@ -673,6 +677,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
   assistantHeartbeat?.start();
   const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
+  const assistantGitHub = watchAssistantGitHub({ assistant: ports.assistant, now, emit });
   const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
   const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
 
@@ -2321,7 +2326,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantConnectors() {
       return assistantConnectors.current();
     },
+    assistantGitHub() {
+      return assistantGitHub.current();
+    },
     refreshAssistantConnectors() {
+      // GitHub's answer isn't waited for: a new process says by itself when its GitHub state differs from the last one's.
+      void assistantGitHub.refresh();
       return assistantConnectors.refresh();
     },
     assistantMemory(query) {

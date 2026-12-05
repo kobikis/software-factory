@@ -287,12 +287,17 @@ export type FromAssistant =
       readonly cwd: string;
       readonly connectors: AssistantConnectorState;
       readonly connectorsReason?: AssistantConnectorReason;
+      /** Whether it reads the owner's GitHub, and its notifications, as connector states. */
+      readonly github?: AssistantConnectorState;
+      readonly githubNotifications?: AssistantConnectorState;
       readonly runtime: AssistantRuntimeName;
       readonly model?: string;
       readonly taskBudgetUsd?: number;
     }
   /** Its connector state changed while it ran: Google refused its token, or its Assistant gateway stopped answering (or answers again). */
   | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState; readonly reason?: AssistantConnectorReason }
+  /** Its GitHub state changed while it ran: GitHub refused its token, or its notifications token. */
+  | { readonly type: "GitHubReported"; readonly github: AssistantConnectorState; readonly notifications: AssistantConnectorState }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
   | { readonly type: "Answered"; readonly taskId: string; readonly result: string }

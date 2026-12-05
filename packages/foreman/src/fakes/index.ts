@@ -7,6 +7,7 @@ import type {
   AssistantGitHubWriteRequest,
   AssistantAccessEntry,
   AssistantConnectorState,
+  AssistantGitHubState,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   AssistantMailQuery,
@@ -1851,6 +1852,30 @@ export class ScriptedAssistant implements AssistantPort {
   /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
   restartWithConnectors(state: AssistantConnectorState): void {
     this.#connectors = Promise.resolve(state);
+  }
+
+  #sayGitHub: ((state: AssistantGitHubState) => void) | undefined;
+  #github = new Promise<AssistantGitHubState>((resolve) => (this.#sayGitHub = resolve));
+  readonly #githubListeners: ((state: AssistantGitHubState) => void)[] = [];
+  /** Whether the Assistant reads the owner's GitHub and its notifications: it says once the test reports it. */
+  github(): Promise<AssistantGitHubState> {
+    return this.#github;
+  }
+  onGitHubChanged(listener: (state: AssistantGitHubState) => void): void {
+    this.#githubListeners.push(listener);
+  }
+  /** The Assistant says whether it reads the owner's GitHub and its notifications. */
+  reportGitHub(state: AssistantGitHubState): void {
+    this.#sayGitHub!(state);
+  }
+  /** The running Assistant says its GitHub state changed (GitHub refused a token, say). */
+  changeGitHub(state: AssistantGitHubState): void {
+    this.#github = Promise.resolve(state);
+    for (const listener of this.#githubListeners) listener(state);
+  }
+  /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
+  restartWithGitHub(state: AssistantGitHubState): void {
+    this.#github = Promise.resolve(state);
   }
 
   #accessEntries: AssistantAccessEntry[] = [];

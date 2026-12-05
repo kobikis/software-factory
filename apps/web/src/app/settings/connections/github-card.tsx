@@ -41,7 +41,10 @@ export function GitHubCard({ connection }: { connection: ConnectionView }) {
     <ConnectionCard connection={connection} controls={state === "connected" || state === "needs-attention" ? <DisconnectGitHub /> : undefined}>
       {state === "not-connected" && <ConnectGitHub />}
       {state === "needs-attention" && <ConnectGitHub again />}
-      {state === "connected" && !details.notificationsFromEnv && <GitHubNotifications connected={details.notifications === true} />}
+      {/* Needing attention, either token may be the one GitHub refused: both can be replaced. */}
+      {(state === "connected" || (state === "needs-attention" && details.notifications === true)) && !details.notificationsFromEnv && (
+        <GitHubNotifications connected={details.notifications === true} />
+      )}
     </ConnectionCard>
   );
 }

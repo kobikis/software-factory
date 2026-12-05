@@ -24,7 +24,8 @@
  * amendment). Without Google access its connectors say they aren't
  * connected; if the gateway that holds it is down, they say that, and the
  * factory hears `not-connected` with the reason `gateway-down`. If Google
- * refuses its token while it runs, it tells the factory "refused".
+ * refuses its token while it runs, it tells the factory "refused"; likewise
+ * if GitHub refuses its GitHub token or its notifications token.
  */
 import { lookup } from "node:dns/promises";
 import { mkdir } from "node:fs/promises";
@@ -143,9 +144,12 @@ function ownerGitHub(): {
   try {
     const readOnly = { key: gateway.key, gatewayUrl: gateway.url, fetch: githubReadOnlyFetch(globalThis.fetch as GitHubFetchFn, gateway.url) };
     return {
-      github: new GatewayGitHub({ ...readOnly, onRefused: () => (githubState = "refused") }),
+      // Each refusal tells the model, and the factory in one word, so the owner sees "needs attention" on the GitHub card.
+      github: new GatewayGitHub({ ...readOnly, onRefused: () => sayGitHub("refused", githubNotificationsState) }),
       state: "connected",
-      notifications: notificationsHeld ? new GatewayGitHubNotifications({ ...readOnly, onRefused: () => (githubNotificationsState = "refused") }) : NO_GITHUB_NOTIFICATIONS,
+      notifications: notificationsHeld
+        ? new GatewayGitHubNotifications({ ...readOnly, onRefused: () => sayGitHub(githubState, "refused") })
+        : NO_GITHUB_NOTIFICATIONS,
       notificationsState: notificationsHeld ? "connected" : "not-connected",
     };
   } catch (error) {
@@ -155,6 +159,12 @@ function ownerGitHub(): {
 }
 let githubState: AssistantConnectorState;
 let githubNotificationsState: AssistantConnectorState;
+function sayGitHub(github: AssistantConnectorState, notifications: AssistantConnectorState): void {
+  if (github === githubState && notifications === githubNotificationsState) return;
+  githubState = github;
+  githubNotificationsState = notifications;
+  send({ type: "GitHubReported", github, notifications });
+}
 const ownedGitHub = ownerGitHub();
 githubState = ownedGitHub.state;
 githubNotificationsState = ownedGitHub.notificationsState;
@@ -299,6 +309,8 @@ send({
   cwd: process.cwd(),
   connectors: connectorState,
   ...(connectorReason !== undefined && { connectorsReason: connectorReason }),
+  github: githubState,
+  githubNotifications: githubNotificationsState,
   runtime: runtimeName,
   // What it runs on, for the model card: only on Claude, since canned answers use no model.
   ...(runtimeName === "agent-sdk" && { model: settings.model, taskBudgetUsd: settings.taskBudgetUsd }),
