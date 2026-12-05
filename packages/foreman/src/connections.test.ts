@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, type ForemanEvent } from "./index.ts";
+import { createForeman, type ConnectionName, type Foreman, type ForemanEvent } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
+
+/** One connection by name, wherever the page lists it. */
+function named(foreman: Foreman, name: ConnectionName) {
+  return foreman.connections().find((connection) => connection.name === name);
+}
 
 async function factory() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
@@ -12,10 +17,11 @@ async function factory() {
 }
 
 describe("Connections", () => {
-  it("starts with Slack, Telegram, Google and GitHub for the Assistant and the Assistant's model, none connected", async () => {
+  it("starts with Claude for the factory, Slack, Telegram, Google and GitHub for the Assistant and the Assistant's model, none connected", async () => {
     const { foreman } = await factory();
 
     expect(foreman.connections()).toEqual([
+      { name: "factory-claude", state: "not-connected", details: {} },
       { name: "slack", state: "not-connected", details: {} },
       { name: "telegram", state: "not-connected", details: {} },
       { name: "google-assistant", state: "not-connected", details: {} },
@@ -42,7 +48,7 @@ describe("Connections", () => {
       envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
       changedAt: "2026-12-04T10:00:00.000Z",
     };
-    expect(foreman.connections()[0]).toEqual(slack);
+    expect(named(foreman, "slack")).toEqual(slack);
     expect(events).toEqual([{ type: "ConnectionChanged", at: "2026-12-04T10:00:00.000Z", reason: "start", connection: slack }]);
     expect((await ports.eventLog.read()).map((record) => record.type)).toEqual(["ConnectionChanged"]);
   });
@@ -88,7 +94,7 @@ describe("Connections", () => {
     const result = await foreman.execute({ type: "SetConnectionState", name: "slack", state: "connected" } as never);
 
     expect(result).toEqual({ ok: false, error: "Unknown command." });
-    expect(foreman.connections()[0]).toMatchObject({ state: "not-connected" });
+    expect(named(foreman, "slack")).toMatchObject({ state: "not-connected" });
     expect(events).toEqual([]);
   });
 
@@ -103,7 +109,7 @@ describe("Connections", () => {
 
     await foreman.setConnectionState({ name: "google-assistant", state: "not-connected" }, "changed");
 
-    expect(foreman.connections()[2]).toEqual({
+    expect(named(foreman, "google-assistant")).toEqual({
       name: "google-assistant",
       state: "not-connected",
       details: {},
@@ -170,7 +176,7 @@ describe("Connections", () => {
     expect(kept).toEqual({ ok: true });
     expect(wrongOwner).toEqual({ ok: false, error: "Telegram's owner is a Telegram user id." });
     expect(wrongBot).toEqual({ ok: false, error: "Telegram's bot is a Telegram bot username." });
-    expect(foreman.connections()[1]).toMatchObject({ name: "telegram", details: { bot: "acme_factory_bot", owner: "4242", fake: true } });
+    expect(named(foreman, "telegram")).toMatchObject({ name: "telegram", details: { bot: "acme_factory_bot", owner: "4242", fake: true } });
   });
 
   it("keeps when the Assistant's Claude token was last checked, and whether it worked; a check is a time", async () => {
@@ -185,8 +191,29 @@ describe("Connections", () => {
     }, "changed");
 
     expect(accepted).toEqual({ ok: true });
-    expect(foreman.connections()[4]).toMatchObject({ details });
+    expect(named(foreman, "assistant-model")).toMatchObject({ details });
     expect(refused).toEqual({ ok: false, error: "The Assistant's model's tokenCheckedAt is an ISO-8601 time." });
+  });
+
+  it("keeps which Claude credential the factory runs on and its last key check, never the key", async () => {
+    const { foreman, events } = await factory();
+    const details = { credential: "api-key", keyCheckedAt: "2026-12-04T09:30:00.000Z", keyWorks: true } as const;
+
+    const accepted = await foreman.setConnectionState({ name: "factory-claude", state: "connected", details }, "connected");
+    const subscription = await foreman.setConnectionState(
+      { name: "factory-claude", state: "from-env", details: { credential: "subscription-token" }, envVariables: ["CLAUDE_CODE_OAUTH_TOKEN"] },
+      "start",
+    );
+    const wrongKind = await foreman.setConnectionState({ name: "factory-claude", state: "connected", details: { credential: "password" } } as never, "changed");
+    const wrongTime = await foreman.setConnectionState({ name: "factory-claude", state: "connected", details: { keyCheckedAt: "yesterday" } }, "changed");
+    const key = await foreman.setConnectionState({ name: "factory-claude", state: "needs-attention", problem: "Claude refused sk-ant-api03-planted" }, "refused");
+
+    expect([accepted, subscription]).toEqual([{ ok: true }, { ok: true }]);
+    expect(wrongKind).toEqual({ ok: false, error: "Claude for the factory's credential is api-key or subscription-token." });
+    expect(wrongTime).toEqual({ ok: false, error: "Claude for the factory's keyCheckedAt is an ISO-8601 time." });
+    expect(key.ok).toBe(false);
+    expect(JSON.stringify([key, events])).not.toContain("planted");
+    expect(named(foreman, "factory-claude")).toMatchObject({ state: "from-env", details: { credential: "subscription-token" } });
   });
 
   it("keeps the Assistant's model and Task budget, and which of them the env file sets; only listed models and budgets in range", async () => {
@@ -198,7 +225,7 @@ describe("Connections", () => {
     const refused = await Promise.all([report({ model: "gpt-5" }), report({ taskBudgetUsd: 50 }), report({ taskBudgetUsd: "1" }), report({ settingsFromEnv: ["PATH"] })]);
 
     expect(accepted).toEqual({ ok: true });
-    expect(foreman.connections()[4]).toMatchObject({ details });
+    expect(named(foreman, "assistant-model")).toMatchObject({ details });
     expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
       "The Assistant's model's model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5.",
       "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",
@@ -216,7 +243,7 @@ describe("Connections", () => {
     const refused = await Promise.all([report({ localAddress: "http://ollama.example.com:11434" }), report({ localModel: "gpt-oss:120b-cloud" }), report({ localModel: "a b" })]);
 
     expect(accepted).toEqual({ ok: true });
-    expect(foreman.connections()[4]).toMatchObject({ details });
+    expect(named(foreman, "assistant-model")).toMatchObject({ details });
     expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
       "The Assistant's model's localAddress is http on this machine's loopback.",
       "The Assistant's model's localModel is a model that runs on this machine, as Ollama lists it.",

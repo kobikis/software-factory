@@ -26,7 +26,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
-import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
 
@@ -55,7 +55,20 @@ export interface SandcastleAgentRunnerOptions {
    * restart of the factory can resume it. Without one, a restart loses them.
    */
   readonly store?: StateStore;
+  /**
+   * The factory's Claude credential as it is now: the env file's, else the
+   * Claude for the factory card's. Each Run takes it when it starts and keeps
+   * it for all its turns, so a key saved or deleted later reaches only the
+   * Runs that start after; with none, a new Run is refused. Without this
+   * option the sandbox holds the credential itself (tests).
+   */
+  readonly claudeCredential?: () => ClaudeCredential | undefined;
 }
+
+/** Why a Run isn't started without a Claude credential: what to do, naming the card and the env variable. */
+export const NO_CLAUDE_CREDENTIAL =
+  "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
+  "or set ANTHROPIC_API_KEY in the env file, then retry.";
 
 /** A Run waiting on the owner, as the runner keeps it across a restart. */
 interface SavedRun {
@@ -96,6 +109,8 @@ interface Run {
   interruption?: { readonly kind: "steer"; readonly guidance: string } | { readonly kind: "hold" };
   /** What it said and saw lately, for the Supervisor. Not kept across a restart. */
   work?: WorkLog;
+  /** The factory's Claude credential it started with, for every turn and the Supervisor. In memory only: never saved. */
+  claude?: ClaudeCredential;
 }
 
 /**
@@ -112,6 +127,7 @@ export class SandcastleAgentRunner implements AgentRunner {
   readonly #models: Readonly<Record<string, string>>;
   readonly #defaultModel: string;
   readonly #evidenceFolder: ((runId: string) => Promise<string>) | undefined;
+  readonly #claudeCredential: (() => ClaudeCredential | undefined) | undefined;
   readonly #runs = new Map<string, Run>();
   /** Each Claude Code session's totals at the end of its last turn, so a resumed turn's Cost is a difference. */
   readonly #sessions = new Map<string, SessionTotals>();
@@ -127,6 +143,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#models = { ...DEFAULT_MODELS, ...options.models };
     this.#defaultModel = options.defaultModel ?? DEFAULT_MODEL;
     this.#evidenceFolder = options.evidenceFolder;
+    this.#claudeCredential = options.claudeCredential;
     this.#store = options.store;
     this.#loaded = this.#load().catch((error: unknown) => console.error("The agent runner could not read its saved Runs", error));
   }
@@ -211,6 +228,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       reports: Promise.resolve(),
     };
     this.#runs.set(id, run);
+    this.#takeClaudeCredential(run);
     this.#turn(run, request.prompt);
     return { runId: id };
   }
@@ -223,6 +241,18 @@ export class SandcastleAgentRunner implements AgentRunner {
     // Approved credentials join this one turn's environment only (ADR-0007): they are never saved with the Run, and the
     // sandbox passes them in a private file that it deletes when the turn ends, never on a command line.
     this.#turn(run, reply, run.sessionId, turn.secrets);
+  }
+
+  /** The factory's Claude credential the Run started with, for the Supervisor's assessments of it; undefined for a Run it doesn't know or that has none. */
+  claudeCredentialOf(runId: string): ClaudeCredential | undefined {
+    return this.#runs.get(runId)?.claude;
+  }
+
+  /** The Run keeps the factory's Claude credential as it is now, unless it already has one (a Run kept across a restart takes it at its next turn). */
+  #takeClaudeCredential(run: Run): void {
+    if (run.claude !== undefined || this.#claudeCredential === undefined) return;
+    const credential = this.#claudeCredential();
+    if (credential !== undefined) run.claude = credential;
   }
 
   async stopRun(runId: string): Promise<void> {
@@ -330,6 +360,11 @@ export class SandcastleAgentRunner implements AgentRunner {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
       return;
     }
+    this.#takeClaudeCredential(run);
+    if (this.#claudeCredential !== undefined && run.claude === undefined) {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: NO_CLAUDE_CREDENTIAL, retry: false });
+      return;
+    }
     let result: SandboxResult | undefined;
     let failure: unknown;
     try {
@@ -345,6 +380,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         appendSystemPrompt:
           run.request.role === CREDENTIALS_ROLE ? `${REPLY_PROTOCOL}\n\n${CREDENTIALS_PROTOCOL}` : REPLY_PROTOCOL,
         ...(env !== undefined && { env }),
+        ...(run.claude !== undefined && { claude: run.claude }),
         ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),

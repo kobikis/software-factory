@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ANTHROPIC_LEGAL_URL, assistantCredentialNotice, connectionDetailRows, connectionSummary, googleTestingWarning, slackReinstallHint } from "./connection-view.ts";
+import { ANTHROPIC_LEGAL_URL, assistantCredentialNotice, factoryClaudeNotice, connectionDetailRows, connectionSummary, googleTestingWarning, slackReinstallHint } from "./connection-view.ts";
 
 describe("connection views", () => {
   it("sums a connection up in one line: its state in words, then what matters most", () => {
@@ -151,6 +151,32 @@ describe("connection views", () => {
     expect(assistantCredentialNotice({ ...onToken, details: { runtime: "ollama", credentials: "claude-token" } })).toBeUndefined();
     expect(assistantCredentialNotice({ name: "slack", state: "connected", details: {} })).toBeUndefined();
     expect(ANTHROPIC_LEGAL_URL).toBe("https://code.claude.com/docs/en/legal-and-compliance");
+  });
+
+  it("names the factory's Claude credential and its last key check, on the card and in the one-line summary, never the key", () => {
+    const saved = { name: "factory-claude", state: "connected", details: { credential: "api-key", keyCheckedAt: "2026-12-04T09:30:00.000Z", keyWorks: true } } as const;
+    expect(connectionDetailRows(saved, { timeZone: "Asia/Jerusalem" })).toEqual([
+      { label: "Credential", value: "An Anthropic API key, kept in the Keychain" },
+      { label: "Key check", value: "Worked on 4 Dec at 11:30" },
+    ]);
+    expect(connectionSummary(saved)).toBe("Claude for the factory: Connected, on an Anthropic API key");
+    const refused = { name: "factory-claude", state: "needs-attention", details: { credential: "api-key", keyCheckedAt: "2026-12-04T09:30:00.000Z", keyWorks: false } } as const;
+    expect(connectionDetailRows(refused, { timeZone: "UTC" }).at(-1)).toEqual({ label: "Key check", value: "Refused on 4 Dec at 09:30" });
+    const fromEnv = { name: "factory-claude", state: "from-env", details: { credential: "api-key" }, envVariables: ["ANTHROPIC_API_KEY"] } as const;
+    expect(connectionDetailRows(fromEnv)).toEqual([{ label: "Credential", value: "An Anthropic API key, from the env file" }]);
+    const subscription = { name: "factory-claude", state: "from-env", details: { credential: "subscription-token" }, envVariables: ["CLAUDE_CODE_OAUTH_TOKEN"] } as const;
+    expect(connectionDetailRows(subscription)).toEqual([{ label: "Credential", value: "A Claude subscription token, from the env file (personal use only)" }]);
+    expect(connectionSummary(subscription)).toBe("Claude for the factory: Set in the env file, on a Claude subscription token");
+    expect(connectionSummary({ name: "factory-claude", state: "not-connected", details: {} })).toBe("Claude for the factory: Not connected");
+  });
+
+  it("says, while the env file's subscription token runs the factory, that the card changes nothing until it's removed", () => {
+    expect(factoryClaudeNotice({ name: "factory-claude", state: "from-env", details: { credential: "subscription-token" }, envVariables: ["CLAUDE_CODE_OAUTH_TOKEN"] })).toBe(
+      "The coding agents and the Supervisor run on a Claude subscription token from the env file: personal use only, under Anthropic's terms. " +
+        "The env file wins, so this card changes nothing until it's removed from there. An Anthropic API key is the recommended method.",
+    );
+    expect(factoryClaudeNotice({ name: "factory-claude", state: "from-env", details: { credential: "api-key" }, envVariables: ["ANTHROPIC_API_KEY"] })).toBeUndefined();
+    expect(factoryClaudeNotice({ name: "factory-claude", state: "connected", details: { credential: "api-key" } })).toBeUndefined();
   });
 
   it("lists a connection's details as label and value rows", () => {

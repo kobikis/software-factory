@@ -21,14 +21,26 @@ type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Resp
 /** How the owner's words name each kind. */
 const NAMED: Readonly<Record<ClaudeCredential["kind"], string>> = { "api-key": "the API key", "oauth-token": "the token" };
 
-/** Why `value` can't be the Assistant's Console API key, if it can't. The words never repeat it. */
+/** A Claude subscription token (`claude setup-token` makes them): never an API key. */
+export function isSubscriptionToken(value: string): boolean {
+  return value.startsWith("sk-ant-oat");
+}
+
+/**
+ * Why `value` can't be an Anthropic API key, if it can't: a subscription
+ * token, or not an Anthropic key at all. Any other `sk-ant-` key is left to
+ * Claude to decide (they don't all start `sk-ant-api`). The words never repeat it.
+ */
 export function apiKeyProblem(value: string): string | undefined {
-  return value.startsWith("sk-ant-api") ? undefined : "That isn't a Console API key (they start sk-ant-api). Make one in the Claude Console.";
+  if (isSubscriptionToken(value)) {
+    return "That's a Claude subscription token, not an Anthropic API key. Make an API key in the Claude Console (or pick the subscription token option).";
+  }
+  return value.startsWith("sk-ant-") ? undefined : "That isn't an Anthropic API key (they start sk-ant-). Make one in the Claude Console.";
 }
 
 /** Why `token` can't be the Assistant's subscription token because it is a Console API key, if it is one. The words never repeat it. */
 export function consoleKeyProblem(token: string): string | undefined {
-  return token.startsWith("sk-ant-api") ? "That's a Console API key: paste it as the API key, the recommended option, not as a subscription token." : undefined;
+  return token.startsWith("sk-ant-") && !isSubscriptionToken(token) ? "That's a Console API key: paste it as the API key, the recommended option, not as a subscription token." : undefined;
 }
 
 /** Why `credential` can't be checked or saved as its kind, if it can't. */

@@ -1,10 +1,12 @@
 /**
- * The connection secrets the factory knows by name: Slack's two tokens and
+ * The connection secrets the factory knows by name: the factory's own Anthropic API key (its coding agents and Supervisor), Slack's two tokens and
  * factory channel, Telegram's bot token and paired owner, the Assistant's own Google client and grant, its GitHub token and notifications token, and the
  * Assistant's runtime, Claude credentials, model and Task budget, and its local model's address and name. A name is lowercase words
  * joined by dashes; later connections add theirs here.
  */
 export const CONNECTION_SECRET_NAMES = [
+  // The factory's own Anthropic API key, from the Claude for the factory card: only the sandbox gateway and the Supervisor get it.
+  "factory-anthropic-api-key",
   "slack-bot",
   "slack-app",
   "slack-channel",

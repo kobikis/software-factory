@@ -10,7 +10,6 @@ import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 // Off by default: it spends real tokens on the Assistant's own credentials, which a Assistant gateway holds;
 // Claude Code reaches the Anthropic API through it (ANTHROPIC_BASE_URL) with the gateway's key in their place.
 //   SF_ASSISTANT_CONTRACT=1 ASSISTANT_ANTHROPIC_API_KEY=… npx vitest run packages/assistant/src/zone/agent-sdk.contract.test.ts
-// (or ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN=… from `claude setup-token` instead of the API key).
 const enabled = process.env.SF_ASSISTANT_CONTRACT === "1";
 
 describe.runIf(enabled)("the Assistant on the real Agent SDK", () => {

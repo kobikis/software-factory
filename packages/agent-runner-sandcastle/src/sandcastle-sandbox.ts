@@ -262,14 +262,22 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       refuseUnlockingSecrets(invocation.env ?? {}, options.network);
       const cwd = await options.repoDir(invocation.targetRepo);
       await refuseSandcastleEnvFile(cwd);
-      // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash, and
-      // when locked, the gateway's placeholders win over both (ADR-0012).
-      const secrets = { ...invocation.env, ...options.agentEnv, ...options.network?.agentEnv };
-      refuseFactoryCredentials(secrets, options.network);
-      const secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
+      // The Run's own Claude credential (the one it started with): locked, the gateway holds it for a key of this
+      // turn's own, released when the turn ends; open, the agent gets it in place of the env file's.
+      const claude = invocation.claude;
+      const admitted = claude !== undefined ? options.network?.admit(claude) : undefined;
+      let secretsFolder: string | undefined;
       try {
+        // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash, and
+        // when locked, the gateway's placeholders win over both (ADR-0012).
+        const own = options.network === undefined && claude !== undefined ? { ...withoutClaude(options.agentEnv), [claude.name]: claude.value } : options.agentEnv;
+        const secrets = { ...invocation.env, ...own, ...(admitted?.agentEnv ?? options.network?.agentEnv) };
+        // Locked, the network knows the admitted turn's credential too, so a Run's secret holding it is refused.
+        refuseFactoryCredentials(secrets, options.network);
+        secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
         return await turn(invocation, cwd, secretsFolder);
       } finally {
+        admitted?.release();
         // Nothing of the turn's secrets stays on disk, production credentials least of all.
         if (secretsFolder !== undefined) await rm(secretsFolder, { recursive: true, force: true });
       }
@@ -464,6 +472,12 @@ function refuseUnlockingSecrets(secrets: Readonly<Record<string, string>>, netwo
     `The Run's secrets set ${clashes.join(", ")}, which the factory sets itself to send the sandbox's traffic through its gateway, so the Run was not started. ` +
       "Rename the secret in the Run Recipe's Required secrets (README \"Sandbox network\").",
   );
+}
+
+/** The factory's agent env without a Claude credential, for an open sandbox that gets the Run's own instead. */
+function withoutClaude(env: Readonly<Record<string, string>> | undefined): Record<string, string> {
+  const { ANTHROPIC_API_KEY: _apiKey, CLAUDE_CODE_OAUTH_TOKEN: _token, ...rest } = env ?? {};
+  return rest;
 }
 
 /**

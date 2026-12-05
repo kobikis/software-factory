@@ -121,7 +121,7 @@ test("a card set in the env file is read-only and looks it, on every card, the A
     }),
   );
   // Slack's and Google's cards offer nothing to change from the env file: whatever they show is locked too.
-  for (const title of ["Slack", "Google for the Assistant", "GitHub for the Assistant"]) {
+  for (const title of ["Slack", "Google for the Assistant", "GitHub for the Assistant", "Claude for the factory"]) {
     await expect(card(page, title).getByText("Set in the env file", { exact: true })).toBeVisible();
     await expectLocked(card(page, title), { except: "section[aria-label='Slack owner']" });
   }
@@ -213,6 +213,7 @@ const STATES = [
     state: "connected",
     details: { login: "octo-owner", repos: ["octo-org/widgets"], repoCount: 1, permissions: ["metadata", "issues", "pulls", "contents"], missing: ["actions"] },
   },
+  { name: "factory-claude", state: "connected", details: { credential: "api-key", keyCheckedAt: "2026-12-04T09:00:00.000Z", keyWorks: true } },
 ];
 
 /** Serves `body` as the event stream once; a reconnect fails, so what the page shows is what that one stream said. */
@@ -246,6 +247,10 @@ test("each card says its state in words, with its details and what's wrong, and 
   const github = card(page, "GitHub for the Assistant");
   await expect(github.getByRole("definition")).toHaveText(["@octo-owner", "octo-org/widgets", "Read Metadata, Issues, Pull requests and Contents", "Actions"]);
   await expect(github.getByRole("button", { name: "Disconnect" })).toBeVisible();
+  const claude = card(page, "Claude for the factory");
+  await expect(claude.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(claude.getByRole("definition").first()).toHaveText("An Anthropic API key, kept in the Keychain");
+  await expect(claude.getByRole("button", { name: "Check key" })).toBeVisible();
   await expectAccessibleInBothThemes(page);
 });
 

@@ -63,6 +63,7 @@ describe("the locked sandbox network", () => {
         credentials: { claudeOAuthToken: CLAUDE_TOKEN, github: GITHUB_TOKEN },
         key: KEY,
         brainMcpUrl: "http://127.0.0.1:3000/api/mcp",
+        turnKeys: new Map(),
       },
     ]);
     expect(commands).toEqual([
@@ -247,6 +248,38 @@ describe("the locked sandbox network", () => {
     expect([API_KEY, CLAUDE_TOKEN].map((value) => locked.holdsCredential(value))).toEqual([true, true]);
     // A Run's secret may set neither, whichever the gateway holds.
     expect(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"].every((name) => locked.reservedNames.has(name))).toBe(true);
+  });
+
+  it("admits each turn with a key of its own for the Claude credential its Run started with, which the gateway holds until the turn is released", async () => {
+    const { locked, gateways } = network({ credentials: { github: GITHUB_TOKEN } });
+    await locked.ready();
+    const turnKeys = gateways[0]!.turnKeys!;
+
+    const onKey = locked.admit({ name: "ANTHROPIC_API_KEY", value: API_KEY });
+    const onToken = locked.admit({ name: "CLAUDE_CODE_OAUTH_TOKEN", value: CLAUDE_TOKEN });
+    const key = onKey.agentEnv.FACTORY_GATEWAY_TOKEN!;
+
+    expect(key).toMatch(/^sf-gateway-turn-[0-9a-f]{64}$/);
+    expect(onToken.agentEnv.FACTORY_GATEWAY_TOKEN).not.toBe(key);
+    expect(onKey.agentEnv).toEqual({
+      ANTHROPIC_API_KEY: key,
+      FACTORY_GATEWAY_TOKEN: key,
+      GIT_CONFIG_COUNT: "4",
+      GIT_CONFIG_KEY_3: `http.${GATEWAY_URL}/github/.extraHeader`,
+      GIT_CONFIG_VALUE_3: `Authorization: Bearer ${key}`,
+    });
+    expect(Object.keys(onToken.agentEnv)).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(Object.keys(onToken.agentEnv)).not.toContain("ANTHROPIC_API_KEY");
+    expect(JSON.stringify([onKey.agentEnv, onToken.agentEnv])).not.toMatch(/PLANTED-REAL/);
+    expect(turnKeys.get(key)).toEqual({ anthropicApiKey: API_KEY });
+    expect([API_KEY, CLAUDE_TOKEN].map((value) => locked.holdsCredential(value))).toEqual([true, true]);
+
+    onKey.release();
+    onToken.release();
+
+    expect(turnKeys.size).toBe(0);
+    // Once no turn holds them, they are the factory's no more (the card's key was disconnected, say).
+    expect([API_KEY, CLAUDE_TOKEN].map((value) => locked.holdsCredential(value))).toEqual([false, false]);
   });
 
   it("makes a new random key for each factory when none is given", () => {

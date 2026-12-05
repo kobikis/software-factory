@@ -250,6 +250,62 @@ describe("a locked sandbox joins the internal network and holds placeholders, ne
   });
 });
 
+describe("a Run's own Claude credential (the env file's or the Claude for the factory card's, as it was when the Run started)", () => {
+  /** Built at runtime so no key-shaped literal sits in the source: a key saved on the card. */
+  const CARD_KEY = ["sk-ant-api03-", "PLANTED-CARD-KEY"].join("");
+
+  it.each(Object.entries(RUNS))("%s Run: its turn gets a key of its own that the gateway holds the Run's key for, and nothing real reaches the sandbox", async (_, overrides) => {
+    const { network } = scriptedNetwork({ credentials: { github: GITHUB_TOKEN } });
+    const holds = () => network.holdsCredential(CARD_KEY);
+    // What the gateway holds when the turn is admitted, and how many agent turns had run when it was released.
+    const seen: { heldAtAdmit?: boolean; runsAtRelease?: number } = {};
+    const watched: typeof network = {
+      ...network,
+      admit(claude) {
+        const turn = network.admit(claude);
+        seen.heldAtAdmit = holds();
+        return { agentEnv: turn.agentEnv, release: () => ((seen.runsAtRelease = runs.length), turn.release()) };
+      },
+    };
+    const { sandbox, dockers, mounted, mountedFiles, agentVisible, runs } = recorded({ network: watched, agentEnv: {} });
+
+    await sandbox.invoke(invocation({ ...overrides, claude: { name: "ANTHROPIC_API_KEY", value: CARD_KEY } }));
+
+    const everything = JSON.stringify([dockers, mounted, agentVisible(), mountedFiles]);
+    expect(everything).not.toContain(CARD_KEY);
+    expect(plantedIn(everything)).toEqual([]);
+    const placeholder = /export ANTHROPIC_API_KEY='(sf-gateway-turn-[0-9a-f]{64})'/.exec(mountedFiles[0] ?? "")?.[1];
+    expect(placeholder).toBeDefined();
+    expect(mountedFiles[0]).toContain(`export FACTORY_GATEWAY_TOKEN='${placeholder}'`);
+    expect(mountedFiles[0]).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(seen).toEqual({ heldAtAdmit: true, runsAtRelease: 1 });
+    // Once the turn is over the gateway refuses its key: nothing holds the Run's credential for it any more.
+    expect(holds()).toBe(false);
+  });
+
+  it("refuses a Run whose secret holds its own Claude credential, naming the secret and never the value", async () => {
+    const { network } = scriptedNetwork({ credentials: { github: GITHUB_TOKEN } });
+    const { sandbox, runs } = recorded({ network });
+
+    const error = (await sandbox.invoke(invocation({ env: { MY_KEY: CARD_KEY }, claude: { name: "ANTHROPIC_API_KEY", value: CARD_KEY } })).catch((caught: unknown) => caught)) as Error;
+
+    expect(error).toMatchObject({ name: "SandboxRefused", message: expect.stringContaining("MY_KEY") });
+    expect(error.message).not.toContain(CARD_KEY);
+    expect(runs).toEqual([]);
+    expect(network.holdsCredential(CARD_KEY)).toBe(false);
+  });
+
+  it("an open sandbox gives the agent the Run's own credential in its secrets file, in place of the env file's", async () => {
+    const { sandbox, dockers, mountedFiles } = recorded({ agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN } });
+
+    await sandbox.invoke(invocation({ claude: { name: "ANTHROPIC_API_KEY", value: CARD_KEY } }));
+
+    expect(mountedFiles[0]).toContain(`export ANTHROPIC_API_KEY='${CARD_KEY}'`);
+    expect(mountedFiles[0]).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(JSON.stringify(dockers)).not.toContain(CARD_KEY);
+  });
+});
+
 describe("a locked sandbox refuses what would undo the lockdown", () => {
   it.each(["ANTHROPIC_BASE_URL", "HTTPS_PROXY", "no_proxy", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "GIT_CONFIG_COUNT", "npm_config_registry"])(
     "refuses a Run whose secrets set %s, without starting it",

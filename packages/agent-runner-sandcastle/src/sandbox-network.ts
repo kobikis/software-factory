@@ -2,9 +2,9 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { errorText } from "@software-factory/foreman";
-import { startSandboxGateway, type SandboxGateway, type SandboxGatewayOptions, type GatewayCredentials } from "./sandbox-gateway.ts";
+import { startSandboxGateway, type SandboxGateway, type SandboxGatewayOptions, type GatewayCredentials, type TurnClaudeCredential } from "./sandbox-gateway.ts";
 import type { AgentUser } from "./sandbox-hardening.ts";
-import { SandboxGatewayDown } from "./sandbox.ts";
+import { SandboxGatewayDown, type ClaudeCredential } from "./sandbox.ts";
 
 /** The Docker network every locked sandbox joins: `--internal`, so it has no way out but the relay to the gateway. */
 export const SANDBOX_NETWORK = "sf-sandbox";
@@ -86,6 +86,20 @@ export interface LockedSandboxNetwork {
   ready(): Promise<void>;
   /** Whether `value` is one of the factory credentials only the gateway may hold. */
   holdsCredential(value: string): boolean;
+  /**
+   * One agent turn's way out: a key of its own (its placeholder for every
+   * tool) for which the gateway adds `claude`, the credential its Run started
+   * with, so a key saved or deleted later reaches only the Runs that start
+   * after. `release` when the turn is over: the key is refused from then on.
+   */
+  admit(claude: ClaudeCredential): AdmittedTurn;
+}
+
+/** A turn the gateway takes requests from. */
+export interface AdmittedTurn {
+  /** Env for the agent's process only (its secrets file): the turn's key as each tool's placeholder credential. */
+  readonly agentEnv: Readonly<Record<string, string>>;
+  release(): void;
 }
 
 export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): LockedSandboxNetwork {
@@ -120,16 +134,20 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
     NO_PROXY: noProxy,
     no_proxy: noProxy,
   };
-  const agentEnv = {
+  /** An agent process's placeholders for `placeholder`, of the kind of Claude credential the gateway adds for it. */
+  const agentEnvFor = (placeholder: string, apiKey: boolean) => ({
     // Claude Code sends it as its credential, of the kind the gateway holds (an API key as
     // x-api-key, which wins, else an OAuth token as a bearer token); the gateway swaps in the real one.
-    ...(options.credentials.anthropicApiKey ? { ANTHROPIC_API_KEY: key } : { CLAUDE_CODE_OAUTH_TOKEN: key }),
+    ...(apiKey ? { ANTHROPIC_API_KEY: placeholder } : { CLAUDE_CODE_OAUTH_TOKEN: placeholder }),
     // For anything else that calls a credential route, e.g. curl -H "Authorization: Bearer $FACTORY_GATEWAY_TOKEN" "$FACTORY_GITHUB_API_URL/…".
-    FACTORY_GATEWAY_TOKEN: key,
+    FACTORY_GATEWAY_TOKEN: placeholder,
     GIT_CONFIG_COUNT: "4",
     GIT_CONFIG_KEY_3: `http.${github}.extraHeader`,
-    GIT_CONFIG_VALUE_3: `Authorization: Bearer ${key}`,
-  };
+    GIT_CONFIG_VALUE_3: `Authorization: Bearer ${placeholder}`,
+  });
+  const agentEnv = agentEnvFor(key, Boolean(options.credentials.anthropicApiKey));
+  /** Each admitted turn's key, with the Claude credential its Run started with: the gateway reads it live. */
+  const turnKeys = new Map<string, TurnClaudeCredential>();
   const reservedNames = new Set([
     ...Object.keys(env),
     ...Object.keys(agentEnv),
@@ -219,7 +237,13 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
     agentEnv,
     brainMcpUrl: `${GATEWAY_URL}/brain-mcp`,
     reservedNames,
-    holdsCredential: (value) => credentials.includes(value),
+    holdsCredential: (value) => credentials.includes(value) || [...turnKeys.values()].some((turn) => turn.anthropicApiKey === value || turn.claudeOAuthToken === value),
+    admit(claude) {
+      const turnKey = `sf-gateway-turn-${randomBytes(32).toString("hex")}`;
+      const apiKey = claude.name === "ANTHROPIC_API_KEY";
+      turnKeys.set(turnKey, apiKey ? { anthropicApiKey: claude.value } : { claudeOAuthToken: claude.value });
+      return { agentEnv: agentEnvFor(turnKey, apiKey), release: () => void turnKeys.delete(turnKey) };
+    },
     ready() {
       // One check at a time: Runs that start together share one gateway and one relay.
       const check = checking.catch(() => undefined).then(makeReady);
@@ -237,6 +261,7 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
           allow: options.allow,
           credentials: options.credentials,
           key,
+          turnKeys,
           ...(options.brainMcpUrl !== undefined && { brainMcpUrl: options.brainMcpUrl }),
         });
         relayStarted = false;

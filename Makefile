@@ -42,14 +42,10 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	  '# Software Factory settings (KEY=value). Keep this file private (mode 600).' \
 	  '# Real agents' \
 	  'FACTORY_AGENT_RUNNER=sandcastle' \
-	  '# Claude for the coding agents and the Supervisor: an Anthropic API key (recommended).' \
+	  '# Claude for the coding agents and the Supervisor: an Anthropic API key.' \
 	  '# Make one in the Claude Console: https://platform.claude.com/settings/keys' \
+	  '# Leave it empty to paste it on Settings → Connections → Claude for the factory instead; set here, it wins.' \
 	  'ANTHROPIC_API_KEY=' \
-	  '# Alternative, for personal use only and at your own risk under the Anthropic terms: your own Claude' \
-	  '# subscription token from `claude setup-token`. Anthropic says developers building on the Agent SDK' \
-	  '# "should use API key authentication": https://code.claude.com/docs/en/legal-and-compliance' \
-	  '# If both are set, the API key wins.' \
-	  '# CLAUDE_CODE_OAUTH_TOKEN=' \
 	  'FACTORY_SANDBOX_IMAGE=$(SANDBOX_IMAGE)' \
 	  'FACTORY_BRAIN_PATH=$(HOME)/factory-brain' \
 	  '# Local repos (optional): the one folder a Target Repo typed as a path may be in, e.g. ~/PycharmProjects' \
@@ -99,7 +95,7 @@ real: deps ## Run the UI with real agents, using ~/.config/software-factory/env 
 	@test -f "$(ENV_FILE)" || { echo "Missing $(ENV_FILE): run 'make env-file' and fill it in"; exit 1; }
 	@set -a; . "$(ENV_FILE)"; set +a; \
 	[ -n "$$ANTHROPIC_API_KEY$$CLAUDE_CODE_OAUTH_TOKEN" ] || \
-	  { echo "ANTHROPIC_API_KEY is empty in $(ENV_FILE): make an API key in the Claude Console (README \"Quick start\")"; exit 1; }; \
+	  echo "No ANTHROPIC_API_KEY in $(ENV_FILE): paste an API key on Settings → Connections → Claude for the factory before starting real Runs (README \"Quick start\")"; \
 	export FACTORY_AGENT_RUNNER=sandcastle; \
 	export FACTORY_SANDBOX_IMAGE="$${FACTORY_SANDBOX_IMAGE:-$(SANDBOX_IMAGE)}"; \
 	docker image inspect "$$FACTORY_SANDBOX_IMAGE" >/dev/null 2>&1 || \

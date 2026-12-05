@@ -11,6 +11,7 @@ import type { Env } from "./connection-changes";
 import { FakeGoogle } from "./fake-google";
 import { assistantLaunchEnv } from "./assistant-launch-env";
 import { createGoogleAssistantConnection } from "./google-assistant";
+import { createFactoryClaudeConnection } from "./factory-claude";
 import { startFactory } from "./start-connections";
 import { createTelegramConnector, type TelegramConnector } from "./telegram-connector";
 
@@ -89,6 +90,11 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
       return launch.TELEGRAM_BOT_TOKEN ? telegram.attach(launch.TELEGRAM_BOT_TOKEN) : {};
     },
     connectors: (built) => ({
+      factoryClaude: createFactoryClaudeConnection({
+        ...context(built),
+        checkCredential: async () => ({ ok: true, message: "Claude took the API key." }),
+        checks: new InMemoryStateStore(),
+      }),
       google: createGoogleAssistantConnection({
         ...context(built),
         provider: new FakeGoogle({ now: () => now().getTime() }),
@@ -134,6 +140,7 @@ describe("a factory starting with values saved from the Connections page", () =>
     const { events } = await startWith(SAVED);
 
     expect(events.flatMap((event) => (event.type === "ConnectionChanged" ? [`${event.connection.name}: ${event.reason}`] : []))).toEqual([
+      "factory-claude: start",
       "slack: start",
       "telegram: start",
       "google-assistant: start",
@@ -148,6 +155,16 @@ describe("a factory starting with values saved from the Connections page", () =>
     expect(card("telegram")).toEqual(expect.objectContaining({ state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } }));
     expect(Object.values(assistantProcessEnv(connectionEnv(), dataDir))).not.toContain(FAKE_TELEGRAM_TOKENS.bot);
     expect(JSON.stringify(events)).not.toContain(FAKE_TELEGRAM_TOKENS.bot);
+  });
+
+  it("hands the factory's API key saved on Claude for the factory to the connection env, never the Assistant's process or an event", async () => {
+    const key = ["sk-ant-", "api03-", "PLANTED-factory-", String(Math.random()).slice(2)].join("");
+    const { card, events, connectionEnv, dataDir } = await startWith({ "factory-anthropic-api-key": key });
+
+    expect(card("factory-claude")).toMatchObject({ state: "connected", details: { credential: "api-key" } });
+    expect(connectionEnv().ANTHROPIC_API_KEY).toBe(key);
+    expect(JSON.stringify(assistantProcessEnv(connectionEnv(), dataDir))).not.toContain(key);
+    expect(JSON.stringify(events)).not.toContain(key);
   });
 
   it("says Telegram needs attention when Telegram refuses its saved token", async () => {
@@ -166,5 +183,6 @@ describe("a factory starting with values saved from the Connections page", () =>
       state: "not-connected",
       details: { runtime: "canned" },
     });
+    expect(card("factory-claude")).toMatchObject({ state: "not-connected" });
   });
 });

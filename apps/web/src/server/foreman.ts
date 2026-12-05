@@ -37,7 +37,6 @@ import {
 } from "@software-factory/foreman/fakes";
 import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
-  claudeCredentialNotice,
   DirectoryEvidenceStore,
   evidenceStoreFromEnv,
   localClones,
@@ -46,7 +45,6 @@ import {
 } from "@software-factory/agent-runner-sandcastle";
 import { GitLocalRepos, GitRepo, LocalRepoDocs, LocalRepoHost } from "@software-factory/repo-git";
 import { FileTracker } from "@software-factory/tracker-file";
-import { agentSdkSupervisorFromEnv } from "@software-factory/supervisor-agent-sdk";
 import { GitHubRepoDocs, GitHubRepoHost, GitHubTracker } from "@software-factory/tracker-github";
 import { settingsFromEnv } from "./settings-from-env";
 import { brainMcpToken } from "./brain-mcp-token";
@@ -55,6 +53,7 @@ import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
 import type { AssistantRunning } from "./connections";
 import { assistantLaunchEnv } from "./assistant-launch-env";
+import { realAgents } from "./factory-agents";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -119,23 +118,33 @@ function localRepos(): GitLocalRepos {
   });
 }
 
-function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; repo: Repo; repoHost: RepoHost; repoDocs?: RepoDocs } {
+function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; supervisor: SupervisorModel; repo: Repo; repoHost: RepoHost; repoDocs?: RepoDocs } {
   const evidence = getEvidenceStore();
   if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") {
-    // Once at start: a setup on the subscription token keeps working, and hears that an API key is recommended.
-    const notice = claudeCredentialNotice(process.env);
-    if (notice !== undefined) console.warn(notice);
     const localRepoClones = (targetRepo: string) => local.clone(targetRepo);
     const repoDir = localClones(sandcastleConfigFromEnv(process.env).reposDir, undefined, localRepoClones);
+    // The coding agents and the Supervisor on the factory's Claude credential as the connection env has it when each
+    // Run starts (the env file's, else the Claude for the factory card's), so a key saved there needs no restart.
+    const { agentRunner, supervisor, notice } = realAgents({
+      env: process.env,
+      connectionEnv,
+      dataDir: factoryDataDirFromEnv(process.env),
+      runner: (claude) =>
+        sandcastleAgentRunnerFromEnv(
+          process.env,
+          evidence instanceof DirectoryEvidenceStore ? evidence : undefined,
+          // Runs waiting on the owner outlive a restart; their secrets don't.
+          new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), "runner.json") }),
+          brainMcpToken(),
+          localRepoClones,
+          claude,
+        ),
+    });
+    // Once at start: with no credential yet, or a setup on the subscription token, which keeps working.
+    if (notice !== undefined) console.warn(notice);
     return {
-      agentRunner: sandcastleAgentRunnerFromEnv(
-        process.env,
-        evidence instanceof DirectoryEvidenceStore ? evidence : undefined,
-        // Runs waiting on the owner outlive a restart; their secrets don't.
-        new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), "runner.json") }),
-        brainMcpToken(),
-        localRepoClones,
-      ),
+      agentRunner,
+      supervisor,
       repo: new GitRepo({ repoDir }),
       repoHost: localOrGitHubRepoHost(new GitHubRepoHost({ repoDir }), new LocalRepoHost({ repoDir, localRepos: local })),
       repoDocs: localOrGitHubRepoDocs(new GitHubRepoDocs(), new LocalRepoDocs({ repoDir, localRepos: local })),
@@ -143,6 +152,7 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; r
   }
   const repo = new InMemoryRepo();
   return {
+    supervisor: new CannedSupervisor(),
     agentRunner: new CannedAgentRunner({
       repo,
       ...(evidence instanceof InMemoryEvidenceStore && { evidenceStore: evidence }),
@@ -172,16 +182,6 @@ function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
     if (missing !== "") host.removeRepo(missing);
   }
   return host;
-}
-
-/**
- * The Supervisor's decision model: Claude (Haiku by default, the supervisor
- * model in Settings) on the factory's Claude credential with real agents, the
- * canned Supervisor with canned ones, which steers one Run in each Order.
- */
-function supervisor(): SupervisorModel {
-  if (process.env.FACTORY_AGENT_RUNNER === "sandcastle") return agentSdkSupervisorFromEnv(process.env, factoryDataDirFromEnv(process.env));
-  return new CannedSupervisor();
 }
 
 /**
@@ -328,7 +328,9 @@ export function getForeman(): Foreman {
   if (holder.__softwareFactoryForeman) return holder.__softwareFactoryForeman;
   const fakes = createFakePorts();
   const local = localRepos();
-  const { agentRunner, repo, repoHost, repoDocs } = agentRunnerAndRepo(local);
+  // The Supervisor's decision model: Claude (Haiku by default, the supervisor model in Settings) on the factory's
+  // Claude credential with real agents; the canned Supervisor, which steers one Run in each Order, with canned ones.
+  const { agentRunner, supervisor, repo, repoHost, repoDocs } = agentRunnerAndRepo(local);
   const brainStore = getBrainStore();
   const github = githubTracker();
   const world: Record<string, SavableFake> = {};
@@ -354,7 +356,7 @@ export function getForeman(): Foreman {
       assistant: assistant(),
       stateStore: stateStore(world),
       eventLog: eventLog(),
-      supervisor: supervisor(),
+      supervisor,
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
     { settings: startingSettings(), ...assistantHeartbeat(), supervisor: supervisorOptions(), timeZone: hostTimeZone() },

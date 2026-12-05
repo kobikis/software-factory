@@ -24,8 +24,17 @@ export interface FactoryStart {
   readonly attachSlack: (foreman: Foreman, env: Env, options: { readonly describe: boolean }) => Promise<SlackAttachment>;
   /** Starts the Telegram bot with the env's Telegram token, if any (README "Telegram"). */
   readonly attachTelegram?: (foreman: Foreman, env: Env) => Promise<TelegramStateFacts>;
-  /** The Assistant's connections' server sides (Google, GitHub, the model), which follow the Assistant from then on. */
-  readonly connectors: (foreman: Foreman) => { readonly google: ReportsState; readonly github?: ReportsState; readonly model: ReportsState };
+  /**
+   * The connections' server sides that report their own state: Claude for the
+   * factory, and the Assistant's (Google, GitHub, the model), which follow the
+   * Assistant from then on.
+   */
+  readonly connectors: (foreman: Foreman) => {
+    readonly factoryClaude?: ReportsState;
+    readonly google: ReportsState;
+    readonly github?: ReportsState;
+    readonly model: ReportsState;
+  };
   /** The fake Slack's factory channel, with FACTORY_FAKE_SLACK=1. */
   readonly fakeSlackChannel?: string;
 }
@@ -46,6 +55,8 @@ export async function startFactory(start: FactoryStart): Promise<Foreman> {
   await foreman.ready();
   // The Assistant's process started with the Foreman: what it says it reads is what the Google card shows.
   await foreman.refreshAssistantConnectors();
+  const { factoryClaude, google, github, model } = start.connectors(foreman);
+  await factoryClaude?.report("start");
   const slack = await start.attachSlack(foreman, env, { describe: resolved.slack.source === "keychain" });
   await recordConnection(
     foreman,
@@ -59,7 +70,6 @@ export async function startFactory(start: FactoryStart): Promise<Foreman> {
   );
   const telegram = (await start.attachTelegram?.(foreman, env)) ?? {};
   await recordConnection(foreman, telegramState(resolved.telegram, telegram), "start");
-  const { google, github, model } = start.connectors(foreman);
   await google.report("start");
   await github?.report("start");
   await model.report("start");

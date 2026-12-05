@@ -32,7 +32,7 @@ export {
 export type * from "./schedule-rules.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export type * from "./commands.ts";
-export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
+export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";
 export {
   ASSISTANT_MODEL_IDS,
   ASSISTANT_MODELS,
@@ -66,6 +66,7 @@ export {
   CONNECTION_TITLES,
   connectionDetailRows,
   connectionSummary,
+  factoryClaudeNotice,
   googleTestingWarning,
   PERSONAL_USE_ONLY,
   slackReinstallHint,

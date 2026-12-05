@@ -131,9 +131,12 @@ describe("claudeCredentialFromEnv", () => {
     expect(claudeCredentialFromEnv({})).toBeUndefined();
   });
 
-  it("has a start notice only for a setup on the subscription token: an API key is the recommended method", () => {
+  it("has a start notice for a setup on the subscription token (an API key is the recommended method), and for none at all", () => {
     expect(claudeCredentialNotice({ ANTHROPIC_API_KEY: API_KEY, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED" })).toBeUndefined();
-    expect(claudeCredentialNotice({})).toBeUndefined();
+    expect(claudeCredentialNotice({})).toBe(
+      "Claude: the coding agents and the Supervisor have no Claude credential yet, so real Runs are refused. Paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
+        "or set ANTHROPIC_API_KEY in the env file; Runs started after that use it, without a restart.",
+    );
     const notice = claudeCredentialNotice({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED" })!;
     expect(notice).toMatch(/CLAUDE_CODE_OAUTH_TOKEN/);
     expect(notice).toMatch(/ANTHROPIC_API_KEY/);
