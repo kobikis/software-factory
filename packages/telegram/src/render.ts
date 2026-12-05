@@ -72,7 +72,9 @@ export function renderNotice(notice: AssistantNotice): string {
 
 export function renderApprovalSettled(approval: AssistantApprovalView): string {
   const detail = approval.detail ? ` ${approval.detail}` : "";
-  return approval.status === "Done" ? `Assistant: Done: ${approval.summary}.${detail}` : `Assistant: Couldn't do it: ${approval.summary}.${detail}`;
+  // A GitHub write's link, on github.com only (the Foreman keeps no other).
+  const link = approval.url?.startsWith("https://github.com/") ? ` ${approval.url}` : "";
+  return approval.status === "Done" ? `Assistant: Done: ${approval.summary}.${detail}${link}` : `Assistant: Couldn't do it: ${approval.summary}.${detail}`;
 }
 
 type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
@@ -81,6 +83,16 @@ type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
 export function renderProposal(item: ProposalItem): string {
   if (item.kind === "Schedule") {
     return [`Schedule this? ${scheduleWhen(item)}`, `Each run asks the Assistant: ${item.text}`, "It never runs before you approve."].join("\n");
+  }
+  if (item.kind === "AssistantAction" && item.action.github !== undefined) {
+    // Field by field, the text whole and as it would be posted: plain text, so none of it is read as formatting (ADR-0015).
+    const github = item.action.github;
+    const lead =
+      github.op === "comment"
+        ? "The Assistant would comment on a GitHub issue or pull request. Nothing is posted unless you approve; then the factory posts exactly this, once."
+        : "The Assistant would open a GitHub issue. Nothing is posted unless you approve; then the factory posts exactly this, once.";
+    const fields = github.op === "comment" ? [`Issue or PR: #${github.number}`] : [`Title: ${github.title}`];
+    return [item.title, lead, `Repo: ${github.repo}`, ...fields, ...(github.body === "" ? ["Text: none"] : ["Text:", github.body])].join("\n");
   }
   if (item.kind === "AssistantAction") {
     const { kind, target, body } = item.action;
