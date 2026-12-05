@@ -9,8 +9,9 @@ import { plural } from "./text.ts";
  * unified diff (`git diff -M -U0`); the Foreman sends a failing pass back.
  *
  * Everything it enforces is data in `DiffCheckRules`, so a Target Repo's Run
- * Recipe can change limits, markers and path classes; only the credential
- * shapes are fixed, and nothing turns them off.
+ * Recipe can change limits, path classes and its own forbidden patterns
+ * (diff-check-settings.ts); only the credential shapes are fixed, and
+ * nothing turns them off.
  *
  * A finding names its rule, path and line, never what matched: a credential's
  * value is never shown, logged or stored.
@@ -29,9 +30,11 @@ export type DiffCheckRule =
   /** A new file over the line limit. */
   | "file-too-long"
   /** The pass changes more lines than the limit, over all its files. */
-  | "change-too-large";
+  | "change-too-large"
+  /** An added line matching one of the Run Recipe's own forbidden patterns. */
+  | "pattern";
 
-/** A finding that fails the pass, or only warns (size findings, when the rules say so). */
+/** A finding that fails the pass, or only warns (size and pattern findings, when the rules say so). */
 export type DiffCheckSeverity = "fail" | "warn";
 
 /** One thing the Diff check found. Never carries the text that matched. */
@@ -61,6 +64,18 @@ export interface DiffCheckMarker {
   readonly files: "code" | "tests";
 }
 
+/** A Target Repo's own forbidden pattern: no added line in its paths may match it. */
+export interface DiffCheckPattern {
+  /** What a finding calls it; never the text that matched. */
+  readonly name: string;
+  /** A JavaScript regular expression's source. */
+  readonly regex: string;
+  /** Its flags, of `i`, `m`, `s` and `u`. */
+  readonly flags?: string;
+  /** Globs of the files it applies to. */
+  readonly paths: readonly string[];
+}
+
 /** What the Diff check enforces, as plain JSON: the defaults, which a Run Recipe can change. */
 export interface DiffCheckRules {
   readonly markers: readonly DiffCheckMarker[];
@@ -70,6 +85,10 @@ export interface DiffCheckRules {
   readonly maxChangeLines: number;
   /** Whether size findings fail the pass or only warn. Credentials fail whatever this says. */
   readonly sizeMode: DiffCheckSeverity;
+  /** The Run Recipe's own forbidden patterns. */
+  readonly patterns: readonly DiffCheckPattern[];
+  /** Whether pattern findings fail the pass or only warn. */
+  readonly patternMode: DiffCheckSeverity;
   /** Globs of test files: skip markers count there, and deleting one is a finding. */
   readonly testFiles: readonly string[];
   /** Globs of prose files, which may mention every marker. */
@@ -92,6 +111,8 @@ export const DEFAULT_DIFF_CHECK_RULES: DiffCheckRules = {
   maxNewFileLines: 500,
   maxChangeLines: 800,
   sizeMode: "fail",
+  patterns: [],
+  patternMode: "fail",
   testFiles: [
     "**/*.test.*",
     "**/*.spec.*",
@@ -238,6 +259,7 @@ export function checkDiff(diff: string, rules: DiffCheckRules, history?: string)
     }
   }
   const sizeSeverity = rules.sizeMode;
+  const patterns = rules.patterns.map((pattern) => ({ ...pattern, compiled: new RegExp(pattern.regex, pattern.flags) }));
   let changeLines = 0;
   for (const file of files) {
     const { path } = file;
@@ -252,6 +274,11 @@ export function checkDiff(diff: string, rules: DiffCheckRules, history?: string)
       for (const { line, text } of file.added) {
         const marker = markers.find((candidate) => markerAt(text, candidate.text) !== -1);
         if (marker) findings.push({ rule: marker.rule, severity: "fail", path, line, detail: marker.text });
+      }
+    }
+    for (const pattern of patterns.filter((candidate) => pathMatchesAny(path, candidate.paths))) {
+      for (const { line, text } of file.added) {
+        if (pattern.compiled.test(text)) findings.push({ rule: "pattern", severity: rules.patternMode, path, line, detail: pattern.name });
       }
     }
     if (pathMatchesAny(path, rules.generatedFiles)) continue;
@@ -278,6 +305,7 @@ const RULE_TEXT: Readonly<Record<DiffCheckRule, string>> = {
   credential: "something shaped like a credential",
   "file-too-long": "a new file too long",
   "change-too-large": "too large",
+  pattern: "a forbidden pattern",
 };
 
 /** One finding in words: where, and what the rule saw, never what matched. */

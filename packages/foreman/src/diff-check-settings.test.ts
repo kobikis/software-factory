@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest";
+import { checkDiff, DEFAULT_DIFF_CHECK_RULES } from "./diff-check.ts";
+import { diffCheckSettings } from "./diff-check-settings.ts";
+
+const recipe = (diffCheck: string) => ["# Run Recipe", "", "## Test", "", "`npm test`", "", "## Diff check", "", diffCheck, "", "## Seed", "", "None."].join("\n");
+
+/** A one-file diff adding these lines to `path`. */
+const added = (path: string, lines: readonly string[]) =>
+  [`diff --git a/${path} b/${path}`, "new file mode 100644", "--- /dev/null", `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`), ""].join(
+    "\n",
+  );
+
+describe("a Run Recipe's Diff check settings", () => {
+  it("are the defaults when the recipe has no Diff check section, or no recipe at all", () => {
+    expect(diffCheckSettings(undefined)).toEqual({ rules: DEFAULT_DIFF_CHECK_RULES, fromRecipe: false });
+    expect(diffCheckSettings("# Run Recipe\n\n## Test\n\n`npm test`")).toEqual({ rules: DEFAULT_DIFF_CHECK_RULES, fromRecipe: false });
+  });
+
+  it("read every field of a valid section, adding path classes to the defaults", () => {
+    const settings = diffCheckSettings(
+      recipe(
+        [
+          "Tuned for this repo.",
+          "",
+          "- new file lines: 400",
+          "- change lines: 1200",
+          "- mode: warn",
+          "- ignored: vendor/**, third_party/**",
+          "- generated: src/gen/**, `**/*.pb.go`",
+          "- test files: **/*.check.ts",
+          "- prose files: docs/**/*.html",
+          "- pattern no-console: `/console\\.log\\(/` in src/**, lib/**",
+          "- pattern todo-needs-ticket: /TODO(?!\\(#\\d+\\))/i",
+          "- area deps: package.json",
+        ].join("\n"),
+      ),
+    );
+
+    expect(settings).toEqual({
+      fromRecipe: true,
+      rules: {
+        ...DEFAULT_DIFF_CHECK_RULES,
+        maxNewFileLines: 400,
+        maxChangeLines: 1200,
+        sizeMode: "warn",
+        patternMode: "warn",
+        ignoredFiles: ["vendor/**", "third_party/**"],
+        generatedFiles: [...DEFAULT_DIFF_CHECK_RULES.generatedFiles, "src/gen/**", "**/*.pb.go"],
+        testFiles: [...DEFAULT_DIFF_CHECK_RULES.testFiles, "**/*.check.ts"],
+        proseFiles: [...DEFAULT_DIFF_CHECK_RULES.proseFiles, "docs/**/*.html"],
+        patterns: [
+          { name: "no-console", regex: "console\\.log\\(", paths: ["src/**", "lib/**"] },
+          { name: "todo-needs-ticket", regex: "TODO(?!\\(#\\d+\\))", flags: "i", paths: ["**"] },
+        ],
+      },
+    });
+  });
+
+  it("take keys in any case, with or without a bullet or bold", () => {
+    expect(diffCheckSettings(recipe(["* **New file lines**: 300", "Mode: fail", "+ `ignore`: build/**"].join("\n"))).rules).toEqual({
+      ...DEFAULT_DIFF_CHECK_RULES,
+      maxNewFileLines: 300,
+      ignoredFiles: ["build/**"],
+    });
+  });
+
+  it("leave area lines to the Lenses", () => {
+    expect(diffCheckSettings(recipe(["- area deps: package.json", "- area ui: none"].join("\n")))).toEqual({
+      rules: DEFAULT_DIFF_CHECK_RULES,
+      fromRecipe: true,
+    });
+  });
+
+  it.each([
+    ["a limit that isn't a whole number", "- new file lines: lots", "line 1: new file lines must be a whole number of at least 1, not “lots”"],
+    ["a limit under 1", "- change lines: 0", "line 1: change lines must be a whole number of at least 1, not “0”"],
+    ["an unknown mode", "- mode: strict", "line 1: mode must be fail or warn, not “strict”"],
+    ["a path class with no globs", "- ignored:", "line 1: ignored names no paths"],
+    ["an unknown setting", "- max lines: 10", "line 1: max lines isn't a Diff check setting"],
+    ["a setting given twice", "- mode: warn\n- mode: fail", "line 2: mode is given twice"],
+    ["a regex that doesn't compile", "- pattern broken: /(unclosed/", "line 1: pattern broken's regex doesn't compile"],
+    ["a regex not written as /regex/flags", "- pattern bare: console", "line 1: pattern bare needs its regex as /regex/flags"],
+    ["a flag that isn't allowed", "- pattern sticky: /x/g", "line 1: pattern sticky may only use the flags i, m, s and u"],
+    ["two patterns with one name", "- pattern p: /a/\n- pattern p: /b/", "line 2: pattern p is given twice"],
+    ["a pattern without a name", "- pattern: /a/", "line 1: a pattern needs a name: pattern <name>: /regex/flags in <paths>"],
+    ["a regex too long", `- pattern long: /${"a".repeat(301)}/`, "line 1: pattern long's regex is longer than 300 characters"],
+    ["a bullet that isn't a setting", "- no skips please", "line 1: “no skips please” isn't a Diff check setting"],
+  ])("fall back to the defaults, and say why, for %s", (_, section, problem) => {
+    expect(diffCheckSettings(recipe(section))).toEqual({
+      rules: DEFAULT_DIFF_CHECK_RULES,
+      fromRecipe: true,
+      problem: `The Run Recipe's Diff check section couldn't be read, so the default Diff check applies: ${problem}.`,
+    });
+  });
+
+  it("fall back as a whole: one bad line drops the good ones too, and every bad line is named", () => {
+    const settings = diffCheckSettings(recipe(["- new file lines: 100", "- mode: loose", "- change lines: -3"].join("\n")));
+
+    expect(settings.rules).toEqual(DEFAULT_DIFF_CHECK_RULES);
+    expect(settings.problem).toBe(
+      "The Run Recipe's Diff check section couldn't be read, so the default Diff check applies: line 2: mode must be fail or warn, not “loose”; line 3: change lines must be a whole number of at least 1, not “-3”.",
+    );
+  });
+
+  it("can't weaken the credential rule: warn mode and ignored paths still fail a credential", () => {
+    // A planted fake, assembled at run time so this file holds no credential-shaped literal.
+    const github = `ghp_${"A1b2C3d4E5".repeat(4)}`;
+    const { rules } = diffCheckSettings(recipe(["- mode: warn", "- ignored: **", "- prose files: **", "- generated: **"].join("\n")));
+
+    expect(checkDiff(added("src/config.ts", [`const token = "${github}";`]), rules).findings).toEqual([
+      { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: expect.any(String) },
+    ]);
+  });
+
+  it("in warn mode, warn on size and pattern findings and still fail the built-in markers", () => {
+    const { rules } = diffCheckSettings(recipe(["- mode: warn", "- new file lines: 2", "- pattern no-console: /console\\.log/ in src/**"].join("\n")));
+
+    expect(checkDiff(added("src/a.ts", ["console.log(1);", "// @ts-ignore", "x;"]), rules).findings).toEqual([
+      { rule: "suppression", severity: "fail", path: "src/a.ts", line: 2, detail: "@ts-ignore" },
+      { rule: "pattern", severity: "warn", path: "src/a.ts", line: 1, detail: "no-console" },
+      { rule: "file-too-long", severity: "warn", path: "src/a.ts", detail: "3 lines; the limit is 2" },
+    ]);
+  });
+});

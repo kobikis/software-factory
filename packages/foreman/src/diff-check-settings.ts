@@ -1,0 +1,170 @@
+import { DEFAULT_DIFF_CHECK_RULES, type DiffCheckPattern, type DiffCheckRules, type DiffCheckSeverity } from "./diff-check.ts";
+import { section } from "./run-recipe.ts";
+
+/**
+ * A Target Repo's Diff check settings, from its Run Recipe's `## Diff check`
+ * section, which the Foreman reads on the default branch so a Ticket's own
+ * changes can never loosen them:
+ *
+ * ```md
+ * ## Diff check
+ *
+ * - new file lines: 400
+ * - change lines: 1200
+ * - mode: warn
+ * - ignored: vendor/**
+ * - generated: src/gen/**
+ * - test files: **\/*.check.ts
+ * - prose files: docs/**\/*.html
+ * - pattern no-console: /console\.log\(/ in src/**
+ * ```
+ *
+ * Limits replace the defaults; ignored, generated, test and prose globs add
+ * to them; `mode` makes size and pattern findings fail or warn. `- area …`
+ * lines belong to the Lenses (lenses.ts) and are skipped here, and so is any
+ * line that isn't a setting or a bullet. Nothing here touches the credential
+ * rule. A section with any line it can't read fails closed: the whole
+ * section falls back to the defaults, and `problem` says why, line by line.
+ */
+export interface DiffCheckSettings {
+  /** The rules the section gives, or the defaults. A Ticket's removable tests are added per pass. */
+  readonly rules: DiffCheckRules;
+  /** Whether the recipe has a Diff check section at all. */
+  readonly fromRecipe: boolean;
+  /** Why the section couldn't be read, so the defaults apply. */
+  readonly problem?: string;
+}
+
+/** The longest regex a pattern may have: each one runs over every added line in its paths. */
+export const MAX_PATTERN_LENGTH = 300;
+
+/** "- key: value": maybe a bullet, the key maybe in bold or backticks, split at the first colon. */
+const SETTING = /^\s*([-*+]\s+)?([^:]+?)\s*:(.*)$/;
+const BULLET = /^\s*[-*+]\s/;
+const PATTERN_KEY = /^pattern(?:\s+(.*))?$/i;
+const PATTERN_NAME = /^[\w.-]+$/;
+const PATTERN_VALUE = /^\/(.+?)\/([a-z]*)(?:\s+in\s+(.+))?$/i;
+const ALLOWED_FLAGS = /^[imsu]*$/;
+
+/** Comma-separated globs, each maybe in backticks. */
+function globs(text: string): string[] {
+  return text
+    .split(",")
+    .map((glob) => glob.trim().replace(/^`+|`+$/g, "").trim())
+    .filter((glob) => glob !== "");
+}
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+/** The Diff check settings of a Run Recipe (undefined: no recipe). Pure. */
+export function diffCheckSettings(recipe: string | undefined): DiffCheckSettings {
+  const text = recipe === undefined ? undefined : section(recipe, "Diff check");
+  if (text === undefined) return { rules: DEFAULT_DIFF_CHECK_RULES, fromRecipe: false };
+  const rules: Mutable<DiffCheckRules> = { ...DEFAULT_DIFF_CHECK_RULES };
+  const patterns: DiffCheckPattern[] = [];
+  const seen = new Set<string>();
+  const problems: string[] = [];
+  text.split("\n").forEach((line, index) => {
+    if (/^\s*(```|~~~)/.test(line) || line.trim() === "") return;
+    const problem = (why: string) => problems.push(`line ${index + 1}: ${why}`);
+    const setting = SETTING.exec(line);
+    if (!setting) {
+      if (BULLET.test(line)) problem(`“${line.trim().replace(BULLET, "").trim()}” isn't a Diff check setting`);
+      return;
+    }
+    const written = setting[2]!.replace(/\*\*|`/g, "").trim().replace(/\s+/g, " ");
+    const key = written.toLowerCase();
+    const value = setting[3]!.trim();
+    if (key === "area" || key.startsWith("area ")) return;
+    const patternKey = PATTERN_KEY.exec(written);
+    if (patternKey) {
+      const name = patternKey[1]?.trim().replace(/^`+|`+$/g, "");
+      if (name === undefined || name === "") return void problem("a pattern needs a name: pattern <name>: /regex/flags in <paths>");
+      if (!PATTERN_NAME.test(name)) return void problem(`pattern names may only have letters, digits, “.”, “_” and “-”, not “${name}”`);
+      if (seen.has(`pattern ${name}`)) return void problem(`pattern ${name} is given twice`);
+      seen.add(`pattern ${name}`);
+      const parts = PATTERN_VALUE.exec(value.replace(/^`(\/.*\/[a-z]*)`/i, "$1"));
+      if (!parts) return void problem(`pattern ${name} needs its regex as /regex/flags`);
+      const [, regex, flags, paths] = parts;
+      if (!ALLOWED_FLAGS.test(flags!)) return void problem(`pattern ${name} may only use the flags i, m, s and u`);
+      if (regex!.length > MAX_PATTERN_LENGTH) return void problem(`pattern ${name}'s regex is longer than ${MAX_PATTERN_LENGTH} characters`);
+      try {
+        new RegExp(regex!, flags);
+      } catch {
+        return void problem(`pattern ${name}'s regex doesn't compile`);
+      }
+      const where = paths === undefined ? ["**"] : globs(paths);
+      if (where.length === 0) return void problem(`pattern ${name} names no paths after “in”`);
+      patterns.push({ name, regex: regex!, ...(flags !== "" && { flags }), paths: where });
+      return;
+    }
+    if (!SETTINGS.has(key)) {
+      // A line of prose with a colon is fine; a bullet must be a setting.
+      if (setting[1] !== undefined) problem(`${key} isn't a Diff check setting`);
+      return;
+    }
+    const name = SETTINGS.get(key)!;
+    if (seen.has(name)) return void problem(`${name} is given twice`);
+    seen.add(name);
+    const read = SETTING_READERS[name](value, rules);
+    if (read !== undefined) problem(read);
+  });
+  if (problems.length > 0) {
+    return {
+      rules: DEFAULT_DIFF_CHECK_RULES,
+      fromRecipe: true,
+      problem: `The Run Recipe's Diff check section couldn't be read, so the default Diff check applies: ${problems.join("; ")}.`,
+    };
+  }
+  return { rules: { ...rules, ...(patterns.length > 0 && { patterns }) }, fromRecipe: true };
+}
+
+type SettingName = "new file lines" | "change lines" | "mode" | "ignored" | "generated" | "test files" | "prose files";
+
+/** Each key a line may use, and the setting it names. */
+const SETTINGS = new Map<string, SettingName>([
+  ["new file lines", "new file lines"],
+  ["change lines", "change lines"],
+  ["mode", "mode"],
+  ["ignored", "ignored"],
+  ["ignore", "ignored"],
+  ["generated", "generated"],
+  ["test files", "test files"],
+  ["prose files", "prose files"],
+]);
+
+/** A limit: a whole number of at least 1. */
+function limit(name: SettingName, value: string): number | string {
+  return /^\d+$/.test(value) && Number(value) >= 1 ? Number(value) : `${name} must be a whole number of at least 1, not “${value}”`;
+}
+
+/** Each setting's reader: it sets the rules from the line's value, or returns why it can't. */
+const SETTING_READERS: Readonly<Record<SettingName, (value: string, rules: Mutable<DiffCheckRules>) => string | undefined>> = {
+  "new file lines"(value, rules) {
+    const read = limit("new file lines", value);
+    if (typeof read === "string") return read;
+    rules.maxNewFileLines = read;
+  },
+  "change lines"(value, rules) {
+    const read = limit("change lines", value);
+    if (typeof read === "string") return read;
+    rules.maxChangeLines = read;
+  },
+  mode(value, rules) {
+    const mode = value.replace(/^`+|`+$/g, "").toLowerCase();
+    if (mode !== "fail" && mode !== "warn") return `mode must be fail or warn, not “${value}”`;
+    rules.sizeMode = mode satisfies DiffCheckSeverity;
+    rules.patternMode = mode;
+  },
+  ignored: (value, rules) => addGlobs("ignored", value, (more) => (rules.ignoredFiles = [...rules.ignoredFiles, ...more])),
+  generated: (value, rules) => addGlobs("generated", value, (more) => (rules.generatedFiles = [...rules.generatedFiles, ...more])),
+  "test files": (value, rules) => addGlobs("test files", value, (more) => (rules.testFiles = [...rules.testFiles, ...more])),
+  "prose files": (value, rules) => addGlobs("prose files", value, (more) => (rules.proseFiles = [...rules.proseFiles, ...more])),
+};
+
+function addGlobs(name: SettingName, value: string, add: (more: string[]) => void): string | undefined {
+  const more = globs(value);
+  if (more.length === 0) return `${name} names no paths`;
+  add(more);
+  return undefined;
+}

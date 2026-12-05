@@ -253,6 +253,46 @@ describe("the Diff check's rules are data", () => {
   });
 });
 
+describe("the Diff check's pattern rule", () => {
+  const noConsole = { name: "no-console", regex: "console\\.log\\(", paths: ["src/**"] };
+  const withPattern = (pattern = noConsole, patternMode: "fail" | "warn" = "fail") => ({ ...DEFAULT_DIFF_CHECK_RULES, patterns: [pattern], patternMode });
+
+  it("fails an added line matching a recipe's pattern in its paths, by name, never by what matched", () => {
+    expect(check(diff(changed("src/cart.ts", 4, ["const total = 1;", 'console.log("total", total);'])), withPattern())).toEqual([
+      { rule: "pattern", severity: "fail", path: "src/cart.ts", line: 5, detail: "no-console" },
+    ]);
+  });
+
+  it("looks only in the pattern's paths, at added lines, and not in ignored files", () => {
+    const rules = { ...withPattern(), ignoredFiles: ["src/vendor/**"] };
+    const text = diff(
+      changed("scripts/dev.ts", 1, ['console.log("dev");']),
+      changed("src/cart.ts", 2, ["x;"], ['console.log("old");']),
+      added("src/vendor/lib.ts", ['console.log("vendored");']),
+    );
+
+    expect(check(text, rules)).toEqual([]);
+  });
+
+  it("honours the pattern's flags", () => {
+    const shouting = { name: "no-todo", regex: "todo", flags: "i", paths: ["**"] };
+
+    expect(rulesOf(check(diff(changed("src/cart.ts", 1, ["// TODO later"])), withPattern(shouting)))).toEqual(["pattern"]);
+  });
+
+  it("only warns in warn mode", () => {
+    expect(check(diff(changed("src/cart.ts", 1, ["console.log(1);"])), withPattern(noConsole, "warn"))).toEqual([
+      { rule: "pattern", severity: "warn", path: "src/cart.ts", line: 1, detail: "no-console" },
+    ]);
+  });
+
+  it("reads in words by its name", () => {
+    expect(diffCheckText(checkDiff(diff(changed("src/cart.ts", 1, ["console.log(1);"])), withPattern()))).toBe(
+      "Diff check: 1 finding.\n\n1. `src/cart.ts` line 1: a forbidden pattern (no-console).",
+    );
+  });
+});
+
 describe("the Diff check's result", () => {
   it("lists every finding of a pass, by file and line, with how many files it changed", () => {
     const result = checkDiff(
