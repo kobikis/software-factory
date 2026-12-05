@@ -92,35 +92,37 @@ Look around **Settings**, the **Brain** and the **Assistant** too. The pretend a
 
 Real agents reach Claude with an **Anthropic API key**, billed to your Claude Console account. By default an Order stops at **$20** and the factory stops starting new work at **$300 a month**; you can lower both in Settings. **Start with a throwaway repo.**
 
-You need Docker Desktop running and the GitHub CLI signed in (`gh auth login`).
+You need Docker Desktop running, the GitHub CLI signed in (`gh auth login`), and an API key from the [Claude Console](https://platform.claude.com/settings/keys) (**API keys → Create key**).
 
-1. Make an API key in the [Claude Console](https://platform.claude.com/settings/keys) (**API keys → Create key**), and the settings file:
+1. Create the settings file:
    ```sh
    make env-file          # creates ~/.config/software-factory/env (only you can read it)
    ```
-2. Give the factory the key from step 1: paste it on **Settings → Connections → Claude for the factory** once the factory is running (step 3), or put it in the env file as `ANTHROPIC_API_KEY`. The coding agents and the Supervisor use it; only the factory's gateway and the Supervisor hold it, never an agent's container. The card checks the key with Claude before saving it, and Runs started after that use it, without a restart. If the env file sets it, the env file wins and the card is read-only. Until there's a key, the factory still starts, but real Runs are refused.
-
-   Then open `~/.config/software-factory/env` and set `FACTORY_BRAIN_PATH`: a folder for the Brain, such as `~/factory-brain`. The file already has `FACTORY_OWNER_TOKEN`: that's your password for the web page.
-3. Build the agents' container and start:
+   It holds `FACTORY_OWNER_TOKEN`, your password for the web page, and `FACTORY_BRAIN_PATH`, the Brain's folder (`~/factory-brain`; change it if you like). Everything else is set on the page.
+2. Build the agents' container, make a playground repo, and start the factory as an always-on service:
    ```sh
-   make image             # builds the sandbox (takes a few minutes the first time)
+   make image             # builds the sandbox (a few minutes the first time)
    gh repo create <you>/sf-playground --private --add-readme
-   make real              # checks everything, then starts the factory with real agents
+   make service-install   # starts at login, restarts if it crashes
    ```
-   Or skip `make real` and choose **Real agents** on **Settings → Agents** instead, in its **For testing** fold. It asks first and checks what real agents need: Docker running, the sandbox image built, a Claude API key. It saves only when all three are there, unless you choose **Save anyway**. The choice takes effect when the factory restarts. Running as the always-on service (Part 3), the page offers **Restart now**. `make dev` and `make demo` always use pretend agents, whatever is saved, so they never spend money.
+3. On the page (http://127.0.0.1:3000):
+   - **Settings → Connections → Claude for the factory:** paste the API key. It's checked with Claude, kept in the macOS Keychain, and used from the next Run on, with no restart.
+   - **Settings → Agents:** open **For testing** (open already while pretend agents are on) and choose **Real agents**. It checks that Docker is running, the image is built and the key is set, then offers **Restart now**.
 4. Start an Order on `<you>/sf-playground`. The first Order on a repo sets it up first (**Onboarding**): it adds a few files the agents need, as a PR for you to approve.
 
-Rebuild the container (`make image`) after you update the factory.
+Prefer the terminal? `make real` starts the factory with real agents in the foreground instead, and anything the page sets can go in the settings file (`ANTHROPIC_API_KEY`, `FACTORY_AGENT_RUNNER`, `FACTORY_SANDBOX_IMAGE`; see [docs/reference.md](docs/reference.md)). The settings file wins over the page, and the page shows **Set in the env file** for anything set there.
 
-### Part 3: keep it running (optional)
+`make dev` and `make demo` always use pretend agents, whatever is saved, so they never spend money. Rebuild the container (`make image`) after you update the factory.
 
-To have the factory start when you log in and restart if it crashes:
+### Part 3: the always-on service
+
+Part 2 installed it. To manage it:
 
 ```sh
 make service-preview    # shows what would be installed; changes nothing
-make service-install    # installs it
 make service-status     # is it running, and where
 make logs               # follow its log
+make build && make service-restart   # after updating the factory
 make service-restart    # after editing the settings file
 make service-uninstall  # remove it (keeps your settings and logs)
 ```
@@ -168,9 +170,16 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 - **Memory:** search what it remembers, forget things, or pause memory.
 - **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs an Anthropic API key of its own, from the Claude Console, set on **Settings → Connections → The Assistant's model** (or as `ASSISTANT_ANTHROPIC_API_KEY` in the env file). The card checks it with Claude before you save it.
 
-It runs as its own process with its own credentials, kept apart from the coding agents and the factory's tokens. Its tokens are held by a small **Assistant gateway** beside it on your Mac, which makes every Google, GitHub, Claude and web request for it, so the Assistant never sees them.
+It's kept apart from the coding agents and the factory's tokens. Its own tokens are held by a small **Assistant gateway** on your Mac, which makes every Google, GitHub, Claude and web request for it, so the Assistant never sees them.
 
-- **Run the Assistant in its container (recommended):** on **Settings → Connections → The Assistant's model**, set **Run the Assistant in** to **Docker container**. Build its image once first with `make assistant-image` (Docker Desktop running). In its container the Assistant can't read your files (only its own data folder) and can reach nothing on the network but its gateway, which stays on your Mac with every token. If Docker isn't running or the image is missing, the card says **Needs attention**, and Tasks and the digest fail with that reason: it never quietly runs on your Mac instead. **A process on this Mac** is the default, and needs no Docker. `ASSISTANT_ISOLATION=docker` (or `process`) in the env file wins over the card.
+**Where it runs.** Choose on **Settings → Connections → The Assistant's model**, under **Run the Assistant in**:
+
+| Choice | What it means |
+| --- | --- |
+| **Docker container** (recommended) | It can't read your files (only its own data folder) and can reach nothing on the network but its gateway. Build its image once with `make assistant-image`. If Docker isn't running or the image is missing, the card says **Needs attention** and Tasks fail with that reason; it never quietly runs on your Mac instead. |
+| **A process on this Mac** (the default) | A separate process with only its own settings. Needs no Docker. |
+
+`ASSISTANT_ISOLATION=docker` (or `process`) in the settings file wins over the card.
 
 ---
 
@@ -208,7 +217,8 @@ All of these are in **Settings**.
 - **You approve every outbound step:** the spec, the merge, any real credentials, new decisions and lessons for the Brain, and anything the Assistant wants to send.
 - **Agents never merge to main.** Only you can.
 - **Agents work in locked-down containers:** no root, limited memory and processes, and no network except through the factory's gateway. The gateway adds the real Claude and GitHub tokens on the way out, so they never enter a container, and it allows only a short list of places.
-- **Your real passwords stay in the macOS Keychain**, never in repos, containers or logs.
+- **The Assistant can run in its own locked-down container,** with no network but its gateway, so what it reads in mail or on the web can't reach your files or tokens.
+- **Your keys and tokens stay in the macOS Keychain** (or your settings file), never in repos, containers or logs.
 - **The web page needs your login** (`FACTORY_OWNER_TOKEN`, or Sign in with Google), even on your own Mac, because agents can reach it from their containers.
 - **The factory picks up where it left off** after a crash or restart.
 
@@ -224,7 +234,10 @@ All of these are in **Settings**.
 | `Telegram refused long polling (409)` in the log | Another program is reading the bot's messages with the same token. Once, right after a restart, is normal. | If the Telegram card says so, revoke the token with @BotFather and connect the new one. |
 | `The Telegram bot couldn't send …, after trying twice` | Telegram didn't answer, twice. | The Assistant page still has every answer. |
 | `sandbox gateway refused this request` | An agent tried to reach somewhere it isn't allowed. | Usually fine. If your build needs that site, see "Sandbox network". |
-| An Order is on hold | It reached its cost cap, or Claude's plan hit its limit. | Answer the item in the Inbox. |
+| An Order is on hold | It reached its cost cap, or Claude's usage limit. | Answer the item in the Inbox. |
+| A Run fails with "The factory has no Claude credential" | No API key on the Claude for the factory card or in the settings file. | Paste one on **Settings → Connections → Claude for the factory**, then retry. |
+| The factory came back with pretend agents | Nothing chose real agents: no saved choice on **Settings → Agents** and nothing in the settings file. | Choose **Real agents** there, then **Restart now**. Your real Orders come back. |
+| The Assistant's card says **Needs attention** about Docker | It's set to run in its container, but Docker isn't running or the image isn't built. | Start Docker Desktop, or run `make assistant-image`. Or choose **A process on this Mac**. |
 | A Ticket failed 3 times | The agents couldn't get it right. | The Inbox offers **Retry** or **Take over**. |
 | `make real` says Docker isn't running | | Start Docker Desktop. |
 
@@ -248,7 +261,7 @@ The code is an npm workspaces monorepo:
 | `apps/web` | The web page (Next.js), which also hosts the Foreman. |
 | `packages/slack`, `packages/telegram` | The Slack and Telegram Surfaces. |
 | `packages/agent-runner-sandcastle` | Runs real agents: Claude Code in Docker sandboxes, and the gateway. |
-| `packages/assistant` | The Assistant, in its own process. |
+| `packages/assistant` | The Assistant (in its own process or container) and its gateway. |
 | `packages/brain-git`, `packages/brain-mcp` | The Brain as a git folder, and a read-only view of it for agents. |
 | `packages/repo-git`, `packages/tracker-github` | Git, GitHub Issues and pull requests. |
 | `packages/secret-store-keychain` | Secrets in the macOS Keychain. |
