@@ -164,6 +164,29 @@ describe("Lenses", () => {
     expect(ticket().state).toBe("Done");
   });
 
+  it("each read the Brain lessons aimed at their Lens and the Ticket's areas, and no other Lens's", async () => {
+    const { ports, implement, reviewers } = await building({ risk: "high", areas: ["auth"] });
+    const lesson = (title: string, text: string, audience: string, areas: string) =>
+      `---\naudience: ${audience}\nareas: ${areas}\nrecurrences: 0\n---\n# ${title}\n\n- Learned: 2026-11-20T10:00:00.000Z via Slack\n\n${text}\n`;
+    await ports.brainStore.commit({
+      message: "Earlier lessons",
+      pages: [
+        { path: "lessons/2026-11-20-security.md", content: lesson("Check token expiry", "SECURITY-AUTH-LESSON", "security", "auth") },
+        { path: "lessons/2026-11-20-security-ui.md", content: lesson("Escape output", "SECURITY-UI-LESSON", "security", "ui") },
+        { path: "lessons/2026-11-20-doubt.md", content: lesson("Run the test yourself", "DOUBT-LESSON", "doubt", "all") },
+      ],
+    });
+
+    await implement("Added the form.", { "src/form.ts": "form" });
+
+    const { security, doubt, backend } = reviewers();
+    expect(security!.request.prompt).toContain("SECURITY-AUTH-LESSON");
+    expect(security!.request.prompt).not.toContain("SECURITY-UI-LESSON");
+    expect(security!.request.prompt).not.toContain("DOUBT-LESSON");
+    expect(doubt!.request.prompt).toContain("DOUBT-LESSON");
+    expect(backend!.request.prompt).not.toContain("SECURITY-AUTH-LESSON");
+  });
+
   it("route by the Run Recipe's area paths on the default branch", async () => {
     const { ports, implement, reviewers, comments } = await building({ risk: "low" });
     const recipe = (await ports.repoHost.readFile(TARGET_REPO, ONBOARDING_FILES.runRecipe)) ?? "";

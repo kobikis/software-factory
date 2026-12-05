@@ -1,4 +1,5 @@
-import { TICKET_ROLES } from "./tickets.ts";
+import { LENSES } from "./lenses.ts";
+import { TICKET_AREAS, TICKET_ROLES } from "./tickets.ts";
 
 /**
  * The tags on a Brain lesson: who it's for (its audience) and which areas of
@@ -15,16 +16,16 @@ export const ALL_AREAS = "all";
 /** The kinds of Run a lesson can be for, whatever their Role. */
 export const RUN_AUDIENCES = ["pm", "implementer", "reviewer", "verifier"] as const;
 
-/** The Lenses: Reviewers chosen by risk and by what a Ticket touches. A lesson can be for one. */
-export const LENS_AUDIENCES = ["security", "privacy", "doubt"] as const;
+/** The Lenses (lenses.ts): Reviewers chosen by risk and by what a Ticket touches. A lesson can be for one. */
+export const LENS_AUDIENCES = LENSES;
 
 /** Every audience a lesson can name: a kind of Run, a Role, a Lens, or everyone. */
 export const LESSON_AUDIENCES = [...RUN_AUDIENCES, ...TICKET_ROLES, ...LENS_AUDIENCES, EVERYONE] as const;
 
 export type LessonAudience = (typeof LESSON_AUDIENCES)[number];
 
-/** The areas of code a Ticket can touch, as Lenses use them, or all of them. */
-export const LESSON_AREAS = ["auth", "data", "api", "infra", "deps", "ui", ALL_AREAS] as const;
+/** The areas of code a Ticket can touch (tickets.ts), as Lenses use them, or all of them. */
+export const LESSON_AREAS = [...TICKET_AREAS, ALL_AREAS] as const;
 
 export type LessonArea = (typeof LESSON_AREAS)[number];
 
