@@ -234,7 +234,8 @@ export function createReviews(deps: ReviewsDeps) {
         await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${role} Reviewer of Ticket #${ticketId} again.`);
         return;
       }
-      if (contradiction !== undefined) verdictRetries.set(runId, key(orderId, ticketId));
+      // A Reviewer asked again keeps that standing if its sandbox fails and it starts once more.
+      if (contradiction !== undefined || verdictRetries.has(previousRunId)) verdictRetries.set(runId, key(orderId, ticketId));
       reviews.set(key(orderId, ticketId), {
         ...review,
         reviewerRunIds: review.reviewerRunIds.map((id) => (id === previousRunId ? runId : id)),

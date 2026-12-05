@@ -96,6 +96,19 @@ describe("Verdicts that match their findings", () => {
     expect(pass.request.prompt).toContain("The saved theme is never read back.");
   });
 
+  it("give a Reviewer asked again no third chance, even when its sandbox failed in between", async () => {
+    const { ports, order, ticket, reviewers } = await inReview();
+    await ports.agentRunner.finish(reviewers().backend!.runId, "<verdict>changes</verdict>");
+    await ports.agentRunner.failSandbox(reviewers().backend!.runId, "The sandbox failed to start.");
+
+    await ports.clock.advance(60_000);
+    const restarted = reviewers().backend!;
+    await ports.agentRunner.finish(restarted.runId, "<verdict>changes</verdict>");
+
+    expect(order().runs.find((run) => run.id === restarted.runId)).toMatchObject({ status: "Failed" });
+    expect(ticket().state).toBe("Retrying");
+  });
+
   it("let a passing verdict with only non-blocking notes land, as before", async () => {
     const { ports, ticket, reviewers } = await inReview();
 
