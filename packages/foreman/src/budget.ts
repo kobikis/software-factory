@@ -12,6 +12,7 @@ import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
 import { applySettings, isPositiveAmount, mergeSettingsChanges, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import { usd } from "./text.ts";
+import type { CarriedSettings, OwnerSettingsTimes } from "./owner-settings.ts";
 
 /** What the budget needs from the Foreman that hosts it. */
 export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
@@ -45,6 +46,8 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   let settings = initial;
   /** What the owner changed on the Settings screen, over `initial`, so the changes outlive a restart. */
   let ownerChanges: SettingsChange = {};
+  /** When the owner last changed each of the Settings they changed (by top-level name), so the latest choice can be found across checkpoints. */
+  let ownerChangedAt: OwnerSettingsTimes = {};
   const ledger = new CostLedger();
   /** Run starts waiting for their Order to be allowed to start Runs, by Order, oldest first. */
   const held = new Map<string, (() => Promise<void>)[]>();
@@ -165,6 +168,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     snapshot(): BudgetState {
       return {
         ownerSettings: ownerChanges,
+        ...(Object.keys(ownerChangedAt).length > 0 && { ownerSettingsAt: ownerChangedAt }),
         spend: ledger.entries(),
         ...(continuedMonth !== undefined && { continuedMonth }),
         ...(asked !== undefined && { asked }),
@@ -177,12 +181,38 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       if ("settings" in applied) {
         settings = applied.settings;
         ownerChanges = state.ownerSettings;
+        ownerChangedAt = state.ownerSettingsAt ?? {};
       } else {
         console.error(`Foreman dropped the owner's saved Settings: ${applied.error}`);
       }
       ledger.load(state.spend);
       continuedMonth = state.continuedMonth;
       asked = state.asked;
+    },
+
+    /**
+     * Takes each carried Setting the owner changed more recently than this
+     * checkpoint's as the owner's own, with the time they changed it.
+     * Carried values that aren't valid are dropped.
+     */
+    carry(carried: CarriedSettings): void {
+      const newer = Object.fromEntries(
+        Object.entries(carried.change).filter(([name]) => {
+          const when = carried.at[name];
+          const mine = ownerChangedAt[name];
+          return when !== undefined && (mine === undefined || Date.parse(when) > Date.parse(mine));
+        }),
+      ) as SettingsChange;
+      if (Object.keys(newer).length === 0) return;
+      const applied = applySettings(settings, newer);
+      if ("error" in applied) {
+        console.error(`Foreman dropped the owner's Settings carried from another checkpoint: ${applied.error}`);
+        return;
+      }
+      settings = applied.settings;
+      ownerChanges = mergeSettingsChanges(ownerChanges, newer);
+      ownerChangedAt = { ...ownerChangedAt, ...Object.fromEntries(Object.keys(newer).map((name) => [name, carried.at[name]!])) };
+      host.settingsChanged();
     },
 
     /** What a new Run of this kind runs on, and may spend. */
@@ -275,6 +305,8 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       const wasPaused = newRunsPaused();
       settings = applied.settings;
       ownerChanges = mergeSettingsChanges(ownerChanges, command.settings as SettingsChange);
+      const when = at();
+      ownerChangedAt = { ...ownerChangedAt, ...Object.fromEntries(Object.keys(command.settings as object).map((name) => [name, when])) };
       host.settingsChanged();
       await host.emit({ type: "SettingsChanged", at: at(), settings });
       await reportPauseChange(wasPaused);
@@ -318,6 +350,8 @@ export type Budget = ReturnType<typeof createBudget>;
 /** The budget's part of the factory's checkpoint. */
 export interface BudgetState {
   readonly ownerSettings: SettingsChange;
+  /** When the owner last changed each of `ownerSettings`' top-level fields. Checkpoints from before it have none. */
+  readonly ownerSettingsAt?: OwnerSettingsTimes;
   readonly spend: readonly SpendEntry[];
   readonly continuedMonth?: string;
   readonly asked?: { readonly month: string; readonly ceilingUsd: number };

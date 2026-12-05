@@ -15,6 +15,8 @@ export interface LaunchAgentOptions {
  * Renders the per-user LaunchAgent that runs the factory (the UI server, its in-process Foreman and the
  * Slack Surface, per ADR-0008) as a background service: it starts at login (`RunAtLoad`) and launchd
  * restarts it whenever it exits (`KeepAlive`), at most once every 10 seconds.
+ * FACTORY_SERVICE_LABEL tells the server it runs as the service, so Settings →
+ * Agents can offer Restart now (the server exits and launchd starts it again).
  *
  * Secrets such as Slack tokens are deliberately not in the plist; the launcher reads them from the
  * owner's env file at start.
@@ -39,6 +41,8 @@ export function renderLaunchAgent(options: LaunchAgentOptions): string {
     ${s(options.path)}
     <key>NODE_ENV</key>
     <string>production</string>
+    <key>FACTORY_SERVICE_LABEL</key>
+    ${s(options.label)}
   </dict>
   <key>RunAtLoad</key>
   <true/>

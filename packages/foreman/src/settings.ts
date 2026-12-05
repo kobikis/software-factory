@@ -10,6 +10,18 @@ export const MODEL_ROLES = ["pm", "implementer", "reviewer", "verifier", "superv
 
 export type ModelRole = (typeof MODEL_ROLES)[number];
 
+/**
+ * How the factory runs its agents: pretend (canned agents, free, nothing
+ * leaves the Mac) or real (Claude Code in Docker, which spends real money).
+ * The server reads it at start, so a change takes effect after a restart.
+ */
+export const AGENT_MODES = ["pretend", "real"] as const;
+
+export type AgentMode = (typeof AGENT_MODES)[number];
+
+/** The sandbox image real agents run in when nothing else names one: what `make image` builds. */
+export const DEFAULT_SANDBOX_IMAGE = "software-factory-sandbox";
+
 /** What the owner tunes on the Settings screen. Plain JSON, so it can cross the wire. */
 export interface Settings {
   /** A Run stops when its estimated Cost reaches this many dollars. */
@@ -42,6 +54,10 @@ export interface Settings {
    * Target Repo's Run Recipe instead of another repeat.
    */
   readonly promoteAfter: number;
+  /** Pretend or real agents, from the next start of the factory (the env file's FACTORY_AGENT_RUNNER wins). */
+  readonly agentMode: AgentMode;
+  /** The Docker image real agents' sandboxes run, from the next start (the env file's FACTORY_SANDBOX_IMAGE wins). */
+  readonly sandboxImage: string;
 }
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
@@ -64,6 +80,8 @@ export const DEFAULT_SETTINGS: Settings = {
   newRunsPaused: false,
   supervisor: DEFAULT_SUPERVISOR_SETTINGS,
   promoteAfter: 3,
+  agentMode: "pretend",
+  sandboxImage: DEFAULT_SANDBOX_IMAGE,
 };
 
 /** A change to some Settings. Models not named keep their current value. */
@@ -88,11 +106,20 @@ export interface SupervisorSettingsChange {
  */
 export function applySettings(current: Settings, change: unknown): { settings: Settings } | { error: string } {
   if (typeof change !== "object" || change === null) return { error: "Settings must be an object." };
-  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours, newRunsPaused, supervisor, promoteAfter } =
-    change as Record<
-    string,
-    unknown
-  >;
+  const {
+    runBudgetUsd,
+    orderCapUsd,
+    monthlyCeilingUsd,
+    maxConcurrentRuns,
+    maxOpenOrdersPerRepo,
+    models,
+    codingHours,
+    newRunsPaused,
+    supervisor,
+    promoteAfter,
+    agentMode,
+    sandboxImage,
+  } = change as Record<string, unknown>;
   for (const [name, value] of [
     ["The per-Run budget", runBudgetUsd],
     ["The default Order cap", orderCapUsd],
@@ -110,6 +137,11 @@ export function applySettings(current: Settings, change: unknown): { settings: S
     return { error: "The recurrences that make a lesson a Diff check rule must be a whole number of at least 1." };
   }
   if (newRunsPaused !== undefined && typeof newRunsPaused !== "boolean") return { error: "New Runs are either paused or not." };
+  if (agentMode !== undefined && !(AGENT_MODES as readonly unknown[]).includes(agentMode)) return { error: "The agent mode is either pretend or real." };
+  if (sandboxImage !== undefined) {
+    const problem = sandboxImageProblem(sandboxImage);
+    if (problem !== undefined) return { error: problem };
+  }
   const nextModels: Record<ModelRole, string> = { ...current.models };
   if (models !== undefined) {
     if (typeof models !== "object" || models === null) return { error: "Models must map Roles to model ids." };
@@ -141,6 +173,8 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       newRunsPaused: (newRunsPaused as boolean | undefined) ?? current.newRunsPaused,
       supervisor: nextSupervisor.supervisor,
       promoteAfter: (promoteAfter as number | undefined) ?? current.promoteAfter,
+      agentMode: (agentMode as AgentMode | undefined) ?? current.agentMode,
+      sandboxImage: (sandboxImage as string | undefined)?.trim() ?? current.sandboxImage,
     },
   };
 }
@@ -193,6 +227,21 @@ export function mergeSettingsChanges(earlier: SettingsChange, later: SettingsCha
     ...(Object.keys(codingHours).length > 0 && { codingHours }),
     ...(Object.keys(supervisor).length > 0 && { supervisor }),
   };
+}
+
+/**
+ * Why `value` can't name a Docker image, if it can't: a name such as
+ * `software-factory-sandbox`, `registry.example.com/team/sandbox:2` or one
+ * with an `@sha256:` digest. Anything with spaces, or starting with a dash,
+ * is refused, so it can never pass for an option.
+ */
+export function sandboxImageProblem(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.trim() === "") return "The sandbox image needs a Docker image name, such as software-factory-sandbox.";
+  const name = value.trim();
+  if (name.length > 255 || !/^[a-z0-9][a-z0-9._/:@-]*$/i.test(name)) {
+    return "The sandbox image must be a Docker image name, such as software-factory-sandbox or registry.example.com/team/sandbox:2.";
+  }
+  return undefined;
 }
 
 export function isPositiveAmount(value: unknown): value is number {

@@ -122,7 +122,7 @@ export {
   assistantActivityTitle,
   latestAssistantActivity,
 } from "./assistant-activity.ts";
-export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
+export { AGENT_MODES, DEFAULT_SANDBOX_IMAGE, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
 export {
@@ -184,6 +184,8 @@ export type { DiffCheckFinding, DiffCheckResult } from "./diff-check.ts";
 export { diffCheckSettingsView } from "./diff-check-settings.ts";
 export type { DiffCheckSettings, DiffCheckSettingsRow, DiffCheckSettingsView } from "./diff-check-settings.ts";
 export type { TargetRepoDiffCheckSettings } from "./diff-checks.ts";
+export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, agentModeLines, agentModeNotice, agentModeSourceLabel } from "./agent-mode-view.ts";
+export type { AgentModeNotice, AgentModeSource, RunningAgentMode } from "./agent-mode-view.ts";
 export { lensVerdicts, ticketRating } from "./lenses.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {

@@ -162,6 +162,10 @@ _Avoid_: Channel, client, frontend
 The human's protected time for their own interactive work. During Coding Hours the factory starts no new Runs.
 _Avoid_: Quiet hours, office hours
 
+**Agent mode**:
+Whether the factory runs pretend agents (canned, free, nothing leaves the Mac) or real agents (Claude Code in Docker, which spend real money). A Setting, read when the factory starts; the env file's FACTORY_AGENT_RUNNER wins, and dev runs are always pretend.
+_Avoid_: Runner mode, demo mode
+
 **Inbox**:
 Everything currently waiting on the human: open Gates, agent questions, and Assistant actions awaiting approval.
 _Avoid_: Notifications, queue

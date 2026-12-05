@@ -38,9 +38,14 @@ describe.skipIf(process.platform !== "darwin")("renderLaunchAgent", () => {
     });
   });
 
-  it("keeps secrets out of the plist: only PATH and NODE_ENV are set there", () => {
+  it("keeps secrets out of the plist: only PATH, NODE_ENV and the service's label are set there", () => {
     const plist = parsePlist(renderLaunchAgent(options));
-    expect(Object.keys(plist.EnvironmentVariables as object).sort()).toEqual(["NODE_ENV", "PATH"]);
+    expect(Object.keys(plist.EnvironmentVariables as object).sort()).toEqual(["FACTORY_SERVICE_LABEL", "NODE_ENV", "PATH"]);
+  });
+
+  it("tells the server it runs as the service, so Settings → Agents can offer Restart now", () => {
+    const plist = parsePlist(renderLaunchAgent(options));
+    expect(plist.EnvironmentVariables).toMatchObject({ FACTORY_SERVICE_LABEL: "local.software-factory" });
   });
 
   it("escapes paths that contain XML special characters", () => {

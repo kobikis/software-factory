@@ -78,6 +78,8 @@ export function createFakeSlack(options: {
   ownerUserId: string | undefined | (() => string | undefined);
   /** Judges a `claim <code>` sent to the bot; without it every claim is refused. */
   claimOwnership?: NonNullable<SlackSurfaceOptions["claimOwnership"]>;
+  /** How the factory runs its agents since it started, for the `settings` reply. */
+  runningAgents?: NonNullable<SlackSurfaceOptions["runningAgents"]>;
 }): FakeSlack {
   const botUserId = "UFACTORY";
   const receiver = new DirectReceiver();

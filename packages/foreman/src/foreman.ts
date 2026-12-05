@@ -64,6 +64,7 @@ import { newRunsStatus } from "./factory-summary.ts";
 import { createPauses } from "./pauses.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
+import type { CarriedSettings } from "./owner-settings.ts";
 import {
   latestAttempt,
   ORDER_PHASES,
@@ -353,6 +354,12 @@ export interface ForemanOptions {
   readonly supervisor?: SupervisorOptions;
   /** The owner's IANA time zone, which schedules' times are in. Defaults to UTC; the server passes the host's (TZ). */
   readonly timeZone?: string;
+  /**
+   * Owner Settings saved in another checkpoint (the server keeps canned and
+   * real agents' apart), with when the owner changed each: those newer than
+   * this checkpoint's are taken as the owner's at recovery (`latestOwnerSettings`).
+   */
+  readonly carriedSettings?: CarriedSettings;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -1603,6 +1610,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     checkpointing = true;
     const restored = readCheckpoint(saved);
     if (restored) await restore(restored);
+    if (options.carriedSettings !== undefined) budget.carry(options.carriedSettings);
     armReconcileTick();
   }
 

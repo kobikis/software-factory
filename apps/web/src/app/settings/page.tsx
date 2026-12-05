@@ -2,13 +2,15 @@ import { Page } from "@/components/shell/page";
 import { ThemeChooser } from "@/components/shell/theme-chooser";
 import { getForeman } from "@/server/foreman";
 import { sandboxNetworkView } from "@/server/sandbox-network";
+import { agentModeView } from "@/server/agent-mode-connection";
+import { AgentsSection } from "./agents-section";
 import { ConnectionsOverview } from "./connections-overview";
 import { DiffCheckSettings } from "./diff-check-settings";
 import { SandboxNetwork } from "./sandbox-network";
 import { SettingsForm } from "./settings-form";
 import { SettingsSection } from "./settings-section";
 
-// The sandbox network is the running server's env file's choice (FACTORY_SANDBOX_EGRESS), not the build's,
+// How agents run is what the server settled at its start (README "Agents"), and the sandbox network is the running server's env file's choice (FACTORY_SANDBOX_EGRESS), not the build's,
 // and each Target Repo's Diff check settings are read from its Run Recipe when the page loads.
 export const dynamic = "force-dynamic";
 
@@ -19,6 +21,7 @@ export default async function SettingsPage() {
   return (
     <Page title="Settings" summary="Saved for the whole factory, except Appearance" className="redesigned">
       <div className="flex max-w-[880px] flex-col gap-5">
+        <AgentsSection {...agentModeView()} />
         <SettingsForm />
         <SettingsSection
           id="connections"

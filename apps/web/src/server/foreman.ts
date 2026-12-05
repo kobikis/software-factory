@@ -54,6 +54,7 @@ import { connectionEnv } from "./connection-env";
 import type { AssistantRunning } from "./connections";
 import { assistantLaunchEnv } from "./assistant-launch-env";
 import { realAgents } from "./factory-agents";
+import { carriedAgentSettings } from "./agent-mode";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -64,7 +65,8 @@ import { join } from "node:path";
 // secret store (FACTORY_SECRET_STORE) and the Brain is still an in-memory fake.
 // With real agents (or FACTORY_TRACKER=github) each Order's spec and Tickets
 // live in its Target Repo's GitHub Issues; the canned demo keeps them in memory. The agent runner is canned unless
-// FACTORY_AGENT_RUNNER=sandcastle selects the real one (Claude Code in Docker),
+// FACTORY_AGENT_RUNNER=sandcastle selects the real one (Claude Code in Docker); the env file sets it, or
+// the server does at start from the agent mode saved in Settings (`startAgentMode`, README "Agents"),
 // which comes with the real repo (git on the same host clones the Runs work in)
 // and the real repo host (GitHub, for Onboarding pull requests):
 // the canned PM asks two grilling rounds, writes a canned spec and cuts canned
@@ -339,6 +341,7 @@ export function getForeman(): Foreman {
   if (repo instanceof InMemoryRepo) world.repo = repo;
   if (repoHost instanceof InMemoryRepoHost) world.repoHost = repoHost;
   if (brainStore instanceof InMemoryBrainStore) world.brain = brainStore;
+  const carried = carriedAgentSettings();
   holder.__softwareFactoryForeman = createForeman(
     {
       ...fakes,
@@ -359,7 +362,14 @@ export function getForeman(): Foreman {
       supervisor,
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
-    { settings: startingSettings(), ...assistantHeartbeat(), supervisor: supervisorOptions(), timeZone: hostTimeZone() },
+    // The owner's latest agent mode and sandbox image, saved in either agents' checkpoint (README "Agents").
+    {
+      settings: startingSettings(),
+      ...assistantHeartbeat(),
+      supervisor: supervisorOptions(),
+      timeZone: hostTimeZone(),
+      ...(carried !== undefined && { carriedSettings: carried }),
+    },
   );
   return holder.__softwareFactoryForeman;
 }

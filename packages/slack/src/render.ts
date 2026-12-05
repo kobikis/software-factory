@@ -1,4 +1,6 @@
 import {
+  agentModeLines,
+  type RunningAgentMode,
   type AssistantMemoryPage,
   MEMORY_EXTERNAL_LABEL,
   memoryEntrySource,
@@ -263,9 +265,11 @@ export function renderCapRefusal(error: string): string {
 
 /**
  * The current Settings and each connection's state, read-only: both are
- * changed in the UI, and connecting is UI-only (ADR-0005).
+ * changed in the UI, and connecting is UI-only (ADR-0005). The agent mode
+ * and sandbox image show what the factory uses from its next start (the env
+ * file's where it sets them), and whether it still needs a restart for them.
  */
-export function renderSettings(settings: Settings, uiUrl?: string, connections: readonly ConnectionView[] = []): string {
+export function renderSettings(settings: Settings, uiUrl?: string, connections: readonly ConnectionView[] = [], running?: RunningAgentMode): string {
   const hours = settings.codingHours;
   const link = (path: string, label: string) =>
     uiUrl === undefined ? `\`${path}\` in the factory UI` : `<${uiUrl.replace(/\/$/, "")}${path}|${label} in the factory UI>`;
@@ -282,6 +286,7 @@ export function renderSettings(settings: Settings, uiUrl?: string, connections: 
       .map(([role, model]) => `${role} ${escapeMrkdwn(model)}`)
       .join(", ")}`,
     `Coding Hours: ${hours.days.join(", ")} ${hours.start}–${hours.end} (${escapeMrkdwn(hours.timeZone)})`,
+    ...agentModeLines(settings, running).map(escapeMrkdwn),
     `Change them in ${where}.`,
     ...(connections.length === 0
       ? []

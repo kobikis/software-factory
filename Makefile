@@ -40,13 +40,14 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	umask 077; \
 	printf '%s\n' \
 	  '# Software Factory settings (KEY=value). Keep this file private (mode 600).' \
-	  '# Real agents' \
-	  'FACTORY_AGENT_RUNNER=sandcastle' \
+	  '# Pretend or real agents, and the sandbox image: choose them on Settings → Agents.' \
+	  '# Set here, they win and Settings shows them read-only. make real always runs real agents.' \
+	  '# FACTORY_AGENT_RUNNER=sandcastle' \
+	  '# FACTORY_SANDBOX_IMAGE=$(SANDBOX_IMAGE)' \
 	  '# Claude for the coding agents and the Supervisor: an Anthropic API key.' \
 	  '# Make one in the Claude Console: https://platform.claude.com/settings/keys' \
 	  '# Leave it empty to paste it on Settings → Connections → Claude for the factory instead; set here, it wins.' \
 	  'ANTHROPIC_API_KEY=' \
-	  'FACTORY_SANDBOX_IMAGE=$(SANDBOX_IMAGE)' \
 	  'FACTORY_BRAIN_PATH=$(HOME)/factory-brain' \
 	  '# Local repos (optional): the one folder a Target Repo typed as a path may be in, e.g. ~/PycharmProjects' \
 	  '# FACTORY_LOCAL_REPOS_ROOT=$(HOME)/PycharmProjects' \
@@ -80,7 +81,7 @@ image: ## Build the sandbox Docker image for real agent Runs
 ##@ Run
 
 .PHONY: dev
-dev: deps ## Run the UI with canned agents at http://127.0.0.1:3000 (no tokens, no GitHub)
+dev: deps ## Run the UI with canned agents at http://127.0.0.1:3000 (no tokens, no GitHub), whatever Settings → Agents says
 	npm run dev
 
 .PHONY: demo
