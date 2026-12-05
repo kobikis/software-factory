@@ -100,6 +100,7 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
           ok: true,
           message: "Claude took the token.",
         }),
+        checkOllama: async () => ({ ok: true, models: [], message: "No models." }),
         checks: new InMemoryStateStore(),
       }),
     }),

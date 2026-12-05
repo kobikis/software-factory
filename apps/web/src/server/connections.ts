@@ -5,6 +5,9 @@ import {
   CONNECTION_NAMES,
   CONNECTION_TITLES,
   DEFAULT_ASSISTANT_MODEL,
+  DEFAULT_OLLAMA_URL,
+  ollamaAddressProblem,
+  ollamaModelProblem,
   isAssistantModelId,
   isSlackUserId,
   listed,
@@ -56,6 +59,9 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
     { env: "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", secret: "assistant-claude-token" },
     // The env file's alone: the page sets only the Assistant's own Claude token.
     { env: "ASSISTANT_ANTHROPIC_API_KEY" },
+    // On a local model: Ollama's address (on this machine's loopback) and the model, as Ollama lists it.
+    { env: "ASSISTANT_OLLAMA_URL", secret: "assistant-ollama-url" },
+    { env: "ASSISTANT_OLLAMA_MODEL", secret: "assistant-ollama-model" },
   ],
 };
 
@@ -376,13 +382,29 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
   return { name, ...common(name, connection, details, problem) };
 }
 
-const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = { canned: "canned answers", "agent-sdk": "Claude on the Agent SDK" };
+const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {
+  canned: "canned answers",
+  "agent-sdk": "Claude on the Agent SDK",
+  ollama: "a local model on Ollama",
+};
 
-/** What the running Assistant's process says it runs: canned answers, or Claude with its model and per-Task budget. */
+/** What the running Assistant's process says it runs: canned answers, Claude with its model and per-Task budget, or a local model. */
 export interface AssistantRunning {
   readonly runtime: AssistantRuntime;
   readonly model?: AssistantModelId;
   readonly taskBudgetUsd?: number;
+  /** On a local model: its name as Ollama lists it. */
+  readonly localModel?: string;
+}
+
+/** The runtime a saved or env-file value names: canned for anything else. */
+export function assistantRuntimeOf(value: string | undefined): AssistantRuntime {
+  return value === "agent-sdk" || value === "ollama" ? value : "canned";
+}
+
+/** On a local model, Ollama's address as set (its own default when unset), and the model, if one is set. */
+export function localModelValues(values: Readonly<Record<string, string>>): { address: string; model?: string } {
+  return { address: values.ASSISTANT_OLLAMA_URL ?? DEFAULT_OLLAMA_URL, ...(values.ASSISTANT_OLLAMA_MODEL !== undefined && { model: values.ASSISTANT_OLLAMA_MODEL }) };
 }
 
 export interface AssistantModelFacts {
@@ -408,8 +430,18 @@ const ENV_SETTING_PROBLEMS: Readonly<Record<AssistantSettingVariable, string>> =
  */
 export function assistantModelState(connection: ResolvedConnection, { check, running, settings }: AssistantModelFacts = {}): ConnectionReport {
   const { ASSISTANT_RUNTIME: runtimeValue, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: token, ASSISTANT_ANTHROPIC_API_KEY: apiKey } = connection.values;
-  const saved: AssistantRuntime = runtimeValue === "agent-sdk" ? "agent-sdk" : "canned";
+  const saved = assistantRuntimeOf(runtimeValue);
   const runtime = running?.runtime ?? saved;
+  const local = localModelValues(connection.values);
+  // On a local model: the model the running Assistant says it runs, else the one set, and its address, when they're ones it would take.
+  const localModel = runtime === "ollama" ? (running?.localModel ?? local.model) : undefined;
+  const localDetails =
+    runtime === "ollama"
+      ? {
+          ...(localModel !== undefined && ollamaModelProblem(localModel) === undefined && { localModel }),
+          ...(ollamaAddressProblem(local.address) === undefined && { localAddress: local.address }),
+        }
+      : {};
   const credentials = token !== undefined ? "claude-token" : apiKey !== undefined ? "api-key" : undefined;
   // A check is of the token kept in the Keychain; the page can't check the env file's.
   const checked = token !== undefined && connection.source === "keychain" ? check : undefined;
@@ -425,6 +457,7 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
     ...(checked !== undefined && { tokenCheckedAt: checked.at, tokenWorks: checked.works }),
     ...(showSettings && inUse),
     ...(settingsFromEnv.length > 0 && { settingsFromEnv }),
+    ...localDetails,
   };
   const fix = connection.source === "env" || settingsFromEnv.length > 0 ? "Restart the factory." : "Save again to restart it.";
   const wrongInEnv = ASSISTANT_SETTING_VARIABLES.filter((variable) => {
@@ -437,7 +470,9 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
   const problem =
     runtime !== saved
       ? `The Assistant is running ${RUNTIME_WORDS[runtime]}, not ${RUNTIME_WORDS[saved]} as set. ${fix}`
-      : runtime === "agent-sdk" && credentials === undefined
+      : runtime === "ollama"
+        ? localModelProblem(local, running?.localModel, fix)
+        : runtime === "agent-sdk" && credentials === undefined
         ? "The Assistant has no credentials of its own, so real Tasks fail."
         : checked?.works === false
           ? "Claude refused its token at the last check. Paste a new one from `claude setup-token`."
@@ -455,6 +490,15 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
     // Without anything set, the Assistant still runs: canned.
     ...(state.state === "not-connected" && { details }),
   };
+}
+
+/** What's wrong with a local model as set, if anything: an address off this machine, no model or a cloud one, or another model running. */
+function localModelProblem(local: { address: string; model?: string }, running: string | undefined, fix: string): string | undefined {
+  const problem = ollamaAddressProblem(local.address) ?? (local.model === undefined ? undefined : ollamaModelProblem(local.model));
+  if (problem !== undefined) return `${problem} Until then, the Assistant's Tasks fail.`;
+  if (local.model === undefined) return "No local model is picked, so the Assistant's Tasks fail. Check lists the models Ollama has; pick one and save.";
+  if (running !== undefined && running !== local.model) return `The Assistant is running the local model ${running}, not ${local.model} as set. ${fix}`;
+  return undefined;
 }
 
 /** What every connection's state has in common, from where its values come from. */
