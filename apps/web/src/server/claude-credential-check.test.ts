@@ -57,13 +57,28 @@ describe("checking the Assistant's Console API key (the recommended credential)"
     }
   });
 
-  it("refuses something that isn't a Console API key without asking Claude", async () => {
+  it("refuses a subscription token, or anything that isn't an Anthropic key, as an API key without asking Claude", async () => {
     const { fetch, requests } = claude(200, ANSWER);
 
-    const result = await checkClaudeCredential({ kind: "api-key", value: TOKEN }, { fetch });
+    const token = await checkClaudeCredential({ kind: "api-key", value: TOKEN }, { fetch });
+    const other = await checkClaudeCredential({ kind: "api-key", value: "PLANTED-not-a-key" }, { fetch });
 
-    expect(result).toEqual({ ok: false, message: "That isn't a Console API key (they start sk-ant-api). Make one in the Claude Console." });
+    expect(token).toEqual({
+      ok: false,
+      message: "That's a Claude subscription token, not an Anthropic API key. Make an API key in the Claude Console (or pick the subscription token option).",
+    });
+    expect(other).toEqual({ ok: false, message: "That isn't an Anthropic API key (they start sk-ant-). Make one in the Claude Console." });
     expect(requests).toEqual([]);
+  });
+
+  it("lets Claude decide on any other Anthropic key, whatever follows sk-ant- (keys don't all start sk-ant-api)", async () => {
+    const { fetch, requests } = claude(200, ANSWER);
+    const userKey = ["sk-ant-", "usr01-", "PLANTED-key-value"].join("");
+
+    const result = await checkClaudeCredential({ kind: "api-key", value: userKey }, { fetch });
+
+    expect(result).toEqual({ ok: true, message: "Claude took the API key." });
+    expect(requests[0]!.headers.get("x-api-key")).toBe(userKey);
   });
 });
 
@@ -130,8 +145,10 @@ describe("checking the Assistant's Claude subscription token (personal use only)
     const { fetch, requests } = claude(200, ANSWER);
 
     const result = await checkClaudeCredential({ kind: "oauth-token", value: API_KEY }, { fetch });
+    const userKey = await checkClaudeCredential({ kind: "oauth-token", value: ["sk-ant-", "usr01-", "PLANTED"].join("") }, { fetch });
 
     expect(result).toEqual({ ok: false, message: "That's a Console API key: paste it as the API key, the recommended option, not as a subscription token." });
+    expect(userKey).toEqual(result);
     expect(requests).toEqual([]);
   });
 });

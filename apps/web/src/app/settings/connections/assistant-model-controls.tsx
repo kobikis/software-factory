@@ -49,7 +49,7 @@ const CREDENTIAL_KINDS: readonly { readonly value: CredentialKind; readonly labe
 
 /** The words for each kind: the field, what it holds, and its buttons. */
 const CREDENTIAL_WORDS: Readonly<Record<CredentialKind, { field: string; noun: string; placeholder: string }>> = {
-  "api-key": { field: "Anthropic API key", noun: "API key", placeholder: "sk-ant-api03-…" },
+  "api-key": { field: "Anthropic API key", noun: "API key", placeholder: "sk-ant-…" },
   "oauth-token": { field: "Claude subscription token", noun: "token", placeholder: "sk-ant-oat01-…" },
 };
 

@@ -10,6 +10,7 @@ import { clockTime, listed } from "./text.ts";
  * cards and Slack's `settings` reply say the same words (ADR-0005).
  */
 export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
+  "factory-claude": "Claude for the factory",
   slack: "Slack",
   telegram: "Telegram",
   "google-assistant": "Google for the Assistant",
@@ -19,6 +20,7 @@ export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
 
 /** What each connection is for, in one sentence. */
 export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
+  "factory-claude": "The Anthropic API key the factory's coding agents and its Supervisor run on, billed to your Claude Console account. Only the sandbox gateway and the Supervisor get it: no sandbox, and not the Assistant.",
   slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
   telegram: "Ask the Assistant from your phone, and get its answers, digest, urgent news and approvals in a private chat. Assistant only: Orders and Gates stay in the UI and Slack.",
   "google-assistant": "Lets the Assistant read your Gmail, Calendar and Drive. Read-only: it can't send, change or delete anything.",
@@ -57,6 +59,20 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
     if (value !== undefined) rows.push({ label, value });
   };
   switch (connection.name) {
+    case "factory-claude": {
+      const { credential, keyCheckedAt, keyWorks } = connection.details;
+      const fromEnv = connection.state === "from-env";
+      add(
+        "Credential",
+        credential === "subscription-token"
+          ? "A Claude subscription token, from the env file (personal use only)"
+          : credential === "api-key"
+            ? `An Anthropic API key, ${fromEnv ? "from the env file" : "kept in the Keychain"}`
+            : undefined,
+      );
+      if (credential === "api-key" && !fromEnv) add("Key check", keyCheckedAt === undefined ? "Not checked yet" : `${keyWorks ? "Worked" : "Refused"} on ${dayAndTime(keyCheckedAt, timeZone)}`);
+      break;
+    }
     case "slack": {
       const { workspace, bot, channel, fake, owner, ownerName, ownerFromEnv } = connection.details;
       add("Workspace", fake ? "The fake Slack the end-to-end tests use" : workspace);
@@ -184,6 +200,19 @@ export function assistantCredentialNotice(connection: ConnectionView): string | 
   return "The Assistant runs on your own Claude subscription token: personal use only, under Anthropic's terms. An Anthropic API key is the recommended method.";
 }
 
+/**
+ * Claude for the factory's notice while the env file's subscription token
+ * runs the coding agents and the Supervisor: it keeps working, the env file
+ * wins so the card changes nothing, and an API key is the recommended method.
+ */
+export function factoryClaudeNotice(connection: ConnectionView): string | undefined {
+  if (connection.name !== "factory-claude" || connection.state !== "from-env" || connection.details.credential !== "subscription-token") return undefined;
+  return (
+    "The coding agents and the Supervisor run on a Claude subscription token from the env file: personal use only, under Anthropic's terms. " +
+    "The env file wins, so this card changes nothing until it's removed from there. An Anthropic API key is the recommended method."
+  );
+}
+
 /** The Google card's warning while a grant from a consent screen in Testing is in use: when Google ends it. */
 export function googleTestingWarning(connection: ConnectionView, { timeZone }: { readonly timeZone?: string } = {}): string | undefined {
   if (connection.name !== "google-assistant" || connection.state !== "connected" || connection.details.expiresAt === undefined) return undefined;
@@ -233,6 +262,10 @@ function slackIdentity({ workspace, bot, fake }: SlackConnectionDetails): string
 /** What follows the state in a connection's one-line summary, comma-separated. */
 function summaryParts(connection: ConnectionView): string[] {
   switch (connection.name) {
+    case "factory-claude": {
+      const { credential } = connection.details;
+      return credential === undefined ? [] : [credential === "api-key" ? "on an Anthropic API key" : "on a Claude subscription token"];
+    }
     case "slack": {
       const { channel } = connection.details;
       return channel === undefined ? [] : [`posting in ${channel}`];

@@ -25,6 +25,7 @@ import {
   type GoogleAssistantConnectionDetails,
   type ConnectionSecretName,
   type ConnectionSecrets,
+  type FactoryClaudeCredential,
   type SlackConnectionDetails,
   type TelegramConnectionDetails,
 } from "@software-factory/foreman";
@@ -48,6 +49,9 @@ export const TELEGRAM_OWNER_SECRET: ConnectionSecretName = "telegram-owner-user-
  * same variable name.
  */
 export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly ConnectionValue[]>> = {
+  // The factory's own Claude credential, for its coding agents (through the sandbox gateway) and its Supervisor. The env file's
+  // ANTHROPIC_API_KEY wins, then its CLAUDE_CODE_OAUTH_TOKEN (env file only), then the card's key.
+  "factory-claude": [{ env: "ANTHROPIC_API_KEY", secret: "factory-anthropic-api-key" }, { env: "CLAUDE_CODE_OAUTH_TOKEN" }],
   slack: [
     { env: "SLACK_BOT_TOKEN", secret: "slack-bot" },
     { env: "SLACK_APP_TOKEN", secret: "slack-app" },
@@ -114,6 +118,7 @@ export type ResolvedSlackOwner =
 
 /** The variables a connection needs all of to work. */
 const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
+  "factory-claude": [],
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
   telegram: ["TELEGRAM_BOT_TOKEN"],
   "google-assistant": ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
@@ -371,6 +376,26 @@ export function slackState(resolved: ResolvedConnections, options: SlackStateOpt
   const state = { name: "slack" as const, ...common("slack", connection, details, problem) };
   // An owner set before Slack is connected still shows on the card.
   return state.state === "not-connected" && Object.keys(owner).length > 0 ? { ...state, details } : state;
+}
+
+/** What Claude for the factory's card says when Claude refused its key at the owner's last check. */
+export const FACTORY_KEY_REFUSED_PROBLEM =
+  "Claude refused the factory's API key at the last check: Runs can't reach Claude with it. Make a new one in the Claude Console and connect it.";
+
+/**
+ * Claude for the factory's state: the env file's credential (its
+ * ANTHROPIC_API_KEY, or its subscription token, which only the env file
+ * sets), or the card's key with the owner's last check of it. If Claude
+ * refused the card's key at that check, it needs attention. Never the key.
+ */
+export function factoryClaudeState(connection: ResolvedConnection, check?: TokenCheck): ConnectionReport {
+  const name = "factory-claude" as const;
+  if (connection.source === "env") {
+    const credential: FactoryClaudeCredential = connection.values.ANTHROPIC_API_KEY !== undefined ? "api-key" : "subscription-token";
+    return { name, ...common(name, connection, { credential }) };
+  }
+  const details = { credential: "api-key" as const, ...(check !== undefined && { keyCheckedAt: check.at, keyWorks: check.works }) };
+  return { name, ...common(name, connection, details, check?.works === false ? FACTORY_KEY_REFUSED_PROBLEM : undefined) };
 }
 
 /** What came of starting the Telegram bot: who it is and who it's paired with, or why it couldn't start. */

@@ -468,7 +468,11 @@ describe("the Assistant on a Console API key, the recommended option", () => {
     ];
 
     expect(results).toEqual([
-      { ok: false, status: 400, error: "That isn't a Console API key (they start sk-ant-api). Make one in the Claude Console." },
+      {
+        ok: false,
+        status: 400,
+        error: "That's a Claude subscription token, not an Anthropic API key. Make an API key in the Claude Console (or pick the subscription token option).",
+      },
       { ok: false, status: 400, error: "Send the API key or the token, not both: the Assistant keeps one." },
       { ok: false, status: 400, error: "The API key must be text." },
     ]);

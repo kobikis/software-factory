@@ -17,12 +17,13 @@ import type { ForemanContext } from "./context.ts";
 
 /**
  * The services the owner connects the factory to, in the order the
- * Connections page shows them: Slack (a Surface), Telegram (an Assistant-only
+ * Connections page shows them: Claude for the factory (the Anthropic API key its
+ * coding agents and Supervisor run on), Slack (a Surface), Telegram (an Assistant-only
  * Surface), Google for the Assistant (its read-only Gmail, Calendar and
  * Drive), GitHub for the Assistant (its GitHub reads), and the Assistant's model (canned, Claude with its own credentials,
  * or a local model on Ollama).
  */
-export const CONNECTION_NAMES = ["slack", "telegram", "google-assistant", "github-assistant", "assistant-model"] as const;
+export const CONNECTION_NAMES = ["factory-claude", "slack", "telegram", "google-assistant", "github-assistant", "assistant-model"] as const;
 
 export type ConnectionName = (typeof CONNECTION_NAMES)[number];
 
@@ -41,6 +42,20 @@ export type ConnectionState = (typeof CONNECTION_STATES)[number];
 export const ASSISTANT_RUNTIMES = ["canned", "agent-sdk", "ollama"] as const;
 
 export type AssistantRuntime = (typeof ASSISTANT_RUNTIMES)[number];
+
+/** The Claude credential the factory's coding agents and Supervisor run on, as kinds only: an Anthropic API key, or (env file only) a Claude subscription token. */
+export const FACTORY_CLAUDE_CREDENTIALS = ["api-key", "subscription-token"] as const;
+
+export type FactoryClaudeCredential = (typeof FACTORY_CLAUDE_CREDENTIALS)[number];
+
+/** Claude for the factory's non-secret details: which kind of credential it runs on, and the owner's last check of the key. Never the key. */
+export interface FactoryClaudeConnectionDetails {
+  readonly credential?: FactoryClaudeCredential;
+  /** ISO-8601 time the owner last checked the card's key with Claude (never by itself: a check costs a little). */
+  readonly keyCheckedAt?: string;
+  /** Whether Claude took the key at that check. */
+  readonly keyWorks?: boolean;
+}
 
 /** Slack's non-secret details: where the factory's messages go. */
 export interface SlackConnectionDetails {
@@ -148,6 +163,7 @@ export interface AssistantModelConnectionDetails {
 }
 
 export interface ConnectionDetailsByName {
+  readonly "factory-claude": FactoryClaudeConnectionDetails;
   readonly slack: SlackConnectionDetails;
   readonly telegram: TelegramConnectionDetails;
   readonly "google-assistant": GoogleAssistantConnectionDetails;
@@ -231,6 +247,11 @@ const permissionList: DetailCheck = (value) =>
     : `must list ${GITHUB_CHECKED_PERMISSIONS.slice(0, -1).join(", ")} or ${GITHUB_CHECKED_PERMISSIONS.at(-1)}`;
 
 const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof ConnectionDetailsByName[N], DetailCheck>> } = {
+  "factory-claude": {
+    credential: (value) => ((FACTORY_CLAUDE_CREDENTIALS as readonly unknown[]).includes(value) ? undefined : `is ${FACTORY_CLAUDE_CREDENTIALS.join(" or ")}`),
+    keyCheckedAt: time,
+    keyWorks: flag,
+  },
   slack: {
     workspace: text,
     bot: text,
