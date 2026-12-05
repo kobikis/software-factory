@@ -4,6 +4,7 @@ import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, TicketView } from "./orders.ts";
 import type { RepoHost, Ticket, Tracker } from "./ports/index.ts";
+import { implementerPrompt } from "./roles.ts";
 import { errorText } from "./text.ts";
 
 /** How many times one attempt's Diff check may send a pass back before the attempt fails. */
@@ -50,8 +51,8 @@ export interface DiffChecksDeps extends Pick<ForemanContext, "order"> {
   readonly trackerOf: (order: OrderView) => Tracker;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
-  /** Starts another Implementer pass of the Ticket on its branch, told the findings. Returns its Run's id, or undefined if it couldn't start. */
-  readonly startPass: (order: OrderView, ticket: Ticket, findings: string) => Promise<string | undefined>;
+  /** Starts another Implementer pass of the Ticket on its branch with this prompt. Returns its Run's id, or undefined if it couldn't start. */
+  readonly startPass: (order: OrderView, ticket: Ticket, prompt: string) => Promise<string | undefined>;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
   /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
   readonly failRun: (runId: string, reason: string) => Promise<void>;
@@ -106,7 +107,7 @@ export function createDiffChecks(deps: DiffChecksDeps) {
   async function sendBack(orderId: string, ticketId: string, runId: string, tracked: Ticket, result: DiffCheckResult): Promise<void> {
     const ticket = deps.order(orderId).tickets.find((candidate) => candidate.id === ticketId);
     if (ticket?.state !== "Running" || ticket.runId !== runId) return;
-    const next = await deps.startPass(deps.order(orderId), tracked, diffCheckText(result));
+    const next = await deps.startPass(deps.order(orderId), tracked, implementerPrompt(tracked, ticket.roles, diffCheckText(result), undefined, "diffCheck"));
     if (next === undefined) {
       await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket #${ticketId} to fix its Diff check.`);
       return;

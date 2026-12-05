@@ -128,6 +128,28 @@ export function implementerPermissions(roles: readonly string[]): PermissionProf
   return { readOnly: false, editablePaths: [...new Set(profiles.flatMap((profile) => profile.editablePaths ?? []))] };
 }
 
+/**
+ * What a Ticket's Implementer pass asks of the runner, first or sent back:
+ * its Ticket's first Role (or "implementer"), the paths its Roles may edit,
+ * the branch it starts from and its prompt. The one place a pass is put
+ * together; the Foreman adds the secrets, finish check and Diff check.
+ */
+export function implementerPassRequest(
+  roles: readonly string[],
+  ticketId: string,
+  prompt: string,
+  baseBranch: string | undefined,
+): { readonly role: string; readonly ticketId: string; readonly prompt: string; readonly editablePaths?: readonly string[]; readonly baseBranch?: string } {
+  const { editablePaths } = implementerPermissions(roles);
+  return {
+    role: roles[0] ?? "implementer",
+    ticketId,
+    prompt,
+    ...(editablePaths !== undefined && { editablePaths }),
+    ...(baseBranch !== undefined && { baseBranch }),
+  };
+}
+
 /** Whether a Run with this profile may change the file at `path` (relative to the repo root). */
 export function mayChange(profile: PermissionProfile, path: string): boolean {
   if (profile.readOnly) return false;

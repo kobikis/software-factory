@@ -109,7 +109,7 @@ import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
-import { implementerPermissions, implementerPrompt } from "./roles.ts";
+import { implementerPassRequest, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
@@ -668,23 +668,36 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const lensRouting = createLensRouting({ repoHost: ports.repoHost, repo: ports.repo, trackerOf, changeTicket });
 
+  /** Starts a read-only Reviewer Run of a Ticket's current attempt, on the reviewer model. Returns its Run's id, or undefined. */
+  function startReviewerRun(order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">, view: Partial<RunView>) {
+    return startTicketPass(order, { ...request, readOnly: true }, view, undefined);
+  }
+
   /**
-   * Starts a later Run of a Ticket's current attempt: a Reviewer, on the
-   * reviewer model, or another Implementer pass of `ticket`, on the
-   * implementer model. Another Implementer pass gets the dev secrets, the
-   * finish check and the Diff check like the first; a read-only Reviewer none of them.
+   * Starts another Implementer pass of `tracked`'s current attempt with this
+   * prompt, on the implementer model, put together like the first
+   * (`implementerPassRequest`), with the dev secrets, the finish check and the
+   * Diff check: every Implementer pass is Diff-checked (ADR-0014), so the
+   * Ticket isn't optional. Returns its Run's id, or undefined.
    */
+  function startImplementerPass(order: OrderView, tracked: Ticket, prompt: string): Promise<string | undefined> {
+    const { roles } = order.tickets.find((candidate) => candidate.id === tracked.id)!;
+    const request = implementerPassRequest(roles, tracked.id, prompt, order.integrationBranch);
+    return startTicketPass(order, request, { role: request.role, ticketId: tracked.id }, tracked);
+  }
+
+  /** A later Run of a Ticket's current attempt: an Implementer pass of `implementing`, or a read-only Reviewer when none. */
   async function startTicketPass(
     order: OrderView,
     request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
     view: Partial<RunView>,
-    ticket?: Ticket,
+    implementing: Ticket | undefined,
   ): Promise<string | undefined> {
     const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
-    const implementer = request.readOnly !== true;
+    const implementer = implementing !== undefined;
     const secrets = implementer ? await runSecrets.devValues(order) : {};
     const finishCheck = implementer ? await finishChecks.plan(order) : undefined;
-    const diffCheck = implementer && ticket !== undefined ? await diffChecks.forPass(order, ticket) : undefined;
+    const diffCheck = implementer ? await diffChecks.forPass(order, implementing) : undefined;
     const started = await launchRun(
       orders.get(order.id)!,
       {
@@ -713,7 +726,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     lensesFor: (order, ticketId, implementerRunId) => lensRouting.lensesFor(order, ticketId, implementerRunId),
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    startRun: startTicketPass,
+    startReviewer: startReviewerRun,
+    startPass: startImplementerPass,
     changeTicket,
     failRun,
     land: landTicket,
@@ -724,7 +738,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     repo: ports.repo,
     trackerOf,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    startRun: startTicketPass,
+    startPass: startImplementerPass,
     changeTicket,
     failRun,
   });
@@ -734,23 +748,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     repoHost: ports.repoHost,
     trackerOf,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    startPass(order, ticket, findings) {
-      const roles = order.tickets.find((candidate) => candidate.id === ticket.id)!.roles;
-      const role = roles[0] ?? "implementer";
-      const { editablePaths } = implementerPermissions(roles);
-      return startTicketPass(
-        order,
-        {
-          role,
-          ticketId: ticket.id,
-          prompt: implementerPrompt(ticket, roles, findings, undefined, "diffCheck"),
-          ...(editablePaths !== undefined && { editablePaths }),
-          ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
-        },
-        { role, ticketId: ticket.id },
-        ticket,
-      );
-    },
+    startPass: startImplementerPass,
     changeTicket,
     failRun,
     // A clean pass goes on: its evidence map is checked, then its Reviewers start.
@@ -1522,20 +1520,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<boolean> {
     const baseBranch = await ensureIntegrationBranch(order);
     if (baseBranch === undefined) return false;
-    const role = ticket.roles[0] ?? "implementer";
     const secrets = await runSecrets.devValues(order);
     const finishCheck = await finishChecks.plan(order);
     const diffCheck = await diffChecks.forPass(order, published);
     const attempt = nextAttempt(orders.get(order.id)!, ticket.id);
-    const { editablePaths } = implementerPermissions(ticket.roles);
     const started = await launchRun(
       orders.get(order.id)!,
       {
-        role,
-        prompt: implementerPrompt(published, ticket.roles),
-        ticketId: ticket.id,
-        baseBranch,
-        ...(editablePaths !== undefined && { editablePaths }),
+        ...implementerPassRequest(ticket.roles, ticket.id, implementerPrompt(published, ticket.roles), baseBranch),
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
         diffCheck: diffCheck.rules,

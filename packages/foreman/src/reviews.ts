@@ -4,7 +4,7 @@ import { describeFinishCheck } from "./finish-checks.ts";
 import { isLens, type Lens } from "./lenses.ts";
 import { withRun, type OrderView, type ReviewVerdict, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
-import { implementerPermissions, implementerPrompt, REVIEWER_PERMISSIONS, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
+import { implementerPrompt, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
 import { FINDING_MARKS, verdictContradiction } from "./verdict-consistency.ts";
 
@@ -84,16 +84,12 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
   /**
-   * Starts a Run of the Order, with its model and budget from Settings, and records it with these view fields.
+   * Starts a read-only Reviewer Run of the Order, with its model and budget from Settings, and records it with these view fields.
    * Returns the Run's id, or undefined if it couldn't start.
    */
-  readonly startRun: (
-    order: OrderView,
-    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
-    view: Partial<RunView>,
-    /** For another Implementer pass: the Ticket it works, so it gets its Diff check. */
-    ticket?: Ticket,
-  ) => Promise<string | undefined>;
+  readonly startReviewer: (order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">, view: Partial<RunView>) => Promise<string | undefined>;
+  /** Starts another Implementer pass of the Ticket's current attempt with this prompt, Diff-checked like every pass. Returns its Run's id, or undefined. */
+  readonly startPass: (order: OrderView, ticket: Ticket, prompt: string) => Promise<string | undefined>;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
   /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
   readonly failRun: (runId: string, reason: string) => Promise<void>;
@@ -193,12 +189,11 @@ export function createReviews(deps: ReviewsDeps) {
   function startReviewer(orderId: string, role: string, tracked: Ticket, review: Review, contradiction?: string): Promise<string | undefined> {
     const { implementerRunId, branch, summary } = review;
     const order = deps.order(orderId);
-    return deps.startRun(
+    return deps.startReviewer(
       order,
       {
         role,
         ticketId: tracked.id,
-        readOnly: REVIEWER_PERMISSIONS.readOnly,
         prompt: reviewerPrompt(
           role,
           tracked,
@@ -306,20 +301,7 @@ export function createReviews(deps: ReviewsDeps) {
       .filter((run) => run.verdict === "ChangesRequested")
       .map((run) => `## The ${reviewerName(run.role)}'s findings\n\n${findingsOf.get(run.id) ?? ""}`)
       .join("\n\n");
-    const role = ticket.roles[0] ?? "implementer";
-    const { editablePaths } = implementerPermissions(ticket.roles);
-    const runId = await deps.startRun(
-      order,
-      {
-        role,
-        ticketId,
-        prompt: implementerPrompt(tracked, ticket.roles, findings),
-        ...(editablePaths !== undefined && { editablePaths }),
-        ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
-      },
-      { role, ticketId },
-      tracked,
-    );
+    const runId = await deps.startPass(order, tracked, implementerPrompt(tracked, ticket.roles, findings));
     if (runId === undefined) {
       await failAttempt(order, ticketId, review.implementerRunId, `Couldn't start another Implementer pass on Ticket #${ticketId}.`);
       return;
