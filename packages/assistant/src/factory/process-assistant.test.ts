@@ -311,6 +311,38 @@ describe("the Assistant's process", () => {
     expect(gatewayConfigFromEnv({ ...env, ASSISTANT_CONNECTORS: "demo", ASSISTANT_ANTHROPIC_API_KEY: "", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "" }, "k")).toBeUndefined();
   });
 
+  it("on a local model, hands the gateway Ollama's loopback address and never the Assistant's Claude credential", () => {
+    const env = {
+      PATH: "/usr/bin",
+      ASSISTANT_RUNTIME: "ollama",
+      ASSISTANT_OLLAMA_URL: "http://127.0.0.1:11434",
+      ASSISTANT_OLLAMA_MODEL: "llama3.2",
+      ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-key",
+      ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token",
+      ASSISTANT_ANTHROPIC_API_BASE: "http://127.0.0.1:9/anthropic",
+    };
+
+    expect(gatewayConfigFromEnv(env, "k")).toEqual({ holds: { google: false, ollama: true }, config: { key: "k", ollamaBase: "http://127.0.0.1:11434" } });
+    // Ollama's own default address when none is set.
+    expect(gatewayConfigFromEnv({ ASSISTANT_RUNTIME: "ollama" }, "k")?.config).toEqual({ key: "k", ollamaBase: "http://127.0.0.1:11434" });
+    // An address off this machine isn't handed on: the gateway holds no local model, and the Assistant says why.
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_OLLAMA_URL: "http://ollama.example.com:11434" }, "k")).toBeUndefined();
+    // Off the local model, no Ollama.
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_RUNTIME: "agent-sdk" }, "k")?.holds).toEqual({ google: false, claude: "api-key" });
+
+    expect(assistantProcessEnv(env, "/data/assistant", { holds: { google: false, ollama: true }, url: "http://127.0.0.1:4100", key: "gateway-key" })).toEqual({
+      PATH: "/usr/bin",
+      ASSISTANT_DATA_DIR: "/data/assistant",
+      ASSISTANT_RUNTIME: "ollama",
+      ASSISTANT_OLLAMA_URL: "http://127.0.0.1:11434",
+      ASSISTANT_OLLAMA_MODEL: "llama3.2",
+      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+      ASSISTANT_GATEWAY_KEY: "gateway-key",
+      ASSISTANT_GATEWAY_OLLAMA: "1",
+    });
+    expect(assistantProcessEnv({ ASSISTANT_GATEWAY_OLLAMA: "1" }, "/data/assistant")).toEqual({ ASSISTANT_DATA_DIR: "/data/assistant" });
+  });
+
   it("refuses a data folder inside the Brain or the Target Repo clones, or one that holds them", () => {
     const forbidden = ["/Users/owner/factory-brain", "/Users/owner/.local/share/software-factory/repos"];
 

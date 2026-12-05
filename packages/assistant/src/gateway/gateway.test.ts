@@ -360,3 +360,82 @@ describe("the credential gateway, for Claude", () => {
     expect(answer.body).toBe("event: message_start\ndata: {}\n\nevent: message_stop\ndata: {}\n\n");
   });
 });
+
+describe("the credential gateway, for the local model", () => {
+  it("forwards chat, model details and the model list to Ollama on loopback, without the Assistant's key", async () => {
+    const ollama = await upstream((seen) => ({ body: JSON.stringify({ asked: seen.url, message: { role: "assistant", content: "hi" } }) }));
+    const { port } = await gateway({ ollamaBase: ollama.base });
+    const chat = JSON.stringify({ model: "llama3.2", messages: [{ role: "user", content: "hello" }], stream: false });
+
+    const answers = await Promise.all([
+      send(port, { method: "POST", path: "/ollama/api/chat", headers: { ...withKey, "content-type": "application/json" }, body: chat }),
+      send(port, { method: "POST", path: "/ollama/api/show", headers: { ...withKey, "content-type": "application/json" }, body: JSON.stringify({ model: "llama3.2" }) }),
+      send(port, { path: "/ollama/api/tags", headers: withKey }),
+    ]);
+
+    expect(answers.map(({ status }) => status)).toEqual([200, 200, 200]);
+    expect(ollama.seen.map(({ method, url }) => `${method} ${url}`).sort()).toEqual(["GET /api/tags", "POST /api/chat", "POST /api/show"]);
+    expect(ollama.seen.find(({ url }) => url === "/api/chat")!.body).toBe(chat);
+    for (const seen of ollama.seen) {
+      expect(JSON.stringify(seen.headers)).not.toContain(KEY);
+      expect(seen.headers.authorization).toBeUndefined();
+    }
+  });
+
+  it("refuses anything else of Ollama's (pulling, pushing, deleting models), cloud models, and callers without its key", async () => {
+    const ollama = await upstream();
+    const logs: string[] = [];
+    const { port } = await gateway({ ollamaBase: ollama.base }, logs);
+    const post = (path: string, body: object, headers: Record<string, string> = withKey) =>
+      send(port, { method: "POST", path, headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+
+    const refused = await Promise.all([
+      post("/ollama/api/push", { model: "llama3.2" }),
+      post("/ollama/api/pull", { model: "llama3.2" }),
+      send(port, { method: "DELETE", path: "/ollama/api/delete", headers: withKey }),
+      post("/ollama/api/generate", { model: "llama3.2", prompt: "hi" }),
+      send(port, { method: "GET", path: "/ollama/api/chat", headers: withKey }),
+      post("/ollama/api/chat", { model: "gpt-oss:120b-cloud", messages: [] }),
+      post("/ollama/api/show", { model: "kimi-k2:cloud" }),
+      post("/ollama/api/chat", { messages: [] }),
+      send(port, { method: "POST", path: "/ollama/api/chat", headers: { ...withKey, "content-type": "application/json" }, body: "not json" }),
+      post("/ollama/api/chat", { model: "llama3.2", messages: [] }, {}),
+    ]);
+
+    expect(refused.map(({ status, headers }) => [status, headers[GATEWAY_REFUSAL_HEADER]])).toEqual([
+      [403, "refused-api"],
+      [403, "refused-api"],
+      [403, "refused-api"],
+      [403, "refused-api"],
+      [403, "refused-api"],
+      [403, "refused-model"],
+      [403, "refused-model"],
+      [403, "refused-model"],
+      [403, "refused-model"],
+      [401, "unauthorized"],
+    ]);
+    expect(ollama.seen).toEqual([]);
+    expect(logs).toContain("The credential gateway refused POST /ollama/api/chat: refused-model");
+  });
+
+  it("holds no local model unless given one, and starts with one only on loopback", async () => {
+    const { port } = await gateway({});
+    const answer = await send(port, { path: "/ollama/api/tags", headers: withKey });
+    expect([answer.status, answer.headers[GATEWAY_REFUSAL_HEADER]]).toEqual([503, "not-held"]);
+
+    for (const ollamaBase of ["http://ollama.example.com:11434", "https://127.0.0.1:11434", "http://10.0.0.5:11434"]) {
+      await expect(startGateway({ key: KEY, ollamaBase })).rejects.toThrow("The local model's address must be on this machine");
+    }
+  });
+
+  it("says when Ollama can't be reached", async () => {
+    const ollama = await upstream();
+    const { port } = await gateway({ ollamaBase: ollama.base });
+    for (const close of closers.splice(0, 1)) await close();
+
+    const answer = await send(port, { path: "/ollama/api/tags", headers: withKey });
+
+    expect([answer.status, answer.headers[GATEWAY_REFUSAL_HEADER]]).toEqual([502, "upstream-failed"]);
+    expect(JSON.parse(answer.body).error.message).toBe("The credential gateway couldn't reach the local model (Ollama).");
+  });
+});

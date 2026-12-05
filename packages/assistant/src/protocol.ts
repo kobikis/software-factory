@@ -111,15 +111,19 @@ export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "
  */
 export type AssistantConnectorReason = "gateway-down";
 
-/** What answers the owner: canned answers, or Claude on the Agent SDK. Only this word crosses, never a credential. */
-export type AssistantRuntimeName = "canned" | "agent-sdk";
+/**
+ * What answers the owner: canned answers, Claude on the Agent SDK, or a local
+ * model on Ollama (nothing it reads leaves the machine). Only this word
+ * crosses, never a credential.
+ */
+export type AssistantRuntimeName = "canned" | "agent-sdk" | "ollama";
 
 /** From the Assistant to the factory. */
 export type FromAssistant =
   /**
    * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account
    * (with `connectorsReason` when it can't although it has access), and `runtime` what answers the owner. On Claude, `model`
-   * and `taskBudgetUsd` say which model it runs on and where each Task stops.
+   * and `taskBudgetUsd` say which model it runs on and where each Task stops; on a local model, `model` is its name as Ollama lists it.
    */
   | {
       readonly type: "Ready";

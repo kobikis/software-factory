@@ -34,7 +34,7 @@ function readConfig(): Promise<GatewayConfig> {
 const text = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 function parseConfig(value: unknown): GatewayConfig {
-  const { key, google, claude, anthropicApiBase } = (value ?? {}) as Record<string, unknown>;
+  const { key, google, claude, anthropicApiBase, ollamaBase } = (value ?? {}) as Record<string, unknown>;
   if (!text(key)) throw new Error("no key");
   const config: { -readonly [K in keyof GatewayConfig]: GatewayConfig[K] } = { key };
   if (google !== undefined) {
@@ -48,6 +48,7 @@ function parseConfig(value: unknown): GatewayConfig {
     config.claude = { kind, value: credential };
   }
   if (text(anthropicApiBase)) config.anthropicApiBase = anthropicApiBase;
+  if (text(ollamaBase)) config.ollamaBase = ollamaBase;
   return config;
 }
 

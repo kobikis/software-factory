@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FromGateway, GatewayClaudeKind, GatewayConfig } from "../gateway-protocol.ts";
+import { DEFAULT_OLLAMA_URL, ollamaAddressProblem } from "../local-model.ts";
 
 /**
  * The factory's side of the Assistant's credential gateway (ADR-0004,
@@ -27,6 +28,8 @@ export const GATEWAY_HELD_VARIABLES = [
 export interface GatewayHolds {
   readonly google: boolean;
   readonly claude?: GatewayClaudeKind;
+  /** It forwards to the local model (Ollama on loopback). */
+  readonly ollama?: boolean;
 }
 
 /** The gateway as the Assistant reaches it: what it holds, and where it listens with which key unless it couldn't start. */
@@ -48,6 +51,10 @@ export function newGatewayKey(): string {
  * Google access when all three of its values are set (and its connectors
  * aren't the demo ones), and its Claude credential (the Console API key
  * ahead of a subscription token, as the Assistant has always taken them).
+ * On a local model (ASSISTANT_RUNTIME=ollama) it holds no Claude credential
+ * at all, so nothing the Assistant reads can reach Anthropic, and forwards
+ * to Ollama at ASSISTANT_OLLAMA_URL (Ollama's own default when unset) only
+ * if that is on this machine's loopback.
  * ASSISTANT_GOOGLE_API_BASE and ASSISTANT_ANTHROPIC_API_BASE point it at
  * test-only fakes on loopback (the gateway refuses any other address; the
  * web server passes on only the first, and only with its fake Google).
@@ -63,15 +70,19 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
     value("ASSISTANT_CONNECTORS") !== "demo" && clientId !== undefined && clientSecret !== undefined && refreshToken !== undefined
       ? { clientId, clientSecret, refreshToken, ...(apiBase !== undefined && { apiBase }) }
       : undefined;
+  const local = value("ASSISTANT_RUNTIME") === "ollama";
+  const ollamaUrl = value("ASSISTANT_OLLAMA_URL") ?? DEFAULT_OLLAMA_URL;
+  const ollamaBase = local && ollamaAddressProblem(ollamaUrl) === undefined ? new URL(ollamaUrl).origin : undefined;
   const apiKey = value("ASSISTANT_ANTHROPIC_API_KEY");
   const oauthToken = value("ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN");
-  const claude =
-    apiKey !== undefined
+  const claude = local
+    ? undefined
+    : apiKey !== undefined
       ? ({ kind: "api-key", value: apiKey } as const)
       : oauthToken !== undefined
         ? ({ kind: "oauth-token", value: oauthToken } as const)
         : undefined;
-  if (google === undefined && claude === undefined) return undefined;
+  if (google === undefined && claude === undefined && ollamaBase === undefined) return undefined;
   const anthropicApiBase = claude === undefined ? undefined : value("ASSISTANT_ANTHROPIC_API_BASE");
   return {
     config: {
@@ -79,8 +90,9 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       ...(google !== undefined && { google }),
       ...(claude !== undefined && { claude }),
       ...(anthropicApiBase !== undefined && { anthropicApiBase }),
+      ...(ollamaBase !== undefined && { ollamaBase }),
     },
-    holds: { google: google !== undefined, ...(claude !== undefined && { claude: claude.kind }) },
+    holds: { google: google !== undefined, ...(claude !== undefined && { claude: claude.kind }), ...(ollamaBase !== undefined && { ollama: true }) },
   };
 }
 
