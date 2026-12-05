@@ -48,6 +48,10 @@ describe("the canned agent runner", () => {
     // Each canned Implementer commits on its Ticket's branch, which lands on the Integration Branch.
     for (const ticket of order().tickets) {
       expect(ticket.commits).toEqual([{ sha: expect.any(String), subject: `Canned work on Ticket #${ticket.id}` }]);
+      // ...and ends with an evidence map proving the Ticket's one acceptance criterion with that commit.
+      expect(ticket.evidenceMap).toEqual({
+        criteria: [{ number: 1, text: expect.any(String), proofs: [{ path: `tickets/${ticket.id}.md`, commit: ticket.commits![0]!.sha, note: expect.any(String) }] }],
+      });
     }
     expect(await repo.log("kobikis/app", order().integrationBranch!)).toHaveLength(CANNED_TICKETS.length);
     // The canned PM wrote Holdout Scenarios while grilling, and the canned Verifier booted the app and passed every

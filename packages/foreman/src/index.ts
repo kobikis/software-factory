@@ -118,6 +118,9 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";
+export { acceptanceCriteria, checkEvidenceMap, describeEvidenceMap, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
+export type { AttemptWork, EvidenceCheck, EvidenceCriterion, EvidenceMap, EvidenceProof } from "./evidence-map.ts";
+export { BLOCKING_MARK, NON_BLOCKING_MARK, verdictContradiction } from "./verdict-consistency.ts";
 export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
