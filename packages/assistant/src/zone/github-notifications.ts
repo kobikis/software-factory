@@ -105,12 +105,13 @@ export class InMemoryGitHubNotifications implements GitHubNotificationsConnector
   }
 }
 
-/** A made-up review request and mention on `demo-org/demo`, for trying the Assistant without a GitHub token. */
+/** A made-up comment and mention on `demo-org/demo`, for trying the Assistant without a GitHub token. */
 export function demoGitHubNotifications(): GitHubNotificationsConnector {
+  // No review request: the demo's urgent news is its mail alone, which the end-to-end tests count on.
   return new InMemoryGitHubNotifications([
     {
       id: "demo-1",
-      reason: "review_requested",
+      reason: "comment",
       repo: "demo-org/demo",
       kind: "pr",
       title: "Demo: fix the login page",
