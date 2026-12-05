@@ -7,9 +7,10 @@ import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./h
 import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
-import { lessonId, readBrainLessons, type BrainLesson } from "./lessons.ts";
+import { isLessonId, lessonId, lessonPagePath, readBrainLessons, readLessonPage, type BrainLesson } from "./lessons.ts";
 import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
-import { ruleRequest, shouldEnforce } from "./lesson-rules.ts";
+import { ruleRequest, shouldEnforce, takeDiffCheckRules, withDiffCheckRule, type ProposedRule } from "./lesson-rules.ts";
+import { lineDiff } from "./line-diff.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
@@ -229,9 +230,44 @@ export function createRetro(deps: RetroDeps) {
   /** The Retro Run finished: what it said is the retro, and a test command it named may become a proposal. */
   async function finished(orderId: string, runId: string, summary: string): Promise<void> {
     retroRuns.delete(runId);
-    const { retro, command } = takeTestCommand(summary);
-    if (command !== undefined) await proposeTestSection(orderId, runId, command);
+    const named = takeTestCommand(summary);
+    if (named.command !== undefined) await proposeTestSection(orderId, runId, named.command);
+    const { retro, rules } = takeDiffCheckRules(named.retro);
+    for (const rule of rules) await proposeRule(orderId, runId, rule);
     await close(orderId, retro === "" ? "The Retro Run finished without a retro." : retro);
+  }
+
+  /**
+   * The Retro Run proposed a Diff check rule enforcing a lesson that recurred
+   * `promoteAfter` times. If the lesson is still due one on this Target Repo
+   * and the rule joins the Run Recipe's Diff check section cleanly, the change
+   * waits in the Inbox, shown against the recipe on the default branch.
+   */
+  async function proposeRule(orderId: string, runId: string, rule: ProposedRule): Promise<void> {
+    const order = deps.order(orderId);
+    const run = order.runs.find((candidate) => candidate.id === runId);
+    if (run === undefined) return;
+    const ignore = (why: string) =>
+      deps.post(order, { author: "Factory", text: `Ignored the Diff check rule the Retro Run proposed for the lesson ${rule.lesson || "it didn't name"}: ${why}.` });
+    const path = isLessonId(rule.lesson) ? lessonPagePath(rule.lesson) : undefined;
+    const page = path === undefined ? undefined : await brain.read(path);
+    if (path === undefined || page === undefined) return void (await ignore("the Brain has no such lesson"));
+    const lesson = readLessonPage(path, page);
+    const promoteAfter = deps.promoteAfter();
+    if (lesson.recurrences < promoteAfter) {
+      return void (await ignore(`it recurred ${plural(lesson.recurrences, "time")}, fewer than the ${promoteAfter} that make a rule`));
+    }
+    if (!shouldEnforce(lesson, order.targetRepo, promoteAfter)) return void (await ignore(`the Run Recipe of ${order.targetRepo} already enforces it`));
+    const recipe = await runRecipe(order.targetRepo);
+    if (recipe === undefined) return void (await ignore(`${order.targetRepo} has no Run Recipe to add it to`));
+    const changed = withDiffCheckRule(recipe, rule.line);
+    if (!changed.ok) return void (await ignore(changed.error));
+    await deps.brainChanges.queueFromFactory(
+      order,
+      run,
+      { kind: "lesson", scope: "repo", path: ONBOARDING_FILES.runRecipe, title: lesson.title, text: changed.line, enforces: rule.lesson },
+      { path: ONBOARDING_FILES.runRecipe, lines: lineDiff(recipe, changed.recipe) },
+    );
   }
 
   /** The Target Repo's Run Recipe on its default branch, or undefined if it has none or it can't be read. */
@@ -413,6 +449,7 @@ export function createRetro(deps: RetroDeps) {
     const { proposal } = item;
     if (proposal.kind !== "lesson") throw new Error("Only a lesson goes to a Target Repo.");
     const order = deps.order(item.orderId);
+    if (proposal.enforces !== undefined) return deliverRule(order,{ ...proposal, enforces: proposal.enforces }, item, approval);
     const path = proposal.path ?? (await instructionsFile(order.targetRepo));
     const existing = (await ports.repoHost.readFile(order.targetRepo, path)) ?? "";
     let content: string;
@@ -445,6 +482,52 @@ export function createRetro(deps: RetroDeps) {
         : `Opened PR #${pullRequest.number} on ${order.targetRepo} with the lesson "${proposal.title}".`,
       from: approval.from,
     });
+    return pullRequest;
+  }
+
+  /**
+   * The owner approved a Diff check rule: it joins the Run Recipe on the
+   * default branch as it is now, on a branch of its own proposed as a pull
+   * request (or a Delivered branch), and its lesson is marked enforced on the
+   * Target Repo. Throws if the rule no longer fits the recipe or can't be proposed.
+   */
+  async function deliverRule(
+    order: OrderView,
+    proposal: Extract<BrainChangeItem["proposal"], { kind: "lesson" }> & { readonly enforces: string },
+    item: BrainChangeItem,
+    approval: { readonly at: string; readonly from: Surface },
+  ): Promise<RepoPullRequest> {
+    const path = ONBOARDING_FILES.runRecipe;
+    const recipe = await ports.repoHost.readFile(order.targetRepo, path);
+    if (recipe === undefined) throw new Error(`${order.targetRepo} has no Run Recipe on its default branch any more`);
+    const changed = withDiffCheckRule(recipe, proposal.text);
+    if (!changed.ok) throw new Error(`the rule no longer fits the Run Recipe on the default branch (${changed.error}); reject this proposal`);
+    const branch = lessonBranch(order.id, item.id);
+    await ports.repo.commitFiles(order.targetRepo, { branch, message: `Add a Diff check rule: ${proposal.title}`, files: { [path]: changed.recipe } });
+    const pullRequest = await ports.repoHost.proposeBranch({
+      targetRepo: order.targetRepo,
+      branch,
+      title: `Diff check rule: ${proposal.title}`,
+      body: [
+        `Adds \`${changed.line.slice(2)}\` to the Diff check section of \`${path}\`.`,
+        "",
+        `It enforces the lesson "${proposal.title}" (${lessonPagePath(proposal.enforces)} in the factory's Brain), whose mistake kept recurring despite the lesson. From the retro of the Order "${order.request}", approved ${approval.at}.`,
+        "",
+        "Opened by the Software Factory. Only the owner merges it.",
+      ].join("\n"),
+      deliverAs: lessonDeliveredBranch(item.id),
+    });
+    const what = `the Diff check rule for the lesson "${proposal.title}"`;
+    await deps.post(deps.order(order.id), {
+      author: "Factory",
+      text: isDelivered(pullRequest) ? deliveredText(what, pullRequest.delivered) : `Opened PR #${pullRequest.number} on ${order.targetRepo} with ${what}.`,
+      from: approval.from,
+    });
+    try {
+      await deps.brainChanges.markEnforced(proposal.enforces, order.targetRepo);
+    } catch (error) {
+      await deps.post(deps.order(order.id), { author: "Factory", text: `Couldn't mark the lesson "${proposal.title}" enforced in the Brain: ${errorText(error)}` });
+    }
     return pullRequest;
   }
 

@@ -593,6 +593,84 @@ describe("A lesson that recurred promoteAfter times", () => {
     expect(ruleRequest(lastRunOf(context, orderId).request.prompt)).toContain(BELOW_ID);
   });
 
+  it("becomes a Run Recipe change the owner sees before approving, delivered as a PR on approval, which marks the lesson enforced", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe("`npm test`"));
+    await seedLesson(ports, { recurrences: 3 });
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    await ports.agentRunner.finish(retro.runId, `${RETRO}\n\n<diff-check-rule lesson="${LESSON_ID}">pattern no-console-log: /console\\.log\\(/ in src/**</diff-check-rule>`);
+
+    const [item] = brainChanges(context, orderId);
+    expect(item).toMatchObject({
+      title: `Approve a Diff check rule for ${REPO}: ${LESSON_TITLE}`,
+      proposal: { kind: "lesson", scope: "repo", path: RECIPE_PATH, title: LESSON_TITLE, text: "- pattern no-console-log: /console\\.log\\(/ in src/**", enforces: LESSON_ID },
+      proposedBy: { runId: retro.runId, role: "retro" },
+    });
+    // The owner sees the Run Recipe as it is and with the rule.
+    expect(item!.diff!.path).toBe(RECIPE_PATH);
+    expect(item!.diff!.lines.filter((line) => line.kind !== "same")).toEqual([
+      { kind: "added", text: "" },
+      { kind: "added", text: "## Diff check" },
+      { kind: "added", text: "" },
+      { kind: "added", text: "- pattern no-console-log: /console\\.log\\(/ in src/**" },
+    ]);
+    // The block is for the Foreman: the retro kept in the Dossier doesn't carry it.
+    expect(await ports.brainStore.read(order().dossier!)).not.toContain("<diff-check-rule");
+    // Nothing changes before the owner approves.
+    expect(ports.repoHost.pullRequests.filter((pr) => pr.title.startsWith("Diff check rule"))).toEqual([]);
+    expect(await ports.brainStore.read(LESSON_PATH)).not.toContain("enforced:");
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
+
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Diff check rule: ${LESSON_TITLE}`)!;
+    expect(pr).toMatchObject({ targetRepo: REPO, state: "open", body: expect.stringContaining(LESSON_PATH) });
+    const proposed = ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)!;
+    expect(proposed).toBe(`${recipe("`npm test`").trimEnd()}\n\n## Diff check\n\n- pattern no-console-log: /console\\.log\\(/ in src/**\n`);
+    expect(order().conversation.at(-1)?.text).toBe(`Opened PR #${pr.number} on ${REPO} with the Diff check rule for the lesson "${LESSON_TITLE}".`);
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain(`enforced: ${REPO}`);
+    expect(await ports.brainStore.read("lessons/index.md")).toContain(`· Recurred 3 times · Enforced in ${REPO}`);
+
+    // Once merged, the next pass on the repo is checked for it.
+    await ports.repoHost.mergePullRequest(REPO, pr.number);
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, proposed);
+    const next = await ticketedOrder(context, "Add a footer");
+    const implementer = ports.agentRunner.runs.find((run) => run.request.orderId === next.orderId && run.request.ticketId !== undefined)!;
+    expect(implementer.request.diffCheck?.patterns).toEqual([{ name: "no-console-log", regex: "console\\.log\\(", paths: ["src/**"] }]);
+  });
+
+  it("ignores a rule the Diff check can't read, one that loosens a limit, and one for a lesson below the threshold or not in the Brain", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+    await seedLesson(ports, { recurrences: 3 });
+    await seedLesson(ports, { id: BELOW_ID, title: "Name the flag in the spec", recurrences: 2 });
+    const { orderId, order } = await mergedOrder(context);
+
+    await ports.agentRunner.finish(
+      lastRunOf(context, orderId).runId,
+      [
+        RETRO,
+        `<diff-check-rule lesson="${LESSON_ID}">pattern no-console: /console.log(/</diff-check-rule>`,
+        `<diff-check-rule lesson="${LESSON_ID}">change lines: 2000</diff-check-rule>`,
+        `<diff-check-rule lesson="${LESSON_ID}">mode: warn</diff-check-rule>`,
+        `<diff-check-rule lesson="${BELOW_ID}">pattern flag: /FLAG_/</diff-check-rule>`,
+        `<diff-check-rule lesson="2026-01-01-gone">pattern gone: /gone/</diff-check-rule>`,
+      ].join("\n"),
+    );
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+    expect(order().conversation.filter((message) => message.text.startsWith("Ignored the Diff check rule")).map((message) => message.text)).toEqual([
+      `Ignored the Diff check rule the Retro Run proposed for the lesson ${LESSON_ID}: pattern no-console's regex doesn't compile.`,
+      `Ignored the Diff check rule the Retro Run proposed for the lesson ${LESSON_ID}: a rule may only lower the change lines limit, which is 800 today.`,
+      `Ignored the Diff check rule the Retro Run proposed for the lesson ${LESSON_ID}: a rule is a pattern or a lower limit (new file lines, change lines), not “mode”.`,
+      `Ignored the Diff check rule the Retro Run proposed for the lesson ${BELOW_ID}: it recurred 2 times, fewer than the 3 that make a rule.`,
+      "Ignored the Diff check rule the Retro Run proposed for the lesson 2026-01-01-gone: the Brain has no such lesson.",
+    ]);
+  });
+
   it("isn't asked about again once the Target Repo's Run Recipe enforces it", async () => {
     const context = factory();
     await seedLesson(context.ports, { recurrences: 4, enforced: `kobikis/other-app, ${REPO}` });
