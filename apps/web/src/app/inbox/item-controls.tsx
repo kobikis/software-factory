@@ -1,10 +1,11 @@
 "use client";
 
-import type { DecisionItemKind, ForemanCommand, InboxItem, MergeGateReturn } from "@software-factory/foreman";
+import type { DecisionItemKind, ForemanCommand, InboxItem, LessonTags, MergeGateReturn } from "@software-factory/foreman";
 import {
   choiceText,
   decisionLabels,
   isAnswerItem,
+  lessonTags,
   MERGE_GATE_RETURN_LABELS,
   MERGE_GATE_RETURNS,
   rejectionComment,
@@ -20,6 +21,7 @@ import { submitOnModEnter } from "@/lib/field-submit";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
+import { LessonTagsFields } from "./lesson-tags-fields";
 
 /** What the Inbox's keys do to the selected item's controls: A, R and E. */
 export interface ItemControlsHandle {
@@ -140,7 +142,7 @@ type DecisionItem = InboxItem & { readonly kind: DecisionItemKind };
  * used (a merge Gate's also asks where the Order goes), or a confirmation
  * where it isn't. A readies the approve-type button before taking it. An
  * Order suggestion's request and Target Repo are fields the owner can rewrite
- * before starting it.
+ * before starting it, and a Brain lesson's audience and areas before approving it.
  */
 function Decision({
   item,
@@ -157,6 +159,8 @@ function Decision({
   const suggestion = item.kind === "OrderSuggestion" ? item.suggestion : undefined;
   const [request, setRequest] = useState(suggestion?.request ?? "");
   const [targetRepo, setTargetRepo] = useState(suggestion?.targetRepo ?? "");
+  const brainLesson = item.kind === "BrainChange" && item.proposal.kind === "lesson" && item.proposal.scope !== "repo" ? item.proposal : undefined;
+  const [tags, setTags] = useState<LessonTags>(lessonTags(brainLesson ?? {}));
   const [rejecting, setRejecting] = useState(false);
   /** A was pressed once: the approve-type button waits for A again or Enter. */
   const [armed, setArmed] = useState(false);
@@ -173,6 +177,7 @@ function Decision({
       itemId: item.id,
       decision: "approve",
       ...(suggestion && { request, targetRepo }),
+      ...(brainLesson && { audience: tags.audience, areas: tags.areas }),
       from: "ui",
     });
   }
@@ -219,6 +224,7 @@ function Decision({
           </Label>
         </form>
       )}
+      {brainLesson && <LessonTagsFields tags={tags} onChange={setTags} />}
       {rejecting ? (
         rejectionComment(item.kind) === "none" ? (
           <ConfirmReject item={item} subject={subject} onCancel={() => setRejecting(false)} onResolved={onResolved} />

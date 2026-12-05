@@ -181,6 +181,19 @@ export { BOOT_ENTRY, EVIDENCE_DIR_VAR, parseVerdict, readHoldoutPage, verifierPr
 export type { HoldoutScenario, ScenarioVerdict } from "./holdout.ts";
 export { CREDENTIALS_ROLE } from "./secrets.ts";
 export { closeDossier, isDossierClosed, parseBrainProposal } from "./brain-changes.ts";
+export { isLessonPage, LESSON_LIMIT, readLessonPage, splitFrontMatter } from "./lessons.ts";
+export type { BrainLesson } from "./lessons.ts";
+export {
+  ALL_AREAS,
+  EVERYONE,
+  LESSON_AREAS,
+  LESSON_AUDIENCE_LABELS,
+  LESSON_AUDIENCES,
+  lessonTagRows,
+  lessonTags,
+  lessonTagsText,
+} from "./lesson-tags.ts";
+export type { LessonArea, LessonAudience, LessonTags } from "./lesson-tags.ts";
 export { DEFAULT_SEARCH_LIMIT } from "./search.ts";
 export type { SearchHit, SearchOptions } from "./search.ts";
 export {

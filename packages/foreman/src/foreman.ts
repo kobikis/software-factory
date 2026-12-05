@@ -25,7 +25,8 @@ import type {
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
-import { createBrainChanges, guardClosedDossiers, isRepoLesson } from "./brain-changes.ts";
+import { createBrainChanges, guardClosedDossiers, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
+import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
@@ -531,9 +532,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     modelRole: ModelRole,
   ): Promise<OrderView | undefined> {
     let runId: string;
+    // Every Run reads the Brain lessons aimed at it, and no others.
+    const ticket = request.ticketId === undefined ? undefined : order.tickets.find((candidate) => candidate.id === request.ticketId);
+    const lessons = selectLessons(await readBrainLessons(ports.brainStore), lessonReader({ ...view, role: request.role }, ticket));
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { ...request, orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
+        { ...request, prompt: withLessons(request.prompt, lessons), orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -2065,10 +2069,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
-  /** Approving a Brain change commits it; rejecting it writes nothing. The item stays open if the Brain can't be written. */
-  async function resolveBrainChange(item: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
+  /**
+   * Approving a Brain change commits it, a lesson with the audience and areas
+   * the owner set; rejecting it writes nothing. The item stays open if the
+   * Brain can't be written.
+   */
+  async function resolveBrainChange(proposed: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    let item = proposed;
     if (command.decision === "approve") {
+      const edited = withLessonEdit(proposed, command);
+      if (!edited.ok) return { ok: false, error: `Couldn't take that edit: ${edited.error}.` };
+      item = edited.item;
       const approval = { at: now(), from: command.from };
       try {
         // A lesson about one Target Repo goes to that repo as a PR; everything else to the Brain.

@@ -141,7 +141,7 @@ _Avoid_: Spend, bill, price
 ## Knowledge
 
 **Brain**:
-The versioned body of curated knowledge that persists across Orders: cross-repo decisions, Dossiers, per-repo summaries, working preferences and retro lessons. Each fact lives in exactly one place, and everything else links to it.
+The versioned body of curated knowledge that persists across Orders: cross-repo decisions, Dossiers, per-repo summaries, working preferences and retro lessons. Each fact lives in exactly one place, and everything else links to it. Each lesson is aimed: its page's front matter says who it's for (its audience: the PM, Implementers, Reviewers, the Verifier, a Role, a Lens, or everyone) and which areas of code it applies to (auth, data, api, infra, deps, ui, or all), and each Run's prompt carries only the lessons aimed at it. A lesson from before tags is for everyone, in all areas.
 _Avoid_: Memory, knowledge base, wiki, context store
 
 **Dossier**:
