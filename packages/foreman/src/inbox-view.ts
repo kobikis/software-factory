@@ -104,6 +104,7 @@ export function brainChangeDestination(proposal: ApprovableBrainProposal): strin
     case "preference":
       return BRAIN_PATHS.preferences;
     case "lesson":
+      if (proposal.repeats !== undefined) return `${BRAIN_PATHS.lessons}/${proposal.repeats}.md`;
       if (proposal.scope !== "repo") return `${BRAIN_PATHS.lessons}/`;
       return `${proposal.path ?? "CLAUDE.md or AGENTS.md"} in the Target Repo`;
   }

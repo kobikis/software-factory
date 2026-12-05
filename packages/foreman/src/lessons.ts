@@ -1,7 +1,17 @@
 import { BRAIN_PATHS } from "./brain.ts";
-import { ALL_AREAS, EVERYONE, lessonTags, type LessonArea, type LessonAudience, type LessonTags } from "./lesson-tags.ts";
+import {
+  ALL_AREAS,
+  EVERYONE,
+  lessonTagRows,
+  lessonTags,
+  lessonTagsText,
+  type LessonArea,
+  type LessonAudience,
+  type LessonTags,
+} from "./lesson-tags.ts";
 import { PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { BrainStore } from "./ports/index.ts";
+import { plural } from "./text.ts";
 
 /**
  * Aimed lessons: each Brain lesson says who it's for (its audience) and which
@@ -20,6 +30,8 @@ export interface BrainLesson {
   readonly areas: readonly LessonArea[];
   /** How often the mistake it warns about came back after it was learned. */
   readonly recurrences: number;
+  /** The Target Repos whose Run Recipe enforces it with a Diff check rule, when any do. */
+  readonly enforcedIn?: readonly string[];
   /** ISO-8601, when the owner approved it, if the page says. */
   readonly learnedAt?: string;
 }
@@ -65,11 +77,75 @@ const BOOKKEEPING = /^(?:- (?:Learned|Order): .*\n)+\n?/;
 const FRONT_MATTER = /^---\n([\s\S]*?)\n---\n/;
 
 /**
- * The front matter a lesson page starts with: its tags, and how often the
- * mistake it warns about recurred (0 when it's new).
+ * The front matter a lesson page starts with: its tags, how often the
+ * mistake it warns about recurred (0 when it's new), and the Target Repos
+ * whose Run Recipe enforces it, if any.
  */
-export function lessonFrontMatter(tags: LessonTags, recurrences = 0): string {
-  return ["---", `audience: ${tags.audience.join(", ")}`, `areas: ${tags.areas.join(", ")}`, `recurrences: ${recurrences}`, "---", ""].join("\n");
+export function lessonFrontMatter(tags: LessonTags, recurrences = 0, enforcedIn: readonly string[] = []): string {
+  return [
+    "---",
+    `audience: ${tags.audience.join(", ")}`,
+    `areas: ${tags.areas.join(", ")}`,
+    `recurrences: ${recurrences}`,
+    ...(enforcedIn.length > 0 ? [`enforced: ${enforcedIn.join(", ")}`] : []),
+    "---",
+    "",
+  ].join("\n");
+}
+
+/** A lesson's id, as the Retro prompt lists it: its page's file name without `.md`. */
+export function lessonId(path: string): string {
+  return path.slice(`${BRAIN_PATHS.lessons}/`.length).replace(/\.md$/, "");
+}
+
+/** True for a value that can be a lesson's id: a plain file name, never a path. */
+export function isLessonId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9][\w.-]*$/i.test(value) && !value.includes("..") && value !== "index" && value.length <= 120;
+}
+
+/** The Brain page of the lesson with this id. */
+export function lessonPagePath(id: string): string {
+  return `${BRAIN_PATHS.lessons}/${id}.md`;
+}
+
+/**
+ * The lesson page with its counts changed: one more recurrence, or one more
+ * Target Repo that enforces it. Its tags, title and text stay as they are.
+ */
+export function withLessonCounts(path: string, page: string, change: { readonly recurred?: true; readonly enforcedIn?: string }): string {
+  const lesson = readLessonPage(path, page);
+  const enforcedIn = [...(lesson.enforcedIn ?? [])];
+  if (change.enforcedIn !== undefined && !enforcedIn.includes(change.enforcedIn)) enforcedIn.push(change.enforcedIn);
+  return `${lessonFrontMatter(lesson, lesson.recurrences + (change.recurred ? 1 : 0), enforcedIn)}${splitFrontMatter(page).body}`;
+}
+
+/** What the lessons index says after a lesson's tags: how often it recurred and where it is enforced, e.g. " · Recurred 2 times · Enforced in kobikis/app". */
+export function lessonCountsText(lesson: Pick<BrainLesson, "recurrences" | "enforcedIn">): string {
+  const recurred = lesson.recurrences > 0 ? ` · Recurred ${plural(lesson.recurrences, "time")}` : "";
+  const enforced = lesson.enforcedIn?.length ? ` · Enforced in ${lesson.enforcedIn.join(", ")}` : "";
+  return `${recurred}${enforced}`;
+}
+
+/** The lessons index with the lesson's line saying its tags and counts as its page now does. A lesson missing from it is added. */
+export function withLessonIndexEntry(index: string, path: string, page: string): string {
+  const lesson = readLessonPage(path, page);
+  const file = path.slice(`${BRAIN_PATHS.lessons}/`.length);
+  const after = ` · ${lessonTagsText(lesson)}${lessonCountsText(lesson)}`;
+  const lines = index.trimEnd().split("\n");
+  const at = lines.findIndex((line) => line.startsWith("- [") && line.includes(`](${file})`));
+  if (at === -1) return `${index.trimEnd()}\n${lines.at(-1)?.startsWith("- ") ? "" : "\n"}- [${lesson.title}](${file})${after}\n`;
+  const line = lines[at]!;
+  lines[at] = `${line.slice(0, line.indexOf(`](${file})`) + `](${file})`.length)}${after}`;
+  return `${lines.join("\n")}\n`;
+}
+
+/** A lesson for the owner, one row each: who it's for, its areas, how often it recurred and where it is enforced. */
+export function lessonRows(lesson: BrainLesson): readonly { readonly label: string; readonly value: string }[] {
+  return [
+    ...lessonTagRows(lesson),
+    { label: "Recurred", value: plural(lesson.recurrences, "time") },
+    ...(lesson.enforcedIn?.length ? [{ label: "Enforced", value: `in ${lesson.enforcedIn.join(", ")}` }] : []),
+  ];
 }
 
 /** A page's front matter as fields, and the page without it. */
@@ -103,6 +179,7 @@ export function readLessonPage(path: string, page: string): BrainLesson {
     .trim();
   const recurrences = Number(fields.recurrences);
   const learnedAt = /^- Learned: (\S+)/m.exec(body)?.[1];
+  const enforcedIn = list(fields.enforced).filter((repo) => repo !== "");
   return {
     path,
     title,
@@ -110,6 +187,7 @@ export function readLessonPage(path: string, page: string): BrainLesson {
     audience,
     areas,
     recurrences: Number.isInteger(recurrences) && recurrences > 0 ? recurrences : 0,
+    ...(enforcedIn.length > 0 && { enforcedIn }),
     ...(learnedAt !== undefined && { learnedAt }),
   };
 }

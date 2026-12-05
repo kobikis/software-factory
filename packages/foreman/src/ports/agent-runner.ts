@@ -366,6 +366,18 @@ export type BrainProposal =
       readonly audience?: readonly LessonAudience[];
       /** Which areas of code a Brain lesson applies to; untagged means all. */
       readonly areas?: readonly LessonArea[];
+      /**
+       * The id of a Brain lesson whose mistake this Order made again: approving
+       * counts one more recurrence on that lesson instead of adding a new one.
+       * `title` is then that lesson's and `text` says how it happened again.
+       */
+      readonly repeats?: string;
+      /**
+       * Only from the Foreman, never an agent: a repo lesson that adds a Diff
+       * check rule (`text`, one line) to the Run Recipe, enforcing the Brain
+       * lesson with this id. Approving marks that lesson enforced there.
+       */
+      readonly enforces?: string;
     };
 
 /** Where a lesson belongs: the factory's Brain, or the Order's Target Repo. */

@@ -453,3 +453,98 @@ describe("A Test section for a Run Recipe that has none", () => {
     });
   }
 });
+
+const LESSON_ID = "2026-11-01-keep-console-log-out-of-src";
+const LESSON_PATH = `lessons/${LESSON_ID}.md`;
+const LESSON_TITLE = "Keep console.log out of src";
+
+/** A Brain lesson page as the Foreman writes one, its mistake recurred `recurrences` times. */
+async function seedLesson(
+  ports: FakePorts,
+  { recurrences = 0, id = LESSON_ID, title = LESSON_TITLE, enforced }: { recurrences?: number; id?: string; title?: string; enforced?: string } = {},
+) {
+  const front = ["---", "audience: everyone", "areas: all", `recurrences: ${recurrences}`, ...(enforced ? [`enforced: ${enforced}`] : []), "---"];
+  const index = (await ports.brainStore.read("lessons/index.md")) ?? "# Lessons\n";
+  await ports.brainStore.commit({
+    message: `Seed ${title}`,
+    pages: [
+      { path: `lessons/${id}.md`, content: [...front, `# ${title}`, "", "- Learned: 2026-11-01T09:00:00.000Z via the UI", "", "Log through src/log.ts.", ""].join("\n") },
+      { path: "lessons/index.md", content: `${index.trimEnd()}\n\n- [2026-11-01 ${title}](${id}.md) · For everyone · Areas: all\n` },
+    ],
+  });
+}
+
+describe("A lesson that recurs", () => {
+  it("is listed by id in the Retro prompt, which says how to report that this Order repeated it", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 1 });
+    const { orderId } = await mergedOrder(context);
+    const { prompt } = lastRunOf(context, orderId).request;
+
+    expect(prompt).toContain(`- \`${LESSON_ID}\`: ${LESSON_TITLE} (recurred 1 time)`);
+    expect(prompt).toContain('"repeats": "<lesson id>"');
+  });
+
+  it("goes up by one only when the owner approves the Retro's repeat, which shows the count changing first", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    await seedLesson(ports, { recurrences: 1 });
+    const { orderId } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", repeats: LESSON_ID, text: "An Implementer logged with console.log again." } as never);
+
+    const [item] = brainChanges(context, orderId);
+    expect(item).toMatchObject({
+      title: `Approve a repeat of the lesson: ${LESSON_TITLE}`,
+      proposal: { kind: "lesson", title: LESSON_TITLE, repeats: LESSON_ID, text: "An Implementer logged with console.log again." },
+    });
+    expect(item!.diff!.path).toBe(LESSON_PATH);
+    expect(item!.diff!.lines).toEqual(
+      expect.arrayContaining([
+        { kind: "removed", text: "recurrences: 1" },
+        { kind: "added", text: "recurrences: 2" },
+      ]),
+    );
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain("recurrences: 1");
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
+
+    const page = (await ports.brainStore.read(LESSON_PATH))!;
+    expect(page).toContain("recurrences: 2");
+    expect(page).toContain("Log through src/log.ts.");
+    expect(await ports.brainStore.read("lessons/index.md")).toContain(`- [2026-11-01 ${LESSON_TITLE}](${LESSON_ID}.md) · For everyone · Areas: all · Recurred 2 times`);
+  });
+
+  it("stays as it was when the owner rejects the repeat", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    await seedLesson(ports, { recurrences: 1 });
+    const { orderId } = await mergedOrder(context);
+    await ports.agentRunner.propose(lastRunOf(context, orderId).runId, { kind: "lesson", repeats: LESSON_ID, text: "Again." } as never);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: brainChanges(context, orderId)[0]!.id, decision: "reject", comment: "Not the same mistake.", from: "ui" });
+
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain("recurrences: 1");
+  });
+
+  it("can't be repeated when the Brain has no lesson by that id, or as a repo lesson", async () => {
+    const context = factory();
+    const { ports } = context;
+    await seedLesson(ports);
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", repeats: "2026-01-01-no-such-lesson", text: "Again." } as never);
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", repeats: "../preferences", text: "Again." } as never);
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", scope: "repo", repeats: LESSON_ID, text: "Again." } as never);
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+    const ignored = order().conversation.filter((message) => message.text.startsWith("Ignored a Brain change from the RETRO Run")).map((message) => message.text);
+    expect(ignored).toEqual([
+      "Ignored a Brain change from the RETRO Run: the Brain has no lesson 2026-01-01-no-such-lesson.",
+      'Ignored a Brain change from the RETRO Run: "repeats" names a lesson by its id, as the Retro prompt lists them.',
+      "Ignored a Brain change from the RETRO Run: only a Brain lesson can be repeated.",
+    ]);
+  });
+});

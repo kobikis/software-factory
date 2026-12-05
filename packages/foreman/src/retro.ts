@@ -7,6 +7,7 @@ import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./h
 import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
+import { lessonId, readBrainLessons, type BrainLesson } from "./lessons.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
@@ -105,7 +106,7 @@ function roundSummaries(order: OrderView): string[] {
  * which aren't in the sandbox, so the Order's record is given instead, with
  * the Dossier in the Brain for the rest. It never carries a Holdout Scenario.
  */
-export function retroPrompt(order: OrderView, options: { readonly asksForTestCommand?: boolean } = {}): string {
+export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}): string {
   return [
     skillPrompt("retro", `the Software Factory Order "${order.request}" on ${order.targetRepo}`),
     "",
@@ -141,9 +142,33 @@ export function retroPrompt(order: OrderView, options: { readonly asksForTestCom
     `- "areas": which areas of code it applies to, any of ${LESSON_AREAS.join(", ")}. A Run on a Ticket reads it only if the Ticket touches one of them. Leave it out for all.`,
     "The owner approves or rejects each one.",
     "",
+    ...knownLessons(options.lessons ?? []),
     ...(options.asksForTestCommand === true ? testCommandRequest() : []),
     "End with the retro as your final message: the candidates in order of severity, in markdown. It is kept in the Order's Dossier.",
   ].join("\n");
+}
+
+/** What the Retro prompt asks for besides lessons. */
+export interface RetroPromptOptions {
+  /** The Run Recipe has no Test section, so the Retro is asked for the test command. */
+  readonly asksForTestCommand?: boolean;
+  /** The Brain's lessons, listed by id so the Retro can say one recurred. */
+  readonly lessons?: readonly BrainLesson[];
+}
+
+/** The Brain's lessons by id, the most-recurring first, and how to say this Order repeated one. */
+function knownLessons(lessons: readonly BrainLesson[]): string[] {
+  if (lessons.length === 0) return [];
+  const listed = [...lessons].sort((a, b) => b.recurrences - a.recurrences || a.path.localeCompare(b.path));
+  return [
+    "## Lessons the Brain already has",
+    "",
+    "If this Order made a mistake one of these lessons already warns about, don't propose it again as a new lesson: say which lesson it repeats and how it happened this time, in a block of its own. Approving it counts one more recurrence on that lesson.",
+    '<brain-proposal>{"kind": "lesson", "repeats": "<lesson id>", "text": "how it happened again in this Order"}</brain-proposal>',
+    "",
+    ...listed.map((lesson) => `- \`${lessonId(lesson.path)}\`: ${lesson.title} (recurred ${plural(lesson.recurrences, "time")})`),
+    "",
+  ];
 }
 
 /** Asks the Retro Run for the test command to put in a Run Recipe that has no Test section. */
@@ -176,7 +201,8 @@ export function createRetro(deps: RetroDeps) {
       const order = deps.order(orderId);
       if (order.phase !== "Retro") return;
       const asksForTestCommand = lacksTestSection(await runRecipe(order.targetRepo));
-      const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt: retroPrompt(order, { asksForTestCommand }), readOnly: true });
+      const lessons = await readBrainLessons(brain);
+      const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt: retroPrompt(order, { asksForTestCommand, lessons }), readOnly: true });
       if (runId === undefined) {
         await close(orderId, "The Retro Run couldn't start, so there is no retro.");
         return;

@@ -2,7 +2,7 @@ import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
 import type { ApprovableBrainProposal, BrainChangeDiff, BrainChangeItem, NewInboxItem } from "./inbox.ts";
 import { brainChangeDestination } from "./inbox-view.ts";
 import { lessonTags, lessonTagsText, parseLessonTags } from "./lesson-tags.ts";
-import { lessonFrontMatter } from "./lessons.ts";
+import { isLessonId, lessonFrontMatter, lessonPagePath, readLessonPage, withLessonCounts, withLessonIndexEntry } from "./lessons.ts";
 import { lineDiff } from "./line-diff.ts";
 import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type RunView, type Surface } from "./orders.ts";
 import type { BrainChange, BrainPage, BrainProposal, BrainStore } from "./ports/index.ts";
@@ -94,6 +94,12 @@ export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainP
     case "preference":
       return { ok: true, proposal: { kind: "preference", text: text.replace(/\s+/g, " ") } };
     case "lesson": {
+      if (fields.repeats !== undefined) {
+        if ((fields.scope ?? "factory") !== "factory") return { ok: false, error: "only a Brain lesson can be repeated" };
+        if (!isLessonId(fields.repeats)) return { ok: false, error: '"repeats" names a lesson by its id, as the Retro prompt lists them' };
+        // Its title is the repeated lesson's, filled in from the Brain.
+        return { ok: true, proposal: { kind: "lesson", title: line("title") ?? fields.repeats, text, repeats: fields.repeats } };
+      }
       const title = line("title");
       if (!title) return { ok: false, error: "a lesson needs a title" };
       const scope = fields.scope ?? "factory";
@@ -131,6 +137,10 @@ export interface BrainChanges {
   commitApproved(item: BrainChangeItem, approval: { readonly at: string; readonly from: Surface }): Promise<void>;
   /** The Order ended: its Dossier, if it has one, is closed for good. */
   closeDossierOf(order: OrderView, outcome: string): Promise<void>;
+  /** A proposal the Foreman made itself (a Diff check rule) waits in the Inbox as it is, with the change approving would make. */
+  queueFromFactory(order: OrderView, run: RunView, proposal: ApprovableBrainProposal, diff: BrainChangeDiff): Promise<void>;
+  /** A Diff check rule enforcing the lesson went to the Target Repo: the lesson says it is enforced there. Throws if the Brain can't be written. */
+  markEnforced(lessonId: string, targetRepo: string): Promise<void>;
 }
 
 export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
@@ -140,24 +150,29 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
     await deps.post(order, { author: "Factory", text: `Ignored a Brain change from the ${run.role.toUpperCase()} Run: ${reason}.` });
   }
 
-  async function queue(order: OrderView, run: RunView, proposal: ApprovableBrainProposal): Promise<void> {
+  async function queue(order: OrderView, run: RunView, proposal: ApprovableBrainProposal, diff?: BrainChangeDiff): Promise<void> {
     await deps.openInboxItem({
       kind: "BrainChange",
       orderId: order.id,
       title: itemTitle(proposal, order),
       proposal,
       proposedBy: { runId: run.id, role: run.role },
-      diff: await diffOf(proposal),
+      diff: diff ?? (await diffOf(proposal)),
     });
   }
 
   /**
    * What approving would change, for the owner to see first: the preferences
-   * page as it is now (read through the Brain) against it with the new line; a
-   * decision or lesson is a new page, so all of its text is added.
+   * page as it is now (read through the Brain) against it with the new line,
+   * a repeated lesson's page against it with one more recurrence; a decision
+   * or new lesson is a new page, so all of its text is added.
    */
   async function diffOf(proposal: ApprovableBrainProposal): Promise<BrainChangeDiff> {
     const path = brainChangeDestination(proposal);
+    if (proposal.kind === "lesson" && proposal.repeats !== undefined) {
+      const before = (await brain.read(path)) ?? "";
+      return { path, lines: lineDiff(before, withLessonCounts(path, before, { recurred: true })) };
+    }
     if (proposal.kind === "preference") {
       const before = (await brain.read(BRAIN_PATHS.preferences)) ?? skeletonOf(BRAIN_PATHS.preferences);
       const after = await withEntry(BRAIN_PATHS.preferences, `- ${proposal.text}`);
@@ -224,6 +239,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
           pages: [await withEntry(BRAIN_PATHS.preferences, `- ${proposal.text}`)],
         };
       case "lesson": {
+        if (proposal.repeats !== undefined) return countPagesFor(proposal.repeats, { recurred: true }, `Count a repeat of the lesson: ${proposal.title}`);
         const date = approval.at.slice(0, 10);
         const existing = new Set(await brain.list(BRAIN_PATHS.lessons));
         let file = `${date}-${slug(proposal.title)}.md`;
@@ -245,6 +261,17 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
     }
   }
 
+  /** A lesson's page with its counts changed, and the lessons index saying so. Throws if the Brain has no such lesson. */
+  async function countPagesFor(id: string, change: Parameters<typeof withLessonCounts>[2], message: string): Promise<BrainChange> {
+    const path = lessonPagePath(id);
+    const page = await brain.read(path);
+    if (page === undefined) throw new Error(`the Brain no longer has the lesson ${id}`);
+    const content = withLessonCounts(path, page, change);
+    const indexPath = `${BRAIN_PATHS.lessons}/index.md`;
+    const index = (await brain.read(indexPath)) ?? skeletonOf(indexPath);
+    return { message, pages: [{ path, content }, { path: indexPath, content: withLessonIndexEntry(index, path, content) }] };
+  }
+
   /** The page with one more list line at its end. A missing page starts from its skeleton. */
   async function withEntry(path: string, entry: string): Promise<BrainPage> {
     const page = (await brain.read(path)) ?? skeletonOf(path);
@@ -260,11 +287,23 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
       if (proposal.kind === "decision" && proposal.corrects && (await brain.read(proposal.corrects)) === undefined) {
         return refuse(order, run, `the page it corrects, ${proposal.corrects}, isn't in the Brain`);
       }
+      if (proposal.kind === "lesson" && proposal.repeats !== undefined) {
+        const path = lessonPagePath(proposal.repeats);
+        const page = await brain.read(path);
+        if (page === undefined) return refuse(order, run, `the Brain has no lesson ${proposal.repeats}`);
+        return queue(order, run, { ...proposal, title: readLessonPage(path, page).title });
+      }
       return queue(order, run, proposal);
     },
 
     async commitApproved(item, approval) {
       await brain.commit(await pagesFor(item, approval));
+    },
+
+    queueFromFactory: (order, run, proposal, diff) => queue(order, run, proposal, diff),
+
+    async markEnforced(id, targetRepo) {
+      await brain.commit(await countPagesFor(id, { enforcedIn: targetRepo }, `Mark a lesson enforced by the Diff check of ${targetRepo}: ${id}`));
     },
 
     async closeDossierOf(order, outcome) {
@@ -299,10 +338,17 @@ export function withLessonEdit(
   edit: { readonly audience?: unknown; readonly areas?: unknown },
 ): { ok: true; item: BrainChangeItem } | { ok: false; error: string } {
   const { proposal } = item;
-  if (proposal.kind !== "lesson" || proposal.scope === "repo" || (edit.audience === undefined && edit.areas === undefined)) return { ok: true, item };
+  if (!isAimedLesson(proposal) || (edit.audience === undefined && edit.areas === undefined)) return { ok: true, item };
   const tags = parseLessonTags({ audience: edit.audience ?? proposal.audience, areas: edit.areas ?? proposal.areas });
   if (!tags.ok) return tags;
   return { ok: true, item: { ...item, proposal: { ...proposal, ...tags.tags } } };
+}
+
+/** True for a new Brain lesson, the kind the owner aims (its audience and areas) before approving. A repeat keeps its lesson's tags. */
+export function isAimedLesson(
+  proposal: ApprovableBrainProposal,
+): proposal is Extract<ApprovableBrainProposal, { kind: "lesson" }> {
+  return proposal.kind === "lesson" && proposal.scope !== "repo" && proposal.repeats === undefined;
 }
 
 /** A relative path to a markdown file inside a repo, outside its .git folder. */
@@ -328,6 +374,8 @@ function itemTitle(proposal: ApprovableBrainProposal, order: OrderView): string 
     case "preference":
       return truncate(`Approve a preference change: ${proposal.text}`, TITLE_LIMIT);
     case "lesson":
+      if (proposal.repeats !== undefined) return truncate(`Approve a repeat of the lesson: ${proposal.title}`, TITLE_LIMIT);
+      if (proposal.enforces !== undefined) return truncate(`Approve a Diff check rule for ${order.targetRepo}: ${proposal.title}`, TITLE_LIMIT);
       return truncate(`Approve a lesson${proposal.scope === "repo" ? ` for ${order.targetRepo}` : ""}: ${proposal.title}`, TITLE_LIMIT);
   }
 }
