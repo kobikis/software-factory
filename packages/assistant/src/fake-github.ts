@@ -11,11 +11,16 @@
  *   FAKE_GITHUB_REPOS with exactly the permissions the card asks for, unless
  *   it contains `refused` (GitHub refuses it), `admin` (it can also
  *   administer the repos), `contentswrite` (it can also write their files),
- *   `noactions` (it can't read Actions) or `readonly` (it can't write
- *   Issues, so an approved comment or issue is refused);
+ *   `noactions` (it can't read Actions), `nochecks` (it can't read check
+ *   runs) or `readonly` (it can't write Issues, so an approved comment or
+ *   issue is refused);
  * - `ghp_…`: a classic token, with scope `repo`, or only `notifications`
  *   when it contains `notifications`;
  * - anything else is refused.
+ * Beyond search, it has each issue's and PR's body, comments and reviews
+ * (FAKE_GITHUB_THREADS), branches with check runs and workflow runs
+ * (FAKE_GITHUB_BRANCHES, FAKE_GITHUB_CI), and files at two refs
+ * (FAKE_GITHUB_FILES), for github_read, github_file and github_ci.
  * It keeps each request's method and path (never a token), so a test can see
  * what reached it, and each comment and issue it took (`writes()`), which it
  * answers with a link as GitHub would.
@@ -50,6 +55,130 @@ export const FAKE_GITHUB_ISSUES: readonly FakeIssue[] = [
   { repo: "octo-org/gadgets", number: 3, kind: "issue", title: "Gadget docs are out of date", state: "open", author: "dana", updatedAt: "2026-12-01T12:00:00Z", labels: ["docs"], comments: 0 },
 ];
 
+/** A comment, or a review, as the fake keeps it. */
+interface FakeComment {
+  readonly author: string;
+  readonly createdAt: string;
+  readonly body: string;
+}
+
+interface FakeReview extends FakeComment {
+  readonly state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
+}
+
+/** What an issue or PR says beyond search: its body and comments, and a PR's branch, merge and reviews. */
+interface FakeThread {
+  readonly body: string;
+  readonly createdAt: string;
+  /** As many as its `comments` in FAKE_GITHUB_ISSUES, oldest first. */
+  readonly comments: readonly FakeComment[];
+  readonly reviews?: readonly FakeReview[];
+  readonly head?: string;
+  readonly base?: string;
+  readonly merged?: boolean;
+}
+
+/** The fake's issue and PR threads, by `owner/name#number`. */
+export const FAKE_GITHUB_THREADS: Readonly<Record<string, FakeThread>> = {
+  "octo-org/widgets#12": {
+    body: 'Calling widget("") throws a TypeError.',
+    createdAt: "2026-12-01T08:00:00Z",
+    comments: [
+      { author: "sam", createdAt: "2026-12-02T09:00:00Z", body: "I can reproduce it on main." },
+      { author: "dana", createdAt: "2026-12-03T09:00:00Z", body: "It started after the list rewrite." },
+      { author: "sam", createdAt: "2026-12-04T09:00:00Z", body: "Fix in #14." },
+    ],
+  },
+  "octo-org/widgets#14": {
+    body: "Returns an empty widget for empty input. Fixes #12.",
+    createdAt: "2026-12-04T10:00:00Z",
+    comments: [{ author: "dana", createdAt: "2026-12-04T11:00:00Z", body: "Thanks! The tests fail though." }],
+    reviews: [
+      { author: "lee", state: "CHANGES_REQUESTED", createdAt: "2026-12-04T12:00:00Z", body: "Please add a test for whitespace." },
+      { author: "dana", state: "COMMENTED", createdAt: "2026-12-05T08:00:00Z", body: "" },
+    ],
+    head: "fix-empty-input",
+    base: "main",
+  },
+  "octo-org/widgets#15": { body: "A dark theme for the widget list.", createdAt: "2026-12-03T15:00:00Z", comments: [], head: "dark-theme", base: "main" },
+  "octo-org/widgets#9": {
+    body: "Renders the list lazily.",
+    createdAt: "2026-11-10T10:00:00Z",
+    comments: [1, 2, 3, 4].map((n) => ({ author: "lee", createdAt: `2026-11-1${n}T10:00:00Z`, body: `Looks good, round ${n}.` })),
+    reviews: [{ author: "lee", state: "APPROVED", createdAt: "2026-11-19T10:00:00Z", body: "Ship it." }],
+    head: "faster-list",
+    base: "main",
+    merged: true,
+  },
+  "octo-org/gadgets#3": { body: "The install steps name an old version.", createdAt: "2026-12-01T11:00:00Z", comments: [] },
+};
+
+const sha = (digit: string) => digit.repeat(40);
+
+/** Each repo's branches and the commit each is at; the first is the default branch. */
+export const FAKE_GITHUB_BRANCHES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "octo-org/widgets": { main: sha("1"), "fix-empty-input": sha("2"), "dark-theme": sha("3"), "faster-list": sha("4") },
+  "octo-org/gadgets": { main: sha("5") },
+};
+
+interface FakeRun {
+  readonly id: number;
+  readonly name: string;
+  readonly status: "queued" | "in_progress" | "completed";
+  readonly conclusion: "success" | "failure" | "cancelled" | "skipped" | "timed_out" | null;
+}
+
+/** Each commit's check runs and workflow runs, by its SHA; a commit not here has none. */
+export const FAKE_GITHUB_CI: Readonly<Record<string, { readonly checkRuns: readonly FakeRun[]; readonly workflowRuns: readonly FakeRun[] }>> = {
+  [sha("1")]: {
+    checkRuns: [
+      { id: 101, name: "build", status: "completed", conclusion: "success" },
+      { id: 102, name: "test", status: "completed", conclusion: "success" },
+    ],
+    workflowRuns: [{ id: 901, name: "CI", status: "completed", conclusion: "success" }],
+  },
+  [sha("2")]: {
+    checkRuns: [
+      { id: 201, name: "build", status: "completed", conclusion: "success" },
+      { id: 202, name: "test", status: "completed", conclusion: "failure" },
+      { id: 203, name: "lint", status: "completed", conclusion: "timed_out" },
+      { id: 204, name: "docs", status: "completed", conclusion: "skipped" },
+    ],
+    workflowRuns: [
+      { id: 902, name: "CI", status: "completed", conclusion: "failure" },
+      { id: 903, name: "Docs", status: "completed", conclusion: "skipped" },
+    ],
+  },
+  [sha("3")]: {
+    checkRuns: [
+      { id: 301, name: "build", status: "completed", conclusion: "success" },
+      { id: 302, name: "test", status: "in_progress", conclusion: null },
+    ],
+    workflowRuns: [{ id: 904, name: "CI", status: "in_progress", conclusion: null }],
+  },
+};
+
+/** A file the fake serves: text, raw bytes, or too large for GitHub to inline (more than 1 MB). */
+type FakeFile = string | Uint8Array | { readonly tooLarge: number };
+
+/** Each repo's files on its default branch, by path, and what differs at another ref. */
+export const FAKE_GITHUB_FILES: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, FakeFile>>>>>> = {
+  "octo-org/widgets": {
+    main: {
+      "README.md": "# Widgets\n\nSmall widgets for big jobs.\n",
+      "src/index.ts": 'export function widget(input: string) {\n  return input.trim().split(",")[0]!;\n}\n',
+      "src/widget list.ts": "export const list = [];\n",
+      "assets/logo.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]),
+      "docs/notes.txt": "note\n".repeat(30_000),
+      "docs/huge.log": { tooLarge: 5_000_000 },
+    },
+    "fix-empty-input": {
+      "src/index.ts": 'export function widget(input: string) {\n  if (input === "") return "";\n  return input.trim().split(",")[0]!;\n}\n',
+    },
+  },
+  "octo-org/gadgets": { main: { "README.md": "# Gadgets\n" } },
+};
+
 /** A request as the fake sees it. */
 export interface FakeGitHubRequest {
   readonly method: string;
@@ -82,15 +211,17 @@ interface FakeToken {
   readonly can: (permission: FakePermission) => boolean;
 }
 
-type FakePermission = "metadata" | "issues" | "pulls" | "contents" | "actions" | "issues-write" | "contents-write" | "administration-write";
+type FakePermission = "metadata" | "issues" | "pulls" | "contents" | "actions" | "checks" | "issues-write" | "contents-write" | "administration-write";
 
-const ASKED: readonly FakePermission[] = ["metadata", "issues", "pulls", "contents", "actions"];
+const ASKED: readonly FakePermission[] = ["metadata", "issues", "pulls", "contents", "actions", "checks"];
 
 function tokenOf(authorization: string | null): FakeToken | undefined {
   const token = /^(?:Bearer|token) (\S+)$/i.exec(authorization ?? "")?.[1];
   if (token === undefined || token.includes("refused")) return undefined;
   if (token.startsWith("github_pat_")) {
-    const granted = new Set<FakePermission>(ASKED.filter((permission) => !(permission === "actions" && token.includes("noactions"))));
+    const granted = new Set<FakePermission>(
+      ASKED.filter((permission) => !(permission === "actions" && token.includes("noactions")) && !(permission === "checks" && token.includes("nochecks"))),
+    );
     if (!token.includes("readonly")) granted.add("issues-write");
     if (token.includes("admin")) granted.add("administration-write");
     if (token.includes("contentswrite")) granted.add("contents-write");
@@ -151,6 +282,130 @@ function search(q: string, perPage: number): FakeGitHubAnswer {
   return answer(200, { total_count: items.length, incomplete_results: false, items });
 }
 
+const issueOf = (repo: string, number: number) => FAKE_GITHUB_ISSUES.find((issue) => issue.repo === repo && issue.number === number);
+const htmlOf = (issue: FakeIssue) => `https://github.com/${issue.repo}/${issue.kind === "pr" ? "pull" : "issues"}/${issue.number}`;
+
+/** One page of a list, as GitHub pages it (`per_page` up to 100, `page` from 1). */
+function page<T>(items: readonly T[], query: URLSearchParams): T[] {
+  const perPage = Math.min(Number(query.get("per_page") ?? 30) || 30, 100);
+  const at = Math.max(Number(query.get("page") ?? 1) || 1, 1);
+  return items.slice((at - 1) * perPage, at * perPage);
+}
+
+/** The repo's default branch: its first. */
+const defaultBranch = (repo: string) => Object.keys(FAKE_GITHUB_BRANCHES[repo] ?? {})[0];
+
+/** A ref (a branch or a full SHA) as one of the repo's commits; the default branch's when none is named. */
+function commitOf(repo: string, ref: string | null): string | undefined {
+  const branches = FAKE_GITHUB_BRANCHES[repo] ?? {};
+  if (ref === null || ref === "") return Object.values(branches)[0];
+  if (branches[ref] !== undefined) return branches[ref];
+  return Object.values(branches).includes(ref) ? ref : undefined;
+}
+
+/** The repo's files at a branch: the default branch's, with what that branch changes. */
+function filesAt(repo: string, ref: string): Readonly<Record<string, FakeFile>> | undefined {
+  const main = defaultBranch(repo);
+  if (main === undefined || FAKE_GITHUB_BRANCHES[repo]![ref] === undefined) return undefined;
+  const byRef = FAKE_GITHUB_FILES[repo] ?? {};
+  return { ...byRef[main], ...byRef[ref] };
+}
+
+const sizeOf = (file: FakeFile) => (typeof file === "string" ? Buffer.byteLength(file) : file instanceof Uint8Array ? file.length : file.tooLarge);
+
+function runJson(repo: string, run: FakeRun, kind: "check" | "workflow") {
+  const link = kind === "check" ? `https://github.com/${repo}/runs/${run.id}` : `https://github.com/${repo}/actions/runs/${run.id}`;
+  return { id: run.id, name: run.name, status: run.status, conclusion: run.conclusion, html_url: link };
+}
+
+/** GitHub's Contents API over the fake's files: a file (base64, or no content past 1 MB), or a folder's listing. */
+function contents(repo: string, path: string, ref: string | null): FakeGitHubAnswer {
+  const at = ref ?? defaultBranch(repo) ?? "";
+  const files = filesAt(repo, at);
+  if (files === undefined) return answer(404, { message: `No commit found for the ref ${at}` });
+  const file = files[path];
+  if (file !== undefined) {
+    const base = { type: "file", name: path.split("/").at(-1), path, sha: sha("9"), size: sizeOf(file), html_url: `https://github.com/${repo}/blob/${at}/${path}` };
+    if (!(typeof file === "string" || file instanceof Uint8Array)) return answer(200, { ...base, encoding: "none", content: "" });
+    // GitHub wraps its base64 at 60 characters.
+    const content = Buffer.from(typeof file === "string" ? Buffer.from(file, "utf8") : file).toString("base64").replace(/.{60}/g, "$&\n");
+    return answer(200, { ...base, encoding: "base64", content });
+  }
+  const prefix = path === "" ? "" : `${path}/`;
+  const entries = new Map<string, "file" | "dir">();
+  for (const name of Object.keys(files)) {
+    if (!name.startsWith(prefix)) continue;
+    const [first, ...deeper] = name.slice(prefix.length).split("/");
+    entries.set(first!, deeper.length > 0 ? "dir" : "file");
+  }
+  if (entries.size === 0) return notFound();
+  return answer(
+    200,
+    [...entries]
+      .toSorted(([a], [b]) => a.localeCompare(b))
+      .map(([name, type]) => {
+        const full = `${prefix}${name}`;
+        return { type, name, path: full, size: type === "dir" ? 0 : sizeOf(files[full]!), html_url: `https://github.com/${repo}/${type === "dir" ? "tree" : "blob"}/${at}/${full}` };
+      }),
+  );
+}
+
+/** The reads of a repo beyond search: an issue or PR and its thread, the latest commit on a ref, its CI, and files. */
+function repoRead(repo: string, rest: string, query: URLSearchParams, can: (permission: FakePermission) => boolean): FakeGitHubAnswer | undefined {
+  let match: RegExpExecArray | null;
+  if ((match = /^\/(issues|pulls)\/(\d+)(\/comments|\/reviews)?$/.exec(rest)) !== null) {
+    const [, collection, number, sub] = match;
+    const issue = issueOf(repo, Number(number));
+    const thread = FAKE_GITHUB_THREADS[`${repo}#${number}`];
+    if (issue === undefined || thread === undefined || (collection === "pulls" && issue.kind !== "pr")) return notFound();
+    if (!can(issue.kind === "pr" ? "pulls" : "issues")) return notAccessible();
+    if (collection === "issues" && sub === "/comments") {
+      return answer(200, page(thread.comments, query).map((comment) => ({ user: { login: comment.author }, created_at: comment.createdAt, body: comment.body })));
+    }
+    if (collection === "pulls" && sub === "/reviews") {
+      return answer(200, page(thread.reviews ?? [], query).map((review) => ({ user: { login: review.author }, state: review.state, submitted_at: review.createdAt, body: review.body })));
+    }
+    if (sub !== undefined) return notFound();
+    const common = {
+      number: issue.number,
+      title: issue.title,
+      state: issue.state,
+      user: { login: issue.author },
+      html_url: htmlOf(issue),
+      body: thread.body,
+      created_at: thread.createdAt,
+      updated_at: issue.updatedAt,
+      comments: issue.comments,
+      labels: issue.labels.map((name) => ({ name })),
+    };
+    if (collection === "issues") return answer(200, { ...common, ...(issue.kind === "pr" && { pull_request: { html_url: htmlOf(issue) } }) });
+    const head = FAKE_GITHUB_BRANCHES[repo]?.[thread.head ?? ""];
+    return answer(200, { ...common, draft: issue.draft ?? false, merged: thread.merged ?? false, head: { ref: thread.head, sha: head }, base: { ref: thread.base } });
+  }
+  if (rest === "/commits") {
+    const commit = commitOf(repo, query.get("sha"));
+    if (commit === undefined) return answer(404, { message: `No commit found for SHA: ${query.get("sha")}` });
+    return answer(200, [{ sha: commit, html_url: `https://github.com/${repo}/commit/${commit}` }]);
+  }
+  if ((match = /^\/commits\/([0-9a-f]{40})\/check-runs$/.exec(rest)) !== null) {
+    if (!can("checks")) return notAccessible();
+    const runs = (FAKE_GITHUB_CI[match[1]!]?.checkRuns ?? []).map((run) => runJson(repo, run, "check"));
+    return answer(200, { total_count: runs.length, check_runs: page(runs, query) });
+  }
+  if (rest === "/actions/runs") {
+    if (!can("actions")) return notAccessible();
+    const commits = Object.values(FAKE_GITHUB_BRANCHES[repo] ?? {}).filter((commit) => query.get("head_sha") === null || commit === query.get("head_sha"));
+    const runs = commits.flatMap((commit) => FAKE_GITHUB_CI[commit]?.workflowRuns ?? []).map((run) => runJson(repo, run, "workflow"));
+    return answer(200, { total_count: runs.length, workflow_runs: page(runs, query) });
+  }
+  if ((match = /^\/contents(?:\/(.*))?$/.exec(rest)) !== null) {
+    if (!can("contents")) return notAccessible();
+    const path = (match[1] ?? "").split("/").filter((segment) => segment !== "").map(decodeURIComponent).join("/");
+    return contents(repo, path, query.get("ref"));
+  }
+  return undefined;
+}
+
 export class FakeGitHub {
   readonly #requests: { method: string; path: string }[] = [];
   readonly #writes: FakeGitHubWrite[] = [];
@@ -204,8 +459,10 @@ export class FakeGitHub {
     if (method === "GET" && rest === "") return allowed("metadata", { full_name: repo[1], private: true });
     if (method === "GET" && rest === "/issues") return allowed("issues", []);
     if (method === "GET" && rest === "/pulls") return allowed("pulls", []);
-    if (method === "GET" && (rest === "/contents" || rest === "/contents/")) return allowed("contents", []);
-    if (method === "GET" && rest === "/actions/runs") return allowed("actions", { total_count: 0, workflow_runs: [] });
+    if (method === "GET") {
+      const read = repoRead(repo[1]!, rest, request.query, token.can);
+      if (read !== undefined) return read;
+    }
     // An approved comment on an issue or PR, or a new issue (ADR-0015): kept, and answered with its link.
     const comment = /^\/issues\/(\d+)\/comments$/.exec(rest);
     if (method === "POST" && (comment !== null || rest === "/issues")) return this.#write(request, repo[1]!, comment === null ? undefined : Number(comment[1]), token);

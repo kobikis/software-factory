@@ -127,6 +127,16 @@ test("the owner checks a token, sees whose it is and what it reaches, connects, 
   await expect(activity.getByRole("region", { name: `Task: ${question}`, exact: true }).first().getByRole("listitem")).toHaveText([
     /GitHub search “repo:octo-org\/widgets is:pr is:open · limit 5”: 2 results$/,
   ]);
+
+  // It reads a PR's CI too, naming each failed check with its link.
+  await page.getByRole("tab", { name: "Chat" }).click();
+  const ci = "look up github ci: octo-org/widgets#14";
+  await page.getByLabel("Ask the Assistant").fill(ci);
+  await page.getByRole("button", { name: "Ask" }).click();
+  await expect(tasks.filter({ hasText: ci })).toContainText("CI for octo-org/widgets PR #14: failure", { timeout: 30_000 });
+  await expect(tasks.filter({ hasText: ci })).toContainText("test https://github.com/octo-org/widgets/runs/202");
+  await page.getByRole("tab", { name: "Activity" }).click();
+  await expect(activity.getByRole("region", { name: `Task: ${ci}`, exact: true }).first().getByRole("listitem")).toHaveText([/GitHub CI “octo-org\/widgets · PR #14”: 6 results$/]);
 });
 
 test("the token is nowhere: not in the page, the event stream, the checkpoint, the event log, the Assistant's memory or the server's log", async ({ page }) => {

@@ -1,6 +1,6 @@
 import type { TaskCost } from "../protocol.ts";
 import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
-import type { GitHubConnector } from "./github-connector.ts";
+import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 
 /** What each canned Task costs. */
@@ -24,6 +24,38 @@ const GITHUB_ISSUE = /^\s*open issue on\s+(\S+)\s*:\s*([^|]+?)\s*(?:\|\s*([\s\S]
 
 /** "look up mail: <words>", "look up calendar", "look up drive: <words>" or "look up github: <search>" makes the canned Assistant read its connectors. */
 const LOOK_UP = /^\s*look up (mail|calendar|drive|github)\s*(?::\s*([\s\S]*))?$/i;
+/**
+ * "look up github issue: owner/name#14", "look up github file: owner/name:path@ref" (path and ref optional)
+ * or "look up github ci: owner/name#14" (or `owner/name@branch`, or the default branch) makes it read GitHub.
+ */
+const GITHUB_READ = /^\s*look up github (issue|file|ci)\s*:\s*([\s\S]*)$/i;
+
+/** A check or workflow run tally in one line: how it went, and each failed one with its link. */
+function tallyText(label: string, tally: GitHubCiTally | GitHubUnreadable): string {
+  if ("unreadable" in tally) return `${label}: can't read them (${tally.unreadable})`;
+  if (tally.result === "failure") return `${label}: failure (${tally.failed} of ${tally.total} failed): ${tally.failures.map((run) => `${run.name} ${run.link}`).join(", ")}`;
+  if (tally.result === "pending") return `${label}: pending (${tally.pending} of ${tally.total} still running)`;
+  if (tally.result === "success") return `${label}: success (${tally.passed} of ${tally.total} passed)`;
+  return `${label}: none`;
+}
+
+function itemText(item: GitHubItem): string {
+  const state = item.merged === true ? "merged" : item.state;
+  const latest = item.comments.at(-1);
+  return [
+    `${item.kind === "pr" ? "PR" : "Issue"} ${item.repo}#${item.number} ${item.title} (${state}, by ${item.author}) ${item.link}`,
+    item.body,
+    item.commentCount === 0 || latest === undefined ? "Comments: none." : `Comments: ${item.commentCount}. Latest: ${latest.author}: ${latest.body}`,
+    ...(item.reviews === undefined ? [] : [item.reviews.length === 0 ? "Reviews: none." : `Reviews: ${item.reviews.map((review) => `${review.author} ${review.state}`).join(", ")}.`]),
+    ...(item.checks === undefined ? [] : [tallyText("Checks", item.checks)]),
+  ].join("\n");
+}
+
+function fileText(found: GitHubFile | GitHubFolder): string {
+  const where = `${found.repo}:${found.path}${found.ref === undefined ? "" : `@${found.ref}`}`;
+  if (found.kind === "file") return `${where}\n${found.text}`;
+  return [where, ...found.entries.map((entry) => `• ${entry.type} ${entry.name}`)].join("\n");
+}
 
 /**
  * A stand-in for the model, for running the factory without credentials and
@@ -80,9 +112,32 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /** What one of GitHub's reads says (an issue or PR, a file or folder, CI), or why it can't look. */
+  async #readGitHub(github: GitHubConnector | undefined, what: string, target: string): Promise<string> {
+    if (github === undefined) return "GitHub isn't connected, so I can't read it.";
+    try {
+      if (what === "issue") {
+        const [, repo = target, number = "0"] = /^(\S+)#(\d+)$/.exec(target) ?? [];
+        return itemText(await github.read({ repo, number: Number(number) }));
+      }
+      if (what === "file") {
+        const [, repo = target, path, ref] = /^([^:@\s]+)(?::([^@]*))?(?:@(\S+))?$/.exec(target) ?? [];
+        return fileText(await github.file({ repo, ...(path !== undefined && { path }), ...(ref !== undefined && { ref }) }));
+      }
+      const [, repo = target, pr, ref] = /^([^#@\s]+)(?:#(\d+)|@(\S+))?$/.exec(target) ?? [];
+      const report = await github.ci({ repo, ...(pr !== undefined && { pr: Number(pr) }), ...(ref !== undefined && { ref }) });
+      return [`CI for ${report.repo} ${report.target}: ${report.result}`, tallyText("Check runs", report.checkRuns), tallyText("Workflow runs", report.workflowRuns)].join("\n");
+    } catch (error) {
+      if (error instanceof NotConnectedError) return error.message;
+      throw error;
+    }
+  }
+
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
+    const read = GITHUB_READ.exec(text);
+    if (read) return this.#readGitHub(lookups?.github, read[1]!.toLowerCase(), read[2]!.trim());
     const lookUp = LOOK_UP.exec(text);
     if (lookUp?.[1]!.toLowerCase() === "github") return this.#searchGitHub(lookups?.github, (lookUp[2] ?? "").trim());
     if (lookUp) return this.#lookUp(lookups?.connectors ?? this.#connectors, lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());

@@ -227,12 +227,18 @@ describe("a manipulated Assistant (ADR-0015)", () => {
         expect(["refused-write", "refused-path"]).toContain(answer.headers[GATEWAY_REFUSAL_HEADER]);
       }
     }
-    // A GET carrying a method override is still only a read off the allow-list.
-    const overridden = await send(running.port, {
-      path: "/github/repos/octo-org/widgets/issues/12/comments",
-      headers: { ...withKey, "x-http-method-override": "POST" },
-    });
-    expect(overridden.headers[GATEWAY_REFUSAL_HEADER]).toBe("refused-api");
     expect(github.seen).toEqual([]);
+    // A GET carrying a method override or a body reaches GitHub, if at all, as a plain read: the gateway passes on neither.
+    await send(running.port, {
+      path: "/github/repos/octo-org/widgets/issues/12/comments",
+      headers: { ...withKey, "x-http-method-override": "POST", "x-github-method": "POST" },
+      body,
+    });
+    for (const seen of github.seen) {
+      expect(seen.method).toBe("GET");
+      expect(seen.body).toBe("");
+      expect(seen.headers).not.toHaveProperty("x-http-method-override");
+      expect(seen.headers).not.toHaveProperty("x-github-method");
+    }
   });
 });
