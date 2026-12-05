@@ -23,10 +23,10 @@ async function building(rating: Record<string, unknown>, options: { maxReviewRou
   const ticket = () => order().tickets[0]!;
   const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticket().id}`;
   const integrationBranch = `factory/order-${orderId.slice(0, 8)}/integration`;
-  /** The Ticket's current Implementer commits `files` and finishes, saying what it changed. */
+  /** The Ticket's current Implementer commits `files` and finishes. */
   async function implement(summary: string, files: Record<string, string>) {
     const sha = await ports.repo.commit(TARGET_REPO, branch, summary, files, integrationBranch);
-    await ports.agentRunner.finish(ticket().runId!, summary, { branch, commits: [sha], changedFiles: Object.keys(files) });
+    await ports.agentRunner.finish(ticket().runId!, summary, { branch, commits: [sha] });
   }
   /** The Reviewer Runs working now, by Role or Lens. */
   const reviewers = () =>
@@ -135,6 +135,18 @@ describe("Lenses", () => {
       { lens: "privacy", reason: "db/migrations/0002.sql changed (data)", fromChanges: true },
     ]);
     expect((await comments()).filter((body) => body.startsWith("security Lens added"))).toHaveLength(1);
+  });
+
+  it("come from the risk and areas alone when the changed files can't be read, saying so on the Ticket", async () => {
+    const { ports, implement, reviewers, comments } = await building({ risk: "low", areas: ["data"] });
+    ports.repo.changedFiles = async () => {
+      throw new Error("fatal: bad object");
+    };
+
+    await implement("Added a form library.", { "package.json": "{}" });
+
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "privacy"]);
+    expect(await comments()).toContainEqual(expect.stringContaining("Couldn't read what this work changed"));
   });
 
   it("a Lens whose sandbox fails to start starts again as the same Lens, and the work lands once it passes", async () => {

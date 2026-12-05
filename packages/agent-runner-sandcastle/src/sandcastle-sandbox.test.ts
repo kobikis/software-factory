@@ -275,7 +275,7 @@ describe("sandcastleSandbox", () => {
     ]);
   });
 
-  it("reports every file a Run that may commit changed, from the host clone's commits", async () => {
+  it("reports every file a Run with editable paths changed, from the host clone's commits", async () => {
     const { run } = fakeRun({ commits: [{ sha: "a1" }, { sha: "b2" }] });
     const asked: { cwd: string; commits: readonly string[] }[] = [];
     const sandbox = sandcastleSandbox({
@@ -288,22 +288,7 @@ describe("sandcastleSandbox", () => {
 
     expect(asked).toEqual([{ cwd: "/repo", commits: ["a1", "b2"] }]);
     expect(result.changedFiles).toEqual(["infra/main.tf", "src/app.ts"]);
-    expect((await sandbox.invoke(invocation())).changedFiles).toEqual(["infra/main.tf", "src/app.ts"]);
-    expect((await sandbox.invoke(invocation({ readOnly: true }))).changedFiles).toBeUndefined();
-  });
-
-  it("leaves the changed files unknown when git can't tell, unless the Run's editable paths depend on them", async () => {
-    const { run } = fakeRun({ commits: [{ sha: "a1" }] });
-    const sandbox = sandcastleSandbox({
-      repoDir: async () => "/repo",
-      run,
-      changedFiles: async () => {
-        throw new Error("fatal: bad object a1");
-      },
-    });
-
-    expect(await sandbox.invoke(invocation())).not.toHaveProperty("changedFiles");
-    await expect(sandbox.invoke(invocation({ editablePaths: ["infra/**"] }))).rejects.toThrow(/bad object/);
+    expect((await sandbox.invoke(invocation())).changedFiles).toBeUndefined();
   });
 });
 

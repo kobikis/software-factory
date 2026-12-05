@@ -655,7 +655,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
 
-  const lensRouting = createLensRouting({ repoHost: ports.repoHost, trackerOf, changeTicket });
+  const lensRouting = createLensRouting({ repoHost: ports.repoHost, repo: ports.repo, trackerOf, changeTicket });
 
   /** Starts a Run of a Ticket's current attempt: a Reviewer, or another Implementer pass. */
   async function startTicketPass(
@@ -1125,7 +1125,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         status: "Finished",
         ...(event.branch !== undefined && { branch: event.branch }),
         ...(event.commits !== undefined && { commits: [...event.commits] }),
-        ...(event.changedFiles !== undefined && { changedFiles: [...event.changedFiles] }),
       }),
     );
     await emit({ type: "RunFinished", at: now(), order: finished, runId });

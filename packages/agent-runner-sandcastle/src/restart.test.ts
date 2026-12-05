@@ -29,12 +29,12 @@ function recorder() {
 }
 
 describe("SandcastleAgentRunner across a restart of the factory", () => {
-  it("keeps a waiting Run's session and changed files, so the runner after the restart resumes it in that session", async () => {
+  it("keeps a waiting Run's session, so the runner after the restart resumes it in that session", async () => {
     const store = new InMemoryStateStore();
     const before = recorder();
     const sandbox = new ScriptedSandbox();
     const { runId } = await new SandcastleAgentRunner({ sandbox, store }).startRun(REQUEST, before.onEvent);
-    (await sandbox.next()).stream(line.init("session-7"), line.result({ text: "Follow the OS setting?", sessionId: "session-7" })).exit({ commits: ["a1"], changedFiles: ["src/theme.ts"] });
+    (await sandbox.next()).stream(line.init("session-7"), line.result({ text: "Follow the OS setting?", sessionId: "session-7" })).exit({ commits: ["a1"] });
     await before.reported("RunAsked");
     await vi.waitFor(() => expect(store.text).toContain("session-7"));
 
@@ -52,8 +52,8 @@ describe("SandcastleAgentRunner across a restart of the factory", () => {
       branch: "factory/order-0c9e4f7a/ticket-7",
       env: secrets,
     });
-    turn.stream(line.init("session-7"), line.result({ text: "Done.\n<promise>COMPLETE</promise>", sessionId: "session-7" })).exit({ commits: ["b2"], changedFiles: ["package.json"] });
-    expect(await after.reported("RunFinished")).toMatchObject({ runId, commits: ["a1", "b2"], changedFiles: ["src/theme.ts", "package.json"] });
+    turn.stream(line.init("session-7"), line.result({ text: "Done.\n<promise>COMPLETE</promise>", sessionId: "session-7" })).exit({ commits: ["b2"] });
+    expect(await after.reported("RunFinished")).toMatchObject({ runId, commits: ["a1", "b2"] });
   });
 
   it("has lost a Run that was working when the factory went down, and one it never had", async () => {

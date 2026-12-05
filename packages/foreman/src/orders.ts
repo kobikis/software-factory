@@ -324,8 +324,6 @@ export interface RunView {
   readonly branch?: string;
   /** A finished Run's commits, oldest first, by sha. */
   readonly commits?: readonly string[];
-  /** Every file a finished Implementer Run's commits changed, when its runner said. */
-  readonly changedFiles?: readonly string[];
   /** For a Ticket Run, which attempt at its Ticket it is: 1 for the first Run, then 2, 3, … */
   readonly attempt?: number;
   /** Why a failed Run failed, e.g. that it stalled. */

@@ -1078,11 +1078,7 @@ export class ScriptedAgentRunner implements AgentRunner {
   requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
     return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
   }
-  finish(
-    runId: string,
-    summary?: string,
-    work: { branch?: string; commits?: readonly string[]; changedFiles?: readonly string[] } = {},
-  ): Promise<void> {
+  finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
     return this.#emit(
       {
         type: "RunFinished",
@@ -1090,7 +1086,6 @@ export class ScriptedAgentRunner implements AgentRunner {
         ...(summary !== undefined && { summary }),
         ...(work.branch !== undefined && { branch: work.branch }),
         ...(work.commits !== undefined && { commits: work.commits }),
-        ...(work.changedFiles !== undefined && { changedFiles: work.changedFiles }),
       },
       "Finished",
     );
@@ -1106,11 +1101,7 @@ export class ScriptedAgentRunner implements AgentRunner {
     for (const { runId } of reviewers) await this.finish(runId, `No findings.\n\n${PASS_VERDICT}`);
   }
   /** The Implementer Run finishes, and then every Reviewer of its Ticket passes the work. */
-  async finishReviewed(
-    runId: string,
-    summary?: string,
-    work: { branch?: string; commits?: readonly string[]; changedFiles?: readonly string[] } = {},
-  ): Promise<void> {
+  async finishReviewed(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
     const ticketId = this.runs.find((run) => run.runId === runId)?.request.ticketId;
     await this.finish(runId, summary, work);
     await this.passReviews(ticketId);
@@ -1534,17 +1525,17 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   }
   /**
    * Commits the Ticket's canned change on its branch, named as the real runner
-   * names it, and says which files it changed. "Main screen" also adds a
-   * dependency manifest, which its PM rating didn't predict, so its Ticket
-   * gains a security Lens from the changed files.
+   * names it. "Main screen" also adds a dependency manifest, which its PM
+   * rating didn't predict, so its Ticket gains a security Lens from the
+   * changed files.
    */
-  async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[]; changedFiles?: readonly string[] }> {
+  async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
     if (!this.#repo || request.targetRepo === undefined) return {};
     const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
     const files: Record<string, string> = { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` };
     if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/package.json`] = '{ "private": true }\n';
     const sha = await this.#repo.commit(request.targetRepo, branch, `Canned work on Ticket #${ticketId}`, files, request.baseBranch);
-    return { branch, commits: [sha], changedFiles: Object.keys(files) };
+    return { branch, commits: [sha] };
   }
   /** Speaks after the call that prompted it returns, as a real agent would. */
   #next(runId: string): void {

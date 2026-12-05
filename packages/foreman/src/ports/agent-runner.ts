@@ -267,8 +267,6 @@ export type RunEvent =
       readonly branch?: string;
       /** The Run's commits, oldest first, by sha. */
       readonly commits?: readonly string[];
-      /** Every file those commits changed, relative to the repo root, when the runner can tell: what routes a Ticket's Lenses. */
-      readonly changedFiles?: readonly string[];
     }
   | {
       readonly type: "RunFailed";
