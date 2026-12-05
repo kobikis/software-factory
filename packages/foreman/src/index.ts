@@ -14,6 +14,7 @@ export {
   CONNECTION_TITLES,
   connectionDetailRows,
   connectionSummary,
+  googleTestingWarning,
 } from "./connection-view.ts";
 export type { ConnectionDetailRow } from "./connection-view.ts";
 export {

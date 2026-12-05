@@ -49,6 +49,24 @@ test("a card set in the env file is read-only, the Assistant's model's controls 
   }
 });
 
+test("Google for the Assistant set in the env file can't be connected, changed or disconnected from the page", async ({ page }) => {
+  await page.goto("/settings/connections");
+  const google = card(page, "Google for the Assistant");
+  await expect(google.getByText("Set in the env file", { exact: true })).toBeVisible();
+  await expect(google.getByRole("button", { name: "Connect Google" })).toHaveCount(0);
+  await expect(google.getByLabel("Client ID")).toHaveCount(0);
+
+  for (const [method, path, data] of [
+    ["post", "/api/connections/google/start", {}],
+    ["put", "/api/connections/google/client", { clientId: "x.apps.googleusercontent.com", clientSecret: "s" }],
+    ["delete", "/api/connections/google", undefined],
+  ] as const) {
+    const response = await page.request[method](path, data === undefined ? {} : { data });
+    expect(response.status()).toBe(409);
+    expect((await response.json()).error).toContain("The env file sets Google for the Assistant (ASSISTANT_CONNECTORS)");
+  }
+});
+
 test("a browser can't set a connection's state: only the server's connectors do", async ({ page }) => {
   const response = await page.request.post("/api/commands", {
     data: { type: "SetConnectionState", name: "slack", state: "connected", details: { workspace: "Forged" } },

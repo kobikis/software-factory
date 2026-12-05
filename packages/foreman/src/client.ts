@@ -33,6 +33,7 @@ export {
   CONNECTION_TITLES,
   connectionDetailRows,
   connectionSummary,
+  googleTestingWarning,
 } from "./connection-view.ts";
 export {
   GOOGLE_ASSISTANT_PERMISSIONS,

@@ -30,10 +30,10 @@ export interface OwnFactory {
 
 /**
  * Starts a factory on fakes, in a temp data folder, with connection secrets
- * in memory (never the Keychain), plus `env`. It shares the main server's
+ * in memory (never the Keychain), plus `env` (or `env(url)`, for values that name the factory's own address). It shares the main server's
  * owner token, so the saved login works on it too.
  */
-export async function startOwnFactory(env: Readonly<Record<string, string>>): Promise<OwnFactory> {
+export async function startOwnFactory(env: Readonly<Record<string, string>> | ((url: string) => Readonly<Record<string, string>>)): Promise<OwnFactory> {
   const port = await freePort();
   const dataDir = join(mkdtempSync(join(tmpdir(), "sf-e2e-own-")), "state");
   const url = `http://127.0.0.1:${port}`;
@@ -56,7 +56,7 @@ export async function startOwnFactory(env: Readonly<Record<string, string>>): Pr
       SLACK_APP_TOKEN: "",
       SLACK_FACTORY_CHANNEL: "",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
-      ...env,
+      ...(typeof env === "function" ? env(url) : env),
     },
   });
   const stop = () => {

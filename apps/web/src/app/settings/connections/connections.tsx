@@ -1,11 +1,11 @@
 "use client";
 
 import type { ConnectionView } from "@software-factory/foreman";
-import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { AssistantModelControls } from "./assistant-model-controls";
 import { ConnectionCard } from "./connection-card";
+import { GoogleCard } from "./google-card";
 import { SlackCard } from "./slack-card";
 
 /** The connections' cards, live from the Foreman's event stream. */
@@ -22,28 +22,21 @@ export function Connections() {
   }
   return (
     <div className="flex flex-col gap-4">
-      {connections.map((connection) =>
-        connection.name === "slack" ? (
-          <SlackCard key={connection.name} connection={connection} />
-        ) : (
-          <ConnectionCard key={connection.name} connection={connection} controls={controlsFor(connection)} />
-        ),
-      )}
+      {connections.map((connection) => (
+        <ConnectionFor key={connection.name} connection={connection} />
+      ))}
     </div>
   );
 }
 
-/**
- * Each card's controls. The Assistant's model has its own (switched off
- * while the env file sets it); for the others, a connection set in the env
- * file shows Disconnect, switched off, so it's clear why the page can't change it.
- */
-function controlsFor(connection: ConnectionView) {
-  if (connection.name === "assistant-model") return <AssistantModelControls connection={connection} />;
-  if (connection.state !== "from-env") return undefined;
-  return (
-    <Button type="button" variant="outline" size="sm">
-      Disconnect
-    </Button>
-  );
+/** Each connection's own card: its controls are switched off while the env file sets it. */
+function ConnectionFor({ connection }: { connection: ConnectionView }) {
+  switch (connection.name) {
+    case "slack":
+      return <SlackCard connection={connection} />;
+    case "google-assistant":
+      return <GoogleCard connection={connection} />;
+    case "assistant-model":
+      return <ConnectionCard connection={connection} controls={<AssistantModelControls connection={connection} />} />;
+  }
 }

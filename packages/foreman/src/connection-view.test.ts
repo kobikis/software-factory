@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionDetailRows, connectionSummary } from "./connection-view.ts";
+import { connectionDetailRows, connectionSummary, googleTestingWarning } from "./connection-view.ts";
 
 describe("connection views", () => {
   it("sums a connection up in one line: its state in words, then what matters most", () => {
@@ -39,6 +39,17 @@ describe("connection views", () => {
     expect(connectionSummary({ name: "google-assistant", state: "connected", details: { account: "me@example.com", expiresAt: "2026-12-11T09:30:00.000Z" } })).toBe(
       "Google for the Assistant: Connected, reading me@example.com",
     );
+  });
+
+  it("warns when a Testing grant ends, and only then", () => {
+    const connected = { name: "google-assistant", state: "connected", details: { account: "me@example.com", testing: true, expiresAt: "2026-12-11T09:30:00.000Z" } } as const;
+
+    expect(googleTestingWarning(connected, { timeZone: "UTC" })).toBe(
+      "Google ends this grant on 11 Dec at 09:30, because your consent screen is in Testing. Reconnect before then, or publish the app to production in Google Cloud.",
+    );
+    expect(googleTestingWarning({ ...connected, details: { account: "me@example.com" } })).toBeUndefined();
+    expect(googleTestingWarning({ ...connected, state: "needs-attention" })).toBeUndefined();
+    expect(googleTestingWarning({ name: "slack", state: "connected", details: {} })).toBeUndefined();
   });
 
   it("lists a connection's details as label and value rows", () => {

@@ -101,6 +101,12 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
   return rows;
 }
 
+/** The Google card's warning while a grant from a consent screen in Testing is in use: when Google ends it. */
+export function googleTestingWarning(connection: ConnectionView, { timeZone }: { readonly timeZone?: string } = {}): string | undefined {
+  if (connection.name !== "google-assistant" || connection.state !== "connected" || connection.details.expiresAt === undefined) return undefined;
+  return `Google ends this grant on ${dayAndTime(connection.details.expiresAt, timeZone)}, because your consent screen is in Testing. Reconnect before then, or publish the app to production in Google Cloud.`;
+}
+
 /** "4 Dec at 09:30", in `timeZone` or the viewer's own. */
 function dayAndTime(at: string, timeZone: string | undefined): string {
   const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", ...(timeZone !== undefined && { timeZone }) }).format(new Date(at));
