@@ -181,13 +181,13 @@ describe("connection views", () => {
         details: { runtime: "ollama", localModel: "llama3.2", localAddress: "http://127.0.0.1:11434", credentials: "claude-token" },
       }),
     ).toEqual([
-      { label: "Runtime", value: "Local model on Ollama: nothing leaves this machine" },
+      { label: "Runtime", value: "Local model on Ollama: what it reads goes to no model provider" },
       { label: "Model", value: "llama3.2 · up to 10 turns or 5 minutes a Task, free" },
       { label: "Address", value: "http://127.0.0.1:11434" },
       { label: "Credentials", value: "None (a local model needs none)" },
     ]);
     expect(connectionDetailRows({ name: "assistant-model", state: "needs-attention", details: { runtime: "ollama" } })).toEqual([
-      { label: "Runtime", value: "Local model on Ollama: nothing leaves this machine" },
+      { label: "Runtime", value: "Local model on Ollama: what it reads goes to no model provider" },
       { label: "Credentials", value: "None (a local model needs none)" },
     ]);
     expect(connectionDetailRows({ name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" } })).toEqual([

@@ -289,8 +289,9 @@ function LocalModelFields({
   return (
     <>
       <p id={`${id}-local-about`} className="m-0 max-w-[560px] text-xs leading-relaxed text-muted-foreground">
-        Answers are lower quality than Claude&apos;s, but nothing leaves this machine: the Assistant reaches the model only through its credential
-        gateway, never a model provider. Each Task stops after {LOCAL_TASK_LIMITS.turns} turns or {LOCAL_TASK_LIMITS.minutes} minutes, and costs $0.
+        Answers are lower quality than Claude&apos;s, but what the Assistant reads goes only to the model on this machine, through the Assistant
+        gateway, never to a model provider. Its answers still go where you asked, Slack and Telegram included. Each Task stops after{" "}
+        {LOCAL_TASK_LIMITS.turns} turns or {LOCAL_TASK_LIMITS.minutes} minutes, and costs $0.
       </p>
       <div className="flex max-w-[480px] flex-col gap-1.5">
         <Label htmlFor={`${id}-ollama-url`}>Ollama address</Label>

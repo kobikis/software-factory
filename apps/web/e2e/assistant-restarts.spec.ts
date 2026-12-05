@@ -188,7 +188,7 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
     await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
 
     await card.getByRole("radio", { name: /Local \(Ollama\)/ }).click();
-    await expect(card).toContainText("Answers are lower quality than Claude's, but nothing leaves this machine");
+    await expect(card).toContainText("Answers are lower quality than Claude's, but what the Assistant reads goes only to the model on this machine");
     await expect(card).toContainText("Each Task stops after 10 turns or 5 minutes, and costs $0.");
     await expect(card).toContainText("No web search");
     // A local model needs no Claude token.
@@ -218,10 +218,10 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
     await expect(checkResult).toContainText("llama3.2:3b answered a tiny prompt, locally and free. It can use tools");
 
     await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
-    await expectToast(page, "Saved. The Assistant restarted with a local model on Ollama (llama3.2:3b): nothing it reads leaves this machine.");
+    await expectToast(page, "Saved. The Assistant restarted with a local model on Ollama (llama3.2:3b): what it reads goes only to the model on this machine.");
     await expect(card.getByText("Connected", { exact: true })).toBeVisible();
     await expect(details(page)).toHaveText([
-      "Local model on Ollama: nothing leaves this machine",
+      "Local model on Ollama: what it reads goes to no model provider",
       "llama3.2:3b · up to 10 turns or 5 minutes a Task, free",
       ollama.url,
       "None (a local model needs none)",

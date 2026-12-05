@@ -242,7 +242,7 @@ describe("the Assistant's model, from the Connections page", () => {
 
       const switched = await model.save(LOCAL);
 
-      expect(switched).toEqual({ ok: true, message: "Saved. The Assistant restarted with a local model on Ollama (llama3.2:3b): nothing it reads leaves this machine." });
+      expect(switched).toEqual({ ok: true, message: "Saved. The Assistant restarted with a local model on Ollama (llama3.2:3b): what it reads goes only to the model on this machine." });
       expect(await secrets.read("assistant-runtime")).toBe("ollama");
       expect(await secrets.read("assistant-ollama-url")).toBe("http://127.0.0.1:11434");
       expect(await secrets.read("assistant-ollama-model")).toBe("llama3.2:3b");

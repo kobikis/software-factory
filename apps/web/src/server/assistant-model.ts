@@ -53,7 +53,7 @@ const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {
 function restartedWith(connections: ResolvedConnections): string {
   const values = connections["assistant-model"].values;
   const runtime = assistantRuntimeOf(values.ASSISTANT_RUNTIME);
-  if (runtime === "ollama") return `${RUNTIME_WORDS.ollama} (${localModelValues(values).model}): nothing it reads leaves this machine`;
+  if (runtime === "ollama") return `${RUNTIME_WORDS.ollama} (${localModelValues(values).model}): what it reads goes only to the model on this machine`;
   if (runtime !== "agent-sdk") return RUNTIME_WORDS.canned;
   const { model, taskBudgetUsd } = assistantSettingValues(connections.assistantSettings);
   const withToken = values.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN !== undefined ? " and its own Claude token" : "";

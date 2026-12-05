@@ -34,7 +34,7 @@ export const CONNECTION_STATES = ["connected", "not-connected", "needs-attention
 
 export type ConnectionState = (typeof CONNECTION_STATES)[number];
 
-/** The Assistant's runtime: canned answers, Claude on the Agent SDK, or a local model on Ollama (nothing leaves the machine). */
+/** The Assistant's runtime: canned answers, Claude on the Agent SDK, or a local model on Ollama (what it reads goes to no model provider). */
 export const ASSISTANT_RUNTIMES = ["canned", "agent-sdk", "ollama"] as const;
 
 export type AssistantRuntime = (typeof ASSISTANT_RUNTIMES)[number];

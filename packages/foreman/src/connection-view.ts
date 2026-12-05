@@ -20,7 +20,7 @@ export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
   slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
   telegram: "Ask the Assistant from your phone, and get its answers, digest, urgent news and approvals in a private chat. Assistant only: Orders and Gates stay in the UI and Slack.",
   "google-assistant": "Lets the Assistant read your Gmail, Calendar and Drive. Read-only: it can't send, change or delete anything.",
-  "assistant-model": "Canned answers, Claude with credentials of the Assistant's own (never the factory's), or a local model on Ollama, where nothing leaves this machine.",
+  "assistant-model": "Canned answers, Claude with credentials of the Assistant's own (never the factory's), or a local model on Ollama, where what it reads goes to no model provider.",
 };
 
 export const CONNECTION_STATE_LABELS: Readonly<Record<ConnectionState, string>> = {
@@ -127,7 +127,7 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
 const RUNTIME_ROWS: Readonly<Record<AssistantRuntime, string>> = {
   canned: "Canned answers (no model)",
   "agent-sdk": "Claude on the Agent SDK",
-  ollama: "Local model on Ollama: nothing leaves this machine",
+  ollama: "Local model on Ollama: what it reads goes to no model provider",
 };
 
 /** On Claude, the model and budget it runs with, e.g. "Sonnet 5.5 · up to $1 a Task"; nothing on canned answers, which use no model. */

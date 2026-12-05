@@ -229,7 +229,7 @@ export type AssistantConnectorReason = "gateway-down";
 
 /**
  * What answers the owner: canned answers, Claude on the Agent SDK, or a local
- * model on Ollama (nothing it reads leaves the machine). Only this word
+ * model on Ollama (what it reads goes to no model provider). Only this word
  * crosses, never a credential.
  */
 export type AssistantRuntimeName = "canned" | "agent-sdk" | "ollama";
