@@ -57,11 +57,19 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       break;
     }
     case "google-assistant": {
-      const { account, scopes, testing, demo } = connection.details;
+      const { account, scopes, testing, expiresAt, client, demo } = connection.details;
       add("Data", demo ? "Made-up mail, calendar and Drive (demo)" : undefined);
       add("Account", account);
       add("Permissions", scopes === undefined ? undefined : scopes.map((scope) => SCOPE_WORDS[scope] ?? scope).join(", "));
-      add("Consent screen", testing ? "In Testing: Google ends the grant after 7 days" : undefined);
+      add(
+        "Consent screen",
+        expiresAt !== undefined
+          ? `In Testing: Google ends this grant on ${dayAndTime(expiresAt, timeZone)}`
+          : testing
+            ? "In Testing: Google ends the grant after 7 days"
+            : undefined,
+      );
+      add("Client", client && account === undefined ? "Your own Desktop app client is saved" : undefined);
       break;
     }
     case "assistant-model": {

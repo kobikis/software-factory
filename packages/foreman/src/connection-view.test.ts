@@ -18,6 +18,29 @@ describe("connection views", () => {
     );
   });
 
+  it("says when a grant from a consent screen in Testing ends, and that a saved client is waiting to connect", () => {
+    expect(
+      connectionDetailRows(
+        {
+          name: "google-assistant",
+          state: "connected",
+          details: { account: "me@example.com", scopes: ["https://www.googleapis.com/auth/gmail.readonly"], testing: true, expiresAt: "2026-12-11T09:30:00.000Z" },
+        },
+        { timeZone: "UTC" },
+      ),
+    ).toEqual([
+      { label: "Account", value: "me@example.com" },
+      { label: "Permissions", value: "Read Gmail" },
+      { label: "Consent screen", value: "In Testing: Google ends this grant on 11 Dec at 09:30" },
+    ]);
+    expect(connectionDetailRows({ name: "google-assistant", state: "not-connected", details: { client: true } })).toEqual([
+      { label: "Client", value: "Your own Desktop app client is saved" },
+    ]);
+    expect(connectionSummary({ name: "google-assistant", state: "connected", details: { account: "me@example.com", expiresAt: "2026-12-11T09:30:00.000Z" } })).toBe(
+      "Google for the Assistant: Connected, reading me@example.com",
+    );
+  });
+
   it("lists a connection's details as label and value rows", () => {
     expect(
       connectionDetailRows({

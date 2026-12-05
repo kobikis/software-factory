@@ -35,6 +35,14 @@ export {
   connectionSummary,
 } from "./connection-view.ts";
 export {
+  GOOGLE_ASSISTANT_PERMISSIONS,
+  GOOGLE_CONNECT_OUTCOMES,
+  GOOGLE_SETUP_LINKS,
+  googleConnectMessage,
+  isGoogleConnectOutcome,
+} from "./google-connection.ts";
+export type { GoogleConnectOutcome } from "./google-connection.ts";
+export {
   SLACK_APP_MANIFEST,
   SLACK_APPS_URL,
   SLACK_BOT_SCOPES,

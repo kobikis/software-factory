@@ -48,6 +48,10 @@ export interface GoogleAssistantConnectionDetails {
   readonly scopes?: readonly string[];
   /** The owner said the consent screen is in Testing, so the grant expires after 7 days. */
   readonly testing?: boolean;
+  /** ISO-8601 time Google ends the grant: 7 days after it was given, when the consent screen is in Testing. */
+  readonly expiresAt?: string;
+  /** The owner's own OAuth client is saved, so Connect Google can start. */
+  readonly client?: boolean;
   /** Made-up mail, calendar and Drive instead of Google (`ASSISTANT_CONNECTORS=demo`). */
   readonly demo?: boolean;
 }
@@ -99,6 +103,8 @@ type DetailCheck = (value: unknown) => string | undefined;
 
 const text: DetailCheck = (value) => (typeof value === "string" && value.trim() !== "" ? undefined : "must be some text");
 const flag: DetailCheck = (value) => (typeof value === "boolean" ? undefined : "is either true or false");
+const time: DetailCheck = (value) =>
+  typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && !Number.isNaN(Date.parse(value)) ? undefined : "is an ISO-8601 time";
 
 const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof ConnectionDetailsByName[N], DetailCheck>> } = {
   slack: { workspace: text, bot: text, channel: text, fake: flag },
@@ -107,13 +113,14 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     scopes: (value) =>
       Array.isArray(value) && value.length <= 20 && value.every((scope) => text(scope) === undefined) ? undefined : "must be a list of scopes",
     testing: flag,
+    expiresAt: time,
+    client: flag,
     demo: flag,
   },
   "assistant-model": {
     runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.join(" or ")}`),
     credentials: (value) => (value === "claude-token" || value === "api-key" ? undefined : "is claude-token or api-key"),
-    tokenCheckedAt: (value) =>
-      typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && !Number.isNaN(Date.parse(value)) ? undefined : "is an ISO-8601 time",
+    tokenCheckedAt: time,
     tokenWorks: flag,
   },
 };

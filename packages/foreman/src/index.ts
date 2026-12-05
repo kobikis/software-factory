@@ -17,6 +17,14 @@ export {
 } from "./connection-view.ts";
 export type { ConnectionDetailRow } from "./connection-view.ts";
 export {
+  GOOGLE_ASSISTANT_PERMISSIONS,
+  GOOGLE_CONNECT_OUTCOMES,
+  GOOGLE_SETUP_LINKS,
+  googleConnectMessage,
+  isGoogleConnectOutcome,
+} from "./google-connection.ts";
+export type { GoogleConnectOutcome } from "./google-connection.ts";
+export {
   SLACK_APP_MANIFEST,
   SLACK_BOT_SCOPES,
   SLACK_CHANNEL_LIST_SCOPES,

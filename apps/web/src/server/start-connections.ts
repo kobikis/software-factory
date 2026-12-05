@@ -3,6 +3,7 @@ import { InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import type { ConnectionSecrets, Foreman } from "@software-factory/foreman";
 import { setConnectionEnv } from "./connection-env";
 import { connectionStates, effectiveEnv, reportConnections, resolveConnections } from "./connections";
+import { readGoogleFacts } from "./google-assistant";
 import { attachSlack, FAKE_FACTORY_CHANNEL } from "./slack";
 
 const holder = globalThis as typeof globalThis & { __softwareFactoryConnectionSecrets?: ConnectionSecrets };
@@ -34,12 +35,17 @@ export async function startConnections(foreman: Foreman): Promise<void> {
   const env = effectiveEnv(process.env, resolved);
   setConnectionEnv(env);
   const slack = await attachSlack(env, { secrets: getConnectionSecrets(), describe: resolved.slack.source === "keychain" });
+  const assistantConnectors = foreman.assistantConnectors();
   await reportConnections(
     foreman,
     connectionStates(resolved, {
       fakeSlackChannel: FAKE_FACTORY_CHANNEL,
       ...(slack.problem !== undefined && { slackProblem: slack.problem }),
       ...(slack.details !== undefined && { slackDetails: slack.details }),
+      google: { ...(await readGoogleFacts(getConnectionSecrets())), ...(assistantConnectors !== undefined && { assistantConnectors }) },
     }),
   );
+  // From now on the Google card follows the Assistant: it needs attention once Google refuses the Assistant's token.
+  const { getGoogleAssistantConnection } = await import("./google-assistant-connection");
+  await getGoogleAssistantConnection().report();
 }

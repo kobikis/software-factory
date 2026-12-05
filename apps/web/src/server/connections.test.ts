@@ -151,6 +151,61 @@ describe("where each connection's values come from", () => {
     });
   });
 
+  describe("Google for the Assistant", () => {
+    const CLIENT = { "google-assistant-client-id": "1234-abc.apps.googleusercontent.com", "google-assistant-client-secret": "GOCSPX-keychain" } as const;
+    const GRANT = {
+      account: "owner@example.com",
+      scopes: ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/drive.readonly"],
+      grantedAt: "2026-12-04T10:00:00.000Z",
+    };
+
+    it("is not connected yet, with its client saved, until the owner connects it", async () => {
+      const resolved = await resolveConnections({}, new InMemoryConnectionSecrets(CLIENT));
+
+      expect(connectionStates(resolved, { google: { testing: true } })[1]).toEqual({
+        type: "SetConnectionState",
+        name: "google-assistant",
+        state: "not-connected",
+        details: { client: true, testing: true },
+      });
+    });
+
+    it("is connected as the account that gave the grant, with its read-only scopes and, in Testing, when the grant ends", async () => {
+      const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
+
+      expect(connectionStates(resolved, { google: { grant: GRANT, testing: true, assistantConnectors: "connected" } })[1]).toEqual({
+        type: "SetConnectionState",
+        name: "google-assistant",
+        state: "connected",
+        details: { account: "owner@example.com", scopes: GRANT.scopes, client: true, testing: true, expiresAt: "2026-12-11T10:00:00.000Z" },
+      });
+      expect(connectionStates(resolved, { google: { grant: GRANT } })[1]).toMatchObject({ state: "connected", details: { account: "owner@example.com" } });
+      expect(connectionStates(resolved, { google: { grant: GRANT } })[1]!.details).not.toHaveProperty("expiresAt");
+    });
+
+    it("needs attention once the Assistant says Google refused its token, keeping who it was", async () => {
+      const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
+
+      expect(connectionStates(resolved, { google: { grant: GRANT, assistantConnectors: "refused" } })[1]).toEqual({
+        type: "SetConnectionState",
+        name: "google-assistant",
+        state: "needs-attention",
+        details: { account: "owner@example.com", scopes: GRANT.scopes, client: true },
+        problem: "Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one.",
+      });
+    });
+
+    it("says when Google refuses the env file's token, which only the env file can fix", async () => {
+      const env = { ASSISTANT_GOOGLE_CLIENT_ID: "id.apps.googleusercontent.com", ASSISTANT_GOOGLE_CLIENT_SECRET: "GOCSPX-env", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//env" };
+      const resolved = await resolveConnections(env, new InMemoryConnectionSecrets());
+
+      expect(connectionStates(resolved, { google: { assistantConnectors: "refused" } })[1]).toMatchObject({
+        state: "from-env",
+        problem: "Google refused the Assistant's token from the env file: the grant was revoked or has expired. Put a new one there.",
+      });
+    });
+  });
+
   it("gives the Assistant's process its Keychain values, and nothing of Slack's", async () => {
     const secrets = new InMemoryConnectionSecrets({
       "slack-bot": "xoxb-keychain-bot",

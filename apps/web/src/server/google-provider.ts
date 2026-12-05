@@ -1,3 +1,5 @@
+import type { GoogleAssistantProvider, GoogleTokenGrant } from "./google-assistant";
+
 /**
  * Google's endpoints for the owner's sign-in (README "Owner login"): the
  * authorization page, the token endpoint and the signing keys (JWKS). The
@@ -24,6 +26,7 @@ export interface CodeExchange {
 export const GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 export const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 export const GOOGLE_JWKS_URI = "https://www.googleapis.com/oauth2/v3/certs";
+export const GOOGLE_REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke";
 
 /** Keys are cached as long as Google's Cache-Control says, or this long without one. */
 const DEFAULT_KEYS_MAX_AGE_MS = 60 * 60 * 1000;
@@ -95,5 +98,73 @@ export class RealGoogle implements GoogleLoginProvider {
     const maxAge = /max-age=(\d+)/.exec(response.headers.get("cache-control") ?? "")?.[1];
     const fetchedAt = this.#now();
     this.#keys = { byKid, fetchedAt, expiresAt: fetchedAt + (maxAge === undefined ? DEFAULT_KEYS_MAX_AGE_MS : Number(maxAge) * 1000) };
+  }
+}
+
+/**
+ * The real Google for the Assistant's grant (README "Connections"): the same
+ * consent screen, token endpoint and signing keys as the sign-in, plus the
+ * revoke endpoint. Unlike the sign-in it keeps the refresh token, which the
+ * caller hands only to the Assistant's process.
+ */
+export class RealGoogleAssistant implements GoogleAssistantProvider {
+  readonly #fetch: Fetch;
+  readonly #keys: RealGoogle;
+
+  constructor(options: { fetch?: Fetch; now?: () => number } = {}) {
+    this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.#keys = new RealGoogle({ fetch: this.#fetch, ...(options.now !== undefined && { now: options.now }) });
+  }
+
+  authorizationEndpoint(): string {
+    return GOOGLE_AUTHORIZATION_ENDPOINT;
+  }
+
+  async redeemCode(exchange: CodeExchange): Promise<GoogleTokenGrant | undefined> {
+    const response = await this.#fetch(GOOGLE_TOKEN_ENDPOINT, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: exchange.code,
+        code_verifier: exchange.codeVerifier,
+        redirect_uri: exchange.redirectUri,
+        client_id: exchange.clientId,
+        client_secret: exchange.clientSecret,
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) return undefined;
+    const body = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined;
+    if (body === undefined || typeof body.scope !== "string") return undefined;
+    const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
+    const [refreshToken, accessToken, idToken] = [text(body.refresh_token), text(body.access_token), text(body.id_token)];
+    return {
+      ...(refreshToken !== undefined && { refreshToken }),
+      ...(accessToken !== undefined && { accessToken }),
+      scope: body.scope,
+      ...(idToken !== undefined && { idToken }),
+    };
+  }
+
+  signingKey(kid: string): Promise<JsonWebKey | undefined> {
+    return this.#keys.signingKey(kid);
+  }
+
+  async revoke(token: string): Promise<"revoked" | "unknown-token" | "failed"> {
+    try {
+      // The token goes in the body: a URL ends up in logs.
+      const response = await this.#fetch(GOOGLE_REVOKE_ENDPOINT, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (response.ok) return "revoked";
+      // Google answers 400 invalid_token for a token it no longer knows: revoked or expired already.
+      return response.status === 400 ? "unknown-token" : "failed";
+    } catch {
+      return "failed";
+    }
   }
 }

@@ -11,6 +11,10 @@ export const CONNECTION_SECRET_NAMES = [
   "google-assistant-client-id",
   "google-assistant-client-secret",
   "google-assistant-refresh",
+  // Not secret, but kept with the grant: its account, scopes and when it was given (one line of JSON).
+  "google-assistant-grant",
+  // "true" when the owner said the client's consent screen is in Testing.
+  "google-assistant-testing",
   "assistant-runtime",
   "assistant-claude-token",
   "assistant-api-key",

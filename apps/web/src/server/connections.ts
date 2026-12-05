@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import {
   CONNECTION_NAMES,
   CONNECTION_TITLES,
+  type AssistantConnectorState,
   type AssistantModelConnectionDetails,
   type ConnectionName,
+  type GoogleAssistantConnectionDetails,
   type ConnectionSecretName,
   type ConnectionSecrets,
   type Foreman,
@@ -130,13 +132,36 @@ export interface ConnectionStateOptions {
   readonly assistantTokenCheck?: TokenCheck;
   /** Who Slack is connected as and where it posts, when the server asked Slack at start. */
   readonly slackDetails?: SlackConnectionDetails;
+  /** What the factory knows of the Assistant's Google grant besides its secrets, and what the Assistant last said of it. */
+  readonly google?: GoogleStateFacts;
 }
+
+/** The Assistant's Google grant's non-secret facts, kept beside its refresh token. */
+export interface GoogleGrant {
+  /** The Google account that gave it. */
+  readonly account: string;
+  /** The read-only scopes Google granted. */
+  readonly scopes: readonly string[];
+  /** ISO-8601: when it was given. */
+  readonly grantedAt: string;
+}
+
+export interface GoogleStateFacts {
+  readonly grant?: GoogleGrant;
+  /** The owner said the client's consent screen is in Testing, where Google ends grants after 7 days. */
+  readonly testing?: boolean;
+  /** What the Assistant last said: `refused` when Google refused its token. */
+  readonly assistantConnectors?: AssistantConnectorState;
+}
+
+/** How long Google keeps a grant from a consent screen in Testing. */
+export const TESTING_GRANT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** The state each connection is in, as SetConnectionState commands: no value in them, only which variables are set. */
 export function connectionStates(resolved: ResolvedConnections, options: ConnectionStateOptions = {}): SetConnectionState[] {
   return [
     slackState(resolved, options),
-    googleState(resolved["google-assistant"]),
+    googleState(resolved["google-assistant"], options.google),
     assistantModelState(resolved["assistant-model"], options.assistantTokenCheck),
   ];
 }
@@ -157,11 +182,38 @@ function slackState(resolved: ResolvedConnections, options: ConnectionStateOptio
   return { name: "slack", ...common("slack", connection, details, options.slackProblem) };
 }
 
-function googleState(connection: ResolvedConnection): SetConnectionState {
+/**
+ * Google for the Assistant's state. Its client may be saved before it is
+ * connected; once connected it shows the account and scopes of the grant,
+ * and when Google ends the grant if the consent screen is in Testing. If the
+ * Assistant says Google refused its token, it needs attention (Reconnect).
+ */
+export function googleState(connection: ResolvedConnection, facts: GoogleStateFacts = {}): SetConnectionState {
+  const name = "google-assistant" as const;
   if (connection.values.ASSISTANT_CONNECTORS === "demo") {
-    return { type: "SetConnectionState", name: "google-assistant", state: "from-env", details: { demo: true }, envVariables: setVariables(connection) };
+    return { type: "SetConnectionState", name, state: "from-env", details: { demo: true }, envVariables: setVariables(connection) };
   }
-  return { name: "google-assistant", ...common("google-assistant", connection, {}) };
+  const refused = facts.assistantConnectors === "refused";
+  if (connection.source === "env") {
+    const problem = refused ? "Google refused the Assistant's token from the env file: the grant was revoked or has expired. Put a new one there." : undefined;
+    return { name, ...common(name, connection, {}, problem) };
+  }
+  const { ASSISTANT_GOOGLE_CLIENT_ID: clientId, ASSISTANT_GOOGLE_CLIENT_SECRET: clientSecret, ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken } = connection.values;
+  const client = clientId !== undefined && clientSecret !== undefined;
+  const testing = facts.testing === true;
+  if (connection.source === "keychain" && client && refreshToken === undefined) {
+    return { type: "SetConnectionState", name, state: "not-connected", details: { client: true, ...(testing && { testing }) } };
+  }
+  const grant = facts.grant;
+  const expiresAt = grant !== undefined && testing ? new Date(Date.parse(grant.grantedAt) + TESTING_GRANT_MS).toISOString() : undefined;
+  const details: GoogleAssistantConnectionDetails = {
+    ...(grant !== undefined && { account: grant.account, scopes: grant.scopes }),
+    ...(client && { client: true }),
+    ...(testing && { testing }),
+    ...(expiresAt !== undefined && !refused && { expiresAt }),
+  };
+  const problem = refused ? "Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one." : undefined;
+  return { name, ...common(name, connection, details, problem) };
 }
 
 /** The Assistant's model's state; `check` counts only if it was of the token in use. */

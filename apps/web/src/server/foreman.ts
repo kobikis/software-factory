@@ -52,6 +52,7 @@ import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
+import { assistantLaunchEnv } from "./google-assistant";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -197,11 +198,14 @@ function supervisorOptions(): SupervisorOptions {
 
 /**
  * Restarts the Assistant's process, which starts again with the connection
- * env as it is now: how a change on the Connections page reaches it.
+ * env as it is now: how a change on the Connections page reaches it. Then
+ * asks it again whether it reads Gmail, Calendar and Drive, so the Google
+ * card and the Assistant page show what the new process says.
  */
 export async function restartAssistant(): Promise<void> {
-  getForeman();
+  const foreman = getForeman();
   await holder.__softwareFactoryAssistant?.restart();
+  await foreman.refreshAssistantConnectors();
 }
 
 function assistant(): ProcessAssistant {
@@ -212,8 +216,9 @@ function assistant(): ProcessAssistant {
       ...(process.env.FACTORY_BRAIN_PATH?.trim() ? [process.env.FACTORY_BRAIN_PATH.trim()] : []),
       factoryDataDirFromEnv(process.env),
     ],
-    // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in.
-    env: () => connectionEnv(),
+    // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in
+    // (and the fake Google's address only while the factory runs with it).
+    env: () => assistantLaunchEnv(connectionEnv()),
   });
   return holder.__softwareFactoryAssistant;
 }

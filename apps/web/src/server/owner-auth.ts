@@ -26,6 +26,10 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
     // The fake signs anyone in as any address: it is for the end-to-end tests only.
     return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_LOGIN is a test-only fake Google: never use it with real agents or beyond loopback." };
   }
+  if (env.FACTORY_FAKE_GOOGLE_ASSISTANT === "1" && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopback(host))) {
+    // Its consent page and APIs answer without a login: they are for the end-to-end tests only.
+    return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_ASSISTANT is a test-only fake Google: never use it with real agents or beyond loopback." };
+  }
   const token = env.FACTORY_OWNER_TOKEN?.trim() ?? "";
   if (token !== "") {
     if (token.length < MIN_TOKEN_LENGTH) {
