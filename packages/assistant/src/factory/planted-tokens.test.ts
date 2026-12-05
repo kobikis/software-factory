@@ -318,6 +318,79 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
     expectNoPlanted("The gateway's log", gateway!.output.join(""), [token]);
   }, 30_000);
 
+  it("lists GitHub notifications and puts review requests in the digest through its gateway, and the notifications token reaches none of its env, argv, memory folder, logs or protocol messages", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    // Built at run time: no token-shaped text sits in the source.
+    const token = ["github_pat_", "PLANTEDassistantMain", "x9Kq2"].join("");
+    const notificationsToken = ["ghp_", "PLANTEDnotifications", "Zt7Lm0Qw"].join("");
+    const planted = [token, notificationsToken];
+    const dataDir = join(tempDir(), "assistant");
+    const instance = new ProcessAssistant({
+      dataDir,
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: notificationsToken, ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+    const heartbeats: AssistantHeartbeatReport[] = [];
+
+    await instance.startTask({ taskId: "t-notifications", text: "look up github notifications" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+    await instance.heartbeat({ heartbeatId: "h1", at: new Date().toISOString(), digest: true, timeZone: "UTC" }, async (report) => void heartbeats.push(report));
+    await vi.waitFor(() => expect(heartbeats).toHaveLength(1), { timeout: 15_000 });
+
+    expect((reports.at(-1) as { result: string }).result).toBe(
+      [
+        "Unread GitHub notifications (3):",
+        "• Review requested: octo-org/widgets: Fix the crash on empty input https://github.com/octo-org/widgets/pull/14",
+        "• Mentioned: octo-org/gadgets: Gadget docs are out of date https://github.com/octo-org/gadgets/issues/3",
+        "• Watching: octo-org/widgets: Widgets crash on empty input https://github.com/octo-org/widgets/issues/12",
+      ].join("\n"),
+    );
+    expect(heartbeats[0]).toMatchObject({ urgent: ["Review requested on GitHub: octo-org/widgets: Fix the crash on empty input https://github.com/octo-org/widgets/pull/14"] });
+    expect((heartbeats[0] as { digest: string }).digest).toContain("• GitHub review requests (1): octo-org/widgets: Fix the crash on empty input");
+    expect(github.github.requests().every((request) => request.method === "GET" && request.path === "/notifications")).toBe(true);
+    const [assistant] = assistantLaunch();
+    expect(assistant!.env).toMatchObject({ ASSISTANT_GATEWAY_GITHUB: "1", ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS: "1" });
+    expect(assistant!.env).not.toHaveProperty("ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN");
+    expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env), planted);
+    expectNoPlanted("The Assistant's argv", JSON.stringify(assistant!.args), planted);
+    expectNoPlanted("The Assistant's log", assistant!.output.join(""), planted);
+    expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard), planted);
+    expectNoPlanted("What the factory heard", JSON.stringify([reports, heartbeats]), planted);
+    for (const { path, text } of filesUnder(dataDir)) expectNoPlanted(path, text, planted);
+    const [gateway] = gatewayLaunch();
+    expectNoPlanted("The gateway's env", JSON.stringify(gateway!.env), planted);
+    expectNoPlanted("The gateway's argv", JSON.stringify(gateway!.args), planted);
+    expect(gateway!.output.join("")).toContain("The Assistant gateway forwarded GET /github/notifications");
+    expectNoPlanted("The gateway's log", gateway!.output.join(""), planted);
+  }, 30_000);
+
+  it("says notifications aren't connected without a notifications token, while GitHub search still works", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    const instance = new ProcessAssistant({
+      dataDir: join(tempDir(), "assistant"),
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: ["github_pat_", "PLANTEDmainOnly0123"].join(""), ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+
+    await instance.startTask({ taskId: "t1", text: "look up github notifications" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+    await instance.startTask({ taskId: "t2", text: "look up github: crash is:issue" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.filter((report) => report.type === "Answered")).toHaveLength(2), { timeout: 15_000 });
+
+    const answers = reports.flatMap((report) => (report.type === "Answered" ? [(report as { result: string }).result] : []));
+    expect(answers[0]).toMatch(/^GitHub notifications aren't connected, so I can't list your review requests and mentions\./);
+    expect(answers[1]).toContain("Issue octo-org/widgets#12 Widgets crash on empty input");
+    expect(github.github.requests()).toEqual([{ method: "GET", path: "/search/issues" }]);
+  }, 30_000);
+
   it("says GitHub refused its token rather than finding nothing", async () => {
     const { startFakeGitHub } = await import("../fake-github.ts");
     const github = await startFakeGitHub();

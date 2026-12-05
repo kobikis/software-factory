@@ -2,7 +2,7 @@ import { z } from "zod";
 import { GATEWAY_OLLAMA_PATH } from "../gateway-protocol.ts";
 import { LOCAL_TASK_LIMITS, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
 import { lookupsWhere, type AssistantConnectorState, type TaskCost } from "../protocol.ts";
-import { CONNECTOR_PROMPTS, GITHUB_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
+import { CONNECTOR_PROMPTS, GITHUB_NOTIFICATIONS_PROMPTS, GITHUB_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
@@ -93,6 +93,8 @@ export interface OllamaRuntimeConfig {
   readonly connectors?: AssistantConnectorState;
   /** Whether its GitHub lookups reach anything, as it stands now; not connected by default. */
   readonly github?: (() => AssistantConnectorState) | undefined;
+  /** Whether its GitHub notifications reach anything, as it stands now; not connected by default. */
+  readonly githubNotifications?: (() => AssistantConnectorState) | undefined;
   /** Tests replace it. */
   readonly now?: () => number;
 }
@@ -134,7 +136,9 @@ export class OllamaRuntime implements AssistantRuntime {
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: [SYSTEM_PROMPT, this.#toolUse ? WITH_TOOLS : WITHOUT_TOOLS, this.#toolUse ? CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"] : "", this.#toolUse ? GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"] : "", OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS]
+        content: [SYSTEM_PROMPT, this.#toolUse ? WITH_TOOLS : WITHOUT_TOOLS, this.#toolUse ? CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"] : "", this.#toolUse ? GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"] : "",
+          this.#toolUse ? GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"] : "",
+          OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS]
           .filter(Boolean)
           .join("\n"),
       },

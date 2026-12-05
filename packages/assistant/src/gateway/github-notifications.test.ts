@@ -22,10 +22,12 @@ afterEach(async () => {
   for (const close of closers.splice(0).reverse()) await close();
 });
 
-async function notificationsGateway(github: Partial<NonNullable<GatewayConfig["github"]>> = {}, logs: string[] = []) {
+async function notificationsGateway(github: { token?: string; notificationsToken?: string | undefined } = {}, logs: string[] = []) {
   const fake = await startFakeGitHub();
   closers.push(() => fake.close());
-  const running = await startGateway({ key: KEY, github: { token: TOKEN, notificationsToken: NOTIFICATIONS, apiBase: fake.url, ...github } }, { log: (line) => logs.push(line) });
+  const notificationsToken = "notificationsToken" in github ? github.notificationsToken : NOTIFICATIONS;
+  const config: GatewayConfig["github"] = { token: github.token ?? TOKEN, ...(notificationsToken !== undefined && { notificationsToken }), apiBase: fake.url };
+  const running = await startGateway({ key: KEY, github: config }, { log: (line) => logs.push(line) });
   closers.push(() => running.close());
   return { fake: fake.github, port: running.port };
 }

@@ -58,7 +58,7 @@ async function lookup(run: () => Promise<unknown>) {
  * lookups in the owner's Gmail, Calendar, Drive and GitHub, and recall from its own
  * private memory. None of them sends, creates or changes anything.
  */
-export function assistantTools({ connectors, github, recall, web }: AssistantToolbox): readonly AssistantTool[] {
+export function assistantTools({ connectors, github, githubNotifications, recall, web }: AssistantToolbox): readonly AssistantTool[] {
   return [
     ...(web === undefined
       ? []
@@ -139,6 +139,16 @@ export function assistantTools({ connectors, github, recall, web }: AssistantToo
                   ...(args.limit !== undefined && { limit: args.limit }),
                 }),
               ),
+          ),
+        ]),
+    ...(githubNotifications === undefined
+      ? []
+      : [
+          lookupTool(
+            "github_notifications",
+            "List the owner's unread GitHub notifications (read-only): why each reached them (review_requested, mention, assign, comment…), the repo, the title and a link, newest first. It never marks anything read.",
+            { limit: z.number().int().min(1).max(50).optional() },
+            (args) => lookup(() => githubNotifications.unread(args.limit)),
           ),
         ]),
     lookupTool(

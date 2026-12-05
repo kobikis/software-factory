@@ -34,6 +34,7 @@ export const ASSISTANT_LOOKUP_LABELS: Record<AssistantLookupTool, string> = {
   drive_search: "Drive search",
   drive_read: "Drive read",
   github_search: "GitHub search",
+  github_notifications: "GitHub notifications",
   web_fetch: "Web page",
   web_search: "Web search",
   memory_recall: "Memory recall",
