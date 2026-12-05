@@ -1,3 +1,4 @@
+import { sandcastleConfigFromEnv } from "@software-factory/agent-runner-sandcastle";
 import { createForeman, FileStateStore } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
@@ -25,6 +26,8 @@ describe("the agent mode at start", () => {
     const start = agentModeAtStart({ env: PRODUCTION, saved: SAVED_REAL });
     expect(start).toMatchObject({ mode: "real", sandboxImage: "saved-image:3", sources: { mode: "settings", sandboxImage: "settings" } });
     expect(start.env).toEqual({ FACTORY_AGENT_RUNNER: "sandcastle", FACTORY_SANDBOX_IMAGE: "saved-image:3" });
+    // The real runner's Runs use the saved image.
+    expect(sandcastleConfigFromEnv({ ...PRODUCTION, ...start.env }).imageName).toBe("saved-image:3");
   });
 
   it("lets the env file win, each value on its own", () => {
