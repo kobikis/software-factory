@@ -77,6 +77,19 @@ describe("the saved agent Settings", () => {
     });
   });
 
+  it("are read from checkpoints saved with the fakes' world too, as the server saves them", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sf-agent-mode-"));
+    const wrapped = (at: string, settings: Record<string, unknown>) =>
+      JSON.stringify({ checkpoint: { budget: { ownerSettings: settings, ownerSettingsAt: Object.fromEntries(Object.keys(settings).map((k) => [k, at])) } }, fakeWorld: {} });
+    writeFileSync(join(dir, "foreman.json"), wrapped("2026-11-01T10:00:00.000Z", { sandboxImage: "old-image" }));
+    writeFileSync(join(dir, "canned-foreman.json"), wrapped("2026-12-01T10:00:00.000Z", { agentMode: "real" }));
+
+    expect(await readSavedAgentSettings(dir)).toEqual({
+      change: { agentMode: "real", sandboxImage: "old-image" },
+      at: { agentMode: "2026-12-01T10:00:00.000Z", sandboxImage: "2026-11-01T10:00:00.000Z" },
+    });
+  });
+
   it("are nothing with no checkpoints, or unreadable ones, which stay where they are", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sf-agent-mode-"));
     expect(await readSavedAgentSettings(join(dir, "missing"))).toEqual({ change: {}, at: {} });
