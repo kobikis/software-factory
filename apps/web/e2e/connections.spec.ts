@@ -31,6 +31,13 @@ test("Settings links to Connections, which shows each connection as the server f
   await expect(google).toContainText("ASSISTANT_CONNECTORS");
   await expect(google.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
 
+  // The same demo gives the Assistant made-up issues and pull requests in place of GitHub.
+  const github = card(page, "GitHub for the Assistant");
+  await expect(github.getByText("Set in the env file", { exact: true })).toBeVisible();
+  await expect(github).toContainText("Made-up issues and pull requests (demo)");
+  await expect(github).toContainText("ASSISTANT_CONNECTORS");
+  await expect(github.getByRole("button", { name: "Check token" })).toHaveCount(0);
+
   // The env file leaves the Assistant's model alone, so this card can change it (assistant-restarts.spec.ts).
   const model = card(page, "The Assistant's model");
   await expect(model.getByText("Not connected", { exact: true })).toBeVisible();
@@ -113,7 +120,7 @@ test("a card set in the env file is read-only and looks it, on every card, the A
     }),
   );
   // Slack's and Google's cards offer nothing to change from the env file: whatever they show is locked too.
-  for (const title of ["Slack", "Google for the Assistant"]) {
+  for (const title of ["Slack", "Google for the Assistant", "GitHub for the Assistant"]) {
     await expect(card(page, title).getByText("Set in the env file", { exact: true })).toBeVisible();
     await expectLocked(card(page, title), { except: "section[aria-label='Slack owner']" });
   }
@@ -165,6 +172,18 @@ test("Google for the Assistant set in the env file can't be connected, changed o
   }
 });
 
+test("GitHub for the Assistant set in the env file can't be checked, connected or disconnected from the page", async ({ page }) => {
+  for (const [method, path, data] of [
+    ["post", "/api/connections/github/check", { token: "not-a-token" }],
+    ["post", "/api/connections/github", { token: "not-a-token" }],
+    ["delete", "/api/connections/github", undefined],
+  ] as const) {
+    const response = await page.request[method](path, data === undefined ? {} : { data });
+    expect(response.status()).toBe(409);
+    expect((await response.json()).error).toContain("The env file sets GitHub for the Assistant (ASSISTANT_CONNECTORS)");
+  }
+});
+
 test("a browser can't set a connection's state: it is no command, only the server's connectors report it", async ({ page }) => {
   const response = await page.request.post("/api/commands", {
     data: { type: "SetConnectionState", name: "slack", state: "connected", details: { workspace: "Forged" } },
@@ -188,6 +207,11 @@ const STATES = [
   },
   { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
   { name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } },
+  {
+    name: "github-assistant",
+    state: "connected",
+    details: { login: "octo-owner", repos: ["octo-org/widgets"], repoCount: 1, permissions: ["metadata", "issues", "pulls", "contents"], missing: ["actions"] },
+  },
 ];
 
 /** Serves `body` as the event stream once; a reconnect fails, so what the page shows is what that one stream said. */
@@ -218,6 +242,9 @@ test("each card says its state in words, with its details and what's wrong, and 
   const telegram = card(page, "Telegram");
   await expect(telegram.getByRole("definition")).toHaveText(["@acme_factory_bot", "Telegram user 4242"]);
   await expect(telegram.getByRole("button", { name: "Pair another account" })).toBeVisible();
+  const github = card(page, "GitHub for the Assistant");
+  await expect(github.getByRole("definition")).toHaveText(["@octo-owner", "octo-org/widgets", "Read Metadata, Issues, Pull requests and Contents", "Actions"]);
+  await expect(github.getByRole("button", { name: "Disconnect" })).toBeVisible();
   await expectAccessibleInBothThemes(page);
 });
 
