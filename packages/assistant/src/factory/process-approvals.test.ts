@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProcessAssistant } from "./process-assistant.ts";
+import { inMode, MODES, type Mode } from "./test-modes.ts";
 
 const started: ProcessAssistant[] = [];
 afterEach(() => {
   for (const assistant of started.splice(0)) assistant.stop();
 });
 
-function assistant() {
+function assistant(mode: Mode) {
   const dataDir = join(realpathSync(mkdtempSync(join(tmpdir(), "sf-assistant-approvals-"))), "assistant");
-  const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "" } });
+  const instance = new ProcessAssistant(inMode(mode, { dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "" } }));
   started.push(instance);
   return instance;
 }
@@ -24,9 +25,9 @@ async function runTask(instance: ProcessAssistant, text: string): Promise<Assist
   return reports;
 }
 
-describe("the Assistant's process and the owner's approvals", () => {
+describe.each(MODES)("the Assistant's process and the owner's approvals, run as a %s", (mode) => {
   it("reports an Order suggestion as a proposal and starts nothing", async () => {
-    const reports = await runTask(assistant(), "suggest an Order: Fix the CSV export crash repo:kobikis/example-app");
+    const reports = await runTask(assistant(mode), "suggest an Order: Fix the CSV export crash repo:kobikis/example-app");
 
     expect(reports).toContainEqual({
       type: "OrderSuggested",
@@ -37,7 +38,7 @@ describe("the Assistant's process and the owner's approvals", () => {
   });
 
   it("proposes an action, and carries it out only when the owner approves it", async () => {
-    const instance = assistant();
+    const instance = assistant(mode);
     const reports = await runTask(instance, "send dana@example.com: Friday at 10 works.");
     expect(reports).toContainEqual({
       type: "ActionProposed",
@@ -59,14 +60,14 @@ describe("the Assistant's process and the owner's approvals", () => {
   });
 
   it("drops a rejected action", async () => {
-    const instance = assistant();
+    const instance = assistant(mode);
     await runTask(instance, "send dana@example.com: Friday at 10 works.");
 
     expect(await instance.decideAction({ actionId: "t1:action:1", approved: false })).toEqual({ performed: false, detail: "Rejected by the owner." });
   });
 
   it("doesn't start the process just to decide on an action it can no longer hold", async () => {
-    const instance = assistant();
+    const instance = assistant(mode);
 
     expect(await instance.decideAction({ actionId: "t1:action:1", approved: true })).toEqual({
       performed: false,

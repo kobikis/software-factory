@@ -33,8 +33,10 @@ import {
   type FromAssistant,
   type MemoryEntry,
 } from "../protocol.ts";
-import { GITHUB_NOT_CONNECTED, isGitHubLink, type FromGateway, type GitHubWriteResult } from "../gateway-protocol.ts";
+import { GATEWAY_CONTAINER_URL, GITHUB_NOT_CONNECTED, isGitHubLink, type FromGateway, type GitHubWriteResult } from "../gateway-protocol.ts";
+import { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, type AssistantContainers } from "./assistant-container.ts";
 import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, gatewayHoldsFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess, type GatewayHolds } from "./process-gateway.ts";
+import { containerZone, forkedZone, type AssistantZone } from "./zone-channel.ts";
 
 /**
  * The Assistant process's entry point, a file beside this one. Worked out
@@ -48,9 +50,11 @@ function entryPoint(): string {
 /** Variables the Assistant needs to run at all. Everything else it gets is its own `ASSISTANT_*` settings. */
 const BASE_VARIABLES = ["PATH", "LANG", "TZ"];
 
-/** Variables only the factory sets: the data folder, and where the Assistant gateway is and what it holds. */
+/** Variables only the factory sets: the data folder, where the Assistant runs and talks, and where the Assistant gateway is and what it holds. */
 const FACTORY_SET_VARIABLES = [
   "ASSISTANT_DATA_DIR",
+  "ASSISTANT_ISOLATION",
+  "ASSISTANT_CHANNEL",
   "ASSISTANT_GATEWAY_URL",
   "ASSISTANT_GATEWAY_KEY",
   "ASSISTANT_GATEWAY_GOOGLE",
@@ -109,6 +113,27 @@ export function assistantProcessEnv(env: Readonly<Record<string, string | undefi
   return result;
 }
 
+/** Where the Assistant runs: its Docker container, or a process on the Mac. */
+export type AssistantIsolation = "docker" | "process";
+
+/** Where the Assistant runs, as ASSISTANT_ISOLATION says: its Docker container only when chosen, a process on the Mac otherwise. */
+export function assistantIsolationFromEnv(env: Readonly<Record<string, string | undefined>>): AssistantIsolation {
+  return env.ASSISTANT_ISOLATION?.trim() === "docker" ? "docker" : "process";
+}
+
+/**
+ * The env of the Assistant's container: what a process on the Mac would get,
+ * but the gateway at the relay's address, without its key (which comes on
+ * stdin) and without the Mac's PATH (the image has its own), and the word
+ * that it talks over JSON lines.
+ */
+export function assistantContainerEnv(env: Readonly<Record<string, string | undefined>>, dataDir: string, gateway?: GatewayAccess): Record<string, string> {
+  const result = assistantProcessEnv(env, dataDir, gateway?.url === undefined ? gateway : { ...gateway, url: GATEWAY_CONTAINER_URL });
+  delete result.PATH;
+  delete result.ASSISTANT_GATEWAY_KEY;
+  return { ...result, ASSISTANT_CHANNEL: "stdio" };
+}
+
 function within(dir: string, parent: string): boolean {
   const path = relative(parent, dir);
   return path === "" || (!path.startsWith("..") && !isAbsolute(path));
@@ -142,11 +167,15 @@ export interface ProcessAssistantOptions {
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
   /** How long to wait for the gateway to say what came of an approved GitHub write before telling the owner none came yet (tests). */
   readonly githubWriteTimeoutMs?: number;
+  /** How the Assistant's Docker container starts (ASSISTANT_ISOLATION=docker): Docker by default, a fake in tests. */
+  readonly containers?: AssistantContainers;
+  /** The Assistant's image (software-factory-assistant by default). */
+  readonly image?: string;
 }
 
 interface Running {
-  /** The Assistant's process, once its gateway (if it needs one) is up. */
-  child?: ChildProcess;
+  /** The Assistant (a process on the Mac, or its container), once its gateway (if it needs one) is up. */
+  child?: AssistantZone;
   /** Its Assistant gateway's process, when it holds anything for the Assistant. */
   gateway?: ChildProcess;
   /** What its gateway holds, in words. */
@@ -237,11 +266,19 @@ function exited(child: ChildProcess | undefined): Promise<void> {
   return new Promise((resolveExit) => child.once("exit", () => resolveExit()));
 }
 
+/** Waits for the Assistant to stop, wherever it runs, if it hasn't. */
+function zoneExited(zone: AssistantZone | undefined): Promise<void> {
+  if (zone === undefined || zone.exited) return Promise.resolve();
+  return new Promise((resolveExit) => zone.onExit(resolveExit));
+}
+
 /**
- * The Assistant as the factory reaches it: a child process in its own trust
+ * The Assistant as the factory reaches it: a child process (or, with
+ * ASSISTANT_ISOLATION=docker, a Docker container) in its own trust
  * zone (ADR-0004), started on the first Task and again after it stops, with
  * a Assistant gateway process beside it that holds its tokens. Only Tasks
- * go in, over the IPC channel, and only answers, failures and Costs come out.
+ * go in, over the IPC channel (JSON lines on its stdin and stdout in its
+ * container), and only answers, failures and Costs come out.
  */
 export class ProcessAssistant implements AssistantPort {
   readonly #options: ProcessAssistantOptions;
@@ -255,6 +292,9 @@ export class ProcessAssistant implements AssistantPort {
   readonly #githubListeners: ((state: AssistantGitHubState) => void)[] = [];
   /** The GitHub state last heard from any of its processes, likewise. */
   #lastGitHub: AssistantGitHubState | undefined;
+  /** Where the Assistant last started (or tried to), and why its container couldn't, if it couldn't. */
+  #isolation: { mode: AssistantIsolation; problem?: string } | undefined;
+  #containers: AssistantContainers | undefined;
 
   constructor(options: ProcessAssistantOptions) {
     this.#options = options;
@@ -458,6 +498,16 @@ export class ProcessAssistant implements AssistantPort {
     return this.#running?.info;
   }
 
+  /**
+   * Where the Assistant runs (its Docker container, or a process on the Mac),
+   * as it last started or tried to, and in its container why it couldn't
+   * (Docker not running, the image missing), in words for the owner. Before
+   * any start, what the env says.
+   */
+  isolation(): { readonly mode: AssistantIsolation; readonly problem?: string } {
+    return this.#isolation ?? { mode: assistantIsolationFromEnv(this.#env()) };
+  }
+
   /** The running Assistant gateway's process id, if one runs beside the Assistant. */
   gatewayInfo(): { readonly pid: number } | undefined {
     const gateway = this.#running?.gateway;
@@ -490,7 +540,7 @@ export class ProcessAssistant implements AssistantPort {
   async #replace(running: Running, reason: string): Promise<void> {
     if (this.#running === running) this.#running = undefined;
     running.stopReason = reason;
-    const done = Promise.all([exited(running.child), exited(running.gateway)]);
+    const done = Promise.all([zoneExited(running.child), exited(running.gateway)]);
     running.child?.kill();
     running.gateway?.kill();
     await done;
@@ -533,40 +583,70 @@ export class ProcessAssistant implements AssistantPort {
     };
     this.#running = running;
 
+    const isolation = assistantIsolationFromEnv(factoryEnv);
+    this.#isolation = { mode: isolation };
     const start = async () => {
-      const access = await this.#startGateway(running, factoryEnv);
+      // In its container the gateway is its only way out (web pages included), so one runs even with nothing to hold.
+      const access = await this.#startGateway(running, factoryEnv, isolation === "docker");
       if (this.#running !== running) {
         running.gateway?.kill();
         throw new Error("The Assistant was stopped before it started.");
       }
       const workspace = join(resolve(dataDir), "workspace");
       mkdirSync(workspace, { recursive: true, mode: 0o700 });
-      running.child = fork(/* turbopackIgnore: true */ entryPoint(), [], {
-        cwd: workspace,
-        env: assistantProcessEnv(factoryEnv, resolve(dataDir), access) as NodeJS.ProcessEnv,
-        // None of the factory's Node flags (loaders, inspectors) carry over.
-        execArgv: [],
-        serialization: "json",
-        stdio: ["ignore", "inherit", "inherit", "ipc"],
-      });
+      running.child =
+        isolation === "docker"
+          ? await this.#startContainer(running, factoryEnv, access)
+          : forkedZone(
+              fork(/* turbopackIgnore: true */ entryPoint(), [], {
+                cwd: workspace,
+                env: assistantProcessEnv(factoryEnv, resolve(dataDir), access) as NodeJS.ProcessEnv,
+                // None of the factory's Node flags (loaders, inspectors) carry over.
+                execArgv: [],
+                serialization: "json",
+                stdio: ["ignore", "inherit", "inherit", "ipc"],
+              }),
+            );
       this.#follow(running, running.child, markReady, markFailed);
     };
     start().catch((error: unknown) => {
       if (this.#running === running) this.#running = undefined;
+      // Nothing runs beside an Assistant that didn't start.
+      running.gateway?.kill();
+      if (error instanceof ContainerUnavailable) this.#isolation = { mode: "docker", problem: error.message };
       markFailed(error instanceof Error ? error : new Error(String(error)));
     });
     return running;
   }
 
   /**
+   * Starts the Assistant's container (ASSISTANT_ISOLATION=docker): Docker
+   * running, the image there, the internal network and the relay to the
+   * gateway's port made ready first, or a plain reason why not, and never a
+   * process on the Mac instead. Its env holds no credential and no key: the
+   * key goes as the first line on its stdin.
+   */
+  async #startContainer(running: Running, env: Readonly<Record<string, string | undefined>>, access: GatewayAccess | undefined): Promise<AssistantZone> {
+    const containers = (this.#containers ??= this.#options.containers ?? new DockerAssistantContainers());
+    const image = this.#options.image ?? ASSISTANT_IMAGE;
+    const gatewayPort = access?.url === undefined ? undefined : Number(new URL(access.url).port);
+    await containers.prepare({ ...(gatewayPort !== undefined && { gatewayPort }), image });
+    if (this.#running !== running) throw new Error("The Assistant was stopped before it started.");
+    const dataDir = resolve(this.#options.dataDir);
+    const spec = assistantContainerSpec({ dataDir, env: assistantContainerEnv(env, dataDir, access), user: containers.user, image });
+    return containerZone(containers.run(spec), access?.url === undefined ? undefined : access.key);
+  }
+
+  /**
    * Starts the Assistant gateway with the Assistant's tokens, if it has
-   * any: what the Assistant may know of it. If the gateway can't start, the
+   * any (or, with `always`, with none, for its credential-free `/web` route):
+   * what the Assistant may know of it. If the gateway can't start, the
    * Assistant still starts, knowing what the gateway would hold but not
    * where it is, so it says it isn't connected and why; it never gets the tokens instead.
    */
-  async #startGateway(running: Running, env: Readonly<Record<string, string | undefined>>): Promise<GatewayAccess | undefined> {
+  async #startGateway(running: Running, env: Readonly<Record<string, string | undefined>>, always = false): Promise<GatewayAccess | undefined> {
     const key = newGatewayKey();
-    const wanted = gatewayConfigFromEnv(env, key);
+    const wanted = gatewayConfigFromEnv(env, key) ?? (always ? { config: { key }, holds: { google: false } } : undefined);
     if (wanted === undefined) return undefined;
     running.gatewayHolds = wanted.holds;
     try {
@@ -591,9 +671,9 @@ export class ProcessAssistant implements AssistantPort {
   }
 
   /** Takes what the Assistant's process says, and fails what it was asked when it stops. */
-  #follow(running: Running, child: ChildProcess, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
+  #follow(running: Running, child: AssistantZone, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
     const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests } = running;
-    child.on("message", (message: FromAssistant) => {
+    child.onMessage((message: FromAssistant) => {
       if (message.type === "AccessLogRead" || message.type === "AccessLogCleared" || message.type === "AccessLogFailed") {
         const request = accessRequests.get(message.requestId);
         if (request === undefined) return;
@@ -681,7 +761,7 @@ export class ProcessAssistant implements AssistantPort {
       if (message.type === "Answered" || message.type === "Failed") reporters.delete(message.taskId);
       onReport(message).catch((error: unknown) => console.error("The factory failed to take an Assistant report", error));
     });
-    child.on("exit", () => {
+    child.onExit(() => {
       if (this.#running === running) this.#running = undefined;
       // Its gateway serves no one else.
       running.gateway?.kill();
@@ -708,6 +788,6 @@ export class ProcessAssistant implements AssistantPort {
         onReport({ type: "HeartbeatFailed", heartbeatId, reason }).catch(() => {});
       }
     });
-    child.on("error", (error) => markFailed(error));
+    child.onError((error) => markFailed(error));
   }
 }
