@@ -6,6 +6,7 @@
 export {
   choiceText,
   createRepoText,
+  githubActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
@@ -78,6 +79,18 @@ export {
 } from "./google-connection.ts";
 export type { GoogleConnectOutcome } from "./google-connection.ts";
 export {
+  GITHUB_ASSISTANT_PERMISSIONS,
+  GITHUB_CHECKED_PERMISSIONS,
+  GITHUB_NOTIFICATIONS_TOKEN_PAGE,
+  GITHUB_PERMISSION_WORDS,
+  GITHUB_PERMISSIONS_NOTE,
+  GITHUB_TOKEN_GUIDE,
+  GITHUB_TOKEN_PAGE,
+  githubNotificationsTokenMessage,
+  githubTokenMessage,
+} from "./github-connection.ts";
+export type { GitHubCheckedPermission, GitHubNotificationsTokenProblem, GitHubTokenProblem } from "./github-connection.ts";
+export {
   SLACK_APP_MANIFEST,
   SLACK_APPS_URL,
   SLACK_BOT_SCOPES,
@@ -91,6 +104,8 @@ export {
   slackNewAppUrl,
 } from "./slack-app.ts";
 export { assistantConnectorsSummary } from "./assistant-connectors.ts";
+export { isSettledApproval, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
+export { isGitHubLink } from "./github-actions.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export {

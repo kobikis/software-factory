@@ -6,9 +6,14 @@ import {
   memoryPageSummary,
   type AssistantNotice,
   type AssistantApprovalView,
+  type AssistantGitHubWrite,
   type AssistantTaskView,
   choiceText,
   createRepoText,
+  githubActionText,
+  isGitHubLink,
+  SETTLED_APPROVAL_WORDS,
+  type SettledApprovalStatus,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
@@ -447,6 +452,7 @@ function inboxDetail(item: InboxItem): string {
     case "MergeGate":
       return truncate(mergeGateDetail(item), SECTION_LIMIT);
     case "AssistantAction": {
+      if (item.action.github !== undefined) return githubActionFields(item.action.github);
       const { kind, target, body } = item.action;
       const lead = `_The Assistant would ${kind} this (${escapeMrkdwn(target)}). Nothing happens unless you approve._`;
       return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
@@ -555,6 +561,40 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
   };
 }
 
+/** A GitHub action's fields (ADR-0015), every one as it would be posted (the repo as code); its text follows in code blocks. */
+function githubActionFields(github: AssistantGitHubWrite): string {
+  const { lead, fields } = githubActionText(github);
+  return [`_${lead}_`, ...fields.map(({ label, value }) => `*${label}:* ${label === "Repo" ? `\`${escapeMrkdwn(value)}\`` : escapeMrkdwn(value)}`)].join("\n");
+}
+
+/** How many characters a text's code block may hold before the next block takes over: Slack caps a section at 3000. */
+const CODE_CHUNK = 2800;
+
+/**
+ * A GitHub action's whole text as Slack code blocks, so none of it is read
+ * as formatting, split where a block would pass Slack's limit: joined, they
+ * are exactly the text that would be posted.
+ */
+function githubTextBlocks(github: AssistantGitHubWrite): SlackBlock[] {
+  if (github.body === "") return [];
+  const chunks: string[] = [];
+  let chunk = "";
+  let size = 0;
+  for (const character of github.body) {
+    // What each character becomes in the block: an escape, or a backtick and the zero-width space that may follow it.
+    const cost = character === "&" ? 5 : character === "<" || character === ">" ? 4 : character === "`" ? 2 : character.length;
+    if (size + cost > CODE_CHUNK) {
+      chunks.push(chunk);
+      chunk = "";
+      size = 0;
+    }
+    chunk += character;
+    size += cost;
+  }
+  chunks.push(chunk);
+  return chunks.map((text) => section(codeBlock(text, CODE_CHUNK + 50)));
+}
+
 /** An open Inbox item, with the buttons that resolve it. */
 export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
@@ -564,6 +604,7 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
     blocks: [
       section(headline),
       section(inboxDetail(item)),
+      ...(item.kind === "AssistantAction" && item.action.github !== undefined ? githubTextBlocks(item.action.github) : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       section(`_${prompt}_`),
@@ -720,10 +761,12 @@ export function rewriteModal(context: RejectContext, suggestion: { readonly requ
 }
 
 /** What came of an approved Assistant action, as it reads in the Task's thread. */
-export function renderAssistantApprovalSettled(approval: AssistantApprovalView): string {
+export function renderAssistantApprovalSettled(approval: AssistantApprovalView & { readonly status: SettledApprovalStatus }): string {
   const what = escapeMrkdwn(approval.summary);
   const detail = approval.detail ? ` ${escapeMrkdwn(approval.detail)}` : "";
-  return approval.status === "Done" ? `*Assistant:* Done: ${what}.${detail}` : `*Assistant:* Couldn't do it: ${what}.${detail}`;
+  // A GitHub write's link: on github.com only (the Foreman keeps no other), with no character that could end Slack's link early.
+  const link = approval.status === "Done" && isGitHubLink(approval.url) ? ` <${approval.url}|Open it on GitHub>` : "";
+  return `*Assistant:* ${SETTLED_APPROVAL_WORDS[approval.status]}: ${what}.${detail}${link}`;
 }
 
 /** Where an answer modal came from, so the Surface can answer in the same thread. */

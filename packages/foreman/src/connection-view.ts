@@ -1,4 +1,5 @@
 import { assistantModelWords, DEFAULT_ASSISTANT_MODEL, TASK_BUDGET_USD } from "./assistant-models.ts";
+import { GITHUB_PERMISSION_WORDS, type GitHubCheckedPermission } from "./github-connection.ts";
 import type { AssistantModelConnectionDetails, AssistantRuntime, ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
 import { localTaskLimitWords } from "./local-model.ts";
 import { slackAppInstallUrl } from "./slack-app.ts";
@@ -12,6 +13,7 @@ export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
   slack: "Slack",
   telegram: "Telegram",
   "google-assistant": "Google for the Assistant",
+  "github-assistant": "GitHub for the Assistant",
   "assistant-model": "The Assistant's model",
 };
 
@@ -20,6 +22,7 @@ export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
   slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
   telegram: "Ask the Assistant from your phone, and get its answers, digest, urgent news and approvals in a private chat. Assistant only: Orders and Gates stay in the UI and Slack.",
   "google-assistant": "Lets the Assistant read your Gmail, Calendar and Drive. Read-only: it can't send, change or delete anything.",
+  "github-assistant": "Lets the Assistant search and read your issues and pull requests on GitHub, with a token of its own that the Assistant gateway holds. It can't write anything itself.",
   "assistant-model": "Canned answers, Claude with credentials of the Assistant's own (never the factory's), or a local model on Ollama, where what it reads goes to no model provider.",
 };
 
@@ -85,6 +88,32 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
             : undefined,
       );
       add("Client", client && account === undefined ? "Your own Desktop app client is saved" : undefined);
+      break;
+    }
+    case "github-assistant": {
+      const { login, repos, repoCount, moreRepos, permissions, missing, checkedOn, checkedOnPublic, emptyRepo, notifications, notificationsFromEnv, demo } =
+        connection.details;
+      add("Data", demo ? "Made-up issues and pull requests (demo)" : undefined);
+      add("Account", login === undefined ? undefined : `@${login}`);
+      if (repos !== undefined) {
+        const count = repoCount ?? repos.length;
+        const more = count - repos.length;
+        const rest = moreRepos ? ` and at least ${more} more` : more > 0 ? ` and ${more} more (all ${count} repos it can reach)` : "";
+        add("Repos", repos.length === 0 ? "None" : `${repos.join(", ")}${rest}`);
+      }
+      const permissionWords = (permission: GitHubCheckedPermission) =>
+        permission === "contents" && emptyRepo ? `${GITHUB_PERMISSION_WORDS.contents} (the repo is empty)` : GITHUB_PERMISSION_WORDS[permission];
+      add("Permissions", permissions === undefined || permissions.length === 0 ? undefined : `Read ${listed(permissions.map(permissionWords))}`);
+      add("Can't read", missing === undefined || missing.length === 0 ? undefined : listed(missing.map((permission) => GITHUB_PERMISSION_WORDS[permission])));
+      add(
+        "Checked on",
+        checkedOn === undefined
+          ? undefined
+          : checkedOnPublic
+            ? `${checkedOn}, a public repo: anyone can read its issues and pull requests, so that doesn't show the token can read them on your private repos`
+            : checkedOn,
+      );
+      add("Notifications", notifications === undefined ? undefined : notifications ? `Review requests and mentions${notificationsFromEnv ? " (set in the env file)" : ""}` : "Not connected");
       break;
     }
     case "assistant-model": {
@@ -157,7 +186,9 @@ export function connectionSummary(connection: ConnectionView): string {
       ? slackIdentity(connection.details)
       : connection.name === "telegram" && connection.details.bot !== undefined
         ? ` as @${connection.details.bot}`
-        : "";
+        : connection.name === "github-assistant" && connection.details.login !== undefined
+          ? ` as @${connection.details.login}`
+          : "";
   const line = [`${CONNECTION_TITLES[connection.name]}: ${state}${who}`, ...summaryParts(connection)].join(", ");
   const notes = [connection.problem, slackReinstallHint(connection)?.text].filter((note) => note !== undefined);
   return [line, ...notes].join(". ");
@@ -197,6 +228,12 @@ function summaryParts(connection: ConnectionView): string[] {
       const { account, demo } = connection.details;
       if (demo) return ["made-up mail, calendar and Drive (demo)"];
       return account === undefined ? [] : [`reading ${account}`];
+    }
+    case "github-assistant": {
+      const { repoCount, repos, demo } = connection.details;
+      if (demo) return ["made-up issues and pull requests (demo)"];
+      const count = repoCount ?? repos?.length;
+      return count === undefined ? [] : [`reaching ${count} ${count === 1 ? "repo" : "repos"}`];
     }
     case "assistant-model": {
       const { runtime, localModel } = connection.details;

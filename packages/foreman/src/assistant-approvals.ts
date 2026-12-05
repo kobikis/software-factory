@@ -3,17 +3,44 @@ import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, ResolveInboxItem, StartOrder } from "./commands.ts";
 import type { AssistantActionItem, OrderSuggestionItem } from "./inbox.ts";
 import type {
+  AssistantActionOutcome,
   AssistantActionProposal,
+  AssistantGitHubWrite,
   AssistantOrderSuggestion,
   AssistantOrderSuggestionReport,
   AssistantOutboundAction,
   AssistantPort,
 } from "./ports/index.ts";
+import { checkGitHubWrite, githubActionOf, githubWriteSummary, isGitHubLink } from "./github-actions.ts";
 import { isLocalPath } from "./target-repos.ts";
 import { errorText } from "./text.ts";
 
-/** Waiting for the owner; Approved and then Done or Failed for an action; Approved or Rejected for a suggestion. */
-export type AssistantApprovalStatus = "Waiting" | "Approved" | "Rejected" | "Done" | "Failed";
+/**
+ * Waiting for the owner; Approved and then Done or Failed for an action;
+ * Approved or Rejected for a suggestion. An approved GitHub write is Writing
+ * while the gateway makes it (saved so before it is handed over), then Done,
+ * Failed, or Unknown when no answer came: it may have been posted, and it is
+ * never handed over again.
+ */
+export type AssistantApprovalStatus = "Waiting" | "Approved" | "Writing" | "Rejected" | "Done" | "Failed" | "Unknown";
+
+/** What came of an approved action, once something did: what Surfaces tell the owner in the Task's thread or chat. */
+export type SettledApprovalStatus = Extract<AssistantApprovalStatus, "Done" | "Failed" | "Unknown">;
+
+/** Whether an approved action's outcome came (or it is known no answer will come for now): what Surfaces tell the owner about. */
+export function isSettledApproval(status: AssistantApprovalStatus): status is SettledApprovalStatus {
+  return status === "Done" || status === "Failed" || status === "Unknown";
+}
+
+/** How each Surface opens the line saying what came of an approved action. */
+export const SETTLED_APPROVAL_WORDS: Readonly<Record<SettledApprovalStatus, string>> = {
+  Done: "Done",
+  Failed: "Couldn't do it",
+  Unknown: "Not known yet",
+};
+
+/** Why an approved GitHub write's outcome isn't known after a restart: it was handed to the gateway, and no answer was saved. */
+export const RESTARTED_WHILE_WRITING = "The factory restarted while posting; check GitHub before asking again.";
 
 /** Something an Assistant Task proposed, as its Task shows it. The Inbox item holds the rest. */
 export interface AssistantApprovalView {
@@ -23,8 +50,10 @@ export interface AssistantApprovalView {
   /** One line: the action's summary, or the start of the suggested request. */
   readonly summary: string;
   readonly status: AssistantApprovalStatus;
-  /** What came of an approved action, in the Assistant's words. */
+  /** What came of an approved action, in the Assistant's words (or the gateway's, for a GitHub write). */
   readonly detail?: string;
+  /** The comment or issue an approved GitHub write made, on github.com. */
+  readonly url?: string;
   /** The Order an approved suggestion started. */
   readonly orderId?: string;
 }
@@ -63,10 +92,19 @@ function id(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" && value.length <= 200 ? value : undefined;
 }
 
+/** A GitHub action as the owner sees it: the write decides the target and the text, whatever else the report says. */
+function checkGitHubAction(fields: Record<string, unknown>): AssistantOutboundAction | undefined {
+  const github = checkGitHubWrite(fields.github);
+  if (!github) return undefined;
+  return githubActionOf(github, line(fields.summary) ?? line(githubWriteSummary(github)));
+}
+
 /** The action as the owner will see it, or nothing when the Assistant's report doesn't hold one. */
 function checkAction(value: unknown): AssistantOutboundAction | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const fields = value as Record<string, unknown>;
+  // A GitHub action that doesn't check out is dropped whole, never shown as a plain one.
+  if (fields.github !== undefined) return checkGitHubAction(fields);
   const kind = KINDS.find((candidate) => candidate === fields.kind);
   const target = line(fields.target);
   const summary = line(fields.summary);
@@ -144,6 +182,34 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
       .catch((error: unknown) => console.error("Foreman could not record what came of an Assistant action", error));
   }
 
+  /** Records what the gateway said of an approved GitHub write: the link, why not, or that no answer came. */
+  function recordGitHubOutcome(item: AssistantActionItem, outcome: AssistantActionOutcome): Promise<void> {
+    return host.serially(() =>
+      change(item.taskId, item.id, {
+        status: outcome.performed ? "Done" : outcome.unknown === true ? "Unknown" : "Failed",
+        detail: outcome.detail,
+        ...(outcome.performed && typeof outcome.url === "string" && isGitHubLink(outcome.url) && { url: outcome.url }),
+      }),
+    );
+  }
+
+  /**
+   * Hands an approved GitHub write to the Assistant gateway (ADR-0015), under
+   * the Inbox item's id so the gateway makes it once, and records the link or
+   * why not on the Task. It is handed over only after the checkpoint holding
+   * it as Writing is saved (the next turn of the Foreman's queue), so a
+   * restart can never hand it over twice. A late answer updates the outcome.
+   */
+  function writeToGitHub(item: AssistantActionItem, write: AssistantGitHubWrite): void {
+    const fail = (what: string) => (error: unknown) => console.error(`Foreman could not record ${what} of an approved GitHub write`, error);
+    void host
+      .serially(async () => {})
+      .then(() => host.assistant.writeGitHub({ writeId: item.id, write }, (late) => void recordGitHubOutcome(item, late).catch(fail("the late answer"))))
+      .catch((error: unknown): AssistantActionOutcome => ({ performed: false, detail: `Couldn't reach the Assistant gateway: ${errorText(error)}` }))
+      .then((outcome) => recordGitHubOutcome(item, outcome))
+      .catch(fail("what came"));
+  }
+
   async function resolveAction(item: AssistantActionItem, command: ResolveInboxItem, comment: string): Promise<CommandResult> {
     const approved = command.decision === "approve";
     await host.closeInboxItem(item, {
@@ -151,8 +217,11 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
       from: command.from,
       ...(!approved && comment !== "" && { comment }),
     });
-    await change(item.taskId, item.id, { status: approved ? "Approved" : "Rejected" });
-    tellAssistant(item, approved);
+    // A GitHub action is the gateway's to write, on approval only; rejecting it asks nothing of anyone.
+    const github = approved ? item.action.github : undefined;
+    await change(item.taskId, item.id, { status: github !== undefined ? "Writing" : approved ? "Approved" : "Rejected" });
+    if (github !== undefined) writeToGitHub(item, github);
+    else if (item.action.github === undefined) tellAssistant(item, approved);
     return { ok: true };
   }
 
@@ -182,6 +251,18 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
     },
     restore(state: readonly (readonly [string, readonly string[]])[]): void {
       for (const [taskId, keys] of state) proposed.set(taskId, new Set(keys));
+    },
+    /**
+     * After a restart: a GitHub write that was Writing was handed to the
+     * gateway and no answer was saved, so it may have been posted. It is never
+     * handed over again; the owner is told to check GitHub.
+     */
+    async interruptedWrites(tasks: readonly AssistantTaskView[]): Promise<void> {
+      for (const task of tasks) {
+        for (const approval of task.approvals ?? []) {
+          if (approval.status === "Writing") await change(task.id, approval.itemId, { status: "Unknown", detail: RESTARTED_WHILE_WRITING });
+        }
+      }
     },
     /** Opens an Inbox item for what a Task proposed, once the report checks out. */
     async propose(task: AssistantTaskView, report: AssistantActionProposal | AssistantOrderSuggestionReport): Promise<void> {

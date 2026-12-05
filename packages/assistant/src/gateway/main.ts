@@ -3,9 +3,11 @@
  * it with `fork`, apart from both itself and the Assistant, and hands it the
  * Assistant's tokens as one JSON line on stdin (gateway-protocol.ts), never
  * in its env or on its command line. It answers over IPC with the loopback
- * port it listens on, and stops when the factory goes away.
+ * port it listens on, and stops when the factory goes away. Over the same
+ * IPC channel, which only the factory holds, the factory hands it each
+ * GitHub write the owner approved (ADR-0015).
  */
-import type { FromGateway, GatewayConfig } from "../gateway-protocol.ts";
+import type { FromGateway, GatewayConfig, GitHubWrite } from "../gateway-protocol.ts";
 import { startGateway } from "./gateway.ts";
 
 if (!process.send) {
@@ -34,13 +36,18 @@ function readConfig(): Promise<GatewayConfig> {
 const text = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 function parseConfig(value: unknown): GatewayConfig {
-  const { key, google, claude, anthropicApiBase, ollamaBase } = (value ?? {}) as Record<string, unknown>;
+  const { key, google, github, claude, anthropicApiBase, ollamaBase } = (value ?? {}) as Record<string, unknown>;
   if (!text(key)) throw new Error("no key");
   const config: { -readonly [K in keyof GatewayConfig]: GatewayConfig[K] } = { key };
   if (google !== undefined) {
     const { clientId, clientSecret, refreshToken, apiBase } = google as Record<string, unknown>;
     if (!text(clientId) || !text(clientSecret) || !text(refreshToken)) throw new Error("bad google");
     config.google = { clientId, clientSecret, refreshToken, ...(text(apiBase) && { apiBase }) };
+  }
+  if (github !== undefined) {
+    const { token, notificationsToken, apiBase } = github as Record<string, unknown>;
+    if (!text(token)) throw new Error("bad github");
+    config.github = { token, ...(text(notificationsToken) && { notificationsToken }), ...(text(apiBase) && { apiBase }) };
   }
   if (claude !== undefined) {
     const { kind, value: credential } = claude as Record<string, unknown>;
@@ -56,6 +63,16 @@ function parseConfig(value: unknown): GatewayConfig {
 process.on("disconnect", () => process.exit(0));
 try {
   const gateway = await startGateway(await readConfig(), { log: (line) => console.error(line) });
+  // The factory–gateway channel (ADR-0015): only the factory holds this IPC channel, and its one request is an approved GitHub write.
+  process.on("message", (message: unknown) => {
+    const { type, requestId, writeId, write } = (typeof message === "object" && message !== null ? message : {}) as Record<string, unknown>;
+    if (type !== "GitHubWrite" || typeof requestId !== "string" || typeof writeId !== "string") return;
+    // The gateway checks the write itself, field by field, before anything reaches GitHub.
+    void gateway
+      .writeGitHub(writeId, write as GitHubWrite)
+      .catch(() => ({ ok: false as const, refusal: "upstream-failed" as const, reason: "The Assistant gateway couldn't make the write." }))
+      .then((result) => send({ type: "GitHubWriteDone", requestId, result }));
+  });
   send({ type: "GatewayReady", port: gateway.port });
 } catch (error) {
   send({ type: "GatewayFailed", reason: error instanceof Error ? error.message : "The Assistant gateway couldn't start." });

@@ -16,10 +16,12 @@ import {
   type AssistantModelId,
   type AssistantSettingVariable,
   type AssistantConnectorState,
+  type AssistantGitHubState,
   type AssistantModelConnectionDetails,
   type AssistantRuntime,
   type ConnectionName,
   type ConnectionReport,
+  type GitHubAssistantConnectionDetails,
   type GoogleAssistantConnectionDetails,
   type ConnectionSecretName,
   type ConnectionSecrets,
@@ -59,6 +61,8 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
     { env: "ASSISTANT_GOOGLE_REFRESH_TOKEN", secret: "google-assistant-refresh" },
     { env: "ASSISTANT_CONNECTORS" },
   ],
+  // The Assistant's own fine-grained token, which only its Assistant gateway gets. ASSISTANT_CONNECTORS=demo gives it made-up issues instead.
+  "github-assistant": [{ env: "ASSISTANT_GITHUB_TOKEN", secret: "github-assistant-token" }, { env: "ASSISTANT_CONNECTORS" }],
   "assistant-model": [
     { env: "ASSISTANT_RUNTIME", secret: "assistant-runtime" },
     { env: "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", secret: "assistant-claude-token" },
@@ -112,6 +116,7 @@ const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
   telegram: ["TELEGRAM_BOT_TOKEN"],
   "google-assistant": ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
+  "github-assistant": ["ASSISTANT_GITHUB_TOKEN"],
   "assistant-model": [],
 };
 
@@ -131,7 +136,32 @@ export type ResolvedConnections = Readonly<Record<ConnectionName, ResolvedConnec
   readonly assistantSettings: ResolvedAssistantSettings;
   /** Slack's owner, on its own: the env file's, else the Keychain's. */
   readonly slackOwner: ResolvedSlackOwner;
+  /** GitHub for the Assistant's notifications token, on its own: the env file's, else the Keychain's. A secret. */
+  readonly githubNotifications: ResolvedGitHubNotifications;
 };
+
+/** The env-file variable of the optional notifications token, and its connection secret. */
+export const GITHUB_NOTIFICATIONS_VARIABLE = "ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN";
+export const GITHUB_NOTIFICATIONS_SECRET: ConnectionSecretName = "github-assistant-notifications-token";
+
+/** Where the notifications token comes from, and the token: it goes to the Assistant gateway alone. */
+export type ResolvedGitHubNotifications = { readonly source: "env" | "keychain"; readonly value: string } | { readonly source: "none" };
+
+/**
+ * The notifications token, field by field rather than with the rest of
+ * GitHub for the Assistant (it is optional): the env file's, else the
+ * card's (the Keychain), or none. One that can't be read counts as none.
+ */
+export async function resolveGitHubNotifications(env: Env, secrets: ConnectionSecrets): Promise<ResolvedGitHubNotifications> {
+  const fromEnv = env[GITHUB_NOTIFICATIONS_VARIABLE]?.trim();
+  if (fromEnv) return { source: "env", value: fromEnv };
+  try {
+    const stored = await secrets.read(GITHUB_NOTIFICATIONS_SECRET);
+    return stored === undefined ? { source: "none" } : { source: "keychain", value: stored };
+  } catch {
+    return { source: "none" };
+  }
+}
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -168,6 +198,7 @@ export async function resolveConnections(env: Env, secrets: ConnectionSecrets): 
     fakeSlack: env.FACTORY_FAKE_SLACK === "1",
     assistantSettings: await resolveAssistantSettings(env, secrets, connections["assistant-model"].source === "env"),
     slackOwner: await resolveSlackOwner(env, secrets),
+    githubNotifications: await resolveGitHubNotifications(env, secrets),
   };
 }
 
@@ -268,6 +299,7 @@ export function effectiveEnv(env: Env, resolved: ResolvedConnections): Record<st
   }
   // Only a usable owner reaches the Slack Surface; without one it refuses everyone.
   effective[SLACK_OWNER_VARIABLE] = "value" in resolved.slackOwner ? resolved.slackOwner.value : undefined;
+  if (resolved.githubNotifications.source === "keychain") effective[GITHUB_NOTIFICATIONS_VARIABLE] = resolved.githubNotifications.value;
   return effective;
 }
 
@@ -401,6 +433,43 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
         ? "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again."
         : undefined;
   return { name, ...common(name, connection, details, problem) };
+}
+
+/** What the card says when GitHub refused the Assistant's token, or its notifications token, while it ran. */
+export const GITHUB_REFUSED_PROBLEM = "GitHub refused the token; check or replace it.";
+export const GITHUB_NOTIFICATIONS_REFUSED_PROBLEM = "GitHub refused the notifications token; check or replace it.";
+
+/**
+ * GitHub for the Assistant's state: the env file's token (which wins), or the
+ * Keychain's with what the card's check found (`details`), or the demo's
+ * made-up issues; and, while it has a token, whether it has a notifications
+ * token too, and from where. Never a token. It follows what the running
+ * Assistant says (`assistant`): if GitHub refused either token, it needs
+ * attention, saying which.
+ */
+export function githubState(
+  connection: ResolvedConnection,
+  details: GitHubAssistantConnectionDetails = {},
+  notifications: ResolvedGitHubNotifications = { source: "none" },
+  assistant?: AssistantGitHubState,
+): ConnectionReport {
+  const name = "github-assistant" as const;
+  if (connection.values.ASSISTANT_CONNECTORS === "demo") {
+    return { name, state: "from-env", details: { demo: true }, envVariables: setVariables(connection) };
+  }
+  const held = connection.values.ASSISTANT_GITHUB_TOKEN !== undefined;
+  const withNotifications: GitHubAssistantConnectionDetails = {
+    ...(connection.source === "env" ? {} : details),
+    ...(held && { notifications: notifications.source !== "none", ...(notifications.source === "env" && { notificationsFromEnv: true }) }),
+  };
+  const problem = !held
+    ? undefined
+    : assistant?.github === "refused"
+      ? GITHUB_REFUSED_PROBLEM
+      : assistant?.notifications === "refused" && notifications.source !== "none"
+        ? GITHUB_NOTIFICATIONS_REFUSED_PROBLEM
+        : undefined;
+  return { name, ...common(name, connection, withNotifications, problem) };
 }
 
 const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {

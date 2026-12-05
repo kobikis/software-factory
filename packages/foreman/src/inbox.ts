@@ -4,6 +4,7 @@ import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts"
 import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
+  AssistantGitHubWrite,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   BrainProposal,
@@ -575,6 +576,39 @@ export function unknownSenderText(item: Pick<UnknownSenderItem, "channel" | "sen
     { code: item.senderId },
     `) tried to ask the Assistant or change the factory from ${SENDER_CHANNEL_TITLES[item.channel]}. Only you can. They got a neutral reply, nothing ran, and nothing about you was shown. You hear about each sender at most once a day.`,
   ];
+}
+
+/**
+ * A GitHub action's words (ADR-0015), as every Surface shows it above its
+ * buttons: the lead, each field as it would be posted, and the text, whole
+ * and as it is, when there is one (a Surface shows it unformatted). A new
+ * issue with no text says so as a field.
+ */
+export interface GitHubActionText {
+  readonly lead: string;
+  readonly fields: readonly { readonly label: string; readonly value: string }[];
+  /** The comment's or issue's text, exactly as it would be posted; missing when there is none. */
+  readonly text?: string;
+}
+
+export function githubActionText(write: AssistantGitHubWrite): GitHubActionText {
+  const promise = "Nothing is posted unless you approve; then the factory posts exactly this, once.";
+  const fields =
+    write.op === "comment"
+      ? [
+          { label: "Repo", value: write.repo },
+          { label: "Issue or PR", value: `#${write.number}` },
+        ]
+      : [
+          { label: "Repo", value: write.repo },
+          { label: "Title", value: write.title },
+          ...(write.body === "" ? [{ label: "Text", value: "None" }] : []),
+        ];
+  return {
+    lead: write.op === "comment" ? `The Assistant would comment on a GitHub issue or pull request. ${promise}` : `The Assistant would open a GitHub issue. ${promise}`,
+    fields,
+    ...(write.body !== "" && { text: write.body }),
+  };
 }
 
 /** Where a Delivered branch is, leading up to the command that merges it. */

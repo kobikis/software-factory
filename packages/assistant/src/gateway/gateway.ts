@@ -6,6 +6,10 @@
  * key; the gateway swaps it for the real credential, and forwards only:
  * - GETs that read Gmail, Calendar and Drive, with an access token it
  *   refreshes itself (and checks carries only the read-only scopes);
+ * - GETs on its GitHub allow-list (github-allow-list.ts), with the
+ *   Assistant's GitHub token, to api.github.com only; and `GET /notifications`
+ *   with its notifications token alone, used only while GitHub says that
+ *   token is a classic one with nothing but the `notifications` scope;
  * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL;
  * - on a local model, Ollama's chat, model details and model list, on this
  *   machine's loopback only, and never for one of Ollama's cloud models
@@ -13,8 +17,12 @@
  * Everything else is refused: writes, other Google APIs, other hosts and
  * paths, and callers without the key. It never follows a redirect, so a
  * credential can't be carried to another host.
+ *
+ * Its one write is not on that HTTP route at all (ADR-0015): a GitHub comment
+ * or new issue the owner approved, handed to it by the factory over IPC
+ * (`writeGitHub`, served by main.ts), and made once.
  */
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Socket } from "node:net";
@@ -22,14 +30,24 @@ import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import {
   GATEWAY_ANTHROPIC_PATH,
+  GATEWAY_GITHUB_PATH,
   GATEWAY_GOOGLE_PATH,
   GATEWAY_OLLAMA_PATH,
   GATEWAY_REFUSAL_HEADER,
+  checkGitHubWrite,
+  githubOAuthScopes,
+  githubRequestHeaders,
+  isGitHubLink,
   type GatewayConfig,
   type GatewayRefusal,
+  type GitHubWrite,
+  type GitHubWriteRefusal,
+  type GitHubWriteResult,
+  GITHUB_NOT_CONNECTED,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
+import { githubNotificationsPath, githubReadAllowed } from "./github-allow-list.ts";
 
 /** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
 interface Upstreams {
@@ -37,6 +55,8 @@ interface Upstreams {
   /** The base for a Google read path (`/gmail/v1/…`, `/calendar/v3/…`, `/drive/v3/…`). */
   readonly googleApi: (path: string) => string;
   readonly anthropic: string;
+  /** GitHub's REST API: api.github.com, or the test-only fake on loopback. */
+  readonly github: string;
   /** Ollama on this machine's loopback, when the Assistant runs on a local model. */
   readonly ollama?: string;
 }
@@ -45,6 +65,9 @@ const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
 const GMAIL = "https://gmail.googleapis.com";
 const GOOGLE_APIS = "https://www.googleapis.com";
 const ANTHROPIC = "https://api.anthropic.com";
+const GITHUB = "https://api.github.com";
+/** Who the gateway says it is to GitHub. */
+const GITHUB_USER_AGENT = "software-factory-assistant";
 
 /** Google read APIs the gateway forwards, by path prefix: the owner's own mailbox, primary calendar and Drive files. */
 const GOOGLE_READS = ["/gmail/v1/users/me/", "/calendar/v3/calendars/primary/", "/drive/v3/files/"];
@@ -98,17 +121,19 @@ function loopbackBase(base: string, what: string): string {
 function upstreams(config: GatewayConfig): Upstreams {
   const googleBase = config.google?.apiBase === undefined ? undefined : loopbackBase(config.google.apiBase, "Google requests");
   const anthropicBase = config.anthropicApiBase === undefined ? undefined : loopbackBase(config.anthropicApiBase, "Anthropic requests");
+  const githubBase = config.github?.apiBase === undefined ? undefined : loopbackBase(config.github.apiBase, "GitHub requests");
   return {
     googleToken: googleBase === undefined ? GOOGLE_TOKEN : `${googleBase}/token`,
     googleApi: (path) => (googleBase !== undefined ? `${googleBase}${path}` : `${path.startsWith("/gmail/") ? GMAIL : GOOGLE_APIS}${path}`),
     anthropic: anthropicBase ?? ANTHROPIC,
+    github: githubBase ?? GITHUB,
     // On loopback only, always: there is no "real host" for a local model.
     ...(config.ollamaBase !== undefined && { ollama: ollamaBase(config.ollamaBase) }),
   };
 }
 
 export interface GatewayOptions {
-  /** One line per refusal: method, path (never the query) and why. Never a credential. */
+  /** One line per refusal (method, path and why) and per GitHub read forwarded (method and path): never a query, a body or a credential. */
   readonly log?: (line: string) => void;
   readonly now?: () => number;
 }
@@ -116,6 +141,13 @@ export interface GatewayOptions {
 export interface RunningGateway {
   /** The loopback port it listens on. */
   readonly port: number;
+  /**
+   * Makes one write the owner approved (ADR-0015), with the Assistant's
+   * GitHub token: the factory's word, reaching the gateway over IPC from
+   * the factory (main.ts), never from the Assistant. Each `writeId` is made
+   * once; a repeat, or different content under the same id, is refused.
+   */
+  writeGitHub(writeId: string, write: GitHubWrite): Promise<GitHubWriteResult>;
   close(): Promise<void>;
 }
 
@@ -179,6 +211,58 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       google.forget();
       response = await read(await google.accessToken());
     }
+    return response;
+  }
+
+  async function forwardGitHub(request: IncomingMessage, path: string, query: string): Promise<Response> {
+    if (request.method !== "GET") {
+      throw new Refusal(405, "refused-write", "The Assistant gateway only reads GitHub: it forwards GETs on its allow-list and nothing else.");
+    }
+    if (githubNotificationsPath(path)) return forwardGitHubNotifications(path, query);
+    if (!githubReadAllowed(path)) throw new Refusal(403, "refused-api", "The Assistant gateway forwards only the GitHub reads on its allow-list.");
+    const github = config.github;
+    if (github === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no GitHub token for the Assistant.");
+    const response = await githubFetch(`${path}${query}`, github.token);
+    if (response.status === 401) {
+      await response.body?.cancel();
+      throw new Refusal(401, "github-refused", "GitHub refused the Assistant's token: it was revoked, has expired or was deleted.");
+    }
+    log(`The Assistant gateway forwarded GET ${GATEWAY_GITHUB_PATH}${path}`);
+    return response;
+  }
+
+  function githubFetch(pathAndQuery: string, token: string): Promise<Response> {
+    return upstreamFetch(`${targets.github}${pathAndQuery}`, {
+      method: "GET",
+      headers: githubRequestHeaders(token, GITHUB_USER_AGENT),
+    });
+  }
+
+  /**
+   * The owner's notifications, with the notifications token, never the main
+   * one. GitHub names a classic token's scopes on every answer: anything but
+   * `notifications` alone (a broader classic token, or a fine-grained one,
+   * which names none) and the answer is dropped, so a token pasted into the
+   * env file is held to what the card would have checked.
+   */
+  async function forwardGitHubNotifications(path: string, query: string): Promise<Response> {
+    const token = config.github?.notificationsToken;
+    if (token === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no GitHub notifications token for the Assistant.");
+    const response = await githubFetch(`${path}${query}`, token);
+    if (response.status === 401) {
+      await response.body?.cancel();
+      throw new Refusal(401, "github-notifications-refused", "GitHub refused the Assistant's notifications token: it was revoked, has expired or was deleted.");
+    }
+    const scopes = githubOAuthScopes(response.headers.get("x-oauth-scopes"));
+    if (scopes.length !== 1 || scopes[0] !== "notifications") {
+      await response.body?.cancel();
+      throw new Refusal(
+        403,
+        "github-scope",
+        "The Assistant's notifications token isn't a classic token with only the notifications scope, so the Assistant gateway won't use it.",
+      );
+    }
+    log(`The Assistant gateway forwarded GET ${GATEWAY_GITHUB_PATH}${path}`);
     return response;
   }
 
@@ -276,9 +360,10 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     if (!carriesKey(request.headers, config.key)) throw new Refusal(401, "unauthorized", "The Assistant gateway answers only the Assistant.");
     let upstream: Response;
     if (path.startsWith(`${GATEWAY_GOOGLE_PATH}/`)) upstream = await forwardGoogle(request, path.slice(GATEWAY_GOOGLE_PATH.length), query);
+    else if (path.startsWith(`${GATEWAY_GITHUB_PATH}/`)) upstream = await forwardGitHub(request, path.slice(GATEWAY_GITHUB_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
-    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google reads, the Anthropic API and the local model.");
+    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API and the local model.");
     const headers: Record<string, string> = {};
     upstream.headers.forEach((value, name) => {
       if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
@@ -318,14 +403,87 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => resolve());
   });
+  /** Each approved write's id, with a digest of its content: made (or tried) once, never again. */
+  const written = new Map<string, string>();
+
+  async function writeGitHub(writeId: string, value: GitHubWrite): Promise<GitHubWriteResult> {
+    const refuse = (refusal: GitHubWriteRefusal, reason: string): GitHubWriteResult => {
+      log(`The Assistant gateway refused an approved GitHub write: ${refusal}`);
+      return { ok: false, refusal, reason };
+    };
+    const write = checkGitHubWrite(value);
+    if (write === undefined || typeof writeId !== "string" || writeId === "" || writeId.length > 200) {
+      return refuse("invalid", "The Assistant gateway makes only a comment on an issue or pull request, or a new issue, each checked field by field.");
+    }
+    // Checked before the id is spent: a write refused here was never tried, so asking again is no repeat.
+    const github = config.github;
+    if (github === undefined) return refuse("not-held", GITHUB_NOT_CONNECTED);
+    const digest = createHash("sha256").update(JSON.stringify(write)).digest("hex");
+    const before = written.get(writeId);
+    if (before !== undefined) {
+      return before === digest
+        ? refuse("repeat", "The Assistant gateway already made this write once, so it didn't post it again.")
+        : refuse("altered", "The Assistant gateway refused a write that differs from the one approved under the same id.");
+    }
+    written.set(writeId, digest);
+    const repo = write.repo.split("/").map(encodeURIComponent).join("/");
+    const path = write.op === "comment" ? `/repos/${repo}/issues/${write.number}/comments` : `/repos/${repo}/issues`;
+    const where = write.op === "comment" ? `${write.repo}#${write.number}` : write.repo;
+    let response: Response;
+    try {
+      response = await upstreamFetch(`${targets.github}${path}`, {
+        method: "POST",
+        headers: githubRequestHeaders(github.token, GITHUB_USER_AGENT, true),
+        body: Buffer.from(JSON.stringify(write.op === "comment" ? { body: write.body } : { title: write.title, body: write.body })),
+      });
+    } catch {
+      return refuse("upstream-failed", "The Assistant gateway couldn't reach GitHub, so nothing was posted.");
+    }
+    let answer: unknown;
+    try {
+      answer = await response.json();
+    } catch {
+      answer = undefined;
+    }
+    if (response.status === 201) {
+      log(`The Assistant gateway made an approved GitHub write: POST ${GATEWAY_GITHUB_PATH}${path} (201)`);
+      return { ok: true, url: githubLink(answer, write) };
+    }
+    if (response.status === 401) return refuse("github-refused", "GitHub refused the Assistant's token: it was revoked, has expired or was deleted. Nothing was posted.");
+    if ((response.status === 403 || response.status === 429) && response.headers.get("x-ratelimit-remaining") === "0") {
+      return refuse("github-refused", "GitHub is limiting the Assistant's requests right now. Nothing was posted.");
+    }
+    if (response.status === 403) {
+      return refuse(
+        "no-permission",
+        `The Assistant's GitHub token can't write to ${write.repo}. Give it Issues and Pull requests write on that repo (on GitHub's token page) and ask again.`,
+      );
+    }
+    if (response.status === 404) return refuse("not-found", `GitHub found no ${where}, or the Assistant's token can't see that repo. Nothing was posted.`);
+    return refuse("github-refused", `GitHub refused the write (${response.status}). Nothing was posted.`);
+  }
+
   return {
     port: (server.address() as AddressInfo).port,
+    writeGitHub,
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
         server.close(() => resolve());
       }),
   };
+}
+
+/**
+ * The link to what an approved write made: GitHub's own `html_url` when it is
+ * on github.com, else the issue's page worked out from the write, so the
+ * owner is never sent anywhere else.
+ */
+function githubLink(answer: unknown, write: GitHubWrite): string {
+  const { html_url: link, number } = (typeof answer === "object" && answer !== null ? answer : {}) as { html_url?: unknown; number?: unknown };
+  if (isGitHubLink(link)) return link;
+  const issue = write.op === "comment" ? write.number : Number.isSafeInteger(number) && (number as number) > 0 ? (number as number) : undefined;
+  return `https://github.com/${write.repo}/issues${issue === undefined ? "" : `/${issue}`}`;
 }
 
 /** A fetch that never follows a redirect, so no credential is carried to another host; a network failure is a refusal. */

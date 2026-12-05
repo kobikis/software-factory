@@ -1,5 +1,7 @@
 import type { TaskCost } from "../protocol.ts";
 import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
+import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
+import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 
 /** What each canned Task costs. */
@@ -16,16 +18,56 @@ const SUGGEST = /^\s*suggest an order:\s*/i;
 /** "send <who>: <text>" makes the canned Assistant propose sending it. */
 const SEND = /^\s*send\s+([^:]+):\s*([\s\S]*)$/i;
 const REPO = /\s*\brepo:(\S+)/i;
+/** "comment on <owner/name>#<number>: <text>" makes the canned Assistant propose that GitHub comment. */
+const GITHUB_COMMENT = /^\s*comment on\s+([^\s#]+)#(\d+)\s*:\s*([\s\S]+)$/i;
+/** "open issue on <owner/name>: <title> | <text>" makes the canned Assistant propose that GitHub issue. */
+const GITHUB_ISSUE = /^\s*open issue on\s+(\S+)\s*:\s*([^|]+?)\s*(?:\|\s*([\s\S]*))?$/i;
 
-/** "look up mail: <words>", "look up calendar" or "look up drive: <words>" makes the canned Assistant read its connectors. */
-const LOOK_UP = /^\s*look up (mail|calendar|drive)\s*(?::\s*([\s\S]*))?$/i;
+/** "look up mail: <words>", "look up calendar", "look up drive: <words>" or "look up github: <search>" makes the canned Assistant read its connectors. */
+const LOOK_UP = /^\s*look up (mail|calendar|drive|github)\s*(?::\s*([\s\S]*))?$/i;
+/**
+ * "look up github issue: owner/name#14", "look up github file: owner/name:path@ref" (path and ref optional)
+ * or "look up github ci: owner/name#14" (or `owner/name@branch`, or the default branch) makes it read GitHub.
+ */
+const GITHUB_READ = /^\s*look up github (issue|file|ci)\s*:\s*([\s\S]*)$/i;
+
+/** A check or workflow run tally in one line: how it went, and each failed one with its link. */
+function tallyText(label: string, tally: GitHubCiTally | GitHubUnreadable): string {
+  if ("unreadable" in tally) return `${label}: can't read them (${tally.unreadable})`;
+  if (tally.result === "failure") return `${label}: failure (${tally.failed} of ${tally.total} failed): ${tally.failures.map((run) => `${run.name} ${run.link}`).join(", ")}`;
+  if (tally.result === "pending") return `${label}: pending (${tally.pending} of ${tally.total} still running)`;
+  if (tally.result === "success") return `${label}: success (${tally.passed} of ${tally.total} passed)`;
+  return `${label}: none`;
+}
+
+function itemText(item: GitHubItem): string {
+  const state = item.merged === true ? "merged" : item.state;
+  const latest = item.comments.at(-1);
+  return [
+    `${item.kind === "pr" ? "PR" : "Issue"} ${item.repo}#${item.number} ${item.title} (${state}, by ${item.author}) ${item.link}`,
+    item.body,
+    item.commentCount === 0 || latest === undefined ? "Comments: none." : `Comments: ${item.commentCount}. Latest: ${latest.author}: ${latest.body}`,
+    ...(item.reviews === undefined ? [] : [item.reviews.length === 0 ? "Reviews: none." : `Reviews: ${item.reviews.map((review) => `${review.author} ${review.state}`).join(", ")}.`]),
+    ...(item.checks === undefined ? [] : [tallyText("Checks", item.checks)]),
+  ].join("\n");
+}
+
+function fileText(found: GitHubFile | GitHubFolder): string {
+  const where = `${found.repo}:${found.path}${found.ref === undefined ? "" : `@${found.ref}`}`;
+  if (found.kind === "file") return `${where}\n${found.text}`;
+  return [where, ...found.entries.map((entry) => `• ${entry.type} ${entry.name}`)].join("\n");
+}
+
+/** "look up github notifications" makes the canned Assistant list them. */
+const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
 
 /**
  * A stand-in for the model, for running the factory without credentials and
  * for tests: it researches nothing, and says so. On cue it reads the owner's
  * mail, calendar or Drive through its connectors (as the real one would, so
  * the connectors can be tried end to end without a model), proposes an
- * action or suggests an Order, so the approvals can be tried too.
+ * action (a GitHub comment or issue among them) or suggests an Order, so the
+ * approvals can be tried too.
  */
 export class CannedResearchRuntime implements AssistantRuntime {
   readonly #delayMs: number;
@@ -60,16 +102,78 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /** What GitHub's search says: matches, or why it can't look (not connected, refused, gateway down). */
+  async #searchGitHub(github: GitHubConnector | undefined, words: string): Promise<string> {
+    if (github === undefined) return "GitHub isn't connected, so I can't search issues and pull requests.";
+    try {
+      const hits = await github.search({ text: words, limit: 5 });
+      if (hits.length === 0) return `GitHub issues and PRs matching "${words}": none.`;
+      const lines = hits.map((hit) => `• ${hit.kind === "pr" ? "PR" : "Issue"} ${hit.repo}#${hit.number} ${hit.title} (${hit.state}, by ${hit.author}) ${hit.link}`);
+      return `GitHub issues and PRs matching "${words}":\n${lines.join("\n")}`;
+    } catch (error) {
+      if (error instanceof NotConnectedError) return error.message;
+      throw error;
+    }
+  }
+
+  /** What one of GitHub's reads says (an issue or PR, a file or folder, CI), or why it can't look. */
+  async #readGitHub(github: GitHubConnector | undefined, what: string, target: string): Promise<string> {
+    if (github === undefined) return "GitHub isn't connected, so I can't read it.";
+    try {
+      if (what === "issue") {
+        const [, repo = target, number = "0"] = /^(\S+)#(\d+)$/.exec(target) ?? [];
+        return itemText(await github.read({ repo, number: Number(number) }));
+      }
+      if (what === "file") {
+        const [, repo = target, path, ref] = /^([^:@\s]+)(?::([^@]*))?(?:@(\S+))?$/.exec(target) ?? [];
+        return fileText(await github.file({ repo, ...(path !== undefined && { path }), ...(ref !== undefined && { ref }) }));
+      }
+      const [, repo = target, pr, ref] = /^([^#@\s]+)(?:#(\d+)|@(\S+))?$/.exec(target) ?? [];
+      const report = await github.ci({ repo, ...(pr !== undefined && { pr: Number(pr) }), ...(ref !== undefined && { ref }) });
+      return [`CI for ${report.repo} ${report.target}: ${report.result}`, tallyText("Check runs", report.checkRuns), tallyText("Workflow runs", report.workflowRuns), tallyText("Commit statuses", report.statuses)].join("\n");
+    } catch (error) {
+      if (error instanceof NotConnectedError) return error.message;
+      throw error;
+    }
+  }
+
+  /** The unread notifications, or why it can't list them (not connected, refused, gateway down). */
+  async #listNotifications(notifications: GitHubNotificationsConnector | undefined): Promise<string> {
+    if (notifications === undefined) return "GitHub isn't connected, so I can't list your notifications.";
+    try {
+      const unread = await notifications.unread(10);
+      if (unread.length === 0) return "No unread GitHub notifications.";
+      return `Unread GitHub notifications (${unread.length}):\n${unread.map((notification) => `• ${notificationLine(notification)}`).join("\n")}`;
+    } catch (error) {
+      if (error instanceof NotConnectedError) return error.message;
+      throw error;
+    }
+  }
+
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
+    if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
+    const read = GITHUB_READ.exec(text);
+    if (read) return this.#readGitHub(lookups?.github, read[1]!.toLowerCase(), read[2]!.trim());
     const lookUp = LOOK_UP.exec(text);
+    if (lookUp?.[1]!.toLowerCase() === "github") return this.#searchGitHub(lookups?.github, (lookUp[2] ?? "").trim());
     if (lookUp) return this.#lookUp(lookups?.connectors ?? this.#connectors, lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
     if (SUGGEST.test(text)) {
       const rest = text.replace(SUGGEST, "");
       const targetRepo = REPO.exec(rest)?.[1];
       const suggestion = { request: rest.replace(REPO, "").trim(), ...(targetRepo && { targetRepo }), reason: "You asked the canned Assistant to suggest it." };
       return `Suggested an Order for your Inbox.\n<order-suggestion>${JSON.stringify(suggestion)}</order-suggestion>`;
+    }
+    const comment = GITHUB_COMMENT.exec(text);
+    if (comment) {
+      const github = { op: "comment", repo: comment[1]!, number: Number(comment[2]), body: comment[3]!.trim() };
+      return `Drafted a GitHub comment; it waits for your approval in the Inbox.\n<outbound-action>${JSON.stringify({ github })}</outbound-action>`;
+    }
+    const issue = GITHUB_ISSUE.exec(text);
+    if (issue) {
+      const github = { op: "open-issue", repo: issue[1]!, title: issue[2]!.trim(), body: (issue[3] ?? "").trim() };
+      return `Drafted a GitHub issue; it waits for your approval in the Inbox.\n<outbound-action>${JSON.stringify({ github })}</outbound-action>`;
     }
     const send = SEND.exec(text);
     if (send) {

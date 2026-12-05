@@ -1,11 +1,15 @@
 import {
   decisionLabels,
+  githubActionText,
+  isGitHubLink,
   isTelegramUsername,
   resolutionSummary,
   TELEGRAM_PAIRING_MINUTES,
   tokenCount,
   usd,
   type AssistantApprovalView,
+  SETTLED_APPROVAL_WORDS,
+  type SettledApprovalStatus,
   type AssistantActionItem,
   type AssistantNotice,
   type AssistantTaskView,
@@ -70,9 +74,11 @@ export function renderNotice(notice: AssistantNotice): string {
   return notice.kind === "Digest" ? `Assistant digest\n${notice.text}` : `Urgent, from the Assistant: ${notice.text}`;
 }
 
-export function renderApprovalSettled(approval: AssistantApprovalView): string {
+export function renderApprovalSettled(approval: AssistantApprovalView & { readonly status: SettledApprovalStatus }): string {
   const detail = approval.detail ? ` ${approval.detail}` : "";
-  return approval.status === "Done" ? `Assistant: Done: ${approval.summary}.${detail}` : `Assistant: Couldn't do it: ${approval.summary}.${detail}`;
+  // A GitHub write's link, on github.com only (the Foreman keeps no other).
+  const link = approval.status === "Done" && isGitHubLink(approval.url) ? ` ${approval.url}` : "";
+  return `Assistant: ${SETTLED_APPROVAL_WORDS[approval.status]}: ${approval.summary}.${detail}${link}`;
 }
 
 type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
@@ -81,6 +87,11 @@ type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
 export function renderProposal(item: ProposalItem): string {
   if (item.kind === "Schedule") {
     return [`Schedule this? ${scheduleWhen(item)}`, `Each run asks the Assistant: ${item.text}`, "It never runs before you approve."].join("\n");
+  }
+  if (item.kind === "AssistantAction" && item.action.github !== undefined) {
+    // Field by field, the text whole and as it would be posted: plain text, so none of it is read as formatting (ADR-0015).
+    const { lead, fields, text } = githubActionText(item.action.github);
+    return [item.title, lead, ...fields.map(({ label, value }) => `${label}: ${value}`), ...(text === undefined ? [] : ["Text:", text])].join("\n");
   }
   if (item.kind === "AssistantAction") {
     const { kind, target, body } = item.action;

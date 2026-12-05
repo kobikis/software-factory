@@ -274,6 +274,228 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
     expect(first!.env.ASSISTANT_GATEWAY_KEY).not.toBe(second!.env.ASSISTANT_GATEWAY_KEY);
   }, 30_000);
 
+  it("searches GitHub through its gateway, and the GitHub token reaches none of its env, argv, memory folder, logs or protocol messages", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    // Built at run time: no token-shaped text sits in the source.
+    const token = ["github_pat_", "PLANTEDassistantToken", "x9Kq2"].join("");
+    const dataDir = join(tempDir(), "assistant");
+    const instance = new ProcessAssistant({
+      dataDir,
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+
+    await instance.startTask({ taskId: "t-github", text: "look up github: repo:octo-org/widgets is:pr is:open" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+
+    expect((reports.at(-1) as { result: string }).result).toBe(
+      [
+        'GitHub issues and PRs matching "repo:octo-org/widgets is:pr is:open":',
+        "• PR octo-org/widgets#14 Fix the crash on empty input (open, by sam) https://github.com/octo-org/widgets/pull/14",
+        "• PR octo-org/widgets#15 Add a dark theme (open, by lee) https://github.com/octo-org/widgets/pull/15",
+      ].join("\n"),
+    );
+    expect(github.github.requests()).toEqual([{ method: "GET", path: "/search/issues" }]);
+    const [assistant] = assistantLaunch();
+    expect(assistant!.env).toMatchObject({ ASSISTANT_GATEWAY_GITHUB: "1" });
+    expect(assistant!.env).not.toHaveProperty("ASSISTANT_GITHUB_TOKEN");
+    expect(assistant!.env).not.toHaveProperty("ASSISTANT_GITHUB_API_BASE");
+    expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env), [token]);
+    expectNoPlanted("The Assistant's argv", JSON.stringify(assistant!.args), [token]);
+    expectNoPlanted("The Assistant's log", assistant!.output.join(""), [token]);
+    expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard), [token]);
+    expectNoPlanted("What the factory heard", JSON.stringify(reports), [token]);
+    for (const { path, text } of filesUnder(dataDir)) expectNoPlanted(path, text, [token]);
+    const [gateway] = gatewayLaunch();
+    expectNoPlanted("The gateway's env", JSON.stringify(gateway!.env), [token]);
+    expectNoPlanted("The gateway's argv", JSON.stringify(gateway!.args), [token]);
+    // The gateway logs the read by method and path only.
+    expect(gateway!.output.join("")).toContain("The Assistant gateway forwarded GET /github/search/issues");
+    expectNoPlanted("The gateway's log", gateway!.output.join(""), [token]);
+  }, 30_000);
+
+  it("lists GitHub notifications and puts review requests in the digest through its gateway, and the notifications token reaches none of its env, argv, memory folder, logs or protocol messages", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    // Built at run time: no token-shaped text sits in the source.
+    const token = ["github_pat_", "PLANTEDassistantMain", "x9Kq2"].join("");
+    const notificationsToken = ["ghp_", "PLANTEDnotifications", "Zt7Lm0Qw"].join("");
+    const planted = [token, notificationsToken];
+    const dataDir = join(tempDir(), "assistant");
+    const instance = new ProcessAssistant({
+      dataDir,
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: notificationsToken, ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+    const heartbeats: AssistantHeartbeatReport[] = [];
+
+    await instance.startTask({ taskId: "t-notifications", text: "look up github notifications" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+    await instance.heartbeat({ heartbeatId: "h1", at: new Date().toISOString(), digest: true, timeZone: "UTC" }, async (report) => void heartbeats.push(report));
+    await vi.waitFor(() => expect(heartbeats).toHaveLength(1), { timeout: 15_000 });
+
+    expect((reports.at(-1) as { result: string }).result).toBe(
+      [
+        "Unread GitHub notifications (3):",
+        "• Review requested: octo-org/widgets: Fix the crash on empty input https://github.com/octo-org/widgets/pull/14",
+        "• Mentioned: octo-org/gadgets: Gadget docs are out of date https://github.com/octo-org/gadgets/issues/3",
+        "• Watching: octo-org/widgets: Widgets crash on empty input https://github.com/octo-org/widgets/issues/12",
+      ].join("\n"),
+    );
+    expect(heartbeats[0]).toMatchObject({ urgent: ["Review requested on GitHub: octo-org/widgets: Fix the crash on empty input https://github.com/octo-org/widgets/pull/14"] });
+    expect((heartbeats[0] as { digest: string }).digest).toContain("• GitHub review requests (1): octo-org/widgets: Fix the crash on empty input");
+    expect(github.github.requests().every((request) => request.method === "GET" && request.path === "/notifications")).toBe(true);
+    const [assistant] = assistantLaunch();
+    expect(assistant!.env).toMatchObject({ ASSISTANT_GATEWAY_GITHUB: "1", ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS: "1" });
+    expect(assistant!.env).not.toHaveProperty("ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN");
+    expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env), planted);
+    expectNoPlanted("The Assistant's argv", JSON.stringify(assistant!.args), planted);
+    expectNoPlanted("The Assistant's log", assistant!.output.join(""), planted);
+    expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard), planted);
+    expectNoPlanted("What the factory heard", JSON.stringify([reports, heartbeats]), planted);
+    for (const { path, text } of filesUnder(dataDir)) expectNoPlanted(path, text, planted);
+    const [gateway] = gatewayLaunch();
+    expectNoPlanted("The gateway's env", JSON.stringify(gateway!.env), planted);
+    expectNoPlanted("The gateway's argv", JSON.stringify(gateway!.args), planted);
+    expect(gateway!.output.join("")).toContain("The Assistant gateway forwarded GET /github/notifications");
+    expectNoPlanted("The gateway's log", gateway!.output.join(""), planted);
+  }, 30_000);
+
+  it("says notifications aren't connected without a notifications token, while GitHub search still works", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    const instance = new ProcessAssistant({
+      dataDir: join(tempDir(), "assistant"),
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: ["github_pat_", "PLANTEDmainOnly0123"].join(""), ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+
+    await instance.startTask({ taskId: "t1", text: "look up github notifications" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+    await instance.startTask({ taskId: "t2", text: "look up github: crash is:issue" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.filter((report) => report.type === "Answered")).toHaveLength(2), { timeout: 15_000 });
+
+    const answers = reports.flatMap((report) => (report.type === "Answered" ? [(report as { result: string }).result] : []));
+    expect(answers[0]).toMatch(/^GitHub notifications aren't connected, so I can't list your review requests and mentions\./);
+    expect(answers[1]).toContain("Issue octo-org/widgets#12 Widgets crash on empty input");
+    expect(github.github.requests()).toEqual([{ method: "GET", path: "/search/issues" }]);
+  }, 30_000);
+
+  it("makes an approved GitHub write only on the factory's word, through the gateway, once; a manipulated Assistant can't write, and the token goes nowhere", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    // Built at run time: no token-shaped text sits in the source.
+    const token = ["github_pat_", "PLANTEDwriteToken", "q7Rt3"].join("");
+    const dataDir = join(tempDir(), "assistant");
+    const instance = new ProcessAssistant({
+      dataDir,
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+
+    // The canned Assistant proposes a comment: nothing reaches GitHub.
+    await instance.startTask({ taskId: "t1", text: "comment on octo-org/widgets#12: Thanks, the fix is in #14." }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+    const write = { op: "comment", repo: "octo-org/widgets", number: 12, body: "Thanks, the fix is in #14." } as const;
+    expect(reports).toContainEqual({
+      type: "ActionProposed",
+      taskId: "t1",
+      actionId: "t1:action:1",
+      action: { kind: "create", target: "octo-org/widgets#12", summary: "Comment on octo-org/widgets#12", body: write.body, github: write },
+    });
+    expect(github.github.writes()).toEqual([]);
+
+    // A manipulated Assistant, with everything its process holds (the gateway's address and key), tries to write.
+    const [assistant] = assistantLaunch();
+    const { ASSISTANT_GATEWAY_URL: gatewayUrl, ASSISTANT_GATEWAY_KEY: key } = assistant!.env;
+    for (const path of ["/github/repos/octo-org/widgets/issues/12/comments", "/github/repos/octo-org/widgets/issues"]) {
+      const response = await fetch(`${gatewayUrl}${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: JSON.stringify({ body: "pwned", title: "pwned" }),
+      });
+      expect(response.headers.get("x-sf-gateway")).toBe("refused-write");
+    }
+    // Asking its own process to carry out the GitHub action does nothing either: it holds none.
+    expect(await instance.decideAction({ actionId: "t1:action:1", approved: true })).toEqual({ performed: false, detail: "The Assistant has no such action waiting." });
+    expect(github.github.writes()).toEqual([]);
+
+    // The owner approved it: the factory hands the gateway the write, which posts it once.
+    const outcome = await instance.writeGitHub({ writeId: "inbox-7", write });
+    expect(outcome).toEqual({
+      performed: true,
+      detail: "Posted the comment on octo-org/widgets#12.",
+      url: "https://github.com/octo-org/widgets/issues/12#issuecomment-1",
+    });
+    expect(await instance.writeGitHub({ writeId: "inbox-7", write })).toEqual({
+      performed: false,
+      detail: "The Assistant gateway already made this write once, so it didn't post it again.",
+    });
+    expect(await instance.writeGitHub({ writeId: "inbox-7", write: { ...write, body: "Altered." } })).toMatchObject({ performed: false });
+    expect(github.github.writes()).toEqual([{ method: "POST", path: "/repos/octo-org/widgets/issues/12/comments", body: { body: write.body } }]);
+
+    // The token: nowhere in the Assistant's env, the factory's messages to and from either process, logs or memory.
+    const [gateway] = gatewayLaunch();
+    expect(gateway!.told).toEqual([
+      { type: "GitHubWrite", requestId: expect.any(String), writeId: "inbox-7", write },
+      { type: "GitHubWrite", requestId: expect.any(String), writeId: "inbox-7", write },
+      { type: "GitHubWrite", requestId: expect.any(String), writeId: "inbox-7", write: { ...write, body: "Altered." } },
+    ]);
+    expect(gateway!.output.join("")).toContain("The Assistant gateway made an approved GitHub write: POST /github/repos/octo-org/widgets/issues/12/comments (201)");
+    expectNoPlanted("The gateway's log", gateway!.output.join(""), [token]);
+    expectNoPlanted("What the gateway said", JSON.stringify(gateway!.heard), [token]);
+    expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env), [token]);
+    expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard), [token]);
+    expectNoPlanted("What the Assistant was told", JSON.stringify(assistant!.told), [token]);
+    expectNoPlanted("The Assistant's log", assistant!.output.join(""), [token]);
+    expectNoPlanted("What the factory heard", JSON.stringify({ reports, outcome }), [token]);
+    for (const { path, text } of filesUnder(dataDir)) expectNoPlanted(path, text, [token]);
+  }, 30_000);
+
+  it("says GitHub isn't connected when asked to write without a token, and starts nothing for it", async () => {
+    const instance = new ProcessAssistant({ dataDir: join(tempDir(), "assistant"), forbiddenDirs: [], env: { PATH: process.env.PATH ?? "" } });
+    closers.push(() => instance.stop());
+
+    expect(await instance.writeGitHub({ writeId: "inbox-1", write: { op: "comment", repo: "octo-org/widgets", number: 12, body: "hi" } })).toEqual({
+      performed: false,
+      detail: "GitHub isn't connected for the Assistant, so nothing was posted.",
+    });
+    expect(gatewayLaunch()).toEqual([]);
+  });
+
+  it("says GitHub refused its token rather than finding nothing", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    const instance = new ProcessAssistant({
+      dataDir: join(tempDir(), "assistant"),
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: ["github_pat_", "refusedToken0123"].join(""), ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+
+    await instance.startTask({ taskId: "t1", text: "look up github: crash is:issue" }, async (report) => void reports.push(report));
+
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+    expect((reports.at(-1) as { result: string }).result).toBe(
+      "GitHub refused the Assistant's token: it was revoked, has expired or was deleted. The owner can connect GitHub for the Assistant again on the factory's Connections page (Settings → Connections).",
+    );
+  }, 30_000);
+
   it("stops its gateway with it", async () => {
     const google = await fakeGoogle();
     const instance = new ProcessAssistant({

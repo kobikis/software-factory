@@ -3,7 +3,8 @@ import { createForeman, type ConnectionView, type ForemanEvent } from "@software
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
 import { FAKE_ASSISTANT_CLIENT, FakeGoogle, type FakeAssistantConsent } from "./fake-google";
-import { assistantLaunchEnv, createGoogleAssistantConnection, GOOGLE_ASSISTANT_SCOPES, grantedScopes, type GoogleAssistantProvider } from "./google-assistant";
+import { assistantLaunchEnv } from "./assistant-launch-env";
+import { createGoogleAssistantConnection, GOOGLE_ASSISTANT_SCOPES, grantedScopes, type GoogleAssistantProvider } from "./google-assistant";
 
 const ORIGIN = "http://127.0.0.1:3555";
 const READ_SCOPES = [

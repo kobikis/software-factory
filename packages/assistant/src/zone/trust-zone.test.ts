@@ -32,7 +32,7 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
   it("is a process of its own: it imports nothing of the factory or of the Assistant, only Node and the files they share", () => {
     const outside = gatewayImports()
       .map(({ specifier }) => specifier)
-      .filter((specifier) => !specifier.startsWith("node:") && !["./gateway.ts", "../gateway-protocol.ts", "../google-scopes.ts", "../local-model.ts"].includes(specifier));
+      .filter((specifier) => !specifier.startsWith("node:") && !["./gateway.ts", "./github-allow-list.ts", "../gateway-protocol.ts", "../google-scopes.ts", "../local-model.ts"].includes(specifier));
     expect(outside).toEqual([]);
     expect(gatewayImports().map(({ specifier }) => specifier)).toEqual(expect.arrayContaining(["node:http", "./gateway.ts", "../gateway-protocol.ts"]));
   });
@@ -71,13 +71,14 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     expect(main.match(/\brequest\(/g)).toHaveLength(1);
   });
 
-  it("reaches the network itself only through the Google connectors' read-only fetch and the local model's fetch to its gateway", () => {
+  it("reaches the network itself only through the Google and GitHub connectors' read-only fetches and the local model's fetch to its gateway", () => {
     const files = readdirSync(ZONE).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
     const usesFetch = files.filter((name) => /globalThis\.fetch|(?<![\w.#])fetch\s*\(/.test(readFileSync(join(ZONE, name), "utf8")));
     expect(usesFetch).toEqual(["main.ts"]);
     expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("fetch: readOnlyFetch(globalThis.fetch as FetchFn, endpoints)");
+    expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("fetch: githubReadOnlyFetch(globalThis.fetch as GitHubFetchFn, gateway.url)");
     expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url)");
-    expect(readFileSync(join(ZONE, "main.ts"), "utf8").match(/globalThis\.fetch/g)).toHaveLength(2);
+    expect(readFileSync(join(ZONE, "main.ts"), "utf8").match(/globalThis\.fetch/g)).toHaveLength(3);
   });
 
   it("knows nothing of its Assistant gateway's code, which holds its tokens: only the protocol they share", () => {

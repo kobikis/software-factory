@@ -7,6 +7,8 @@ import {
   type AssistantSettingVariable,
 } from "./assistant-models.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
+import { isGitHubRepo } from "./github-actions.ts";
+import { GITHUB_CHECKED_PERMISSIONS, type GitHubCheckedPermission } from "./github-connection.ts";
 import { ollamaAddressProblem, ollamaModelProblem } from "./local-model.ts";
 import { isSlackUserId } from "./slack-app.ts";
 import { SECRET_SHAPES } from "./secret-shapes.ts";
@@ -17,10 +19,10 @@ import type { ForemanContext } from "./context.ts";
  * The services the owner connects the factory to, in the order the
  * Connections page shows them: Slack (a Surface), Telegram (an Assistant-only
  * Surface), Google for the Assistant (its read-only Gmail, Calendar and
- * Drive), and the Assistant's model (canned, Claude with its own credentials,
+ * Drive), GitHub for the Assistant (its GitHub reads), and the Assistant's model (canned, Claude with its own credentials,
  * or a local model on Ollama).
  */
-export const CONNECTION_NAMES = ["slack", "telegram", "google-assistant", "assistant-model"] as const;
+export const CONNECTION_NAMES = ["slack", "telegram", "google-assistant", "github-assistant", "assistant-model"] as const;
 
 export type ConnectionName = (typeof CONNECTION_NAMES)[number];
 
@@ -96,6 +98,34 @@ export interface GoogleAssistantConnectionDetails {
   readonly demo?: boolean;
 }
 
+/** GitHub for the Assistant's non-secret details: whose token it holds, which repos it reaches and what it can read. Never the token. */
+export interface GitHubAssistantConnectionDetails {
+  /** The token's GitHub login. */
+  readonly login?: string;
+  /** Repos the token reaches, as `owner/name`: the first 20. */
+  readonly repos?: readonly string[];
+  /** How many repos it reaches in all. */
+  readonly repoCount?: number;
+  /** GitHub listed as many repos as it lists at once, so the token may reach more than `repoCount`. */
+  readonly moreRepos?: boolean;
+  /** What the check found it can read. */
+  readonly permissions?: readonly GitHubCheckedPermission[];
+  /** What the card asks for that it can't read. */
+  readonly missing?: readonly GitHubCheckedPermission[];
+  /** The repo the check read: a private one when the token reaches one. */
+  readonly checkedOn?: string;
+  /** That repo is public, where anyone reads issues and pull requests: those reads prove nothing. */
+  readonly checkedOnPublic?: boolean;
+  /** That repo has no commits yet, so Contents had nothing to read. */
+  readonly emptyRepo?: boolean;
+  /** Whether the Assistant holds a notifications token, for review requests and mentions (optional). */
+  readonly notifications?: boolean;
+  /** The env file sets the notifications token (ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN). */
+  readonly notificationsFromEnv?: boolean;
+  /** Made-up issues and pull requests instead of GitHub (`ASSISTANT_CONNECTORS=demo`). */
+  readonly demo?: boolean;
+}
+
 /** The Assistant's model's non-secret details. */
 export interface AssistantModelConnectionDetails {
   readonly runtime?: AssistantRuntime;
@@ -121,6 +151,7 @@ export interface ConnectionDetailsByName {
   readonly slack: SlackConnectionDetails;
   readonly telegram: TelegramConnectionDetails;
   readonly "google-assistant": GoogleAssistantConnectionDetails;
+  readonly "github-assistant": GitHubAssistantConnectionDetails;
   readonly "assistant-model": AssistantModelConnectionDetails;
 }
 
@@ -194,6 +225,11 @@ const flag: DetailCheck = (value) => (typeof value === "boolean" ? undefined : "
 const time: DetailCheck = (value) =>
   typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && !Number.isNaN(Date.parse(value)) ? undefined : "is an ISO-8601 time";
 
+const permissionList: DetailCheck = (value) =>
+  Array.isArray(value) && value.every((permission) => (GITHUB_CHECKED_PERMISSIONS as readonly unknown[]).includes(permission))
+    ? undefined
+    : `must list ${GITHUB_CHECKED_PERMISSIONS.slice(0, -1).join(", ")} or ${GITHUB_CHECKED_PERMISSIONS.at(-1)}`;
+
 const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof ConnectionDetailsByName[N], DetailCheck>> } = {
   slack: {
     workspace: text,
@@ -223,6 +259,20 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     testing: flag,
     expiresAt: time,
     client: flag,
+    demo: flag,
+  },
+  "github-assistant": {
+    login: (value) => (typeof value === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(value) ? undefined : "is a GitHub login"),
+    repos: (value) => (Array.isArray(value) && value.length <= 20 && value.every(isGitHubRepo) ? undefined : "must be a list of owner/name repos"),
+    repoCount: (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? undefined : "is a count"),
+    moreRepos: flag,
+    permissions: permissionList,
+    missing: permissionList,
+    checkedOn: (value) => (isGitHubRepo(value) ? undefined : "is an owner/name repo"),
+    checkedOnPublic: flag,
+    emptyRepo: flag,
+    notifications: flag,
+    notificationsFromEnv: flag,
     demo: flag,
   },
   "assistant-model": {

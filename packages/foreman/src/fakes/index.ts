@@ -4,8 +4,10 @@ import type {
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
+  AssistantGitHubWriteRequest,
   AssistantAccessEntry,
   AssistantConnectorState,
+  AssistantGitHubState,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   AssistantMailQuery,
@@ -1816,6 +1818,22 @@ export class ScriptedAssistant implements AssistantPort {
     if (!decision.approved) return { performed: false, detail: "Rejected by the owner." };
     return new Promise((resolve) => this.#settlers.set(decision.actionId, resolve));
   }
+  /** The approved GitHub writes handed to the gateway, in order. */
+  readonly githubWrites: AssistantGitHubWriteRequest[] = [];
+  readonly #githubSettlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
+  /** An approved GitHub write waits until the test says what the gateway made of it. */
+  async writeGitHub(request: AssistantGitHubWriteRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
+    this.githubWrites.push(request);
+    return new Promise((resolve) => this.#githubSettlers.set(request.writeId, resolve));
+  }
+  /** Says what the gateway made of an approved GitHub write. */
+  async settleGitHubWrite(writeId: string, outcome: AssistantActionOutcome): Promise<void> {
+    const settle = this.#githubSettlers.get(writeId);
+    if (!settle) throw new Error(`No approved GitHub write ${writeId}`);
+    this.#githubSettlers.delete(writeId);
+    settle(outcome);
+  }
+
   /** Says what came of carrying out an approved action. */
   async settleAction(actionId: string, outcome: AssistantActionOutcome): Promise<void> {
     const settle = this.#settlers.get(actionId);
@@ -1852,6 +1870,30 @@ export class ScriptedAssistant implements AssistantPort {
   /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
   restartWithConnectors(state: AssistantConnectorState): void {
     this.#connectors = Promise.resolve(state);
+  }
+
+  #sayGitHub: ((state: AssistantGitHubState) => void) | undefined;
+  #github = new Promise<AssistantGitHubState>((resolve) => (this.#sayGitHub = resolve));
+  readonly #githubListeners: ((state: AssistantGitHubState) => void)[] = [];
+  /** Whether the Assistant reads the owner's GitHub and its notifications: it says once the test reports it. */
+  github(): Promise<AssistantGitHubState> {
+    return this.#github;
+  }
+  onGitHubChanged(listener: (state: AssistantGitHubState) => void): void {
+    this.#githubListeners.push(listener);
+  }
+  /** The Assistant says whether it reads the owner's GitHub and its notifications. */
+  reportGitHub(state: AssistantGitHubState): void {
+    this.#sayGitHub!(state);
+  }
+  /** The running Assistant says its GitHub state changed (GitHub refused a token, say). */
+  changeGitHub(state: AssistantGitHubState): void {
+    this.#github = Promise.resolve(state);
+    for (const listener of this.#githubListeners) listener(state);
+  }
+  /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
+  restartWithGitHub(state: AssistantGitHubState): void {
+    this.#github = Promise.resolve(state);
   }
 
   #accessEntries: AssistantAccessEntry[] = [];

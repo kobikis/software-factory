@@ -3,11 +3,11 @@ import { TELEGRAM_TOKEN_PATTERN } from "./telegram-bot.ts";
 /**
  * Shapes of the secrets connections use (Slack bot and app tokens, Telegram
  * bot tokens, Anthropic keys and tokens, Google refresh and access tokens,
- * Google client secrets). Connection state is for Surfaces to show, so
+ * Google client secrets, GitHub tokens). Connection state is for Surfaces to show, so
  * anything shaped like one is refused there, wherever it appears. A prefix
  * is enough to refuse a detail; it is too little to call code a credential.
  */
-export const SECRET_SHAPES: readonly RegExp[] = [/xox[a-z]-/i, /xapp-/i, /sk-ant-/i, /\b1\/\/[\w-]{6,}/, /\bya29\./, /GOCSPX-/, TELEGRAM_TOKEN_PATTERN];
+export const SECRET_SHAPES: readonly RegExp[] = [/xox[a-z]-/i, /xapp-/i, /sk-ant-/i, /\b1\/\/[\w-]{6,}/, /\bya29\./, /GOCSPX-/, TELEGRAM_TOKEN_PATTERN, /github_pat_/i, /\bgh[pousr]_[A-Za-z0-9]/];
 
 /** A kind of credential, and its shape anywhere in a line. */
 export interface CredentialShape {

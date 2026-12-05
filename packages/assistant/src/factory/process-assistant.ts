@@ -1,10 +1,13 @@
 import type {
+  AssistantGitHubWrite,
+  AssistantGitHubWriteRequest,
   AssistantAccessEntry,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
   AssistantConnectorState,
+  AssistantGitHubState,
   AssistantMailQuery,
   AssistantMemoryChange,
   AssistantMemoryChangeOutcome,
@@ -30,7 +33,8 @@ import {
   type FromAssistant,
   type MemoryEntry,
 } from "../protocol.ts";
-import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess } from "./process-gateway.ts";
+import { GITHUB_NOT_CONNECTED, isGitHubLink, type FromGateway, type GitHubWriteResult } from "../gateway-protocol.ts";
+import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, gatewayHoldsFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess, type GatewayHolds } from "./process-gateway.ts";
 
 /**
  * The Assistant process's entry point, a file beside this one. Worked out
@@ -50,12 +54,32 @@ const FACTORY_SET_VARIABLES = [
   "ASSISTANT_GATEWAY_URL",
   "ASSISTANT_GATEWAY_KEY",
   "ASSISTANT_GATEWAY_GOOGLE",
+  "ASSISTANT_GATEWAY_GITHUB",
+  "ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS",
   "ASSISTANT_GATEWAY_CLAUDE",
   "ASSISTANT_GATEWAY_OLLAMA",
 ];
 
 /** An action proposed by a process that has since stopped: its successor never held it. */
 const LOST_ACTION = "The Assistant restarted since it proposed this, so it no longer holds the action.";
+
+/** How long the factory waits for the gateway to say what came of an approved GitHub write, by default. */
+const GITHUB_WRITE_TIMEOUT_MS = 60_000;
+/** What the owner is told when no answer came in time: GitHub may still have taken the write. */
+const GITHUB_WRITE_NO_ANSWER = "No answer from GitHub yet; it may still have posted. Check GitHub.";
+
+/** What the gateway said of an approved GitHub write, for the owner: only a github.com link or a reason in words crosses. */
+function githubWriteOutcome(result: GitHubWriteResult | undefined, write: AssistantGitHubWrite): AssistantActionOutcome {
+  if (result === undefined) {
+    return { performed: false, unknown: true, detail: "The Assistant gateway stopped before it said what came of the write. Check GitHub before asking again." };
+  }
+  if (result.ok === true && isGitHubLink(result.url)) {
+    const detail = write.op === "comment" ? `Posted the comment on ${write.repo}#${write.number}.` : `Opened the issue on ${write.repo}.`;
+    return { performed: true, detail, url: result.url };
+  }
+  const reason = result.ok === false && typeof result.reason === "string" ? result.reason : "The Assistant gateway's answer about the write wasn't one it gives.";
+  return { performed: false, detail: reason.slice(0, 500) };
+}
 
 /**
  * The environment the Assistant's process starts with: its own `ASSISTANT_*`
@@ -78,6 +102,8 @@ export function assistantProcessEnv(env: Readonly<Record<string, string | undefi
     result.ASSISTANT_GATEWAY_KEY = gateway.key;
   }
   if (gateway?.holds.google) result.ASSISTANT_GATEWAY_GOOGLE = "1";
+  if (gateway?.holds.github) result.ASSISTANT_GATEWAY_GITHUB = "1";
+  if (gateway?.holds.githubNotifications) result.ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS = "1";
   if (gateway?.holds.claude !== undefined) result.ASSISTANT_GATEWAY_CLAUDE = gateway.holds.claude;
   if (gateway?.holds.ollama) result.ASSISTANT_GATEWAY_OLLAMA = "1";
   return result;
@@ -114,6 +140,8 @@ export interface ProcessAssistantOptions {
    * and its tokens only to its Assistant gateway.
    */
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
+  /** How long to wait for the gateway to say what came of an approved GitHub write before telling the owner none came yet (tests). */
+  readonly githubWriteTimeoutMs?: number;
 }
 
 interface Running {
@@ -121,6 +149,10 @@ interface Running {
   child?: ChildProcess;
   /** Its Assistant gateway's process, when it holds anything for the Assistant. */
   gateway?: ChildProcess;
+  /** What its gateway holds, in words. */
+  gatewayHolds?: GatewayHolds;
+  /** Approved GitHub writes handed to the gateway, waiting to hear what came of them, by request. */
+  readonly githubWrites: Map<string, (result: GitHubWriteResult | undefined) => void>;
   /** The gateway stopped while the Assistant ran: the next Task or heartbeat starts both again. */
   gatewayStopped?: boolean;
   readonly ready: Promise<{ pid: number; cwd: string }>;
@@ -140,6 +172,8 @@ interface Running {
   readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
   connectors?: AssistantConnectorState;
   connectorsReason?: AssistantConnectorReason | undefined;
+  /** Whether it reads the owner's GitHub, and its notifications, as it said when it started or since. */
+  github?: AssistantGitHubState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
   running?: AssistantRunning;
 }
@@ -193,6 +227,8 @@ const GATEWAY_STOPPED = "The Assistant gateway stopped, so the Assistant restart
 
 const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected", "refused"];
 const CONNECTOR_REASONS: readonly AssistantConnectorReason[] = ["gateway-down"];
+/** What a process that says nothing of GitHub reads of it. */
+const NO_GITHUB: AssistantGitHubState = { github: "not-connected", notifications: "not-connected" };
 const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk", "ollama"];
 
 /** Waits for a child process to exit, if it hasn't. */
@@ -216,6 +252,9 @@ export class ProcessAssistant implements AssistantPort {
   readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
   /** The connector state last heard from any of its processes, so a replacement that says otherwise is passed on. */
   #lastConnectors: AssistantConnectorState | undefined;
+  readonly #githubListeners: ((state: AssistantGitHubState) => void)[] = [];
+  /** The GitHub state last heard from any of its processes, likewise. */
+  #lastGitHub: AssistantGitHubState | undefined;
 
   constructor(options: ProcessAssistantOptions) {
     this.#options = options;
@@ -242,6 +281,49 @@ export class ProcessAssistant implements AssistantPort {
       running.decisions.set(decision.actionId, resolveOutcome);
       child.send({ type: "DecideAction", actionId: decision.actionId, approved: decision.approved });
     });
+  }
+
+  /**
+   * Makes a GitHub write the owner approved (ADR-0015): the factory hands it
+   * to the Assistant gateway over the gateway's IPC channel, which only the
+   * factory holds, never through the Assistant. The gateway checks it,
+   * makes it once with the Assistant's token and says what came of it. With
+   * no GitHub token held, nothing starts for it. If no answer comes in time,
+   * the owner is told GitHub may still have taken it, and the answer that
+   * comes later goes to `onLate`.
+   */
+  async writeGitHub(request: AssistantGitHubWriteRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
+    if (this.#running === undefined && !gatewayHoldsFromEnv(this.#env())?.github) {
+      return { performed: false, detail: GITHUB_NOT_CONNECTED };
+    }
+    const running = await this.#ensureRunning();
+    if (!running.gatewayHolds?.github) return { performed: false, detail: GITHUB_NOT_CONNECTED };
+    const gateway = running.gateway;
+    if (gateway === undefined || !gateway.connected || gateway.exitCode !== null || gateway.signalCode !== null) {
+      return { performed: false, detail: "The Assistant gateway isn't running, so nothing was posted. Approve it again later, or check the factory's log." };
+    }
+    const requestId = randomUUID();
+    return new Promise((resolveOutcome) => {
+      let answered: ((outcome: AssistantActionOutcome) => void) | undefined = resolveOutcome;
+      const timer = setTimeout(() => {
+        answered = undefined;
+        resolveOutcome({ performed: false, unknown: true, detail: GITHUB_WRITE_NO_ANSWER });
+      }, this.#options.githubWriteTimeoutMs ?? GITHUB_WRITE_TIMEOUT_MS);
+      running.githubWrites.set(requestId, (result) => {
+        clearTimeout(timer);
+        running.githubWrites.delete(requestId);
+        // In time, it settles the write; late, only an answer the gateway gave counts (its stopping says nothing new).
+        if (answered !== undefined) answered(githubWriteOutcome(result, request.write));
+        else if (result !== undefined) onLate?.(githubWriteOutcome(result, request.write));
+      });
+      gateway.send({ type: "GitHubWrite", requestId, writeId: request.writeId, write: request.write });
+    });
+  }
+
+  /** The factory's env, as the process would start with it now. */
+  #env(): Readonly<Record<string, string | undefined>> {
+    const { env } = this.#options;
+    return typeof env === "function" ? env() : env;
   }
 
   /** A schedule's skip check: the process counts unread mail through its connectors, without its model. Only the number comes back. */
@@ -291,6 +373,30 @@ export class ProcessAssistant implements AssistantPort {
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as its process said when it started (starting it if need be). */
   async connectors(): Promise<AssistantConnectorState> {
     return (await this.#ensureRunning()).connectors ?? "not-connected";
+  }
+
+  /** Whether the Assistant reads the owner's GitHub and its notifications, as its process said (starting it if need be). */
+  async github(): Promise<AssistantGitHubState> {
+    return (await this.#ensureRunning()).github ?? NO_GITHUB;
+  }
+
+  /** Hears the running process say its GitHub state changed (GitHub refused one of its tokens). */
+  onGitHubChanged(listener: (state: AssistantGitHubState) => void): void {
+    this.#githubListeners.push(listener);
+  }
+
+  /** Takes a GitHub state the process said, if it is one, and passes on a change from what was last heard. */
+  #takeGitHub(running: Running, github: unknown, notifications: unknown): void {
+    const state: AssistantGitHubState = {
+      github: CONNECTOR_STATES.find((known) => known === github) ?? "not-connected",
+      notifications: CONNECTOR_STATES.find((known) => known === notifications) ?? "not-connected",
+    };
+    running.github = state;
+    const previous = this.#lastGitHub;
+    this.#lastGitHub = state;
+    if (previous !== undefined && (previous.github !== state.github || previous.notifications !== state.notifications)) {
+      for (const listener of this.#githubListeners) listener(state);
+    }
   }
 
   /** Why the running Assistant isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
@@ -423,6 +529,7 @@ export class ProcessAssistant implements AssistantPort {
       accessRequests: new Map(),
       counts: new Map(),
       memoryRequests: new Map(),
+      githubWrites: new Map(),
     };
     this.#running = running;
 
@@ -461,10 +568,16 @@ export class ProcessAssistant implements AssistantPort {
     const key = newGatewayKey();
     const wanted = gatewayConfigFromEnv(env, key);
     if (wanted === undefined) return undefined;
+    running.gatewayHolds = wanted.holds;
     try {
       const gateway = await startGatewayProcess(wanted.config, env);
       running.gateway = gateway.child;
+      gateway.child.on("message", (message: FromGateway) => {
+        if (message?.type !== "GitHubWriteDone") return;
+        running.githubWrites.get(String(message.requestId))?.(message.result);
+      });
       gateway.child.once("exit", () => {
+        for (const settle of [...running.githubWrites.values()]) settle(undefined);
         if (running.stopReason !== undefined || this.#stopped) return;
         running.gatewayStopped = true;
         console.error("The Assistant gateway stopped. The Assistant starts again with a new one at its next Task or heartbeat.");
@@ -509,6 +622,7 @@ export class ProcessAssistant implements AssistantPort {
         const previous = this.#lastConnectors;
         this.#lastConnectors = running.connectors;
         if (previous !== undefined && previous !== running.connectors) for (const listener of this.#connectorListeners) listener(running.connectors);
+        this.#takeGitHub(running, message.github, message.githubNotifications);
         markReady(running.info);
         return;
       }
@@ -521,6 +635,11 @@ export class ProcessAssistant implements AssistantPort {
         running.connectors = state;
         this.#lastConnectors = state;
         for (const listener of this.#connectorListeners) listener(state);
+        return;
+      }
+      if (message.type === "GitHubReported") {
+        // Only words from the process that is running now count.
+        if (this.#running === running) this.#takeGitHub(running, message.github, message.notifications);
         return;
       }
       if (message.type === "HeartbeatReported" || message.type === "HeartbeatFailed") {

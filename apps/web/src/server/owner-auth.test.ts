@@ -44,6 +44,16 @@ describe("ownerAuthPolicy: who may use the UI and its API", () => {
     });
     expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
   });
+
+  it("refuses the Assistant's test-only fake GitHub with real agents or beyond loopback, where its open API would answer anyone", () => {
+    const fake = { FACTORY_OWNER_TOKEN: TOKEN, FACTORY_FAKE_GITHUB_ASSISTANT: "1" };
+    expect(ownerAuthPolicy(fake)).toEqual({ mode: "token", token: TOKEN });
+    expect(ownerAuthPolicy({ ...fake, FACTORY_AGENT_RUNNER: "sandcastle" })).toEqual({
+      mode: "refuse",
+      reason: "FACTORY_FAKE_GITHUB_ASSISTANT is a test-only fake GitHub: never use it with real agents or beyond loopback.",
+    });
+    expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
+  });
 });
 
 describe("the owner's session cookie", () => {

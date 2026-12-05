@@ -22,11 +22,18 @@ export const GATEWAY_HELD_VARIABLES = [
   "ASSISTANT_ANTHROPIC_API_KEY",
   "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN",
   "ASSISTANT_ANTHROPIC_API_BASE",
+  "ASSISTANT_GITHUB_TOKEN",
+  "ASSISTANT_GITHUB_API_BASE",
+  "ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN",
 ] as const;
 
 /** What the gateway holds for the Assistant, in words the Assistant may know: never a value. */
 export interface GatewayHolds {
   readonly google: boolean;
+  /** It holds the Assistant's GitHub token. */
+  readonly github?: boolean;
+  /** It holds the Assistant's GitHub notifications token too. */
+  readonly githubNotifications?: boolean;
   readonly claude?: GatewayClaudeKind;
   /** It forwards to the local model (Ollama on loopback). */
   readonly ollama?: boolean;
@@ -49,15 +56,17 @@ export function newGatewayKey(): string {
 /**
  * What the gateway would hold, from the factory's env: the Assistant's
  * Google access when all three of its values are set (and its connectors
- * aren't the demo ones), and its Claude credential (the Console API key
+ * aren't the demo ones), its GitHub token (ASSISTANT_GITHUB_TOKEN, likewise
+ * not with demo connectors) with its notifications token beside it
+ * (ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN, never without the GitHub token), and its Claude credential (the Console API key
  * ahead of a subscription token, as the Assistant has always taken them).
  * On a local model (ASSISTANT_RUNTIME=ollama) it holds no Claude credential
  * at all, so nothing the Assistant reads can reach Anthropic, and forwards
  * to Ollama at ASSISTANT_OLLAMA_URL (Ollama's own default when unset) only
  * if that is on this machine's loopback.
- * ASSISTANT_GOOGLE_API_BASE and ASSISTANT_ANTHROPIC_API_BASE point it at
+ * ASSISTANT_GOOGLE_API_BASE, ASSISTANT_GITHUB_API_BASE and ASSISTANT_ANTHROPIC_API_BASE point it at
  * test-only fakes on loopback (the gateway refuses any other address; the
- * web server passes on only the first, and only with its fake Google).
+ * web server passes on the first two, and only with its fake Google or GitHub).
  * Nothing to hold, no gateway.
  */
 export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayConfig; holds: GatewayHolds } | undefined {
@@ -69,6 +78,13 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
   const google =
     value("ASSISTANT_CONNECTORS") !== "demo" && clientId !== undefined && clientSecret !== undefined && refreshToken !== undefined
       ? { clientId, clientSecret, refreshToken, ...(apiBase !== undefined && { apiBase }) }
+      : undefined;
+  const githubToken = value("ASSISTANT_GITHUB_TOKEN");
+  const githubBase = value("ASSISTANT_GITHUB_API_BASE");
+  const notificationsToken = value("ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN");
+  const github =
+    value("ASSISTANT_CONNECTORS") !== "demo" && githubToken !== undefined
+      ? { token: githubToken, ...(notificationsToken !== undefined && { notificationsToken }), ...(githubBase !== undefined && { apiBase: githubBase }) }
       : undefined;
   const local = value("ASSISTANT_RUNTIME") === "ollama";
   const ollamaUrl = value("ASSISTANT_OLLAMA_URL") ?? DEFAULT_OLLAMA_URL;
@@ -82,18 +98,30 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       : oauthToken !== undefined
         ? ({ kind: "oauth-token", value: oauthToken } as const)
         : undefined;
-  if (google === undefined && claude === undefined && ollama === undefined) return undefined;
+  if (google === undefined && github === undefined && claude === undefined && ollama === undefined) return undefined;
   const anthropicApiBase = claude === undefined ? undefined : value("ASSISTANT_ANTHROPIC_API_BASE");
   return {
     config: {
       key,
       ...(google !== undefined && { google }),
+      ...(github !== undefined && { github }),
       ...(claude !== undefined && { claude }),
       ...(anthropicApiBase !== undefined && { anthropicApiBase }),
       ...(ollama !== undefined && { ollamaBase: ollama }),
     },
-    holds: { google: google !== undefined, ...(claude !== undefined && { claude: claude.kind }), ...(ollama !== undefined && { ollama: true }) },
+    holds: {
+      google: google !== undefined,
+      ...(github !== undefined && { github: true }),
+      ...(github?.notificationsToken !== undefined && { githubNotifications: true }),
+      ...(claude !== undefined && { claude: claude.kind }),
+      ...(ollama !== undefined && { ollama: true }),
+    },
   };
+}
+
+/** What the gateway would hold, from the factory's env, without starting one or making it a key. */
+export function gatewayHoldsFromEnv(env: Env): GatewayHolds | undefined {
+  return gatewayConfigFromEnv(env, "")?.holds;
 }
 
 /** The gateway process's entry point, worked out from this module's own path (a bundler would turn `new URL(…)` into an asset). */

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { InMemoryConnectors, NO_CONNECTORS } from "./connectors.ts";
 import { InMemoryAssistantMemory, recall } from "./memory.ts";
 import { ACCESS_TOOLS, LOOKUP_TOOLS } from "../protocol.ts";
+import { NO_GITHUB } from "./github-connector.ts";
+import { NO_GITHUB_NOTIFICATIONS } from "./github-notifications.ts";
 import { assistantTools, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
 
 const connectors = new InMemoryConnectors({
@@ -120,6 +122,14 @@ describe("the one table of the Assistant's lookups", () => {
       calendar_events: { external: true, private: true },
       drive_search: { external: true, private: true },
       drive_read: { external: true, private: true },
+      // The owner's repos may be private, and anyone can write an issue.
+      github_search: { external: true, private: true },
+      github_read: { external: true, private: true },
+      github_file: { external: true, private: true },
+      // A check name comes from a workflow file, which a pull request can change.
+      github_ci: { external: true, private: true },
+      // Likewise what is waiting on the owner there.
+      github_notifications: { external: true, private: true },
       // A public page is untrusted, but not the owner's.
       web_fetch: { external: true, private: false },
       web_search: { external: true, private: false, runtime: true },
@@ -127,11 +137,11 @@ describe("the one table of the Assistant's lookups", () => {
       memory_recall: { external: false, private: true },
     });
     expect(ACCESS_TOOLS).toEqual(Object.keys(LOOKUP_TOOLS));
-    expect(EXTERNAL_CONTENT_TOOLS).toEqual(["gmail_search", "calendar_events", "drive_search", "drive_read", "web_fetch"]);
+    expect(EXTERNAL_CONTENT_TOOLS).toEqual(["gmail_search", "calendar_events", "drive_search", "drive_read", "github_search", "github_read", "github_file", "github_ci", "github_notifications", "web_fetch"]);
   });
 
   it("has a row for every tool the model is given", () => {
-    const given = assistantTools({ connectors, recall: async () => [], web: async (url) => ({ url, status: 200, text: "", truncated: false }) }).map((tool) => tool.name);
+    const given = assistantTools({ connectors, github: NO_GITHUB, githubNotifications: NO_GITHUB_NOTIFICATIONS, recall: async () => [], web: async (url) => ({ url, status: 200, text: "", truncated: false }) }).map((tool) => tool.name);
     for (const name of given) expect(Object.keys(LOOKUP_TOOLS)).toContain(name);
   });
 });

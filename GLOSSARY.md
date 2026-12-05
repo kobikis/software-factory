@@ -127,7 +127,7 @@ An Assistant Task the owner set to run once or on a repeating rule. Each run is 
 _Avoid_: Cron job, reminder, routine
 
 **Assistant gateway**:
-The Assistant's own process, beside it, that holds its Google and Claude credentials and forwards only its reads of Gmail, Calendar and Drive, its Claude requests, and its local model's calls, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). Not the Sandbox gateway, which serves agent sandboxes.
+The Assistant's own process, beside it, that holds the Assistant's credentials (for Google, GitHub and Claude) and forwards only the reads and model calls the Assistant is allowed, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). Its one write is a GitHub comment or issue the owner approved, which the factory hands it, never the Assistant (ADR-0015). Not the Sandbox gateway, which serves agent sandboxes.
 _Avoid_: Credential gateway, proxy
 
 **Assistant activity**:

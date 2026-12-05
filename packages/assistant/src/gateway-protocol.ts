@@ -8,7 +8,8 @@
  * - The factory hands the gateway its tokens as one JSON line on stdin
  *   (`GatewayConfig`), never in its env or on its command line, and hears
  *   back over IPC where it listens (`FromGateway`).
- * - The Assistant sends every Google read to `<url>/google/…`, every
+ * - The Assistant sends every Google read to `<url>/google/…`, every GitHub
+ *   read to `<url>/github/…`, every
  *   Claude request to `<url>/anthropic/…` (as ANTHROPIC_BASE_URL), and on a
  *   local model every Ollama request to `<url>/ollama/…`, carrying
  *   the key as `authorization: Bearer <key>` or `x-api-key: <key>`. The
@@ -24,6 +25,8 @@
 export const GATEWAY_GOOGLE_PATH = "/google";
 /** Where the gateway forwards the Anthropic API: the Assistant's ANTHROPIC_BASE_URL. */
 export const GATEWAY_ANTHROPIC_PATH = "/anthropic";
+/** Where the gateway forwards GitHub reads: GitHub's REST API paths on its allow-list, under the same paths as GitHub's own. */
+export const GATEWAY_GITHUB_PATH = "/github";
 /** Where the gateway forwards the local model's requests: Ollama on this machine's loopback. */
 export const GATEWAY_OLLAMA_PATH = "/ollama";
 /** The header on every answer the gateway makes itself, naming why. */
@@ -32,14 +35,17 @@ export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
 /**
  * Why the gateway answered itself rather than forwarding:
  * - `unauthorized`: the caller didn't carry the gateway's key;
- * - `refused-write`: anything but a GET to Google;
- * - `refused-api`: a Google API other than reading Gmail, Calendar and Drive, or an Anthropic path other than its API;
+ * - `refused-write`: anything but a GET to Google or GitHub;
+ * - `refused-api`: a Google API other than reading Gmail, Calendar and Drive, a GitHub path off its allow-list, or an Anthropic path other than its API;
  * - `refused-path`: anywhere else (another host, an odd path);
  * - `refused-model`: a local-model request naming no model, or one of Ollama's cloud models (which run on ollama.com);
- * - `not-held`: the gateway holds no credential for that (no Google grant, no Claude token);
+ * - `not-held`: the gateway holds no credential for that (no Google grant, no GitHub token, no Claude token);
  * - `google-refused`: Google refused the refresh token (the grant was revoked or has expired);
  * - `google-scope`: Google says the token can do more than read, so the gateway won't use it;
- * - `upstream-failed`: Google, Anthropic or the local model couldn't be reached.
+ * - `github-refused`: GitHub refused the Assistant's token (revoked, expired or deleted);
+ * - `github-notifications-refused`: GitHub refused the Assistant's notifications token (revoked, expired or deleted);
+ * - `github-scope`: GitHub says the notifications token isn't a classic token with only the `notifications` scope, so the gateway won't use it;
+ * - `upstream-failed`: Google, GitHub, Anthropic or the local model couldn't be reached.
  */
 export type GatewayRefusal =
   | "unauthorized"
@@ -50,6 +56,9 @@ export type GatewayRefusal =
   | "not-held"
   | "google-refused"
   | "google-scope"
+  | "github-refused"
+  | "github-notifications-refused"
+  | "github-scope"
   | "upstream-failed";
 
 /** Which kind of Claude credential the gateway holds, so the Assistant knows which placeholder to hand Claude Code. */
@@ -67,6 +76,14 @@ export interface GatewayConfig {
     /** The test-only fake Google on loopback (plain http), instead of Google. */
     readonly apiBase?: string;
   };
+  /** The Assistant's own GitHub token (a fine-grained personal access token), for the reads on the gateway's allow-list. */
+  readonly github?: {
+    readonly token: string;
+    /** Its notifications token (a classic token with only the `notifications` scope), for `GET /notifications` alone. */
+    readonly notificationsToken?: string;
+    /** The test-only fake GitHub on loopback (plain http), instead of api.github.com. */
+    readonly apiBase?: string;
+  };
   /** The Assistant's own Claude credential. */
   readonly claude?: { readonly kind: GatewayClaudeKind; readonly value: string };
   /** A test-only Anthropic API on loopback (plain http), instead of api.anthropic.com. */
@@ -75,5 +92,159 @@ export interface GatewayConfig {
   readonly ollamaBase?: string;
 }
 
+/**
+ * An approved GitHub write (ADR-0015): a comment on an issue or pull request,
+ * or a new issue. The Assistant proposes one; only the factory, on the
+ * owner's approval, hands it to the gateway, which makes it once. `body` and
+ * `title` are posted exactly as they are.
+ */
+export type GitHubWrite =
+  | { readonly op: "comment"; readonly repo: string; readonly number: number; readonly body: string }
+  | { readonly op: "open-issue"; readonly repo: string; readonly title: string; readonly body: string };
+
+/** The REST API version every GitHub request asks for: the gateway's and the GitHub card's token check. */
+export const GITHUB_API_VERSION = "2022-11-28";
+
+/**
+ * The headers of a request to GitHub's REST API with `token`: the gateway's
+ * reads and writes, and the card's token check (as `userAgent` says which).
+ * `json` when the request has a JSON body.
+ */
+export function githubRequestHeaders(token: string, userAgent: string, json = false): Record<string, string> {
+  return {
+    authorization: `Bearer ${token}`,
+    accept: "application/vnd.github+json",
+    "x-github-api-version": GITHUB_API_VERSION,
+    "user-agent": userAgent,
+    ...(json && { "content-type": "application/json" }),
+  };
+}
+
+/** A classic token's scopes, from GitHub's `X-OAuth-Scopes` header (sent for classic tokens only): none for a missing or empty header. */
+export function githubOAuthScopes(header: string | null | undefined): string[] {
+  return (header ?? "")
+    .split(",")
+    .map((scope) => scope.trim())
+    .filter((scope) => scope !== "");
+}
+
+/*
+ * Twins: GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, isGitHubRepo,
+ * checkGitHubWrite, githubWriteTarget, githubWriteSummary and isGitHubLink
+ * each have a twin in the foreman package's github-actions.ts. Neither side
+ * can import the other: this file imports nothing so the gateway's process
+ * (which may load no package) can share it, and the foreman package can't
+ * depend on the assistant package, which depends on it. Change both together.
+ */
+
+/** The longest issue title, as GitHub takes it. */
+export const GITHUB_TITLE_LIMIT = 256;
+/** The longest comment or issue text the Assistant may propose: short enough to show in full in one Slack or Telegram message beside its fields. */
+export const GITHUB_WRITE_TEXT_LIMIT = 3000;
+
+/** A GitHub owner (user or organisation), as GitHub allows it: letters, digits and hyphens, not starting with a hyphen. A regex source. */
+export const GITHUB_OWNER_PATTERN = String.raw`[A-Za-z0-9][A-Za-z0-9-]{0,38}`;
+/** A repo's name: letters, digits, dots, underscores and hyphens, never only dots. A regex source; it ends where a `/` or the text does. */
+export const GITHUB_NAME_PATTERN = String.raw`(?!\.+(?:\/|$))[A-Za-z0-9_.-]{1,100}`;
+const GITHUB_REPO = new RegExp(`^${GITHUB_OWNER_PATTERN}\\/${GITHUB_NAME_PATTERN}$`);
+
+/** Whether `value` is a repo as `owner/name`, as GitHub spells them: no dot-only name, no path. */
+export function isGitHubRepo(value: unknown): value is string {
+  return typeof value === "string" && GITHUB_REPO.test(value);
+}
+
+/** Control characters, which a title never holds. */
+const CONTROL = /[\u0000-\u001f\u007f]/;
+/** Control characters other than a line break or a tab, which a text never holds. */
+const CONTROL_IN_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+/**
+ * A GitHub write, checked field by field (repo `owner/name`, a positive whole
+ * number, a title on one line, the length limits), or nothing. Nothing is
+ * trimmed or cut: what passes is what would be posted.
+ */
+export function checkGitHubWrite(value: unknown): GitHubWrite | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { op, repo, number, title, body } = value as Record<string, unknown>;
+  if (!isGitHubRepo(repo)) return undefined;
+  if (typeof body !== "string" || body.length > GITHUB_WRITE_TEXT_LIMIT || CONTROL_IN_TEXT.test(body)) return undefined;
+  if (op === "comment") {
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || body.trim() === "") return undefined;
+    return { op, repo, number, body };
+  }
+  if (op === "open-issue") {
+    if (typeof title !== "string" || title.trim() === "" || title.length > GITHUB_TITLE_LIMIT || CONTROL.test(title)) return undefined;
+    return { op, repo, title, body };
+  }
+  return undefined;
+}
+
+/** What a write acts on, as the owner reads it: `owner/name#12` for a comment, the repo for a new issue. */
+export function githubWriteTarget(write: GitHubWrite): string {
+  return write.op === "comment" ? `${write.repo}#${write.number}` : write.repo;
+}
+
+/** A write's one line when the proposal gave none. */
+export function githubWriteSummary(write: GitHubWrite): string {
+  return write.op === "comment" ? `Comment on ${githubWriteTarget(write)}` : `Open an issue on ${write.repo}: ${write.title}`;
+}
+
+/**
+ * Whether `value` is a link on github.com, and only there: https, no
+ * credentials or port, nothing a URL parser would read differently, and no
+ * character (space, `<`, `>`, `|`, `"`) that could end a link early where it
+ * is shown.
+ */
+export function isGitHubLink(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2000 || /[\s<>|"\\]/.test(value)) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.hostname === "github.com" &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.href === value &&
+    url.pathname.length > 1
+  );
+}
+
+/**
+ * Why the gateway didn't make an approved GitHub write:
+ * - `invalid`: it isn't a write the gateway makes (see `checkGitHubWrite`);
+ * - `repeat`: a write with that id was already made (or tried) once;
+ * - `altered`: a write with that id, but different content, was already made (or tried);
+ * - `not-held`: the gateway holds no GitHub token;
+ * - `no-permission`: GitHub says the token can't write there;
+ * - `not-found`: GitHub found no such repo, issue or pull request (or the token can't see it);
+ * - `github-refused`: GitHub refused the token or the write;
+ * - `upstream-failed`: GitHub couldn't be reached.
+ */
+export type GitHubWriteRefusal = "invalid" | "repeat" | "altered" | "not-held" | "no-permission" | "not-found" | "github-refused" | "upstream-failed";
+
+/** Why an approved GitHub write wasn't made when the gateway holds no GitHub token: the gateway's words, and the factory's when no gateway holds one. */
+export const GITHUB_NOT_CONNECTED = "GitHub isn't connected for the Assistant, so nothing was posted.";
+
+/** What came of an approved GitHub write: the comment's or issue's link, or why not, in words for the owner. */
+export type GitHubWriteResult =
+  | { readonly ok: true; readonly url: string }
+  | { readonly ok: false; readonly refusal: GitHubWriteRefusal; readonly reason: string };
+
+/**
+ * From the factory to the gateway, over IPC: the factory–gateway channel.
+ * The Assistant has no way onto it; its only way to the gateway is HTTP,
+ * which refuses every GitHub write. `requestId` pairs the answer with its
+ * request; `writeId` is what the gateway makes once.
+ */
+export type ToGateway = { readonly type: "GitHubWrite"; readonly requestId: string; readonly writeId: string; readonly write: GitHubWrite };
+
 /** From the gateway to the factory, over IPC. Never a credential. */
-export type FromGateway = { readonly type: "GatewayReady"; readonly port: number } | { readonly type: "GatewayFailed"; readonly reason: string };
+export type FromGateway =
+  | { readonly type: "GatewayReady"; readonly port: number }
+  | { readonly type: "GatewayFailed"; readonly reason: string }
+  | { readonly type: "GitHubWriteDone"; readonly requestId: string; readonly result: GitHubWriteResult };

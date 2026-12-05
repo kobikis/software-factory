@@ -176,6 +176,41 @@ describe("the Assistant's process", () => {
     });
   });
 
+  describe("says whether it reads the owner's GitHub, and its notifications", () => {
+    it("not connected, without a GitHub token; demo, with demo connectors", async () => {
+      expect(await assistant().instance.github()).toEqual({ github: "not-connected", notifications: "not-connected" });
+      expect(await assistant({ ASSISTANT_CONNECTORS: "demo" }).instance.github()).toEqual({ github: "demo", notifications: "demo" });
+    });
+
+    it("refused, once GitHub refuses a token while it looks something up: it says so by itself, for each token, in one word", async () => {
+      // A GitHub on loopback that refuses every token, as for a revoked one.
+      const github = createServer((request, response) => {
+        request.resume();
+        response.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ message: "Bad credentials" }));
+      });
+      await new Promise<void>((done) => github.listen(0, "127.0.0.1", done));
+      const { port } = github.address() as AddressInfo;
+      const tokens = { ASSISTANT_GITHUB_TOKEN: ["github_pat_", "revokedToken0123456789"].join(""), ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: ["ghp_", "revokedNotifications0123"].join("") };
+      const { instance } = assistant({ ...tokens, ASSISTANT_GITHUB_API_BASE: `http://127.0.0.1:${port}` });
+      const heard: unknown[] = [];
+      instance.onGitHubChanged((state) => heard.push(state));
+      const { reports, onReport } = collect();
+
+      try {
+        expect(await instance.github()).toEqual({ github: "connected", notifications: "connected" });
+        await instance.startTask({ taskId: "t1", text: "look up github: crash" }, onReport);
+        await vi.waitFor(() => expect(heard).toEqual([{ github: "refused", notifications: "connected" }]));
+        await instance.startTask({ taskId: "t2", text: "look up github notifications" }, onReport);
+        await vi.waitFor(() => expect(heard.at(-1)).toEqual({ github: "refused", notifications: "refused" }));
+
+        expect(await instance.github()).toEqual({ github: "refused", notifications: "refused" });
+        expect(JSON.stringify({ heard, reports })).not.toContain(tokens.ASSISTANT_GITHUB_TOKEN);
+      } finally {
+        github.close();
+      }
+    });
+  });
+
   it("counts unread mail for a schedule's skip check in its process", async () => {
     const { instance } = assistant({ ASSISTANT_CONNECTORS: "demo" });
     expect(await instance.countUnreadMail({ from: "ops@example.com" })).toBe(1);
@@ -343,6 +378,47 @@ describe("the Assistant's process", () => {
     expect(assistantProcessEnv({ ASSISTANT_GATEWAY_OLLAMA: "1" }, "/data/assistant")).toEqual({ ASSISTANT_DATA_DIR: "/data/assistant" });
   });
 
+  it("hands the gateway the Assistant's GitHub token (with the fake GitHub's base), and the Assistant only the word that it holds one", () => {
+    const token = ["github_pat_", "assistantToken0123456789"].join("");
+    const env = { PATH: "/usr/bin", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_API_BASE: "http://127.0.0.1:1/github" };
+
+    expect(gatewayConfigFromEnv(env, "k")).toEqual({ holds: { google: false, github: true }, config: { key: "k", github: { token, apiBase: "http://127.0.0.1:1/github" } } });
+    // Demo connectors read nothing of GitHub's either.
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_CONNECTORS: "demo" }, "k")).toBeUndefined();
+
+    expect(assistantProcessEnv(env, "/data/assistant", { holds: { google: false, github: true }, url: "http://127.0.0.1:4100", key: "gateway-key" })).toEqual({
+      PATH: "/usr/bin",
+      ASSISTANT_DATA_DIR: "/data/assistant",
+      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+      ASSISTANT_GATEWAY_KEY: "gateway-key",
+      ASSISTANT_GATEWAY_GITHUB: "1",
+    });
+    expect(assistantProcessEnv({ ASSISTANT_GATEWAY_GITHUB: "1" }, "/data/assistant")).toEqual({ ASSISTANT_DATA_DIR: "/data/assistant" });
+  });
+
+  it("hands the gateway the notifications token beside the GitHub token, and the Assistant only the word that it holds one", () => {
+    const token = ["github_pat_", "assistantToken0123456789"].join("");
+    const notificationsToken = ["ghp_", "notificationsToken0123456789"].join("");
+    const env = { PATH: "/usr/bin", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: notificationsToken };
+
+    const gateway = gatewayConfigFromEnv(env, "k");
+    expect(gateway).toEqual({ holds: { google: false, github: true, githubNotifications: true }, config: { key: "k", github: { token, notificationsToken } } });
+    // Notifications come with GitHub for the Assistant, never on their own.
+    expect(gatewayConfigFromEnv({ ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: notificationsToken }, "k")).toBeUndefined();
+
+    const assistant = assistantProcessEnv(env, "/data/assistant", { holds: gateway!.holds, url: "http://127.0.0.1:4100", key: "gateway-key" });
+    expect(assistant).toEqual({
+      PATH: "/usr/bin",
+      ASSISTANT_DATA_DIR: "/data/assistant",
+      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+      ASSISTANT_GATEWAY_KEY: "gateway-key",
+      ASSISTANT_GATEWAY_GITHUB: "1",
+      ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS: "1",
+    });
+    expect(JSON.stringify(assistant)).not.toContain(notificationsToken);
+    expect(assistantProcessEnv({ ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS: "1" }, "/data/assistant")).toEqual({ ASSISTANT_DATA_DIR: "/data/assistant" });
+  });
+
   it("refuses a data folder inside the Brain or the Target Repo clones, or one that holds them", () => {
     const forbidden = ["/Users/owner/factory-brain", "/Users/owner/.local/share/software-factory/repos"];
 
@@ -361,5 +437,41 @@ describe("the Assistant's process", () => {
 
     await expect(instance.startTask({ taskId: "t1", text: "hi" }, async () => {})).rejects.toThrow(/overlaps/);
     expect(instance.processInfo()).toBeUndefined();
+  });
+});
+
+describe("an approved GitHub write, made by the gateway on the factory's word", () => {
+  it("says no answer came yet when GitHub is slow, and passes on the answer that comes later", async () => {
+    // A GitHub on loopback that holds the write until the test lets it answer.
+    let answer: (() => void) | undefined;
+    const github = createServer((request, response) => {
+      request.resume();
+      answer = () =>
+        response.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ html_url: "https://github.com/octo-org/widgets/issues/12#issuecomment-5" }));
+    });
+    await new Promise<void>((done) => github.listen(0, "127.0.0.1", done));
+    const { port } = github.address() as AddressInfo;
+    const dataDir = join(tempDir(), "assistant");
+    const env = { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: ["github_pat_", "slowWrite0123456789"].join(""), ASSISTANT_GITHUB_API_BASE: `http://127.0.0.1:${port}` };
+    const instance = new ProcessAssistant({ dataDir, forbiddenDirs: [], env, githubWriteTimeoutMs: 300 });
+    started.push(instance);
+    const late: unknown[] = [];
+
+    try {
+      const outcome = await instance.writeGitHub(
+        { writeId: "inbox-1", write: { op: "comment", repo: "octo-org/widgets", number: 12, body: "Thanks!" } },
+        (later) => late.push(later),
+      );
+
+      expect(outcome).toEqual({ performed: false, unknown: true, detail: "No answer from GitHub yet; it may still have posted. Check GitHub." });
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      answer!();
+      await vi.waitFor(() =>
+        expect(late).toEqual([{ performed: true, detail: "Posted the comment on octo-org/widgets#12.", url: "https://github.com/octo-org/widgets/issues/12#issuecomment-5" }]),
+      );
+    } finally {
+      github.closeAllConnections();
+      github.close();
+    }
   });
 });

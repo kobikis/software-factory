@@ -53,7 +53,7 @@ import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
 import type { AssistantRunning } from "./connections";
-import { assistantLaunchEnv } from "./google-assistant";
+import { assistantLaunchEnv } from "./assistant-launch-env";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";

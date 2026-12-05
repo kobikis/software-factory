@@ -5,7 +5,7 @@ import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
-import type { AssistantConnectorState } from "./ports/assistant.ts";
+import type { AssistantConnectorState, AssistantGitHubState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
 
 /**
@@ -41,6 +41,7 @@ export type ForemanEvent =
   | AssistantNoticePosted
   | ConnectionChanged
   | AssistantConnectorsReported
+  | AssistantGitHubReported
   | ScheduleCreated
   | ScheduleChanged
   | ScheduleRan
@@ -128,6 +129,15 @@ export interface AssistantConnectorsReported {
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
   readonly connectors: AssistantConnectorState;
+  readonly order?: undefined;
+}
+
+/** The Assistant said whether it reads the owner's GitHub and its notifications: GitHub refused a token, say. */
+export interface AssistantGitHubReported {
+  readonly type: "AssistantGitHubReported";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly github: AssistantGitHubState;
   readonly order?: undefined;
 }
 

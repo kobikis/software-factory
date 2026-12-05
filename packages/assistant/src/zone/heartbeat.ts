@@ -1,5 +1,12 @@
 import type { HeartbeatMessage } from "../protocol.ts";
 import { NotConnectedError, type CalendarEvent, type Connectors, type MailMessage } from "./connectors.ts";
+import {
+  GitHubNotificationsRefusedError,
+  MENTION_REASONS,
+  REVIEW_REQUEST_REASONS,
+  type GitHubNotification,
+  type GitHubNotificationsConnector,
+} from "./github-notifications.ts";
 import type { AssistantMemory } from "./memory.ts";
 
 const MINUTE = 60_000;
@@ -54,11 +61,24 @@ async function unlessNotConnected<T>(lookup: Promise<T>): Promise<T | undefined>
   }
 }
 
+/** GitHub notifications' reasons: a review request waiting on the owner, or a mention of them or their team. */
+const isReviewRequest = (notification: GitHubNotification) => REVIEW_REQUEST_REASONS.includes(notification.reason);
+const isMention = (notification: GitHubNotification) => MENTION_REASONS.includes(notification.reason);
+/** Where and what a notification is about, with its link. */
+const notificationPlace = (notification: GitHubNotification) => `${notification.repo}: ${notification.title} ${notification.link}`;
+
 /** Urgent things, each with a key so it is reported once. A source that isn't connected has nothing urgent. */
-async function urgentNews(connectors: Connectors, at: Date, timeZone: string): Promise<{ key: string; text: string }[]> {
-  const [soon = [], mail = []] = await Promise.all([
+async function urgentNews(
+  connectors: Connectors,
+  githubNotifications: GitHubNotificationsConnector | undefined,
+  at: Date,
+  timeZone: string,
+): Promise<{ key: string; text: string }[]> {
+  const [soon = [], mail = [], notifications = []] = await Promise.all([
     unlessNotConnected(connectors.calendar.events({ from: at.toISOString(), to: new Date(at.getTime() + MEETING_SOON_MS).toISOString() })),
     unlessNotConnected(connectors.mail.search({ unreadOnly: true, since: new Date(at.getTime() - DAY).toISOString() })),
+    // Notifications that can't be read never cost the owner the rest of the urgent check; the digest says why.
+    githubNotifications === undefined ? undefined : githubNotifications.unread().catch(() => undefined),
   ]);
   return [
     ...soon
@@ -74,17 +94,54 @@ async function urgentNews(connectors: Connectors, at: Date, timeZone: string): P
       .filter((message) => message.unread && URGENT_WORDS.test(`${message.subject} ${message.snippet}`))
       .toReversed()
       .map((message) => ({ key: `mail:${message.id}`, text: `Urgent mail from ${mailLine(message)}` })),
+    // A review request is told once by its thread: it stays unread until the owner opens it, so every heartbeat sees it again.
+    ...notifications
+      .filter(isReviewRequest)
+      .toReversed()
+      .map((notification) => ({ key: `github-review:${notification.id}`, text: `Review requested on GitHub: ${notificationPlace(notification)}` })),
   ];
 }
 
-async function digestFor(connectors: Connectors, memory: AssistantMemory, at: Date, timeZone: string): Promise<string> {
+/**
+ * The digest's GitHub lines: the review requests and mentions waiting on the
+ * owner, or why it can't say (never failing the digest). None while GitHub
+ * for the Assistant isn't connected at all.
+ */
+async function githubLines(githubNotifications: GitHubNotificationsConnector | undefined): Promise<string[]> {
+  if (githubNotifications === undefined) return [];
+  let unread: readonly GitHubNotification[];
+  try {
+    unread = await githubNotifications.unread();
+  } catch (error) {
+    if (error instanceof GitHubNotificationsRefusedError) {
+      return ["• GitHub notifications: GitHub refused the notifications token. Add a new one on the GitHub card (Settings → Connections)."];
+    }
+    if (error instanceof NotConnectedError) {
+      return ["• GitHub notifications: not connected. Add a notifications token on the GitHub card (Settings → Connections) to see review requests and mentions here."];
+    }
+    return [`• GitHub notifications couldn't be read: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const line = (what: string, found: readonly GitHubNotification[]) =>
+    found.length === 0 ? [] : [`• GitHub ${what} (${found.length}): ${found.map(notificationPlace).join("; ")}`];
+  const lines = [...line("review requests", unread.filter(isReviewRequest)), ...line("mentions", unread.filter(isMention))];
+  return lines.length > 0 ? lines : ["• No GitHub review requests or mentions."];
+}
+
+async function digestFor(
+  connectors: Connectors,
+  githubNotifications: GitHubNotificationsConnector | undefined,
+  memory: AssistantMemory,
+  at: Date,
+  timeZone: string,
+): Promise<string> {
   const lastDigest = (await memory.heartbeats()).findLast((heartbeat) => heartbeat.digest !== undefined);
   // Since the last digest (Friday's, on a Monday), or a day.
   const since = new Date(Math.max(at.getTime() - 3 * DAY, Math.min(at.getTime() - DAY, Date.parse(lastDigest?.at ?? "") || Infinity)));
-  const [events, mail, files] = await Promise.all([
+  const [events, mail, files, github] = await Promise.all([
     unlessNotConnected(connectors.calendar.events({ from: at.toISOString(), to: endOfDay(at, timeZone).toISOString() })),
     unlessNotConnected(connectors.mail.search({ unreadOnly: true, since: since.toISOString(), limit: 50 })),
     unlessNotConnected(connectors.drive.search({ modifiedSince: since.toISOString(), limit: 10 })),
+    githubLines(githubNotifications),
   ]);
   const unread = mail?.filter((message) => message.unread);
   const day = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(at);
@@ -111,6 +168,7 @@ async function digestFor(connectors: Connectors, memory: AssistantMemory, at: Da
     unreadLine,
     driveLine,
     ...(!events || !unread || !files ? ["Connect Google for the Assistant on the Connections page (Settings → Connections) to see them here."] : []),
+    ...github,
   ].join("\n");
 }
 
@@ -125,18 +183,24 @@ export async function heartbeat(
   {
     connectors,
     digestConnectors = connectors,
+    githubNotifications,
+    digestGitHubNotifications = githubNotifications,
     memory,
   }: {
     connectors: Connectors;
     /** What the digest reads through, when not the same (so the access log can tell the digest's lookups apart). */
     digestConnectors?: Connectors;
+    /** The owner's GitHub notifications, for review requests and mentions; none while GitHub isn't connected at all. */
+    githubNotifications?: GitHubNotificationsConnector | undefined;
+    /** What the digest reads them through, when not the same. */
+    digestGitHubNotifications?: GitHubNotificationsConnector | undefined;
     memory: AssistantMemory;
   },
 ): Promise<HeartbeatOutcome> {
   const at = new Date(message.at);
   const alerted = new Set((await memory.heartbeats()).flatMap((past) => past.alerted));
-  const news = (await urgentNews(connectors, at, message.timeZone)).filter(({ key }) => !alerted.has(key));
-  const digest = message.digest ? await digestFor(digestConnectors, memory, at, message.timeZone) : undefined;
+  const news = (await urgentNews(connectors, githubNotifications, at, message.timeZone)).filter(({ key }) => !alerted.has(key));
+  const digest = message.digest ? await digestFor(digestConnectors, digestGitHubNotifications, memory, at, message.timeZone) : undefined;
   // While the owner has paused memory, the digest isn't kept; only what it alerted about, so it tells each thing once.
   const keepDigest = digest !== undefined && !(await memory.paused());
   await memory.rememberHeartbeat({

@@ -55,10 +55,10 @@ async function lookup(run: () => Promise<unknown>) {
 
 /**
  * The tools the Assistant's model may call beyond web research: read-only
- * lookups in the owner's Gmail, Calendar and Drive, and recall from its own
+ * lookups in the owner's Gmail, Calendar, Drive and GitHub, and recall from its own
  * private memory. None of them sends, creates or changes anything.
  */
-export function assistantTools({ connectors, recall, web }: AssistantToolbox): readonly AssistantTool[] {
+export function assistantTools({ connectors, github, githubNotifications, recall, web }: AssistantToolbox): readonly AssistantTool[] {
   return [
     ...(web === undefined
       ? []
@@ -118,6 +118,69 @@ export function assistantTools({ connectors, recall, web }: AssistantToolbox): r
       { file_id: z.string() },
       (args) => lookup(async () => ({ text: await connectors.drive.read(args.file_id) })),
     ),
+    ...(github === undefined
+      ? []
+      : [
+          lookupTool(
+            "github_search",
+            "Search the owner's GitHub issues and pull requests (read-only) with GitHub's search syntax, e.g. `repo:owner/name is:open`. Returns repo, number, title, state, author and link, most recently updated first.",
+            {
+              query: z.string().describe("Words and GitHub search qualifiers, e.g. `repo:owner/name author:login label:bug`."),
+              kind: z.enum(["issue", "pr"]).optional().describe("Only issues, or only pull requests; both when left out."),
+              state: z.enum(["open", "closed"]).optional(),
+              limit: z.number().int().min(1).max(50).optional(),
+            },
+            (args) =>
+              lookup(() =>
+                github.search({
+                  text: args.query,
+                  ...(args.kind !== undefined && { kind: args.kind }),
+                  ...(args.state !== undefined && { state: args.state }),
+                  ...(args.limit !== undefined && { limit: args.limit }),
+                }),
+              ),
+          ),
+          lookupTool(
+            "github_read",
+            "Read one of the owner's GitHub issues or pull requests (read-only): title, state, author, body and its latest comments, and for a pull request its branch, reviews, a summary of its checks naming each failed one, and its changed files by name. Long text is cut short.",
+            {
+              repo: z.string().describe("The repo, as owner/name."),
+              number: z.number().int().min(1).describe("The issue or pull request number."),
+            },
+            (args) => lookup(() => github.read({ repo: args.repo, number: args.number })),
+          ),
+          lookupTool(
+            "github_file",
+            "Read a text file, or list a folder, in one of the owner's GitHub repos (read-only), on its default branch or at a branch, tag or commit. Long files are cut short; binary files and files over 1 MB are refused.",
+            {
+              repo: z.string().describe("The repo, as owner/name."),
+              path: z.string().optional().describe("A file or folder path, e.g. `src/index.ts`; the top folder when left out."),
+              ref: z.string().optional().describe("A branch, tag or commit; the default branch when left out."),
+            },
+            (args) =>
+              lookup(() => github.file({ repo: args.repo, ...(args.path !== undefined && { path: args.path }), ...(args.ref !== undefined && { ref: args.ref }) })),
+          ),
+          lookupTool(
+            "github_ci",
+            "Report CI for a pull request or a branch in one of the owner's GitHub repos (read-only): its check runs, workflow runs and commit statuses, the overall result (failure, pending, success or none) and each failed one's name and link.",
+            {
+              repo: z.string().describe("The repo, as owner/name."),
+              pr: z.number().int().min(1).optional().describe("A pull request number: its latest commit."),
+              ref: z.string().optional().describe("A branch, tag or commit, instead of a pull request; the default branch when neither is given."),
+            },
+            (args) => lookup(() => github.ci({ repo: args.repo, ...(args.pr !== undefined && { pr: args.pr }), ...(args.ref !== undefined && { ref: args.ref }) })),
+          ),
+        ]),
+    ...(githubNotifications === undefined
+      ? []
+      : [
+          lookupTool(
+            "github_notifications",
+            "List the owner's unread GitHub notifications (read-only): why each reached them (review_requested, mention, assign, comment…), the repo, the title and a link, newest first. It never marks anything read.",
+            { limit: z.number().int().min(1).max(50).optional() },
+            (args) => lookup(() => githubNotifications.unread(args.limit)),
+          ),
+        ]),
     lookupTool(
       "memory_recall",
       "Recall the owner's earlier Assistant Tasks and their answers that match some words, best match first.",

@@ -162,7 +162,7 @@ function recordLookup(
 
 /**
  * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
- * search or read, a web page, a memory recall, a web search the runtime ran)
+ * search or read, a GitHub search, issue or PR read, file read or CI report, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran)
  * records exactly one entry in `log` for `context` (`watchedLookup`).
  */
 export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessContext, now: () => Date = () => new Date()): Lookups {
@@ -195,8 +195,43 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
     },
   };
   const web = lookups.web;
+  const github = lookups.github;
+  const githubNotifications = lookups.githubNotifications;
   return {
     connectors,
+    ...(githubNotifications !== undefined && {
+      githubNotifications: {
+        unread: (limit?: number) =>
+          watched("github_notifications", described("unread", limit !== undefined && `limit ${limit}`), () => githubNotifications.unread(limit), length),
+      },
+    }),
+    ...(github !== undefined && {
+      github: {
+        search: (query) =>
+          watched(
+            "github_search",
+            described(query.text, query.kind, query.state, query.limit !== undefined && `limit ${query.limit}`),
+            () => github.search(query),
+            length,
+          ),
+        read: (ref) => watched("github_read", `${ref.repo}#${ref.number}`, () => github.read(ref), one),
+        file: (query) =>
+          watched(
+            "github_file",
+            described(query.path === undefined ? query.repo : `${query.repo}:${query.path}`, query.ref !== undefined && `ref ${query.ref}`),
+            () => github.file(query),
+            (found) => (found.kind === "folder" ? found.entries.length : 1),
+          ),
+        ci: (query) =>
+          watched(
+            "github_ci",
+            described(query.repo, query.pr !== undefined && `PR #${query.pr}`, query.ref !== undefined && `ref ${query.ref}`),
+            () => github.ci(query),
+            ({ checkRuns, workflowRuns, statuses }) =>
+              [checkRuns, workflowRuns, statuses].reduce((sum, part) => sum + ("total" in part ? part.total : 0), 0),
+          ),
+      },
+    }),
     recall: (query, limit) => watched("memory_recall", described(query, limit !== undefined && `limit ${limit}`), () => lookups.recall(query, limit), length),
     ...(web !== undefined && { web: (url: string) => watched("web_fetch", url, () => web(url), one) }),
     searchedWeb: ({ query, results, failed }) => {

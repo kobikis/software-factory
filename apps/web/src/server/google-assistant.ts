@@ -98,15 +98,15 @@ export async function readGoogleFacts(secrets: ConnectionSecrets): Promise<{ gra
 type Env = Readonly<Record<string, string | undefined>>;
 
 /**
- * The env the Assistant and its Assistant gateway are launched from.
- * ASSISTANT_GOOGLE_API_BASE points the gateway at the test-only fake Google;
- * it is dropped unless the factory runs with that fake
- * (FACTORY_FAKE_GOOGLE_ASSISTANT=1), so a stray value in the env file can't
- * send a real token anywhere but Google. The factory has no fake Anthropic,
- * so ASSISTANT_ANTHROPIC_API_BASE is always dropped.
+ * The env the Assistant and its Assistant gateway are launched from, as far
+ * as Google goes (assistantLaunchEnv composes it with the rest):
+ * ASSISTANT_GOOGLE_API_BASE points the gateway at the test-only fake Google,
+ * so it is dropped unless the factory runs with that fake
+ * (FACTORY_FAKE_GOOGLE_ASSISTANT=1): a stray value in the env file can't send
+ * a real token anywhere but Google.
  */
-export function assistantLaunchEnv(env: Env): Env {
-  const { ASSISTANT_GOOGLE_API_BASE: googleBase, ASSISTANT_ANTHROPIC_API_BASE: _anthropicBase, ...rest } = env;
+export function googleLaunchEnv(env: Env): Env {
+  const { ASSISTANT_GOOGLE_API_BASE: googleBase, ...rest } = env;
   return fakeGoogleAssistantOn(env) && googleBase !== undefined ? { ...rest, ASSISTANT_GOOGLE_API_BASE: googleBase } : rest;
 }
 

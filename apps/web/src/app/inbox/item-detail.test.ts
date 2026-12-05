@@ -163,6 +163,39 @@ describe("the Inbox's detail pane", () => {
     });
   }
 
+  it("shows a GitHub action field by field, with its text whole as it would be posted (ADR-0015)", () => {
+    const body = "Thanks for the report.\n\n  Fixed in #14 & <released>.";
+    const comment = {
+      ...SAMPLES.AssistantAction.item,
+      title: "Approve the Assistant's action: Reply on the crash issue",
+      action: { kind: "create", target: "octo-org/widgets#12", summary: "Reply on the crash issue", body, github: { op: "comment", repo: "octo-org/widgets", number: 12, body } },
+    } as InboxItem;
+    const html = renderToStaticMarkup(createElement(ItemDetail, { item: comment, orders: [order], onResolved: () => {} }));
+
+    expect(render(comment)).toContain("The Assistant would comment on a GitHub issue or pull request. Nothing is posted unless you approve; then the factory posts exactly this, once.");
+    const fields = /<dl aria-label="What would be posted"[^>]*>(.*?)<\/dl>/s.exec(html)?.[1] ?? "";
+    expect([...fields.matchAll(/<dt[^>]*>(.*?)<\/dt>\s*<dd[^>]*>(.*?)<\/dd>/gs)].map(([, term, value]) => [term, value])).toEqual([
+      ["Repo", "octo-org/widgets"],
+      ["Issue or PR", "#12"],
+    ]);
+    expect(html).toContain('data-testid="github-text"');
+    expect(/data-testid="github-text">(.*?)<\/div>/s.exec(html)?.[1]).toBe("Thanks for the report.\n\n  Fixed in #14 &amp; &lt;released&gt;.");
+    expect(buttons(comment).filter((label) => label !== "Copy")).toEqual(["Approve", "Reject…"]);
+
+    const issue = {
+      ...comment,
+      action: { kind: "create", target: "octo-org/gadgets", summary: "Open an issue", body: "", github: { op: "open-issue", repo: "octo-org/gadgets", title: "Docs say v1", body: "" } },
+    } as InboxItem;
+    const issueHtml = renderToStaticMarkup(createElement(ItemDetail, { item: issue, orders: [order], onResolved: () => {} }));
+    const issueFields = /<dl aria-label="What would be posted"[^>]*>(.*?)<\/dl>/s.exec(issueHtml)?.[1] ?? "";
+    expect([...issueFields.matchAll(/<dt[^>]*>(.*?)<\/dt>\s*<dd[^>]*>(.*?)<\/dd>/gs)].map(([, term, value]) => [term, value])).toEqual([
+      ["Repo", "octo-org/gadgets"],
+      ["Title", "Docs say v1"],
+      ["Text", "None"],
+    ]);
+    expect(issueHtml).not.toContain('data-testid="github-text"');
+  });
+
   it("shows a resolved item read-only, saying where it was resolved and how", () => {
     const item: InboxItem = { ...SAMPLES.OrderCap.item, resolution: { outcome: "Rejected", at: base.openedAt, from: "slack", comment: "Too dear." } } as InboxItem;
 

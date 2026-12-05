@@ -15,6 +15,8 @@ export type { AssistantActivityGroup } from "./assistant-activity.ts";
 export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
 export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./assistant-approvals.ts";
+export { isSettledApproval, RESTARTED_WHILE_WRITING, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
+export { checkGitHubWrite, githubActionOf, GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, githubWriteSummary, githubWriteTarget, isGitHubLink, isGitHubRepo } from "./github-actions.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export type * from "./schedules.ts";
@@ -75,6 +77,18 @@ export {
 } from "./google-connection.ts";
 export type { GoogleConnectOutcome } from "./google-connection.ts";
 export {
+  GITHUB_ASSISTANT_PERMISSIONS,
+  GITHUB_CHECKED_PERMISSIONS,
+  GITHUB_NOTIFICATIONS_TOKEN_PAGE,
+  GITHUB_PERMISSION_WORDS,
+  GITHUB_PERMISSIONS_NOTE,
+  GITHUB_TOKEN_GUIDE,
+  GITHUB_TOKEN_PAGE,
+  githubNotificationsTokenMessage,
+  githubTokenMessage,
+} from "./github-connection.ts";
+export type { GitHubCheckedPermission, GitHubNotificationsTokenProblem, GitHubTokenProblem } from "./github-connection.ts";
+export {
   SLACK_APP_MANIFEST,
   SLACK_BOT_SCOPES,
   SLACK_CHANNEL_LIST_SCOPES,
@@ -97,6 +111,7 @@ export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
+  githubActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,

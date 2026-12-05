@@ -21,9 +21,10 @@
  * The Assistant's own tokens never reach it either: its Assistant gateway
  * holds them (gateway-protocol.ts).
  *
- * This file imports nothing, so both sides can share it without either
- * reaching into the other.
+ * This file imports nothing but gateway-protocol.ts (which imports nothing),
+ * so both sides can share it without either reaching into the other.
  */
+import type { GitHubWrite } from "./gateway-protocol.ts";
 
 /** From the factory to the Assistant. */
 export interface StartTaskMessage {
@@ -81,6 +82,13 @@ export const LOOKUP_TOOLS = {
   calendar_events: { external: true, private: true },
   drive_search: { external: true, private: true },
   drive_read: { external: true, private: true },
+  // The owner's repos may be private, and anyone can write an issue.
+  github_search: { external: true, private: true },
+  github_read: { external: true, private: true },
+  github_file: { external: true, private: true },
+  // Check names come from workflow files, which a pull request can change.
+  github_ci: { external: true, private: true },
+  github_notifications: { external: true, private: true },
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },
@@ -226,6 +234,12 @@ export interface OutboundAction {
   readonly summary: string;
   /** The full content, such as the email's text. */
   readonly body: string;
+  /**
+   * A GitHub comment or new issue, field by field (ADR-0015). The Assistant
+   * never makes it: on approval the factory hands exactly this to the
+   * Assistant gateway, which writes it once.
+   */
+  readonly github?: GitHubWrite;
 }
 
 /** An Order the Assistant suggests. Only the owner's approval or rewrite makes it an Order. */
@@ -273,12 +287,17 @@ export type FromAssistant =
       readonly cwd: string;
       readonly connectors: AssistantConnectorState;
       readonly connectorsReason?: AssistantConnectorReason;
+      /** Whether it reads the owner's GitHub, and its notifications, as connector states. */
+      readonly github?: AssistantConnectorState;
+      readonly githubNotifications?: AssistantConnectorState;
       readonly runtime: AssistantRuntimeName;
       readonly model?: string;
       readonly taskBudgetUsd?: number;
     }
   /** Its connector state changed while it ran: Google refused its token, or its Assistant gateway stopped answering (or answers again). */
   | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState; readonly reason?: AssistantConnectorReason }
+  /** Its GitHub state changed while it ran: GitHub refused its token, or its notifications token. */
+  | { readonly type: "GitHubReported"; readonly github: AssistantConnectorState; readonly notifications: AssistantConnectorState }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
   | { readonly type: "Answered"; readonly taskId: string; readonly result: string }

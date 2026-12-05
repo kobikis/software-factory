@@ -12,13 +12,14 @@ async function factory() {
 }
 
 describe("Connections", () => {
-  it("starts with Slack, Telegram, Google for the Assistant and the Assistant's model, none connected", async () => {
+  it("starts with Slack, Telegram, Google and GitHub for the Assistant and the Assistant's model, none connected", async () => {
     const { foreman } = await factory();
 
     expect(foreman.connections()).toEqual([
       { name: "slack", state: "not-connected", details: {} },
       { name: "telegram", state: "not-connected", details: {} },
       { name: "google-assistant", state: "not-connected", details: {} },
+      { name: "github-assistant", state: "not-connected", details: {} },
       { name: "assistant-model", state: "not-connected", details: {} },
     ]);
   });
@@ -184,7 +185,7 @@ describe("Connections", () => {
     }, "changed");
 
     expect(accepted).toEqual({ ok: true });
-    expect(foreman.connections()[3]).toMatchObject({ details });
+    expect(foreman.connections()[4]).toMatchObject({ details });
     expect(refused).toEqual({ ok: false, error: "The Assistant's model's tokenCheckedAt is an ISO-8601 time." });
   });
 
@@ -197,7 +198,7 @@ describe("Connections", () => {
     const refused = await Promise.all([report({ model: "gpt-5" }), report({ taskBudgetUsd: 50 }), report({ taskBudgetUsd: "1" }), report({ settingsFromEnv: ["PATH"] })]);
 
     expect(accepted).toEqual({ ok: true });
-    expect(foreman.connections()[3]).toMatchObject({ details });
+    expect(foreman.connections()[4]).toMatchObject({ details });
     expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
       "The Assistant's model's model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5.",
       "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",
@@ -215,7 +216,7 @@ describe("Connections", () => {
     const refused = await Promise.all([report({ localAddress: "http://ollama.example.com:11434" }), report({ localModel: "gpt-oss:120b-cloud" }), report({ localModel: "a b" })]);
 
     expect(accepted).toEqual({ ok: true });
-    expect(foreman.connections()[3]).toMatchObject({ details });
+    expect(foreman.connections()[4]).toMatchObject({ details });
     expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
       "The Assistant's model's localAddress is http on this machine's loopback.",
       "The Assistant's model's localModel is a model that runs on this machine, as Ollama lists it.",
