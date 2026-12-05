@@ -96,6 +96,43 @@ describe("the canned agent runner", () => {
     );
   });
 
+  it("repeats a Brain lesson that names its repo, and proposes a Diff check rule for one it is asked to enforce", async () => {
+    const repo = new InMemoryRepo();
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 0, reviewRunMs: 0, repo });
+    const ports = createFakePorts({ agentRunner, repo });
+    const lesson = (title: string, recurrences: number) =>
+      `---\naudience: everyone\nareas: all\nrecurrences: ${recurrences}\n---\n# ${title}\n\n- Learned: 2026-11-01T09:00:00.000Z via the UI\n\nA lesson.\n`;
+    await ports.brainStore.commit({
+      message: "Seed lessons",
+      pages: [
+        { path: "lessons/2026-11-01-console.md", content: lesson("No console.log in app", 3) },
+        { path: "lessons/2026-11-02-flag.md", content: lesson("Name the flag in app", 1) },
+        { path: "lessons/2026-11-03-other.md", content: lesson("Something about another repo", 1) },
+      ],
+    });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a logger", targetRepo: "kobikis/app" });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+    for (const answer of ["1 yes, 2 yes", "1 an e2e test"]) {
+      await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
+      await foreman.execute({ type: "Answer", orderId: order().id, text: answer, from: "ui" });
+    }
+    await vi.waitFor(() => expect(foreman.inbox()).toHaveLength(1));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(foreman.inbox().some((item) => item.kind === "Question")).toBe(true));
+    await foreman.execute({ type: "AnswerQuestion", itemId: foreman.inbox().find((item) => item.kind === "Question")!.id, text: "Local storage.", from: "ui" });
+    await vi.waitFor(() => expect(foreman.inbox().some((item) => item.kind === "MergeGate")).toBe(true));
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox().find((item) => item.kind === "MergeGate")!.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(order().phase).toBe("Closed"));
+    expect(foreman.inbox().map((item) => item.title)).toEqual(
+      expect.arrayContaining(["Approve a repeat of the lesson: Name the flag in app", "Approve a Diff check rule for kobikis/app: No console.log in app"]),
+    );
+    expect(foreman.inbox().filter((item) => item.title.includes("another repo"))).toEqual([]);
+  });
+
   it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {
     const agentRunner = new CannedAgentRunner({ ticketRunMs: 0 });
     const ports = createFakePorts({ agentRunner });

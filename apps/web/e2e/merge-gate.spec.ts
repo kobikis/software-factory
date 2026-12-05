@@ -1,33 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
 import { inboxRows, openInboxItem } from "./inbox";
-import { startOrderFromDialog } from "./new-order";
-
-// The server's agents are canned: the PM grills for two rounds and ends with
-// three Holdout Scenarios, writes the canned spec and cuts four canned Tickets
-// (the Implementer of "Saved settings" asks a Question first), and the canned
-// Verifier passes every scenario. The repo host is in memory and its repos
-// have no CI, so the merge Gate opens as soon as the PR is pushed.
-
-/** Takes a new Order on its own repo through grilling, the spec Gate and Building to its merge Gate. */
-async function orderAtMergeGate(page: Page, inbox: Page, request: string, targetRepo: string) {
-  await page.goto("/");
-  await startOrderFromDialog(page, request, targetRepo);
-  await page.getByLabel("Your answer").fill("1 yes, 2 yes");
-  await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByLabel("Your answer")).toHaveValue("");
-  await page.getByLabel("Your answer").fill("1 an e2e test");
-  await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
-
-  await inbox.goto("/inbox");
-  await (await openInboxItem(inbox, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
-  const question = await openInboxItem(inbox, request, { kind: "Question", timeout: 15_000 });
-  await question.getByLabel("Your answer").fill("Local storage.");
-  await question.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByTestId("order-phase")).toHaveText("Merge Gate", { timeout: 20_000 });
-}
+import { orderAtMergeGate } from "./order-at-merge-gate";
 
 
 test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost, and Merge merges it into main", async ({ page, context }) => {

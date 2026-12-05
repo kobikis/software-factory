@@ -127,6 +127,8 @@ export {
   holdoutSummary,
   mergeGateChangeSize,
   inboxItemSubject,
+  isAimedLesson,
+  lessonChangeNote,
   newestFirst,
   orderInboxItems,
   resolutionSummary,

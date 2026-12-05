@@ -1218,6 +1218,34 @@ export const CANNED_RETRO = [
   "2. **Information access**: where settings are saved was only settled by a Question mid-build.",
 ].join("\n");
 
+/** The rule the canned Retro proposes for a lesson it is asked to enforce. */
+export const CANNED_DIFF_CHECK_RULE = "pattern no-console-log: /console\\.log\\(/ in src/**";
+
+/** The lessons a Retro prompt lists under `## <heading>`, as `- \`id\`: title (recurred …)` lines. */
+function lessonsListedUnder(prompt: string, heading: string): { id: string; title: string }[] {
+  const start = prompt.indexOf(`\n## ${heading}\n`);
+  if (start === -1) return [];
+  const end = prompt.indexOf("\n## ", start + 1);
+  const section = prompt.slice(start, end === -1 ? undefined : end);
+  return [...section.matchAll(/^- `([^`]+)`: (.+) \(recurred \d+ times?\)$/gm)].map((match) => ({ id: match[1]!, title: match[2]! }));
+}
+
+/**
+ * What the canned Retro adds for the Brain's lessons that name its Order's
+ * repo (only a test plants such lessons, so other Orders' Retros are as
+ * before): a Diff check rule for each lesson its prompt asks it to enforce,
+ * and a repeat of each other one.
+ */
+export function cannedLessonFollowUps(prompt: string, targetRepo: string): { repeats: BrainProposal[]; rules: string[] } {
+  const name = targetRepo.split("/").at(-1)!;
+  const mine = (lessons: { id: string; title: string }[]) => lessons.filter((lesson) => name !== "" && lesson.title.includes(name));
+  const toEnforce = mine(lessonsListedUnder(prompt, "Lessons to enforce"));
+  const repeats = mine(lessonsListedUnder(prompt, "Lessons the Brain already has"))
+    .filter((lesson) => !toEnforce.some((enforced) => enforced.id === lesson.id))
+    .map((lesson): BrainProposal => ({ kind: "lesson", title: lesson.title, repeats: lesson.id, text: "The canned Retro saw this mistake again." }));
+  return { repeats, rules: toEnforce.map((lesson) => `<diff-check-rule lesson="${lesson.id}">${CANNED_DIFF_CHECK_RULE}</diff-check-rule>`) };
+}
+
 /** The scenario ids a Verifier prompt lists: "H1: …", or "S1: …" from the Holdout Suite. */
 function scenarioIdsIn(prompt: string): string[] {
   return [...prompt.matchAll(/^([HS]\d+): /gm)].map((match) => match[1]!);
@@ -1490,8 +1518,9 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     const { runId } = handle;
     if (request.prompt.startsWith("/mattpocock-skills:retro")) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_PM_TURN_USD)));
-      for (const lesson of CANNED_RETRO_LESSONS) this.#later(runId, () => this.propose(runId, lesson));
-      this.#later(runId, () => this.finish(runId, CANNED_RETRO), this.#retroRunMs);
+      const { repeats, rules } = cannedLessonFollowUps(request.prompt, request.targetRepo ?? "");
+      for (const lesson of [...CANNED_RETRO_LESSONS, ...repeats]) this.#later(runId, () => this.propose(runId, lesson));
+      this.#later(runId, () => this.finish(runId, [CANNED_RETRO, ...rules].join("\n\n")), this.#retroRunMs);
     } else if (request.readOnly === true) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_REVIEW_RUN_USD)));
       this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);

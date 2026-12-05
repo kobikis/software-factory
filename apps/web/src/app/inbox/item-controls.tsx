@@ -4,6 +4,7 @@ import type { DecisionItemKind, ForemanCommand, InboxItem, LessonTags, MergeGate
 import {
   choiceText,
   decisionLabels,
+  isAimedLesson,
   isAnswerItem,
   lessonTags,
   MERGE_GATE_RETURN_LABELS,
@@ -159,7 +160,7 @@ function Decision({
   const suggestion = item.kind === "OrderSuggestion" ? item.suggestion : undefined;
   const [request, setRequest] = useState(suggestion?.request ?? "");
   const [targetRepo, setTargetRepo] = useState(suggestion?.targetRepo ?? "");
-  const brainLesson = item.kind === "BrainChange" && item.proposal.kind === "lesson" && item.proposal.scope !== "repo" ? item.proposal : undefined;
+  const brainLesson = item.kind === "BrainChange" && isAimedLesson(item.proposal) ? item.proposal : undefined;
   const [tags, setTags] = useState<LessonTags>(lessonTags(brainLesson ?? {}));
   const [rejecting, setRejecting] = useState(false);
   /** A was pressed once: the approve-type button waits for A again or Enter. */

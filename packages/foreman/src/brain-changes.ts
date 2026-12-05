@@ -1,6 +1,6 @@
 import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
 import type { ApprovableBrainProposal, BrainChangeDiff, BrainChangeItem, NewInboxItem } from "./inbox.ts";
-import { brainChangeDestination } from "./inbox-view.ts";
+import { brainChangeDestination, isAimedLesson } from "./inbox-view.ts";
 import { lessonTags, lessonTagsText, parseLessonTags } from "./lesson-tags.ts";
 import { isLessonId, lessonFrontMatter, lessonPagePath, readLessonPage, withLessonCounts, withLessonIndexEntry } from "./lessons.ts";
 import { lineDiff } from "./line-diff.ts";
@@ -342,13 +342,6 @@ export function withLessonEdit(
   const tags = parseLessonTags({ audience: edit.audience ?? proposal.audience, areas: edit.areas ?? proposal.areas });
   if (!tags.ok) return tags;
   return { ok: true, item: { ...item, proposal: { ...proposal, ...tags.tags } } };
-}
-
-/** True for a new Brain lesson, the kind the owner aims (its audience and areas) before approving. A repeat keeps its lesson's tags. */
-export function isAimedLesson(
-  proposal: ApprovableBrainProposal,
-): proposal is Extract<ApprovableBrainProposal, { kind: "lesson" }> {
-  return proposal.kind === "lesson" && proposal.scope !== "repo" && proposal.repeats === undefined;
 }
 
 /** A relative path to a markdown file inside a repo, outside its .git folder. */

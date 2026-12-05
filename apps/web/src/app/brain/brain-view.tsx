@@ -2,7 +2,7 @@ import {
   isBrainFolder,
   isBrainPagePath,
   isLessonPage,
-  lessonTagRows,
+  lessonRows,
   readLessonPage,
   splitFrontMatter,
   type BrainStore,
@@ -113,7 +113,7 @@ export async function BrainView({ segments, query }: { segments: readonly string
               <>
                 {lesson && (
                   <dl data-testid="lesson-tags" className="m-0 flex flex-wrap gap-x-6 gap-y-1 text-sm">
-                    {lessonTagRows(lesson).map((row) => (
+                    {lessonRows(lesson).map((row) => (
                       <div key={row.label} className="flex gap-1.5">
                         <dt className="text-muted-foreground">{row.label}</dt>
                         <dd className="m-0 font-medium">{row.value}</dd>

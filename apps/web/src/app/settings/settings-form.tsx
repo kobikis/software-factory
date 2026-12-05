@@ -44,6 +44,7 @@ interface Draft {
   monthlyCeilingUsd: string;
   maxConcurrentRuns: string;
   maxOpenOrdersPerRepo: string;
+  promoteAfter: string;
   models: Record<ModelRole, string>;
   codingHours: { days: Weekday[]; start: string; end: string; timeZone: string };
   supervisor: { enabled: boolean; thresholds: Record<ActedCheck, string>; graceMinutes: string };
@@ -56,6 +57,7 @@ function draftOf(settings: Settings): Draft {
     monthlyCeilingUsd: String(settings.monthlyCeilingUsd),
     maxConcurrentRuns: String(settings.maxConcurrentRuns),
     maxOpenOrdersPerRepo: String(settings.maxOpenOrdersPerRepo),
+    promoteAfter: String(settings.promoteAfter),
     models: { ...settings.models },
     codingHours: { ...settings.codingHours, days: [...settings.codingHours.days] },
     supervisor: {
@@ -69,7 +71,7 @@ function draftOf(settings: Settings): Draft {
   };
 }
 
-const AMOUNTS = ["runBudgetUsd", "orderCapUsd", "monthlyCeilingUsd", "maxConcurrentRuns", "maxOpenOrdersPerRepo"] as const;
+const AMOUNTS = ["runBudgetUsd", "orderCapUsd", "monthlyCeilingUsd", "maxConcurrentRuns", "maxOpenOrdersPerRepo", "promoteAfter"] as const;
 
 /**
  * Only what the owner edited since the form was filled or last saved, so
@@ -268,6 +270,16 @@ export function SettingsForm() {
             value={draft.supervisor.graceMinutes}
             onChange={(value) => supervise({ graceMinutes: value })}
           />
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        id="lessons"
+        title="Lessons"
+        description="When the mistake a Brain lesson warns about keeps recurring, the Retro proposes a Diff check rule for the Target Repo's Run Recipe instead of another repeat."
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <NumberField label="Recurrences that make a lesson a rule" step="1" value={draft.promoteAfter} onChange={(value) => field("promoteAfter", value)} />
         </div>
       </SettingsSection>
 
