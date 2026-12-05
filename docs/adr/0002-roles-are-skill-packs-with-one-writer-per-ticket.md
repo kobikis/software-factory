@@ -8,3 +8,5 @@ PM, backend, frontend, data and devops are Roles: bundles of skills, permissions
 - Devops gets the narrowest permissions.
 
 A "backend agent + frontend agent" split would break the vertical slicing `to-tickets` relies on. It would also create parallel writers on one feature, which Cognition (2025, revisited April 2026) and the MAST failure study found to be the failing multi-agent shape. Parallelism comes from working several Tickets of the Frontier at once, not from several writers on one Ticket.
+
+Amendment (spec #84, Lenses): besides the Reviewers by Role, a Ticket gets read-only Lens Reviewers (security, privacy, doubt) chosen by the PM's risk and areas and by the files a pass changed. They are still Reviewers, never writers: same permissions, verdicts and shared round limit, so a Ticket keeps exactly one Implementer.
