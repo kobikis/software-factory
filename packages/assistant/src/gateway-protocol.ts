@@ -86,5 +86,76 @@ export interface GatewayConfig {
   readonly ollamaBase?: string;
 }
 
+/**
+ * An approved GitHub write (ADR-0015): a comment on an issue or pull request,
+ * or a new issue. The Assistant proposes one; only the factory, on the
+ * owner's approval, hands it to the gateway, which makes it once. `body` and
+ * `title` are posted exactly as they are.
+ */
+export type GitHubWrite =
+  | { readonly op: "comment"; readonly repo: string; readonly number: number; readonly body: string }
+  | { readonly op: "open-issue"; readonly repo: string; readonly title: string; readonly body: string };
+
+/** The longest issue title, as GitHub takes it. */
+export const GITHUB_TITLE_LIMIT = 256;
+/** The longest comment or issue text: short enough to show in full in one Slack or Telegram message beside its fields. */
+export const GITHUB_BODY_LIMIT = 3000;
+
+/** `owner/name` as GitHub spells them: no dot-only name, no path. */
+const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9_.-]{1,100}$/;
+/** Control characters, which a title never holds. */
+const CONTROL = /[\u0000-\u001f\u007f]/;
+/** Control characters other than a line break or a tab, which a text never holds. */
+const CONTROL_IN_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+/**
+ * A GitHub write, checked field by field (repo `owner/name`, a positive whole
+ * number, a title on one line, the length limits), or nothing. Nothing is
+ * trimmed or cut: what passes is what would be posted.
+ */
+export function checkGitHubWrite(value: unknown): GitHubWrite | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { op, repo, number, title, body } = value as Record<string, unknown>;
+  if (typeof repo !== "string" || !GITHUB_REPO.test(repo)) return undefined;
+  if (typeof body !== "string" || body.length > GITHUB_BODY_LIMIT || CONTROL_IN_TEXT.test(body)) return undefined;
+  if (op === "comment") {
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || body.trim() === "") return undefined;
+    return { op, repo, number, body };
+  }
+  if (op === "open-issue") {
+    if (typeof title !== "string" || title.trim() === "" || title.length > GITHUB_TITLE_LIMIT || CONTROL.test(title)) return undefined;
+    return { op, repo, title, body };
+  }
+  return undefined;
+}
+
+/**
+ * Why the gateway didn't make an approved GitHub write:
+ * - `invalid`: it isn't a write the gateway makes (see `checkGitHubWrite`);
+ * - `repeat`: a write with that id was already made (or tried) once;
+ * - `altered`: a write with that id, but different content, was already made (or tried);
+ * - `not-held`: the gateway holds no GitHub token;
+ * - `no-permission`: GitHub says the token can't write there;
+ * - `not-found`: GitHub found no such repo, issue or pull request (or the token can't see it);
+ * - `github-refused`: GitHub refused the token or the write;
+ * - `upstream-failed`: GitHub couldn't be reached.
+ */
+export type GitHubWriteRefusal = "invalid" | "repeat" | "altered" | "not-held" | "no-permission" | "not-found" | "github-refused" | "upstream-failed";
+
+/** What came of an approved GitHub write: the comment's or issue's link, or why not, in words for the owner. */
+export type GitHubWriteResult =
+  | { readonly ok: true; readonly url: string }
+  | { readonly ok: false; readonly refusal: GitHubWriteRefusal; readonly reason: string };
+
+/**
+ * From the factory to the gateway, over IPC: the factory–gateway channel.
+ * The Assistant has no way onto it; its only way to the gateway is HTTP,
+ * which refuses every GitHub write.
+ */
+export type ToGateway = { readonly type: "GitHubWrite"; readonly writeId: string; readonly write: GitHubWrite };
+
 /** From the gateway to the factory, over IPC. Never a credential. */
-export type FromGateway = { readonly type: "GatewayReady"; readonly port: number } | { readonly type: "GatewayFailed"; readonly reason: string };
+export type FromGateway =
+  | { readonly type: "GatewayReady"; readonly port: number }
+  | { readonly type: "GatewayFailed"; readonly reason: string }
+  | { readonly type: "GitHubWriteDone"; readonly writeId: string; readonly result: GitHubWriteResult };

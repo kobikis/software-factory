@@ -21,9 +21,10 @@
  * The Assistant's own tokens never reach it either: its Assistant gateway
  * holds them (gateway-protocol.ts).
  *
- * This file imports nothing, so both sides can share it without either
- * reaching into the other.
+ * This file imports nothing but gateway-protocol.ts (which imports nothing),
+ * so both sides can share it without either reaching into the other.
  */
+import type { GitHubWrite } from "./gateway-protocol.ts";
 
 /** From the factory to the Assistant. */
 export interface StartTaskMessage {
@@ -228,6 +229,12 @@ export interface OutboundAction {
   readonly summary: string;
   /** The full content, such as the email's text. */
   readonly body: string;
+  /**
+   * A GitHub comment or new issue, field by field (ADR-0015). The Assistant
+   * never makes it: on approval the factory hands exactly this to the
+   * Assistant gateway, which writes it once.
+   */
+  readonly github?: GitHubWrite;
 }
 
 /** An Order the Assistant suggests. Only the owner's approval or rewrite makes it an Order. */

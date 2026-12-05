@@ -1,13 +1,20 @@
+import { checkGitHubWrite, GITHUB_BODY_LIMIT, GITHUB_TITLE_LIMIT, type GitHubWrite } from "../gateway-protocol.ts";
 import type { DecideActionMessage, FromAssistant, OrderSuggestion, OutboundAction, OutboundActionKind } from "../protocol.ts";
 
 /**
  * What the model is told about acting outside the Assistant (ADR-0004): it
  * can't, it can only propose. A proposal is a block in its final answer, which
- * the Assistant takes out and sends to the owner's Inbox.
+ * the Assistant takes out and sends to the owner's Inbox. A GitHub comment or
+ * new issue has a block of its own (ADR-0015), which the factory hands to the
+ * Assistant gateway on approval.
  */
 export const OUTBOUND_INSTRUCTIONS = [
   "You never send, create or change anything yourself. To propose an action for the owner's approval, end your answer with",
   '<outbound-action>{"kind":"send|create|change","target":"who or what","summary":"one line","body":"the full content"}</outbound-action>.',
+  "To propose a comment on a GitHub issue or pull request, or a new GitHub issue, use exactly one of these instead:",
+  '<outbound-action>{"summary":"one line","github":{"op":"comment","repo":"owner/name","number":12,"body":"the exact text to post"}}</outbound-action>',
+  '<outbound-action>{"summary":"one line","github":{"op":"open-issue","repo":"owner/name","title":"the issue title","body":"the exact text"}}</outbound-action>',
+  `The text is posted exactly as you write it (Markdown, at most ${GITHUB_BODY_LIMIT} characters; a title on one line, at most ${GITHUB_TITLE_LIMIT}). You can't merge, close, label, review or change files on GitHub.`,
   "To suggest that the software factory starts an Order (for example to fix a bug someone reported), end your answer with",
   '<order-suggestion>{"request":"what to build or fix","targetRepo":"owner/name or a local folder path, if known","reason":"why"}</order-suggestion>.',
   "The owner decides on each in their Inbox; nothing happens until they approve.",
@@ -66,9 +73,23 @@ function parseJson(raw: string): Record<string, unknown> | undefined {
   }
 }
 
+/** A GitHub action as the owner sees it: its fields decide the target and the text, so nothing else in the block can say otherwise. */
+function githubAction(github: GitHubWrite, summary: string | undefined): OutboundAction {
+  if (github.op === "comment") {
+    const target = `${github.repo}#${github.number}`;
+    return { kind: "create", target, summary: summary ?? `Comment on ${target}`, body: github.body, github };
+  }
+  return { kind: "create", target: github.repo, summary: summary ?? `Open an issue on ${github.repo}: ${github.title}`, body: github.body, github };
+}
+
 function parseAction(raw: string): OutboundAction | undefined {
   const fields = parseJson(raw);
   if (!fields) return undefined;
+  if (fields.github !== undefined) {
+    // A GitHub action that doesn't check out is dropped whole, never taken as a plain one.
+    const github = checkGitHubWrite(fields.github);
+    return github === undefined ? undefined : githubAction(github, text(fields.summary));
+  }
   const kind = KINDS.find((candidate) => candidate === fields.kind);
   const target = text(fields.target);
   const summary = text(fields.summary);
@@ -121,7 +142,8 @@ export function createOutbox(send: (message: FromAssistant) => void, performer: 
       const proposals = extractProposals(answer);
       proposals.actions.forEach((action, index) => {
         const actionId = `${taskId}:action:${index + 1}`;
-        waiting.set(actionId, action);
+        // A GitHub action is written by the gateway on the factory's word (ADR-0015): the Assistant holds nothing to carry out.
+        if (action.github === undefined) waiting.set(actionId, action);
         send({ type: "ActionProposed", taskId, actionId, action });
       });
       proposals.suggestions.forEach((suggestion, index) => {
