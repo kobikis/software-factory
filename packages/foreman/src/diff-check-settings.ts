@@ -162,6 +162,63 @@ const SETTING_READERS: Readonly<Record<SettingName, (value: string, rules: Mutab
   "prose files": (value, rules) => addGlobs("prose files", value, (more) => (rules.proseFiles = [...rules.proseFiles, ...more])),
 };
 
+/** One line of a Target Repo's Diff check settings on the Settings page; `items` lists what `value` counts. */
+export interface DiffCheckSettingsRow {
+  readonly label: string;
+  readonly value: string;
+  readonly items?: readonly string[];
+}
+
+/** A Target Repo's effective Diff check settings, as the Settings page shows them. */
+export interface DiffCheckSettingsView {
+  /** Where they come from: the recipe's section, or the defaults and why. */
+  readonly source: string;
+  /** Whether the recipe's section or the recipe couldn't be read. */
+  readonly problem: boolean;
+  readonly rows: readonly DiffCheckSettingsRow[];
+}
+
+/** A path class: the recipe's globs beside the defaults. */
+function globsText(globs: readonly string[], defaults: readonly string[]): string {
+  const extra = globs.slice(defaults.length);
+  if (defaults.length === 0) return extra.length === 0 ? "None" : extra.join(", ");
+  return extra.length === 0 ? "The defaults" : `The defaults, plus ${extra.join(", ")}`;
+}
+
+/** The settings in words, for the Settings page. Pure. */
+export function diffCheckSettingsView(settings: DiffCheckSettings): DiffCheckSettingsView {
+  const { rules } = settings;
+  const defaults = DEFAULT_DIFF_CHECK_RULES;
+  const source =
+    settings.problem ??
+    (settings.fromRecipe ? "From the Run Recipe's Diff check section on the default branch." : "The defaults: the Run Recipe has no Diff check section.");
+  const mode = (severity: DiffCheckSeverity) => (severity === "fail" ? "Fail" : "Warn");
+  return {
+    source,
+    problem: settings.problem !== undefined,
+    rows: [
+      { label: "Limits", value: `New files up to ${rules.maxNewFileLines} lines; a pass up to ${rules.maxChangeLines} changed lines` },
+      // The recipe's one mode sets both.
+      { label: "Size and pattern findings", value: mode(rules.sizeMode) },
+      { label: "Credentials", value: "Always fail" },
+      rules.patterns.length === 0
+        ? { label: "Forbidden patterns", value: "None" }
+        : {
+            label: "Forbidden patterns",
+            value: String(rules.patterns.length),
+            items: rules.patterns.map(
+              (pattern) =>
+                `${pattern.name}: /${pattern.regex}/${pattern.flags ?? ""} in ${pattern.paths.length === 1 && pattern.paths[0] === "**" ? "every file" : pattern.paths.join(", ")}`,
+            ),
+          },
+      { label: "Ignored files", value: globsText(rules.ignoredFiles, defaults.ignoredFiles) },
+      { label: "Generated files", value: globsText(rules.generatedFiles, defaults.generatedFiles) },
+      { label: "Test files", value: globsText(rules.testFiles, defaults.testFiles) },
+      { label: "Prose files", value: globsText(rules.proseFiles, defaults.proseFiles) },
+    ],
+  };
+}
+
 function addGlobs(name: SettingName, value: string, add: (more: string[]) => void): string | undefined {
   const more = globs(value);
   if (more.length === 0) return `${name} names no paths`;

@@ -104,7 +104,7 @@ import {
   STALLED_REASON,
   withActivity,
 } from "./retries.ts";
-import { createDiffChecks } from "./diff-checks.ts";
+import { createDiffChecks, targetReposDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
 import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
@@ -268,6 +268,12 @@ export interface Foreman {
   previewTargetRepo(input: string): Promise<TargetRepoChoice>;
   /** The caps, the Run limit and the model per Role, as the owner last set them. */
   settings(): Settings;
+  /**
+   * The effective Diff check settings of each Target Repo the factory has
+   * Orders on, by name: read now from each Run Recipe on its default branch,
+   * as the next Implementer pass would get them. It changes nothing.
+   */
+  diffCheckSettings(): Promise<readonly TargetRepoDiffCheckSettings[]>;
   /** The owner's Assistant Tasks, oldest first, with their answers. */
   assistantTasks(): readonly AssistantTaskView[];
   /** The Assistant's latest digests and urgent notices, oldest first. */
@@ -2245,6 +2251,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     settings() {
       return budget.settings();
+    },
+    diffCheckSettings() {
+      return targetReposDiffCheckSettings(ports.repoHost, [...orders.values()]);
     },
     assistantTasks() {
       return assistantTasks.tasks();

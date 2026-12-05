@@ -315,6 +315,24 @@ describe("the Run Recipe's Diff check settings", () => {
     );
   });
 
+  it("are shown for each Target Repo the factory has Orders on, each read from its default branch", async () => {
+    const { foreman } = await building({ diffCheckSection: SETTINGS });
+    const other = await foreman.execute({ type: "StartOrder", request: "Add a footer", targetRepo: "kobikis/another-app" });
+    expect(other.ok).toBe(true);
+    await foreman.execute({ type: "StartOrder", request: "Add a header", targetRepo: REPO });
+
+    expect(await foreman.diffCheckSettings()).toEqual([
+      { targetRepo: "kobikis/another-app", settings: { rules: DEFAULT_DIFF_CHECK_RULES, fromRecipe: false } },
+      {
+        targetRepo: REPO,
+        settings: {
+          fromRecipe: true,
+          rules: { ...DEFAULT_DIFF_CHECK_RULES, maxNewFileLines: 300, sizeMode: "warn", patternMode: "warn", patterns: [NO_CONSOLE] },
+        },
+      },
+    ]);
+  });
+
   it("fall back to the defaults when the Run Recipe can't be read, and the Ticket says so", async () => {
     const { ports, request, run, comments, finishPass } = await building({ diffCheckSection: SETTINGS });
     vi.spyOn(ports.repoHost, "readFile").mockRejectedValue(new Error("the host is down"));

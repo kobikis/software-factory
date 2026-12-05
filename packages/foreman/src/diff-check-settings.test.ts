@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkDiff, DEFAULT_DIFF_CHECK_RULES } from "./diff-check.ts";
-import { diffCheckSettings } from "./diff-check-settings.ts";
+import { diffCheckSettings, diffCheckSettingsView } from "./diff-check-settings.ts";
 
 const recipe = (diffCheck: string) => ["# Run Recipe", "", "## Test", "", "`npm test`", "", "## Diff check", "", diffCheck, "", "## Seed", "", "None."].join("\n");
 
@@ -120,5 +120,53 @@ describe("a Run Recipe's Diff check settings", () => {
       { rule: "pattern", severity: "warn", path: "src/a.ts", line: 1, detail: "no-console" },
       { rule: "file-too-long", severity: "warn", path: "src/a.ts", detail: "3 lines; the limit is 2" },
     ]);
+  });
+});
+
+describe("a Target Repo's Diff check settings, as Settings shows them", () => {
+  it("say where they come from, and list what the recipe changed beside the defaults", () => {
+    const view = diffCheckSettingsView(
+      diffCheckSettings(
+        recipe(["- new file lines: 400", "- mode: warn", "- ignored: vendor/**", "- pattern no-console: /console\\.log\\(/ in src/**, lib/**", "- pattern todo: /todo/i"].join("\n")),
+      ),
+    );
+
+    expect(view).toEqual({
+      source: "From the Run Recipe's Diff check section on the default branch.",
+      problem: false,
+      rows: [
+        { label: "Limits", value: "New files up to 400 lines; a pass up to 800 changed lines" },
+        { label: "Size and pattern findings", value: "Warn" },
+        { label: "Credentials", value: "Always fail" },
+        { label: "Forbidden patterns", value: "2", items: ["no-console: /console\\.log\\(/ in src/**, lib/**", "todo: /todo/i in every file"] },
+        { label: "Ignored files", value: "vendor/**" },
+        { label: "Generated files", value: "The defaults" },
+        { label: "Test files", value: "The defaults" },
+        { label: "Prose files", value: "The defaults" },
+      ],
+    });
+  });
+
+  it("show the defaults, and why, when the recipe has no section or a malformed one", () => {
+    expect(diffCheckSettingsView(diffCheckSettings(undefined))).toMatchObject({
+      source: "The defaults: the Run Recipe has no Diff check section.",
+      problem: false,
+      rows: expect.arrayContaining([
+        { label: "Size and pattern findings", value: "Fail" },
+        { label: "Forbidden patterns", value: "None" },
+        { label: "Ignored files", value: "None" },
+        { label: "Generated files", value: "The defaults" },
+      ]),
+    });
+    const malformed = diffCheckSettingsView(diffCheckSettings(recipe("- mode: strict")));
+    expect(malformed.source).toBe("The Run Recipe's Diff check section couldn't be read, so the default Diff check applies: line 1: mode must be fail or warn, not “strict”.");
+    expect(malformed.problem).toBe(true);
+  });
+
+  it("add extra globs to the defaults", () => {
+    const { rows } = diffCheckSettingsView(diffCheckSettings(recipe(["- generated: src/gen/**", "- test files: **/*.check.ts, checks/**"].join("\n"))));
+
+    expect(rows).toContainEqual({ label: "Generated files", value: "The defaults, plus src/gen/**" });
+    expect(rows).toContainEqual({ label: "Test files", value: "The defaults, plus **/*.check.ts, checks/**" });
   });
 });

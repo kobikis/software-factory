@@ -22,6 +22,21 @@ export async function readDiffCheckSettings(repoHost: Pick<RepoHost, "readFile">
   }
 }
 
+/** A Target Repo's effective Diff check settings, as the Settings page lists them. */
+export interface TargetRepoDiffCheckSettings {
+  readonly targetRepo: string;
+  readonly settings: DiffCheckSettings;
+}
+
+/** The Diff check settings of each Target Repo the Orders are on, by name, each read now from its default branch. */
+export async function targetReposDiffCheckSettings(
+  repoHost: Pick<RepoHost, "readFile">,
+  orders: readonly Pick<OrderView, "targetRepo">[],
+): Promise<readonly TargetRepoDiffCheckSettings[]> {
+  const targetRepos = [...new Set(orders.map((order) => order.targetRepo))].sort();
+  return Promise.all(targetRepos.map(async (targetRepo) => ({ targetRepo, settings: await readDiffCheckSettings(repoHost, targetRepo) })));
+}
+
 /** The Diff check of one Implementer pass: its rules, and why they are the defaults when the recipe's couldn't be read. */
 export interface PassDiffCheck {
   readonly rules: DiffCheckRules;

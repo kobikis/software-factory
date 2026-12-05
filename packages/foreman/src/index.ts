@@ -161,8 +161,15 @@ export { deliveredBranchFor, integrationBranchOf, runBranch } from "./branches.t
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
 export { checkDiff, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, testsToRemove } from "./diff-check.ts";
 export type * from "./diff-check.ts";
-export { diffCheckSettings, MAX_PATTERN_LENGTH, type DiffCheckSettings } from "./diff-check-settings.ts";
-export { readDiffCheckSettings } from "./diff-checks.ts";
+export {
+  diffCheckSettings,
+  diffCheckSettingsView,
+  MAX_PATTERN_LENGTH,
+  type DiffCheckSettings,
+  type DiffCheckSettingsRow,
+  type DiffCheckSettingsView,
+} from "./diff-check-settings.ts";
+export { readDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
 export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
 export type { CredentialShape } from "./secret-shapes.ts";
 export {
