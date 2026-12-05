@@ -28,7 +28,7 @@ export interface TelegramConnectorOptions {
   readonly pollSeconds?: number;
 }
 
-export type TelegramCheckAnswer = { readonly ok: true; readonly bot: string; readonly name: string } | { readonly ok: false; readonly token: string };
+export type TelegramCheckAnswer = { readonly ok: true; readonly bot: string; readonly name: string } | { readonly ok: false; readonly tokenProblem: string };
 
 export type TelegramConnectAnswer = { readonly ok: true } | { readonly ok: false; readonly token?: string; readonly error?: string };
 
@@ -206,7 +206,7 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
         await readOwner();
         const checked = await checkTelegramToken(api, token);
         if (!checked.ok) {
-          return { problem: `Telegram refused the bot token: ${checked.token}` };
+          return { problem: `Telegram refused the bot token: ${checked.tokenProblem}` };
         }
         bot = checked.bot;
         running = start(token.trim());

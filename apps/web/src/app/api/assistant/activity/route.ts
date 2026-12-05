@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
 
 /**
- * What the Assistant read (README "What the Assistant read"): its access log,
+ * What the Assistant read (README "What the Assistant read"): its Assistant activity,
  * newest first, asked of the Assistant now (`foreman.assistantActivity`).
  * Entries only, never what a lookup read. Clearing it is the
  * `ClearAssistantActivity` command. Behind the owner's login like every

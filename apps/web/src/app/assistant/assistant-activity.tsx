@@ -151,7 +151,7 @@ function ClearLog({ count, onCleared }: { count: number; onCleared: () => void }
       <DialogContent>
         <DialogTitle>Clear what the Assistant read?</DialogTitle>
         <DialogDescription>
-          This deletes all {count} {count === 1 ? "entry" : "entries"} from the Assistant&apos;s access log, for good. The factory records that you cleared
+          This deletes all {count} {count === 1 ? "entry" : "entries"} of the Assistant activity, for good. The factory records that you cleared
           it, and nothing the entries held.
         </DialogDescription>
         <DialogFooter>

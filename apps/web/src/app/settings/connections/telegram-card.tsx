@@ -26,7 +26,7 @@ interface TelegramFields {
   readonly bot: string;
   readonly name: string;
   /** On a refusal: what's wrong with the token. */
-  readonly token: string;
+  readonly tokenProblem: string;
   /** On a pairing: the one-time code and when it stops working. */
   readonly code: string;
   readonly expiresAt: string;
@@ -103,7 +103,7 @@ function ConnectTelegram({ again = false }: { again?: boolean }) {
     setBusy(undefined);
     if (!answer.ok) {
       setProblems(answer);
-      if (answer.token !== undefined) setChecked(undefined);
+      if (answer.tokenProblem !== undefined) setChecked(undefined);
       return;
     }
     setToken("");
@@ -111,7 +111,7 @@ function ConnectTelegram({ again = false }: { again?: boolean }) {
     showToast({ kind: "success", title: "Telegram connected", description: "Now pair your Telegram account with the bot." });
   }
 
-  const tokenProblem = problems?.token;
+  const tokenProblem = problems?.tokenProblem;
   return (
     <section aria-label={again ? "Connect Telegram again" : "Connect Telegram"} className="flex flex-col gap-3 border-t border-border-subtle pt-4">
       {again && <Hint>Paste the bot&apos;s token again to replace the stored one.</Hint>}

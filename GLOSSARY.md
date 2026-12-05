@@ -118,6 +118,10 @@ _Avoid_: Cron job, reminder, routine
 The Assistant's own process, beside it, that holds its Google and Claude credentials and forwards only its reads of Gmail, Calendar and Drive, its Claude requests, and its local model's calls, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). Not the Sandbox gateway, which serves agent sandboxes.
 _Avoid_: Credential gateway, proxy
 
+**Assistant activity**:
+What the Assistant looked up: one entry per lookup (when, what for, which tool, the query, how many results), never what it read; kept 30 days in its own trust zone. The UI calls it "What the Assistant read", on the Assistant page's Activity tab; Slack's `assistant activity` shows the latest entries.
+_Avoid_: Access log (the file that holds it), lookups, audit log
+
 **Assistant memory**:
 What the Assistant remembers of its past Tasks and digests, in its own trust zone, and recalls in later Tasks. The owner can review it, forget entries and pause it; the factory keeps none of it. Not the Brain.
 _Avoid_: Brain, history, context

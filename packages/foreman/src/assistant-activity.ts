@@ -5,7 +5,7 @@ import type { AssistantAccessEntry, AssistantLookupTool, AssistantPort } from ".
 import { errorText, plural } from "./text.ts";
 
 /**
- * What the Assistant read (README "What the Assistant read"): its access log
+ * What the Assistant read (README "What the Assistant read"): its Assistant activity
  * stays in its own trust zone (ADR-0004), and the factory asks for it each
  * time a Surface shows it, so the factory never keeps a copy. Clearing it is
  * the owner's call, recorded as an event that says how many entries went

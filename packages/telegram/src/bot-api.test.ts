@@ -93,10 +93,10 @@ describe("checking a bot token with getMe", () => {
     const answers = await Promise.all(["", "not a token", FAKE_TELEGRAM_TOKENS.revoked, PLANTED].map((token) => checkTelegramToken(telegram, token)));
 
     expect(answers).toEqual([
-      { ok: false, token: expect.stringMatching(/^Paste the bot token\. In Telegram, open @BotFather/) },
-      { ok: false, token: expect.stringMatching(/^That isn't a bot token/) },
-      { ok: false, token: expect.stringMatching(/^Telegram doesn't recognise this token: it was revoked, or mistyped\./) },
-      { ok: false, token: expect.stringMatching(/^Telegram doesn't recognise this token/) },
+      { ok: false, tokenProblem: expect.stringMatching(/^Paste the bot token\. In Telegram, open @BotFather/) },
+      { ok: false, tokenProblem: expect.stringMatching(/^That isn't a bot token/) },
+      { ok: false, tokenProblem: expect.stringMatching(/^Telegram doesn't recognise this token: it was revoked, or mistyped\./) },
+      { ok: false, tokenProblem: expect.stringMatching(/^Telegram doesn't recognise this token/) },
     ]);
     expect(JSON.stringify(answers)).not.toContain(PLANTED);
     expect(telegram.calls).toEqual(["getMe", "getMe"]);
@@ -108,7 +108,7 @@ describe("checking a bot token with getMe", () => {
     };
     expect(await checkTelegramToken(down, PLANTED)).toEqual({
       ok: false,
-      token: "Couldn't reach Telegram: it didn't answer in time. Check this machine's connection and try again.",
+      tokenProblem: "Couldn't reach Telegram: it didn't answer in time. Check this machine's connection and try again.",
     });
   });
 });

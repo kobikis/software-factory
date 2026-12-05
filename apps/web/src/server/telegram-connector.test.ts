@@ -53,7 +53,7 @@ describe("connecting Telegram from the Connections page", () => {
     const { connector } = await setUp();
 
     expect(await connector.check(TOKEN)).toEqual({ ok: true, bot: "acme_factory_bot", name: "Acme factory" });
-    expect(await connector.check(REVOKED)).toEqual({ ok: false, token: expect.stringMatching(/^Telegram doesn't recognise this token/) });
+    expect(await connector.check(REVOKED)).toEqual({ ok: false, tokenProblem: expect.stringMatching(/^Telegram doesn't recognise this token/) });
   });
 
   it("stores the token, starts long polling and says it's connected, not yet paired", async () => {
@@ -70,7 +70,7 @@ describe("connecting Telegram from the Connections page", () => {
   it("refuses a bad token with Telegram's reason, storing nothing and polling nothing", async () => {
     const { connector, secrets, telegram, card } = await setUp();
 
-    expect(await connector.connect(REVOKED)).toEqual({ ok: false, token: expect.stringMatching(/^Telegram doesn't recognise this token/) });
+    expect(await connector.connect(REVOKED)).toEqual({ ok: false, tokenProblem: expect.stringMatching(/^Telegram doesn't recognise this token/) });
 
     expect(await secrets.read("telegram-bot")).toBeUndefined();
     expect(telegram.calls).toEqual(["getMe"]);
