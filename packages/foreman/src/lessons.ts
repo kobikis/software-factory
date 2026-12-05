@@ -1,4 +1,7 @@
+import { BRAIN_PATHS } from "./brain.ts";
 import { ALL_AREAS, EVERYONE, lessonTags, type LessonArea, type LessonAudience, type LessonTags } from "./lesson-tags.ts";
+import { PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
+import type { BrainStore } from "./ports/index.ts";
 
 /**
  * Aimed lessons: each Brain lesson says who it's for (its audience) and which
@@ -9,7 +12,7 @@ import { ALL_AREAS, EVERYONE, lessonTags, type LessonArea, type LessonAudience, 
 export interface BrainLesson {
   readonly path: string;
   readonly title: string;
-  /** Markdown: the page below its title and front matter. */
+  /** Markdown: the lesson itself, without its title, front matter or the Foreman's bookkeeping lines. */
   readonly text: string;
   /** Who it's for. A lesson that predates tags is for everyone. */
   readonly audience: readonly LessonAudience[];
@@ -50,6 +53,9 @@ export function selectLessons(lessons: readonly BrainLesson[], reader: LessonRea
     .slice(0, limit);
 }
 
+/** The lines the Foreman writes under a lesson's title: when it was learned and from which Order. */
+const BOOKKEEPING = /^(?:- (?:Learned|Order): .*\n)+\n?/;
+
 /** A page's front matter: `key: value` lines between `---` lines at its very top. */
 const FRONT_MATTER = /^---\n([\s\S]*?)\n---\n/;
 
@@ -86,7 +92,10 @@ export function readLessonPage(path: string, page: string): BrainLesson {
   const { fields, body } = splitFrontMatter(page);
   const { audience, areas } = lessonTags({ audience: list(fields.audience), areas: list(fields.areas) });
   const title = /^#\s+(.+?)\s*$/m.exec(body)?.[1] ?? path;
-  const text = body.replace(/^\s*#\s+.+\n*/, "").trim();
+  const text = body
+    .replace(/^\s*#\s+.+\n*/, "")
+    .replace(BOOKKEEPING, "")
+    .trim();
   const recurrences = Number(fields.recurrences);
   const learnedAt = /^- Learned: (\S+)/m.exec(body)?.[1];
   return {
@@ -98,4 +107,50 @@ export function readLessonPage(path: string, page: string): BrainLesson {
     recurrences: Number.isInteger(recurrences) && recurrences > 0 ? recurrences : 0,
     ...(learnedAt !== undefined && { learnedAt }),
   };
+}
+
+/**
+ * Who a Run is, as lessons are aimed. The PM reads the PM's lessons; the
+ * Verifier the Verifier's; a Reviewer (or a Lens, a Reviewer by risk) the
+ * Reviewers' and its Role's or Lens's; any other Run, an Implementer's or
+ * Onboarding's, the Implementers' and its Ticket's Roles'. The Retro reads
+ * only lessons for everyone. A Ticket Run reads only lessons for its
+ * Ticket's areas, or all areas.
+ */
+export function lessonReader(
+  run: { readonly role: string; readonly reviewer?: boolean | undefined; readonly lens?: string | undefined },
+  ticket?: { readonly roles: readonly string[]; readonly areas?: readonly string[] | undefined },
+): LessonReader {
+  const areas = ticket === undefined ? {} : { areas: ticket.areas ?? [] };
+  if (run.role === PM_ROLE) return { audiences: ["pm"] };
+  if (run.role === VERIFIER_ROLE) return { audiences: ["verifier"] };
+  if (run.role === RETRO_ROLE) return { audiences: [] };
+  if (run.reviewer === true) return { audiences: ["reviewer", run.role, ...(run.lens === undefined ? [] : [run.lens])], ...areas };
+  return { audiences: [...new Set(["implementer", run.role, ...(ticket?.roles ?? [])])], ...areas };
+}
+
+/** Every lesson page in the Brain. A page that can't be read is left out; a Brain that can't be listed has none. */
+export async function readBrainLessons(brain: Pick<BrainStore, "list" | "read">): Promise<BrainLesson[]> {
+  try {
+    const index = `${BRAIN_PATHS.lessons}/index.md`;
+    const paths = (await brain.list(BRAIN_PATHS.lessons)).filter((path) => path !== index);
+    const pages = await Promise.all(paths.map(async (path) => [path, await brain.read(path)] as const));
+    return pages.flatMap(([path, page]) => (page === undefined ? [] : [readLessonPage(path, page)]));
+  } catch (error) {
+    console.error("Foreman could not read the Brain's lessons", error);
+    return [];
+  }
+}
+
+/** The prompt with the Run's lessons at its end, or as it was when there are none. */
+export function withLessons(prompt: string, lessons: readonly BrainLesson[]): string {
+  if (lessons.length === 0) return prompt;
+  return [
+    prompt,
+    "",
+    "## Lessons from the Brain",
+    "",
+    "What earlier Orders taught the factory, picked for this Run. Follow each one where it applies.",
+    ...lessons.flatMap((lesson) => ["", `### ${lesson.title}`, "", lesson.text]),
+  ].join("\n");
 }

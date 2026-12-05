@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readLessonPage, selectLessons, type BrainLesson } from "./lessons.ts";
+import { lessonReader, readLessonPage, selectLessons, type BrainLesson } from "./lessons.ts";
 
 /** A lesson as read from the Brain, tagged as the test says; untagged fields read as everyone and all areas. */
 function lesson(title: string, fields: Partial<BrainLesson> = {}): BrainLesson {
@@ -99,7 +99,7 @@ describe("readLessonPage: a lesson page's tags", () => {
     expect(readLessonPage("lessons/2026-12-04-check-the-session.md", page)).toEqual({
       path: "lessons/2026-12-04-check-the-session.md",
       title: "Check the session before the handler",
-      text: "- Learned: 2026-12-04T10:00:00.000Z via Slack\n\nEvery handler checks the session first.",
+      text: "Every handler checks the session first.",
       audience: ["implementer", "backend"],
       areas: ["auth", "api"],
       recurrences: 2,
@@ -121,5 +121,21 @@ describe("readLessonPage: a lesson page's tags", () => {
   it("drops tags it doesn't know rather than the lesson, and falls back to everyone", () => {
     const page = "---\naudience: wizards\nareas: moon, ui\nrecurrences: lots\n---\n# Odd tags\n\nText.\n";
     expect(readLessonPage("lessons/2026-11-02-odd.md", page)).toMatchObject({ audience: ["everyone"], areas: ["ui"], recurrences: 0 });
+  });
+});
+
+describe("lessonReader: who each Run is, as lessons are aimed", () => {
+  const ticket = { roles: ["backend", "data"], areas: ["auth"] };
+  it.each([
+    { run: "a PM Run", role: "pm", view: {}, on: undefined, expected: { audiences: ["pm"] } },
+    { run: "the Verifier", role: "verifier", view: {}, on: undefined, expected: { audiences: ["verifier"] } },
+    { run: "the Retro", role: "retro", view: {}, on: undefined, expected: { audiences: [] } },
+    { run: "Onboarding", role: "devops", view: {}, on: undefined, expected: { audiences: ["implementer", "devops"] } },
+    { run: "a Ticket's Implementer", role: "backend", view: {}, on: ticket, expected: { audiences: ["implementer", "backend", "data"], areas: ["auth"] } },
+    { run: "a Role Reviewer", role: "data", view: { reviewer: true }, on: ticket, expected: { audiences: ["reviewer", "data"], areas: ["auth"] } },
+    { run: "a Lens", role: "backend", view: { reviewer: true, lens: "security" }, on: ticket, expected: { audiences: ["reviewer", "backend", "security"], areas: ["auth"] } },
+    { run: "a Run on a Ticket with no areas", role: "frontend", view: {}, on: { roles: ["frontend"] }, expected: { audiences: ["implementer", "frontend"], areas: [] } },
+  ])("$run", ({ role, view, on, expected }) => {
+    expect(lessonReader({ role, ...view }, on)).toEqual(expected);
   });
 });

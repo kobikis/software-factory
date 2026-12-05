@@ -26,6 +26,7 @@ import type {
   UpdateSettings,
 } from "./commands.ts";
 import { createBrainChanges, guardClosedDossiers, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
+import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
@@ -524,9 +525,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     modelRole: ModelRole,
   ): Promise<OrderView | undefined> {
     let runId: string;
+    // Every Run reads the Brain lessons aimed at it, and no others.
+    const ticket = request.ticketId === undefined ? undefined : order.tickets.find((candidate) => candidate.id === request.ticketId);
+    const lessons = selectLessons(await readBrainLessons(ports.brainStore), lessonReader({ ...view, role: request.role }, ticket));
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { ...request, orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
+        { ...request, prompt: withLessons(request.prompt, lessons), orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
