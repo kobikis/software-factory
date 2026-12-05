@@ -19,6 +19,7 @@ DEMO_NEW_REPO ?= you/onboarding-demo
 .PHONY: install
 install: ## Install dependencies and the Playwright browser
 	npm install
+	npm run allowed-install-scripts
 	@touch $(DEPS_STAMP)
 	npx playwright install chromium
 
@@ -26,6 +27,7 @@ install: ## Install dependencies and the Playwright browser
 DEPS_STAMP := node_modules/.make-deps-stamp
 $(DEPS_STAMP): package-lock.json package.json $(wildcard apps/*/package.json packages/*/package.json)
 	npm install
+	npm run allowed-install-scripts
 	@touch $@
 
 .PHONY: deps
