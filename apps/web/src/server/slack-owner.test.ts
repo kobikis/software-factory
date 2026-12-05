@@ -5,7 +5,7 @@ import { createSlackOwner } from "./slack-owner";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-async function setup(env: Env = {}, secrets = new InMemoryConnectionSecrets()) {
+async function setup(env: Env = {}, secrets = new InMemoryConnectionSecrets(), { slackFromEnv = false } = {}) {
   const foreman = createForeman(createFakePorts({ now: new Date("2026-12-04T10:00:00Z") }));
   await foreman.ready();
   await foreman.setConnectionState({ name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } }, "start");
@@ -14,6 +14,7 @@ async function setup(env: Env = {}, secrets = new InMemoryConnectionSecrets()) {
     foreman,
     secrets,
     env: () => env,
+    slackFromEnv: () => slackFromEnv,
     connectionEnv: () => connectionEnv,
     setConnectionEnv: (next) => {
       connectionEnv = next;
@@ -73,6 +74,17 @@ describe("Slack's owner, from the Slack card", () => {
 
     expect(await owner.set("U0OWNER")).toEqual(refusal);
     expect(await owner.clear()).toEqual(refusal);
+    expect(await secrets.read("slack-owner-user-id")).toBeUndefined();
+  });
+
+  it("can't be set here while the env file sets Slack itself: the owner goes there too", async () => {
+    const { owner, secrets } = await setup({}, new InMemoryConnectionSecrets(), { slackFromEnv: true });
+
+    expect(await owner.set("U0OWNER")).toEqual({
+      ok: false,
+      status: 409,
+      error: "The env file sets Slack, which wins over this page. Set its owner there too, as SLACK_OWNER_USER_ID, and restart the factory.",
+    });
     expect(await secrets.read("slack-owner-user-id")).toBeUndefined();
   });
 

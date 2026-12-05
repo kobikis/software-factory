@@ -63,7 +63,7 @@ export function SlackCard({ connection }: { connection: ConnectionView }) {
           </span>
         </p>
       )}
-      {connection.name === "slack" && <SlackOwner details={connection.details} />}
+      {connection.name === "slack" && <SlackOwner details={connection.details} slackFromEnv={state === "from-env"} />}
       {state === "not-connected" && <ConnectSlack />}
       {state === "needs-attention" && <ConnectSlack again />}
     </ConnectionCard>

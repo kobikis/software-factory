@@ -7,6 +7,8 @@ export interface SlackOwnerOptions {
   readonly secrets: ConnectionSecrets;
   /** The env file's values, which win over the Slack card's. */
   readonly env: () => Env;
+  /** Whether the env file sets Slack itself (or the fake Slack): its owner then goes there too. */
+  readonly slackFromEnv: () => boolean;
   /** The env with connection values filled in: the Slack Surface reads the owner there at every message. */
   readonly connectionEnv: () => Env;
   readonly setConnectionEnv: (env: Env) => void;
@@ -18,6 +20,8 @@ const NOT_A_MEMBER_ID =
   "That isn't a Slack member ID. In Slack, open your profile, choose ⋯ More, then Copy member ID: it looks like U0123ABCD.";
 
 const SET_IN_ENV = `The env file sets Slack's owner (${SLACK_OWNER_VARIABLE}), which wins over this page. Change it there and restart the factory, or remove it to set the owner here.`;
+
+const SLACK_IN_ENV = `The env file sets Slack, which wins over this page. Set its owner there too, as ${SLACK_OWNER_VARIABLE}, and restart the factory.`;
 
 /**
  * Slack's owner from the Slack card (README "Slack"): the one person the
@@ -32,6 +36,13 @@ export function createSlackOwner(options: SlackOwnerOptions) {
 
   function setInEnv(): boolean {
     return Boolean(options.env()[SLACK_OWNER_VARIABLE]?.trim());
+  }
+
+  /** Why the page can't change the owner, if the env file has it. */
+  function envRefusal(): SlackOwnerAnswer | undefined {
+    if (setInEnv()) return { ok: false, status: 409, error: SET_IN_ENV };
+    if (options.slackFromEnv()) return { ok: false, status: 409, error: SLACK_IN_ENV };
+    return undefined;
   }
 
   /** The card's owner details, as the running Surface has them. */
@@ -57,7 +68,8 @@ export function createSlackOwner(options: SlackOwnerOptions) {
 
     set(value: string): Promise<SlackOwnerAnswer> {
       return inTurn(async () => {
-        if (setInEnv()) return { ok: false, status: 409, error: SET_IN_ENV };
+        const refusal = envRefusal();
+        if (refusal !== undefined) return refusal;
         const owner = typeof value === "string" ? value.trim() : "";
         if (!isSlackUserId(owner)) return { ok: false, status: 400, error: NOT_A_MEMBER_ID };
         try {
@@ -72,7 +84,8 @@ export function createSlackOwner(options: SlackOwnerOptions) {
 
     clear(): Promise<SlackOwnerAnswer> {
       return inTurn(async () => {
-        if (setInEnv()) return { ok: false, status: 409, error: SET_IN_ENV };
+        const refusal = envRefusal();
+        if (refusal !== undefined) return refusal;
         // Slack refuses everyone from now on, even if the Keychain then fails to forget it.
         await use(undefined);
         try {

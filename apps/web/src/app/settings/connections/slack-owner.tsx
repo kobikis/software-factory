@@ -18,10 +18,11 @@ const OWNER_PATH = "/api/connections/slack/owner";
 /**
  * Slack's owner on the Slack card: the one Slack user the factory takes
  * Assistant requests and changes from (README "Slack"). Set from the owner's
- * Slack member ID, or by SLACK_OWNER_USER_ID in the env file, which wins.
+ * Slack member ID, or by SLACK_OWNER_USER_ID in the env file, which wins;
+ * while the env file sets Slack itself (`slackFromEnv`), only from there.
  * Without one, Slack refuses both.
  */
-export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
+export function SlackOwner({ details, slackFromEnv }: { details: SlackConnectionDetails; slackFromEnv: boolean }) {
   const id = useId();
   const { owner, ownerFromEnv, ownerProblem } = details;
   const [value, setValue] = useState("");
@@ -70,7 +71,10 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
       ) : (
         <p role="note" className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
           <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-          <span>No owner is set, so Slack refuses Assistant requests and changes from everyone, you included. Set your Slack member ID.</span>
+          <span>
+            No owner is set, so Slack refuses Assistant requests and changes from everyone, you included.{" "}
+            {slackFromEnv ? "Set your Slack member ID in the env file." : "Set your Slack member ID."}
+          </span>
         </p>
       )}
       {ownerProblem !== undefined && (
@@ -81,6 +85,11 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
       {ownerFromEnv ? (
         <Hint>
           Set by <code className="font-mono">SLACK_OWNER_USER_ID</code> in the env file, which wins over this page. Change it there and restart the factory.
+        </Hint>
+      ) : slackFromEnv ? (
+        <Hint>
+          The env file sets Slack, so its owner goes there too: <code className="font-mono">SLACK_OWNER_USER_ID</code>, your Slack member ID (in Slack, open your
+          profile, choose ⋯ More, then Copy member ID). Then restart the factory.
         </Hint>
       ) : (
         <form onSubmit={save} aria-label="Set the Slack owner" className="flex max-w-[480px] flex-col gap-2.5">

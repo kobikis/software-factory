@@ -506,7 +506,7 @@ Tokens reach the server only through the Connections page's own routes (`/api/co
 - `SLACK_BOT_TOKEN`: the bot token (`xoxb-…`).
 - `SLACK_APP_TOKEN`: an app-level token (`xapp-…`) with `connections:write`.
 - `SLACK_FACTORY_CHANNEL`: the channel id where Orders started in the UI get their thread. Invite the bot to it.
-- `SLACK_OWNER_USER_ID`: your Slack member ID, the only person Slack takes Assistant requests and changes from. It goes on its own: it wins over the card's owner whatever sets the tokens, and the card then shows it read-only (the owner routes answer 409). A value that isn't a member ID is left out, and the card says so, so Slack takes requests from no one.
+- `SLACK_OWNER_USER_ID`: your Slack member ID, the only person Slack takes Assistant requests and changes from. It goes on its own: it wins over the card's owner even when the card connected Slack, and the card then shows it read-only (the owner routes answer 409). While the env file sets Slack's tokens (or the fake Slack), the owner comes from there only, like the rest of the card, so set it there too. A value that isn't a member ID is left out, and the card says so, so Slack takes requests from no one.
 
 **The manifest** (`SLACK_APP_MANIFEST` in packages/foreman/src/slack-app.ts; the page's *Copy manifest* gives it as JSON):
 

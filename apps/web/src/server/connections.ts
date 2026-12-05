@@ -152,18 +152,23 @@ export async function resolveConnections(env: Env, secrets: ConnectionSecrets): 
     ...connections,
     fakeSlack: env.FACTORY_FAKE_SLACK === "1",
     assistantSettings: await resolveAssistantSettings(env, secrets, connections["assistant-model"].source === "env"),
-    slackOwner: await resolveSlackOwner(env, secrets),
+    slackOwner: await resolveSlackOwner(env, secrets, { slackFromEnv: connections.slack.source === "env" || env.FACTORY_FAKE_SLACK === "1" }),
   };
 }
 
-/** Slack's owner: the env file's, else the Keychain's, or none. */
-export async function resolveSlackOwner(env: Env, secrets: ConnectionSecrets): Promise<ResolvedSlackOwner> {
+/**
+ * Slack's owner: the env file's, else the Keychain's, or none. While the env
+ * file sets Slack itself (`slackFromEnv`), the owner comes from there too,
+ * never the Keychain, as the rest of the card does.
+ */
+export async function resolveSlackOwner(env: Env, secrets: ConnectionSecrets, { slackFromEnv = false } = {}): Promise<ResolvedSlackOwner> {
   const fromEnv = env[SLACK_OWNER_VARIABLE]?.trim();
   if (fromEnv) {
     return isSlackUserId(fromEnv)
       ? { source: "env", value: fromEnv }
       : { source: "env", problem: ENV_OWNER_PROBLEM };
   }
+  if (slackFromEnv) return { source: "none" };
   try {
     const stored = await secrets.read(SLACK_OWNER_SECRET);
     if (stored === undefined) return { source: "none" };

@@ -110,7 +110,7 @@ export async function attachSlack(
   { secrets, describe = false }: { secrets: ConnectionSecrets; describe?: boolean },
 ): Promise<SlackAttachment> {
   if (holder.__softwareFactorySlack) return {};
-  const owner = createSlackOwner({ foreman, secrets, env: () => process.env, connectionEnv, setConnectionEnv });
+  const owner = createSlackOwner({ foreman, secrets, env: () => process.env, slackFromEnv, connectionEnv, setConnectionEnv });
   if (env.FACTORY_FAKE_SLACK === "1") {
     holder.__softwareFactorySlack = {
       foreman,
