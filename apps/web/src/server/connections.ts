@@ -34,6 +34,11 @@ interface ConnectionValue {
   readonly secret?: ConnectionSecretName;
 }
 
+/** The Telegram bot's token, as the Telegram card stores it (TELEGRAM_BOT_TOKEN in the env file wins). */
+export const TELEGRAM_BOT_SECRET: ConnectionSecretName = "telegram-bot";
+/** The Telegram user id the owner paired, kept beside the bot's token. */
+export const TELEGRAM_OWNER_SECRET: ConnectionSecretName = "telegram-owner-user-id";
+
 /**
  * Each connection's values, by the env-file variable that sets them today
  * (README "Slack", "Assistant"). A value from the UI lives in the Keychain
@@ -47,7 +52,7 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
     { env: "SLACK_FACTORY_CHANNEL", secret: "slack-channel" },
   ],
   // The paired owner isn't among them: it's kept in the Keychain even when the env file sets the token (README "Telegram").
-  telegram: [{ env: "TELEGRAM_BOT_TOKEN", secret: "telegram-bot" }],
+  telegram: [{ env: "TELEGRAM_BOT_TOKEN", secret: TELEGRAM_BOT_SECRET }],
   "google-assistant": [
     { env: "ASSISTANT_GOOGLE_CLIENT_ID", secret: "google-assistant-client-id" },
     { env: "ASSISTANT_GOOGLE_CLIENT_SECRET", secret: "google-assistant-client-secret" },

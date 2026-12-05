@@ -9,6 +9,7 @@ import {
 } from "@software-factory/foreman";
 import { checkTelegramToken, startTelegramBot, withoutTokens, type TelegramBotApi, type TelegramBotHandle } from "@software-factory/telegram";
 import { recordConnection, serialQueue } from "./connection-changes";
+import { TELEGRAM_BOT_SECRET, TELEGRAM_OWNER_SECRET } from "./connections";
 import { createOneTimeCode, PAIRING_CODE } from "./one-time-code";
 
 export interface TelegramConnectorOptions {
@@ -102,7 +103,7 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
     if (!isTelegramUserId(userId) || !pairing.redeem(code)) return false;
     const pairedOn = generation;
     try {
-      await secrets.write("telegram-owner-user-id", userId);
+      await secrets.write(TELEGRAM_OWNER_SECRET, userId);
     } catch (error) {
       log(`Couldn't keep Telegram's owner: ${errorText(error)}`);
       return false;
@@ -135,7 +136,7 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
 
   async function readOwner(): Promise<void> {
     try {
-      const stored = await secrets.read("telegram-owner-user-id");
+      const stored = await secrets.read(TELEGRAM_OWNER_SECRET);
       owner = isTelegramUserId(stored) ? stored : undefined;
     } catch (error) {
       owner = undefined;
@@ -163,7 +164,7 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
         bot = checked.bot;
         running = start(token);
         try {
-          await secrets.write("telegram-bot", token);
+          await secrets.write(TELEGRAM_BOT_SECRET, token);
         } catch (error) {
           await stop();
           // The Keychain adapter's errors name the secret and say why, never a value.
@@ -184,7 +185,7 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
         bot = undefined;
         owner = undefined;
         try {
-          for (const name of ["telegram-bot", "telegram-owner-user-id"] as const) await secrets.delete(name);
+          for (const name of [TELEGRAM_BOT_SECRET, TELEGRAM_OWNER_SECRET]) await secrets.delete(name);
         } catch (error) {
           const problem = `Telegram is off, but its token couldn't be deleted: ${errorText(error)}`;
           await report("disconnected", "needs-attention", problem);

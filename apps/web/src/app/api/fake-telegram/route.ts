@@ -1,4 +1,5 @@
 import { getConnectionSecrets } from "@/server/connection-secrets";
+import { TELEGRAM_BOT_SECRET, TELEGRAM_OWNER_SECRET } from "@/server/connections";
 import { getFakeTelegram } from "@/server/telegram";
 
 export const dynamic = "force-dynamic";
@@ -8,7 +9,7 @@ export const dynamic = "force-dynamic";
 // users would, and see what it sent. With connection secrets in memory it
 // also says whether Telegram's values are stored, never a value.
 
-const TELEGRAM_SECRETS = ["telegram-bot", "telegram-owner-user-id"] as const;
+const TELEGRAM_SECRETS = [TELEGRAM_BOT_SECRET, TELEGRAM_OWNER_SECRET];
 
 /** What the bot sent and the presses it answered, whether it is long polling, and which of its values are stored. */
 export async function GET(): Promise<Response> {
