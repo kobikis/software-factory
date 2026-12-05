@@ -18,7 +18,7 @@
  * On request it hands over its access log: the shape of each lookup it
  * made, never what the lookup read.
  * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
- * The Assistant's own tokens never reach it either: its credential gateway
+ * The Assistant's own tokens never reach it either: its Assistant gateway
  * holds them (gateway-protocol.ts).
  *
  * This file imports nothing, so both sides can share it without either
@@ -222,7 +222,7 @@ export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "
 
 /**
  * Why the Assistant isn't connected although it has Google access, in one
- * word: its credential gateway (which holds its token) isn't running or
+ * word: its Assistant gateway (which holds its token) isn't running or
  * isn't answering. Nothing falls back to handing the Assistant the token.
  */
 export type AssistantConnectorReason = "gateway-down";
@@ -251,7 +251,7 @@ export type FromAssistant =
       readonly model?: string;
       readonly taskBudgetUsd?: number;
     }
-  /** Its connector state changed while it ran: Google refused its token, or its credential gateway stopped answering (or answers again). */
+  /** Its connector state changed while it ran: Google refused its token, or its Assistant gateway stopped answering (or answers again). */
   | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState; readonly reason?: AssistantConnectorReason }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }

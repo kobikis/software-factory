@@ -1,5 +1,5 @@
 /**
- * The credential gateway's process (ADR-0004, amendment). The factory starts
+ * The Assistant gateway's process (ADR-0004, amendment). The factory starts
  * it with `fork`, apart from both itself and the Assistant, and hands it the
  * Assistant's tokens as one JSON line on stdin (gateway-protocol.ts), never
  * in its env or on its command line. It answers over IPC with the loopback
@@ -9,7 +9,7 @@ import type { FromGateway, GatewayConfig } from "../gateway-protocol.ts";
 import { startGateway } from "./gateway.ts";
 
 if (!process.send) {
-  console.error("The credential gateway runs as a child of the factory.");
+  console.error("The Assistant gateway runs as a child of the factory.");
   process.exit(1);
 }
 const send = (message: FromGateway) => process.send!(message);
@@ -24,7 +24,7 @@ function readConfig(): Promise<GatewayConfig> {
         resolve(parseConfig(JSON.parse(text)));
       } catch {
         // The config's text holds secrets: never in the reason.
-        reject(new Error("The credential gateway got no config it could read on stdin."));
+        reject(new Error("The Assistant gateway got no config it could read on stdin."));
       }
     });
     process.stdin.on("error", reject);
@@ -58,7 +58,7 @@ try {
   const gateway = await startGateway(await readConfig(), { log: (line) => console.error(line) });
   send({ type: "GatewayReady", port: gateway.port });
 } catch (error) {
-  send({ type: "GatewayFailed", reason: error instanceof Error ? error.message : "The credential gateway couldn't start." });
+  send({ type: "GatewayFailed", reason: error instanceof Error ? error.message : "The Assistant gateway couldn't start." });
   process.disconnect?.();
   process.exitCode = 1;
 }

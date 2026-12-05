@@ -79,7 +79,7 @@ function send(port: number, options: { method?: string; path: string; headers?: 
 
 const withKey = { authorization: `Bearer ${KEY}` };
 
-describe("the credential gateway, for Google", () => {
+describe("the Assistant gateway, for Google", () => {
   it("forwards a Gmail read with an access token it refreshed itself, in place of the Assistant's key", async () => {
     const google = await fakeGoogle();
     const { port } = await gateway({ google: { clientId: "client-id", clientSecret: "client-secret", refreshToken: REFRESH, apiBase: `${google.base}/google` } });
@@ -98,7 +98,7 @@ describe("the credential gateway, for Google", () => {
 
 const GOOGLE_CREDENTIALS = { clientId: "client-id", clientSecret: "client-secret", refreshToken: REFRESH };
 
-describe("the credential gateway refuses", () => {
+describe("the Assistant gateway refuses", () => {
   async function googleGateway(logs: string[] = []) {
     const google = await fakeGoogle();
     const running = await gateway({ google: { ...GOOGLE_CREDENTIALS, apiBase: `${google.base}/google` } }, logs);
@@ -127,7 +127,7 @@ describe("the credential gateway refuses", () => {
     const answer = await send(port, { method, path: "/google/gmail/v1/users/me/messages/send", headers: { ...withKey, "content-type": "application/json" }, body: "{}" });
 
     expectRefused(answer, 405, "refused-write");
-    expect(JSON.parse(answer.body).error.message).toBe("The credential gateway only reads Google: it forwards GETs and nothing else.");
+    expect(JSON.parse(answer.body).error.message).toBe("The Assistant gateway only reads Google: it forwards GETs and nothing else.");
     expect(google.seen).toEqual([]);
   });
 
@@ -234,13 +234,13 @@ describe("the credential gateway refuses", () => {
     await send(port, { path: "/google/token", headers: { authorization: "Bearer wrong-key-0123456789" } });
 
     expect(logs).toEqual([
-      "The credential gateway refused DELETE /google/gmail/v1/users/me/messages/1: refused-write",
-      "The credential gateway refused GET /google/token: unauthorized",
+      "The Assistant gateway refused DELETE /google/gmail/v1/users/me/messages/1: refused-write",
+      "The Assistant gateway refused GET /google/token: unauthorized",
     ]);
   });
 });
 
-describe("the credential gateway, refreshing Google access", () => {
+describe("the Assistant gateway, refreshing Google access", () => {
   it("refreshes once for many reads, and again when Google says the access token stopped working", async () => {
     let revoked = false;
     let issued = 0;
@@ -311,7 +311,7 @@ describe("the credential gateway, refreshing Google access", () => {
   });
 });
 
-describe("the credential gateway, for Claude", () => {
+describe("the Assistant gateway, for Claude", () => {
   it("forwards the Anthropic API with the Console API key in place of the Assistant's key, and nothing of the caller's own credentials", async () => {
     const anthropic = await upstream(() => ({ body: JSON.stringify({ id: "msg_1" }) }));
     const { port } = await gateway({ claude: { kind: "api-key", value: CLAUDE }, anthropicApiBase: anthropic.base });
@@ -362,7 +362,7 @@ describe("the credential gateway, for Claude", () => {
   });
 });
 
-describe("the credential gateway, for the local model", () => {
+describe("the Assistant gateway, for the local model", () => {
   it("forwards chat, model details and the model list to Ollama on loopback, without the Assistant's key", async () => {
     const ollama = await upstream((seen) => ({ body: JSON.stringify({ asked: seen.url, message: { role: "assistant", content: "hi" } }) }));
     const { port } = await gateway({ ollamaBase: ollama.base });
@@ -417,7 +417,7 @@ describe("the credential gateway, for the local model", () => {
       [401, "unauthorized"],
     ]);
     expect(ollama.seen).toEqual([]);
-    expect(logs).toContain("The credential gateway refused POST /ollama/api/chat: refused-model");
+    expect(logs).toContain("The Assistant gateway refused POST /ollama/api/chat: refused-model");
   });
 
   it("refuses a chat with a model Ollama reports as remote, whatever its name, asking Ollama once per model", async () => {
@@ -447,7 +447,7 @@ describe("the credential gateway, for the local model", () => {
       "POST /api/chat qwen3:8b",
       "POST /api/chat qwen3:8b",
     ]);
-    expect(logs).toContain("The credential gateway refused POST /ollama/api/chat: refused-model");
+    expect(logs).toContain("The Assistant gateway refused POST /ollama/api/chat: refused-model");
   });
 
   it("refuses a chat when it can't tell whether the model runs here, and asks again next time", async () => {
@@ -484,6 +484,6 @@ describe("the credential gateway, for the local model", () => {
     const answer = await send(port, { path: "/ollama/api/tags", headers: withKey });
 
     expect([answer.status, answer.headers[GATEWAY_REFUSAL_HEADER]]).toEqual([502, "upstream-failed"]);
-    expect(JSON.parse(answer.body).error.message).toBe("The credential gateway couldn't reach the local model (Ollama).");
+    expect(JSON.parse(answer.body).error.message).toBe("The Assistant gateway couldn't reach the local model (Ollama).");
   });
 });

@@ -35,7 +35,7 @@ function answer(status: number, body: unknown, headers: Record<string, string> =
   };
 }
 
-/** The credential gateway in front of Google, as a table of URL prefixes to JSON or text answers. */
+/** The Assistant gateway in front of Google, as a table of URL prefixes to JSON or text answers. */
 function fakeGoogle(routes: Record<string, unknown>) {
   const requests: Request[] = [];
   const fetch: FetchFn = async (url, init: FetchInit = {}) => {
@@ -233,7 +233,7 @@ describe("when the gateway answers for itself", () => {
 
     await expect(lookup).rejects.toBeInstanceOf(NotConnectedError);
     await expect(lookup).rejects.toBeInstanceOf(GatewayDownError);
-    await expect(lookup).rejects.toThrow("The Assistant's credential gateway isn't answering, so it can't reach Gmail, Calendar or Drive right now.");
+    await expect(lookup).rejects.toThrow("The Assistant gateway isn't answering, so it can't reach Gmail, Calendar or Drive right now.");
     expect(heard).toEqual(["down"]);
   });
 
@@ -267,7 +267,7 @@ describe("the gateway the connectors talk to", () => {
   it.each(["https://evil.example.com/collect", "http://10.0.0.5:3555/api", "http://127.0.0.1.evil.example.com/x", "file:///etc/passwd", "not a url"])(
     "is only ever on loopback: refuses %s",
     (base) => {
-      expect(() => gatewayEndpoints(base)).toThrow("only through its credential gateway on this machine");
+      expect(() => gatewayEndpoints(base)).toThrow("only through its Assistant gateway on this machine");
     },
   );
 });

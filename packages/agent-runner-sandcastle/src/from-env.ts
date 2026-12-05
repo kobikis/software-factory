@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { isLocalRepo, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
-import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry } from "./credential-gateway.ts";
+import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry } from "./sandbox-gateway.ts";
 import { hostAgentUser, sandboxLimitsFromEnv, type AgentUser } from "./sandbox-hardening.ts";
 import { lockedSandboxNetwork, type LockedSandboxNetwork } from "./sandbox-network.ts";
 import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
@@ -93,7 +93,7 @@ export function sandcastleConfigFromEnv(
   };
 }
 
-/** How sandboxes reach the network (README "Sandbox network"): through the credential gateway, to the allowlist only, or open as before. */
+/** How sandboxes reach the network (README "Sandbox network"): through the sandbox gateway, to the allowlist only, or open as before. */
 export type SandboxEgress = { readonly mode: "locked"; readonly allow: readonly string[] } | { readonly mode: "open" };
 
 /**

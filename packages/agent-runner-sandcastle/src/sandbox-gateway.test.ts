@@ -1,7 +1,7 @@
 import { createServer as createHttpServer, request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import { connect as netConnect, createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_EGRESS_ALLOW, startCredentialGateway, type CredentialGateway, type CredentialGatewayOptions, type GatewayLogEntry } from "./credential-gateway.ts";
+import { DEFAULT_EGRESS_ALLOW, startSandboxGateway, type SandboxGateway, type SandboxGatewayOptions, type GatewayLogEntry } from "./sandbox-gateway.ts";
 
 /** Planted values: real tokens the gateway holds, and the placeholder sandboxes send instead. */
 const CLAUDE_TOKEN = "sk-ant-oat01-PLANTED-REAL-CLAUDE-TOKEN";
@@ -48,9 +48,9 @@ async function fakeUpstreams(hosts: readonly string[], answer: (host: string, re
   return { received, upstream: (host: string) => `http://127.0.0.1:${ports.get(host)!}` };
 }
 
-async function gateway(options: Partial<CredentialGatewayOptions> & Pick<CredentialGatewayOptions, "upstream">): Promise<{ gateway: CredentialGateway; logs: GatewayLogEntry[] }> {
+async function gateway(options: Partial<SandboxGatewayOptions> & Pick<SandboxGatewayOptions, "upstream">): Promise<{ gateway: SandboxGateway; logs: GatewayLogEntry[] }> {
   const logs: GatewayLogEntry[] = [];
-  const started = await startCredentialGateway({
+  const started = await startSandboxGateway({
     allow: DEFAULT_EGRESS_ALLOW,
     key: KEY,
     credentials: { anthropic: CLAUDE_TOKEN, github: GITHUB_TOKEN },
@@ -110,7 +110,7 @@ function plantedIn(text: string): string[] {
     .map(([name]) => name);
 }
 
-describe("the credential gateway forwards allowlisted requests with the factory's credential added", () => {
+describe("the sandbox gateway forwards allowlisted requests with the factory's credential added", () => {
   it("sends a Claude Code request to Anthropic with the real token in place of the placeholder", async () => {
     const upstreams = await fakeUpstreams(["api.anthropic.com"]);
     const { gateway: started } = await gateway({ upstream: upstreams.upstream });

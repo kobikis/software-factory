@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CredentialGateway, CredentialGatewayOptions } from "./credential-gateway.ts";
+import type { SandboxGateway, SandboxGatewayOptions } from "./sandbox-gateway.ts";
 import { GATEWAY_RELAY, GATEWAY_URL, lockedSandboxNetwork, SANDBOX_NETWORK, type LockedSandboxNetworkOptions } from "./sandbox-network.ts";
 import { SandboxGatewayDown } from "./sandbox.ts";
 
@@ -29,7 +29,7 @@ const FRESH = {
 };
 
 function network(overrides: Partial<LockedSandboxNetworkOptions> = {}) {
-  const gateways: CredentialGatewayOptions[] = [];
+  const gateways: SandboxGatewayOptions[] = [];
   let up = true;
   const scripted = scriptedDocker(FRESH);
   const locked = lockedSandboxNetwork({
@@ -40,7 +40,7 @@ function network(overrides: Partial<LockedSandboxNetworkOptions> = {}) {
     agentUser: { uid: 501, gid: 20 },
     key: KEY,
     docker: scripted.docker,
-    startGateway: async (options): Promise<CredentialGateway> => {
+    startGateway: async (options): Promise<SandboxGateway> => {
       gateways.push(options);
       up = true;
       return { port: 41234, listening: () => up, close: async () => void (up = false) };

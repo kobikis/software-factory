@@ -1,6 +1,6 @@
 /**
  * The real connectors: Google's own REST APIs (Gmail v1, Calendar v3, Drive
- * v3), reached only through the Assistant's credential gateway, which holds
+ * v3), reached only through the Assistant gateway, which holds
  * its OAuth client and refresh token (ADR-0004, amendment). The Assistant
  * carries the gateway's key, never a Google token. Read-only three ways:
  * - the gateway forwards only GETs to those three APIs, and uses a token
@@ -15,7 +15,7 @@ import { GATEWAY_GOOGLE_PATH, GATEWAY_REFUSAL_HEADER } from "../gateway-protocol
 import { NotConnectedError, type CalendarEvent, type Connectors, type DriveFile, type MailMessage } from "./connectors.ts";
 import { gatewayBase } from "./gateway-address.ts";
 
-/** The bases of the three Google APIs the connectors read, on the credential gateway. */
+/** The bases of the three Google APIs the connectors read, on the Assistant gateway. */
 export interface GoogleEndpoints {
   readonly gmail: string;
   readonly calendar: string;
@@ -23,7 +23,7 @@ export interface GoogleEndpoints {
 }
 
 /**
- * The Google APIs on the credential gateway at `gatewayUrl`
+ * The Google APIs on the Assistant gateway at `gatewayUrl`
  * (ASSISTANT_GATEWAY_URL): Google's own paths under its `/google`. The
  * gateway must be plain http on this machine's loopback, so the gateway's
  * key can't be sent anywhere else.
@@ -54,21 +54,21 @@ export class GoogleRefusedError extends NotConnectedError {
 }
 
 /**
- * The Assistant's credential gateway, which holds its Google token, isn't
+ * The Assistant gateway, which holds its Google token, isn't
  * running or isn't answering. Nothing hands the Assistant the token instead:
  * its lookups say so until the factory starts the gateway again.
  */
 export class GatewayDownError extends NotConnectedError {
   constructor() {
     super(
-      "The Assistant's credential gateway isn't answering, so it can't reach Gmail, Calendar or Drive right now.",
+      "The Assistant gateway isn't answering, so it can't reach Gmail, Calendar or Drive right now.",
       "The factory starts the gateway again with the Assistant's next Task; if this keeps happening, the owner can check the factory's log.",
     );
     this.name = "GatewayDownError";
   }
 }
 
-/** Google access the Assistant has, held by a credential gateway that isn't running: every lookup says so. */
+/** Google access the Assistant has, held by a Assistant gateway that isn't running: every lookup says so. */
 export function gatewayDownConnectors(): Connectors {
   const down = async (): Promise<never> => {
     throw new GatewayDownError();
@@ -105,7 +105,7 @@ const MAX_FILE_TEXT = 100_000;
 
 /**
  * Wraps fetch so it can only read the owner's Gmail, Calendar and Drive
- * through the credential gateway. Every other request is refused before it
+ * through the Assistant gateway. Every other request is refused before it
  * leaves the process.
  */
 export function readOnlyFetch(inner: FetchFn, endpoints: GoogleEndpoints): FetchFn {
@@ -121,11 +121,11 @@ export function readOnlyFetch(inner: FetchFn, endpoints: GoogleEndpoints): Fetch
 }
 
 export interface GoogleConnectorsOptions {
-  /** The credential gateway's key: what the Assistant carries in place of a Google token. */
+  /** The Assistant gateway's key: what the Assistant carries in place of a Google token. */
   readonly key: string;
   /** Should be `readOnlyFetch(...)` with the same endpoints. */
   readonly fetch: FetchFn;
-  /** The Google APIs on the credential gateway, from `gatewayEndpoints(url)`. */
+  /** The Google APIs on the Assistant gateway, from `gatewayEndpoints(url)`. */
   readonly endpoints: GoogleEndpoints;
   /** Called when Google refuses the token (revoked or expired grant, deleted client), so the Assistant can tell the factory. */
   readonly onRefused?: () => void;
@@ -164,7 +164,7 @@ export class GoogleConnectors implements Connectors {
     if (refusal !== null) {
       // The gateway's own words: why it wouldn't use the token, or what it refused.
       const { error } = (await response.json().catch(() => ({}))) as { error?: { message?: unknown } };
-      throw new Error(typeof error?.message === "string" ? error.message : `The Assistant's credential gateway refused that (${refusal}).`);
+      throw new Error(typeof error?.message === "string" ? error.message : `The Assistant gateway refused that (${refusal}).`);
     }
     if (!response.ok) throw new Error(`Google answered ${response.status} to ${new URL(url).pathname.slice(GATEWAY_GOOGLE_PATH.length)}.`);
     return response;

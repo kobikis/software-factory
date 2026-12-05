@@ -8,7 +8,7 @@ import type { AgentStreamEvent } from "./sandbox.ts";
 
 /**
  * Opt-in: a real locked sandbox, on real Docker, reaches Anthropic and GitHub
- * through the credential gateway, and nothing else (ADR-0012). It makes the
+ * through the sandbox gateway, and nothing else (ADR-0012). It makes the
  * `sf-sandbox` networks and the `sf-sandbox-gateway` relay container, starts
  * the gateway in this process, and runs commands and one short Claude Code
  * turn (the cheapest model: a fraction of a cent on your plan) in a temp git

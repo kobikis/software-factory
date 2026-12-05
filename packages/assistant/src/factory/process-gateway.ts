@@ -6,7 +6,7 @@ import type { FromGateway, GatewayClaudeKind, GatewayConfig } from "../gateway-p
 import { DEFAULT_OLLAMA_URL, ollamaAddressProblem } from "../local-model.ts";
 
 /**
- * The factory's side of the Assistant's credential gateway (ADR-0004,
+ * The factory's side of the Assistant gateway (ADR-0004,
  * amendment): it works out what the gateway holds from the factory's env,
  * starts the gateway's process with those tokens on stdin, and learns its
  * loopback port. The Assistant then gets the port and the gateway's key,
@@ -129,15 +129,15 @@ export function startGatewayProcess(config: GatewayConfig, env: Env): Promise<St
       child.kill();
       reject(new Error(reason));
     };
-    const timer = setTimeout(() => fail("The Assistant's credential gateway didn't say where it listens in time."), START_TIMEOUT_MS);
+    const timer = setTimeout(() => fail("The Assistant gateway didn't say where it listens in time."), START_TIMEOUT_MS);
     child.once("message", (message: FromGateway) => {
       if (message.type === "GatewayReady" && Number.isInteger(message.port) && message.port > 0) {
         clearTimeout(timer);
         resolve({ child, url: `http://127.0.0.1:${message.port}` });
-      } else fail(`The Assistant's credential gateway couldn't start: ${message.type === "GatewayFailed" ? String(message.reason) : "it said something else."}`);
+      } else fail(`The Assistant gateway couldn't start: ${message.type === "GatewayFailed" ? String(message.reason) : "it said something else."}`);
     });
-    child.once("exit", () => fail("The Assistant's credential gateway stopped before it listened."));
-    child.once("error", () => fail("The Assistant's credential gateway couldn't be started."));
+    child.once("exit", () => fail("The Assistant gateway stopped before it listened."));
+    child.once("error", () => fail("The Assistant gateway couldn't be started."));
     child.stdin!.on("error", () => {});
     child.stdin!.end(JSON.stringify(config));
   });

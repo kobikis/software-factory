@@ -257,7 +257,7 @@ afterEach(async () => {
   for (const close of closers.splice(0).reverse()) await close();
 });
 
-/** The local model (a fake Ollama behind a real credential gateway), replaying a model that makes these replies in turn. */
+/** The local model (a fake Ollama behind a real Assistant gateway), replaying a model that makes these replies in turn. */
 async function localModel(
   script?: readonly FakeOllamaReply[],
 ): Promise<AssistantRuntime> {

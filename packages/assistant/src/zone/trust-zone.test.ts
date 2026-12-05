@@ -17,7 +17,7 @@ function zoneImports(): { file: string; specifier: string }[] {
   ]);
 }
 
-/** Every module the credential gateway's process code imports, by file. */
+/** Every module the Assistant gateway's process code imports, by file. */
 function gatewayImports(): { file: string; specifier: string }[] {
   return importsOf([
     ...readdirSync(GATEWAY)
@@ -28,7 +28,7 @@ function gatewayImports(): { file: string; specifier: string }[] {
   ]);
 }
 
-describe("the credential gateway (ADR-0004, amendment)", () => {
+describe("the Assistant gateway (ADR-0004, amendment)", () => {
   it("is a process of its own: it imports nothing of the factory or of the Assistant, only Node and the files they share", () => {
     const outside = gatewayImports()
       .map(({ specifier }) => specifier)
@@ -80,7 +80,7 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     expect(readFileSync(join(ZONE, "main.ts"), "utf8").match(/globalThis\.fetch/g)).toHaveLength(2);
   });
 
-  it("knows nothing of its credential gateway's code, which holds its tokens: only the protocol they share", () => {
+  it("knows nothing of its Assistant gateway's code, which holds its tokens: only the protocol they share", () => {
     const gateway = zoneImports().filter(({ specifier }) => specifier.includes("gateway/") || specifier.includes("factory/"));
     expect(gateway).toEqual([]);
     expect(zoneImports().map(({ specifier }) => specifier)).toContain("../gateway-protocol.ts");

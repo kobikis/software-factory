@@ -7,7 +7,7 @@
  *
  * The factory keeps the same rules in packages/foreman/src/local-model.ts,
  * with a test keeping the two in step. This file imports nothing, so the
- * Assistant, its credential gateway and the factory can all share it
+ * Assistant, its Assistant gateway and the factory can all share it
  * without reaching into each other (ADR-0004).
  */
 

@@ -9,7 +9,7 @@ import { startOwnFactory, type OwnFactory } from "./own-factory";
 // card is read-only; these tests run a factory of their own on the fake
 // Google (FACTORY_FAKE_GOOGLE_ASSISTANT=1): its consent page is on the other
 // loopback name, so the round trip is cross-site as with Google, and the
-// Assistant's credential gateway, which holds its refresh token, reaches the
+// Assistant gateway, which holds its refresh token, reaches the
 // token refresh and read-only Gmail, Calendar and Drive on loopback
 // (ASSISTANT_GOOGLE_API_BASE); the Assistant reaches them only through the
 // gateway. Its mailbox has one urgent mail, its calendar a meeting soon and
@@ -173,7 +173,7 @@ test("the owner connects, the Assistant restarts and reads the fake mail and cal
   await expect(notices.filter({ hasText: MEETING })).toHaveCount(1, { timeout: 30_000 });
 
   // It answers mail, calendar and Drive questions from the fake Google, which it reaches only through its
-  // credential gateway: its own process holds neither the refresh token nor any access token.
+  // Assistant gateway: its own process holds neither the refresh token nor any access token.
   const tasks = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem");
   for (const [question, answer] of [
     ["look up mail: invoice", "Dana <dana@example.com>: URGENT: the fake Google invoice is overdue"],

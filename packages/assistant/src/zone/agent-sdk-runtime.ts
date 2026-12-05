@@ -72,7 +72,7 @@ export const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
 
 /**
  * How the Assistant reaches Claude with its own credential, never the
- * factory's (ADR-0004): through its credential gateway, which holds the
+ * factory's (ADR-0004): through its Assistant gateway, which holds the
  * credential. The Assistant knows only which kind it is, and the gateway's
  * address and key, which it hands Claude Code as ANTHROPIC_BASE_URL and in
  * place of the credential.
@@ -84,16 +84,16 @@ export interface AssistantClaudeAccess {
   readonly gateway?: { readonly url: string; readonly key: string };
 }
 
-/** Why a Task fails when the credential gateway isn't running: nothing gives the Assistant its token instead. */
+/** Why a Task fails when the Assistant gateway isn't running: nothing gives the Assistant its token instead. */
 const GATEWAY_DOWN =
-  "The Assistant's credential gateway isn't running, so it can't reach Claude. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.";
+  "The Assistant gateway isn't running, so it can't reach Claude. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.";
 
 export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
 
 export interface AgentSdkRuntimeConfig {
   /** The Assistant's private folder: its workspace, its Claude config and its memory live here. */
   readonly dataDir: string;
-  /** How it reaches Claude: through its credential gateway. Without it, every Task fails saying it has no credentials. */
+  /** How it reaches Claude: through its Assistant gateway. Without it, every Task fails saying it has no credentials. */
   readonly claude?: AssistantClaudeAccess | undefined;
   readonly model: string;
   /** Each Task stops once its estimated Cost reaches this. */
@@ -192,7 +192,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
     this.#config = config;
   }
 
-  /** The Agent SDK options that fence the model in, reaching Claude through the credential gateway at `gateway`. */
+  /** The Agent SDK options that fence the model in, reaching Claude through the Assistant gateway at `gateway`. */
   #options(kind: GatewayClaudeKind, gateway: { readonly base: string; readonly key: string }, tools: readonly AssistantTool[]): Options {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
@@ -214,7 +214,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
       persistSession: false,
       // The SDK replaces the environment with exactly this. Claude Code reaches the Anthropic API at
       // ANTHROPIC_BASE_URL (the SDK's `env` option and its "customEndpoint" provider: "ANTHROPIC_BASE_URL … such as an
-      // LLM gateway", sdk.d.ts), here the credential gateway, carrying the gateway's key where it would carry the
+      // LLM gateway", sdk.d.ts), here the Assistant gateway, carrying the gateway's key where it would carry the
       // credential: as its API key (x-api-key) or its subscription token (a bearer token). The gateway swaps in the real one.
       env: {
         PATH: path,

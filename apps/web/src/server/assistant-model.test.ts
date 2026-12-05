@@ -8,7 +8,7 @@ import type { OllamaCheck } from "./ollama-check";
 import type { AssistantRunning } from "./connections";
 
 const TOKEN = "sk-ant-oat01-PLANTED-assistant-token";
-/** What the Assistant's process gets from the credential gateway that holds its Claude token: the gateway's address, its key, and which kind it holds. */
+/** What the Assistant's process gets from the Assistant gateway that holds its Claude token: the gateway's address, its key, and which kind it holds. */
 const GATEWAY_ENV = { ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100", ASSISTANT_GATEWAY_KEY: "sf-gateway-test-key", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" };
 
 async function setUp({
@@ -52,7 +52,7 @@ async function setUp({
     secrets,
     env: () => env,
     setConnectionEnv: (next) => void (connectionEnv = next),
-    // As ProcessAssistant does: its tokens to its credential gateway, the gateway's address and key to the Assistant.
+    // As ProcessAssistant does: its tokens to its Assistant gateway, the gateway's address and key to the Assistant.
     restartAssistant: async () => {
       const gateway = gatewayConfigFromEnv(connectionEnv, "sf-gateway-test-key");
       const started = assistantProcessEnv(connectionEnv, "/data", gateway && { holds: gateway.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" });
@@ -448,7 +448,7 @@ describe("the Assistant's token stays where it belongs", () => {
     ];
     await foreman.execute({ type: "StartOrder", request: "Checkpoint this", targetRepo: "kobikis/example-app" });
 
-    // The one place it goes: the credential gateway beside the Assistant, never the Assistant's own env.
+    // The one place it goes: the Assistant gateway beside the Assistant, never the Assistant's own env.
     expect(restarts.at(-1)!.claude).toEqual({ kind: "oauth-token", value: TOKEN });
     expect(JSON.stringify(restarts.map(({ assistant }) => assistant))).not.toContain(TOKEN);
     expect(Object.entries(connectionEnv()).filter(([, value]) => value === TOKEN).map(([name]) => name)).toEqual(["ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN"]);

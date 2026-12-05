@@ -154,7 +154,7 @@ export interface GatewayLogEntry {
   readonly reason?: string;
 }
 
-export interface CredentialGatewayOptions {
+export interface SandboxGatewayOptions {
   /** The egress allowlist: host names (`example.com`) or wildcards (`*.example.com`). */
   readonly allow: readonly string[];
   readonly credentials: GatewayCredentials;
@@ -179,7 +179,7 @@ export interface CredentialGatewayOptions {
   readonly port?: number;
 }
 
-export interface CredentialGateway {
+export interface SandboxGateway {
   readonly port: number;
   /** Whether it still accepts connections. */
   listening(): boolean;
@@ -222,12 +222,12 @@ function sameSecret(given: string, expected: string): boolean {
 }
 
 /**
- * The credential gateway sandboxes reach the outside through (ADR-0012). Each
+ * The sandbox gateway sandboxes reach the outside through (ADR-0012). Each
  * route forwards to one host with the factory's credential added; CONNECT
  * tunnels reach the other allowlisted hosts, with nothing added; everything
  * else is refused, and logged by host name only.
  */
-export async function startCredentialGateway(options: CredentialGatewayOptions): Promise<CredentialGateway> {
+export async function startSandboxGateway(options: SandboxGatewayOptions): Promise<SandboxGateway> {
   const log = options.log ?? ((entry: GatewayLogEntry) => entry.outcome === "refused" && console.warn(`[sandbox gateway] refused ${entry.host}: ${entry.reason}`));
   const upstream = options.upstream ?? ((host: string) => `https://${host}`);
   const connect = options.connect ?? ((host: string, port: number) => netConnect(port, host));

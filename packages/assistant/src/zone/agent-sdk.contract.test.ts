@@ -7,14 +7,14 @@ import { startGateway } from "../gateway/gateway.ts";
 import type { TaskCost } from "../protocol.ts";
 import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 
-// Off by default: it spends real tokens on the Assistant's own credentials, which a credential gateway holds;
+// Off by default: it spends real tokens on the Assistant's own credentials, which a Assistant gateway holds;
 // Claude Code reaches the Anthropic API through it (ANTHROPIC_BASE_URL) with the gateway's key in their place.
 //   SF_ASSISTANT_CONTRACT=1 ASSISTANT_ANTHROPIC_API_KEY=… npx vitest run packages/assistant/src/zone/agent-sdk.contract.test.ts
 // (or ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN=… from `claude setup-token` instead of the API key).
 const enabled = process.env.SF_ASSISTANT_CONTRACT === "1";
 
 describe.runIf(enabled)("the Assistant on the real Agent SDK", () => {
-  it("answers a research Task with web tools only, through its credential gateway, and reports its Cost", { timeout: 300_000 }, async () => {
+  it("answers a research Task with web tools only, through its Assistant gateway, and reports its Cost", { timeout: 300_000 }, async () => {
     const apiKey = process.env.ASSISTANT_ANTHROPIC_API_KEY;
     const claude = apiKey ? ({ kind: "api-key", value: apiKey } as const) : ({ kind: "oauth-token", value: process.env.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN ?? "" } as const);
     const key = randomBytes(32).toString("base64url");

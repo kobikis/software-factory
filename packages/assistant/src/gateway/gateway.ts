@@ -1,5 +1,5 @@
 /**
- * The Assistant's credential gateway (ADR-0004, amendment): a small HTTP
+ * The Assistant gateway (ADR-0004, amendment): a small HTTP
  * server on loopback that holds the Assistant's Google refresh token and its
  * Claude token, so the Assistant's own process, which reads untrusted mail,
  * documents and pages, never does. The Assistant carries only the gateway's
@@ -97,7 +97,7 @@ function loopbackBase(base: string, what: string): string {
     url = undefined;
   }
   if (url === undefined || url.protocol !== "http:" || !LOOPBACK_HOSTS.includes(url.hostname) || url.username || url.password) {
-    throw new Error(`The credential gateway sends ${what} only to its real host, or to a test-only fake on this machine (http on 127.0.0.1, localhost or [::1]).`);
+    throw new Error(`The Assistant gateway sends ${what} only to its real host, or to a test-only fake on this machine (http on 127.0.0.1, localhost or [::1]).`);
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
@@ -151,32 +151,32 @@ function carriesKey(headers: IncomingHttpHeaders, key: string): boolean {
 /** The request's path and query, or a refusal for anything but a plain path: an absolute URL (another host), dot segments, encoded slashes. */
 function plainPath(url: string | undefined): { path: string; query: string } {
   if (url === undefined || !url.startsWith("/") || url.startsWith("//")) {
-    throw new Refusal(404, "refused-path", "The credential gateway forwards only its own paths, never to another host.");
+    throw new Refusal(404, "refused-path", "The Assistant gateway forwards only its own paths, never to another host.");
   }
   const at = url.indexOf("?");
   const path = at === -1 ? url : url.slice(0, at);
   const query = at === -1 ? "" : url.slice(at);
   const segments = path.split("/").slice(1);
   if (/%2f|%5c|%2e|\\/i.test(path) || segments.some((segment, index) => segment === "." || segment === ".." || (segment === "" && index < segments.length - 1))) {
-    throw new Refusal(404, "refused-path", "The credential gateway refuses paths with dot segments, empty segments or encoded slashes.");
+    throw new Refusal(404, "refused-path", "The Assistant gateway refuses paths with dot segments, empty segments or encoded slashes.");
   }
   return { path, query };
 }
 
 /** Starts the gateway on a free loopback port. Its config holds the Assistant's tokens; nothing it logs or answers does. */
 export async function startGateway(config: GatewayConfig, options: GatewayOptions = {}): Promise<RunningGateway> {
-  if (config.key.length < 16) throw new Error("The credential gateway's key is too short.");
+  if (config.key.length < 16) throw new Error("The Assistant gateway's key is too short.");
   const targets = upstreams(config);
   const log = options.log ?? (() => {});
   const now = options.now ?? Date.now;
   const google = config.google === undefined ? undefined : googleAccess(config.google, targets.googleToken, now);
 
   async function forwardGoogle(request: IncomingMessage, path: string, query: string): Promise<Response> {
-    if (request.method !== "GET") throw new Refusal(405, "refused-write", "The credential gateway only reads Google: it forwards GETs and nothing else.");
+    if (request.method !== "GET") throw new Refusal(405, "refused-write", "The Assistant gateway only reads Google: it forwards GETs and nothing else.");
     if (path !== DRIVE_SEARCH && !GOOGLE_READS.some((prefix) => path.startsWith(prefix))) {
-      throw new Refusal(403, "refused-api", "The credential gateway forwards only reads of the owner's Gmail, Calendar and Drive.");
+      throw new Refusal(403, "refused-api", "The Assistant gateway forwards only reads of the owner's Gmail, Calendar and Drive.");
     }
-    if (google === undefined) throw new Refusal(503, "not-held", "The credential gateway holds no Google access for the Assistant.");
+    if (google === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no Google access for the Assistant.");
     const url = targets.googleApi(path) + query;
     const read = async (token: string) =>
       upstreamFetch(url, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: request.headers.accept ?? "application/json" } });
@@ -192,10 +192,10 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
   async function forwardAnthropic(request: IncomingMessage, path: string, query: string): Promise<Response> {
     const method = request.method ?? "";
     if (!path.startsWith(ANTHROPIC_API) || (method !== "GET" && method !== "POST")) {
-      throw new Refusal(403, "refused-api", "The credential gateway forwards only the Anthropic API (GET and POST under /v1/).");
+      throw new Refusal(403, "refused-api", "The Assistant gateway forwards only the Anthropic API (GET and POST under /v1/).");
     }
     const claude = config.claude;
-    if (claude === undefined) throw new Refusal(503, "not-held", "The credential gateway holds no Claude credential for the Assistant.");
+    if (claude === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no Claude credential for the Assistant.");
     const headers: Record<string, string> = { "accept-encoding": "identity" };
     for (const [name, value] of Object.entries(request.headers)) {
       if (value === undefined || DROPPED_REQUEST_HEADERS.has(name)) continue;
@@ -233,7 +233,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
           details = undefined;
         }
         if (typeof details !== "object" || details === null) {
-          throw new Refusal(502, "upstream-failed", "The credential gateway couldn't check with the local model (Ollama) that the model runs on this machine.");
+          throw new Refusal(502, "upstream-failed", "The Assistant gateway couldn't check with the local model (Ollama) that the model runs on this machine.");
         }
         const { remote_host: remoteHost, remote_model: remoteModel } = details as { remote_host?: unknown; remote_model?: unknown };
         return !remoteHost && !remoteModel;
@@ -248,9 +248,9 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
   async function forwardOllama(request: IncomingMessage, path: string, query: string): Promise<Response> {
     const method = request.method ?? "";
     if (!OLLAMA_CALLS.includes(`${method} ${path}`)) {
-      throw new Refusal(403, "refused-api", "The credential gateway forwards only Ollama's chat, model details and model list.");
+      throw new Refusal(403, "refused-api", "The Assistant gateway forwards only Ollama's chat, model details and model list.");
     }
-    if (targets.ollama === undefined) throw new Refusal(503, "not-held", "The credential gateway holds no local model for the Assistant.");
+    if (targets.ollama === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no local model for the Assistant.");
     let body: Buffer | undefined;
     if (method === "POST") {
       body = await readBody(request, MAX_OLLAMA_BODY_BYTES);
@@ -262,7 +262,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       }
       // A cloud model would carry what the Assistant read to ollama.com: refused by its name, and by what Ollama says of it.
       const refusedModel = () =>
-        new Refusal(403, "refused-model", "The credential gateway forwards only to a model that runs on this machine, never one of Ollama's cloud models.");
+        new Refusal(403, "refused-model", "The Assistant gateway forwards only to a model that runs on this machine, never one of Ollama's cloud models.");
       if (ollamaModelProblem(model) !== undefined) throw refusedModel();
       if (path === "/api/chat" && !(await runsHere(targets.ollama, model as string))) throw refusedModel();
     }
@@ -274,18 +274,18 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
         ...(body !== undefined && { body }),
       });
     } catch {
-      throw new Refusal(502, "upstream-failed", "The credential gateway couldn't reach the local model (Ollama).");
+      throw new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach the local model (Ollama).");
     }
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const { path, query } = plainPath(request.url);
-    if (!carriesKey(request.headers, config.key)) throw new Refusal(401, "unauthorized", "The credential gateway answers only the Assistant.");
+    if (!carriesKey(request.headers, config.key)) throw new Refusal(401, "unauthorized", "The Assistant gateway answers only the Assistant.");
     let upstream: Response;
     if (path.startsWith(`${GATEWAY_GOOGLE_PATH}/`)) upstream = await forwardGoogle(request, path.slice(GATEWAY_GOOGLE_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
-    else throw new Refusal(404, "refused-path", "The credential gateway forwards only Google reads, the Anthropic API and the local model.");
+    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google reads, the Anthropic API and the local model.");
     const headers: Record<string, string> = {};
     upstream.headers.forEach((value, name) => {
       if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
@@ -303,9 +303,9 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
 
   const server = createServer((request, response) => {
     handle(request, response).catch((error: unknown) => {
-      const refusal = error instanceof Refusal ? error : new Refusal(502, "upstream-failed", "The credential gateway couldn't reach Google or Anthropic.");
+      const refusal = error instanceof Refusal ? error : new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach Google or Anthropic.");
       const path = (request.url ?? "").split("?")[0]!.slice(0, 200);
-      log(`The credential gateway refused ${request.method} ${path}: ${refusal.refusal}`);
+      log(`The Assistant gateway refused ${request.method} ${path}: ${refusal.refusal}`);
       request.resume();
       if (response.headersSent) {
         response.destroy();
@@ -318,7 +318,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
   });
   // No tunnels: a CONNECT would reach any host.
   server.on("connect", (request: IncomingMessage, socket: Socket) => {
-    log(`The credential gateway refused CONNECT: refused-path`);
+    log(`The Assistant gateway refused CONNECT: refused-path`);
     socket.end(`HTTP/1.1 405 Method Not Allowed\r\n${GATEWAY_REFUSAL_HEADER}: refused-path\r\nconnection: close\r\n\r\n`);
   });
   await new Promise<void>((resolve, reject) => {
@@ -340,7 +340,7 @@ async function upstreamFetch(url: string, init: { method: string; headers: Recor
   try {
     return await fetch(url, { ...init, redirect: "manual" });
   } catch {
-    throw new Refusal(502, "upstream-failed", "The credential gateway couldn't reach Google or Anthropic.");
+    throw new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach Google or Anthropic.");
   }
 }
 
@@ -351,7 +351,7 @@ function readBody(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<
     request.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new Refusal(413, "refused-api", "The request is too large for the credential gateway."));
+        reject(new Refusal(413, "refused-api", "The request is too large for the Assistant gateway."));
         request.destroy();
         return;
       }

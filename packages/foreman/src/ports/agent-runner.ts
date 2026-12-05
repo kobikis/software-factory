@@ -284,7 +284,7 @@ export type RunEvent =
       readonly sandbox?: true;
       /**
        * Set when the Run didn't start because the sandbox network is locked
-       * and its credential gateway is down (ADR-0012): never the agent's doing,
+       * and its sandbox gateway is down (ADR-0012): never the agent's doing,
        * so it isn't a failed attempt, and the owner gets an Inbox item to retry
        * once it's fixed (see sandbox-gateway.ts).
        */

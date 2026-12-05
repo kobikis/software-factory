@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Everything the factory's child processes are started with, say and print: the test's window onto
-// the Assistant's process and its credential gateway. Each child's output is piped here (and nowhere else).
+// the Assistant's process and its Assistant gateway. Each child's output is piped here (and nowhere else).
 const launched = vi.hoisted(() => [] as { module: string; args: readonly string[]; env: Record<string, string>; output: string[]; heard: unknown[]; told: unknown[] }[]);
 vi.mock("node:child_process", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:child_process")>();
@@ -233,7 +233,7 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
     await instance.startTask({ taskId: "t1", text: "look up mail: invoice" }, async (report) => void reports.push(report));
     await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"));
     expect((reports.at(-1) as { result: string }).result).toBe(
-      "The Assistant's credential gateway isn't answering, so it can't reach Gmail, Calendar or Drive right now. The factory starts the gateway again with the Assistant's next Task; if this keeps happening, the owner can check the factory's log.",
+      "The Assistant gateway isn't answering, so it can't reach Gmail, Calendar or Drive right now. The factory starts the gateway again with the Assistant's next Task; if this keeps happening, the owner can check the factory's log.",
     );
 
     const [assistant] = assistantLaunch();

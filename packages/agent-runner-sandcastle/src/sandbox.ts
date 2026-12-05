@@ -118,7 +118,7 @@ export class SandboxRefused extends Error {
 
 /**
  * The sandbox network is locked (FACTORY_SANDBOX_EGRESS isn't `open`) and the
- * credential gateway, a sandbox's only way out, isn't running, so the
+ * sandbox gateway, a sandbox's only way out, isn't running, so the
  * invocation wasn't started (fails closed). The message says why and how to
  * fix it. The runner reports it with `RunFailed.gatewayDown`, and the
  * Foreman opens an Inbox item for it.

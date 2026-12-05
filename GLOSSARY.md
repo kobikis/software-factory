@@ -60,9 +60,9 @@ _Avoid_: Start script, dev setup
 The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done. While they fail, the agent keeps working, up to twice per turn; then the attempt fails.
 _Avoid_: Completion gate, pre-commit check
 
-**Credential gateway**:
-The factory's one way out of a sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens. This is the agent sandboxes' gateway; the Assistant's credentials are kept apart (ADR-0004).
-_Avoid_: Proxy, egress proxy
+**Sandbox gateway**:
+The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012). Not the Assistant gateway, which holds the Assistant's own credentials, apart (ADR-0004).
+_Avoid_: Credential gateway, proxy, egress proxy
 
 **Integration Branch**:
 The single branch where all of an Order's Ticket Runs land. The merge Gate approves it into main as one change.
@@ -113,6 +113,10 @@ _Avoid_: Order, chore, errand
 **Schedule**:
 An Assistant Task the owner set to run once or on a repeating rule. Each run is an ordinary Assistant Task. Only the owner makes one; one asked for in chat waits for approval in the Inbox.
 _Avoid_: Cron job, reminder, routine
+
+**Assistant gateway**:
+The Assistant's own process, beside it, that holds its Google and Claude credentials and forwards only its reads of Gmail, Calendar and Drive, its Claude requests, and its local model's calls, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). Not the Sandbox gateway, which serves agent sandboxes.
+_Avoid_: Credential gateway, proxy
 
 **Assistant memory**:
 What the Assistant remembers of its past Tasks and digests, in its own trust zone, and recalls in later Tasks. The owner can review it, forget entries and pause it; the factory keeps none of it. Not the Brain.

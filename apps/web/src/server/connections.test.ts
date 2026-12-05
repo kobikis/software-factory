@@ -279,7 +279,7 @@ describe("where each connection's values come from", () => {
       });
     });
 
-    it("needs attention, saying why, when the Assistant isn't connected because its credential gateway is down", async () => {
+    it("needs attention, saying why, when the Assistant isn't connected because its Assistant gateway is down", async () => {
       const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
 
       expect(connectionStates(resolved, { google: { grant: GRANT, assistantConnectors: "not-connected", assistantConnectorsReason: "gateway-down" } })[1]).toEqual({
@@ -287,13 +287,13 @@ describe("where each connection's values come from", () => {
         state: "needs-attention",
         details: { account: "owner@example.com", scopes: GRANT.scopes, client: true },
         problem:
-          "The Assistant's credential gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.",
+          "The Assistant gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.",
       });
       const env = { ASSISTANT_GOOGLE_CLIENT_ID: "id.apps.googleusercontent.com", ASSISTANT_GOOGLE_CLIENT_SECRET: "GOCSPX-env", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//env" };
       const fromEnv = await resolveConnections(env, new InMemoryConnectionSecrets());
       expect(connectionStates(fromEnv, { google: { assistantConnectors: "not-connected", assistantConnectorsReason: "gateway-down" } })[1]).toMatchObject({
         state: "from-env",
-        problem: expect.stringMatching(/^The Assistant's credential gateway, which holds its Google token, isn't running/),
+        problem: expect.stringMatching(/^The Assistant gateway, which holds its Google token, isn't running/),
       });
     });
 
@@ -340,7 +340,7 @@ describe("where each connection's values come from", () => {
     const effective = effectiveEnv(env, await resolveConnections(env, secrets));
 
     expect(effective.SLACK_BOT_TOKEN).toBe("xoxb-keychain-bot");
-    // Its token goes to its credential gateway; the Assistant's process gets the gateway's address and key, and nothing of Slack's.
+    // Its token goes to its Assistant gateway; the Assistant's process gets the gateway's address and key, and nothing of Slack's.
     const gateway = gatewayConfigFromEnv(effective, "sf-gateway-test-key");
     expect(gateway).toEqual({ holds: { google: false, claude: "oauth-token" }, config: { key: "sf-gateway-test-key", claude: { kind: "oauth-token", value: "sk-ant-oat01-keychain" } } });
     expect(assistantProcessEnv(effective, "/data", { holds: gateway!.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" })).toEqual({

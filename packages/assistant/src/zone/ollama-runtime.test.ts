@@ -23,7 +23,7 @@ afterEach(async () => {
   for (const close of closers.splice(0).reverse()) await close();
 });
 
-/** The fake Ollama behind a real credential gateway, as the Assistant's process reaches it. */
+/** The fake Ollama behind a real Assistant gateway, as the Assistant's process reaches it. */
 async function local(options: { chat?: (request: FakeOllamaChatRequest) => FakeOllamaReply } = {}) {
   const ollama: FakeOllama = await startFakeOllama(options);
   closers.push(() => ollama.close());
@@ -60,7 +60,7 @@ function toolResults(ollama: FakeOllama): string[] {
 }
 
 describe("the Assistant on a local model", () => {
-  it("answers with the local model through its credential gateway, and a Task costs nothing", async () => {
+  it("answers with the local model through its Assistant gateway, and a Task costs nothing", async () => {
     const { ollama, runtime } = await local();
     const costs: TaskCost[] = [];
 
@@ -176,7 +176,7 @@ describe("the Assistant on a local model", () => {
   it("says plainly when its gateway isn't there, or Ollama doesn't have the model", async () => {
     const { runtime } = await local();
 
-    await expect(runtime({ gateway: undefined, fetch: undefined }).research("hi", () => {})).rejects.toThrow("The Assistant's credential gateway isn't running, so it can't reach the local model.");
+    await expect(runtime({ gateway: undefined, fetch: undefined }).research("hi", () => {})).rejects.toThrow("The Assistant gateway isn't running, so it can't reach the local model.");
     await expect(runtime({ model: "llama9:70b" }).research("hi", () => {})).rejects.toThrow(
       "Ollama doesn't have the model llama9:70b. Pull it with `ollama pull llama9:70b`, or pick another on the Connections page.",
     );
@@ -189,7 +189,7 @@ describe("the Assistant on a local model", () => {
     const post = { method: "POST", headers: {} };
 
     for (const url of [`${gatewayUrl}/ollama/api/pull`, `${gatewayUrl}/anthropic/v1/messages`, "https://api.anthropic.com/v1/messages", "https://ollama.com/api/chat"]) {
-      await expect(send(url, post)).rejects.toThrow("The Assistant reaches the local model only through its credential gateway.");
+      await expect(send(url, post)).rejects.toThrow("The Assistant reaches the local model only through its Assistant gateway.");
     }
     await expect(send(`${gatewayUrl}/ollama/api/chat`, { method: "GET", headers: {} })).rejects.toThrow();
     expect(spy).not.toHaveBeenCalled();

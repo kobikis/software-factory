@@ -21,7 +21,7 @@ const WEB_CLOSED =
   "This Task has read the owner's private data, so on the local model it can't reach the web any more: what it read stays on this machine.";
 
 const GATEWAY_DOWN =
-  "The Assistant's credential gateway isn't running, so it can't reach the local model. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.";
+  "The Assistant gateway isn't running, so it can't reach the local model. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.";
 
 const SYSTEM_PROMPT = [
   "You are the owner's Assistant, running on a local model on the owner's own machine. You do read-only research, then answer.",
@@ -49,14 +49,14 @@ const LOCAL_MODEL_CALLS = ["/api/chat", "/api/show"];
 
 /**
  * The only network the local model has: POSTs to Ollama's chat and model
- * details under its credential gateway's `/ollama`, on loopback. Anything
+ * details under its Assistant gateway's `/ollama`, on loopback. Anything
  * else is refused before it is sent, never redirected.
  */
 export function localModelFetch(network: LocalModelFetchFn, gatewayUrl: string): LocalModelFetchFn {
   const allowed = new Set(LOCAL_MODEL_CALLS.map((path) => `${gatewayBase(gatewayUrl)}${GATEWAY_OLLAMA_PATH}${path}`));
   return (url, init) => {
     if (init.method !== "POST" || !allowed.has(url)) {
-      return Promise.reject(new Error("The Assistant reaches the local model only through its credential gateway."));
+      return Promise.reject(new Error("The Assistant reaches the local model only through its Assistant gateway."));
     }
     return network(url, { ...init, redirect: "manual" });
   };
@@ -84,7 +84,7 @@ export interface OllamaRuntimeConfig {
   readonly address: string | undefined;
   /** The model, as Ollama lists it (ASSISTANT_OLLAMA_MODEL): refused if it's one of Ollama's cloud models. */
   readonly model: string | undefined;
-  /** Where its credential gateway listens and the key it carries; missing when the gateway couldn't start or holds no local model. */
+  /** Where its Assistant gateway listens and the key it carries; missing when the gateway couldn't start or holds no local model. */
   readonly gateway?: { readonly url: string; readonly key: string } | undefined;
   /** Its network: `localModelFetch` to that gateway. Without it, every Task fails saying the gateway isn't running. */
   readonly fetch?: LocalModelFetchFn | undefined;
@@ -96,7 +96,7 @@ export interface OllamaRuntimeConfig {
 
 /**
  * The Assistant on a local model: Ollama on this machine, reached only
- * through its credential gateway, so what it reads never goes to a model
+ * through its Assistant gateway, so what it reads never goes to a model
  * provider. It trades answer quality for privacy. It has the same read-only
  * tools as on Claude, decided by the same guard, but no web search, and once
  * a Task has read anything private it can't reach the web at all. A Task

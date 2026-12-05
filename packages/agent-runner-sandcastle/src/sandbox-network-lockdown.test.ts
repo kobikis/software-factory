@@ -6,7 +6,7 @@ import type { CreateSandboxOptions, RunOptions, RunResult, Sandbox as Sandcastle
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { sandcastleSandbox, type SandcastleSandboxOptions } from "./index.ts";
 import { GATEWAY_URL, lockedSandboxNetwork, SANDBOX_NETWORK } from "./sandbox-network.ts";
-import type { CredentialGateway } from "./credential-gateway.ts";
+import type { SandboxGateway } from "./sandbox-gateway.ts";
 import type { SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
 /** Planted: the factory's real tokens, which must never reach a sandbox's env, mounts or command line. */
@@ -56,7 +56,7 @@ function scriptedNetwork(options: { gatewayFails?: boolean } = {}) {
       if (args[0] === "inspect") return "true\n";
       return "";
     },
-    startGateway: async (): Promise<CredentialGateway> => {
+    startGateway: async (): Promise<SandboxGateway> => {
       if (options.gatewayFails === true) throw new Error("listen EADDRINUSE 127.0.0.1:41234");
       return { port: 41234, listening: () => true, close: async () => {} };
     },

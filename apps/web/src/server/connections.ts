@@ -291,13 +291,13 @@ export interface GoogleStateFacts {
   readonly testing?: boolean;
   /** What the running Assistant says it reads: the card never claims more. */
   readonly assistantConnectors?: AssistantConnectorState;
-  /** Why the running Assistant says it isn't connected although it has Google access: its credential gateway is down. */
+  /** Why the running Assistant says it isn't connected although it has Google access: its Assistant gateway is down. */
   readonly assistantConnectorsReason?: "gateway-down";
 }
 
-/** The card's words when the Assistant's credential gateway is down: nothing hands the Assistant the token instead. */
+/** The card's words when the Assistant gateway is down: nothing hands the Assistant the token instead. */
 const GATEWAY_DOWN_PROBLEM =
-  "The Assistant's credential gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.";
+  "The Assistant gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.";
 
 /** How long Google keeps a grant from a consent screen in Testing. */
 export const TESTING_GRANT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -350,7 +350,7 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
   const refused = facts.assistantConnectors === "refused";
   // A grant is kept, but the Assistant's process runs without it.
   const unused = facts.assistantConnectors === "not-connected" && connection.values.ASSISTANT_GOOGLE_REFRESH_TOKEN !== undefined;
-  // ...because the credential gateway that holds it is down.
+  // ...because the Assistant gateway that holds it is down.
   const gatewayDown = unused && facts.assistantConnectorsReason === "gateway-down";
   if (connection.source === "env") {
     const problem = refused

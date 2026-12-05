@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { startGateway } from "../gateway/gateway.ts";
 import { gatewayEndpoints, GoogleConnectors, readOnlyFetch, type FetchFn } from "./google-connectors.ts";
 
-// Off by default: it reads a real Google account with the Assistant's own read-only token, through a credential gateway that holds it.
+// Off by default: it reads a real Google account with the Assistant's own read-only token, through a Assistant gateway that holds it.
 //   SF_GOOGLE_CONNECTORS_CONTRACT=1 ASSISTANT_GOOGLE_CLIENT_ID=… ASSISTANT_GOOGLE_CLIENT_SECRET=… ASSISTANT_GOOGLE_REFRESH_TOKEN=… \
 //     npx vitest run packages/assistant/src/zone/google.contract.test.ts
 const enabled = process.env.SF_GOOGLE_CONNECTORS_CONTRACT === "1";

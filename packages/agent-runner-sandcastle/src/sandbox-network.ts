@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { errorText } from "@software-factory/foreman";
-import { startCredentialGateway, type CredentialGateway, type CredentialGatewayOptions, type GatewayCredentials } from "./credential-gateway.ts";
+import { startSandboxGateway, type SandboxGateway, type SandboxGatewayOptions, type GatewayCredentials } from "./sandbox-gateway.ts";
 import type { AgentUser } from "./sandbox-hardening.ts";
 import { SandboxGatewayDown } from "./sandbox.ts";
 
@@ -63,7 +63,7 @@ export interface LockedSandboxNetworkOptions {
   /** Docker's CLI; tests stand in a scripted one. */
   readonly docker?: DockerCli;
   /** Starts the gateway; tests stand in a fake. */
-  readonly startGateway?: (options: CredentialGatewayOptions) => Promise<CredentialGateway>;
+  readonly startGateway?: (options: SandboxGatewayOptions) => Promise<SandboxGateway>;
 }
 
 /**
@@ -91,7 +91,7 @@ export interface LockedSandboxNetwork {
 export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): LockedSandboxNetwork {
   const key = options.key ?? `sf-gateway-${randomBytes(32).toString("hex")}`;
   const docker = options.docker ?? realDocker;
-  const startGateway = options.startGateway ?? startCredentialGateway;
+  const startGateway = options.startGateway ?? startSandboxGateway;
   const github = `${GATEWAY_URL}/github/`;
   const noProxy = `${GATEWAY_HOSTNAME},localhost,127.0.0.1,::1`;
   const env = {
@@ -142,7 +142,7 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
   ]);
   const credentials = Object.values(options.credentials).filter((value): value is string => typeof value === "string" && value !== "");
 
-  let gateway: CredentialGateway | undefined;
+  let gateway: SandboxGateway | undefined;
   let networksMade = false;
   /** The relay is started afresh by each factory process, since the gateway's port changes. */
   let relayStarted = false;

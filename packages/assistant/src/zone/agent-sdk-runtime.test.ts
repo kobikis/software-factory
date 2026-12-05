@@ -39,7 +39,7 @@ function fakeQuery(messages: SDKMessage[]) {
   };
 }
 
-/** Where the Assistant's credential gateway listens, and the key it carries in place of its tokens. */
+/** Where the Assistant gateway listens, and the key it carries in place of its tokens. */
 const GATEWAY = { url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" };
 
 function runtime(messages: SDKMessage[] = [successResult("Use smol-toml.", 0.04)], config: Partial<AgentSdkRuntimeConfig> = {}) {
@@ -117,11 +117,11 @@ describe("the Assistant on the Agent SDK", () => {
     expect(calls).toEqual([]);
   });
 
-  it("fails each Task when its credential gateway isn't running, and never runs without it", async () => {
+  it("fails each Task when its Assistant gateway isn't running, and never runs without it", async () => {
     const { instance, calls } = runtime(undefined, { claude: { kind: "api-key" } });
 
     await expect(instance.research("anything", () => {})).rejects.toThrow(
-      "The Assistant's credential gateway isn't running, so it can't reach Claude. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.",
+      "The Assistant gateway isn't running, so it can't reach Claude. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.",
     );
     expect(calls).toEqual([]);
   });
@@ -129,7 +129,7 @@ describe("the Assistant on the Agent SDK", () => {
   it("refuses a gateway anywhere but plain http on loopback", async () => {
     const { instance, calls } = runtime(undefined, { claude: { kind: "api-key", gateway: { url: "https://evil.example", key: GATEWAY.key } } });
 
-    await expect(instance.research("anything", () => {})).rejects.toThrow("credential gateway on this machine");
+    await expect(instance.research("anything", () => {})).rejects.toThrow("Assistant gateway on this machine");
     expect(calls).toEqual([]);
   });
 
@@ -201,7 +201,7 @@ describe("the Assistant on the Agent SDK", () => {
       expect((await optionsFor()).systemPrompt as string).toContain("Not connected: Gmail, Calendar and Drive.");
     });
 
-    it("works in its own empty folder, with its own config, reaching Claude only through its credential gateway with the gateway's key in place of its API key", async () => {
+    it("works in its own empty folder, with its own config, reaching Claude only through its Assistant gateway with the gateway's key in place of its API key", async () => {
       const options = await optionsFor();
 
       expect(options.cwd).toBe(`${DATA_DIR}/workspace`);

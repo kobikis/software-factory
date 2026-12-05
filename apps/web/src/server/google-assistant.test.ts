@@ -29,7 +29,7 @@ async function setUp({
   const google = new FakeGoogle({ now: () => clock });
   const secrets = new InMemoryConnectionSecrets(stored);
   let connectionEnv: Readonly<Record<string, string | undefined>> = env;
-  /** What each restart starts: the credential gateway with what it holds (if anything), and the Assistant's process with its env. */
+  /** What each restart starts: the Assistant gateway with what it holds (if anything), and the Assistant's process with its env. */
   const restarts: { gateway?: ReturnType<typeof gatewayConfigFromEnv>; assistant: Record<string, string> }[] = [];
   let gatewayReason: "gateway-down" | undefined;
   const logged: string[] = [];
@@ -108,7 +108,7 @@ describe("connecting Google for the Assistant", () => {
     expect(first.url).not.toContain(FAKE_ASSISTANT_CLIENT.clientSecret);
   });
 
-  it("keeps only the refresh token and the account, and hands the token to the Assistant's credential gateway alone; the Assistant restarts with the gateway's address", async () => {
+  it("keeps only the refresh token and the account, and hands the token to the Assistant gateway alone; the Assistant restarts with the gateway's address", async () => {
     const { connect, secrets, restarts, card, logged } = await setUp();
     const processEnvBefore = JSON.stringify(process.env);
 
@@ -373,7 +373,7 @@ describe("a grant Google stops taking", () => {
     });
   });
 
-  it("says when the Assistant isn't connected because its credential gateway is down, and follows it back", async () => {
+  it("says when the Assistant isn't connected because its Assistant gateway is down, and follows it back", async () => {
     const { ports, connection, foreman, card, gatewayDown } = await setUp({
       stored: { ...CLIENT, "google-assistant-refresh": "1//kept-refresh", "google-assistant-grant": JSON.stringify({ account: "owner@example.com", scopes: READ_SCOPES, grantedAt: "2026-12-04T09:00:00.000Z" }) },
     });
@@ -389,7 +389,7 @@ describe("a grant Google stops taking", () => {
     await vi.waitFor(() =>
       expect(card()).toMatchObject({
         state: "needs-attention",
-        problem: expect.stringMatching(/^The Assistant's credential gateway, which holds its Google token, isn't running/),
+        problem: expect.stringMatching(/^The Assistant gateway, which holds its Google token, isn't running/),
       }),
     );
     gatewayDown(false);

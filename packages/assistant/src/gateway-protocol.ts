@@ -1,5 +1,5 @@
 /**
- * What the factory, the credential gateway and the Assistant agree on
+ * What the factory, the Assistant gateway and the Assistant agree on
  * (ADR-0004, amendment). The gateway is a process of its own that holds the
  * Assistant's Google refresh token and Claude token; the Assistant gets only
  * the gateway's loopback address and a key for it, which stands in for both

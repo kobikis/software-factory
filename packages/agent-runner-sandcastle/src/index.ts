@@ -17,8 +17,8 @@ export {
   sandcastleConfigFromEnv,
 } from "./from-env.ts";
 export type { CloneHost, LocalRepoClones, SandboxEgress, SandboxNetworkSettings, SandcastleConfig } from "./from-env.ts";
-export { DEFAULT_EGRESS_ALLOW, startCredentialGateway } from "./credential-gateway.ts";
-export type { CredentialGateway, CredentialGatewayOptions, GatewayCredentials, GatewayLogEntry } from "./credential-gateway.ts";
+export { DEFAULT_EGRESS_ALLOW, startSandboxGateway } from "./sandbox-gateway.ts";
+export type { SandboxGateway, SandboxGatewayOptions, GatewayCredentials, GatewayLogEntry } from "./sandbox-gateway.ts";
 export { GATEWAY_URL, lockedSandboxNetwork, SANDBOX_NETWORK } from "./sandbox-network.ts";
 export type { LockedSandboxNetwork, LockedSandboxNetworkOptions } from "./sandbox-network.ts";
 export { SandboxGatewayDown } from "./sandbox.ts";

@@ -214,7 +214,7 @@ export async function assistantRunning(): Promise<AssistantRunning | undefined> 
   return holder.__softwareFactoryAssistant?.running();
 }
 
-/** Why the running Assistant says it isn't connected although it has Google access (its credential gateway is down), if it said so. */
+/** Why the running Assistant says it isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
 export function assistantConnectorsReason(): AssistantConnectorReason | undefined {
   return holder.__softwareFactoryAssistant?.connectorsReason();
 }
@@ -229,7 +229,7 @@ function assistant(): ProcessAssistant {
     ],
     // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in
     // (and the fake Google's address only while the factory runs with it). Its tokens go only to the
-    // credential gateway it starts beside the Assistant; the Assistant gets the gateway's address and key.
+    // Assistant gateway it starts beside the Assistant; the Assistant gets the gateway's address and key.
     env: () => assistantLaunchEnv(connectionEnv()),
   });
   return holder.__softwareFactoryAssistant;

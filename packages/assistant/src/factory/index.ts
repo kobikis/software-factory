@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 /**
  * The factory's side of the Assistant (ADR-0004): it starts the Assistant's
- * process, and beside it the credential gateway that holds its tokens, and
+ * process, and beside it the Assistant gateway that holds its tokens, and
  * talks to it through the Foreman's Assistant port. The Assistant's own code
  * is in ../zone and the gateway's in ../gateway; neither imports the factory.
  */

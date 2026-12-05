@@ -44,7 +44,7 @@ function entryPoint(): string {
 /** Variables the Assistant needs to run at all. Everything else it gets is its own `ASSISTANT_*` settings. */
 const BASE_VARIABLES = ["PATH", "LANG", "TZ"];
 
-/** Variables only the factory sets: the data folder, and where the credential gateway is and what it holds. */
+/** Variables only the factory sets: the data folder, and where the Assistant gateway is and what it holds. */
 const FACTORY_SET_VARIABLES = [
   "ASSISTANT_DATA_DIR",
   "ASSISTANT_GATEWAY_URL",
@@ -61,7 +61,7 @@ const LOST_ACTION = "The Assistant restarted since it proposed this, so it no lo
  * The environment the Assistant's process starts with: its own `ASSISTANT_*`
  * settings, and nothing of the factory's (no tokens, no Brain, no Target
  * Repos, no Docker). Its own tokens (Google's, Claude's) stay with its
- * credential gateway: it gets only the gateway's address and key, and in
+ * Assistant gateway: it gets only the gateway's address and key, and in
  * words what the gateway holds. The factory's env file can hold all of
  * these, so this is where they part.
  */
@@ -111,7 +111,7 @@ export interface ProcessAssistantOptions {
   /**
    * The factory's environment, or how to get it each time the process starts (so a
    * connection changed since is picked up). Only the Assistant's own `ASSISTANT_*` settings pass to it,
-   * and its tokens only to its credential gateway.
+   * and its tokens only to its Assistant gateway.
    */
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
 }
@@ -119,7 +119,7 @@ export interface ProcessAssistantOptions {
 interface Running {
   /** The Assistant's process, once its gateway (if it needs one) is up. */
   child?: ChildProcess;
-  /** Its credential gateway's process, when it holds anything for the Assistant. */
+  /** Its Assistant gateway's process, when it holds anything for the Assistant. */
   gateway?: ChildProcess;
   /** The gateway stopped while the Assistant ran: the next Task or heartbeat starts both again. */
   gatewayStopped?: boolean;
@@ -188,8 +188,8 @@ const MAX_ACCESS_ENTRIES = 20_000;
 
 /** Why a Task in flight fails when the Assistant restarts with changed connections. */
 const RESTARTED = "The Assistant restarted with its new connections, so it stopped this Task.";
-/** Why a Task in flight fails when the Assistant restarts because its credential gateway stopped. */
-const GATEWAY_STOPPED = "The Assistant's credential gateway stopped, so the Assistant restarted and stopped this Task.";
+/** Why a Task in flight fails when the Assistant restarts because its Assistant gateway stopped. */
+const GATEWAY_STOPPED = "The Assistant gateway stopped, so the Assistant restarted and stopped this Task.";
 
 const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected", "refused"];
 const CONNECTOR_REASONS: readonly AssistantConnectorReason[] = ["gateway-down"];
@@ -204,7 +204,7 @@ function exited(child: ChildProcess | undefined): Promise<void> {
 /**
  * The Assistant as the factory reaches it: a child process in its own trust
  * zone (ADR-0004), started on the first Task and again after it stops, with
- * a credential gateway process beside it that holds its tokens. Only Tasks
+ * a Assistant gateway process beside it that holds its tokens. Only Tasks
  * go in, over the IPC channel, and only answers, failures and Costs come out.
  */
 export class ProcessAssistant implements AssistantPort {
@@ -293,7 +293,7 @@ export class ProcessAssistant implements AssistantPort {
     return (await this.#ensureRunning()).connectors ?? "not-connected";
   }
 
-  /** Why the running Assistant isn't connected although it has Google access (its credential gateway is down), if it said so. */
+  /** Why the running Assistant isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
   connectorsReason(): AssistantConnectorReason | undefined {
     return this.#running?.connectorsReason;
   }
@@ -352,7 +352,7 @@ export class ProcessAssistant implements AssistantPort {
     return this.#running?.info;
   }
 
-  /** The running credential gateway's process id, if one runs beside the Assistant. */
+  /** The running Assistant gateway's process id, if one runs beside the Assistant. */
   gatewayInfo(): { readonly pid: number } | undefined {
     const gateway = this.#running?.gateway;
     return gateway?.pid !== undefined && gateway.exitCode === null && gateway.signalCode === null ? { pid: gateway.pid } : undefined;
@@ -452,7 +452,7 @@ export class ProcessAssistant implements AssistantPort {
   }
 
   /**
-   * Starts the credential gateway with the Assistant's tokens, if it has
+   * Starts the Assistant gateway with the Assistant's tokens, if it has
    * any: what the Assistant may know of it. If the gateway can't start, the
    * Assistant still starts, knowing what the gateway would hold but not
    * where it is, so it says it isn't connected and why; it never gets the tokens instead.
@@ -467,12 +467,12 @@ export class ProcessAssistant implements AssistantPort {
       gateway.child.once("exit", () => {
         if (running.stopReason !== undefined || this.#stopped) return;
         running.gatewayStopped = true;
-        console.error("The Assistant's credential gateway stopped. The Assistant starts again with a new one at its next Task or heartbeat.");
+        console.error("The Assistant gateway stopped. The Assistant starts again with a new one at its next Task or heartbeat.");
       });
       return { holds: wanted.holds, url: gateway.url, key };
     } catch (error) {
       // The reason never holds a token: the gateway's start-up errors name only what went wrong.
-      console.error(error instanceof Error ? error.message : "The Assistant's credential gateway couldn't start.");
+      console.error(error instanceof Error ? error.message : "The Assistant gateway couldn't start.");
       return { holds: wanted.holds };
     }
   }

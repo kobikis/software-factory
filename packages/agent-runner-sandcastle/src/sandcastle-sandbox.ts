@@ -63,7 +63,7 @@ export interface SandcastleSandboxOptions {
   readonly brainMcpToken?: string;
   /**
    * The locked sandbox network (ADR-0012): every sandbox joins its internal
-   * Docker network, reaches the outside only through the credential gateway,
+   * Docker network, reaches the outside only through the sandbox gateway,
    * and holds the gateway's placeholders instead of the factory's tokens. No
    * sandbox starts while the gateway is down. Without it, sandboxes use
    * Docker's default network, as with FACTORY_SANDBOX_EGRESS=open; the factory

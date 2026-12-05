@@ -14,7 +14,7 @@
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
  * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out);
  * - set by the factory only: ASSISTANT_GATEWAY_URL and ASSISTANT_GATEWAY_KEY, where its
- *   credential gateway listens on loopback and the key it carries there; ASSISTANT_GATEWAY_GOOGLE=1
+ *   Assistant gateway listens on loopback and the key it carries there; ASSISTANT_GATEWAY_GOOGLE=1
  *   when the gateway holds its read-only Google access, and ASSISTANT_GATEWAY_CLAUDE
  *   (`api-key` or `oauth-token`) when it holds its Claude credential; ASSISTANT_GATEWAY_OLLAMA=1 when it forwards to
  *   the local model (and then it holds no Claude credential at all).
@@ -53,11 +53,11 @@ if (!dataDir || !process.send) {
 const send = (message: FromAssistant) => process.send!(message);
 const memory = new FileAssistantMemory(join(dataDir, "memory"), { transcripts: claudeTranscripts(dataDir) });
 
-/** Where the credential gateway listens and the key the Assistant carries there, if the factory started one. */
+/** Where the Assistant gateway listens and the key the Assistant carries there, if the factory started one. */
 const gateway = env.ASSISTANT_GATEWAY_URL && env.ASSISTANT_GATEWAY_KEY ? { url: env.ASSISTANT_GATEWAY_URL, key: env.ASSISTANT_GATEWAY_KEY } : undefined;
 
 /**
- * The owner's Gmail, Calendar and Drive through the credential gateway,
+ * The owner's Gmail, Calendar and Drive through the Assistant gateway,
  * which holds the Assistant's read-only Google access, if it does; and which
  * of those it is. Without Google access every lookup says it isn't
  * connected; with a gateway that is down, every lookup says that.
@@ -71,7 +71,7 @@ function ownerConnectors(): { connectors: Connectors; state: AssistantConnectorS
   try {
     endpoints = gatewayEndpoints(gateway.url);
   } catch (error) {
-    console.error(`The Assistant ignores its credential gateway: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`The Assistant ignores its Assistant gateway: ${error instanceof Error ? error.message : String(error)}`);
     return down;
   }
   return {
@@ -102,7 +102,7 @@ const owner = ownerConnectors();
 const connectors = owner.connectors;
 connectorState = owner.state;
 connectorReason = owner.reason;
-if (connectorReason === "gateway-down") console.error("The Assistant has Google access, but its credential gateway isn't running, so it isn't connected.");
+if (connectorReason === "gateway-down") console.error("The Assistant has Google access, but its Assistant gateway isn't running, so it isn't connected.");
 
 const WEB_TIMEOUT_MS = 20_000;
 
