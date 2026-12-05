@@ -83,6 +83,10 @@ export const LOOKUP_TOOLS = {
   drive_read: { external: true, private: true },
   // The owner's repos may be private, and anyone can write an issue.
   github_search: { external: true, private: true },
+  github_read: { external: true, private: true },
+  github_file: { external: true, private: true },
+  // Check names come from workflow files, which a pull request can change.
+  github_ci: { external: true, private: true },
   github_notifications: { external: true, private: true },
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },

@@ -124,6 +124,10 @@ describe("the one table of the Assistant's lookups", () => {
       drive_read: { external: true, private: true },
       // The owner's repos may be private, and anyone can write an issue.
       github_search: { external: true, private: true },
+      github_read: { external: true, private: true },
+      github_file: { external: true, private: true },
+      // A check name comes from a workflow file, which a pull request can change.
+      github_ci: { external: true, private: true },
       // Likewise what is waiting on the owner there.
       github_notifications: { external: true, private: true },
       // A public page is untrusted, but not the owner's.
@@ -133,7 +137,7 @@ describe("the one table of the Assistant's lookups", () => {
       memory_recall: { external: false, private: true },
     });
     expect(ACCESS_TOOLS).toEqual(Object.keys(LOOKUP_TOOLS));
-    expect(EXTERNAL_CONTENT_TOOLS).toEqual(["gmail_search", "calendar_events", "drive_search", "drive_read", "github_search", "github_notifications", "web_fetch"]);
+    expect(EXTERNAL_CONTENT_TOOLS).toEqual(["gmail_search", "calendar_events", "drive_search", "drive_read", "github_search", "github_read", "github_file", "github_ci", "github_notifications", "web_fetch"]);
   });
 
   it("has a row for every tool the model is given", () => {

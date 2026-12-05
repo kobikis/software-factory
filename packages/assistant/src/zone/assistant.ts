@@ -68,7 +68,15 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
       calendar: { events: reading((range) => calendar.events(range)) },
       drive: { search: reading((query) => drive.search(query)), read: reading((fileId) => drive.read(fileId)) },
     },
-    github: github === undefined ? undefined : { search: reading((query) => github.search(query)) },
+    github:
+      github === undefined
+        ? undefined
+        : {
+            search: reading((query) => github.search(query)),
+            read: reading((ref) => github.read(ref)),
+            file: reading((query) => github.file(query)),
+            ci: reading((query) => github.ci(query)),
+          },
     githubNotifications: githubNotifications === undefined ? undefined : { unread: reading((limit?: number) => githubNotifications.unread(limit)) },
     web: web === undefined ? undefined : reading((url: string) => web(url)),
     searchedWeb(search) {

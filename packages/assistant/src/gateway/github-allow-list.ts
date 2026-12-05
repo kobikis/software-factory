@@ -6,9 +6,28 @@
  * their paths here, one pattern each, anchored at both ends.
  */
 
+/** `/repos/<owner>/<name>`: an owner as GitHub allows it (letters, digits, hyphens), a name with dots and underscores too. */
+const REPO = String.raw`\/repos\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+`;
+/** An issue or pull request number. */
+const NUMBER = String.raw`[1-9][0-9]*`;
+/** A commit, by its full SHA: a ref with slashes would make the path ambiguous, so a branch is resolved to its commit first. */
+const SHA = String.raw`[0-9a-f]{40}`;
+const repoPath = (rest: string) => new RegExp(`^${REPO}${rest}$`);
+
 export const GITHUB_READ_PATHS: readonly RegExp[] = [
   // Issue and pull request search (github_search).
   /^\/search\/issues$/,
+  // An issue or pull request, its comments, and a pull request's own facts and reviews (github_read).
+  repoPath(`\\/issues\\/${NUMBER}`),
+  repoPath(`\\/issues\\/${NUMBER}\\/comments`),
+  repoPath(`\\/pulls\\/${NUMBER}`),
+  repoPath(`\\/pulls\\/${NUMBER}\\/reviews`),
+  // The latest commit on a branch or tag (`?sha=<ref>&per_page=1`), a commit's check runs and its workflow runs (github_ci, and github_read's check summary).
+  repoPath(`\\/commits`),
+  repoPath(`\\/commits\\/${SHA}\\/check-runs`),
+  repoPath(`\\/actions\\/runs`),
+  // A file or folder listing, at the default branch or `?ref=` (github_file). The gateway already refuses dot segments and encoded slashes.
+  repoPath(`\\/contents(?:\\/[^/]+)*`),
 ];
 
 /** Whether the gateway forwards a GET to this GitHub path. */

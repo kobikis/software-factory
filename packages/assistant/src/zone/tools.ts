@@ -140,6 +140,36 @@ export function assistantTools({ connectors, github, githubNotifications, recall
                 }),
               ),
           ),
+          lookupTool(
+            "github_read",
+            "Read one of the owner's GitHub issues or pull requests (read-only): title, state, author, body and its latest comments, and for a pull request its branch, reviews and a summary of its checks naming each failed one. Long text is cut short.",
+            {
+              repo: z.string().describe("The repo, as owner/name."),
+              number: z.number().int().min(1).describe("The issue or pull request number."),
+            },
+            (args) => lookup(() => github.read({ repo: args.repo, number: args.number })),
+          ),
+          lookupTool(
+            "github_file",
+            "Read a text file, or list a folder, in one of the owner's GitHub repos (read-only), on its default branch or at a branch, tag or commit. Long files are cut short; binary files and files over 1 MB are refused.",
+            {
+              repo: z.string().describe("The repo, as owner/name."),
+              path: z.string().optional().describe("A file or folder path, e.g. `src/index.ts`; the top folder when left out."),
+              ref: z.string().optional().describe("A branch, tag or commit; the default branch when left out."),
+            },
+            (args) =>
+              lookup(() => github.file({ repo: args.repo, ...(args.path !== undefined && { path: args.path }), ...(args.ref !== undefined && { ref: args.ref }) })),
+          ),
+          lookupTool(
+            "github_ci",
+            "Report CI for a pull request or a branch in one of the owner's GitHub repos (read-only): its check runs and workflow runs, the overall result (failure, pending, success or none) and each failed one's name and link.",
+            {
+              repo: z.string().describe("The repo, as owner/name."),
+              pr: z.number().int().min(1).optional().describe("A pull request number: its latest commit."),
+              ref: z.string().optional().describe("A branch, tag or commit, instead of a pull request; the default branch when neither is given."),
+            },
+            (args) => lookup(() => github.ci({ repo: args.repo, ...(args.pr !== undefined && { pr: args.pr }), ...(args.ref !== undefined && { ref: args.ref }) })),
+          ),
         ]),
     ...(githubNotifications === undefined
       ? []

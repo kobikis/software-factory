@@ -162,7 +162,7 @@ function recordLookup(
 
 /**
  * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
- * search or read, a GitHub search, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran)
+ * search or read, a GitHub search, issue or PR read, file read or CI report, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran)
  * records exactly one entry in `log` for `context` (`watchedLookup`).
  */
 export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessContext, now: () => Date = () => new Date()): Lookups {
@@ -213,6 +213,21 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
             described(query.text, query.kind, query.state, query.limit !== undefined && `limit ${query.limit}`),
             () => github.search(query),
             length,
+          ),
+        read: (ref) => watched("github_read", `${ref.repo}#${ref.number}`, () => github.read(ref), one),
+        file: (query) =>
+          watched(
+            "github_file",
+            described(query.path === undefined ? query.repo : `${query.repo}:${query.path}`, query.ref !== undefined && `ref ${query.ref}`),
+            () => github.file(query),
+            (found) => (found.kind === "folder" ? found.entries.length : 1),
+          ),
+        ci: (query) =>
+          watched(
+            "github_ci",
+            described(query.repo, query.pr !== undefined && `PR #${query.pr}`, query.ref !== undefined && `ref ${query.ref}`),
+            () => github.ci(query),
+            ({ checkRuns, workflowRuns }) => ("total" in checkRuns ? checkRuns.total : 0) + ("total" in workflowRuns ? workflowRuns.total : 0),
           ),
       },
     }),
