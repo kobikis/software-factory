@@ -40,6 +40,8 @@ export interface ForemanState {
   readonly connections: readonly ConnectionView[];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive; undefined until it has said. */
   readonly assistantConnectors?: AssistantConnectorState;
+  /** When the owner last cleared what the Assistant read, if since this page loaded: its Activity tab reads the log again. */
+  readonly assistantActivityClearedAt?: string;
   /** The event stream's state, which the sidebar's connection dot shows. */
   readonly status: ConnectionStatus;
 }
@@ -145,6 +147,7 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
     change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
   }
   if (event.type === "AssistantConnectorsReported") change.assistantConnectors = event.connectors;
+  if (event.type === "AssistantActivityCleared") change.assistantActivityClearedAt = event.at;
   return change;
 }
 
