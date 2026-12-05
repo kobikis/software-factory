@@ -1482,18 +1482,19 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
     else if (this.#asked.has(runId)) this.#next(runId);
   }
-  /** Commits the Ticket's canned change on its branch, named as the real runner names it. */
-  async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
+  /**
+   * Commits the Ticket's canned change on its branch, named as the real runner
+   * names it, and says which files it changed. "Main screen" also adds a
+   * dependency manifest, which its PM rating didn't predict, so its Ticket
+   * gains a security Lens from the changed files.
+   */
+  async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[]; changedFiles?: readonly string[] }> {
     if (!this.#repo || request.targetRepo === undefined) return {};
     const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
-    const sha = await this.#repo.commit(
-      request.targetRepo,
-      branch,
-      `Canned work on Ticket #${ticketId}`,
-      { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` },
-      request.baseBranch,
-    );
-    return { branch, commits: [sha] };
+    const files: Record<string, string> = { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` };
+    if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/package.json`] = '{ "private": true }\n';
+    const sha = await this.#repo.commit(request.targetRepo, branch, `Canned work on Ticket #${ticketId}`, files, request.baseBranch);
+    return { branch, commits: [sha], changedFiles: Object.keys(files) };
   }
   /** Speaks after the call that prompted it returns, as a real agent would. */
   #next(runId: string): void {
