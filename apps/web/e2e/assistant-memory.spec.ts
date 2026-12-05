@@ -31,6 +31,16 @@ async function openMemoryTab(page: Page) {
   await expect(summary(page)).toBeVisible();
 }
 
+test("the memory route takes JSON only and answers {ok, …} like the activity route, never cached", async ({ page }) => {
+  const form = await page.request.post("/api/assistant/memory", { form: { search: "x" } });
+  expect(form.status()).toBe(415);
+  expect(await form.json()).toEqual({ ok: false, error: "Send JSON." });
+
+  const read = await page.request.post("/api/assistant/memory", { data: { search: randomUUID() } });
+  expect(read.headers()["cache-control"]).toBe("no-store");
+  expect(await read.json()).toMatchObject({ ok: true, entries: [], total: 0 });
+});
+
 test("the owner finds what the Assistant remembers of a Task, sees where it came from, and forgets it", async ({ page }) => {
   const word = randomUUID();
   const plain = `Which TOML parsers does Node have? ${word}`;

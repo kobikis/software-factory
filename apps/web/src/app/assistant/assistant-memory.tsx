@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
+import { askAssistant } from "./assistant-request";
 
 /** What the owner types to confirm Forget everything. */
 const FORGET_EVERYTHING_WORD = "forget";
@@ -29,17 +30,7 @@ const SEARCH_DELAY_MS = 250;
 type Loaded = { readonly page: AssistantMemoryPage; readonly search: string } | { readonly error: string } | undefined;
 
 /** Reads the page the owner is viewing from the Assistant, through the factory, which keeps none of it. */
-async function readMemory(search: string, limit: number): Promise<AssistantMemoryPage> {
-  const response = await fetch("/api/assistant/memory", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ search, limit }),
-    cache: "no-store",
-  });
-  const body = (await response.json()) as AssistantMemoryPage | { error: string };
-  if ("error" in body) throw new Error(body.error);
-  return body;
-}
+const readMemory = (search: string, limit: number) => askAssistant<AssistantMemoryPage>("/api/assistant/memory", { search, limit });
 
 /**
  * The Memory tab: what the Assistant remembers (past Tasks it can recall, and
@@ -65,10 +56,12 @@ export function AssistantMemory() {
 
   useEffect(() => {
     let current = true;
-    readMemory(search, limit).then(
-      (page) => current && setLoaded({ page, search }),
-      (error: unknown) => current && setLoaded({ error: error instanceof Error ? error.message : String(error) }),
-    );
+    void readMemory(search, limit).then((reply) => {
+      if (!current) return;
+      if (!reply.ok) return setLoaded({ error: reply.error });
+      const { ok: _ok, ...page } = reply;
+      setLoaded({ page, search });
+    });
     return () => {
       current = false;
     };

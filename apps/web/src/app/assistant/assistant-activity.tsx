@@ -11,18 +11,11 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Label } from "@/components/ui/label";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { sendCommand } from "../send-command";
+import { askAssistant, type AssistantReply } from "./assistant-request";
 
-type Loaded = { readonly entries: readonly AssistantAccessEntry[] } | { readonly error: string };
+type Loaded = AssistantReply<{ readonly entries: readonly AssistantAccessEntry[] }>;
 
-async function readActivity(): Promise<Loaded> {
-  try {
-    const response = await fetch("/api/assistant/activity", { cache: "no-store" });
-    const body = (await response.json()) as { ok: boolean; entries?: AssistantAccessEntry[]; error?: string };
-    return body.ok && body.entries ? { entries: body.entries } : { error: body.error ?? "The factory couldn't ask the Assistant." };
-  } catch {
-    return { error: "Couldn't reach the factory." };
-  }
-}
+const readActivity = () => askAssistant<{ readonly entries: readonly AssistantAccessEntry[] }>("/api/assistant/activity");
 
 /**
  * What the Assistant read (README "What the Assistant read"): every lookup it
