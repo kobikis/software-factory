@@ -78,5 +78,30 @@ export function evidenceStoreContract(
           expect(await store.read(runId, "H1/secret.txt"), runId).toBeUndefined();
         }
       }));
+
+    it("removes every file one Run kept, and only that Run's", () =>
+      withSubject(async ({ store, save }) => {
+        await save("run-1", "H1/after-reload.png", PNG);
+        await save("run-1", "boot/app.log", "listening on 3000\n");
+        await save("run-2", "H1/page.txt", "run 2's");
+
+        await store.remove("run-1");
+
+        expect(await store.list("run-1")).toEqual([]);
+        expect(await store.read("run-1", "boot/app.log")).toBeUndefined();
+        expect(await store.list("run-2")).toEqual([{ path: "H1/page.txt", contentType: "text/plain", size: 7 }]);
+        // A Run that kept nothing, or is already gone, is fine.
+        await store.remove("run-1");
+        await store.remove("run-unknown");
+      }));
+
+    it("removes nothing outside a Run's own folder", () =>
+      withSubject(async ({ store, save }) => {
+        await save("run-1", "H1/secret.txt", "run 1's");
+
+        for (const runId of ["..", "../run-1", "run-1/H1", "", "."]) await store.remove(runId);
+
+        expect(await store.list("run-1")).toEqual([{ path: "H1/secret.txt", contentType: "text/plain", size: 7 }]);
+      }));
   });
 }

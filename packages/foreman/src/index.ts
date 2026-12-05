@@ -157,7 +157,7 @@ export { dossierPath, repoPagePath } from "./dossier.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
 export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_PATH } from "./sandbox-npm.ts";
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
-export { deliveredBranchFor, integrationBranchOf, runBranch } from "./branches.ts";
+export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, orderBranchPrefix, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
 export { checkDiffWith, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, MAX_SCANNED_LINE, testsToRemove } from "./diff-check.ts";
 export { checkDiff, PATTERN_SCAN_TIMEOUT_MS, scanPatternsOffThread } from "./diff-check-patterns.ts";

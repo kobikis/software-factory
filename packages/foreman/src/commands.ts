@@ -13,6 +13,7 @@ export type ForemanCommand =
   | LinkSlackThread
   | Answer
   | AbandonOrder
+  | DeleteOrder
   | ResolveInboxItem
   | AnswerQuestion
   | SetOrderCap
@@ -162,6 +163,19 @@ export interface AbandonOrder {
   readonly type: "AbandonOrder";
   readonly orderId: string;
   /** The Surface the owner abandoned it from. */
+  readonly from: Surface;
+}
+
+/**
+ * Deletes a finished (Closed) or Abandoned Order: it leaves every view, and
+ * its local leftovers (sandbox worktrees, the factory's local branches for it,
+ * evidence files) are removed. Its OrderDeleted event and its spend stay.
+ * Nothing on GitHub is touched. Only the web UI may send it.
+ */
+export interface DeleteOrder {
+  readonly type: "DeleteOrder";
+  readonly orderId: string;
+  /** The Surface the owner deleted it from: only "ui" is accepted. */
   readonly from: Surface;
 }
 

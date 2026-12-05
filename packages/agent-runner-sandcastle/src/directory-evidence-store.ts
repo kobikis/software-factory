@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   evidenceContentType,
@@ -12,7 +12,8 @@ import {
 /**
  * Verifier Runs' evidence in a host folder: one folder per Run under `root`,
  * which the runner makes (`folderFor`) and mounts into the Run's sandbox. The
- * agent writes there; the factory only reads. Only regular files count: a
+ * agent writes there; the factory only reads, and removes a Run's folder when
+ * its Order is deleted. Only regular files count: a
  * symbolic link the agent leaves is neither listed nor read, since on the host
  * it could point anywhere.
  */
@@ -51,6 +52,12 @@ export class DirectoryEvidenceStore implements EvidenceStore {
     const stat = await lstat(current);
     if (!stat.isFile()) return undefined;
     return { contentType: evidenceContentType(path), content: new Uint8Array(await readFile(current)) };
+  }
+
+  async remove(runId: string): Promise<void> {
+    if (!isEvidenceRunId(runId)) return;
+    // rm never follows a symbolic link the agent left: it removes the link itself.
+    await rm(join(this.#root, runId), { recursive: true, force: true });
   }
 
   async #walk(folder: string, prefix: readonly string[], into: EvidenceFile[]): Promise<void> {
