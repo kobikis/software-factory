@@ -49,6 +49,7 @@ describe("an Order's Runs", () => {
         run({ id: "pm-2", role: "pm", status: "Finished" }),
         run({ id: "impl-1", role: "backend", ticketId: "3", attempt: 1, status: "Finished" }),
         run({ id: "review-1", role: "frontend", ticketId: "3", attempt: 1, reviewer: true, status: "SandboxFailed", failure: "git said no" }),
+        run({ id: "lens-1", role: "security", ticketId: "3", attempt: 1, reviewer: true, lens: "security", status: "Finished" }),
         run({ id: "impl-2", role: "backend", ticketId: "3", attempt: 1, status: "Running", startedAt: "2026-12-04T10:24:00.000Z" }),
         run({ id: "verifier", role: "verifier", status: "WaitingOnOwner" }),
       ],
@@ -57,6 +58,7 @@ describe("an Order's Runs", () => {
     expect(orderRuns(view, NOW).map(({ run, ...summary }) => ({ id: run.id, ...summary }))).toEqual([
       { id: "verifier", name: "Verifier", status: "Waiting on you" },
       { id: "impl-2", name: "Ticket #3 · backend", attempt: "attempt 1, pass 2", status: "Working", durationMs: 6 * 60_000 },
+      { id: "lens-1", name: "Ticket #3 · security Lens", attempt: "attempt 1", status: "Finished" },
       { id: "review-1", name: "Ticket #3 · frontend review", attempt: "attempt 1", status: "Sandbox failed to start" },
       { id: "impl-1", name: "Ticket #3 · backend", attempt: "attempt 1", status: "Finished" },
       { id: "pm-2", name: "PM Run 2", status: "Finished" },

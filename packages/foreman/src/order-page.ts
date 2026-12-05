@@ -99,7 +99,7 @@ function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string 
 /** One Run as the Order's Run list shows it. */
 export interface RunSummary {
   readonly run: RunView;
-  /** "Ticket #3 · backend", "Ticket #3 · frontend review", or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro". */
+  /** "Ticket #3 · backend", "Ticket #3 · frontend review", "Ticket #3 · security Lens", or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro". */
   readonly name: string;
   /** A Ticket Run's attempt: "attempt 2", or "attempt 2, pass 2" for a later pass after its Reviewers' findings. */
   readonly attempt?: string;
@@ -145,7 +145,7 @@ export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary
 }
 
 function runName(run: RunView, all: readonly RunView[], earlier: readonly RunView[]): string {
-  if (run.ticketId !== undefined) return `Ticket #${run.ticketId} · ${run.role}${run.reviewer ? " review" : ""}`;
+  if (run.ticketId !== undefined) return `Ticket #${run.ticketId} · ${run.role}${run.lens ? " Lens" : run.reviewer ? " review" : ""}`;
   const name = PHASE_RUN_NAMES[run.role] ?? run.role;
   const sameRole = (candidate: RunView) => candidate.ticketId === undefined && candidate.role === run.role;
   if (all.filter(sameRole).length === 1) return name;
