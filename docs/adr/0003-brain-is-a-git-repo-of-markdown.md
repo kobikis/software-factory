@@ -11,6 +11,8 @@ Every Order's grilling transcript is written verbatim to its Dossier when the sp
 
 Agents never write to the Brain themselves. They propose changes, and only the Foreman commits. Dossier writes are mechanical and go in automatically. New decisions, preference changes and retro lessons wait in the Inbox for the human's approval. A closed Dossier never changes: a correction is a new decision that points back to the old one. The Brain's glossary holds only business vocabulary shared across Target Repos. The factory's own terms live in this repo's `GLOSSARY.md`.
 
+Amendment (spec #84, aimed lessons): a lesson page carries its audience and areas (and a recurrence count) in front matter, the one piece of structured data on a Brain page, so the Foreman can pick each Run's lessons without an index; the page stays plain markdown below it, and repo lessons in a Target Repo's agent instructions stay untagged.
+
 ## Considered Options
 
 - **A database (Postgres + vector search) as the system of record.** Rejected: agents need a tool layer to read it, there's no history or review without building it, and it is less friendly to humans.
