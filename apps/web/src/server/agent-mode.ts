@@ -105,7 +105,10 @@ export async function readSavedAgentSettings(dataDir: string): Promise<CarriedSe
   const checkpoints = await Promise.all(
     ["canned-foreman.json", "foreman.json"].map(async (file) => {
       try {
-        return JSON.parse(await readFile(join(dataDir, file), "utf8")) as unknown;
+        const saved = JSON.parse(await readFile(join(dataDir, file), "utf8")) as unknown;
+        // With fakes in the world (canned agents, the fake tracker…) the file is `{checkpoint, fakeWorld}`.
+        const wrapped = typeof saved === "object" && saved !== null && "checkpoint" in saved;
+        return wrapped ? (saved as { checkpoint: unknown }).checkpoint : saved;
       } catch {
         return undefined;
       }
