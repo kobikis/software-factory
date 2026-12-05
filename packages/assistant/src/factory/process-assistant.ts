@@ -4,6 +4,7 @@ import type {
   AssistantActionDecision,
   AssistantActionOutcome,
   AssistantConnectorState,
+  AssistantMailQuery,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -89,6 +90,8 @@ interface Running {
   readonly heartbeatReporters: Map<string, (report: AssistantHeartbeatReport) => Promise<void>>;
   /** Decisions sent to the process, waiting to hear what came of them. */
   readonly decisions: Map<string, (outcome: AssistantActionOutcome) => void>;
+  /** Skip-check counts sent to the process, waiting for the number. */
+  readonly counts: Map<string, { resolve(count: number): void; reject(error: Error): void }>;
   connectors?: AssistantConnectorState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
   running?: AssistantRunning;
@@ -117,6 +120,7 @@ export class ProcessAssistant implements AssistantPort {
   readonly #options: ProcessAssistantOptions;
   #running: Running | undefined;
   #stopped = false;
+  #counts = 0;
   readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
 
   constructor(options: ProcessAssistantOptions) {
@@ -142,6 +146,21 @@ export class ProcessAssistant implements AssistantPort {
     return new Promise((resolveOutcome) => {
       running.decisions.set(decision.actionId, resolveOutcome);
       running.child.send({ type: "DecideAction", actionId: decision.actionId, approved: decision.approved });
+    });
+  }
+
+  /** A schedule's skip check: the process counts unread mail through its connectors, without its model. Only the number comes back. */
+  async countUnreadMail(query: AssistantMailQuery): Promise<number> {
+    const running = await this.#ensureRunning();
+    const countId = `count-${++this.#counts}`;
+    return new Promise((resolveCount, rejectCount) => {
+      running.counts.set(countId, { resolve: resolveCount, reject: rejectCount });
+      running.child.send({
+        type: "CountUnreadMail",
+        countId,
+        ...(query.from !== undefined && { from: query.from }),
+        ...(query.matching !== undefined && { matching: query.matching }),
+      });
     });
   }
 
@@ -225,8 +244,9 @@ export class ProcessAssistant implements AssistantPort {
       reporters: new Map(),
       heartbeatReporters: new Map(),
       decisions: new Map(),
+      counts: new Map(),
     };
-    const { reporters, heartbeatReporters, decisions } = running;
+    const { reporters, heartbeatReporters, decisions, counts } = running;
     this.#running = running;
 
     child.on("message", (message: FromAssistant) => {
@@ -257,6 +277,14 @@ export class ProcessAssistant implements AssistantPort {
         onHeartbeat?.(message).catch((error: unknown) => console.error("The factory failed to take an Assistant heartbeat", error));
         return;
       }
+      if (message.type === "UnreadMailCounted" || message.type === "UnreadMailCountFailed") {
+        const waiting = counts.get(message.countId);
+        counts.delete(message.countId);
+        // Only a whole number crosses back.
+        if (message.type === "UnreadMailCounted" && Number.isSafeInteger(message.count) && message.count >= 0) waiting?.resolve(message.count);
+        else waiting?.reject(new Error(message.type === "UnreadMailCountFailed" ? String(message.reason) : "The Assistant's count wasn't a number."));
+        return;
+      }
       if (message.type === "ActionSettled") {
         const settle = decisions.get(message.actionId);
         decisions.delete(message.actionId);
@@ -276,6 +304,9 @@ export class ProcessAssistant implements AssistantPort {
       const undecided = [...decisions.values()];
       decisions.clear();
       for (const settle of undecided) settle({ performed: false, detail: "The Assistant's process stopped before it said what came of the action." });
+      const uncounted = [...counts.values()];
+      counts.clear();
+      for (const waiting of uncounted) waiting.reject(new Error(reason));
       const orphans = [...reporters];
       reporters.clear();
       for (const [taskId, onReport] of orphans) {

@@ -8,7 +8,9 @@
  * crosses only as a proposal that waits in the owner's Inbox; the factory
  * hands back the owner's decision on an action. When its process starts it
  * says, in one word each, whether it reads the owner's Gmail, Calendar and
- * Drive, and which runtime answers the owner.
+ * Drive, and which runtime answers the owner. Before a scheduled run, the
+ * factory may ask it to count the owner's unread mail from a sender or
+ * matching some words (a free skip check), and only the number comes back.
  * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
  *
  * This file imports nothing, so both sides can share it without either
@@ -45,7 +47,19 @@ export interface DecideActionMessage {
   readonly approved: boolean;
 }
 
-export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage;
+/**
+ * Before a scheduled run: how many unread messages are from `from` (part of
+ * the sender) and/or contain `matching`. Counted through the connectors,
+ * without the model, so it costs nothing.
+ */
+export interface CountUnreadMailMessage {
+  readonly type: "CountUnreadMail";
+  readonly countId: string;
+  readonly from?: string;
+  readonly matching?: string;
+}
+
+export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage | CountUnreadMailMessage;
 
 /** Tokens and the API-equivalent dollar estimate, as the factory's Cost has them. */
 export interface TaskCost {
@@ -120,12 +134,16 @@ export type FromAssistant =
   /** The Assistant suggests an Order. The owner approves, rewrites or dismisses it. */
   | { readonly type: "OrderSuggested"; readonly taskId: string; readonly suggestionId: string; readonly suggestion: OrderSuggestion }
   /** What came of the owner's decision on an action: carried out, or not and why. */
-  | { readonly type: "ActionSettled"; readonly actionId: string; readonly performed: boolean; readonly detail: string };
+  | { readonly type: "ActionSettled"; readonly actionId: string; readonly performed: boolean; readonly detail: string }
+  /** A skip check's count of unread mail: only the number. */
+  | { readonly type: "UnreadMailCounted"; readonly countId: string; readonly count: number }
+  | { readonly type: "UnreadMailCountFailed"; readonly countId: string; readonly reason: string };
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if ((message as { type?: unknown }).type === "Heartbeat") return parseHeartbeat(message as Record<string, unknown>);
+  if ((message as { type?: unknown }).type === "CountUnreadMail") return parseCount(message as Record<string, unknown>);
   const { type, taskId, text, actionId, approved } = message as Record<string, unknown>;
   if (type === "DecideAction") {
     if (typeof actionId !== "string" || actionId === "" || typeof approved !== "boolean") return undefined;
@@ -133,6 +151,12 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
   return { type, taskId, text };
+}
+
+function parseCount({ countId, from, matching }: Record<string, unknown>): CountUnreadMailMessage | undefined {
+  if (typeof countId !== "string" || countId === "") return undefined;
+  if ((from !== undefined && typeof from !== "string") || (matching !== undefined && typeof matching !== "string")) return undefined;
+  return { type: "CountUnreadMail", countId, ...(from !== undefined && { from }), ...(matching !== undefined && { matching }) };
 }
 
 function parseHeartbeat({ heartbeatId, at, digest, timeZone }: Record<string, unknown>): HeartbeatMessage | undefined {

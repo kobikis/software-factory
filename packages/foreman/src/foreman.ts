@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { watchAssistantConnectors } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
+import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
@@ -15,6 +16,9 @@ import type {
   ResolveInboxItem,
   SetOrderCap,
   StartAssistantTask,
+  CreateSchedule,
+  ScheduleFromChat,
+  ChangeSchedule,
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
@@ -251,6 +255,8 @@ export interface Foreman {
   assistantTasks(): readonly AssistantTaskView[];
   /** The Assistant's latest digests and urgent notices, oldest first. */
   assistantNotices(): readonly AssistantNotice[];
+  /** The owner's scheduled Assistant Tasks, in the order they were made, each with its next run and last result. */
+  schedules(): readonly ScheduleView[];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
   assistantConnectors(): AssistantConnectorState | undefined;
   /**
@@ -296,6 +302,8 @@ export interface ForemanOptions {
   readonly assistantHeartbeat?: AssistantHeartbeatSchedule;
   /** How often the Supervisor assesses a working Run, and its observation limits. Whether it does is in Settings. */
   readonly supervisor?: SupervisorOptions;
+  /** The owner's IANA time zone, which schedules' times are in. Defaults to UTC; the server passes the host's (TZ). */
+  readonly timeZone?: string;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -404,6 +412,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       onboarding: onboarding.snapshot(),
       assistant: assistantTasks.snapshot(),
       assistantNotices: assistantHeartbeat?.notices() ?? [],
+      schedules: schedules.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -584,6 +593,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Where an Order's spec and Tickets live: its Target Repo's tracker. */
   const trackerOf = (order: { readonly targetRepo: string }): Tracker => ports.trackerFor?.(order.targetRepo) ?? ports.tracker;
+
+  const schedules = createSchedules({
+    ...context,
+    clock: ports.clock,
+    assistant: ports.assistant,
+    timeZone: options.timeZone ?? "UTC",
+    // Called inside the Foreman's queue; the scheduled text is never read as a command.
+    startTask: (request) => assistantTasks.startScheduled(request),
+  });
 
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
@@ -1450,6 +1468,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     onboarding.restore(checkpoint.onboarding);
     assistantHeartbeat?.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
+    schedules.restore(checkpoint.schedules);
 
     const open = () => [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
     /** Orders whose lost Runs' work was started again: they have taken their next step. */
@@ -1850,6 +1869,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
+    Schedule: (item, command) => schedules.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
     FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
@@ -2021,6 +2041,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             });
           case "StartAssistantTask":
             return assistantTasks.start(command as StartAssistantTask);
+          case "CreateSchedule":
+            return schedules.create(command as CreateSchedule);
+          case "ScheduleFromChat":
+            return schedules.fromChat(command as ScheduleFromChat);
+          case "ChangeSchedule":
+            return schedules.change(command as ChangeSchedule);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -2065,6 +2091,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     assistantNotices() {
       return assistantHeartbeat?.notices() ?? [];
+    },
+    schedules() {
+      return schedules.all();
     },
     connections() {
       return connections.all();

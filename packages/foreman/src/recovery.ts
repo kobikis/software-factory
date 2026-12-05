@@ -9,6 +9,7 @@ import type { PausesState } from "./pauses.ts";
 import type { Ticket } from "./ports/index.ts";
 import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
+import type { SchedulesState } from "./schedules.ts";
 import { TICKET_ROLES } from "./tickets.ts";
 
 /**
@@ -41,6 +42,8 @@ export interface Checkpoint {
   readonly onboarding: OnboardingState;
   readonly assistant: AssistantTasksState;
   readonly assistantNotices: readonly AssistantNotice[];
+  /** Missing from checkpoints saved before schedules existed. */
+  readonly schedules?: SchedulesState;
 }
 
 /** The checkpoint in `saved`, or undefined if there is none or it is from another version or isn't one. */

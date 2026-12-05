@@ -7,6 +7,7 @@ import type {
   AssistantConnectorState,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
+  AssistantMailQuery,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -1683,6 +1684,18 @@ export class ScriptedAssistant implements AssistantPort {
   /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
   restartWithConnectors(state: AssistantConnectorState): void {
     this.#connectors = Promise.resolve(state);
+  }
+
+  /** How many unread messages `countUnreadMail` finds, whatever the query. */
+  unreadMail = 0;
+  /** Set to make `countUnreadMail` fail with this reason. */
+  mailCountFailure: string | undefined;
+  /** What the factory asked the Assistant to count, oldest first. */
+  readonly mailCounts: AssistantMailQuery[] = [];
+  async countUnreadMail(query: AssistantMailQuery): Promise<number> {
+    this.mailCounts.push(query);
+    if (this.mailCountFailure !== undefined) throw new Error(this.mailCountFailure);
+    return this.unreadMail;
   }
 
   #report(report: AssistantReport): Promise<void> {
