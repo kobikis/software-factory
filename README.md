@@ -416,7 +416,7 @@ Prose files (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, `.txt`) may mention ev
 **What happens next.** The runner puts the result on `RunFinished.diffCheck`: each finding's rule, path and line (`RunView.diffCheck`). A pass whose changes can't be read fails as a Run, and is retried like any other. Then the Foreman:
 
 - comments the result on the Ticket ("Diff check: clean (3 files)." or "Diff check: 2 findings." with each one listed);
-- sends a clean pass (warnings at most) on to its Reviewers;
+- sends a clean pass (warnings at most) on to its evidence map check (see "Evidence maps") and its Reviewers;
 - sends a failing pass back to a new Implementer pass on the same branch, with each finding's file and line in its prompt, before any Reviewer starts. That pass is checked again, and so is every pass the Reviewers send back;
 - fails the attempt when a pass comes back with exactly the same findings as the pass before it ("not converging"), or when it would be the fourth send-back of the attempt (`MAX_DIFF_CHECK_SEND_BACKS`, 3). A failed attempt is retried like any other: 3 attempts, then a Failed Ticket in the Inbox.
 
