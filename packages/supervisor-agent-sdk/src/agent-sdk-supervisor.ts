@@ -5,11 +5,21 @@ import type { AssessmentReply, AssessmentRequest, Cost, SupervisorModel } from "
 
 export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
 
+/** How the Supervisor reaches Claude. */
+export interface SupervisorClaudeCredential {
+  readonly kind: "api-key" | "oauth-token";
+  readonly value: string;
+}
+
 export interface AgentSdkSupervisorConfig {
   /** The Supervisor's private folder: an empty workspace and its own Claude config, never a Target Repo. */
   readonly dataDir: string;
-  /** The factory's own Claude subscription token (CLAUDE_CODE_OAUTH_TOKEN), as the agent runner uses. */
-  readonly oauthToken: string;
+  /**
+   * The factory's own Claude credential, as the agent runner uses: an
+   * Anthropic API key (ANTHROPIC_API_KEY, recommended) or a Claude
+   * subscription token (CLAUDE_CODE_OAUTH_TOKEN, personal use only).
+   */
+  readonly claude: SupervisorClaudeCredential;
   /** PATH for the Agent SDK's Claude Code process. */
   readonly path: string;
   /** Each assessment stops once its estimated Cost reaches this. Defaults to 5 cents. */
@@ -39,7 +49,7 @@ const WITHHELD_TOOLS = [
 
 /**
  * The real Supervisor model: one single-turn Agent SDK query per assessment,
- * on the same Claude subscription the agent runner bills to. The model has no
+ * on the same Claude credential the agent runner bills to. The model has no
  * tools, no MCP servers, no settings, hooks or CLAUDE.md of anyone's (not the
  * owner's, not a Target Repo's) and an empty folder, so its only output is
  * its answer's text. The SDK is used rather than `claude -p` on the host
@@ -56,7 +66,7 @@ export class AgentSdkSupervisor implements SupervisorModel {
 
   /** The Agent SDK options that leave the model nothing but its answer. */
   options(model: string, instructions: string): Options {
-    const { dataDir, oauthToken, path } = this.#config;
+    const { dataDir, claude, path } = this.#config;
     return {
       model,
       systemPrompt: instructions,
@@ -78,7 +88,7 @@ export class AgentSdkSupervisor implements SupervisorModel {
         HOME: join(dataDir, "home"),
         CLAUDE_CONFIG_DIR: join(dataDir, "claude"),
         CLAUDE_AGENT_SDK_CLIENT_APP: "software-factory-supervisor",
-        CLAUDE_CODE_OAUTH_TOKEN: oauthToken,
+        ...(claude.kind === "api-key" ? { ANTHROPIC_API_KEY: claude.value } : { CLAUDE_CODE_OAUTH_TOKEN: claude.value }),
       },
     };
   }

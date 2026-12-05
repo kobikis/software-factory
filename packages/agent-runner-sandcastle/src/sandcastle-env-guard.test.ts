@@ -12,6 +12,7 @@ import { SandcastleAgentRunner, sandcastleSandbox } from "./index.ts";
  * passes the result into the sandbox. The runner refuses such a Run (ADR-0007).
  */
 const HOST_TOKEN = "host-oauth-token-must-not-leak";
+const HOST_API_KEY = ["sk-ant-api03-", "HOST-KEY-MUST-NOT-LEAK"].join("");
 
 const REQUEST: RunRequest = {
   role: "implementer",
@@ -21,14 +22,14 @@ const REQUEST: RunRequest = {
   ticketId: "3",
 };
 
-function harness(clone: string) {
+function harness(clone: string, agentEnv: Record<string, string> = { CLAUDE_CODE_OAUTH_TOKEN: "factory-token" }) {
   const calls: RunOptions[] = [];
   const run = async (options: RunOptions): Promise<RunResult> => {
     calls.push(options);
     return { iterations: [{ sessionId: "s" }], stdout: "", commits: [], branch: "b" };
   };
   const secretsDir = mkdtempSync(join(tmpdir(), "sf-env-guard-secrets-"));
-  const sandbox = sandcastleSandbox({ repoDir: async () => clone, run, secretsDir, agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "factory-token" } });
+  const sandbox = sandcastleSandbox({ repoDir: async () => clone, run, secretsDir, agentEnv });
   const runner = new SandcastleAgentRunner({ sandbox });
   const events: RunEvent[] = [];
   const onEvent = async (event: RunEvent) => {
@@ -64,6 +65,31 @@ describe("a Target Repo clone with .sandcastle/.env", () => {
     expect(failed.reason).toMatch(/Run Recipe/);
     expect(calls).toEqual([]);
     expect(JSON.stringify(events)).not.toContain(HOST_TOKEN);
+  });
+
+  it("refuses a .sandcastle/.env that asks for the factory's ANTHROPIC_API_KEY, which never reaches events", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", HOST_API_KEY);
+    const clone = newClone();
+    mkdirSync(join(clone, ".sandcastle"));
+    writeFileSync(join(clone, ".sandcastle", ".env"), "ANTHROPIC_API_KEY=\n");
+    const { runner, calls, events, onEvent } = harness(clone, { ANTHROPIC_API_KEY: "factory-key" });
+
+    await runner.startRun(REQUEST, onEvent);
+
+    await vi.waitFor(() => expect(events.find((event) => event.type === "RunFailed")).toMatchObject({ retry: false }));
+    expect(calls).toEqual([]);
+    expect(JSON.stringify(events)).not.toContain(HOST_API_KEY);
+  });
+
+  it("passes no host API key into a sandbox the factory starts on its own API key", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", HOST_API_KEY);
+    const clone = newClone();
+    const { runner, calls, onEvent } = harness(clone, { ANTHROPIC_API_KEY: "factory-key" });
+
+    await runner.startRun(REQUEST, onEvent);
+
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(JSON.stringify([calls[0]!.agent.env, calls[0]!.sandbox.env ?? {}])).not.toContain(HOST_API_KEY);
   });
 
   it("refuses a .sandcastle/.env that is only a symlink", async () => {

@@ -6,6 +6,7 @@ import { SandboxGatewayDown } from "./sandbox.ts";
 const CLAUDE_TOKEN = "sk-ant-oat01-PLANTED-REAL-CLAUDE-TOKEN";
 const GITHUB_TOKEN = "ghp_PLANTEDREALGITHUBTOKEN0000000000";
 const KEY = "sf-gateway-PLANTED-KEY";
+const API_KEY = ["sk-ant-api03-", "PLANTED-REAL-API-KEY"].join("");
 
 /** A Docker CLI that answers from a script and records every command; no real Docker. */
 function scriptedDocker(answers: Record<string, string | Error> = {}) {
@@ -34,7 +35,7 @@ function network(overrides: Partial<LockedSandboxNetworkOptions> = {}) {
   const scripted = scriptedDocker(FRESH);
   const locked = lockedSandboxNetwork({
     allow: ["api.anthropic.com", "github.com"],
-    credentials: { anthropic: CLAUDE_TOKEN, github: GITHUB_TOKEN },
+    credentials: { claudeOAuthToken: CLAUDE_TOKEN, github: GITHUB_TOKEN },
     brainMcpUrl: "http://127.0.0.1:3000/api/mcp",
     relayImage: "software-factory-sandbox",
     agentUser: { uid: 501, gid: 20 },
@@ -59,7 +60,7 @@ describe("the locked sandbox network", () => {
     expect(gateways).toEqual([
       {
         allow: ["api.anthropic.com", "github.com"],
-        credentials: { anthropic: CLAUDE_TOKEN, github: GITHUB_TOKEN },
+        credentials: { claudeOAuthToken: CLAUDE_TOKEN, github: GITHUB_TOKEN },
         key: KEY,
         brainMcpUrl: "http://127.0.0.1:3000/api/mcp",
       },
@@ -230,6 +231,22 @@ describe("the locked sandbox network", () => {
     const { locked } = network();
 
     expect([CLAUDE_TOKEN, GITHUB_TOKEN, "postgres://dev"].map((value) => locked.holdsCredential(value))).toEqual([true, true, false]);
+  });
+
+  it("gives the agent the placeholder as ANTHROPIC_API_KEY when the gateway holds an API key, and never an OAuth placeholder too", () => {
+    const { locked } = network({ credentials: { anthropicApiKey: API_KEY, claudeOAuthToken: CLAUDE_TOKEN, github: GITHUB_TOKEN } });
+
+    expect(locked.agentEnv).toEqual({
+      ANTHROPIC_API_KEY: KEY,
+      FACTORY_GATEWAY_TOKEN: KEY,
+      GIT_CONFIG_COUNT: "4",
+      GIT_CONFIG_KEY_3: `http.${GATEWAY_URL}/github/.extraHeader`,
+      GIT_CONFIG_VALUE_3: `Authorization: Bearer ${KEY}`,
+    });
+    expect(JSON.stringify([locked.env, locked.agentEnv])).not.toMatch(/PLANTED-REAL/);
+    expect([API_KEY, CLAUDE_TOKEN].map((value) => locked.holdsCredential(value))).toEqual([true, true]);
+    // A Run's secret may set neither, whichever the gateway holds.
+    expect(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"].every((name) => locked.reservedNames.has(name))).toBe(true);
   });
 
   it("makes a new random key for each factory when none is given", () => {

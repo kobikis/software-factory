@@ -13,10 +13,11 @@ import type { Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
  *
  *   gh repo create <you>/sf-runner-test --private --add-readme
  *   npx sandcastle docker build-image   # in a clone of it; the image needs Matt Pocock's skills plugin
- *   CLAUDE_CODE_OAUTH_TOKEN=… SF_SANDCASTLE_CONTRACT_REPO=<you>/sf-runner-test \
+ *   ANTHROPIC_API_KEY=… SF_SANDCASTLE_CONTRACT_REPO=<you>/sf-runner-test \
  *     npx vitest run packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts
  *
  * Or, with the factory's own image (`make image`), add FACTORY_SANDBOX_IMAGE=software-factory-sandbox.
+ * CLAUDE_CODE_OAUTH_TOKEN=… (a subscription token, personal use only) works in place of the API key.
  * The sandbox is hardened as every real Run's is (README "Sandbox hardening"), so a pass also proves a
  * Run still works with no capabilities, no_new_privs, the limits (FACTORY_SANDBOX_*) and a non-root user.
  *
