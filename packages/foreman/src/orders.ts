@@ -1,6 +1,7 @@
 import type { OrderCost } from "./costs.ts";
 import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
+import type { EvidenceMap } from "./evidence-map.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
@@ -231,6 +232,8 @@ export interface TicketView {
   readonly fixesVerifyingRound?: number;
   /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
   readonly cost?: Cost;
+  /** The latest Implementer pass's checked evidence map: each acceptance criterion and the committed files that prove it. */
+  readonly evidenceMap?: EvidenceMap;
 }
 
 /** A spec as published to the tracker. */
@@ -325,6 +328,8 @@ export interface RunView {
   readonly supervision?: RunSupervision;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
   readonly finishCheck?: FinishCheck;
+  /** What was wrong with a finished Implementer pass's evidence map, which sent its work back or failed its attempt. */
+  readonly evidenceProblems?: readonly string[];
 }
 
 /**

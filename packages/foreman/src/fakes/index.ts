@@ -341,6 +341,11 @@ export class InMemoryRepo implements Repo {
     return this.fileAt(targetRepo, branch, path);
   }
 
+  async changedFiles(targetRepo: string, commits: readonly string[]): Promise<readonly string[]> {
+    const { commits: known } = this.#repo(targetRepo);
+    return [...new Set(commits.flatMap((sha) => Object.keys(known.get(sha)?.changes ?? {})))];
+  }
+
   /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
   fileAt(targetRepo: string, branch: string, path: string): string | undefined {
     const repo = this.#repo(targetRepo);
@@ -1248,11 +1253,24 @@ export const CANNED_SPEC = [
 
 /** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
 export const CANNED_TICKETS = [
-  { key: "T1", title: "Walking skeleton", body: "The thinnest end-to-end path.", roles: ["backend"], blockedBy: [] },
-  { key: "T2", title: "Main screen", body: "The screen the owner asked for.", roles: ["frontend"], blockedBy: ["T1"] },
-  { key: "T3", title: "Saved settings", body: "Remember the owner's choice.", roles: ["backend", "data"], blockedBy: ["T1"] },
-  { key: "T4", title: "End-to-end test", body: "Cover the main path.", roles: ["frontend"], blockedBy: ["T2", "T3"] },
+  { key: "T1", title: "Walking skeleton", body: cannedTicketBody("The thinnest end-to-end path.", "A request reaches every layer and back"), roles: ["backend"], blockedBy: [] },
+  { key: "T2", title: "Main screen", body: cannedTicketBody("The screen the owner asked for.", "The screen shows the owner's data"), roles: ["frontend"], blockedBy: ["T1"] },
+  { key: "T3", title: "Saved settings", body: cannedTicketBody("Remember the owner's choice.", "The choice survives a reload"), roles: ["backend", "data"], blockedBy: ["T1"] },
+  { key: "T4", title: "End-to-end test", body: cannedTicketBody("Cover the main path.", "An end-to-end test covers the main path"), roles: ["frontend"], blockedBy: ["T2", "T3"] },
 ] as const;
+
+/** A canned Ticket's body: what to build, and its one acceptance criterion. */
+function cannedTicketBody(what: string, criterion: string): string {
+  return `${what}\n\n## Acceptance criteria\n\n- [ ] ${criterion}`;
+}
+
+/** What the canned Implementer of a Ticket ends with: a summary, and an evidence map proving its one criterion with its commit. */
+function cannedTicketSummary(ticketId: string, work: { readonly commits?: readonly string[] }): string {
+  const sha = work.commits?.[0];
+  const summary = `Canned work on Ticket #${ticketId}.`;
+  if (sha === undefined) return summary;
+  return [summary, "", "```evidence-map", `1. tickets/${ticketId}.md @ ${sha} — the canned change`, "```"].join("\n");
+}
 
 /** The Question the canned Implementer of each canned Ticket asks before it works, by Ticket title. */
 export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
@@ -1416,7 +1434,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
         // The sandbox's finish check runs the repo's tests as the Implementer says it's done; canned tests pass.
         const { finishCheck } = request;
         if (finishCheck !== undefined) await this.progress(runId, { kind: "finishCheck", check: { outcome: "passed", command: finishCheck.command } });
-        await this.finish(runId, `Canned work on Ticket #${ticketId}.`, work);
+        await this.finish(runId, cannedTicketSummary(ticketId, work), work);
       };
       this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${ticketId}.` }));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));

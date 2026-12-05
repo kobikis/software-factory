@@ -97,6 +97,17 @@ export class GitRepo implements Repo {
     return git(dir, ["cat-file", "blob", `${head}:${path}`]).catch(() => undefined);
   }
 
+  async changedFiles(targetRepo: string, commits: readonly string[]): Promise<readonly string[]> {
+    if (commits.length === 0) return [];
+    const dir = await this.#repoDir(targetRepo);
+    const files = new Set<string>();
+    for (const sha of commits) {
+      const names = await git(dir, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "--no-renames", sha]);
+      for (const path of names.split("\n")) if (path !== "") files.add(path);
+    }
+    return [...files];
+  }
+
   /**
    * Builds the commit in a throwaway index (`read-tree`, `update-index`,
    * `write-tree`, `commit-tree`), so the clone's own index and checkout are
