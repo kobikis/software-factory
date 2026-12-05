@@ -40,6 +40,18 @@ describe("checking the Assistant's Claude token", () => {
     expect(requests[0]!.body).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 1 });
   });
 
+  it("checks with the cheapest model whatever model the Assistant runs on: the fake Claude takes no other", async () => {
+    const check = claudeTokenCheckFromEnv({ FACTORY_FAKE_CLAUDE_CHECK: "1", ASSISTANT_MODEL: "claude-opus-5-5" });
+
+    expect(await check(TOKEN)).toEqual({ ok: true, message: "Claude took the token." });
+    const refused = await fakeClaudeFetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ model: "claude-opus-5-5", max_tokens: 1 }),
+    });
+    expect(refused.status).toBe(400);
+  });
+
   it("says clearly why Claude refused, and never repeats the token", async () => {
     const cases = [
       [401, { type: "error", error: { type: "authentication_error", message: `invalid token ${TOKEN}` } }, /Claude refused the token: it's wrong, expired or revoked/],
@@ -85,7 +97,7 @@ describe("checking the Assistant's Claude token", () => {
 
     expect(await fake("sk-ant-oat01-e2e-good")).toEqual({ ok: true, message: "Claude took the token." });
     expect(await fake("sk-ant-oat01-e2e-refused")).toMatchObject({ ok: false, message: expect.stringMatching(/refused the token/) });
-    const response = await fakeClaudeFetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { authorization: "Bearer x" }, body: "{}" });
+    const response = await fakeClaudeFetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { authorization: "Bearer x" }, body: JSON.stringify({ model: "claude-haiku-5-5" }) });
     expect(response.status).toBe(200);
   });
 });

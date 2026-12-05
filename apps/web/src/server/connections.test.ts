@@ -16,7 +16,7 @@ import {
 
 /** Every card's state at once, as the factory works them out at start. */
 function connectionStates(resolved: ResolvedConnections, options: SlackStateOptions & { google?: GoogleStateFacts } = {}) {
-  return [slackState(resolved, options), googleState(resolved["google-assistant"], options.google), assistantModelState(resolved["assistant-model"])];
+  return [slackState(resolved, options), googleState(resolved["google-assistant"], options.google), assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings })];
 }
 
 const SLACK_ENV = { SLACK_BOT_TOKEN: "xoxb-env-bot", SLACK_APP_TOKEN: "xapp-env-app", SLACK_FACTORY_CHANNEL: "CENV" };
@@ -61,7 +61,7 @@ describe("where each connection's values come from", () => {
       {
         name: "assistant-model",
         state: "from-env",
-        details: { runtime: "agent-sdk", credentials: "claude-token" },
+        details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
         envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN"],
       },
     ]);
@@ -100,7 +100,7 @@ describe("where each connection's values come from", () => {
     expect(connectionStates(resolved)).toEqual([
       { name: "slack", state: "connected", details: { channel: "CKEYCHAIN" } },
       { name: "google-assistant", state: "not-connected" },
-      { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } },
+      { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } },
     ]);
   });
 
@@ -110,7 +110,7 @@ describe("where each connection's values come from", () => {
     expect(connectionStates(resolved)[2]).toEqual({
       name: "assistant-model",
       state: "from-env",
-      details: { runtime: "agent-sdk", credentials: "api-key" },
+      details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
       envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_ANTHROPIC_API_KEY"],
     });
   });
@@ -239,6 +239,105 @@ describe("where each connection's values come from", () => {
       ASSISTANT_MODEL: "claude-sonnet-5-5",
       ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-keychain",
       ASSISTANT_DATA_DIR: "/data",
+    });
+  });
+});
+
+describe("the Assistant's Claude model and Task budget", () => {
+  const CLAUDE = { "assistant-runtime": "agent-sdk", "assistant-claude-token": "sk-ant-oat01-keychain" } as const;
+
+  it("reach the Assistant's process from the Keychain, and show on the card", async () => {
+    const secrets = new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-model-id": "claude-opus-5-5", "assistant-task-budget": "2.5" });
+
+    const resolved = await resolveConnections({}, secrets);
+
+    expect(assistantProcessEnv(effectiveEnv({}, resolved), "/data")).toMatchObject({ ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" });
+    expect(connectionStates(resolved)[2]).toEqual({
+      name: "assistant-model",
+      state: "connected",
+      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
+    });
+  });
+
+  it("are set field by field by the env file, which wins over the Keychain for that field only and doesn't take over the card", async () => {
+    const secrets = new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-model-id": "claude-opus-5-5", "assistant-task-budget": "2.5" });
+    const env = { ASSISTANT_MODEL: "claude-haiku-5-5" };
+
+    const resolved = await resolveConnections(env, secrets);
+
+    expect(assistantProcessEnv(effectiveEnv(env, resolved), "/data")).toMatchObject({ ASSISTANT_MODEL: "claude-haiku-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" });
+    expect(connectionStates(resolved)[2]).toEqual({
+      name: "assistant-model",
+      state: "connected",
+      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 2.5, settingsFromEnv: ["ASSISTANT_MODEL"] },
+    });
+  });
+
+  it("come from the env file or the defaults while the env file sets the rest of the card, never the Keychain", async () => {
+    const secrets = new InMemoryConnectionSecrets({ "assistant-model-id": "claude-opus-5-5", "assistant-task-budget": "2.5" });
+    const env = { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-env", ASSISTANT_TASK_BUDGET_USD: "3" };
+
+    const resolved = await resolveConnections(env, secrets);
+
+    const started = assistantProcessEnv(effectiveEnv(env, resolved), "/data");
+    expect(started.ASSISTANT_MODEL).toBeUndefined();
+    expect(started.ASSISTANT_TASK_BUDGET_USD).toBe("3");
+    expect(connectionStates(resolved)[2]).toEqual({
+      name: "assistant-model",
+      state: "from-env",
+      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 3, settingsFromEnv: ["ASSISTANT_TASK_BUDGET_USD"] },
+      envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", "ASSISTANT_TASK_BUDGET_USD"],
+    });
+  });
+
+  it("show as the defaults, with what's wrong, when the env file names an unknown model or a budget out of range", async () => {
+    const env = { ASSISTANT_MODEL: "claude-planted-9", ASSISTANT_TASK_BUDGET_USD: "500" };
+
+    const resolved = await resolveConnections(env, new InMemoryConnectionSecrets(CLAUDE));
+
+    expect(connectionStates(resolved)[2]).toEqual({
+      name: "assistant-model",
+      state: "needs-attention",
+      details: {
+        runtime: "agent-sdk",
+        credentials: "claude-token",
+        model: "claude-sonnet-5-5",
+        taskBudgetUsd: 1,
+        settingsFromEnv: ["ASSISTANT_MODEL", "ASSISTANT_TASK_BUDGET_USD"],
+      },
+      problem:
+        "The env file's ASSISTANT_MODEL isn't a model the Assistant knows, so it runs on Sonnet 5.5. The env file's ASSISTANT_TASK_BUDGET_USD isn't dollars and cents from $0.05 to $20, so each Task stops at $1.",
+    });
+    expect(JSON.stringify(connectionStates(resolved))).not.toContain("planted");
+  });
+
+  it("show what the running Assistant says it runs on, and need attention when that isn't what is set", async () => {
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-model-id": "claude-opus-5-5" }));
+
+    const state = assistantModelState(resolved["assistant-model"], {
+      settings: resolved.assistantSettings,
+      running: { runtime: "agent-sdk", model: "claude-haiku-5-5", taskBudgetUsd: 1 },
+    });
+
+    expect(state).toEqual({
+      name: "assistant-model",
+      state: "needs-attention",
+      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 1 },
+      problem: "The Assistant is running Haiku 5.5 · up to $1 a Task, not Opus 5.5 · up to $1 a Task as set. Save again to restart it.",
+    });
+  });
+
+  it("stay out of a canned card's details unless something sets them", async () => {
+    const [unset, set] = await Promise.all([
+      resolveConnections({}, new InMemoryConnectionSecrets()),
+      resolveConnections({}, new InMemoryConnectionSecrets({ "assistant-model-id": "claude-opus-5-5" })),
+    ]);
+
+    expect(connectionStates(unset)[2]).toEqual({ name: "assistant-model", state: "not-connected", details: { runtime: "canned" } });
+    expect(connectionStates(set)[2]).toEqual({
+      name: "assistant-model",
+      state: "not-connected",
+      details: { runtime: "canned", model: "claude-opus-5-5", taskBudgetUsd: 1 },
     });
   });
 });

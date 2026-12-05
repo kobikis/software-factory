@@ -4,15 +4,18 @@ import { jsonBody, reply } from "@/server/json-request";
 export const dynamic = "force-dynamic";
 
 /**
- * Saves the Assistant's runtime and, if given, its Claude token
- * (`{runtime, token?}`), and restarts the Assistant with them. The token
- * comes in this request's body only and never goes back out (README
- * "Connections").
+ * Saves what is given of the Assistant's runtime, its Claude token, its
+ * Claude model and its Task budget (`{runtime?, token?, model?,
+ * taskBudgetUsd?}`), and restarts the Assistant if anything changed. Only a
+ * listed model and a budget from 0.05 to 20 are taken. The token comes in
+ * this request's body only and never goes back out (README "Connections").
  */
 export async function PUT(request: Request): Promise<Response> {
   const body = await jsonBody(request);
   if (body instanceof Response) return body;
-  return reply(await getAssistantModelConnection().save({ runtime: body.runtime, token: body.token }));
+  return reply(
+    await getAssistantModelConnection().save({ runtime: body.runtime, token: body.token, model: body.model, taskBudgetUsd: body.taskBudgetUsd }),
+  );
 }
 
 /** Forgets the Assistant's token and runtime, and restarts it canned. */

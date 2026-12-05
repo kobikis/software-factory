@@ -1,3 +1,11 @@
+import {
+  ASSISTANT_MODEL_IDS,
+  ASSISTANT_SETTING_VARIABLES,
+  isAssistantModelId,
+  parseTaskBudget,
+  type AssistantModelId,
+  type AssistantSettingVariable,
+} from "./assistant-models.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
 import type { ForemanContext } from "./context.ts";
 
@@ -68,6 +76,12 @@ export interface AssistantModelConnectionDetails {
   readonly tokenCheckedAt?: string;
   /** Whether Claude took the token at that check. */
   readonly tokenWorks?: boolean;
+  /** The Claude model it runs on, or would run on with Claude. */
+  readonly model?: AssistantModelId;
+  /** Each Task stops at this estimated Cost, in US dollars. */
+  readonly taskBudgetUsd?: number;
+  /** Which of the model and the budget the env file sets: those fields are read-only on the page. */
+  readonly settingsFromEnv?: readonly AssistantSettingVariable[];
 }
 
 export interface ConnectionDetailsByName {
@@ -164,6 +178,12 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     credentials: (value) => (value === "claude-token" || value === "api-key" ? undefined : "is claude-token or api-key"),
     tokenCheckedAt: time,
     tokenWorks: flag,
+    model: (value) => (isAssistantModelId(value) ? undefined : `is ${ASSISTANT_MODEL_IDS.slice(0, -1).join(", ")} or ${ASSISTANT_MODEL_IDS.at(-1)}`),
+    taskBudgetUsd: (value) => (typeof value === "number" && parseTaskBudget(value).ok ? undefined : "is from 0.05 to 20 dollars"),
+    settingsFromEnv: (value) =>
+      Array.isArray(value) && value.every((variable) => (ASSISTANT_SETTING_VARIABLES as readonly unknown[]).includes(variable))
+        ? undefined
+        : `must list ${ASSISTANT_SETTING_VARIABLES.join(" or ")}`,
   },
 };
 

@@ -11,7 +11,6 @@ import {
   hostTimeZone,
   systemClock,
   type AgentRunner,
-  type AssistantRuntime,
   type BrainStore,
   type Foreman,
   type ForemanOptions,
@@ -53,6 +52,7 @@ import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
+import type { AssistantRunning } from "./connections";
 import { assistantLaunchEnv } from "./google-assistant";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -209,9 +209,9 @@ export async function restartAssistant(): Promise<void> {
   await foreman.refreshAssistantConnectors();
 }
 
-/** What answers the owner in the running Assistant, as its process said: what the model card shows. */
-export async function assistantRuntime(): Promise<AssistantRuntime | undefined> {
-  return holder.__softwareFactoryAssistant?.runtime();
+/** What answers the owner in the running Assistant (on Claude, with its model and budget), as its process said: what the model card shows. */
+export async function assistantRunning(): Promise<AssistantRunning | undefined> {
+  return holder.__softwareFactoryAssistant?.running();
 }
 
 function assistant(): ProcessAssistant {

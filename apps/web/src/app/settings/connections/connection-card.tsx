@@ -9,7 +9,8 @@ import { cn } from "@/lib/utils";
  * One connection's card on the Connections page: what it is for, its state
  * in words and colour, its non-secret details, what's wrong, and its
  * controls. A connection set in the env file says which variables hold it,
- * and its controls are off: the env file wins over the UI.
+ * and its controls are off (a disabled fieldset): the env file wins over the
+ * UI. Button, Input and SegmentedControl look locked there by themselves.
  *
  * Later tickets pass each connection's own controls (connect forms,
  * Disconnect, Reconnect) as `controls`, and steps as `children`.
@@ -78,7 +79,7 @@ export function ConnectionCard({ connection, controls, children }: { connection:
           disabled={fromEnv}
           aria-label={`${title} controls`}
           aria-describedby={fromEnv ? `${id}-env` : undefined}
-          className="m-0 flex min-w-0 flex-wrap items-center gap-2.5 border-0 p-0"
+          className="m-0 flex min-w-0 flex-wrap items-center gap-2.5 border-0 p-0 disabled:cursor-not-allowed"
         >
           {controls}
         </fieldset>

@@ -1,7 +1,7 @@
 /**
  * The connection secrets the factory knows by name: Slack's two tokens and
  * factory channel, the Assistant's own Google client and grant, and the
- * Assistant's runtime and Claude credentials. A name is lowercase words
+ * Assistant's runtime, Claude credentials, model and Task budget. A name is lowercase words
  * joined by dashes; later connections add theirs here.
  */
 export const CONNECTION_SECRET_NAMES = [
@@ -17,6 +17,9 @@ export const CONNECTION_SECRET_NAMES = [
   "google-assistant-testing",
   "assistant-runtime",
   "assistant-claude-token",
+  // Not secret, but kept beside its runtime: the Assistant's Claude model id and its Task budget in dollars.
+  "assistant-model-id",
+  "assistant-task-budget",
 ] as const;
 
 export type ConnectionSecretName = (typeof CONNECTION_SECRET_NAMES)[number];
