@@ -127,7 +127,7 @@ describe("the real Assistant's instructions", () => {
     const calls: Options[] = [];
     const runtime = new AgentSdkRuntime({
       dataDir: join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant"),
-      credentials: { apiKey: "sk-ant-assistant" },
+      claude: { kind: "api-key", gateway: { url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" } },
       model: "claude-sonnet-5-5",
       taskBudgetUsd: 1,
       path: "/usr/bin:/bin",

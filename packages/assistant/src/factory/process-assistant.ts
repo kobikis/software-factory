@@ -13,7 +13,8 @@ import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "../assistant-settings.ts";
-import type { AssistantRuntimeName, FromAssistant } from "../protocol.ts";
+import type { AssistantConnectorReason, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
+import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess } from "./process-gateway.ts";
 
 /**
  * The Assistant process's entry point, a file beside this one. Worked out
@@ -27,22 +28,34 @@ function entryPoint(): string {
 /** Variables the Assistant needs to run at all. Everything else it gets is its own `ASSISTANT_*` settings. */
 const BASE_VARIABLES = ["PATH", "LANG", "TZ"];
 
+/** Variables only the factory sets: the data folder, and where the credential gateway is and what it holds. */
+const FACTORY_SET_VARIABLES = ["ASSISTANT_DATA_DIR", "ASSISTANT_GATEWAY_URL", "ASSISTANT_GATEWAY_KEY", "ASSISTANT_GATEWAY_GOOGLE", "ASSISTANT_GATEWAY_CLAUDE"];
+
 /** An action proposed by a process that has since stopped: its successor never held it. */
 const LOST_ACTION = "The Assistant restarted since it proposed this, so it no longer holds the action.";
 
 /**
  * The environment the Assistant's process starts with: its own `ASSISTANT_*`
- * settings and credentials, and nothing of the factory's (no tokens, no
- * Brain, no Target Repos, no Docker). The factory's env file can hold both,
- * so this is where they part.
+ * settings, and nothing of the factory's (no tokens, no Brain, no Target
+ * Repos, no Docker). Its own tokens (Google's, Claude's) stay with its
+ * credential gateway: it gets only the gateway's address and key, and in
+ * words what the gateway holds. The factory's env file can hold all of
+ * these, so this is where they part.
  */
-export function assistantProcessEnv(env: Readonly<Record<string, string | undefined>>, dataDir: string): Record<string, string> {
+export function assistantProcessEnv(env: Readonly<Record<string, string | undefined>>, dataDir: string, gateway?: GatewayAccess): Record<string, string> {
+  const withheld = new Set<string>([...GATEWAY_HELD_VARIABLES, ...FACTORY_SET_VARIABLES]);
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (value === undefined) continue;
-    if (BASE_VARIABLES.includes(name) || (name.startsWith("ASSISTANT_") && name !== "ASSISTANT_DATA_DIR")) result[name] = value;
+    if (value === undefined || withheld.has(name)) continue;
+    if (BASE_VARIABLES.includes(name) || name.startsWith("ASSISTANT_")) result[name] = value;
   }
   result.ASSISTANT_DATA_DIR = dataDir;
+  if (gateway?.url !== undefined && gateway.key !== undefined) {
+    result.ASSISTANT_GATEWAY_URL = gateway.url;
+    result.ASSISTANT_GATEWAY_KEY = gateway.key;
+  }
+  if (gateway?.holds.google) result.ASSISTANT_GATEWAY_GOOGLE = "1";
+  if (gateway?.holds.claude !== undefined) result.ASSISTANT_GATEWAY_CLAUDE = gateway.holds.claude;
   return result;
 }
 
@@ -73,13 +86,19 @@ export interface ProcessAssistantOptions {
   readonly forbiddenDirs: readonly string[];
   /**
    * The factory's environment, or how to get it each time the process starts (so a
-   * connection changed since is picked up). Only the Assistant's own `ASSISTANT_*` settings pass to it.
+   * connection changed since is picked up). Only the Assistant's own `ASSISTANT_*` settings pass to it,
+   * and its tokens only to its credential gateway.
    */
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
 }
 
 interface Running {
-  readonly child: ChildProcess;
+  /** The Assistant's process, once its gateway (if it needs one) is up. */
+  child?: ChildProcess;
+  /** Its credential gateway's process, when it holds anything for the Assistant. */
+  gateway?: ChildProcess;
+  /** The gateway stopped while the Assistant ran: the next Task or heartbeat starts both again. */
+  gatewayStopped?: boolean;
   readonly ready: Promise<{ pid: number; cwd: string }>;
   info?: { pid: number; cwd: string };
   /** Why its Tasks fail when it stops; set when the factory stops it on purpose. */
@@ -90,6 +109,7 @@ interface Running {
   /** Decisions sent to the process, waiting to hear what came of them. */
   readonly decisions: Map<string, (outcome: AssistantActionOutcome) => void>;
   connectors?: AssistantConnectorState;
+  connectorsReason?: AssistantConnectorReason | undefined;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
   running?: AssistantRunning;
 }
@@ -103,21 +123,32 @@ export interface AssistantRunning {
 
 /** Why a Task in flight fails when the Assistant restarts with changed connections. */
 const RESTARTED = "The Assistant restarted with its new connections, so it stopped this Task.";
+/** Why a Task in flight fails when the Assistant restarts because its credential gateway stopped. */
+const GATEWAY_STOPPED = "The Assistant's credential gateway stopped, so the Assistant restarted and stopped this Task.";
 
 const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected", "refused"];
+const CONNECTOR_REASONS: readonly AssistantConnectorReason[] = ["gateway-down"];
 const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk"];
+
+/** Waits for a child process to exit, if it hasn't. */
+function exited(child: ChildProcess | undefined): Promise<void> {
+  if (child === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolveExit) => child.once("exit", () => resolveExit()));
+}
 
 /**
  * The Assistant as the factory reaches it: a child process in its own trust
- * zone (ADR-0004), started on the first Task and again after it stops. Only
- * Tasks go in, over the IPC channel, and only answers, failures and Costs
- * come out.
+ * zone (ADR-0004), started on the first Task and again after it stops, with
+ * a credential gateway process beside it that holds its tokens. Only Tasks
+ * go in, over the IPC channel, and only answers, failures and Costs come out.
  */
 export class ProcessAssistant implements AssistantPort {
   readonly #options: ProcessAssistantOptions;
   #running: Running | undefined;
   #stopped = false;
   readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
+  /** The connector state last heard from any of its processes, so a replacement that says otherwise is passed on. */
+  #lastConnectors: AssistantConnectorState | undefined;
 
   constructor(options: ProcessAssistantOptions) {
     this.#options = options;
@@ -126,28 +157,34 @@ export class ProcessAssistant implements AssistantPort {
   async startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void> {
     const running = await this.#ensureRunning();
     running.reporters.set(request.taskId, onReport);
-    running.child.send({ type: "StartTask", taskId: request.taskId, text: request.text });
+    running.child!.send({ type: "StartTask", taskId: request.taskId, text: request.text });
   }
 
   async heartbeat(request: AssistantHeartbeatRequest, onReport: (report: AssistantHeartbeatReport) => Promise<void>): Promise<void> {
     const running = await this.#ensureRunning();
     running.heartbeatReporters.set(request.heartbeatId, onReport);
-    running.child.send({ type: "Heartbeat", ...request });
+    running.child!.send({ type: "Heartbeat", ...request });
   }
 
   async decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome> {
     // Actions live only in the process that proposed them: a new one would hold none.
     const running = this.#running;
-    if (!running?.info) return { performed: false, detail: LOST_ACTION };
+    if (!running?.info || !running.child) return { performed: false, detail: LOST_ACTION };
+    const child = running.child;
     return new Promise((resolveOutcome) => {
       running.decisions.set(decision.actionId, resolveOutcome);
-      running.child.send({ type: "DecideAction", actionId: decision.actionId, approved: decision.approved });
+      child.send({ type: "DecideAction", actionId: decision.actionId, approved: decision.approved });
     });
   }
 
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as its process said when it started (starting it if need be). */
   async connectors(): Promise<AssistantConnectorState> {
     return (await this.#ensureRunning()).connectors ?? "not-connected";
+  }
+
+  /** Why the running Assistant isn't connected although it has Google access (its credential gateway is down), if it said so. */
+  connectorsReason(): AssistantConnectorReason | undefined {
+    return this.#running?.connectorsReason;
   }
 
   /**
@@ -159,7 +196,7 @@ export class ProcessAssistant implements AssistantPort {
     return (await this.#ensureRunning()).running ?? { runtime: "canned" };
   }
 
-  /** Hears the running process say its connector state changed (Google refused its token). */
+  /** Hears the running process say its connector state changed (Google refused its token, its gateway went down). */
   onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void {
     this.#connectorListeners.push(listener);
   }
@@ -167,6 +204,12 @@ export class ProcessAssistant implements AssistantPort {
   /** The running process's id and working folder, if it is running. */
   processInfo(): { readonly pid: number; readonly cwd: string } | undefined {
     return this.#running?.info;
+  }
+
+  /** The running credential gateway's process id, if one runs beside the Assistant. */
+  gatewayInfo(): { readonly pid: number } | undefined {
+    const gateway = this.#running?.gateway;
+    return gateway?.pid !== undefined && gateway.exitCode === null && gateway.signalCode === null ? { pid: gateway.pid } : undefined;
   }
 
   /**
@@ -179,45 +222,51 @@ export class ProcessAssistant implements AssistantPort {
   async restart(): Promise<void> {
     const running = this.#running;
     if (this.#stopped || !running) return;
-    this.#running = undefined;
-    running.stopReason = RESTARTED;
-    const exited = new Promise<void>((resolveExit) => {
-      if (running.child.exitCode !== null || running.child.signalCode !== null) resolveExit();
-      else running.child.once("exit", () => resolveExit());
-    });
-    running.child.kill();
-    await exited;
+    await this.#replace(running, RESTARTED);
     await this.#ensureRunning();
   }
 
-  /** Stops the process for good. */
+  /** Stops the process, and its gateway, for good. */
   stop(): void {
     this.#stopped = true;
-    this.#running?.child.kill();
+    this.#running?.child?.kill();
+    this.#running?.gateway?.kill();
     this.#running = undefined;
   }
 
-  #ensureRunning(): Promise<Running> {
-    if (this.#stopped) return Promise.reject(new Error("The Assistant has been stopped."));
-    if (this.#running) return this.#running.ready.then(() => this.#running!);
-    const { dataDir, forbiddenDirs, env } = this.#options;
-    const refusal = checkAssistantDataDir(dataDir, forbiddenDirs);
-    if (refusal) return Promise.reject(new Error(refusal));
+  /** Stops a running process and its gateway, failing its Tasks with `reason`. */
+  async #replace(running: Running, reason: string): Promise<void> {
+    if (this.#running === running) this.#running = undefined;
+    running.stopReason = reason;
+    const done = Promise.all([exited(running.child), exited(running.gateway)]);
+    running.child?.kill();
+    running.gateway?.kill();
+    await done;
+  }
 
-    const workspace = join(resolve(dataDir), "workspace");
-    mkdirSync(workspace, { recursive: true, mode: 0o700 });
-    const child = fork(/* turbopackIgnore: true */ entryPoint(), [], {
-      cwd: workspace,
-      env: assistantProcessEnv(typeof env === "function" ? env() : env, resolve(dataDir)) as NodeJS.ProcessEnv,
-      // None of the factory's Node flags (loaders, inspectors) carry over.
-      execArgv: [],
-      serialization: "json",
-      stdio: ["ignore", "inherit", "inherit", "ipc"],
-    });
+  async #ensureRunning(): Promise<Running> {
+    if (this.#stopped) throw new Error("The Assistant has been stopped.");
+    const current = this.#running;
+    if (current?.gatewayStopped && current.info) {
+      // Its gateway stopped while it ran: start both again, so it has its tokens' gateway back.
+      await this.#replace(current, GATEWAY_STOPPED);
+      return this.#ensureRunning();
+    }
+    if (current) return current.ready.then(() => current);
+    const { dataDir, forbiddenDirs } = this.#options;
+    const refusal = checkAssistantDataDir(dataDir, forbiddenDirs);
+    if (refusal) throw new Error(refusal);
+    const running = this.#launch();
+    return running.ready.then(() => running);
+  }
+
+  /** Starts the gateway (if the Assistant has anything for it to hold), then the Assistant's process with the gateway's address. */
+  #launch(): Running {
+    const { dataDir, env } = this.#options;
+    const factoryEnv = typeof env === "function" ? env() : env;
     let markReady: (info: { pid: number; cwd: string }) => void = () => {};
     let markFailed: (error: Error) => void = () => {};
     const running: Running = {
-      child,
       ready: new Promise((resolveReady, rejectReady) => {
         markReady = resolveReady;
         markFailed = rejectReady;
@@ -226,28 +275,89 @@ export class ProcessAssistant implements AssistantPort {
       heartbeatReporters: new Map(),
       decisions: new Map(),
     };
-    const { reporters, heartbeatReporters, decisions } = running;
     this.#running = running;
 
+    const start = async () => {
+      const access = await this.#startGateway(running, factoryEnv);
+      if (this.#running !== running) {
+        running.gateway?.kill();
+        throw new Error("The Assistant was stopped before it started.");
+      }
+      const workspace = join(resolve(dataDir), "workspace");
+      mkdirSync(workspace, { recursive: true, mode: 0o700 });
+      running.child = fork(/* turbopackIgnore: true */ entryPoint(), [], {
+        cwd: workspace,
+        env: assistantProcessEnv(factoryEnv, resolve(dataDir), access) as NodeJS.ProcessEnv,
+        // None of the factory's Node flags (loaders, inspectors) carry over.
+        execArgv: [],
+        serialization: "json",
+        stdio: ["ignore", "inherit", "inherit", "ipc"],
+      });
+      this.#follow(running, running.child, markReady, markFailed);
+    };
+    start().catch((error: unknown) => {
+      if (this.#running === running) this.#running = undefined;
+      markFailed(error instanceof Error ? error : new Error(String(error)));
+    });
+    return running;
+  }
+
+  /**
+   * Starts the credential gateway with the Assistant's tokens, if it has
+   * any: what the Assistant may know of it. If the gateway can't start, the
+   * Assistant still starts, knowing what the gateway would hold but not
+   * where it is, so it says it isn't connected and why; it never gets the tokens instead.
+   */
+  async #startGateway(running: Running, env: Readonly<Record<string, string | undefined>>): Promise<GatewayAccess | undefined> {
+    const key = newGatewayKey();
+    const wanted = gatewayConfigFromEnv(env, key);
+    if (wanted === undefined) return undefined;
+    try {
+      const gateway = await startGatewayProcess(wanted.config, env);
+      running.gateway = gateway.child;
+      gateway.child.once("exit", () => {
+        if (running.stopReason !== undefined || this.#stopped) return;
+        running.gatewayStopped = true;
+        console.error("The Assistant's credential gateway stopped. The Assistant starts again with a new one at its next Task or heartbeat.");
+      });
+      return { holds: wanted.holds, url: gateway.url, key };
+    } catch (error) {
+      // The reason never holds a token: the gateway's start-up errors name only what went wrong.
+      console.error(error instanceof Error ? error.message : "The Assistant's credential gateway couldn't start.");
+      return { holds: wanted.holds };
+    }
+  }
+
+  /** Takes what the Assistant's process says, and fails what it was asked when it stops. */
+  #follow(running: Running, child: ChildProcess, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
+    const { reporters, heartbeatReporters, decisions } = running;
     child.on("message", (message: FromAssistant) => {
       if (message.type === "Ready") {
         running.info = { pid: message.pid, cwd: message.cwd };
         // Only one of the known words is taken: nothing else the process sends is kept.
         running.connectors = CONNECTOR_STATES.find((state) => state === message.connectors) ?? "not-connected";
+        running.connectorsReason = CONNECTOR_REASONS.find((reason) => reason === message.connectorsReason);
         const runtime = RUNTIMES.find((known) => known === message.runtime) ?? "canned";
         running.running = {
           runtime,
           ...(runtime === "agent-sdk" && isAssistantModelName(message.model) && { model: message.model }),
           ...(runtime === "agent-sdk" && isTaskBudgetUsd(message.taskBudgetUsd) && { taskBudgetUsd: message.taskBudgetUsd }),
         };
+        // A replacement process that says otherwise than the last one (after its gateway stopped, say) is passed on.
+        const previous = this.#lastConnectors;
+        this.#lastConnectors = running.connectors;
+        if (previous !== undefined && previous !== running.connectors) for (const listener of this.#connectorListeners) listener(running.connectors);
         markReady(running.info);
         return;
       }
       if (message.type === "ConnectorsReported") {
         const state = CONNECTOR_STATES.find((known) => known === message.connectors);
         // Only a known word from the process that is running now counts.
-        if (state === undefined || this.#running !== running || running.connectors === state) return;
+        if (state === undefined || this.#running !== running) return;
+        running.connectorsReason = CONNECTOR_REASONS.find((reason) => reason === message.reason);
+        if (running.connectors === state) return;
         running.connectors = state;
+        this.#lastConnectors = state;
         for (const listener of this.#connectorListeners) listener(state);
         return;
       }
@@ -271,6 +381,8 @@ export class ProcessAssistant implements AssistantPort {
     });
     child.on("exit", () => {
       if (this.#running === running) this.#running = undefined;
+      // Its gateway serves no one else.
+      running.gateway?.kill();
       markFailed(new Error("The Assistant's process stopped before it was ready."));
       const reason = running.stopReason ?? "The Assistant's process stopped.";
       const undecided = [...decisions.values()];
@@ -288,6 +400,5 @@ export class ProcessAssistant implements AssistantPort {
       }
     });
     child.on("error", (error) => markFailed(error));
-    return running.ready.then(() => running);
   }
 }

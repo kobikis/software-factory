@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
+import { gatewayConfigFromEnv } from "./process-gateway.ts";
 
 const started: ProcessAssistant[] = [];
 afterEach(() => {
@@ -220,12 +221,20 @@ describe("the Assistant's process", () => {
     expect(instance.processInfo()).toBeUndefined();
   });
 
-  it("gets its own settings and credentials, and none of the factory's", () => {
+  it("gets its own settings and the gateway's address and key, but none of its tokens, and nothing of the factory's", () => {
     const env = assistantProcessEnv(
       {
         PATH: "/usr/bin",
         HOME: "/Users/owner",
         ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-assistant",
+        ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-assistant",
+        ASSISTANT_GOOGLE_CLIENT_ID: "client-id",
+        ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret",
+        ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//refresh",
+        ASSISTANT_GOOGLE_API_BASE: "http://127.0.0.1:1/google",
+        // Only the factory sets the gateway's variables.
+        ASSISTANT_GATEWAY_URL: "http://127.0.0.1:2",
+        ASSISTANT_GATEWAY_KEY: "from-the-env-file",
         ASSISTANT_RUNTIME: "agent-sdk",
         ASSISTANT_MODEL: "claude-sonnet-5-5",
         ANTHROPIC_API_KEY: "sk-ant-factory",
@@ -241,15 +250,55 @@ describe("the Assistant's process", () => {
         NODE_OPTIONS: "--require ./hook.js",
       },
       "/data/assistant",
+      { holds: { google: true, claude: "api-key" }, url: "http://127.0.0.1:4100", key: "gateway-key" },
     );
 
     expect(env).toEqual({
       PATH: "/usr/bin",
       ASSISTANT_DATA_DIR: "/data/assistant",
-      ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-assistant",
       ASSISTANT_RUNTIME: "agent-sdk",
       ASSISTANT_MODEL: "claude-sonnet-5-5",
+      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
+      ASSISTANT_GATEWAY_KEY: "gateway-key",
+      ASSISTANT_GATEWAY_GOOGLE: "1",
+      ASSISTANT_GATEWAY_CLAUDE: "api-key",
     });
+  });
+
+  it("is told what the gateway would hold, but not where it is, when the gateway couldn't start", () => {
+    const env = assistantProcessEnv({ PATH: "/usr/bin", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//refresh" }, "/data/assistant", {
+      holds: { google: true, claude: "oauth-token" },
+    });
+
+    expect(env).toEqual({ PATH: "/usr/bin", ASSISTANT_DATA_DIR: "/data/assistant", ASSISTANT_GATEWAY_GOOGLE: "1", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" });
+  });
+
+  it("hands the gateway the Assistant's tokens: Google's three values (with the fake Google's base), and its Console API key ahead of its Claude token", () => {
+    const env = {
+      PATH: "/usr/bin",
+      ASSISTANT_GOOGLE_CLIENT_ID: "client-id",
+      ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret",
+      ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//refresh",
+      ASSISTANT_GOOGLE_API_BASE: "http://127.0.0.1:1/google",
+      ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-key",
+      ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token",
+      SLACK_BOT_TOKEN: "xoxb-factory",
+    };
+
+    expect(gatewayConfigFromEnv(env, "gateway-key")).toEqual({
+      holds: { google: true, claude: "api-key" },
+      config: {
+        key: "gateway-key",
+        google: { clientId: "client-id", clientSecret: "client-secret", refreshToken: "1//refresh", apiBase: "http://127.0.0.1:1/google" },
+        claude: { kind: "api-key", value: "sk-ant-key" },
+      },
+    });
+    expect(gatewayConfigFromEnv({ ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//only-part" }, "k")).toEqual({
+      holds: { google: false, claude: "oauth-token" },
+      config: { key: "k", claude: { kind: "oauth-token", value: "sk-ant-oat01-token" } },
+    });
+    // Demo connectors read nothing of Google's; with nothing to hold there is no gateway.
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_CONNECTORS: "demo", ASSISTANT_ANTHROPIC_API_KEY: "", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "" }, "k")).toBeUndefined();
   });
 
   it("refuses a data folder inside the Brain or the Target Repo clones, or one that holds them", () => {

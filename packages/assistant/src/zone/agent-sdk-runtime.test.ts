@@ -39,11 +39,14 @@ function fakeQuery(messages: SDKMessage[]) {
   };
 }
 
+/** Where the Assistant's credential gateway listens, and the key it carries in place of its tokens. */
+const GATEWAY = { url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" };
+
 function runtime(messages: SDKMessage[] = [successResult("Use smol-toml.", 0.04)], config: Partial<AgentSdkRuntimeConfig> = {}) {
   const fake = fakeQuery(messages);
   const instance = new AgentSdkRuntime({
     dataDir: DATA_DIR,
-    credentials: { apiKey: "sk-ant-assistant" },
+    claude: { kind: "api-key", gateway: GATEWAY },
     model: "claude-sonnet-5-5",
     taskBudgetUsd: 1,
     path: "/usr/bin:/bin",
@@ -104,11 +107,27 @@ describe("the Assistant on the Agent SDK", () => {
   });
 
   it("refuses to run without the Assistant's own credentials, rather than borrow the owner's login", async () => {
-    const { instance, calls } = runtime(undefined, { credentials: {} });
+    const { instance, calls } = runtime(undefined, { claude: undefined });
 
     await expect(instance.research("anything", () => {})).rejects.toThrow(
       "The Assistant has no credentials of its own: set ASSISTANT_ANTHROPIC_API_KEY or ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN.",
     );
+    expect(calls).toEqual([]);
+  });
+
+  it("fails each Task when its credential gateway isn't running, and never runs without it", async () => {
+    const { instance, calls } = runtime(undefined, { claude: { kind: "api-key" } });
+
+    await expect(instance.research("anything", () => {})).rejects.toThrow(
+      "The Assistant's credential gateway isn't running, so it can't reach Claude. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a gateway anywhere but plain http on loopback", async () => {
+    const { instance, calls } = runtime(undefined, { claude: { kind: "api-key", gateway: { url: "https://evil.example", key: GATEWAY.key } } });
+
+    await expect(instance.research("anything", () => {})).rejects.toThrow("credential gateway on this machine");
     expect(calls).toEqual([]);
   });
 
@@ -180,7 +199,7 @@ describe("the Assistant on the Agent SDK", () => {
       expect((await optionsFor()).systemPrompt as string).toContain("Not connected: Gmail, Calendar and Drive.");
     });
 
-    it("works in its own empty folder, with its own config and only its own credentials in its environment", async () => {
+    it("works in its own empty folder, with its own config, reaching Claude only through its credential gateway with the gateway's key in place of its API key", async () => {
       const options = await optionsFor();
 
       expect(options.cwd).toBe(`${DATA_DIR}/workspace`);
@@ -189,14 +208,16 @@ describe("the Assistant on the Agent SDK", () => {
         HOME: `${DATA_DIR}/home`,
         CLAUDE_CONFIG_DIR: `${DATA_DIR}/claude`,
         CLAUDE_AGENT_SDK_CLIENT_APP: "software-factory-assistant",
-        ANTHROPIC_API_KEY: "sk-ant-assistant",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:4100/anthropic",
+        ANTHROPIC_API_KEY: GATEWAY.key,
       });
     });
 
-    it("uses a subscription token instead when that is its credential", async () => {
-      const options = await optionsFor({ credentials: { oauthToken: "assistant-oauth" } });
+    it("hands Claude Code the gateway's key as a subscription token when the gateway holds one", async () => {
+      const options = await optionsFor({ claude: { kind: "oauth-token", gateway: GATEWAY } });
 
-      expect(options.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "assistant-oauth" });
+      expect(options.env).toMatchObject({ ANTHROPIC_BASE_URL: "http://127.0.0.1:4100/anthropic", CLAUDE_CODE_OAUTH_TOKEN: GATEWAY.key });
       expect(options.env).not.toHaveProperty("ANTHROPIC_API_KEY");
     });
 

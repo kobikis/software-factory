@@ -10,6 +10,8 @@
  * says, in one word each, whether it reads the owner's Gmail, Calendar and
  * Drive, and which runtime answers the owner.
  * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
+ * The Assistant's own tokens never reach it either: its credential gateway
+ * holds them (gateway-protocol.ts).
  *
  * This file imports nothing, so both sides can share it without either
  * reaching into the other.
@@ -88,26 +90,35 @@ export interface OrderSuggestion {
  */
 export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
 
+/**
+ * Why the Assistant isn't connected although it has Google access, in one
+ * word: its credential gateway (which holds its token) isn't running or
+ * isn't answering. Nothing falls back to handing the Assistant the token.
+ */
+export type AssistantConnectorReason = "gateway-down";
+
 /** What answers the owner: canned answers, or Claude on the Agent SDK. Only this word crosses, never a credential. */
 export type AssistantRuntimeName = "canned" | "agent-sdk";
 
 /** From the Assistant to the factory. */
 export type FromAssistant =
   /**
-   * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account,
-   * and `runtime` what answers the owner. On Claude, `model` and `taskBudgetUsd` say which model it runs on and where each Task stops.
+   * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account
+   * (with `connectorsReason` when it can't although it has access), and `runtime` what answers the owner. On Claude, `model`
+   * and `taskBudgetUsd` say which model it runs on and where each Task stops.
    */
   | {
       readonly type: "Ready";
       readonly pid: number;
       readonly cwd: string;
       readonly connectors: AssistantConnectorState;
+      readonly connectorsReason?: AssistantConnectorReason;
       readonly runtime: AssistantRuntimeName;
       readonly model?: string;
       readonly taskBudgetUsd?: number;
     }
-  /** Its connector state changed while it ran: Google refused its token. */
-  | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState }
+  /** Its connector state changed while it ran: Google refused its token, or its credential gateway stopped answering (or answers again). */
+  | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState; readonly reason?: AssistantConnectorReason }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
   | { readonly type: "Answered"; readonly taskId: string; readonly result: string }
