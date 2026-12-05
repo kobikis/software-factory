@@ -11,7 +11,39 @@
 import { GATEWAY_GITHUB_PATH, GATEWAY_REFUSAL_HEADER } from "../gateway-protocol.ts";
 import { NotConnectedError } from "./connectors.ts";
 import { gatewayBase } from "./gateway-address.ts";
-import { DEFAULT_GITHUB_LIMIT, namesKind, searchText, type GitHubConnector, type GitHubIssueHit, type GitHubSearchQuery } from "./github-connector.ts";
+import {
+  bounded,
+  checkedNumber,
+  checkedRepo,
+  DEFAULT_GITHUB_LIMIT,
+  GITHUB_BODY_MAX,
+  GITHUB_COMMENT_MAX,
+  GITHUB_COMMENTS_MAX,
+  GITHUB_FILE_BYTES_MAX,
+  GITHUB_FILE_TEXT_MAX,
+  GITHUB_FOLDER_MAX,
+  GITHUB_REVIEWS_MAX,
+  namesKind,
+  overall,
+  searchText,
+  tally,
+  type GitHubCiQuery,
+  type GitHubCiReport,
+  type GitHubCiTally,
+  type GitHubComment,
+  type GitHubConnector,
+  type GitHubFile,
+  type GitHubFileQuery,
+  type GitHubFolder,
+  type GitHubFolderEntry,
+  type GitHubIssueHit,
+  type GitHubItem,
+  type GitHubItemRef,
+  type GitHubReview,
+  type GitHubRunFacts,
+  type GitHubSearchQuery,
+  type GitHubUnreadable,
+} from "./github-connector.ts";
 
 export interface GitHubFetchInit {
   readonly method?: string;
@@ -44,11 +76,10 @@ export class GitHubGatewayDownError extends NotConnectedError {
 }
 
 /** A GitHub token the Assistant holds, with a gateway that isn't running: every lookup says so. */
-export const GITHUB_GATEWAY_DOWN: GitHubConnector = {
-  search: async () => {
-    throw new GitHubGatewayDownError();
-  },
+const gatewayDown = async (): Promise<never> => {
+  throw new GitHubGatewayDownError();
 };
+export const GITHUB_GATEWAY_DOWN: GitHubConnector = { search: gatewayDown, read: gatewayDown, file: gatewayDown, ci: gatewayDown };
 
 class GitHubReadOnlyError extends Error {
   constructor(method: string, url: string) {
@@ -117,6 +148,139 @@ export class GatewayGitHub implements GitHubConnector {
     return body;
   }
 
+  async #list(path: string): Promise<Json[]> {
+    const body: unknown = await this.#json(path);
+    return Array.isArray(body) ? (body as Json[]) : [];
+  }
+
+  /** What GitHub let the token read, or, for anything but "not connected", why not: so one unreadable part doesn't sink the rest. */
+  async #readable<T>(read: () => Promise<T>): Promise<T | GitHubUnreadable> {
+    try {
+      return await read();
+    } catch (error) {
+      if (error instanceof NotConnectedError || error instanceof GitHubReadOnlyError) throw error;
+      return { unreadable: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** The latest GITHUB_COMMENTS_MAX of an issue's comments (GitHub lists them oldest first): its last page, and the one before when that is short. */
+  async #latestComments(base: string, number: number, count: number): Promise<GitHubComment[]> {
+    if (count <= 0) return [];
+    const perPage = GITHUB_COMMENTS_MAX;
+    const last = Math.max(1, Math.ceil(count / perPage));
+    const pages = last > 1 && count % perPage !== 0 ? [last - 1, last] : [last];
+    const lists = await Promise.all(pages.map((page) => this.#list(`${base}/issues/${number}/comments?per_page=${perPage}&page=${page}`)));
+    return lists
+      .flat()
+      .slice(-perPage)
+      .map((comment) => {
+        const { text, truncated } = bounded(String(comment.body ?? ""), GITHUB_COMMENT_MAX);
+        return { author: loginOf(comment.user), createdAt: String(comment.created_at ?? ""), body: text, ...(truncated && { truncated: true as const }) };
+      });
+  }
+
+  /** A commit's check runs, tallied. */
+  async #checkRuns(base: string, sha: string): Promise<GitHubCiTally> {
+    const { check_runs: runs } = await this.#json(`${base}/commits/${sha}/check-runs?per_page=100`);
+    return tally((Array.isArray(runs) ? (runs as Json[]) : []).map(runFacts));
+  }
+
+  async read(ref: GitHubItemRef): Promise<GitHubItem> {
+    const repo = checkedRepo(ref.repo);
+    const number = checkedNumber(ref.number);
+    const base = `/repos/${repo}`;
+    const issue = await this.#json(`${base}/issues/${number}`);
+    const pr = issue.pull_request !== undefined && issue.pull_request !== null;
+    const commentCount = Number(issue.comments ?? 0);
+    const [comments, pull, reviews] = await Promise.all([
+      this.#latestComments(base, number, commentCount),
+      pr ? this.#json(`${base}/pulls/${number}`) : undefined,
+      pr ? this.#list(`${base}/pulls/${number}/reviews?per_page=100`) : undefined,
+    ]);
+    const body = bounded(String(issue.body ?? ""), GITHUB_BODY_MAX);
+    const item: GitHubItem = {
+      repo,
+      number,
+      kind: pr ? "pr" : "issue",
+      title: String(issue.title ?? ""),
+      state: issue.state === "closed" ? "closed" : "open",
+      author: loginOf(issue.user),
+      createdAt: String(issue.created_at ?? ""),
+      updatedAt: String(issue.updated_at ?? ""),
+      link: String(issue.html_url ?? ""),
+      labels: labelsOf(issue.labels),
+      body: body.text,
+      ...(body.truncated && { bodyTruncated: true as const }),
+      commentCount,
+      comments,
+    };
+    if (pull === undefined) return item;
+    const head = (pull.head ?? {}) as Json;
+    const sha = String(head.sha ?? "");
+    return {
+      ...item,
+      draft: pull.draft === true,
+      merged: pull.merged === true,
+      head: String(head.ref ?? ""),
+      base: String(((pull.base ?? {}) as Json).ref ?? ""),
+      reviews: (reviews ?? []).slice(-GITHUB_REVIEWS_MAX).map(reviewOf),
+      checks: /^[0-9a-f]{40}$/.test(sha) ? await this.#readable(() => this.#checkRuns(base, sha)) : { unreadable: "GitHub gave no head commit for this pull request." },
+    };
+  }
+
+  /** A commit's workflow runs, tallied. */
+  async #workflowRuns(base: string, sha: string): Promise<GitHubCiTally> {
+    const { workflow_runs: runs } = await this.#json(`${base}/actions/runs?${new URLSearchParams({ head_sha: sha, per_page: "100" })}`);
+    return tally((Array.isArray(runs) ? (runs as Json[]) : []).map(runFacts));
+  }
+
+  async ci(query: GitHubCiQuery): Promise<GitHubCiReport> {
+    const repo = checkedRepo(query.repo);
+    const base = `/repos/${repo}`;
+    const ref = query.ref?.trim() || undefined;
+    if (query.pr !== undefined && ref !== undefined) throw new Error("Give a pull request or a ref, not both.");
+    let target: string;
+    let sha: string;
+    if (query.pr !== undefined) {
+      const number = checkedNumber(query.pr);
+      target = `PR #${number}`;
+      sha = String(((await this.#json(`${base}/pulls/${number}`)).head as Json | undefined)?.sha ?? "");
+    } else {
+      // The latest commit on the ref (in the query, so a branch name with slashes is fine), or on the default branch.
+      target = ref ?? "the default branch";
+      const [latest] = await this.#list(`${base}/commits?${new URLSearchParams({ ...(ref !== undefined && { sha: ref }), per_page: "1" })}`);
+      sha = String(latest?.sha ?? "");
+    }
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`GitHub gave no commit for ${target} on ${repo}.`);
+    const [checkRuns, workflowRuns] = await Promise.all([this.#readable(() => this.#checkRuns(base, sha)), this.#readable(() => this.#workflowRuns(base, sha))]);
+    return { repo, target, sha, result: overall(checkRuns, workflowRuns), checkRuns, workflowRuns };
+  }
+
+  async file(query: GitHubFileQuery): Promise<GitHubFile | GitHubFolder> {
+    const repo = checkedRepo(query.repo);
+    const path = checkedPath(query.path ?? "");
+    const ref = query.ref?.trim() || undefined;
+    const encoded = path === "" ? "" : `/${path.split("/").map(encodeURIComponent).join("/")}`;
+    const found: unknown = await this.#json(`/repos/${repo}/contents${encoded}${ref === undefined ? "" : `?${new URLSearchParams({ ref })}`}`);
+    const at = { repo, path, ...(ref !== undefined && { ref }) };
+    if (Array.isArray(found)) {
+      const entries = (found as Json[]).map(entryOf);
+      return { kind: "folder", ...at, entries: entries.slice(0, GITHUB_FOLDER_MAX), truncated: entries.length > GITHUB_FOLDER_MAX };
+    }
+    const file = found as Json;
+    const where = `${repo}:${path}`;
+    if (file.type !== "file") throw new Error(`${where} is a ${String(file.type ?? "thing")}, not a file or folder I can read.`);
+    const size = Number(file.size ?? 0);
+    if (size > GITHUB_FILE_BYTES_MAX || file.encoding !== "base64") {
+      throw new Error(`${where} is too large to read (${size} bytes; I read files up to ${GITHUB_FILE_BYTES_MAX} bytes).`);
+    }
+    const bytes = Buffer.from(String(file.content ?? ""), "base64");
+    const text = textOf(bytes);
+    if (text === undefined) throw new Error(`${where} is a binary file, so I can't read it as text.`);
+    const cut = bounded(text, GITHUB_FILE_TEXT_MAX);
+    return { kind: "file", ...at, size, text: cut.text, truncated: cut.truncated, link: String(file.html_url ?? "") };
+  }
+
   async search(query: GitHubSearchQuery): Promise<readonly GitHubIssueHit[]> {
     const limit = query.limit ?? DEFAULT_GITHUB_LIMIT;
     // GitHub's issue search wants issues or pull requests named in each query: both, when the owner didn't say.
@@ -135,10 +299,58 @@ export class GatewayGitHub implements GitHubConnector {
   }
 }
 
+const loginOf = (user: unknown) => String((user as { login?: unknown } | null | undefined)?.login ?? "");
+const labelsOf = (labels: unknown) =>
+  Array.isArray(labels) ? (labels as { name?: unknown }[]).flatMap((label) => (typeof label?.name === "string" ? [label.name] : [])) : [];
+
+const REVIEW_STATES = new Set<GitHubReview["state"]>(["approved", "changes_requested", "commented", "dismissed", "pending"]);
+
+function reviewOf(review: Json): GitHubReview {
+  const state = String(review.state ?? "").toLowerCase() as GitHubReview["state"];
+  const { text, truncated } = bounded(String(review.body ?? ""), GITHUB_COMMENT_MAX);
+  return {
+    author: loginOf(review.user),
+    state: REVIEW_STATES.has(state) ? state : "commented",
+    submittedAt: String(review.submitted_at ?? ""),
+    body: text,
+    ...(truncated && { truncated: true as const }),
+  };
+}
+
+const ENTRY_TYPES = new Set<GitHubFolderEntry["type"]>(["file", "dir", "symlink", "submodule"]);
+
+function entryOf(entry: Json): GitHubFolderEntry {
+  const type = String(entry.type ?? "") as GitHubFolderEntry["type"];
+  const known = ENTRY_TYPES.has(type) ? type : "file";
+  return { name: String(entry.name ?? ""), path: String(entry.path ?? ""), type: known, ...(known === "file" && { size: Number(entry.size ?? 0) }) };
+}
+
+/** Bytes as UTF-8 text, or undefined for a binary file: one with a NUL byte or that isn't valid UTF-8. */
+function textOf(bytes: Buffer): string | undefined {
+  if (bytes.includes(0)) return undefined;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A path in a repo, without leading or trailing slashes; one that climbs out, or names a dot segment, is refused. */
+function checkedPath(path: string): string {
+  const segments = path.trim().split("/").filter((segment) => segment !== "");
+  if (segments.some((segment) => segment === "." || segment === ".." || segment.includes("\\"))) throw new Error(`"${path}" isn't a path in the repo.`);
+  return segments.join("/");
+}
+
+/** A check run or workflow run, as tally() counts it. */
+function runFacts(run: Json): GitHubRunFacts {
+  return { name: String(run.name ?? ""), status: String(run.status ?? ""), conclusion: typeof run.conclusion === "string" ? run.conclusion : null, link: String(run.html_url ?? "") };
+}
+
 /** One search result as the Assistant sees it: its facts, never its body. */
 function hitOf(item: Json): GitHubIssueHit {
   const repo = String(item.repository_url ?? "").replace(/^.*\/repos\//, "");
-  const labels = Array.isArray(item.labels) ? (item.labels as { name?: unknown }[]).flatMap((label) => (typeof label?.name === "string" ? [label.name] : [])) : [];
+  const labels = labelsOf(item.labels);
   const pr = item.pull_request !== undefined && item.pull_request !== null;
   return {
     repo,
@@ -146,7 +358,7 @@ function hitOf(item: Json): GitHubIssueHit {
     kind: pr ? "pr" : "issue",
     title: String(item.title ?? ""),
     state: item.state === "closed" ? "closed" : "open",
-    author: String((item.user as { login?: unknown } | undefined)?.login ?? ""),
+    author: loginOf(item.user),
     updatedAt: String(item.updated_at ?? ""),
     link: String(item.html_url ?? ""),
     labels,
