@@ -38,7 +38,7 @@ function ownerWords(owner: string, ownerName: string | undefined): string {
  */
 export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
   const id = useId();
-  const { owner, ownerName, ownerFromEnv, ownerProblem } = details;
+  const { owner, ownerName, ownerFromEnv, ownerProblem, claimRefusal, claimRefusedAt, claimEnded } = details;
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | undefined>();
   const [claimError, setClaimError] = useState<string | undefined>();
@@ -53,6 +53,11 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
     setClaim(undefined);
     showToast({ kind: "success", title: "Slack owner claimed", description: `Only ${ownerWords(owner, ownerName)} can ask the Assistant or change the factory from Slack.` });
   }, [claim, owner, ownerName]);
+
+  // The bot refused a claim in a way that ended it: the code is dead, so stop showing it (the card says why below).
+  useEffect(() => {
+    if (claimEnded && claimRefusedAt !== undefined) setClaim(undefined);
+  }, [claimEnded, claimRefusedAt]);
 
   // The code stops working after its time: say so rather than show a dead code.
   useEffect(() => {
@@ -159,6 +164,11 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
                 <p className="m-0 text-xs leading-relaxed text-muted-foreground">
                   Whoever sends it becomes the owner{claim.replacing !== undefined ? `, replacing ${ownerWords(claim.replacing, ownerName)}` : ""}. Keep it out of channels: there it stops working.
                 </p>
+                {claimRefusal !== undefined && (
+                  <p role="alert" className="m-0 text-xs leading-relaxed text-failed">
+                    {claimRefusal}
+                  </p>
+                )}
                 <div>
                   <Button type="button" variant="outline" size="sm" onClick={cancelClaim}>
                     Cancel claim
@@ -167,6 +177,11 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
               </div>
             ) : (
               <>
+                {claimRefusal !== undefined && !expired && (
+                  <p role="alert" className="m-0 text-xs leading-relaxed text-failed">
+                    {claimRefusal}
+                  </p>
+                )}
                 {claimError !== undefined && (
                   <p role="alert" className="m-0 text-xs leading-relaxed text-failed">
                     {claimError}

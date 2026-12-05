@@ -158,8 +158,13 @@ test("replacing an owner asks first; a code said in a channel is refused and sto
   await expect(owner.getByRole("status")).toContainText("replacing Olive Owner (UOWNER)");
   const inChannel = await say(api, "UNEWOWNER", `claim ${leaked}`, "channel");
   await expect.poll(() => inChannel()).toEqual([REFUSED]);
+  // The card says why and stops showing the dead code; the sender was told nothing more.
+  await expect(owner.getByLabel("Message to send")).toHaveCount(0);
+  await expect(owner.getByRole("alert")).toContainText("posted outside a direct message");
+  await expectAccessibleInBothThemes(page);
   const afterLeak = await say(api, "UNEWOWNER", `claim ${leaked}`);
   await expect.poll(() => afterLeak()).toEqual([REFUSED]);
+  await expect(owner.getByRole("alert")).toContainText("no claim was running");
   await expect(card.getByRole("definition").last()).toHaveText("Olive Owner (UOWNER)");
 
   // A cancelled claim's code is refused too.

@@ -61,6 +61,12 @@ export interface SlackConnectionDetails {
   readonly ownerFromEnv?: boolean;
   /** Why the owner set can't be used (not a Slack member id, an unreadable Keychain): Slack then takes requests from no one. */
   readonly ownerProblem?: string;
+  /** Why the last `claim <code>` sent to the bot was refused, in the factory's words. Never the code. */
+  readonly claimRefusal?: string;
+  /** When that claim was refused (ISO 8601), so the card notices the same reason twice. */
+  readonly claimRefusedAt?: string;
+  /** True when that refusal ended the claim (expired, voided, said outside a DM, or none running), so the card stops showing its code. */
+  readonly claimEnded?: boolean;
 }
 
 /** Telegram's non-secret details: the bot, and who it's paired with. */
@@ -159,7 +165,8 @@ export type ConnectionReport = {
  * - `checked`: the owner checked its token with the service;
  * - `refused`: the service refused it;
  * - `owner-claimed` / `owner-typed` / `owner-cleared`: Slack's owner changed: claimed by a DM to the bot, typed on the
- *   Slack card, or cleared there. The claim's code is never recorded.
+ *   Slack card, or cleared there. The claim's code is never recorded;
+ * - `owner-claim-refused`: a `claim <code>` sent to the bot was refused, and the card says why (never the code).
  */
 export const CONNECTION_CHANGE_REASONS = [
   "start",
@@ -171,6 +178,7 @@ export const CONNECTION_CHANGE_REASONS = [
   "owner-claimed",
   "owner-typed",
   "owner-cleared",
+  "owner-claim-refused",
 ] as const;
 
 export type ConnectionChangeReason = (typeof CONNECTION_CHANGE_REASONS)[number];
@@ -207,6 +215,9 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     ownerName: text,
     ownerFromEnv: flag,
     ownerProblem: text,
+    claimRefusal: text,
+    claimRefusedAt: time,
+    claimEnded: flag,
   },
   telegram: {
     bot: (value) => (isTelegramUsername(value) ? undefined : "is a Telegram bot username"),
