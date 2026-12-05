@@ -30,6 +30,8 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
     case "AssistantAction":
     case "OrderSuggestion":
       return "The Assistant";
+    case "Schedule":
+      return "An Assistant schedule";
     case "UnknownSender":
       return `${item.senderLabel} on ${SENDER_CHANNEL_TITLES[item.channel]}`;
   }

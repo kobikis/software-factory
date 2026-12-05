@@ -352,7 +352,8 @@ export function getForeman(): Foreman {
       eventLog: eventLog(),
       supervisor: supervisor(),
     },
-    { settings: startingSettings(), ...assistantHeartbeat(), supervisor: supervisorOptions() },
+    // Schedules keep the owner's time: the host's time zone, which TZ sets.
+    { settings: startingSettings(), ...assistantHeartbeat(), supervisor: supervisorOptions(), timeZone: hostTimeZone() },
   );
   return holder.__softwareFactoryForeman;
 }

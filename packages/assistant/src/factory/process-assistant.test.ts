@@ -176,6 +176,16 @@ describe("the Assistant's process", () => {
     });
   });
 
+  it("counts unread mail for a schedule's skip check in its process", async () => {
+    const { instance } = assistant({ ASSISTANT_CONNECTORS: "demo" });
+    expect(await instance.countUnreadMail({ from: "ops@example.com" })).toBe(1);
+    expect(await instance.countUnreadMail({ matching: "nothing like this" })).toBe(0);
+  });
+
+  it("says why it couldn't count unread mail", async () => {
+    await expect(assistant().instance.countUnreadMail({ from: "ops@example.com" })).rejects.toThrow("Gmail isn't connected");
+  });
+
   it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {
     const { instance } = assistant({ ASSISTANT_CANNED_DELAY_MS: "10000" });
     const first = collect();

@@ -15,6 +15,18 @@ export type { AssistantActivityGroup } from "./assistant-activity.ts";
 export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
 export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./assistant-approvals.ts";
+export type * from "./schedules.ts";
+export {
+  checkScheduleRule,
+  describeScheduleRule,
+  describeSkipCheck,
+  nextScheduledRun,
+  parseScheduleWords,
+  SCHEDULE_RULE_KINDS,
+  scheduleWords,
+} from "./schedule-rules.ts";
+export type * from "./schedule-rules.ts";
+export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export type * from "./commands.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
 export {

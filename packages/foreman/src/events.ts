@@ -6,6 +6,7 @@ import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 import type { AssistantConnectorState } from "./ports/assistant.ts";
+import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
 
 /**
  * The Foreman's single event stream. Surfaces render these; they never derive
@@ -39,6 +40,10 @@ export type ForemanEvent =
   | AssistantNoticePosted
   | ConnectionChanged
   | AssistantConnectorsReported
+  | ScheduleCreated
+  | ScheduleChanged
+  | ScheduleRan
+  | ScheduleSkipped
   | AssistantActivityCleared;
 
 /** The owner cleared what the Assistant read: its access log, `removed` entries. Nothing the entries held is in the event. */
@@ -49,6 +54,37 @@ export interface AssistantActivityCleared {
   readonly from: Surface;
   readonly removed: number;
   readonly order?: undefined;
+}
+
+interface ScheduleEvent {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly schedule: ScheduleView;
+  readonly order?: undefined;
+}
+
+/** The owner scheduled an Assistant Task: active at once from the Schedules form, else waiting for approval in the Inbox. */
+export interface ScheduleCreated extends ScheduleEvent {
+  readonly type: "ScheduleCreated";
+}
+
+/** The owner approved, rejected, paused, resumed or deleted a schedule. A rejected or deleted one is gone. */
+export interface ScheduleChanged extends ScheduleEvent {
+  readonly type: "ScheduleChanged";
+  readonly change: ScheduleChangeKind;
+}
+
+/** A schedule's run started its Assistant Task, `taskId`. `late` when the run was missed while the factory was off. */
+export interface ScheduleRan extends ScheduleEvent {
+  readonly type: "ScheduleRan";
+  readonly taskId: string;
+  readonly late: boolean;
+}
+
+/** A schedule's skip check found nothing, so the run was skipped at no Cost: `reason` says what it looked for. */
+export interface ScheduleSkipped extends ScheduleEvent {
+  readonly type: "ScheduleSkipped";
+  readonly reason: string;
 }
 
 /**

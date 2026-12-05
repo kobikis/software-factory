@@ -183,7 +183,7 @@ describe("every shortcut, for the ? overlay", () => {
     expect(labels("Inbox")).toEqual(["J", "K", "Enter", "A", "R", "E"]);
     expect(labels("An Order")).toEqual(["]"]);
     expect(labels("Assistant")).toEqual(["]"]);
-    expect(labels("In a field")).toEqual(["Mod+Enter"]);
+    expect(labels("In a field")).toEqual(["Mod+Enter", "Enter"]);
   });
 
   it("is what the registry would accept: no two shortcuts that can be active together share keys", () => {

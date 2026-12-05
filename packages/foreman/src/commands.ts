@@ -1,5 +1,6 @@
 import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { SlackThread, Surface } from "./orders.ts";
+import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import type { SettingsChange } from "./settings.ts";
 
 /**
@@ -16,6 +17,9 @@ export type ForemanCommand =
   | SetOrderCap
   | UpdateSettings
   | StartAssistantTask
+  | CreateSchedule
+  | ScheduleFromChat
+  | ChangeSchedule
   | ClearAssistantActivity;
 
 /** The owner clears what the Assistant read: its whole access log. */
@@ -24,6 +28,49 @@ export interface ClearAssistantActivity {
   /** The Surface the owner cleared it on. */
   readonly from: Surface;
 }
+
+/**
+ * The owner schedules an Assistant Task on the Assistant page's Schedules
+ * form: it is active at once. From any other Surface it waits for the
+ * owner's approval in the Inbox, like a schedule asked for in chat.
+ */
+export interface CreateSchedule {
+  readonly type: "CreateSchedule";
+  /** What each run asks the Assistant, in the owner's words. */
+  readonly text: string;
+  readonly rule: ScheduleRule;
+  /** A free check before each run; nothing found skips it. */
+  readonly skipIf?: ScheduleSkipCheck;
+  readonly from: Surface;
+  /** Set when made in Slack: the thread or DM each run answers in. */
+  readonly slackThread?: SlackThread;
+}
+
+/**
+ * The owner typed `schedule ...` in chat: Slack, or the Assistant chat. The
+ * words say when and what ("every monday 8:00 summarise my mail"). It always
+ * waits for the owner's approval in the Inbox before it runs. Only a Surface
+ * sends it, for the owner: nothing the Assistant says or reads can.
+ */
+export interface ScheduleFromChat {
+  readonly type: "ScheduleFromChat";
+  /** The owner's words after `schedule`. */
+  readonly words: string;
+  readonly from: Surface;
+  /** Set when asked in Slack: the thread or DM each run answers in. */
+  readonly slackThread?: SlackThread;
+}
+
+/** Pauses, resumes or deletes a schedule, named by its id or its number. */
+export interface ChangeSchedule {
+  readonly type: "ChangeSchedule";
+  /** The schedule's id, or its number as Surfaces show it ("3"). */
+  readonly scheduleId: string;
+  readonly change: ScheduleChange;
+  readonly from: Surface;
+}
+
+export type ScheduleChange = "pause" | "resume" | "delete";
 
 /** The owner gives the Assistant a Task, such as read-only research. */
 export interface StartAssistantTask {
@@ -135,7 +182,9 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
         ? { readonly ok: true; readonly orderId?: string }
         : C extends StartAssistantTask
           ? { readonly ok: true; readonly taskId: string }
-          : C extends ClearAssistantActivity
-            ? { readonly ok: true; readonly removed: number }
-            : { readonly ok: true; readonly orderId: string })
+          : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule
+            ? { readonly ok: true; readonly scheduleId: string }
+            : C extends ClearAssistantActivity
+              ? { readonly ok: true; readonly removed: number }
+              : { readonly ok: true; readonly orderId: string })
   | CommandRefusal;

@@ -60,6 +60,10 @@ _Avoid_: Start script, dev setup
 The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done. While they fail, the agent keeps working, up to twice per turn; then the attempt fails.
 _Avoid_: Completion gate, pre-commit check
 
+**Credential gateway**:
+The factory's one way out of a sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens. This is the agent sandboxes' gateway; the Assistant's credentials are kept apart (ADR-0004).
+_Avoid_: Proxy, egress proxy
+
 **Integration Branch**:
 The single branch where all of an Order's Ticket Runs land. The merge Gate approves it into main as one change.
 _Avoid_: Feature branch, Order branch
@@ -105,6 +109,10 @@ _Avoid_: Bot, Claude, personal agent
 **Assistant Task**:
 A request to the Assistant that changes no code, such as research, summarising, or scheduling.
 _Avoid_: Order, chore, errand
+
+**Schedule**:
+An Assistant Task the owner set to run once or on a repeating rule. Each run is an ordinary Assistant Task. Only the owner makes one; one asked for in chat waits for approval in the Inbox.
+_Avoid_: Cron job, reminder, routine
 
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. Runs are billed to the Claude subscription, so Cost is a measure, not a charge.

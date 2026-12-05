@@ -1,11 +1,14 @@
-import { parseToAssistant, type AccessLogRequestMessage, type FromAssistant, type HeartbeatMessage, type TaskCost } from "../protocol.ts";
-import { InMemoryAccessLog, watchLookups, type AccessContext, type AccessLog } from "./access-log.ts";
+import { parseToAssistant, type AccessLogRequestMessage, type CountUnreadMailMessage, type FromAssistant, type HeartbeatMessage, type TaskCost } from "../protocol.ts";
+import { describedQuery, InMemoryAccessLog, watchedLookup, watchLookups, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { recall, type AssistantMemory } from "./memory.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 import type { WebPage } from "./web-fetch.ts";
+
+/** A skip check counts at most this many unread messages: enough to tell some from none. */
+const MAIL_COUNT_LIMIT = 50;
 
 export interface AssistantOptions {
   readonly runtime: AssistantRuntime;
@@ -71,6 +74,32 @@ export function createAssistant({
     }
   }
 
+  /**
+   * A schedule's skip check: unread mail from a sender and/or with some words, counted without the model.
+   * It reads mail, so it is in the access log too: one Gmail search for the schedule, with how many matched.
+   */
+  async function onCount(message: CountUnreadMailMessage): Promise<void> {
+    const from = message.from?.toLowerCase();
+    const query = describedQuery(message.matching, message.from !== undefined && `from ${message.from}`, "unread only");
+    try {
+      const count = await watchedLookup(
+        accessLog,
+        { source: "schedule", sourceId: message.countId },
+        "gmail_search",
+        query,
+        async () => {
+          const unread = await connectors.mail.search({ unreadOnly: true, limit: MAIL_COUNT_LIMIT, ...(message.matching !== undefined && { text: message.matching }) });
+          return unread.filter((mail) => mail.unread && (from === undefined || mail.from.toLowerCase().includes(from))).length;
+        },
+        (matched) => matched,
+        now,
+      );
+      send({ type: "UnreadMailCounted", countId: message.countId, count });
+    } catch (error) {
+      send({ type: "UnreadMailCountFailed", countId: message.countId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   return {
     /** Handles one message from the factory. Messages cross a process boundary, so nothing about them is trusted. */
     async handle(message: unknown): Promise<void> {
@@ -78,6 +107,7 @@ export function createAssistant({
       if (!task) return;
       if (task.type === "Heartbeat") return onHeartbeat(task);
       if (task.type === "DecideAction") return outbox.decide(task);
+      if (task.type === "CountUnreadMail") return onCount(task);
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;

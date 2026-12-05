@@ -80,6 +80,7 @@ describe("the summary both Surfaces show", () => {
     expect(assistantActivityTitle(entry({ source: "task", sourceId: "gone" }), TASKS)).toBe("Task gone");
     expect(assistantActivityTitle(entry({ source: "heartbeat", sourceId: "h1" }), TASKS)).toBe("Heartbeat (urgent check)");
     expect(assistantActivityTitle(entry({ source: "digest", sourceId: "h1" }), TASKS)).toBe("Morning digest");
+    expect(assistantActivityTitle(entry({ source: "schedule", sourceId: "count-1" }), TASKS)).toBe("Schedule skip check");
     expect(assistantActivityTitle(entry({ source: "task", sourceId: "t1" }), [{ ...TASKS[0]!, text: "x".repeat(200) }])).toBe(`Task: ${"x".repeat(79)}…`);
   });
 

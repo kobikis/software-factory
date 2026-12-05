@@ -8,8 +8,11 @@
  * crosses only as a proposal that waits in the owner's Inbox; the factory
  * hands back the owner's decision on an action. When its process starts it
  * says, in one word each, whether it reads the owner's Gmail, Calendar and
- * Drive, and which runtime answers the owner. On request it hands over its
- * access log: the shape of each lookup it made, never what the lookup read.
+ * Drive, and which runtime answers the owner. Before a scheduled run, the
+ * factory may ask it to count the owner's unread mail from a sender or
+ * matching some words (a free skip check), and only the number comes back.
+ * On request it hands over its access log: the shape of each lookup it
+ * made, never what the lookup read.
  * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
  * The Assistant's own tokens never reach it either: its credential gateway
  * holds them (gateway-protocol.ts).
@@ -56,13 +59,12 @@ export type AccessLogRequestMessage =
   | { readonly type: "ReadAccessLog"; readonly requestId: string }
   | { readonly type: "ClearAccessLog"; readonly requestId: string };
 
-export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage | AccessLogRequestMessage;
 
 /** The lookups the access log records: one entry per call. */
 export const ACCESS_TOOLS = ["gmail_search", "calendar_events", "drive_search", "drive_read", "web_fetch", "memory_recall"] as const;
 export type AccessTool = (typeof ACCESS_TOOLS)[number];
-/** What a lookup was for: an owner's Task, a heartbeat's check for urgent news, or the morning digest. */
-export const ACCESS_SOURCES = ["task", "heartbeat", "digest"] as const;
+/** What a lookup was for: an owner's Task, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
+export const ACCESS_SOURCES = ["task", "heartbeat", "digest", "schedule"] as const;
 export type AccessSource = (typeof ACCESS_SOURCES)[number];
 /** Why a lookup found nothing: its connector isn't connected, or it failed. A lookup that worked has no outcome. */
 export const ACCESS_OUTCOMES = ["not-connected", "failed"] as const;
@@ -80,7 +82,7 @@ export interface AccessEntry {
   /** ISO-8601. */
   readonly at: string;
   readonly source: AccessSource;
-  /** The Task's id, or the heartbeat's. */
+  /** The Task's id, the heartbeat's, or the skip check's. */
   readonly sourceId: string;
   readonly tool: AccessTool;
   /** The query or URL as given, with any filters; at most ACCESS_QUERY_MAX characters. */
@@ -115,6 +117,20 @@ export function parseAccessEntry(value: unknown): AccessEntry | undefined {
     ...(knownOutcome !== undefined && { outcome: knownOutcome }),
   };
 }
+
+/**
+ * Before a scheduled run: how many unread messages are from `from` (part of
+ * the sender) and/or contain `matching`. Counted through the connectors,
+ * without the model, so it costs nothing.
+ */
+export interface CountUnreadMailMessage {
+  readonly type: "CountUnreadMail";
+  readonly countId: string;
+  readonly from?: string;
+  readonly matching?: string;
+}
+
+export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage | CountUnreadMailMessage | AccessLogRequestMessage;
 
 /** Tokens and the API-equivalent dollar estimate, as the factory's Cost has them. */
 export interface TaskCost {
@@ -204,12 +220,16 @@ export type FromAssistant =
   /** The access log is empty now; `removed` says how many entries were deleted. */
   | { readonly type: "AccessLogCleared"; readonly requestId: string; readonly removed: number }
   /** The Assistant couldn't read or clear its access log. */
-  | { readonly type: "AccessLogFailed"; readonly requestId: string; readonly reason: string };
+  | { readonly type: "AccessLogFailed"; readonly requestId: string; readonly reason: string }
+  /** A skip check's count of unread mail: only the number. */
+  | { readonly type: "UnreadMailCounted"; readonly countId: string; readonly count: number }
+  | { readonly type: "UnreadMailCountFailed"; readonly countId: string; readonly reason: string };
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if ((message as { type?: unknown }).type === "Heartbeat") return parseHeartbeat(message as Record<string, unknown>);
+  if ((message as { type?: unknown }).type === "CountUnreadMail") return parseCount(message as Record<string, unknown>);
   const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
   if (type === "ReadAccessLog" || type === "ClearAccessLog") {
     if (typeof requestId !== "string" || requestId === "") return undefined;
@@ -221,6 +241,12 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
   return { type, taskId, text };
+}
+
+function parseCount({ countId, from, matching }: Record<string, unknown>): CountUnreadMailMessage | undefined {
+  if (typeof countId !== "string" || countId === "") return undefined;
+  if ((from !== undefined && typeof from !== "string") || (matching !== undefined && typeof matching !== "string")) return undefined;
+  return { type: "CountUnreadMail", countId, ...(from !== undefined && { from }), ...(matching !== undefined && { matching }) };
 }
 
 function parseHeartbeat({ heartbeatId, at, digest, timeZone }: Record<string, unknown>): HeartbeatMessage | undefined {

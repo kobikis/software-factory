@@ -7,6 +7,7 @@ import { AssistantActivity } from "./assistant-activity";
 import { AssistantChat } from "./assistant-chat";
 import { AssistantNotices } from "./assistant-notices";
 import { AssistantReach } from "./assistant-reach";
+import { AssistantSchedules } from "./assistant-schedules";
 import { AssistantTabs } from "./assistant-tabs";
 
 export default function AssistantPage() {
@@ -20,10 +21,11 @@ export default function AssistantPage() {
               <SidePanel
                 panel={PANELS.assistantSide}
                 shortcut={SHORTCUTS.assistantSideToggle}
-                label="Digest and urgent news"
+                label="Schedules, digest and urgent news"
                 className="lg:sticky lg:top-6"
                 contentClassName="gap-5"
               >
+                <AssistantSchedules />
                 <AssistantNotices />
                 <AssistantReach />
               </SidePanel>

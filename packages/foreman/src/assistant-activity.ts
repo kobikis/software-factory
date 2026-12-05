@@ -58,10 +58,11 @@ export function assistantActivityLine(entry: AssistantAccessEntry): string {
   return `${ASSISTANT_LOOKUP_LABELS[entry.tool]} ${query}: ${found}`;
 }
 
-/** What a lookup was for: the Task, by the owner's own words for it, a heartbeat, or the morning digest. */
+/** What a lookup was for: the Task, by the owner's own words for it, a heartbeat, the morning digest, or a schedule's skip check. */
 export function assistantActivityTitle(entry: AssistantAccessEntry, tasks: readonly AssistantTaskView[]): string {
   if (entry.source === "heartbeat") return "Heartbeat (urgent check)";
   if (entry.source === "digest") return "Morning digest";
+  if (entry.source === "schedule") return "Schedule skip check";
   const task = tasks.find((candidate) => candidate.id === entry.sourceId);
   if (task === undefined) return `Task ${entry.sourceId}`;
   const words = task.text.replace(/\s+/g, " ").trim();
@@ -69,7 +70,7 @@ export function assistantActivityTitle(entry: AssistantAccessEntry, tasks: reado
 }
 
 export interface AssistantActivityGroup {
-  /** `task:<id>`, `heartbeat:<id>` or `digest:<id>`. */
+  /** `task:<id>`, `heartbeat:<id>`, `digest:<id>` or `schedule:<id>`. */
   readonly key: string;
   readonly title: string;
   /** Set for a Task's lookups. */

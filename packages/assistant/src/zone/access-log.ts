@@ -131,14 +131,14 @@ export class FileAccessLog implements AccessLog {
   }
 }
 
-/** What a run of lookups is for: an owner's Task, or a heartbeat (its urgent check or its digest). */
+/** What a run of lookups is for: an owner's Task, a heartbeat (its urgent check or its digest), or a schedule's skip check. */
 export interface AccessContext {
   readonly source: AccessSource;
   readonly sourceId: string;
 }
 
 /** A query's words and filters, as given, in one line. */
-function described(...parts: readonly (string | false | undefined)[]): string {
+export function describedQuery(...parts: readonly (string | false | undefined)[]): string {
   return parts
     .filter((part): part is string => typeof part === "string" && part.trim() !== "")
     .map((part) => part.trim())
@@ -146,28 +146,44 @@ function described(...parts: readonly (string | false | undefined)[]): string {
 }
 
 /**
+ * Runs one lookup and records exactly one entry for it in `log`: the query
+ * or URL as given and `count` of what came back (never what came back), or
+ * why nothing did. What the lookup returns or throws is passed on unchanged;
+ * a log that can't be written never fails the lookup.
+ */
+export async function watchedLookup<T>(
+  log: AccessLog,
+  context: AccessContext,
+  tool: AccessTool,
+  query: string,
+  run: () => Promise<T>,
+  count: (found: T) => number,
+  now: () => Date = () => new Date(),
+): Promise<T> {
+  const record = (fields: Pick<AccessEntry, "results" | "outcome">) =>
+    log
+      .record({ at: now().toISOString(), ...context, tool, query: query.slice(0, ACCESS_QUERY_MAX), ...fields })
+      .catch((error: unknown) => console.error(`The Assistant could not write its access log: ${error instanceof Error ? error.message : String(error)}`));
+  let found: T;
+  try {
+    found = await run();
+  } catch (error) {
+    await record({ results: 0, outcome: error instanceof NotConnectedError ? "not-connected" : "failed" });
+    throw error;
+  }
+  await record({ results: count(found) });
+  return found;
+}
+
+/**
  * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
  * search or read, a web page, a memory recall) records exactly one entry in
- * `log` for `context`, with the query or URL as given and how many results
- * came back, never the results themselves. What the lookup returns or throws
- * is passed on unchanged; a log that can't be written never fails the lookup.
+ * `log` for `context` (`watchedLookup`).
  */
 export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessContext, now: () => Date = () => new Date()): Lookups {
-  async function watched<T>(tool: AccessTool, query: string, run: () => Promise<T>, count: (found: T) => number): Promise<T> {
-    const record = (fields: Pick<AccessEntry, "results" | "outcome">) =>
-      log
-        .record({ at: now().toISOString(), ...context, tool, query: query.slice(0, ACCESS_QUERY_MAX), ...fields })
-        .catch((error: unknown) => console.error(`The Assistant could not write its access log: ${error instanceof Error ? error.message : String(error)}`));
-    let found: T;
-    try {
-      found = await run();
-    } catch (error) {
-      await record({ results: 0, outcome: error instanceof NotConnectedError ? "not-connected" : "failed" });
-      throw error;
-    }
-    await record({ results: count(found) });
-    return found;
-  }
+  const watched = <T>(tool: AccessTool, query: string, run: () => Promise<T>, count: (found: T) => number) =>
+    watchedLookup(log, context, tool, query, run, count, now);
+  const described = describedQuery;
   const length = (found: readonly unknown[]) => found.length;
   const one = () => 1;
   const { mail, calendar, drive } = lookups.connectors;

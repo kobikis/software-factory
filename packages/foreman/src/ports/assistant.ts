@@ -30,6 +30,12 @@ export interface AssistantPort {
    */
   onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void;
   /**
+   * How many unread messages the owner has from a sender and/or matching some
+   * words, counted through the Assistant's own read-only connectors without
+   * waking its model: a schedule's free skip check. Only the number crosses.
+   */
+  countUnreadMail(query: AssistantMailQuery): Promise<number>;
+  /**
    * What the Assistant looked up (README "What the Assistant read"), newest
    * first, as it keeps it in its own data folder: one entry per lookup, the
    * shape only, never what the lookup read.
@@ -39,11 +45,17 @@ export interface AssistantPort {
   clearAccessLog(): Promise<number>;
 }
 
+/** Unread mail to count: from a sender (part of the address or name), matching some words, or both. */
+export interface AssistantMailQuery {
+  readonly from?: string;
+  readonly matching?: string;
+}
+
 /** The lookups the Assistant's access log records. */
 export type AssistantLookupTool = "gmail_search" | "calendar_events" | "drive_search" | "drive_read" | "web_fetch" | "memory_recall";
 
-/** What a lookup was for: one of the owner's Tasks, a heartbeat's check for urgent news, or the morning digest. */
-export type AssistantLookupSource = "task" | "heartbeat" | "digest";
+/** What a lookup was for: one of the owner's Tasks, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
+export type AssistantLookupSource = "task" | "heartbeat" | "digest" | "schedule";
 
 /**
  * One lookup the Assistant made: when, what for, which tool, the query or
@@ -54,7 +66,7 @@ export interface AssistantAccessEntry {
   /** ISO-8601. */
   readonly at: string;
   readonly source: AssistantLookupSource;
-  /** The Task's id, or the heartbeat's. */
+  /** The Task's id, the heartbeat's, or the skip check's. */
   readonly sourceId: string;
   readonly tool: AssistantLookupTool;
   readonly query: string;

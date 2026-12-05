@@ -167,6 +167,36 @@ describe("the access log: one entry per lookup, the shape and never the contents
     expectNothingPlanted(JSON.stringify(entries));
   });
 
+  it("logs a schedule's skip check as one Gmail search for the schedule, with how many matched", async () => {
+    const { zone, accessLog, sent } = await setup({
+      async research() {
+        throw new Error("A skip check never calls the model.");
+      },
+    });
+    await zone.handle({ type: "CountUnreadMail", countId: "c1", from: "planted-sender", matching: "invoice" });
+    await zone.handle({ type: "CountUnreadMail", countId: "c2", from: "nobody@example.com" });
+
+    expect(sent).toEqual([
+      { type: "UnreadMailCounted", countId: "c1", count: 2 },
+      { type: "UnreadMailCounted", countId: "c2", count: 0 },
+    ]);
+    expect(await accessLog.entries()).toEqual([
+      { at: NOW.toISOString(), source: "schedule", sourceId: "c2", tool: "gmail_search", query: "from nobody@example.com · unread only", results: 0 },
+      { at: NOW.toISOString(), source: "schedule", sourceId: "c1", tool: "gmail_search", query: "invoice · from planted-sender · unread only", results: 2 },
+    ]);
+    expect(JSON.stringify(await accessLog.entries())).not.toContain(PLANTED.subject);
+    expect(JSON.stringify(await accessLog.entries())).not.toContain(PLANTED.snippet);
+  });
+
+  it("logs a skip check that couldn't read mail as not connected", async () => {
+    const { zone, accessLog, sent } = await setup({ research: async () => "" }, NO_CONNECTORS);
+    await zone.handle({ type: "CountUnreadMail", countId: "c1", matching: "invoice" });
+    expect(sent).toEqual([{ type: "UnreadMailCountFailed", countId: "c1", reason: expect.any(String) }]);
+    expect(await accessLog.entries()).toEqual([
+      { at: NOW.toISOString(), source: "schedule", sourceId: "c1", tool: "gmail_search", query: "invoice · unread only", results: 0, outcome: "not-connected" },
+    ]);
+  });
+
   it("hands the factory its entries on request, and nothing it read", async () => {
     const { zone, sent } = await setup(
       toolCallingRuntime([
