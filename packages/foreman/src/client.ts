@@ -146,6 +146,7 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { lensVerdicts, ticketRating } from "./lenses.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
   TELEGRAM_BOT_GUIDE_URL,

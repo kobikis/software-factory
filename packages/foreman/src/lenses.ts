@@ -1,6 +1,7 @@
 import { INFRA_PATHS, pathMatchesAny } from "./roles.ts";
 import { section } from "./run-recipe.ts";
-import { isTicketArea, TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
+import type { OrderView, RunView, TicketView } from "./orders.ts";
+import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
 
 /**
  * Lenses (ADR-0002): read-only Reviewers chosen by a Ticket's risk and by what
@@ -184,4 +185,47 @@ export function lensAreaGlobs(recipe: string | undefined): { readonly areaGlobs:
     }
   }
   return { areaGlobs, problems };
+}
+
+/** A Ticket's risk and areas, as its card shows them: an unrated Ticket is DEFAULT_TICKET_RISK, touching nothing named. */
+export function ticketRating(ticket: Pick<TicketView, "risk" | "areas">): { readonly risk: TicketRisk; readonly areas: readonly TicketArea[] } {
+  return { risk: ticket.risk ?? DEFAULT_TICKET_RISK, areas: ticket.areas ?? [] };
+}
+
+/** How one Lens of a Ticket stands, for its card. */
+export interface LensVerdict {
+  readonly lens: Lens;
+  readonly reason: string;
+  /** The pass's changed files added it; the PM didn't predict it. */
+  readonly fromChanges: boolean;
+  readonly verdict: "Not run yet" | "Reviewing" | "Starting again" | "Passed" | "Changes requested" | "Failed" | "Stopped";
+}
+
+function verdictOf(run: RunView | undefined): LensVerdict["verdict"] {
+  switch (run?.status) {
+    case undefined:
+      return "Not run yet";
+    case "Running":
+    case "WaitingOnOwner":
+      return "Reviewing";
+    case "SandboxFailed":
+      return "Starting again";
+    case "Finished":
+      return run.verdict === "Passed" ? "Passed" : "Changes requested";
+    case "Failed":
+      return "Failed";
+    case "Interrupted":
+    case "Stopped":
+      return "Stopped";
+  }
+}
+
+/** Each of the Ticket's Lenses, with why it runs and how its latest Run went. None before its first review. */
+export function lensVerdicts(order: Pick<OrderView, "runs">, ticket: Pick<TicketView, "id" | "lenses">): readonly LensVerdict[] {
+  return (ticket.lenses ?? []).map(({ lens, reason, fromChanges }) => ({
+    lens,
+    reason,
+    fromChanges: fromChanges === true,
+    verdict: verdictOf(order.runs.findLast((run) => run.ticketId === ticket.id && run.lens === lens)),
+  }));
 }

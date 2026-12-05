@@ -151,11 +151,11 @@ export class SandcastleAgentRunner implements AgentRunner {
     const saved = (await this.#store?.load()) as SavedRuns | undefined;
     if (saved?.version !== 1) return;
     for (const [key, totals] of saved.sessions) this.#sessions.set(key, totals);
-    for (const kept of saved.runs) {
+    for (const { changedFiles, ...kept } of saved.runs) {
       this.#runs.set(kept.id, {
         ...kept,
         commits: [...kept.commits],
-        ...(kept.changedFiles !== undefined && { changedFiles: [...kept.changedFiles] }),
+        ...(changedFiles !== undefined && { changedFiles: [...changedFiles] }),
         state: "WaitingOnOwner",
         // Until the Foreman re-attaches it, nobody listens.
         onEvent: async () => {},

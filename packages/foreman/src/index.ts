@@ -121,10 +121,12 @@ export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";
 export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
-export { orderLabel, roleLabel, TICKET_ROLES } from "./tickets.ts";
+export { DEFAULT_TICKET_RISK, orderLabel, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
+export { DEFAULT_AREA_GLOBS, LENSES, lensAreaGlobs, lensVerdicts, routeLenses, ticketRating } from "./lenses.ts";
+export type { AreaGlobs, Lens, LensRouting, LensVerdict, RoutedLens } from "./lenses.ts";
 export { MAX_ATTEMPTS, STALL_TIMEOUT_MS } from "./retries.ts";
 export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
-export type { TicketRole } from "./tickets.ts";
+export type { TicketArea, TicketRisk, TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
 export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
@@ -186,11 +188,12 @@ export {
   pathMatchesAny,
   REVIEWER_PERMISSIONS,
   REVIEWER_SKILL,
+  LENS_PACKS,
   ROLE_PACKS,
   ROLE_PERMISSIONS,
   skillPackOf,
 } from "./roles.ts";
-export type { PermissionProfile, RolePack } from "./roles.ts";
+export type { LensPack, PermissionProfile, RolePack } from "./roles.ts";
 export { ACTED_CHECKS, CHECK_QUESTIONS, DEFAULT_SUPERVISOR_SETTINGS, parseScores, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export type * from "./supervisor-policy.ts";
 export {

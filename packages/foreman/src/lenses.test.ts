@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_AREA_GLOBS, lensAreaGlobs, routeLenses, type RoutedLens } from "./lenses.ts";
+import { DEFAULT_AREA_GLOBS, lensAreaGlobs, lensVerdicts, routeLenses, ticketRating, type Lens, type RoutedLens } from "./lenses.ts";
+import type { RunView, TicketView } from "./orders.ts";
 import type { TicketArea, TicketRisk } from "./tickets.ts";
 
 const route = (risk: TicketRisk, areas: readonly TicketArea[], changedPaths: readonly string[] = [], areaGlobs = DEFAULT_AREA_GLOBS) =>
@@ -140,5 +141,66 @@ describe("the area globs, from the Run Recipe's Diff check section", () => {
       "The Run Recipe's Diff check names an unknown area, billing (areas: auth, data, api, infra, deps, ui); its defaults stay.",
       "The Run Recipe's Diff check gives area auth no paths (say none to map it to nothing); its defaults stay.",
     ]);
+  });
+});
+
+describe("a Ticket's Lenses, as its card shows them", () => {
+  const ticket = (lenses?: readonly RoutedLens[]): TicketView => ({
+    id: "7",
+    title: "Sign-in form",
+    roles: ["backend"],
+    blockedBy: [],
+    state: "InReview",
+    ...(lenses !== undefined && { lenses }),
+  });
+  const run = (id: string, lens: Lens, status: RunView["status"], verdict?: RunView["verdict"]): RunView => ({
+    id,
+    ticketId: "7",
+    role: lens,
+    lens,
+    reviewer: true,
+    status,
+    ...(verdict !== undefined && { verdict }),
+  });
+
+  it("say medium risk and no areas for a Ticket the PM didn't rate", () => {
+    expect(ticketRating(ticket())).toEqual({ risk: "medium", areas: [] });
+    expect(ticketRating({ ...ticket(), risk: "high", areas: ["auth", "ui"] })).toEqual({ risk: "high", areas: ["auth", "ui"] });
+  });
+
+  it("are none before the Ticket's first review", () => {
+    expect(lensVerdicts({ runs: [] }, ticket())).toEqual([]);
+  });
+
+  it("give each Lens's reason and the verdict of its latest Run", () => {
+    const lenses: RoutedLens[] = [
+      { lens: "security", reason: "high risk" },
+      { lens: "privacy", reason: "db/schema.sql changed (data)", fromChanges: true },
+      { lens: "doubt", reason: "high risk" },
+    ];
+    const runs = [
+      run("r1", "security", "Finished", "ChangesRequested"),
+      run("r2", "privacy", "Finished", "Passed"),
+      run("r3", "security", "Running"),
+      { ...run("r4", "doubt", "Finished", "Passed"), ticketId: "8" },
+    ];
+
+    expect(lensVerdicts({ runs }, ticket(lenses))).toEqual([
+      { lens: "security", reason: "high risk", fromChanges: false, verdict: "Reviewing" },
+      { lens: "privacy", reason: "db/schema.sql changed (data)", fromChanges: true, verdict: "Passed" },
+      { lens: "doubt", reason: "high risk", fromChanges: false, verdict: "Not run yet" },
+    ]);
+  });
+
+  it.each<[RunView["status"], RunView["verdict"] | undefined, string]>([
+    ["Finished", "ChangesRequested", "Changes requested"],
+    ["Failed", undefined, "Failed"],
+    ["SandboxFailed", undefined, "Starting again"],
+    ["Stopped", undefined, "Stopped"],
+    ["Interrupted", undefined, "Stopped"],
+    ["WaitingOnOwner", undefined, "Reviewing"],
+  ])("say %s %s as %s", (status, verdict, words) => {
+    const view = lensVerdicts({ runs: [run("r1", "security", status, verdict)] }, ticket([{ lens: "security", reason: "medium risk" }]));
+    expect(view[0]?.verdict).toBe(words);
   });
 });
