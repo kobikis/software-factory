@@ -1,4 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
@@ -7,10 +9,12 @@ import { startOwnFactory, type OwnFactory } from "./own-factory";
 // card is read-only; these tests run a factory of their own on the fake
 // Google (FACTORY_FAKE_GOOGLE_ASSISTANT=1): its consent page is on the other
 // loopback name, so the round trip is cross-site as with Google, and the
-// Assistant's process reaches its token refresh and read-only Gmail, Calendar
-// and Drive on loopback (ASSISTANT_GOOGLE_API_BASE). Its mailbox has one
-// urgent mail and its calendar a meeting soon, which the Assistant's
-// heartbeat (every 3 seconds here) reports once it reads them. No test
+// Assistant's credential gateway, which holds its refresh token, reaches the
+// token refresh and read-only Gmail, Calendar and Drive on loopback
+// (ASSISTANT_GOOGLE_API_BASE); the Assistant reaches them only through the
+// gateway. Its mailbox has one urgent mail, its calendar a meeting soon and
+// its Drive a plan, which the Assistant's heartbeat (every 3 seconds here)
+// and its canned "look up …" answers report once it reads them. No test
 // contacts Google.
 
 const CLIENT = { id: "fake-assistant-client.apps.googleusercontent.com", secret: "fake-assistant-client-secret" };
@@ -167,6 +171,32 @@ test("the owner connects, the Assistant restarts and reads the fake mail and cal
   const notices = page.getByRole("list", { name: "Assistant notices" }).getByRole("listitem");
   await expect(notices.filter({ hasText: URGENT_MAIL })).toHaveCount(1, { timeout: 30_000 });
   await expect(notices.filter({ hasText: MEETING })).toHaveCount(1, { timeout: 30_000 });
+
+  // It answers mail, calendar and Drive questions from the fake Google, which it reaches only through its
+  // credential gateway: its own process holds neither the refresh token nor any access token.
+  const tasks = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem");
+  for (const [question, answer] of [
+    ["look up mail: invoice", "Dana <dana@example.com>: URGENT: the fake Google invoice is overdue"],
+    ["look up calendar", "Fake Google standup"],
+    ["look up drive: launch plan", "Fake Google launch plan says: Launch the fake product on Friday."],
+  ] as const) {
+    await page.getByLabel("Ask the Assistant").fill(question);
+    await page.getByRole("button", { name: "Ask" }).click();
+    await expect(tasks.filter({ hasText: question })).toContainText(answer);
+  }
+  const chat = await page.content();
+  expect(chat).not.toContain("1//fake-refresh-");
+  expect(chat).not.toContain("ya29.fake-");
+  // Nor did any reach the Assistant's memory folder, though it remembered the answers.
+  const remembered = readdirSync(factory.assistantDataDir, { recursive: true, encoding: "utf8" })
+    .map((name) => join(factory.assistantDataDir, name))
+    .filter((path) => statSync(path).isFile())
+    .map((path) => readFileSync(path, "utf8"))
+    .join("\n");
+  expect(remembered).toContain("Fake Google launch plan says");
+  expect(remembered).not.toContain("1//fake-refresh-");
+  expect(remembered).not.toContain("ya29.fake-");
+  expect(remembered).not.toContain(CLIENT.secret);
 });
 
 test("a revoked grant shows needs attention on the card and the Assistant page, and Reconnect fixes it", async ({ page, request: api }) => {

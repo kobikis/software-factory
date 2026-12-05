@@ -20,6 +20,7 @@ export async function POST(request: Request, { params }: Context): Promise<Respo
 /** Gmail, Calendar and Drive, read-only, for a bearer access token of a live grant. */
 export async function GET(request: Request, { params }: Context): Promise<Response> {
   if (!fakeGoogleAssistantOn()) return new Response(null, { status: 404 });
-  const { status, body } = getFakeGoogle().readApi((await params).path.join("/"), new URL(request.url).searchParams, request.headers.get("authorization"));
-  return Response.json(body, { status, headers: { "cache-control": "no-store" } });
+  const answer = getFakeGoogle().readApi((await params).path.join("/"), new URL(request.url).searchParams, request.headers.get("authorization"));
+  if ("text" in answer) return new Response(answer.text, { status: answer.status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  return Response.json(answer.body, { status: answer.status, headers: { "cache-control": "no-store" } });
 }
