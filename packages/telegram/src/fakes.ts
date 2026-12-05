@@ -79,6 +79,8 @@ export class FakeTelegram implements TelegramBotApi {
   #waiters: Waiter[] = [];
   /** Polls that will be refused as if another program polled this bot. */
   #conflicts = 0;
+  /** Sends that will fail as if Telegram couldn't be reached, and how. */
+  #unreachableSends: ("network" | "timeout")[] = [];
   #nextUpdate = 5000;
   #nextMessage = 100;
   #nextPress = 1;
@@ -156,6 +158,11 @@ export class FakeTelegram implements TelegramBotApi {
     this.#conflicts += count;
   }
 
+  /** The next `count` messages the bot sends fail as if Telegram didn't answer in time (or the network failed), and aren't delivered. */
+  failSends(count: number, why: "network" | "timeout" = "timeout"): void {
+    this.#unreachableSends.push(...Array.from({ length: count }, () => why));
+  }
+
   async call<T>(
     token: string,
     method: TelegramMethod,
@@ -170,8 +177,11 @@ export class FakeTelegram implements TelegramBotApi {
         return { ok: true, result: FAKE_TELEGRAM_BOT as T };
       case "getUpdates":
         return (await this.#getUpdates(params, signal)) as TelegramResult<T>;
-      case "sendMessage":
+      case "sendMessage": {
+        const why = this.#unreachableSends.shift();
+        if (why !== undefined) throw new TelegramUnreachable(why);
         return this.#sendMessage(params) as TelegramResult<T>;
+      }
       case "editMessageText":
         return this.#editMessageText(params) as TelegramResult<T>;
       case "answerCallbackQuery":

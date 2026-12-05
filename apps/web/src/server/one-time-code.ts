@@ -31,6 +31,18 @@ export const PAIRING_CODE: OneTimeCodeFormat = {
   normalize: (typed) => typed.replace(/[\s-]/g, "").toUpperCase(),
 };
 
+/**
+ * How trying a code went, for the factory's own log and the card (never for
+ * the person who typed it, who is told the same thing whatever the reason):
+ * `none` when no code is open (never started, used, cancelled or voided),
+ * `expired`, `wrong` (with the tries left before the code is voided), or
+ * `voided` when this wrong try was the last one allowed.
+ */
+export type CodeAttempt =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly why: "none" | "expired" | "voided" }
+  | { readonly ok: false; readonly why: "wrong"; readonly triesLeft: number };
+
 export interface OneTimeCodeOptions {
   readonly format: OneTimeCodeFormat;
   /** Milliseconds since the epoch; tests pass their own clock. */
@@ -71,21 +83,27 @@ export function createOneTimeCode({ format, now = Date.now, newCode = format.gen
       return open !== undefined;
     },
 
-    /** True, once, for the open code; a wrong one counts against it, and an expired or used one is refused alike. */
-    redeem(typed: string): boolean {
+    /** Tries a code: right, once, for the open code; a wrong one counts against it. Says why it was refused. */
+    attempt(typed: string): CodeAttempt {
       const current = open;
-      if (current === undefined) return false;
+      if (current === undefined) return { ok: false, why: "none" };
       if (now() >= current.expiresAt) {
         open = undefined;
-        return false;
+        return { ok: false, why: "expired" };
       }
       if (timingSafeEqual(hashOf(current.key, String(typed)), current.hash)) {
         open = undefined;
-        return true;
+        return { ok: true };
       }
       current.wrong += 1;
-      if (current.wrong >= ONE_TIME_CODE_WRONG_TRIES && open === current) open = undefined;
-      return false;
+      if (current.wrong < ONE_TIME_CODE_WRONG_TRIES) return { ok: false, why: "wrong", triesLeft: ONE_TIME_CODE_WRONG_TRIES - current.wrong };
+      if (open === current) open = undefined;
+      return { ok: false, why: "voided" };
+    },
+
+    /** True, once, for the open code; a wrong one counts against it, and an expired or used one is refused alike. */
+    redeem(typed: string): boolean {
+      return this.attempt(typed).ok;
     },
   };
 }

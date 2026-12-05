@@ -66,4 +66,20 @@ describe("a one-time code", () => {
     expect(code.redeem("333333")).toBe(false);
     next = [];
   });
+
+  it("says why a try was refused: none open, wrong with the tries left, voided on the last wrong try, expired", () => {
+    let clock = 0;
+    const code = createOneTimeCode({ format: SIX_DIGITS, now: () => clock, newCode: () => "482913" });
+    expect(code.attempt("482913")).toEqual({ ok: false, why: "none" });
+    code.start();
+    expect(code.attempt("000001")).toEqual({ ok: false, why: "wrong", triesLeft: ONE_TIME_CODE_WRONG_TRIES - 1 });
+    for (let tries = 2; tries < ONE_TIME_CODE_WRONG_TRIES; tries += 1) code.attempt("000001");
+    expect(code.attempt("000001")).toEqual({ ok: false, why: "voided" });
+    expect(code.attempt("482913")).toEqual({ ok: false, why: "none" });
+    code.start();
+    clock += ONE_TIME_CODE_MINUTES * 60_000;
+    expect(code.attempt("482913")).toEqual({ ok: false, why: "expired" });
+    code.start();
+    expect(code.attempt("482913")).toEqual({ ok: true });
+  });
 });
