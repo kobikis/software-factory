@@ -151,12 +151,10 @@ export function routeLenses({ risk, areas, changedPaths, areaGlobs }: LensRoutin
   ];
 }
 
-/** "- area deps: vendor/manifest.txt, tools/*.lock", maybe with backticks or bold around the area and the globs. */
-
 /**
  * The area globs for routing Lenses: the defaults, with any area a Run
  * Recipe's `## Diff check` section overrides (`- area <name>: <globs>`, comma
- * separated, or `none`). The recipe is read from the default branch, so a
+ * separated, or `none`, maybe with backticks or bold around the area and the globs). The recipe is read from the default branch, so a
  * Ticket's own changes can't alter its routing. A line that can't be read
  * leaves its area at the defaults and says why.
  */
