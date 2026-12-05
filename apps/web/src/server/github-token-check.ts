@@ -1,4 +1,10 @@
-import { GITHUB_READ_PERMISSIONS, type GitHubBeyondPermission, type GitHubReadPermission, type GitHubTokenProblem } from "@software-factory/foreman";
+import {
+  GITHUB_READ_PERMISSIONS,
+  type GitHubBeyondPermission,
+  type GitHubNotificationsTokenProblem,
+  type GitHubReadPermission,
+  type GitHubTokenProblem,
+} from "@software-factory/foreman";
 
 /**
  * The GitHub card's check of a pasted token (README "GitHub for the
@@ -135,6 +141,44 @@ export async function checkGitHubToken(api: GitHubApi, token: string): Promise<G
       ok: true,
       grant: { login, repos: repos.slice(0, SHOWN_REPOS), repoCount: repos.length, permissions, ...(missing.length > 0 && { missing }) },
     };
+  } catch {
+    return refuse({ problem: "unreachable" });
+  }
+}
+
+export type GitHubNotificationsTokenCheck = { readonly ok: true; readonly login: string } | { readonly ok: false; readonly refusal: GitHubNotificationsTokenProblem };
+
+/**
+ * Checks the card's optional notifications token with GitHub: `GET /user`
+ * for whose it is and its scopes (GitHub names a classic token's scopes on
+ * every answer), which must be `notifications` alone, then one notification
+ * to see it reads them. A fine-grained token is refused unsent: GitHub's
+ * notifications API takes classic tokens only.
+ */
+export async function checkGitHubNotificationsToken(api: GitHubApi, token: string): Promise<GitHubNotificationsTokenCheck> {
+  const refuse = (refusal: GitHubNotificationsTokenProblem): GitHubNotificationsTokenCheck => ({ ok: false, refusal });
+  if (FINE_GRAINED.test(token)) return refuse({ problem: "fine-grained" });
+  if (!CLASSIC.test(token)) return refuse({ problem: "not-a-token" });
+  try {
+    const user = await api({ method: "GET", path: "/user" }, token);
+    if (user.status === 401) return refuse({ problem: "refused" });
+    if (user.status !== 200) return refuse({ problem: "unreachable" });
+    if (user.oauthScopes === undefined) return refuse({ problem: "fine-grained" });
+    const login = (user.body as { login?: unknown } | undefined)?.login;
+    if (typeof login !== "string") return refuse({ problem: "unreachable" });
+    const scopes = user.oauthScopes
+      .split(",")
+      .map((scope) => scope.trim())
+      .filter((scope) => scope !== "");
+    const beyond = scopes.filter((scope) => scope !== "notifications");
+    if (beyond.length > 0) return refuse({ problem: "beyond", scopes: beyond });
+    if (!scopes.includes("notifications")) return refuse({ problem: "no-notifications" });
+
+    const read = await api({ method: "GET", path: "/notifications", query: { per_page: "1" } }, token);
+    if (read.status === 401) return refuse({ problem: "refused" });
+    if (read.status === 403 || read.status === 404) return refuse({ problem: "no-notifications" });
+    if (read.status !== 200) return refuse({ problem: "unreachable" });
+    return { ok: true, login };
   } catch {
     return refuse({ problem: "unreachable" });
   }

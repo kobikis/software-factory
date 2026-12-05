@@ -1,6 +1,6 @@
 /**
  * The connection secrets the factory knows by name: Slack's two tokens and
- * factory channel, Telegram's bot token and paired owner, the Assistant's own Google client and grant, its GitHub token, and the
+ * factory channel, Telegram's bot token and paired owner, the Assistant's own Google client and grant, its GitHub token and notifications token, and the
  * Assistant's runtime, Claude credentials, model and Task budget, and its local model's address and name. A name is lowercase words
  * joined by dashes; later connections add theirs here.
  */
@@ -24,6 +24,8 @@ export const CONNECTION_SECRET_NAMES = [
   "github-assistant-token",
   // Not secret, but kept beside the token: its login, repos and permissions as the check found them (one line of JSON).
   "github-assistant-grant",
+  // The Assistant's optional GitHub notifications token (classic, `notifications` scope only), which only its Assistant gateway gets.
+  "github-assistant-notifications-token",
   "assistant-runtime",
   "assistant-claude-token",
   // Not secret, but kept beside its runtime: the Assistant's Claude model id and its Task budget in dollars.

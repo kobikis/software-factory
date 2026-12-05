@@ -91,7 +91,7 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       break;
     }
     case "github-assistant": {
-      const { login, repos, repoCount, permissions, missing, demo } = connection.details;
+      const { login, repos, repoCount, permissions, missing, notifications, notificationsFromEnv, demo } = connection.details;
       add("Data", demo ? "Made-up issues and pull requests (demo)" : undefined);
       add("Account", login === undefined ? undefined : `@${login}`);
       if (repos !== undefined) {
@@ -100,6 +100,7 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       }
       add("Permissions", permissions === undefined || permissions.length === 0 ? undefined : `Read ${listed(permissions.map((permission) => GITHUB_PERMISSION_WORDS[permission]))}`);
       add("Can't read", missing === undefined || missing.length === 0 ? undefined : listed(missing.map((permission) => GITHUB_PERMISSION_WORDS[permission])));
+      add("Notifications", notifications === undefined ? undefined : notifications ? `Review requests and mentions${notificationsFromEnv ? " (set in the env file)" : ""}` : "Not connected");
       break;
     }
     case "assistant-model": {

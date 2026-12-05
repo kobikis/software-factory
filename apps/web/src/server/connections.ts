@@ -135,7 +135,32 @@ export type ResolvedConnections = Readonly<Record<ConnectionName, ResolvedConnec
   readonly assistantSettings: ResolvedAssistantSettings;
   /** Slack's owner, on its own: the env file's, else the Keychain's. */
   readonly slackOwner: ResolvedSlackOwner;
+  /** GitHub for the Assistant's notifications token, on its own: the env file's, else the Keychain's. A secret. */
+  readonly githubNotifications: ResolvedGitHubNotifications;
 };
+
+/** The env-file variable of the optional notifications token, and its connection secret. */
+export const GITHUB_NOTIFICATIONS_VARIABLE = "ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN";
+export const GITHUB_NOTIFICATIONS_SECRET: ConnectionSecretName = "github-assistant-notifications-token";
+
+/** Where the notifications token comes from, and the token: it goes to the Assistant gateway alone. */
+export type ResolvedGitHubNotifications = { readonly source: "env" | "keychain"; readonly value: string } | { readonly source: "none" };
+
+/**
+ * The notifications token, field by field rather than with the rest of
+ * GitHub for the Assistant (it is optional): the env file's, else the
+ * card's (the Keychain), or none. One that can't be read counts as none.
+ */
+export async function resolveGitHubNotifications(env: Env, secrets: ConnectionSecrets): Promise<ResolvedGitHubNotifications> {
+  const fromEnv = env[GITHUB_NOTIFICATIONS_VARIABLE]?.trim();
+  if (fromEnv) return { source: "env", value: fromEnv };
+  try {
+    const stored = await secrets.read(GITHUB_NOTIFICATIONS_SECRET);
+    return stored === undefined ? { source: "none" } : { source: "keychain", value: stored };
+  } catch {
+    return { source: "none" };
+  }
+}
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -172,6 +197,7 @@ export async function resolveConnections(env: Env, secrets: ConnectionSecrets): 
     fakeSlack: env.FACTORY_FAKE_SLACK === "1",
     assistantSettings: await resolveAssistantSettings(env, secrets, connections["assistant-model"].source === "env"),
     slackOwner: await resolveSlackOwner(env, secrets),
+    githubNotifications: await resolveGitHubNotifications(env, secrets),
   };
 }
 
@@ -272,6 +298,7 @@ export function effectiveEnv(env: Env, resolved: ResolvedConnections): Record<st
   }
   // Only a usable owner reaches the Slack Surface; without one it refuses everyone.
   effective[SLACK_OWNER_VARIABLE] = "value" in resolved.slackOwner ? resolved.slackOwner.value : undefined;
+  if (resolved.githubNotifications.source === "keychain") effective[GITHUB_NOTIFICATIONS_VARIABLE] = resolved.githubNotifications.value;
   return effective;
 }
 
@@ -410,14 +437,24 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
 /**
  * GitHub for the Assistant's state: the env file's token (which wins), or the
  * Keychain's with what the card's check found (`details`), or the demo's
- * made-up issues. Never the token.
+ * made-up issues; and, while it has a token, whether it has a notifications
+ * token too, and from where. Never a token.
  */
-export function githubState(connection: ResolvedConnection, details: GitHubAssistantConnectionDetails = {}): ConnectionReport {
+export function githubState(
+  connection: ResolvedConnection,
+  details: GitHubAssistantConnectionDetails = {},
+  notifications: ResolvedGitHubNotifications = { source: "none" },
+): ConnectionReport {
   const name = "github-assistant" as const;
   if (connection.values.ASSISTANT_CONNECTORS === "demo") {
     return { name, state: "from-env", details: { demo: true }, envVariables: setVariables(connection) };
   }
-  return { name, ...common(name, connection, connection.source === "env" ? {} : details) };
+  const held = connection.values.ASSISTANT_GITHUB_TOKEN !== undefined;
+  const withNotifications: GitHubAssistantConnectionDetails = {
+    ...(connection.source === "env" ? {} : details),
+    ...(held && { notifications: notifications.source !== "none", ...(notifications.source === "env" && { notificationsFromEnv: true }) }),
+  };
+  return { name, ...common(name, connection, withNotifications) };
 }
 
 const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = {
