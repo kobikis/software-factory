@@ -103,6 +103,22 @@ export interface DiffCheckRules {
   readonly removableTests: readonly string[];
 }
 
+/** Package managers' lockfiles: generated, so never counted toward size, and a dependency change for the Lenses (lenses.ts). */
+export const LOCKFILE_GLOBS: readonly string[] = [
+  "**/package-lock.json",
+  "**/npm-shrinkwrap.json",
+  "**/yarn.lock",
+  "**/pnpm-lock.yaml",
+  "**/bun.lockb",
+  "**/Cargo.lock",
+  "**/poetry.lock",
+  "**/uv.lock",
+  "**/Pipfile.lock",
+  "**/Gemfile.lock",
+  "**/composer.lock",
+  "**/go.sum",
+];
+
 export const DEFAULT_DIFF_CHECK_RULES: DiffCheckRules = {
   markers: [
     ...["@ts-ignore", "@ts-expect-error", "eslint-disable", "# noqa", "# type: ignore", "//nolint"].map(
@@ -128,18 +144,7 @@ export const DEFAULT_DIFF_CHECK_RULES: DiffCheckRules = {
   ],
   proseFiles: ["**/*.md", "**/*.mdx", "**/*.markdown", "**/*.rst", "**/*.adoc", "**/*.txt"],
   generatedFiles: [
-    "**/package-lock.json",
-    "**/npm-shrinkwrap.json",
-    "**/yarn.lock",
-    "**/pnpm-lock.yaml",
-    "**/bun.lockb",
-    "**/Cargo.lock",
-    "**/poetry.lock",
-    "**/uv.lock",
-    "**/Pipfile.lock",
-    "**/Gemfile.lock",
-    "**/composer.lock",
-    "**/go.sum",
+    ...LOCKFILE_GLOBS,
     "**/*.min.js",
     "**/*.min.css",
     "**/__snapshots__/**",

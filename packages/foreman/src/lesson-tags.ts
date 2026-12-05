@@ -1,4 +1,4 @@
-import { LENSES } from "./lenses.ts";
+import { LENSES, reviewerName, type Lens } from "./lenses.ts";
 import { TICKET_AREAS, TICKET_ROLES } from "./tickets.ts";
 
 /**
@@ -16,11 +16,8 @@ export const ALL_AREAS = "all";
 /** The kinds of Run a lesson can be for, whatever their Role. */
 export const RUN_AUDIENCES = ["pm", "implementer", "reviewer", "verifier"] as const;
 
-/** The Lenses (lenses.ts): Reviewers chosen by risk and by what a Ticket touches. A lesson can be for one. */
-export const LENS_AUDIENCES = LENSES;
-
-/** Every audience a lesson can name: a kind of Run, a Role, a Lens, or everyone. */
-export const LESSON_AUDIENCES = [...RUN_AUDIENCES, ...TICKET_ROLES, ...LENS_AUDIENCES, EVERYONE] as const;
+/** Every audience a lesson can name: a kind of Run, a Role, a Lens (lenses.ts), or everyone. */
+export const LESSON_AUDIENCES = [...RUN_AUDIENCES, ...TICKET_ROLES, ...LENSES, EVERYONE] as const;
 
 export type LessonAudience = (typeof LESSON_AUDIENCES)[number];
 
@@ -29,7 +26,7 @@ export const LESSON_AREAS = [...TICKET_AREAS, ALL_AREAS] as const;
 
 export type LessonArea = (typeof LESSON_AREAS)[number];
 
-/** How each audience reads to the owner. */
+/** How each audience reads to the owner; a Lens as its Reviewers are named ("security Lens"). */
 export const LESSON_AUDIENCE_LABELS: Readonly<Record<LessonAudience, string>> = {
   pm: "PM",
   implementer: "Implementers",
@@ -39,11 +36,15 @@ export const LESSON_AUDIENCE_LABELS: Readonly<Record<LessonAudience, string>> = 
   frontend: "frontend",
   data: "data",
   devops: "devops",
-  security: "security Lens",
-  privacy: "privacy Lens",
-  doubt: "doubt Lens",
+  ...lensLabels(),
   everyone: "everyone",
 };
+
+function lensLabels(): Record<Lens, string> {
+  const labels = {} as Record<Lens, string>;
+  for (const lens of LENSES) labels[lens] = reviewerName(lens);
+  return labels;
+}
 
 /** A lesson's tags, each list in canonical order and never empty. */
 export interface LessonTags {

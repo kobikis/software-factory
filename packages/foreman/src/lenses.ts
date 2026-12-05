@@ -1,4 +1,5 @@
 import { INFRA_PATHS, pathMatchesAny } from "./roles.ts";
+import { LOCKFILE_GLOBS } from "./diff-check.ts";
 import { diffCheckAreaLines } from "./diff-check-settings.ts";
 import { reviewerState, type OrderView, type ReviewerState, type RunView, type TicketView } from "./orders.ts";
 import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
@@ -14,6 +15,11 @@ export type Lens = (typeof LENSES)[number];
 
 export function isLens(value: unknown): value is Lens {
   return (LENSES as readonly unknown[]).includes(value);
+}
+
+/** How a Reviewer is named on its Ticket: "the backend Reviewer", or "the security Lens" for a Lens. */
+export function reviewerName(role: string): string {
+  return isLens(role) ? `${role} Lens` : `${role} Reviewer`;
 }
 
 /** One Lens a Ticket's work goes through, and why. */
@@ -79,28 +85,19 @@ export const DEFAULT_AREA_GLOBS: AreaGlobs = {
   infra: INFRA_PATHS,
   deps: [
     "**/package.json",
-    "**/package-lock.json",
-    "**/npm-shrinkwrap.json",
-    "**/pnpm-lock.yaml",
-    "**/yarn.lock",
     "**/.npmrc",
     "**/requirements*.txt",
     "**/pyproject.toml",
-    "**/poetry.lock",
-    "**/uv.lock",
     "**/Pipfile",
-    "**/Pipfile.lock",
     "**/go.mod",
-    "**/go.sum",
     "**/Cargo.toml",
-    "**/Cargo.lock",
     "**/Gemfile",
-    "**/Gemfile.lock",
     "**/pom.xml",
     "**/build.gradle",
     "**/build.gradle.kts",
     "**/composer.json",
-    "**/composer.lock",
+    // The Diff check's generated lockfiles (diff-check.ts).
+    ...LOCKFILE_GLOBS,
   ],
   ui: ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.css", "**/*.scss", "**/*.html", "**/components/**"],
 };

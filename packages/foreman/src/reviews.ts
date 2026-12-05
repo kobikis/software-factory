@@ -1,7 +1,7 @@
 import type { ForemanContext } from "./context.ts";
 import { evidenceMapForReviewers, type EvidenceMap } from "./evidence-map.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
-import { isLens, type Lens } from "./lenses.ts";
+import { isLens, reviewerName, type Lens } from "./lenses.ts";
 import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { implementerPrompt, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
@@ -28,10 +28,6 @@ export function parseReview(summary: string): { readonly verdict: ReviewVerdict;
   };
 }
 
-/** How a Reviewer is named on its Ticket: "the backend Reviewer", or "the security Lens" for a Lens. */
-export function reviewerName(role: string): string {
-  return isLens(role) ? `${role} Lens` : `${role} Reviewer`;
-}
 
 /**
  * The prompt for one Role's Reviewer of a Ticket, or one of its Lenses: Matt
