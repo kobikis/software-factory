@@ -167,6 +167,27 @@ describe("the access log: one entry per lookup, the shape and never the contents
     expectNothingPlanted(JSON.stringify(entries));
   });
 
+  it("reports urgent news once even when heartbeats overlap behind a slow log", async () => {
+    const memory = new InMemoryAssistantMemory();
+    const slowLog = new InMemoryAccessLog({ now: () => NOW });
+    const record = slowLog.record.bind(slowLog);
+    slowLog.record = async (entry) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return record(entry);
+    };
+    const sent: FromAssistant[] = [];
+    const zone = createAssistant({ runtime: { research: async () => "" }, memory, connectors: world(), accessLog: slowLog, now: () => NOW, send: (message) => sent.push(message) });
+
+    await Promise.all([
+      zone.handle({ type: "Heartbeat", heartbeatId: "h1", at: NOW.toISOString(), digest: false, timeZone: "UTC" }),
+      zone.handle({ type: "Heartbeat", heartbeatId: "h2", at: NOW.toISOString(), digest: false, timeZone: "UTC" }),
+    ]);
+
+    const urgent = sent.flatMap((message) => (message.type === "HeartbeatReported" ? message.urgent : []));
+    expect(urgent.length).toBeGreaterThan(0);
+    expect(new Set(urgent).size).toBe(urgent.length);
+  });
+
   it("logs a schedule's skip check as one Gmail search for the schedule, with how many matched", async () => {
     const { zone, accessLog, sent } = await setup({
       async research() {

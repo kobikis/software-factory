@@ -51,7 +51,15 @@ export function createAssistant({
   const lookups: Lookups = { connectors, recall: (query, limit) => recall(memory, query, limit), web };
   const watched = (context: AccessContext) => watchLookups(lookups, accessLog, context, now);
 
-  async function onHeartbeat(message: HeartbeatMessage): Promise<void> {
+  // One heartbeat at a time: each reads what earlier ones reported before it remembers its own, so overlapping
+  // heartbeats (the factory doesn't wait for one before the next) would report the same urgent news twice.
+  let heartbeats: Promise<void> = Promise.resolve();
+  function onHeartbeat(message: HeartbeatMessage): Promise<void> {
+    heartbeats = heartbeats.then(() => beat(message));
+    return heartbeats;
+  }
+
+  async function beat(message: HeartbeatMessage): Promise<void> {
     try {
       const outcome = await heartbeat(message, {
         connectors: watched({ source: "heartbeat", sourceId: message.heartbeatId }).connectors,
