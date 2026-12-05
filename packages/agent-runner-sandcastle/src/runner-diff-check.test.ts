@@ -59,7 +59,7 @@ describe("the runner's Diff check", () => {
       summary: "Built the cart.",
       branch: turn.invocation.branch,
       commits: ["c0ffee1"],
-      diffCheck: checkDiff(diff, DEFAULT_DIFF_CHECK_RULES),
+      diffCheck: await checkDiff(diff, DEFAULT_DIFF_CHECK_RULES),
     });
     expect(finished.diffCheck?.findings).toEqual([{ rule: "skipped-test", severity: "fail", path: "src/cart.test.ts", line: 1, detail: ".only(" }]);
   });

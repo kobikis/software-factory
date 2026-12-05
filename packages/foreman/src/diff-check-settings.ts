@@ -93,6 +93,13 @@ export function diffCheckSettings(recipe: string | undefined): DiffCheckSettings
       } catch {
         return void problem(`pattern ${name}'s regex doesn't compile`);
       }
+      const risk = regexRisk(regex!);
+      if (risk === "backreference") return void problem(`pattern ${name} uses a backreference, which isn't allowed`);
+      if (risk === "nested") {
+        return void problem(
+          `pattern ${name} repeats a group that itself repeats or has alternatives, which can take forever on some lines; rewrite it without the nesting`,
+        );
+      }
       const where = paths === undefined ? ["**"] : globs(paths);
       if (where.length === 0) return void problem(`pattern ${name} names no paths after “in”`);
       patterns.push({ name, regex: regex!, ...(flags !== "" && { flags }), paths: where });
@@ -117,6 +124,66 @@ export function diffCheckSettings(recipe: string | undefined): DiffCheckSettings
     };
   }
   return { rules: { ...rules, ...(patterns.length > 0 && { patterns }) }, fromRecipe: true };
+}
+
+const QUANTIFIER = /^(?:[*+?]|\{\d+(?:,\d*)?\})/;
+
+/**
+ * Why a compiling regex could still freeze the process that runs it, or
+ * undefined: a backreference, or a nested quantifier (a group repeated by
+ * `*`, `+` or `{n,}`/`{n,m}` that itself holds a quantifier or alternatives:
+ * `(a+)+`, `(a*)*`, `(a|aa)+`), the shapes that backtrack exponentially.
+ * Deliberately strict: `(foo|bar)+` is refused too. The scan is still bounded
+ * at run time (diff-check-patterns.ts); this keeps the slow shapes out of a
+ * Run Recipe in the first place. Pure.
+ */
+export function regexRisk(source: string): "nested" | "backreference" | undefined {
+  /** Each open group: whether it holds a quantifier or an alternative. */
+  const groups: boolean[] = [false];
+  let i = 0;
+  while (i < source.length) {
+    const char = source[i]!;
+    if (char === "(") {
+      groups.push(false);
+      i++;
+      const opening = /^\?(?:[:=!]|<[=!]|<[A-Za-z_$][\w$]*>)/.exec(source.slice(i));
+      if (opening) i += opening[0].length;
+    } else if (char === ")") {
+      const risky = groups.length > 1 ? groups.pop()! : false;
+      i++;
+      const quantifier = QUANTIFIER.exec(source.slice(i))?.[0];
+      if (quantifier !== undefined) {
+        const bounds = /^\{(\d+)(?:,(\d*))?\}$/.exec(quantifier);
+        const repeats = quantifier === "*" || quantifier === "+" || (bounds !== null && (bounds[2] === undefined ? Number(bounds[1]) > 1 : bounds[2] === "" || Number(bounds[2]) > 1));
+        if (repeats && risky) return "nested";
+        i += quantifier.length;
+        if (source[i] === "?") i++;
+      }
+      if (risky || quantifier !== undefined) groups[groups.length - 1] = true;
+    } else if (char === "|") {
+      groups[groups.length - 1] = true;
+      i++;
+    } else {
+      // One atom: an escape, a character class, or a character.
+      if (char === "\\") {
+        const next = source[i + 1] ?? "";
+        if (/[1-9]/.test(next) || (next === "k" && source[i + 2] === "<")) return "backreference";
+        i += 2;
+      } else if (char === "[") {
+        // Skip to the class's closing bracket.
+        i++;
+        while (i < source.length && source[i] !== "]") i += source[i] === "\\" ? 2 : 1;
+        i++;
+      } else i++;
+      const quantifier = QUANTIFIER.exec(source.slice(i))?.[0];
+      if (quantifier !== undefined) {
+        groups[groups.length - 1] = true;
+        i += quantifier.length;
+        if (source[i] === "?") i++;
+      }
+    }
+  }
+  return undefined;
 }
 
 type SettingName = "new file lines" | "change lines" | "mode" | "ignored" | "generated" | "test files" | "prose files";

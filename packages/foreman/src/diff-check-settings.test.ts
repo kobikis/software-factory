@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { checkDiff, DEFAULT_DIFF_CHECK_RULES } from "./diff-check.ts";
+import { DEFAULT_DIFF_CHECK_RULES } from "./diff-check.ts";
+import { checkDiff } from "./diff-check-patterns.ts";
 import { diffCheckSettings, diffCheckSettingsView } from "./diff-check-settings.ts";
 
 const recipe = (diffCheck: string) => ["# Run Recipe", "", "## Test", "", "`npm test`", "", "## Diff check", "", diffCheck, "", "## Seed", "", "None."].join("\n");
@@ -56,6 +57,14 @@ describe("a Run Recipe's Diff check settings", () => {
     });
   });
 
+  it("take patterns with groups, classes and quantifiers that don't nest", () => {
+    const regexes = [String.raw`/(foo|bar)baz/`, String.raw`/(ab)+c/`, String.raw`/[(+*]+\(x\)*/`, String.raw`/(a+)?b/`, String.raw`/\(\w+\)+/`, String.raw`/a{2,3}(b|c)/`];
+    const settings = diffCheckSettings(recipe(regexes.map((regex, index) => `- pattern p${index}: ${regex}`).join("\n")));
+
+    expect(settings.problem).toBeUndefined();
+    expect(settings.rules.patterns.map((pattern) => `/${pattern.regex}/`)).toEqual(regexes);
+  });
+
   it("take keys in any case, with or without a bullet or bold", () => {
     expect(diffCheckSettings(recipe(["* **New file lines**: 300", "Mode: fail", "+ `ignore`: build/**"].join("\n"))).rules).toEqual({
       ...DEFAULT_DIFF_CHECK_RULES,
@@ -85,6 +94,17 @@ describe("a Run Recipe's Diff check settings", () => {
     ["a pattern without a name", "- pattern: /a/", "line 1: a pattern needs a name: pattern <name>: /regex/flags in <paths>"],
     ["a regex too long", `- pattern long: /${"a".repeat(301)}/`, "line 1: pattern long's regex is longer than 300 characters"],
     ["a bullet that isn't a setting", "- no skips please", "line 1: “no skips please” isn't a Diff check setting"],
+    ...[String.raw`/(a+)+$/`, String.raw`/(a*)*/`, String.raw`/(a|aa)+/`, String.raw`/(?:\w+\s?)*;/`, String.raw`/((ab)*c)+/`, String.raw`/(a+){2,}/`].map(
+      (regex) =>
+        [
+          `a nested quantifier, ${regex}`,
+          `- pattern slow: ${regex}`,
+          "line 1: pattern slow repeats a group that itself repeats or has alternatives, which can take forever on some lines; rewrite it without the nesting",
+        ] as [string, string, string],
+    ),
+    ...[String.raw`/(a)\1/`, String.raw`/(?<q>["'])x\k<q>/`].map(
+      (regex) => [`a backreference, ${regex}`, `- pattern back: ${regex}`, "line 1: pattern back uses a backreference, which isn't allowed"] as [string, string, string],
+    ),
   ])("fall back to the defaults, and say why, for %s", (_, section, problem) => {
     expect(diffCheckSettings(recipe(section))).toEqual({
       rules: DEFAULT_DIFF_CHECK_RULES,
@@ -102,20 +122,20 @@ describe("a Run Recipe's Diff check settings", () => {
     );
   });
 
-  it("can't weaken the credential rule: warn mode and ignored paths still fail a credential", () => {
+  it("can't weaken the credential rule: warn mode and ignored paths still fail a credential", async () => {
     // A planted fake, assembled at run time so this file holds no credential-shaped literal.
     const github = `ghp_${"A1b2C3d4E5".repeat(4)}`;
     const { rules } = diffCheckSettings(recipe(["- mode: warn", "- ignored: **", "- prose files: **", "- generated: **"].join("\n")));
 
-    expect(checkDiff(added("src/config.ts", [`const token = "${github}";`]), rules).findings).toEqual([
+    expect((await checkDiff(added("src/config.ts", [`const token = "${github}";`]), rules)).findings).toEqual([
       { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: expect.any(String) },
     ]);
   });
 
-  it("in warn mode, warn on size and pattern findings and still fail the built-in markers", () => {
+  it("in warn mode, warn on size and pattern findings and still fail the built-in markers", async () => {
     const { rules } = diffCheckSettings(recipe(["- mode: warn", "- new file lines: 2", "- pattern no-console: /console\\.log/ in src/**"].join("\n")));
 
-    expect(checkDiff(added("src/a.ts", ["console.log(1);", "// @ts-ignore", "x;"]), rules).findings).toEqual([
+    expect((await checkDiff(added("src/a.ts", ["console.log(1);", "// @ts-ignore", "x;"]), rules)).findings).toEqual([
       { rule: "suppression", severity: "fail", path: "src/a.ts", line: 2, detail: "@ts-ignore" },
       { rule: "pattern", severity: "warn", path: "src/a.ts", line: 1, detail: "no-console" },
       { rule: "file-too-long", severity: "warn", path: "src/a.ts", detail: "3 lines; the limit is 2" },

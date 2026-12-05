@@ -509,7 +509,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (request.baseBranch === undefined) return "the Run has no branch it started from.";
     try {
       const { diff, history } = await this.#sandbox.passDiff({ targetRepo: request.targetRepo, branch, baseBranch: request.baseBranch });
-      return checkDiff(diff, rules, history);
+      return await checkDiff(diff, rules, history);
     } catch (error) {
       return errorText(error);
     }

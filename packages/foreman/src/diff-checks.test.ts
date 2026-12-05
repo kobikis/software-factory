@@ -233,7 +233,7 @@ describe("a planted credential", () => {
       `+export const SLACK_TOKEN = "${TOKEN}";`,
       "",
     ].join("\n");
-    const result = checkDiff(diff, DEFAULT_DIFF_CHECK_RULES);
+    const result = await checkDiff(diff, DEFAULT_DIFF_CHECK_RULES);
     expect(result.findings).toEqual([expect.objectContaining({ rule: "credential", path: "src/config.ts", line: 1 })]);
 
     await finishPass(result);
@@ -277,7 +277,7 @@ describe("the Run Recipe's Diff check settings", () => {
   it("can add a pattern that trips the check and sends the pass back, named in its findings", async () => {
     const { request, ticket, reviewers, comments, finishPass } = await building({ diffCheckSection: "- pattern no-console: /console\\.log\\(/ in src/**" });
 
-    const result = checkDiff(changedLines("src/cart.ts", ["const total = sum(items);", "console.log(total);"]), request("run-4").diffCheck!);
+    const result = await checkDiff(changedLines("src/cart.ts", ["const total = sum(items);", "console.log(total);"]), request("run-4").diffCheck!);
     await finishPass(result);
 
     expect(result.findings).toEqual([{ rule: "pattern", severity: "fail", path: "src/cart.ts", line: 6, detail: "no-console" }]);

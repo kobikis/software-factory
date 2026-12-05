@@ -32,7 +32,9 @@ export type DiffCheckRule =
   /** The pass changes more lines than the limit, over all its files. */
   | "change-too-large"
   /** An added line matching one of the Run Recipe's own forbidden patterns. */
-  | "pattern";
+  | "pattern"
+  /** A pattern that ran out of time, so the check stopped there: its detail is the pattern's name. */
+  | "slow-pattern";
 
 /** A finding that fails the pass, or only warns (size and pattern findings, when the rules say so). */
 export type DiffCheckSeverity = "fail" | "warn";
@@ -240,14 +242,34 @@ function markerAt(text: string, marker: string): number {
   return -1;
 }
 
+/** The longest part of a line a pattern is tested against: a longer line is tested on its first this many characters. */
+export const MAX_SCANNED_LINE = 2000;
+
+/** One pattern and the added lines (each cut to `MAX_SCANNED_LINE`) it must be tested against. */
+export interface PatternScan {
+  readonly name: string;
+  readonly regex: string;
+  readonly flags?: string;
+  readonly lines: readonly string[];
+}
+
+/** What testing one pattern found: the indexes of its lines that matched, or that time ran out while it ran or before it started. */
+export type PatternScanOutcome = { readonly matches: readonly number[] } | { readonly timedOut: "running" | "not reached" };
+
+/** Tests each pattern against its lines, bounded in time (diff-check-patterns.ts runs them off the main thread). */
+export type PatternScanner = (scans: readonly PatternScan[]) => Promise<readonly PatternScanOutcome[]>;
+
 /**
  * The Diff check of a pass's unified diff (`git diff -M -U0 <base>...<branch>`)
- * under `rules`. Pure. `history`, each of the pass's commits as `git log -p`
- * prints them after a `commit <sha>` line, is where credentials are looked
- * for when given: a credential a later commit took out of the file is still
- * on the branch. Without it, they are looked for in `diff`.
+ * under `rules`, with the Run Recipe's patterns tested by `scanPatterns`, so
+ * no regex runs unbounded on the caller's thread: callers use `checkDiff`
+ * (diff-check-patterns.ts), which tests them in a worker with a time limit.
+ * `history`, each of the pass's commits as `git log -p` prints them after a
+ * `commit <sha>` line, is where credentials are looked for when given: a
+ * credential a later commit took out of the file is still on the branch.
+ * Without it, they are looked for in `diff`.
  */
-export function checkDiff(diff: string, rules: DiffCheckRules, history?: string): DiffCheckResult {
+export async function checkDiffWith(scanPatterns: PatternScanner, diff: string, rules: DiffCheckRules, history?: string): Promise<DiffCheckResult> {
   const files = parseDiff(diff);
   const findings: DiffCheckFinding[] = [];
   // Credentials first, everywhere: no class of file and no setting lets one through.
@@ -258,8 +280,8 @@ export function checkDiff(diff: string, rules: DiffCheckRules, history?: string)
       if (shape) findings.push({ rule: "credential", severity: "fail", path: file.path, line, detail: `${shape.name}${added}` });
     }
   }
+  const matched = await patternMatches(scanPatterns, files, rules);
   const sizeSeverity = rules.sizeMode;
-  const patterns = rules.patterns.map((pattern) => ({ ...pattern, compiled: new RegExp(pattern.regex, pattern.flags) }));
   let changeLines = 0;
   for (const file of files) {
     const { path } = file;
@@ -276,9 +298,9 @@ export function checkDiff(diff: string, rules: DiffCheckRules, history?: string)
         if (marker) findings.push({ rule: marker.rule, severity: "fail", path, line, detail: marker.text });
       }
     }
-    for (const pattern of patterns.filter((candidate) => pathMatchesAny(path, candidate.paths))) {
-      for (const { line, text } of file.added) {
-        if (pattern.compiled.test(text)) findings.push({ rule: "pattern", severity: rules.patternMode, path, line, detail: pattern.name });
+    for (const pattern of rules.patterns) {
+      for (const { line } of file.added) {
+        if (matched.lines.has(matchKey(pattern.name, file, line))) findings.push({ rule: "pattern", severity: rules.patternMode, path, line, detail: pattern.name });
       }
     }
     if (pathMatchesAny(path, rules.generatedFiles)) continue;
@@ -287,10 +309,51 @@ export function checkDiff(diff: string, rules: DiffCheckRules, history?: string)
       findings.push({ rule: "file-too-long", severity: sizeSeverity, path, detail: `${file.added.length} lines; the limit is ${rules.maxNewFileLines}` });
     }
   }
+  if (matched.slow !== undefined) findings.push({ rule: "slow-pattern", severity: rules.patternMode, detail: matched.slow });
   if (changeLines > rules.maxChangeLines) {
     findings.push({ rule: "change-too-large", severity: sizeSeverity, detail: `${changeLines} changed lines; the limit is ${rules.maxChangeLines}` });
   }
   return { findings, files: files.length };
+}
+
+const matchKey = (pattern: string, file: ChangedFile, line: number) => `${pattern}\0${file.path}\0${line}`;
+
+/**
+ * Which added lines match which pattern, and the pattern that ran out of
+ * time, if one did. A pattern looks only at its paths, never at ignored or
+ * generated files, and at each line's first `MAX_SCANNED_LINE` characters.
+ */
+async function patternMatches(scanPatterns: PatternScanner, files: readonly ChangedFile[], rules: DiffCheckRules): Promise<{ lines: Set<string>; slow?: string }> {
+  const lines = new Set<string>();
+  const scanned = files.filter((file) => !pathMatchesAny(file.path, rules.ignoredFiles) && !pathMatchesAny(file.path, rules.generatedFiles));
+  const scans = rules.patterns.map((pattern) => {
+    const keys: string[] = [];
+    const texts: string[] = [];
+    for (const file of scanned.filter((candidate) => pathMatchesAny(candidate.path, pattern.paths))) {
+      for (const { line, text } of file.added) {
+        keys.push(matchKey(pattern.name, file, line));
+        texts.push(text.slice(0, MAX_SCANNED_LINE));
+      }
+    }
+    return { keys, scan: { name: pattern.name, regex: pattern.regex, ...(pattern.flags !== undefined && { flags: pattern.flags }), lines: texts } };
+  });
+  if (scans.every(({ keys }) => keys.length === 0)) return { lines };
+  const outcomes = await scanPatterns(scans.map(({ scan }) => scan));
+  const unfinished = (index: number) => {
+    const outcome = outcomes[index];
+    return outcome === undefined || "timedOut" in outcome;
+  };
+  scans.forEach(({ keys }, index) => {
+    const outcome = outcomes[index];
+    if (outcome !== undefined && "matches" in outcome) for (const match of outcome.matches) lines.add(keys[match]!);
+  });
+  const running = scans.findIndex((_, index) => {
+    const outcome = outcomes[index];
+    return outcome !== undefined && "timedOut" in outcome && outcome.timedOut === "running";
+  });
+  // Time ran out on the pattern that was running, or (between two) on the first that didn't finish.
+  const slow = scans[running !== -1 ? running : scans.findIndex((_, index) => unfinished(index))]?.scan.name;
+  return { lines, ...(slow !== undefined && { slow }) };
 }
 
 /** Whether the pass fails its Diff check: any finding that isn't only a warning. */
@@ -306,10 +369,14 @@ const RULE_TEXT: Readonly<Record<DiffCheckRule, string>> = {
   "file-too-long": "a new file too long",
   "change-too-large": "too large",
   pattern: "a forbidden pattern",
+  "slow-pattern": "a pattern that took too long",
 };
 
 /** One finding in words: where, and what the rule saw, never what matched. */
 export function diffCheckFindingText(finding: DiffCheckFinding): string {
+  if (finding.rule === "slow-pattern") {
+    return `The whole change: pattern ${finding.detail} took too long, so the Diff check stopped there: it and any pattern after it weren't fully checked. Simplify it in the Run Recipe.`;
+  }
   const where = finding.path === undefined ? "The whole change" : `\`${finding.path}\`${finding.line === undefined ? "" : ` line ${finding.line}`}`;
   const detail =
     finding.detail === undefined ? "" : finding.rule === "suppression" || finding.rule === "skipped-test" ? ` (\`${finding.detail}\`)` : ` (${finding.detail})`;

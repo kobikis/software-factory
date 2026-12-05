@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { checkDiff, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, testsToRemove, type DiffCheckFinding } from "./diff-check.ts";
+import { DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, MAX_SCANNED_LINE, testsToRemove, type DiffCheckFinding } from "./diff-check.ts";
+import { checkDiff } from "./diff-check-patterns.ts";
 
 // Fixtures are unified diffs as `git diff -M -U0` prints them.
 
@@ -48,7 +49,7 @@ function renamed(from: string, to: string): string {
 }
 
 const diff = (...files: readonly string[]) => `${files.join("\n")}\n`;
-const check = (text: string, rules = DEFAULT_DIFF_CHECK_RULES) => checkDiff(text, rules).findings;
+const check = async (text: string, rules = DEFAULT_DIFF_CHECK_RULES) => (await checkDiff(text, rules)).findings;
 const rulesOf = (findings: readonly DiffCheckFinding[]) => findings.map((finding) => finding.rule);
 
 describe("the Diff check's suppression rule", () => {
@@ -60,24 +61,24 @@ describe("the Diff check's suppression rule", () => {
     ["tools/run.py", "import os  # noqa"],
     ["tools/run.py", "x = f()  # type: ignore"],
     ["cmd/main.go", "x := f() //nolint"],
-  ])("fails a new suppression in a code file: %s %j", (path, line) => {
-    expect(check(diff(changed(path, 10, ["const a = 1;", line])))).toEqual([
+  ])("fails a new suppression in a code file: %s %j", async (path, line) => {
+    expect(await check(diff(changed(path, 10, ["const a = 1;", line])))).toEqual([
       { rule: "suppression", severity: "fail", path, line: 11, detail: expect.any(String) },
     ]);
   });
 
-  it("lets prose files mention the markers", () => {
+  it("lets prose files mention the markers", async () => {
     const text = diff(
       added("docs/testing.md", ["Never add `@ts-ignore` or `# noqa`; `eslint-disable` is banned too."]),
       added("docs/guide.rst", ["Avoid // @ts-expect-error."]),
       added("docs/guide.adoc", ["Avoid //nolint."]),
     );
 
-    expect(check(text)).toEqual([]);
+    expect(await check(text)).toEqual([]);
   });
 
-  it("ignores suppressions the pass removed", () => {
-    expect(check(diff(changed("src/app.ts", 3, ["const a = f();"], ["// @ts-ignore", "const a = f();"])))).toEqual([]);
+  it("ignores suppressions the pass removed", async () => {
+    expect(await check(diff(changed("src/app.ts", 3, ["const a = f();"], ["// @ts-ignore", "const a = f();"])))).toEqual([]);
   });
 });
 
@@ -88,42 +89,42 @@ describe("the Diff check's skipped-test rule", () => {
     ["test/cart.js", 'xit("adds an item", () => {'],
     ["src/__tests__/cart.ts", 'xdescribe("cart", () => {'],
     ["e2e/cart.ts", 'test.todo("removes an item");'],
-  ])("fails a skipped or focused test in a test file: %s %j", (path, line) => {
-    expect(check(diff(changed(path, 4, [line])))).toEqual([{ rule: "skipped-test", severity: "fail", path, line: 4, detail: expect.any(String) }]);
+  ])("fails a skipped or focused test in a test file: %s %j", async (path, line) => {
+    expect(await check(diff(changed(path, 4, [line])))).toEqual([{ rule: "skipped-test", severity: "fail", path, line: 4, detail: expect.any(String) }]);
   });
 
-  it("lets a helper named skip, and names that end in a marker, pass", () => {
+  it("lets a helper named skip, and names that end in a marker, pass", async () => {
     const text = diff(
       changed("src/cart.test.ts", 7, ["const rest = skip(items, 2);", "process.exit(1);", "const box = maxdescribe(1);", 'it("adds", () => {});']),
     );
 
-    expect(check(text)).toEqual([]);
+    expect(await check(text)).toEqual([]);
   });
 
-  it("counts skip markers in test files only", () => {
-    expect(check(diff(changed("src/query.ts", 1, ["return rows.skip(10).only(5);"])))).toEqual([]);
+  it("counts skip markers in test files only", async () => {
+    expect(await check(diff(changed("src/query.ts", 1, ["return rows.skip(10).only(5);"])))).toEqual([]);
   });
 
-  it("lets a test folder's prose mention them", () => {
-    expect(check(diff(added("tests/README.md", ["Never commit `.only(` or `xit(`."])))).toEqual([]);
+  it("lets a test folder's prose mention them", async () => {
+    expect(await check(diff(added("tests/README.md", ["Never commit `.only(` or `xit(`."])))).toEqual([]);
   });
 });
 
 describe("the Diff check's deleted-test rule", () => {
-  it("fails a deleted test file", () => {
-    expect(check(diff(deleted("src/cart.test.ts", ['it("adds", () => {});'])))).toEqual([
+  it("fails a deleted test file", async () => {
+    expect(await check(diff(deleted("src/cart.test.ts", ['it("adds", () => {});'])))).toEqual([
       { rule: "deleted-test", severity: "fail", path: "src/cart.test.ts" },
     ]);
   });
 
-  it("lets a test file be renamed, or a file that isn't a test be deleted", () => {
-    expect(check(diff(renamed("src/cart.test.ts", "src/basket.test.ts"), deleted("src/legacy.ts", ["export {};"])))).toEqual([]);
+  it("lets a test file be renamed, or a file that isn't a test be deleted", async () => {
+    expect(await check(diff(renamed("src/cart.test.ts", "src/basket.test.ts"), deleted("src/legacy.ts", ["export {};"])))).toEqual([]);
   });
 
-  it("lets a test file the Ticket says to remove be deleted", () => {
+  it("lets a test file the Ticket says to remove be deleted", async () => {
     const rules = { ...DEFAULT_DIFF_CHECK_RULES, removableTests: ["src/legacy/**"] };
 
-    expect(check(diff(deleted("src/legacy/old.test.ts", ['it("x", () => {});'])), rules)).toEqual([]);
+    expect(await check(diff(deleted("src/legacy/old.test.ts", ['it("x", () => {});'])), rules)).toEqual([]);
   });
 });
 
@@ -141,30 +142,30 @@ describe("the Diff check's credential rule", () => {
     ["infra/main.tf", `access_key = "${AWS}"`],
     ["src/claude.py", `KEY = '${ANTHROPIC}'`],
     ["deploy/id_rsa", KEY],
-  ])("fails anything shaped like a credential: %s", (path, line) => {
-    expect(check(diff(added(path, ["// config", line])))).toEqual([
+  ])("fails anything shaped like a credential: %s", async (path, line) => {
+    expect(await check(diff(added(path, ["// config", line])))).toEqual([
       { rule: "credential", severity: "fail", path, line: 2, detail: expect.stringMatching(/^an? /) },
     ]);
   });
 
-  it("never carries the value it matched", () => {
-    const result = checkDiff(diff(added("src/config.ts", [`const token = "${SLACK}";`])), DEFAULT_DIFF_CHECK_RULES);
+  it("never carries the value it matched", async () => {
+    const result = await checkDiff(diff(added("src/config.ts", [`const token = "${SLACK}";`])), DEFAULT_DIFF_CHECK_RULES);
 
     expect(JSON.stringify(result)).not.toContain(SLACK);
     expect(JSON.stringify(result)).not.toContain("1234567890");
   });
 
-  it("fails one in prose, in an ignored file, and in warn mode too", () => {
+  it("fails one in prose, in an ignored file, and in warn mode too", async () => {
     const rules = { ...DEFAULT_DIFF_CHECK_RULES, ignoredFiles: ["vendor/**"], sizeMode: "warn" as const };
     const text = diff(added("docs/setup.md", [`Use ${GITHUB}.`]), added("vendor/lib.js", [`k="${AWS}"`]));
 
-    expect(check(text, rules)).toEqual([
+    expect(await check(text, rules)).toEqual([
       expect.objectContaining({ rule: "credential", severity: "fail", path: "docs/setup.md" }),
       expect.objectContaining({ rule: "credential", severity: "fail", path: "vendor/lib.js" }),
     ]);
   });
 
-  it("reads the pass's history, so a credential a later commit took out of the file still fails", () => {
+  it("reads the pass's history, so a credential a later commit took out of the file still fails", async () => {
     const sha1 = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
     const sha2 = "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
     const history = [
@@ -178,55 +179,55 @@ describe("the Diff check's credential rule", () => {
     ].join("\n");
     const net = diff(added("src/config.ts", ["// config", "export const token = process.env.TOKEN;"]));
 
-    expect(checkDiff(net, DEFAULT_DIFF_CHECK_RULES, history).findings).toEqual([
+    expect((await checkDiff(net, DEFAULT_DIFF_CHECK_RULES, history)).findings).toEqual([
       { rule: "credential", severity: "fail", path: "src/config.ts", line: 2, detail: "a GitHub token, added in commit a1b2c3d" },
     ]);
-    expect(JSON.stringify(checkDiff(net, DEFAULT_DIFF_CHECK_RULES, history))).not.toContain(GITHUB);
+    expect(JSON.stringify(await checkDiff(net, DEFAULT_DIFF_CHECK_RULES, history))).not.toContain(GITHUB);
   });
 
-  it("reports a credential still in the file once, from the commit that added it", () => {
+  it("reports a credential still in the file once, from the commit that added it", async () => {
     const sha = "c1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
     const file = added("src/config.ts", [`k = "${AWS}"`]);
 
-    expect(checkDiff(diff(file), DEFAULT_DIFF_CHECK_RULES, `commit ${sha}\n\n${file}\n`).findings).toEqual([
+    expect((await checkDiff(diff(file), DEFAULT_DIFF_CHECK_RULES, `commit ${sha}\n\n${file}\n`)).findings).toEqual([
       { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: "an AWS access key, added in commit c1b2c3d" },
     ]);
   });
 
-  it("lets code that only checks a token's prefix pass", () => {
+  it("lets code that only checks a token's prefix pass", async () => {
     const text = diff(
       changed("src/slack.ts", 3, ['if (!bot.startsWith("xoxb-")) return "A bot token starts with xoxb-.";', "const key = process.env.AWS_ACCESS_KEY_ID;"]),
     );
 
-    expect(check(text)).toEqual([]);
+    expect(await check(text)).toEqual([]);
   });
 });
 
 describe("the Diff check's size rules", () => {
   const lines = (count: number) => Array.from({ length: count }, (_, index) => `export const line${index} = ${index};`);
 
-  it("fail a new file over 500 lines, and pass one of 500", () => {
-    expect(check(diff(added("src/big.ts", lines(501))))).toEqual([
+  it("fail a new file over 500 lines, and pass one of 500", async () => {
+    expect(await check(diff(added("src/big.ts", lines(501))))).toEqual([
       { rule: "file-too-long", severity: "fail", path: "src/big.ts", detail: "501 lines; the limit is 500" },
     ]);
-    expect(check(diff(added("src/ok.ts", lines(500))))).toEqual([]);
+    expect(await check(diff(added("src/ok.ts", lines(500))))).toEqual([]);
   });
 
-  it("fail a change over 800 lines, added and removed, over all files", () => {
+  it("fail a change over 800 lines, added and removed, over all files", async () => {
     const text = diff(changed("src/a.ts", 1, lines(400), lines(1)), added("src/b.ts", lines(400)));
 
-    expect(check(text)).toEqual([{ rule: "change-too-large", severity: "fail", detail: "801 changed lines; the limit is 800" }]);
+    expect(await check(text)).toEqual([{ rule: "change-too-large", severity: "fail", detail: "801 changed lines; the limit is 800" }]);
   });
 
-  it("don't count generated files, such as lockfiles and snapshots", () => {
+  it("don't count generated files, such as lockfiles and snapshots", async () => {
     const text = diff(added("package-lock.json", lines(900)), added("src/__snapshots__/view.test.ts.snap", lines(600)));
 
-    expect(check(text)).toEqual([]);
+    expect(await check(text)).toEqual([]);
   });
 
-  it("only warn in warn mode, with other limits", () => {
+  it("only warn in warn mode, with other limits", async () => {
     const rules = { ...DEFAULT_DIFF_CHECK_RULES, maxNewFileLines: 10, maxChangeLines: 20, sizeMode: "warn" as const };
-    const findings = check(diff(added("src/a.ts", lines(21))), rules);
+    const findings = await check(diff(added("src/a.ts", lines(21))), rules);
 
     expect(rulesOf(findings)).toEqual(["file-too-long", "change-too-large"]);
     expect(findings.every((finding) => finding.severity === "warn")).toBe(true);
@@ -234,22 +235,22 @@ describe("the Diff check's size rules", () => {
 });
 
 describe("the Diff check's rules are data", () => {
-  it("that can add markers and test-file classes", () => {
+  it("that can add markers and test-file classes", async () => {
     const rules = {
       ...DEFAULT_DIFF_CHECK_RULES,
       markers: [...DEFAULT_DIFF_CHECK_RULES.markers, { rule: "skipped-test" as const, text: "t.Skip(", files: "tests" as const }],
       testFiles: [...DEFAULT_DIFF_CHECK_RULES.testFiles, "checks/**"],
     };
 
-    expect(check(diff(changed("checks/cart.go", 9, ['\tt.Skip("later")'])), rules)).toEqual([
+    expect(await check(diff(changed("checks/cart.go", 9, ['\tt.Skip("later")'])), rules)).toEqual([
       { rule: "skipped-test", severity: "fail", path: "checks/cart.go", line: 9, detail: "t.Skip(" },
     ]);
   });
 
-  it("that can ignore files for every rule but credentials", () => {
+  it("that can ignore files for every rule but credentials", async () => {
     const rules = { ...DEFAULT_DIFF_CHECK_RULES, ignoredFiles: ["vendor/**"] };
 
-    expect(check(diff(added("vendor/lib.ts", ["// @ts-ignore", ...Array.from({ length: 900 }, () => "x;")])), rules)).toEqual([]);
+    expect(await check(diff(added("vendor/lib.ts", ["// @ts-ignore", ...Array.from({ length: 900 }, () => "x;")])), rules)).toEqual([]);
   });
 });
 
@@ -257,13 +258,13 @@ describe("the Diff check's pattern rule", () => {
   const noConsole = { name: "no-console", regex: "console\\.log\\(", paths: ["src/**"] };
   const withPattern = (pattern = noConsole, patternMode: "fail" | "warn" = "fail") => ({ ...DEFAULT_DIFF_CHECK_RULES, patterns: [pattern], patternMode });
 
-  it("fails an added line matching a recipe's pattern in its paths, by name, never by what matched", () => {
-    expect(check(diff(changed("src/cart.ts", 4, ["const total = 1;", 'console.log("total", total);'])), withPattern())).toEqual([
+  it("fails an added line matching a recipe's pattern in its paths, by name, never by what matched", async () => {
+    expect(await check(diff(changed("src/cart.ts", 4, ["const total = 1;", 'console.log("total", total);'])), withPattern())).toEqual([
       { rule: "pattern", severity: "fail", path: "src/cart.ts", line: 5, detail: "no-console" },
     ]);
   });
 
-  it("looks only in the pattern's paths, at added lines, and not in ignored files", () => {
+  it("looks only in the pattern's paths, at added lines, and not in ignored files", async () => {
     const rules = { ...withPattern(), ignoredFiles: ["src/vendor/**"] };
     const text = diff(
       changed("scripts/dev.ts", 1, ['console.log("dev");']),
@@ -271,31 +272,70 @@ describe("the Diff check's pattern rule", () => {
       added("src/vendor/lib.ts", ['console.log("vendored");']),
     );
 
-    expect(check(text, rules)).toEqual([]);
+    expect(await check(text, rules)).toEqual([]);
   });
 
-  it("honours the pattern's flags", () => {
+  it("honours the pattern's flags", async () => {
     const shouting = { name: "no-todo", regex: "todo", flags: "i", paths: ["**"] };
 
-    expect(rulesOf(check(diff(changed("src/cart.ts", 1, ["// TODO later"])), withPattern(shouting)))).toEqual(["pattern"]);
+    expect(rulesOf(await check(diff(changed("src/cart.ts", 1, ["// TODO later"])), withPattern(shouting)))).toEqual(["pattern"]);
   });
 
-  it("only warns in warn mode", () => {
-    expect(check(diff(changed("src/cart.ts", 1, ["console.log(1);"])), withPattern(noConsole, "warn"))).toEqual([
+  it("only warns in warn mode", async () => {
+    expect(await check(diff(changed("src/cart.ts", 1, ["console.log(1);"])), withPattern(noConsole, "warn"))).toEqual([
       { rule: "pattern", severity: "warn", path: "src/cart.ts", line: 1, detail: "no-console" },
     ]);
   });
 
-  it("reads in words by its name", () => {
-    expect(diffCheckText(checkDiff(diff(changed("src/cart.ts", 1, ["console.log(1);"])), withPattern()))).toBe(
+  it("reads in words by its name", async () => {
+    expect(diffCheckText(await checkDiff(diff(changed("src/cart.ts", 1, ["console.log(1);"])), withPattern()))).toBe(
       "Diff check: 1 finding.\n\n1. `src/cart.ts` line 1: a forbidden pattern (no-console).",
+    );
+  });
+
+  it(`tests only a line's first ${MAX_SCANNED_LINE} characters`, async () => {
+    const padding = "x".repeat(MAX_SCANNED_LINE);
+    const text = diff(changed("src/cart.ts", 1, [`${padding}console.log(1);`, `console.log(2);${padding}`]));
+
+    expect(await check(text, withPattern())).toEqual([{ rule: "pattern", severity: "fail", path: "src/cart.ts", line: 2, detail: "no-console" }]);
+  });
+
+  it("doesn't look in generated files", async () => {
+    const everywhere = { ...noConsole, paths: ["**"] };
+
+    expect(await check(diff(added("dist/app.min.js", ["console.log(1);"]), changed("src/__snapshots__/cart.snap", 1, ["console.log(2);"])), withPattern(everywhere))).toEqual(
+      [],
+    );
+  });
+
+  it("stops a pattern that takes too long, off the main thread, and says so instead of hanging", async () => {
+    // A catastrophic regex the Run Recipe parser refuses, put straight into the rules as if it had slipped past.
+    const slow = { name: "slow", regex: "^(a+)+$", paths: ["**"] };
+    const rules = { ...DEFAULT_DIFF_CHECK_RULES, patterns: [noConsole, slow, { ...noConsole, name: "after" }] };
+    const text = diff(changed("src/cart.ts", 1, ["console.log(1);", `${"a".repeat(40)}!`]));
+    let ticks = 0;
+    const ticking = setInterval(() => ticks++, 10);
+    const started = Date.now();
+
+    const result = await checkDiff(text, rules, undefined, { patternTimeoutMs: 300 });
+    clearInterval(ticking);
+
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(ticks).toBeGreaterThan(5);
+    expect(result.findings).toEqual([
+      { rule: "pattern", severity: "fail", path: "src/cart.ts", line: 1, detail: "no-console" },
+      { rule: "slow-pattern", severity: "fail", detail: "slow" },
+    ]);
+    expect(diffCheckFailed(result)).toBe(true);
+    expect(diffCheckText(result)).toContain(
+      "2. The whole change: pattern slow took too long, so the Diff check stopped there: it and any pattern after it weren't fully checked. Simplify it in the Run Recipe.",
     );
   });
 });
 
 describe("the Diff check's result", () => {
-  it("lists every finding of a pass, by file and line, with how many files it changed", () => {
-    const result = checkDiff(
+  it("lists every finding of a pass, by file and line, with how many files it changed", async () => {
+    const result = await checkDiff(
       diff(changed("src/a.ts", 2, ["// @ts-ignore", "x;", "// eslint-disable-next-line"]), changed("src/a.test.ts", 5, ['it.only("x", () => {});'])),
       DEFAULT_DIFF_CHECK_RULES,
     );
@@ -310,25 +350,25 @@ describe("the Diff check's result", () => {
     });
   });
 
-  it("reads a diff whose removed lines look like file headers", () => {
+  it("reads a diff whose removed lines look like file headers", async () => {
     const text = diff(changed("src/a.ts", 1, ["// @ts-ignore"], ["-- a/x", "++ b/y"]));
 
-    expect(check(text)).toEqual([{ rule: "suppression", severity: "fail", path: "src/a.ts", line: 1, detail: "@ts-ignore" }]);
+    expect(await check(text)).toEqual([{ rule: "suppression", severity: "fail", path: "src/a.ts", line: 1, detail: "@ts-ignore" }]);
   });
 
-  it("is clean for an empty diff", () => {
-    expect(checkDiff("", DEFAULT_DIFF_CHECK_RULES)).toEqual({ files: 0, findings: [] });
+  it("is clean for an empty diff", async () => {
+    expect(await checkDiff("", DEFAULT_DIFF_CHECK_RULES)).toEqual({ files: 0, findings: [] });
   });
 });
 
 describe("a Diff check result in words", () => {
-  it("is one line when clean", () => {
+  it("is one line when clean", async () => {
     expect(diffCheckText({ files: 3, findings: [] })).toBe("Diff check: clean (3 files).");
     expect(diffCheckFailed({ files: 3, findings: [] })).toBe(false);
     expect(diffCheckText({ files: 0, findings: [] })).toBe("Diff check: clean (no files changed).");
   });
 
-  it("lists each finding by file and line, never more than the rule's own words", () => {
+  it("lists each finding by file and line, never more than the rule's own words", async () => {
     const result = {
       files: 4,
       findings: [
@@ -352,7 +392,7 @@ describe("a Diff check result in words", () => {
     );
   });
 
-  it("is clean with warnings when only size findings warn", () => {
+  it("is clean with warnings when only size findings warn", async () => {
     const result = { files: 1, findings: [{ rule: "file-too-long", severity: "warn", path: "src/big.ts", detail: "612 lines; the limit is 500" }] } as const;
 
     expect(diffCheckFailed(result)).toBe(false);
@@ -361,7 +401,7 @@ describe("a Diff check result in words", () => {
 });
 
 describe("the test files a Ticket says to remove", () => {
-  it("are the paths in backticks on lines that say to remove or delete them", () => {
+  it("are the paths in backticks on lines that say to remove or delete them", async () => {
     const body = [
       "Replace the old cart.",
       "",
@@ -374,7 +414,7 @@ describe("the test files a Ticket says to remove", () => {
     expect(testsToRemove(body)).toEqual(["src/legacy/cart.test.ts", "src/legacy/**", "e2e/old-*.spec.ts"]);
   });
 
-  it("are none when the Ticket says nothing of the kind", () => {
+  it("are none when the Ticket says nothing of the kind", async () => {
     expect(testsToRemove("Add a dark mode toggle. Test it in `src/theme.test.ts`.")).toEqual([]);
   });
 });

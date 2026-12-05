@@ -70,7 +70,8 @@ import type {
   WorkInProgress,
 } from "../ports/index.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
-import { checkDiff, type DiffCheckResult } from "../diff-check.ts";
+import type { DiffCheckResult } from "../diff-check.ts";
+import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
@@ -1532,7 +1533,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
         // The sandbox's finish check runs the repo's tests as the Implementer says it's done; canned tests pass.
         const { finishCheck } = request;
         if (finishCheck !== undefined) await this.progress(runId, { kind: "finishCheck", check: { outcome: "passed", command: finishCheck.command } });
-        const diffCheck = request.diffCheck === undefined ? undefined : checkDiff(this.#cannedDiff(request, ticketId), request.diffCheck);
+        const diffCheck = request.diffCheck === undefined ? undefined : await checkDiff(this.#cannedDiff(request, ticketId), request.diffCheck);
         await this.finish(runId, cannedTicketSummary(ticketId, work), { ...work, ...(diffCheck !== undefined && { diffCheck }) });
       };
       this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${ticketId}.` }));

@@ -55,7 +55,7 @@ describe("a pass's diff, as the real sandbox reads it", () => {
     const sandbox = sandcastleSandbox({ repoDir: async () => dir });
     const { diff, history } = await sandbox.passDiff!({ targetRepo: "kobikis/example-app", branch: "factory/ticket-1", baseBranch: "integration" });
 
-    expect(checkDiff(diff, DEFAULT_DIFF_CHECK_RULES, history)).toEqual({
+    expect(await checkDiff(diff, DEFAULT_DIFF_CHECK_RULES, history)).toEqual({
       files: 4,
       findings: [
         { rule: "suppression", severity: "fail", path: "src/app.ts", line: 2, detail: "@ts-ignore" },
@@ -85,8 +85,8 @@ describe("a pass's diff, as the real sandbox reads it", () => {
     const sandbox = sandcastleSandbox({ repoDir: async () => dir });
     const { diff, history } = await sandbox.passDiff!({ targetRepo: "kobikis/example-app", branch: "factory/ticket-2", baseBranch: "integration" });
 
-    expect(checkDiff(diff, DEFAULT_DIFF_CHECK_RULES)).toEqual({ files: 1, findings: [] });
-    const result = checkDiff(diff, DEFAULT_DIFF_CHECK_RULES, history);
+    expect(await checkDiff(diff, DEFAULT_DIFF_CHECK_RULES)).toEqual({ files: 1, findings: [] });
+    const result = await checkDiff(diff, DEFAULT_DIFF_CHECK_RULES, history);
     expect(result.findings).toEqual([
       { rule: "credential", severity: "fail", path: "src/config.ts", line: 1, detail: `a GitHub token, added in commit ${added}` },
     ]);
