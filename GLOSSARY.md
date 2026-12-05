@@ -60,6 +60,10 @@ _Avoid_: Start script, dev setup
 The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done. While they fail, the agent keeps working, up to twice per turn; then the attempt fails.
 _Avoid_: Completion gate, pre-commit check
 
+**Diff check**:
+A deterministic scan of each Implementer pass's changes against the Integration Branch it started from, run by code before any Reviewer: new suppressions, skipped or focused tests, deleted test files, anything shaped like a credential, and oversized files and changes. A failing pass goes back to the Implementer with each finding's file and line (ADR-0014).
+_Avoid_: Lint gate, diff lint, static review
+
 **Sandbox gateway**:
 The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012). Not the Assistant gateway, which holds the Assistant's own credentials, apart (ADR-0004).
 _Avoid_: Credential gateway, proxy, egress proxy
@@ -95,7 +99,7 @@ The single agent allowed to write code for a Ticket during a Run.
 _Avoid_: Developer agent, coder
 
 **Reviewer**:
-A read-only agent that judges a Run's result from one Role's perspective.
+A read-only agent that judges a Run's result from one Role's perspective. It sees only work that passed its Diff check.
 _Avoid_: QA agent
 
 **Verifier**:
