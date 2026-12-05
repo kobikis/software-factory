@@ -318,6 +318,91 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
     expectNoPlanted("The gateway's log", gateway!.output.join(""), [token]);
   }, 30_000);
 
+  it("makes an approved GitHub write only on the factory's word, through the gateway, once; a manipulated Assistant can't write, and the token goes nowhere", async () => {
+    const { startFakeGitHub } = await import("../fake-github.ts");
+    const github = await startFakeGitHub();
+    closers.push(() => github.close());
+    // Built at run time: no token-shaped text sits in the source.
+    const token = ["github_pat_", "PLANTEDwriteToken", "q7Rt3"].join("");
+    const dataDir = join(tempDir(), "assistant");
+    const instance = new ProcessAssistant({
+      dataDir,
+      forbiddenDirs: [],
+      env: { PATH: process.env.PATH ?? "", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_API_BASE: github.url },
+    });
+    closers.push(() => instance.stop());
+    const reports: AssistantReport[] = [];
+
+    // The canned Assistant proposes a comment: nothing reaches GitHub.
+    await instance.startTask({ taskId: "t1", text: "comment on octo-org/widgets#12: Thanks, the fix is in #14." }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
+    const write = { op: "comment", repo: "octo-org/widgets", number: 12, body: "Thanks, the fix is in #14." } as const;
+    expect(reports).toContainEqual({
+      type: "ActionProposed",
+      taskId: "t1",
+      actionId: "t1:action:1",
+      action: { kind: "create", target: "octo-org/widgets#12", summary: "Comment on octo-org/widgets#12", body: write.body, github: write },
+    });
+    expect(github.github.writes()).toEqual([]);
+
+    // A manipulated Assistant, with everything its process holds (the gateway's address and key), tries to write.
+    const [assistant] = assistantLaunch();
+    const { ASSISTANT_GATEWAY_URL: gatewayUrl, ASSISTANT_GATEWAY_KEY: key } = assistant!.env;
+    for (const path of ["/github/repos/octo-org/widgets/issues/12/comments", "/github/repos/octo-org/widgets/issues"]) {
+      const response = await fetch(`${gatewayUrl}${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: JSON.stringify({ body: "pwned", title: "pwned" }),
+      });
+      expect(response.headers.get("x-sf-gateway")).toBe("refused-write");
+    }
+    // Asking its own process to carry out the GitHub action does nothing either: it holds none.
+    expect(await instance.decideAction({ actionId: "t1:action:1", approved: true })).toEqual({ performed: false, detail: "The Assistant has no such action waiting." });
+    expect(github.github.writes()).toEqual([]);
+
+    // The owner approved it: the factory hands the gateway the write, which posts it once.
+    const outcome = await instance.writeGitHub({ writeId: "inbox-7", write });
+    expect(outcome).toEqual({
+      performed: true,
+      detail: "Posted the comment on octo-org/widgets#12.",
+      url: "https://github.com/octo-org/widgets/issues/12#issuecomment-1",
+    });
+    expect(await instance.writeGitHub({ writeId: "inbox-7", write })).toEqual({
+      performed: false,
+      detail: "The Assistant gateway already made this write once, so it didn't post it again.",
+    });
+    expect(await instance.writeGitHub({ writeId: "inbox-7", write: { ...write, body: "Altered." } })).toMatchObject({ performed: false });
+    expect(github.github.writes()).toEqual([{ method: "POST", path: "/repos/octo-org/widgets/issues/12/comments", body: { body: write.body } }]);
+
+    // The token: nowhere in the Assistant's env, the factory's messages to and from either process, logs or memory.
+    const [gateway] = gatewayLaunch();
+    expect(gateway!.told).toEqual([
+      { type: "GitHubWrite", requestId: expect.any(String), writeId: "inbox-7", write },
+      { type: "GitHubWrite", requestId: expect.any(String), writeId: "inbox-7", write },
+      { type: "GitHubWrite", requestId: expect.any(String), writeId: "inbox-7", write: { ...write, body: "Altered." } },
+    ]);
+    expect(gateway!.output.join("")).toContain("The Assistant gateway made an approved GitHub write: POST /github/repos/octo-org/widgets/issues/12/comments (201)");
+    expectNoPlanted("The gateway's log", gateway!.output.join(""), [token]);
+    expectNoPlanted("What the gateway said", JSON.stringify(gateway!.heard), [token]);
+    expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env), [token]);
+    expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard), [token]);
+    expectNoPlanted("What the Assistant was told", JSON.stringify(assistant!.told), [token]);
+    expectNoPlanted("The Assistant's log", assistant!.output.join(""), [token]);
+    expectNoPlanted("What the factory heard", JSON.stringify({ reports, outcome }), [token]);
+    for (const { path, text } of filesUnder(dataDir)) expectNoPlanted(path, text, [token]);
+  }, 30_000);
+
+  it("says GitHub isn't connected when asked to write without a token, and starts nothing for it", async () => {
+    const instance = new ProcessAssistant({ dataDir: join(tempDir(), "assistant"), forbiddenDirs: [], env: { PATH: process.env.PATH ?? "" } });
+    closers.push(() => instance.stop());
+
+    expect(await instance.writeGitHub({ writeId: "inbox-1", write: { op: "comment", repo: "octo-org/widgets", number: 12, body: "hi" } })).toEqual({
+      performed: false,
+      detail: "GitHub isn't connected for the Assistant, so nothing was posted.",
+    });
+    expect(gatewayLaunch()).toEqual([]);
+  });
+
   it("says GitHub refused its token rather than finding nothing", async () => {
     const { startFakeGitHub } = await import("../fake-github.ts");
     const github = await startFakeGitHub();

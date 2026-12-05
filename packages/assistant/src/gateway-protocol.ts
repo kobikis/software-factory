@@ -150,12 +150,13 @@ export type GitHubWriteResult =
 /**
  * From the factory to the gateway, over IPC: the factory–gateway channel.
  * The Assistant has no way onto it; its only way to the gateway is HTTP,
- * which refuses every GitHub write.
+ * which refuses every GitHub write. `requestId` pairs the answer with its
+ * request; `writeId` is what the gateway makes once.
  */
-export type ToGateway = { readonly type: "GitHubWrite"; readonly writeId: string; readonly write: GitHubWrite };
+export type ToGateway = { readonly type: "GitHubWrite"; readonly requestId: string; readonly writeId: string; readonly write: GitHubWrite };
 
 /** From the gateway to the factory, over IPC. Never a credential. */
 export type FromGateway =
   | { readonly type: "GatewayReady"; readonly port: number }
   | { readonly type: "GatewayFailed"; readonly reason: string }
-  | { readonly type: "GitHubWriteDone"; readonly writeId: string; readonly result: GitHubWriteResult };
+  | { readonly type: "GitHubWriteDone"; readonly requestId: string; readonly result: GitHubWriteResult };

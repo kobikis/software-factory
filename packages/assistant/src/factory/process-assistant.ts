@@ -1,4 +1,6 @@
 import type {
+  AssistantGitHubWrite,
+  AssistantGitHubWriteRequest,
   AssistantAccessEntry,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
@@ -30,7 +32,8 @@ import {
   type FromAssistant,
   type MemoryEntry,
 } from "../protocol.ts";
-import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess } from "./process-gateway.ts";
+import type { FromGateway, GitHubWriteResult } from "../gateway-protocol.ts";
+import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess, type GatewayHolds } from "./process-gateway.ts";
 
 /**
  * The Assistant process's entry point, a file beside this one. Worked out
@@ -57,6 +60,22 @@ const FACTORY_SET_VARIABLES = [
 
 /** An action proposed by a process that has since stopped: its successor never held it. */
 const LOST_ACTION = "The Assistant restarted since it proposed this, so it no longer holds the action.";
+
+/** Why an approved GitHub write wasn't made when the gateway holds no GitHub token. */
+const GITHUB_NOT_CONNECTED = "GitHub isn't connected for the Assistant, so nothing was posted.";
+/** How long the factory waits for the gateway to say what came of an approved GitHub write. */
+const GITHUB_WRITE_TIMEOUT_MS = 60_000;
+
+/** What the gateway said of an approved GitHub write, for the owner: only a github.com link or a reason in words crosses. */
+function githubWriteOutcome(result: GitHubWriteResult | undefined, write: AssistantGitHubWrite): AssistantActionOutcome {
+  if (result === undefined) return { performed: false, detail: "The Assistant gateway stopped before it said what came of the write. Check GitHub before asking again." };
+  if (result.ok === true && typeof result.url === "string" && result.url.startsWith("https://github.com/")) {
+    const detail = write.op === "comment" ? `Posted the comment on ${write.repo}#${write.number}.` : `Opened the issue on ${write.repo}.`;
+    return { performed: true, detail, url: result.url };
+  }
+  const reason = result.ok === false && typeof result.reason === "string" ? result.reason : "The Assistant gateway's answer about the write wasn't one it gives.";
+  return { performed: false, detail: reason.slice(0, 500) };
+}
 
 /**
  * The environment the Assistant's process starts with: its own `ASSISTANT_*`
@@ -123,6 +142,10 @@ interface Running {
   child?: ChildProcess;
   /** Its Assistant gateway's process, when it holds anything for the Assistant. */
   gateway?: ChildProcess;
+  /** What its gateway holds, in words. */
+  gatewayHolds?: GatewayHolds;
+  /** Approved GitHub writes handed to the gateway, waiting to hear what came of them, by request. */
+  readonly githubWrites: Map<string, (result: GitHubWriteResult | undefined) => void>;
   /** The gateway stopped while the Assistant ran: the next Task or heartbeat starts both again. */
   gatewayStopped?: boolean;
   readonly ready: Promise<{ pid: number; cwd: string }>;
@@ -244,6 +267,44 @@ export class ProcessAssistant implements AssistantPort {
       running.decisions.set(decision.actionId, resolveOutcome);
       child.send({ type: "DecideAction", actionId: decision.actionId, approved: decision.approved });
     });
+  }
+
+  /**
+   * Makes a GitHub write the owner approved (ADR-0015): the factory hands it
+   * to the Assistant gateway over the gateway's IPC channel, which only the
+   * factory holds, never through the Assistant. The gateway checks it,
+   * makes it once with the Assistant's token and says what came of it. With
+   * no GitHub token held, nothing starts for it.
+   */
+  async writeGitHub(request: AssistantGitHubWriteRequest): Promise<AssistantActionOutcome> {
+    if (this.#running === undefined && !gatewayConfigFromEnv(this.#env(), newGatewayKey())?.holds.github) {
+      return { performed: false, detail: GITHUB_NOT_CONNECTED };
+    }
+    const running = await this.#ensureRunning();
+    if (!running.gatewayHolds?.github) return { performed: false, detail: GITHUB_NOT_CONNECTED };
+    const gateway = running.gateway;
+    if (gateway === undefined || !gateway.connected || gateway.exitCode !== null || gateway.signalCode !== null) {
+      return { performed: false, detail: "The Assistant gateway isn't running, so nothing was posted. Approve it again later, or check the factory's log." };
+    }
+    const requestId = randomUUID();
+    return new Promise((resolveOutcome) => {
+      const timer = setTimeout(() => {
+        running.githubWrites.delete(requestId);
+        resolveOutcome({ performed: false, detail: "The Assistant gateway didn't say what came of the write in time. Check GitHub before asking again." });
+      }, GITHUB_WRITE_TIMEOUT_MS);
+      running.githubWrites.set(requestId, (result) => {
+        clearTimeout(timer);
+        running.githubWrites.delete(requestId);
+        resolveOutcome(githubWriteOutcome(result, request.write));
+      });
+      gateway.send({ type: "GitHubWrite", requestId, writeId: request.writeId, write: request.write });
+    });
+  }
+
+  /** The factory's env, as the process would start with it now. */
+  #env(): Readonly<Record<string, string | undefined>> {
+    const { env } = this.#options;
+    return typeof env === "function" ? env() : env;
   }
 
   /** A schedule's skip check: the process counts unread mail through its connectors, without its model. Only the number comes back. */
@@ -425,6 +486,7 @@ export class ProcessAssistant implements AssistantPort {
       accessRequests: new Map(),
       counts: new Map(),
       memoryRequests: new Map(),
+      githubWrites: new Map(),
     };
     this.#running = running;
 
@@ -463,10 +525,16 @@ export class ProcessAssistant implements AssistantPort {
     const key = newGatewayKey();
     const wanted = gatewayConfigFromEnv(env, key);
     if (wanted === undefined) return undefined;
+    running.gatewayHolds = wanted.holds;
     try {
       const gateway = await startGatewayProcess(wanted.config, env);
       running.gateway = gateway.child;
+      gateway.child.on("message", (message: FromGateway) => {
+        if (message?.type !== "GitHubWriteDone") return;
+        running.githubWrites.get(String(message.requestId))?.(message.result);
+      });
       gateway.child.once("exit", () => {
+        for (const settle of [...running.githubWrites.values()]) settle(undefined);
         if (running.stopReason !== undefined || this.#stopped) return;
         running.gatewayStopped = true;
         console.error("The Assistant gateway stopped. The Assistant starts again with a new one at its next Task or heartbeat.");

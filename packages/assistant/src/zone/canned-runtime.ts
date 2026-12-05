@@ -17,6 +17,10 @@ const SUGGEST = /^\s*suggest an order:\s*/i;
 /** "send <who>: <text>" makes the canned Assistant propose sending it. */
 const SEND = /^\s*send\s+([^:]+):\s*([\s\S]*)$/i;
 const REPO = /\s*\brepo:(\S+)/i;
+/** "comment on <owner/name>#<number>: <text>" makes the canned Assistant propose that GitHub comment. */
+const GITHUB_COMMENT = /^\s*comment on\s+([^\s#]+)#(\d+)\s*:\s*([\s\S]+)$/i;
+/** "open issue on <owner/name>: <title> | <text>" makes the canned Assistant propose that GitHub issue. */
+const GITHUB_ISSUE = /^\s*open issue on\s+(\S+)\s*:\s*([^|]+?)\s*(?:\|\s*([\s\S]*))?$/i;
 
 /** "look up mail: <words>", "look up calendar", "look up drive: <words>" or "look up github: <search>" makes the canned Assistant read its connectors. */
 const LOOK_UP = /^\s*look up (mail|calendar|drive|github)\s*(?::\s*([\s\S]*))?$/i;
@@ -26,7 +30,8 @@ const LOOK_UP = /^\s*look up (mail|calendar|drive|github)\s*(?::\s*([\s\S]*))?$/
  * for tests: it researches nothing, and says so. On cue it reads the owner's
  * mail, calendar or Drive through its connectors (as the real one would, so
  * the connectors can be tried end to end without a model), proposes an
- * action or suggests an Order, so the approvals can be tried too.
+ * action (a GitHub comment or issue among them) or suggests an Order, so the
+ * approvals can be tried too.
  */
 export class CannedResearchRuntime implements AssistantRuntime {
   readonly #delayMs: number;
@@ -86,6 +91,16 @@ export class CannedResearchRuntime implements AssistantRuntime {
       const targetRepo = REPO.exec(rest)?.[1];
       const suggestion = { request: rest.replace(REPO, "").trim(), ...(targetRepo && { targetRepo }), reason: "You asked the canned Assistant to suggest it." };
       return `Suggested an Order for your Inbox.\n<order-suggestion>${JSON.stringify(suggestion)}</order-suggestion>`;
+    }
+    const comment = GITHUB_COMMENT.exec(text);
+    if (comment) {
+      const github = { op: "comment", repo: comment[1]!, number: Number(comment[2]), body: comment[3]!.trim() };
+      return `Drafted a GitHub comment; it waits for your approval in the Inbox.\n<outbound-action>${JSON.stringify({ github })}</outbound-action>`;
+    }
+    const issue = GITHUB_ISSUE.exec(text);
+    if (issue) {
+      const github = { op: "open-issue", repo: issue[1]!, title: issue[2]!.trim(), body: (issue[3] ?? "").trim() };
+      return `Drafted a GitHub issue; it waits for your approval in the Inbox.\n<outbound-action>${JSON.stringify({ github })}</outbound-action>`;
     }
     const send = SEND.exec(text);
     if (send) {

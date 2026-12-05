@@ -55,3 +55,18 @@ describe("the canned Assistant, asked to look something up", () => {
     expect(await ask("TOML parsers")).toContain("the canned Assistant looks nothing up");
   });
 });
+
+describe("the canned Assistant, asked to draft on GitHub (ADR-0015)", () => {
+  it("proposes a comment on an issue or PR", async () => {
+    expect(await ask("comment on octo-org/widgets#12: Thanks, the fix is in #14.")).toBe(
+      'Drafted a GitHub comment; it waits for your approval in the Inbox.\n<outbound-action>{"github":{"op":"comment","repo":"octo-org/widgets","number":12,"body":"Thanks, the fix is in #14."}}</outbound-action>',
+    );
+  });
+
+  it("proposes a new issue, with or without text", async () => {
+    expect(await ask("open issue on octo-org/gadgets: Docs say v1 | They should say v2.")).toBe(
+      'Drafted a GitHub issue; it waits for your approval in the Inbox.\n<outbound-action>{"github":{"op":"open-issue","repo":"octo-org/gadgets","title":"Docs say v1","body":"They should say v2."}}</outbound-action>',
+    );
+    expect(await ask("open issue on octo-org/gadgets: Docs say v1")).toContain('"title":"Docs say v1","body":""');
+  });
+});
