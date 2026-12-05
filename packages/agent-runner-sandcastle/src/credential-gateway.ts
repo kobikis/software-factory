@@ -43,6 +43,12 @@ interface Route {
   readonly credential?: Credential;
   /** How the credential is sent: HTTP Basic (git, with GitHub's `x-access-token` user) or, by default, a bearer token. */
   readonly scheme?: "basic";
+  /**
+   * A request without the gateway key still goes out, anonymously, rather
+   * than being refused: GitHub's public reads, e.g. from the `local tests`
+   * sandbox, which holds no key.
+   */
+  readonly anonymousWithoutKey?: true;
   /** Why the request is refused, or undefined to forward it. */
   readonly refuses: (method: string, path: string, body: () => Promise<string | undefined>) => Promise<string | undefined>;
 }
@@ -56,6 +62,7 @@ const ROUTES: Readonly<Record<string, Route>> = {
     host: "github.com",
     credential: "github",
     scheme: "basic",
+    anonymousWithoutKey: true,
     async refuses(method, path) {
       const [pathname = "", query = ""] = path.split("?", 2);
       if (pathname.endsWith("/git-receive-pack") || new URLSearchParams(query).get("service") === "git-receive-pack") return "pushes are refused";
@@ -67,6 +74,7 @@ const ROUTES: Readonly<Record<string, Route>> = {
   "github-api": {
     host: "api.github.com",
     credential: "github",
+    anonymousWithoutKey: true,
     async refuses(method, path, body) {
       if (READS.has(method)) return undefined;
       if (method === "POST" && path.split("?", 1)[0] === "/graphql") {
@@ -207,8 +215,9 @@ export async function startCredentialGateway(options: CredentialGatewayOptions):
     let credential: string | undefined;
     if (route.credential !== undefined) {
       const given = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-      if (given === undefined || !sameSecret(given, options.key)) return refuse(res, 401, route.host, "the request doesn't carry the gateway key");
-      credential = options.credentials[route.credential];
+      const keyed = given !== undefined && sameSecret(given, options.key);
+      if (!keyed && route.anonymousWithoutKey !== true) return refuse(res, 401, route.host, "the request doesn't carry the gateway key");
+      if (keyed) credential = options.credentials[route.credential];
       if (credential === undefined && route.credential === "anthropic") return refuse(res, 503, route.host, "the factory has no Claude token to add");
     }
     let body: Buffer | undefined;

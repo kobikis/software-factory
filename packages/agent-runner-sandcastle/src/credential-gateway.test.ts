@@ -226,16 +226,20 @@ describe("the gateway refuses everything else, and logs it by host name only", (
     ["no Authorization", {}],
     ["a wrong key", { authorization: "Bearer sf-gateway-guessed" }],
     ["an attacker's own token", { authorization: "Bearer sk-ant-oat01-attacker" }],
-  ])("adds no credential to a request with %s", async (_, headers) => {
-    const upstreams = await fakeUpstreams(["api.anthropic.com", "github.com"]);
+  ])("adds no credential to a request with %s: Anthropic is refused, GitHub reads go out anonymously", async (_, headers) => {
+    const upstreams = await fakeUpstreams(["api.anthropic.com", "github.com", "api.github.com"]);
     const { gateway: started, logs } = await gateway({ upstream: upstreams.upstream });
 
     const claude = await send(started.port, "POST", "/anthropic/v1/messages", headers, "{}");
     const git = await send(started.port, "GET", "/github/kobikis/app.git/info/refs?service=git-upload-pack", headers);
+    const api = await send(started.port, "GET", "/github-api/repos/kobikis/app", headers);
 
-    expect([claude.status, git.status]).toEqual([401, 401]);
-    expect(upstreams.received).toEqual([]);
-    expect(logs.map((entry) => entry.host)).toEqual(["api.anthropic.com", "github.com"]);
+    expect([claude.status, git.status, api.status]).toEqual([401, 200, 200]);
+    expect(upstreams.received.map((r) => [r.host, r.headers.authorization])).toEqual([
+      ["github.com", undefined],
+      ["api.github.com", undefined],
+    ]);
+    expect(logs[0]).toEqual({ host: "api.anthropic.com", outcome: "refused", reason: "the request doesn't carry the gateway key" });
   });
 
   it("refuses Anthropic requests when the factory has no Claude token", async () => {
