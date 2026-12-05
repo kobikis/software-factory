@@ -2,14 +2,18 @@
 
 import type { AssistantModelId, AssistantRuntime, AssistantSettingVariable, ConnectionView } from "@software-factory/foreman";
 import {
+  ANTHROPIC_LEGAL_URL,
   ASSISTANT_MODELS,
+  assistantCredentialNotice,
+  CLAUDE_CONSOLE_KEYS_URL,
   DEFAULT_ASSISTANT_MODEL,
   DEFAULT_OLLAMA_URL,
   LOCAL_TASK_LIMITS,
   parseTaskBudget,
+  PERSONAL_USE_ONLY,
   TASK_BUDGET_USD,
 } from "@software-factory/foreman/client";
-import { FileLock2 } from "lucide-react";
+import { FileLock2, Info } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,7 +28,7 @@ type AssistantModelView = Extract<ConnectionView, { name: "assistant-model" }>;
 
 const RUNTIMES: readonly { readonly value: AssistantRuntime; readonly label: string; readonly hint: string }[] = [
   { value: "canned", label: "Canned", hint: "Made-up answers, no cost" },
-  { value: "agent-sdk", label: "Claude", hint: "The Agent SDK, with its own token" },
+  { value: "agent-sdk", label: "Claude", hint: "The Agent SDK, with its own API key" },
   { value: "ollama", label: "Local (Ollama)", hint: "On this machine: private and free" },
 ];
 
@@ -35,14 +39,33 @@ const MODELS = ASSISTANT_MODELS.map(({ id, label, note }) => ({ value: id as Ass
 
 const ENDPOINT = "/api/connections/assistant-model";
 
-/** What leads a check's result: whether Claude took the token, or nothing when there was nothing to ask it. */
-const CHECK_OUTCOME_WORDS = { works: "Token works. ", refused: "Token refused. ", error: "" } as const;
+type CredentialKind = "api-key" | "oauth-token";
+
+/** The two ways the Assistant reaches Claude: an API key, recommended, first; a subscription token, for personal use only. */
+const CREDENTIAL_KINDS: readonly { readonly value: CredentialKind; readonly label: string; readonly hint: string }[] = [
+  { value: "api-key", label: "Anthropic API key", hint: "Recommended" },
+  { value: "oauth-token", label: "Subscription token", hint: "Personal use only" },
+];
+
+/** The words for each kind: the field, what it holds, and its buttons. */
+const CREDENTIAL_WORDS: Readonly<Record<CredentialKind, { field: string; noun: string; placeholder: string }>> = {
+  "api-key": { field: "Anthropic API key", noun: "API key", placeholder: "sk-ant-api03-…" },
+  "oauth-token": { field: "Claude subscription token", noun: "token", placeholder: "sk-ant-oat01-…" },
+};
+
+/** What leads a check's result: whether Claude took the credential, or nothing when there was nothing to ask it. */
+function checkOutcomeWords(outcome: "works" | "refused" | "error", kind: CredentialKind): string {
+  const noun = kind === "api-key" ? "API key" : "Token";
+  return outcome === "works" ? `${noun} works. ` : outcome === "refused" ? `${noun} refused. ` : "";
+}
 
 /**
  * The Assistant's model card's controls: the runtime switch; with Claude,
- * its model and Task budget; its own Claude token (sent to the server once,
- * never shown again); Check, which asks Claude only when pressed; and Remove
- * token. On a local model: Ollama's address and the model, picked from what
+ * its model and Task budget; its own Claude credential, an Anthropic API key
+ * (recommended, first) or a subscription token (labelled personal use only,
+ * with Anthropic's legal page), sent to the server once and never shown
+ * again; Check, which asks Claude only when pressed; and Remove. While a
+ * subscription token is in use, a note says an API key is recommended. On a local model: Ollama's address and the model, picked from what
  * Check Ollama lists. Saving restarts the Assistant if anything changed. A
  * model or budget the env file sets is read-only and names its variable.
  */
@@ -57,10 +80,15 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
   const [model, setModel] = useState<AssistantModelId>(currentModel);
   const [budget, setBudget] = useState(currentBudget);
   const [budgetProblem, setBudgetProblem] = useState<string | undefined>();
-  const [token, setToken] = useState("");
+  const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState<"save" | "check" | "remove" | undefined>();
-  const [checkResult, setCheckResult] = useState<{ outcome: keyof typeof CHECK_OUTCOME_WORDS; message: string } | undefined>();
-  const tokenSet = connection.details.credentials === "claude-token";
+  const [checkResult, setCheckResult] = useState<{ outcome: "works" | "refused" | "error"; kind: CredentialKind; message: string } | undefined>();
+  const savedKind: CredentialKind | undefined =
+    connection.details.credentials === "api-key" ? "api-key" : connection.details.credentials === "claude-token" ? "oauth-token" : undefined;
+  // The kind in use, else the recommended one.
+  const [kind, setKind] = useState<CredentialKind>(savedKind ?? "api-key");
+  const words = CREDENTIAL_WORDS[kind];
+  const notice = assistantCredentialNotice(connection);
   const currentAddress = connection.details.localAddress ?? DEFAULT_OLLAMA_URL;
   const currentLocalModel = connection.details.localModel ?? "";
   const [ollamaUrl, setOllamaUrl] = useState(currentAddress);
@@ -74,6 +102,9 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
   useEffect(() => setModel(currentModel), [currentModel]);
   useEffect(() => setOllamaUrl(currentAddress), [currentAddress]);
   useEffect(() => setOllamaModel(currentLocalModel), [currentLocalModel]);
+  useEffect(() => {
+    if (savedKind !== undefined) setKind(savedKind);
+  }, [savedKind]);
   useEffect(() => {
     setBudget(currentBudget);
     setBudgetProblem(undefined);
@@ -96,7 +127,7 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
     const local = runtime === "ollama";
     const reply = await connectionRequest("PUT", ENDPOINT, {
       runtime,
-      ...(!local && token.trim() !== "" && { token }),
+      ...(!local && secret.trim() !== "" && pastedField(kind, secret)),
       ...(claude && !modelLocked && { model }),
       ...(taskBudgetUsd !== undefined && { taskBudgetUsd }),
       ...(local && { ollamaUrl: ollamaUrl.trim() }),
@@ -104,7 +135,7 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
     });
     setBusy(undefined);
     if (reply.ok) {
-      setToken("");
+      setSecret("");
       showToast({ kind: "success", title: reply.message ?? "Saved." });
     } else {
       showToast({ kind: "error", title: "Couldn't save the Assistant's model", description: reply.error });
@@ -114,9 +145,13 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
   async function check() {
     setBusy("check");
     setCheckResult(undefined);
-    const reply = await connectionRequest<{ works: boolean }>("POST", `${ENDPOINT}/check`, token.trim() === "" ? {} : { token });
+    // A pasted credential is checked as the kind picked; with nothing pasted, the one in use.
+    const checking = secret.trim() === "" ? (savedKind ?? kind) : kind;
+    const reply = await connectionRequest<{ works: boolean }>("POST", `${ENDPOINT}/check`, secret.trim() === "" ? {} : pastedField(kind, secret));
     setBusy(undefined);
-    setCheckResult(reply.ok ? { outcome: reply.works ? "works" : "refused", message: reply.message ?? "" } : { outcome: "error", message: reply.error });
+    setCheckResult(
+      reply.ok ? { outcome: reply.works ? "works" : "refused", kind: checking, message: reply.message ?? "" } : { outcome: "error", kind: checking, message: reply.error },
+    );
   }
 
   /** Lists Ollama's models at the address given, and tries the picked one with a tiny prompt: on this machine, free. */
@@ -141,8 +176,8 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
     const reply = await connectionRequest("DELETE", ENDPOINT);
     setBusy(undefined);
     setCheckResult(undefined);
-    if (reply.ok) showToast({ kind: "success", title: reply.message ?? "Removed the Assistant's token." });
-    else showToast({ kind: "error", title: "Couldn't remove the token", description: reply.error });
+    if (reply.ok) showToast({ kind: "success", title: reply.message ?? "Removed the Assistant's credential." });
+    else showToast({ kind: "error", title: `Couldn't remove the ${CREDENTIAL_WORDS[savedKind ?? kind].noun}`, description: reply.error });
   }
 
   return (
@@ -206,23 +241,59 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
         />
       ) : (
         <>
+          {notice !== undefined && (
+            <p role="note" className="m-0 flex max-w-[560px] items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+              <Info aria-hidden className="mt-px size-3.5 shrink-0" />
+              <span>{notice}</span>
+            </p>
+          )}
+
+          <div className="flex flex-col gap-1.5">
+            <Label id={`${id}-kind`}>Claude credential</Label>
+            <SegmentedControl
+              labelledBy={`${id}-kind`}
+              choices={CREDENTIAL_KINDS}
+              value={kind}
+              onChange={(next) => {
+                setKind(next);
+                setSecret("");
+                setCheckResult(undefined);
+              }}
+            />
+          </div>
+
           <div className="flex max-w-[480px] flex-col gap-1.5">
-            <Label htmlFor={`${id}-token`}>Claude token</Label>
+            <Label htmlFor={`${id}-secret`}>{words.field}</Label>
             <Input
-              id={`${id}-token`}
+              id={`${id}-secret`}
               type="password"
               autoComplete="off"
               spellCheck={false}
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              placeholder={tokenSet ? "Saved. Paste a new one to replace it" : "sk-ant-oat01-…"}
-              aria-describedby={`${id}-token-help`}
+              value={secret}
+              onChange={(event) => setSecret(event.target.value)}
+              placeholder={savedKind === kind ? "Saved. Paste a new one to replace it" : words.placeholder}
+              aria-describedby={`${id}-secret-help`}
               className="font-mono"
             />
-            <Hint id={`${id}-token-help`}>
-              The Assistant&apos;s own token: run <code className="font-mono">claude setup-token</code> and paste what it prints. It goes into the
-              Keychain, only the Assistant&apos;s process gets it, and it is never shown again.
-            </Hint>
+            {kind === "api-key" ? (
+              <Hint id={`${id}-secret-help`}>
+                Recommended. Make a key in the{" "}
+                <a href={CLAUDE_CONSOLE_KEYS_URL} target="_blank" rel="noreferrer" className="font-medium text-link underline">
+                  Claude Console
+                </a>{" "}
+                and paste it; its usage is billed to your Console account. It goes into the Keychain, only the Assistant gateway gets it, and it is
+                never shown again. Saving it replaces a saved subscription token.
+              </Hint>
+            ) : (
+              <Hint id={`${id}-secret-help`}>
+                <strong className="font-medium text-foreground">{PERSONAL_USE_ONLY}</strong> (
+                <a href={ANTHROPIC_LEGAL_URL} target="_blank" rel="noreferrer" className="font-medium text-link underline">
+                  Anthropic&apos;s legal and compliance page
+                </a>
+                ), at your own risk. Run <code className="font-mono">claude setup-token</code> and paste what it prints. It goes into the Keychain, only
+                the Assistant gateway gets it, and it is never shown again. Saving it replaces a saved API key.
+              </Hint>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -230,22 +301,22 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
               {busy === "save" ? "Saving…" : "Save and restart the Assistant"}
             </Button>
             <Button type="button" size="sm" variant="outline" onClick={check} disabled={busy !== undefined} aria-describedby={`${id}-check-cost`}>
-              {busy === "check" ? "Checking…" : "Check token"}
+              {busy === "check" ? "Checking…" : `Check ${words.noun}`}
             </Button>
-            {tokenSet && (
+            {savedKind !== undefined && (
               <Button type="button" size="sm" variant="outline" onClick={remove} disabled={busy !== undefined}>
-                {busy === "remove" ? "Removing…" : "Remove token"}
+                {busy === "remove" ? "Removing…" : `Remove ${CREDENTIAL_WORDS[savedKind].noun}`}
               </Button>
             )}
           </div>
           <Hint id={`${id}-check-cost`}>
-            Check sends Claude one tiny request with the token on its cheapest model, whatever model you pick, which costs a fraction of a cent.
-            It checks the token you pasted, or the saved one. Saving never checks by itself.
+            Check sends Claude one tiny request with the {words.noun} on its cheapest model, whatever model you pick, which costs a fraction of a
+            cent. It checks the {words.noun} you pasted, or the saved credential. Saving never checks by itself.
           </Hint>
-          <p role="status" aria-label="Token check" className={cn("m-0 text-xs", checkResult === undefined && "sr-only")}>
+          <p role="status" aria-label="Credential check" className={cn("m-0 text-xs", checkResult === undefined && "sr-only")}>
             {checkResult !== undefined && (
               <span className={checkResult.outcome === "works" ? "text-done" : "text-failed"}>
-                {CHECK_OUTCOME_WORDS[checkResult.outcome]}
+                {checkOutcomeWords(checkResult.outcome, checkResult.kind)}
                 {checkResult.message}
               </span>
             )}
@@ -254,6 +325,11 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
       )}
     </div>
   );
+}
+
+/** The request field a pasted credential goes in: `apiKey` or `token`. */
+function pastedField(kind: CredentialKind, value: string): { apiKey: string } | { token: string } {
+  return kind === "api-key" ? { apiKey: value } : { token: value };
 }
 
 /**

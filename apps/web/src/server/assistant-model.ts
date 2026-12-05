@@ -12,7 +12,7 @@ import {
   type ConnectionChangeReason,
   type StateStore,
 } from "@software-factory/foreman";
-import { consoleKeyProblem, type ClaudeTokenCheck } from "./claude-token-check";
+import { credentialKindProblem, type ClaudeCredential, type ClaudeCredentialCheck } from "./claude-credential-check";
 import { connectionChanges, recordConnection, serialQueue, type ConnectorContext } from "./connection-changes";
 import {
   ASSISTANT_SETTINGS,
@@ -27,12 +27,13 @@ import {
 import type { OllamaCheck, OllamaCheckResult } from "./ollama-check";
 
 export interface AssistantModelConnectionOptions extends ConnectorContext {
-  readonly checkToken: ClaudeTokenCheck;
+  /** Checks a Console API key or a subscription token with Claude, only when the owner asks. */
+  readonly checkCredential: ClaudeCredentialCheck;
   /** Checks the local model on Ollama: the models it has, and a tiny prompt to the picked one (on this machine, free). */
   readonly checkOllama: OllamaCheck;
   /** What the running Assistant says it runs (and on Claude, its model and budget), so the card shows that; undefined when it can't say. */
   readonly assistantRunning: () => Promise<AssistantRunning | undefined>;
-  /** Where the owner's latest check of the token in use is kept, so it outlives a restart: the factory's data folder, never the Keychain. */
+  /** Where the owner's latest check of the credential in use is kept, so it outlives a restart: the factory's data folder, never the Keychain. */
   readonly checks: StateStore;
 }
 
@@ -56,26 +57,52 @@ function restartedWith(connections: ResolvedConnections): string {
   if (runtime === "ollama") return `${RUNTIME_WORDS.ollama} (${localModelValues(values).model}): what it reads goes only to the model on this machine`;
   if (runtime !== "agent-sdk") return RUNTIME_WORDS.canned;
   const { model, taskBudgetUsd } = assistantSettingValues(connections.assistantSettings);
-  const withToken = values.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN !== undefined ? " and its own Claude token" : "";
-  return `${RUNTIME_WORDS["agent-sdk"]} (${assistantModelWords(model, taskBudgetUsd)})${withToken}`;
+  const credential = credentialInUse(values);
+  const withCredential = credential === undefined ? "" : credential.kind === "api-key" ? " and its own Anthropic API key" : " and its own Claude token";
+  return `${RUNTIME_WORDS["agent-sdk"]} (${assistantModelWords(model, taskBudgetUsd)})${withCredential}`;
 }
+
+/** The Claude credential the Assistant's gateway holds: its API key, which wins as it does there, else its subscription token. */
+function credentialInUse(values: ResolvedConnections["assistant-model"]["values"]): ClaudeCredential | undefined {
+  if (values.ASSISTANT_ANTHROPIC_API_KEY !== undefined) return { kind: "api-key", value: values.ASSISTANT_ANTHROPIC_API_KEY };
+  if (values.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN !== undefined) return { kind: "oauth-token", value: values.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN };
+  return undefined;
+}
+
+/** The credential pasted in a request, if any: `apiKey` or `token`, never both. */
+function pastedCredential(input: { readonly apiKey?: unknown; readonly token?: unknown }): ClaudeCredential | { readonly problem: string } | undefined {
+  if (input.apiKey !== undefined && typeof input.apiKey !== "string") return { problem: "The API key must be text." };
+  if (input.token !== undefined && typeof input.token !== "string") return { problem: "The token must be text." };
+  const apiKey = typeof input.apiKey === "string" && input.apiKey.trim() !== "" ? input.apiKey.trim() : undefined;
+  const token = typeof input.token === "string" && input.token.trim() !== "" ? input.token.trim() : undefined;
+  if (apiKey !== undefined && token !== undefined) return { problem: "Send the API key or the token, not both: the Assistant keeps one." };
+  const credential: ClaudeCredential | undefined =
+    apiKey !== undefined ? { kind: "api-key", value: apiKey } : token !== undefined ? { kind: "oauth-token", value: token } : undefined;
+  if (credential === undefined) return undefined;
+  const problem = credentialProblem(credential);
+  return problem === undefined ? credential : { problem };
+}
+
+/** The connection secret each kind of credential is kept in. */
+const CREDENTIAL_SECRETS = { "api-key": "assistant-anthropic-api-key", "oauth-token": "assistant-claude-token" } as const;
 
 /**
  * The Assistant's model as the Connections page changes it: its runtime
  * (canned, Claude on the Agent SDK, or a local model on Ollama), its own
- * Claude token, and its local model's address and name, kept as connection
- * secrets. A change restarts the Assistant's process, which reads
- * them from its own env and nowhere else. A token is checked with Claude only
+ * Claude credential (a Console API key, recommended, or a subscription token
+ * for personal use only: one at a time), and its local model's address and
+ * name, kept as connection secrets. A change restarts the Assistant's
+ * process, which reads them from its own env and nowhere else. A credential is checked with Claude only
  * when the owner asks, since a check costs a little. The env file wins: while
  * it sets any of these values, nothing here changes them.
  */
 export function createAssistantModelConnection(options: AssistantModelConnectionOptions) {
-  const { foreman, secrets, checkToken, checkOllama, now, checks } = options;
+  const { foreman, secrets, checkCredential, checkOllama, now, checks } = options;
   const serially = serialQueue();
   const changes = connectionChanges(options, "assistant-model", "the Assistant's model");
   /**
-   * A check of a pasted token that isn't saved yet, by fingerprint, in
-   * memory only: it becomes the saved check if that token is saved next.
+   * A check of a pasted credential that isn't saved yet, by fingerprint, in
+   * memory only: it becomes the saved check if that credential is saved next.
    */
   let pending: (TokenCheck & { readonly fingerprint: string }) | undefined;
 
@@ -114,14 +141,16 @@ export function createAssistantModelConnection(options: AssistantModelConnection
     report: (reason: ConnectionChangeReason) => serially(() => report(reason)),
 
     /**
-     * Saves what is given of the runtime, the token (otherwise the stored one
-     * stays), the Claude model and the Task budget, and the local model's
+     * Saves what is given of the runtime, the API key or the token (which
+     * replaces the other kind; otherwise the stored one stays), the Claude
+     * model and the Task budget, and the local model's
      * address and name, then restarts the Assistant if anything changed. A
      * field the env file sets is refused, and so is an address off this
      * machine or one of Ollama's cloud models.
      */
     save(input: {
       readonly runtime?: unknown;
+      readonly apiKey?: unknown;
       readonly token?: unknown;
       readonly model?: unknown;
       readonly taskBudgetUsd?: unknown;
@@ -130,7 +159,7 @@ export function createAssistantModelConnection(options: AssistantModelConnection
     }): Promise<AssistantModelResult> {
       return serially(async () => {
         const runtime = input.runtime;
-        if (runtime === undefined && input.token === undefined && input.model === undefined && input.taskBudgetUsd === undefined) {
+        if (runtime === undefined && input.apiKey === undefined && input.token === undefined && input.model === undefined && input.taskBudgetUsd === undefined) {
           return { ok: false, status: 400, error: "Send the runtime, the model or the Task budget." };
         }
         if (runtime !== undefined && !(ASSISTANT_RUNTIMES as readonly unknown[]).includes(runtime)) {
@@ -146,12 +175,8 @@ export function createAssistantModelConnection(options: AssistantModelConnection
         }
         const ollamaUrl = input.ollamaUrl === undefined ? undefined : new URL((input.ollamaUrl as string).trim()).origin;
         const ollamaModel = input.ollamaModel as string | undefined;
-        const token = typeof input.token === "string" && input.token.trim() !== "" ? input.token.trim() : undefined;
-        if (input.token !== undefined && typeof input.token !== "string") return { ok: false, status: 400, error: "The token must be text." };
-        if (token !== undefined) {
-          const problem = tokenProblem(token);
-          if (problem !== undefined) return { ok: false, status: 400, error: problem };
-        }
+        const pasted = pastedCredential(input);
+        if (pasted !== undefined && "problem" in pasted) return { ok: false, status: 400, error: pasted.problem };
         if (input.model !== undefined) {
           const problem = assistantModelProblem(input.model);
           if (problem !== undefined) return { ok: false, status: 400, error: problem };
@@ -173,15 +198,17 @@ export function createAssistantModelConnection(options: AssistantModelConnection
             return { ok: false, status: 409, error: `The env file sets the Assistant's ${what} (${variable}). Change it there, or remove it to choose it here.` };
           }
         }
-        const [storedRuntime, storedToken, storedOllamaUrl, storedOllamaModel] = await Promise.all([
+        const [storedRuntime, storedApiKey, storedToken, storedOllamaUrl, storedOllamaModel] = await Promise.all([
           secrets.read("assistant-runtime"),
+          secrets.read("assistant-anthropic-api-key"),
           secrets.read("assistant-claude-token"),
           secrets.read("assistant-ollama-url"),
           secrets.read("assistant-ollama-model"),
         ]);
-        if (runtime === "agent-sdk" && token === undefined && storedToken === undefined) {
-          return { ok: false, status: 400, error: "Paste the Assistant's Claude token first: on Claude it needs credentials of its own." };
+        if (runtime === "agent-sdk" && pasted === undefined && storedApiKey === undefined && storedToken === undefined) {
+          return { ok: false, status: 400, error: "Paste the Assistant's API key (or a subscription token) first: on Claude it needs credentials of its own." };
         }
+        const stored = { "api-key": storedApiKey, "oauth-token": storedToken };
         if (runtime === "ollama" && ollamaModel === undefined && storedOllamaModel === undefined) {
           return { ok: false, status: 400, error: "Pick the local model first: Check lists the models Ollama has." };
         }
@@ -189,7 +216,10 @@ export function createAssistantModelConnection(options: AssistantModelConnection
         const current = assistantSettingValues(settings);
         const changed = {
           runtime: runtime !== undefined && storedRuntime !== runtime,
-          token: token !== undefined && token !== storedToken,
+          // A new credential, or the same one while the other kind is kept too: the Assistant keeps one at a time.
+          credential:
+            pasted !== undefined &&
+            (pasted.value !== stored[pasted.kind] || stored[pasted.kind === "api-key" ? "oauth-token" : "api-key"] !== undefined),
           model: model !== undefined && model !== current.model,
           taskBudgetUsd: taskBudgetUsd !== undefined && taskBudgetUsd !== current.taskBudgetUsd,
           ollamaUrl: ollamaUrl !== undefined && ollamaUrl !== storedOllamaUrl,
@@ -197,10 +227,12 @@ export function createAssistantModelConnection(options: AssistantModelConnection
         };
         if (!Object.values(changed).some(Boolean)) return { ok: true, message: "Nothing changed, so the Assistant didn't restart." };
         if (changed.runtime) await secrets.write("assistant-runtime", runtime as AssistantRuntime);
-        if (changed.token) {
-          await secrets.write("assistant-claude-token", token!);
-          // The last check was of the old token; a check of this one, made before saving it, carries over.
-          await keepCheck(pending?.fingerprint === fingerprint(token!) ? { at: pending.at, works: pending.works } : undefined);
+        if (changed.credential) {
+          const credential = pasted!;
+          await secrets.write(CREDENTIAL_SECRETS[credential.kind], credential.value);
+          await secrets.delete(CREDENTIAL_SECRETS[credential.kind === "api-key" ? "oauth-token" : "api-key"]);
+          // The last check was of the old credential; a check of this one, made before saving it, carries over.
+          await keepCheck(pending?.fingerprint === fingerprint(credential) ? { at: pending.at, works: pending.works } : undefined);
         }
         if (changed.model) await secrets.write(ASSISTANT_SETTINGS.ASSISTANT_MODEL, model!);
         if (changed.taskBudgetUsd) await secrets.write(ASSISTANT_SETTINGS.ASSISTANT_TASK_BUDGET_USD, String(taskBudgetUsd));
@@ -214,18 +246,18 @@ export function createAssistantModelConnection(options: AssistantModelConnection
       });
     },
 
-    /** Forgets the token and the runtime, so the Assistant restarts canned. */
+    /** Forgets the credential (API key or token) and the runtime, so the Assistant restarts canned. */
     remove(): Promise<AssistantModelResult> {
       return serially(async () => {
         const refusal = await changes.envRefusal();
         if (refusal) return refusal;
-        await Promise.all([secrets.delete("assistant-claude-token"), secrets.delete("assistant-runtime")]);
+        await Promise.all([secrets.delete("assistant-anthropic-api-key"), secrets.delete("assistant-claude-token"), secrets.delete("assistant-runtime")]);
         await keepCheck(undefined);
         pending = undefined;
         const problem = await changes.restartAssistant();
         await report("disconnected");
         if (problem !== undefined) return { ok: false, status: 500, error: `Removed, but ${problem}` };
-        return { ok: true, message: "Removed the Assistant's token. It restarted with canned answers." };
+        return { ok: true, message: "Removed the Assistant's credential. It restarted with canned answers." };
       });
     },
 
@@ -244,23 +276,24 @@ export function createAssistantModelConnection(options: AssistantModelConnection
     },
 
     /**
-     * Checks `token`, or the token in use when none is given, with one minimal
-     * request to Claude. It restarts nothing; the card shows the result once
-     * the checked token is the one in use.
+     * Checks the pasted API key or token, or the credential in use when none
+     * is given, with one minimal request to Claude. It restarts nothing; the
+     * card shows the result once the checked credential is the one in use.
      */
-    check(input: { readonly token?: unknown }): Promise<AssistantTokenCheckResult> {
+    check(input: { readonly apiKey?: unknown; readonly token?: unknown }): Promise<AssistantTokenCheckResult> {
       return serially(async () => {
-        const pasted = typeof input.token === "string" && input.token.trim() !== "" ? input.token.trim() : undefined;
+        const pasted = pastedCredential(input);
+        if (pasted !== undefined && "problem" in pasted) return { ok: false, status: 400, error: pasted.problem };
         const { connections } = await changes.resolved();
-        const inUse = connections["assistant-model"].values.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN;
-        const token = pasted ?? inUse;
-        if (token === undefined) return { ok: false, status: 400, error: "There's no token to check: paste one first." };
-        const problem = tokenProblem(token);
+        const inUse = credentialInUse(connections["assistant-model"].values);
+        const credential = pasted ?? inUse;
+        if (credential === undefined) return { ok: false, status: 400, error: "There's nothing to check: paste an API key or a token first." };
+        const problem = credentialProblem(credential);
         if (problem !== undefined) return { ok: false, status: 400, error: problem };
-        const result = await checkToken(token);
+        const result = await checkCredential(credential);
         const check: TokenCheck = { at: now().toISOString(), works: result.ok };
-        if (token === inUse) await keepCheck(check);
-        else pending = { ...check, fingerprint: fingerprint(token) };
+        if (inUse !== undefined && credential.kind === inUse.kind && credential.value === inUse.value) await keepCheck(check);
+        else pending = { ...check, fingerprint: fingerprint(credential) };
         await report("checked");
         return { ok: true, works: result.ok, message: result.message };
       });
@@ -270,12 +303,12 @@ export function createAssistantModelConnection(options: AssistantModelConnection
 
 export type AssistantModelConnection = ReturnType<typeof createAssistantModelConnection>;
 
-/** A token's fingerprint, to tell whether a pasted token checked earlier is the one being saved. Kept in memory only. */
-function fingerprint(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+/** A credential's fingerprint, to tell whether a pasted one checked earlier is the one being saved. Kept in memory only. */
+function fingerprint(credential: ClaudeCredential): string {
+  return createHash("sha256").update(`${credential.kind}:${credential.value}`).digest("hex");
 }
 
-/** Why `token` can't be the Assistant's Claude token, if it can't. The words never repeat it. */
-function tokenProblem(token: string): string | undefined {
-  return consoleKeyProblem(token) ?? connectionSecretValueProblem(token);
+/** Why `credential` can't be the Assistant's Claude credential of its kind, if it can't. The words never repeat it. */
+function credentialProblem(credential: ClaudeCredential): string | undefined {
+  return credentialKindProblem(credential) ?? connectionSecretValueProblem(credential.value);
 }

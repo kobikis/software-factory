@@ -5,9 +5,9 @@ import { expectAccessibleInBothThemes } from "./axe";
 
 // Runs alone, after every other test (the `assistant-restarts` project): it
 // restarts the Assistant's process, which fails any Task in flight. The env
-// file leaves the Assistant's model unset, and a token's Check asks a fake
-// Claude (FACTORY_FAKE_CLAUDE_CHECK=1) that refuses tokens with "refused" in
-// them: no test reaches Claude or spends a token. While the runtime is Claude,
+// file leaves the Assistant's model unset, and Check of an API key or a token
+// asks a fake Claude (FACTORY_FAKE_CLAUDE_CHECK=1) that refuses credentials
+// with "refused" in them: no test reaches Claude or spends a token. While the runtime is Claude,
 // no Task runs, and heartbeats don't call the model.
 
 // One after the other: both change the one server's Assistant.
@@ -15,6 +15,8 @@ test.describe.configure({ mode: "serial" });
 
 const GOOD_TOKEN =`sk-ant-oat01-e2e-${randomUUID()}`;
 const REFUSED_TOKEN = `sk-ant-oat01-e2e-refused-${randomUUID()}`;
+const GOOD_KEY = ["sk-ant-api03-e2e-", randomUUID()].join("");
+const REFUSED_KEY = ["sk-ant-api03-e2e-refused-", randomUUID()].join("");
 
 function modelCard(page: Page) {
   return page.getByRole("main").getByRole("region", { name: "The Assistant's model", exact: true });
@@ -28,21 +30,32 @@ async function expectToast(page: Page, text: string) {
   await expect(page.getByText(text, { exact: true })).toBeVisible();
 }
 
-test("the owner checks a token, switches the Assistant to Claude with it and back to canned, and the Assistant restarts each time", async ({ page }) => {
+test("the owner checks a subscription token, switches the Assistant to Claude with it and back to canned, and the Assistant restarts each time", async ({ page }) => {
   await page.goto("/settings/connections");
   const card = modelCard(page);
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(details(page)).toHaveText(["Canned answers (no model)", "None (canned answers need none)"]);
   await expect(card).toContainText("costs a fraction of a cent");
-  const checkResult = card.getByRole("status", { name: "Token check" });
+  const checkResult = card.getByRole("status", { name: "Credential check" });
 
-  // Nothing to check yet; then a refused token, then a good one. Checking restarts nothing and saves nothing.
-  await card.getByRole("button", { name: "Check token" }).click();
-  await expect(checkResult).toHaveText("There's no token to check: paste one first.");
-  await card.getByLabel("Claude token").fill(REFUSED_TOKEN);
+  // The API key is the recommended option, picked first.
+  await expect(card.getByRole("radio", { name: /Anthropic API key/ })).toHaveAttribute("aria-checked", "true");
+  await card.getByRole("button", { name: "Check API key" }).click();
+  await expect(checkResult).toHaveText("There's nothing to check: paste an API key or a token first.");
+
+  // The subscription token is the second option, labelled personal use only, with Anthropic's legal page.
+  await card.getByRole("radio", { name: /Subscription token/ }).click();
+  await expect(card.getByText("Personal use only: your own Claude subscription, under Anthropic's terms")).toBeVisible();
+  await expect(card.getByRole("link", { name: "Anthropic's legal and compliance page" })).toHaveAttribute(
+    "href",
+    "https://code.claude.com/docs/en/legal-and-compliance",
+  );
+
+  // A refused token, then a good one. Checking restarts nothing and saves nothing.
+  await card.getByLabel("Claude subscription token").fill(REFUSED_TOKEN);
   await card.getByRole("button", { name: "Check token" }).click();
   await expect(checkResult).toContainText("Token refused. Claude refused the token: it's wrong, expired or revoked.");
-  await card.getByLabel("Claude token").fill(GOOD_TOKEN);
+  await card.getByLabel("Claude subscription token").fill(GOOD_TOKEN);
   await card.getByRole("button", { name: "Check token" }).click();
   await expect(checkResult).toHaveText("Token works. Claude took the token.");
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
@@ -55,11 +68,15 @@ test("the owner checks a token, switches the Assistant to Claude with it and bac
   await expect(details(page)).toHaveText([
     "Claude on the Agent SDK",
     "Sonnet 5.5 · up to $1 a Task",
-    "Its own Claude token",
+    "Its own Claude subscription token (personal use only)",
     /^Worked on \d+ \w+ at \d\d:\d\d$/,
   ]);
-  await expect(card.getByLabel("Claude token")).toHaveValue("");
+  await expect(card.getByLabel("Claude subscription token")).toHaveValue("");
   await expect(card.getByRole("radio", { name: /Claude/ })).toHaveAttribute("aria-checked", "true");
+  // It keeps working, and the card says an API key is the recommended method.
+  await expect(card.getByRole("note")).toHaveText(
+    "The Assistant runs on your own Claude subscription token: personal use only, under Anthropic's terms. An Anthropic API key is the recommended method.",
+  );
   await expectAccessibleInBothThemes(page);
 
   // The token is never shown again, nor sent back in the event stream.
@@ -86,7 +103,7 @@ test("the owner checks a token, switches the Assistant to Claude with it and bac
   await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
   await expectToast(page, "Saved. The Assistant restarted with canned answers.");
   await expect(details(page).first()).toHaveText("Canned answers (no model)");
-  await expect(details(page).nth(1)).toHaveText("Its own Claude token");
+  await expect(details(page).nth(1)).toHaveText("Its own Claude subscription token (personal use only)");
 
   const request = `After the restart ${randomUUID()}`;
   await page.goto("/assistant");
@@ -98,12 +115,12 @@ test("the owner checks a token, switches the Assistant to Claude with it and bac
   // Removing the token takes the Assistant back to where it started.
   await page.goto("/settings/connections");
   await modelCard(page).getByRole("button", { name: "Remove token" }).click();
-  await expectToast(page, "Removed the Assistant's token. It restarted with canned answers.");
+  await expectToast(page, "Removed the Assistant's credential. It restarted with canned answers.");
   await expect(modelCard(page).getByText("Not connected", { exact: true })).toBeVisible();
   await expect(details(page)).toHaveText(["Canned answers (no model)", "None (canned answers need none)"]);
 });
 
-test("on Claude, the owner picks the model and the Task budget; the Assistant restarts and runs with them, and only a change restarts it", async ({ page }) => {
+test("on Claude with a Console API key, the owner picks the model and the Task budget; the Assistant restarts and runs with them, and only a change restarts it", async ({ page }) => {
   await page.goto("/settings/connections");
   const card = modelCard(page);
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
@@ -116,8 +133,17 @@ test("on Claude, the owner picks the model and the Task budget; the Assistant re
   await expect(card.getByRole("radio", { name: /Haiku 5.5/ })).toContainText("Fastest and cheapest");
   await expect(budget).toHaveValue("1");
 
+  // The recommended credential: a Console API key, checked before it is saved, as a token is.
+  const keyCheck = card.getByRole("status", { name: "Credential check" });
+  await card.getByLabel("Anthropic API key").fill(REFUSED_KEY);
+  await card.getByRole("button", { name: "Check API key" }).click();
+  await expect(keyCheck).toHaveText("API key refused. Claude refused the API key: it's wrong or revoked. Make a new one in the Claude Console.");
+  await card.getByLabel("Anthropic API key").fill(GOOD_KEY);
+  await card.getByRole("button", { name: "Check API key" }).click();
+  await expect(keyCheck).toHaveText("API key works. Claude took the API key.");
+  await expect(card.getByRole("link", { name: "Claude Console" })).toHaveAttribute("href", "https://platform.claude.com/settings/keys");
+
   // A budget that isn't a number from 0.05 to 20 is refused in the card, before anything is sent.
-  await card.getByLabel("Claude token").fill(GOOD_TOKEN);
   for (const [value, problem] of [
     ["lots", "The Task budget is a number of dollars, like 1 or 2.50."],
     ["25", "The Task budget is from $0.05 to $20."],
@@ -144,23 +170,26 @@ test("on Claude, the owner picks the model and the Task budget; the Assistant re
   await card.getByRole("radio", { name: /Opus 5.5/ }).click();
   await budget.fill("2.50");
   await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
-  await expectToast(page, "Saved. The Assistant restarted with Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task) and its own Claude token.");
-  await expect(details(page)).toHaveText(["Claude on the Agent SDK", "Opus 5.5 · up to $2.50 a Task", "Its own Claude token", "Not checked yet"]);
+  await expectToast(page, "Saved. The Assistant restarted with Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task) and its own Anthropic API key.");
+  await expect(details(page)).toHaveText(["Claude on the Agent SDK", "Opus 5.5 · up to $2.50 a Task", "Its own Anthropic API key", /^Worked on \d+ \w+ at \d\d:\d\d$/]);
   await expect(card.getByRole("radio", { name: /Opus 5.5/ })).toHaveAttribute("aria-checked", "true");
   await expect(budget).toHaveValue("2.5");
+  // On the recommended credential there's no notice, and the key is never shown again.
+  await expect(card.getByRole("note")).toHaveCount(0);
+  expect(await page.content()).not.toContain(GOOD_KEY);
   await expectAccessibleInBothThemes(page);
 
   // Saving them as they are restarts nothing.
   await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
   await expectToast(page, "Nothing changed, so the Assistant didn't restart.");
 
-  // Check token still asks the cheapest model (the fake Claude answers no other), whatever the Assistant runs on.
-  await card.getByRole("button", { name: "Check token" }).click();
-  await expect(card.getByRole("status", { name: "Token check" })).toHaveText("Token works. Claude took the token.");
+  // Check still asks the cheapest model (the fake Claude answers no other), whatever the Assistant runs on.
+  await card.getByRole("button", { name: "Check API key" }).click();
+  await expect(card.getByRole("status", { name: "Credential check" })).toHaveText("API key works. Claude took the API key.");
 
-  // Back to where it started: canned, without a token.
-  await card.getByRole("button", { name: "Remove token" }).click();
-  await expectToast(page, "Removed the Assistant's token. It restarted with canned answers.");
+  // Back to where it started: canned, without a credential.
+  await card.getByRole("button", { name: "Remove API key" }).click();
+  await expectToast(page, "Removed the Assistant's credential. It restarted with canned answers.");
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(details(page)).toHaveText(["Canned answers (no model)", "None (canned answers need none)"]);
 });
@@ -174,7 +203,7 @@ test("Claude without a token is refused, and nothing restarts", async ({ page })
   await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
 
   await expectToast(page, "Couldn't save the Assistant's model");
-  await expect(page.getByText("Paste the Assistant's Claude token first: on Claude it needs credentials of its own.")).toBeVisible();
+  await expect(page.getByText("Paste the Assistant's API key (or a subscription token) first: on Claude it needs credentials of its own.")).toBeVisible();
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
 });
 
@@ -191,8 +220,9 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
     await expect(card).toContainText("Answers are lower quality than Claude's, but what the Assistant reads goes only to the model on this machine");
     await expect(card).toContainText("Each Task stops after 10 turns or 5 minutes, and costs $0.");
     await expect(card).toContainText("No web search");
-    // A local model needs no Claude token.
-    await expect(card.getByLabel("Claude token")).toHaveCount(0);
+    // A local model needs no Claude credential.
+    await expect(card.getByLabel("Claude subscription token")).toHaveCount(0);
+    await expect(card.getByLabel("Anthropic API key")).toHaveCount(0);
     await expect(card.getByLabel("Ollama address")).toHaveValue("http://127.0.0.1:11434");
 
     // An address off this machine is refused at the routes, and nothing restarts.

@@ -27,6 +27,8 @@ export const CONNECTION_SECRET_NAMES = [
   // The Assistant's optional GitHub notifications token (classic, `notifications` scope only), which only its Assistant gateway gets.
   "github-assistant-notifications-token",
   "assistant-runtime",
+  // The Assistant's Claude credential: a Console API key (recommended), or a subscription token (personal use only). One at a time.
+  "assistant-anthropic-api-key",
   "assistant-claude-token",
   // Not secret, but kept beside its runtime: the Assistant's Claude model id and its Task budget in dollars.
   "assistant-model-id",

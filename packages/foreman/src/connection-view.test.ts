@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionDetailRows, connectionSummary, googleTestingWarning, slackReinstallHint } from "./connection-view.ts";
+import { ANTHROPIC_LEGAL_URL, assistantCredentialNotice, connectionDetailRows, connectionSummary, googleTestingWarning, slackReinstallHint } from "./connection-view.ts";
 
 describe("connection views", () => {
   it("sums a connection up in one line: its state in words, then what matters most", () => {
@@ -120,12 +120,37 @@ describe("connection views", () => {
     expect(connectionDetailRows(claude).slice(0, 3)).toEqual([
       { label: "Runtime", value: "Claude on the Agent SDK" },
       { label: "Model", value: "Opus 5.5 · up to $2.50 a Task" },
-      { label: "Credentials", value: "Its own Claude token" },
+      { label: "Credentials", value: "Its own Claude subscription token (personal use only)" },
     ]);
     expect(connectionSummary(claude)).toBe("The Assistant's model: Connected, Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task)");
     const canned = { ...claude, details: { ...claude.details, runtime: "canned" } } as const;
     expect(connectionDetailRows(canned).map((row) => row.label)).not.toContain("Model");
     expect(connectionSummary(canned)).toBe("The Assistant's model: Connected, canned answers (no model)");
+  });
+
+  it("names the Assistant's Console API key, with its own check row", () => {
+    expect(
+      connectionDetailRows(
+        { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } },
+        { timeZone: "UTC" },
+      ),
+    ).toEqual([
+      { label: "Runtime", value: "Claude on the Agent SDK" },
+      { label: "Credentials", value: "Its own Anthropic API key" },
+      { label: "API key check", value: "Worked on 4 Dec at 09:30" },
+    ]);
+  });
+
+  it("says, on a subscription token only, that it is for personal use and an API key is the recommended method", () => {
+    const onToken = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } } as const;
+
+    expect(assistantCredentialNotice(onToken)).toBe(
+      "The Assistant runs on your own Claude subscription token: personal use only, under Anthropic's terms. An Anthropic API key is the recommended method.",
+    );
+    expect(assistantCredentialNotice({ ...onToken, details: { runtime: "agent-sdk", credentials: "api-key" } })).toBeUndefined();
+    expect(assistantCredentialNotice({ ...onToken, details: { runtime: "ollama", credentials: "claude-token" } })).toBeUndefined();
+    expect(assistantCredentialNotice({ name: "slack", state: "connected", details: {} })).toBeUndefined();
+    expect(ANTHROPIC_LEGAL_URL).toBe("https://code.claude.com/docs/en/legal-and-compliance");
   });
 
   it("lists a connection's details as label and value rows", () => {
@@ -159,7 +184,7 @@ describe("connection views", () => {
       ),
     ).toEqual([
       { label: "Runtime", value: "Canned answers (no model)" },
-      { label: "Credentials", value: "Its own Claude token" },
+      { label: "Credentials", value: "Its own Claude subscription token (personal use only)" },
       { label: "Token check", value: "Refused on 4 Dec at 09:30" },
     ]);
     expect(

@@ -131,17 +131,17 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
         add(
           "Credentials",
           credentials === "claude-token"
-            ? "Its own Claude token"
+            ? "Its own Claude subscription token (personal use only)"
             : credentials === "api-key"
-              ? "Its own Console API key"
+              ? "Its own Anthropic API key"
               : runtime === "agent-sdk"
                 ? "None of its own: real Tasks fail"
                 : "None (canned answers need none)",
         );
       }
-      if (credentials === "claude-token") {
+      if (credentials !== undefined) {
         add(
-          "Token check",
+          credentials === "api-key" ? "API key check" : "Token check",
           tokenCheckedAt === undefined
             ? "Not checked yet"
             : `${tokenWorks ? "Worked" : "Refused"} on ${dayAndTime(tokenCheckedAt, timeZone)}`,
@@ -163,6 +163,25 @@ const RUNTIME_ROWS: Readonly<Record<AssistantRuntime, string>> = {
 function claudeModelWords({ runtime, model, taskBudgetUsd }: AssistantModelConnectionDetails): string | undefined {
   if (runtime !== "agent-sdk" || (model === undefined && taskBudgetUsd === undefined)) return undefined;
   return assistantModelWords(model ?? DEFAULT_ASSISTANT_MODEL, taskBudgetUsd ?? TASK_BUDGET_USD.default);
+}
+
+/** Anthropic's legal and compliance page: who may use which Claude credential (README "Quick start"). */
+export const ANTHROPIC_LEGAL_URL = "https://code.claude.com/docs/en/legal-and-compliance";
+
+/** Where an Anthropic API key is made: the Claude Console's API keys page. */
+export const CLAUDE_CONSOLE_KEYS_URL = "https://platform.claude.com/settings/keys";
+
+/** The label a Claude subscription token carries wherever the factory offers it. */
+export const PERSONAL_USE_ONLY = "Personal use only: your own Claude subscription, under Anthropic's terms";
+
+/**
+ * The Assistant's model card's notice while the Assistant runs on a Claude
+ * subscription token, which keeps working: it is for personal use only, and
+ * an API key is the recommended method. Nothing on an API key or a local model.
+ */
+export function assistantCredentialNotice(connection: ConnectionView): string | undefined {
+  if (connection.name !== "assistant-model" || connection.details.credentials !== "claude-token" || connection.details.runtime === "ollama") return undefined;
+  return "The Assistant runs on your own Claude subscription token: personal use only, under Anthropic's terms. An Anthropic API key is the recommended method.";
 }
 
 /** The Google card's warning while a grant from a consent screen in Testing is in use: when Google ends it. */

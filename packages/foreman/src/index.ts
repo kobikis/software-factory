@@ -58,12 +58,16 @@ export {
 } from "./local-model.ts";
 export type * from "./connections.ts";
 export {
+  ANTHROPIC_LEGAL_URL,
+  assistantCredentialNotice,
+  CLAUDE_CONSOLE_KEYS_URL,
   CONNECTION_PURPOSES,
   CONNECTION_STATE_LABELS,
   CONNECTION_TITLES,
   connectionDetailRows,
   connectionSummary,
   googleTestingWarning,
+  PERSONAL_USE_ONLY,
   slackReinstallHint,
 } from "./connection-view.ts";
 export type { ConnectionDetailRow } from "./connection-view.ts";
