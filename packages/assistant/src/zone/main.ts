@@ -13,7 +13,10 @@
  * - ASSISTANT_GOOGLE_CLIENT_ID, ASSISTANT_GOOGLE_CLIENT_SECRET and
  *   ASSISTANT_GOOGLE_REFRESH_TOKEN: its own read-only Google access. Without
  *   them its connectors say they aren't connected;
- * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out).
+ * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out);
+ * - ASSISTANT_GOOGLE_API_BASE: the test-only fake Google's address on loopback,
+ *   which the factory sets only when it runs with its fake Google.
+ * If Google refuses its token while it runs, it tells the factory "refused".
  */
 import { lookup } from "node:dns/promises";
 import { mkdir } from "node:fs/promises";
@@ -24,7 +27,7 @@ import type { AssistantConnectorState, FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
-import { GoogleConnectors, readOnlyFetch, type FetchFn } from "./google-connectors.ts";
+import { GoogleConnectors, googleEndpoints, readOnlyFetch, type FetchFn, type GoogleEndpoints } from "./google-connectors.ts";
 import { FileAssistantMemory } from "./memory.ts";
 import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { AssistantRuntime } from "./runtime.ts";
@@ -52,12 +55,34 @@ function ownerConnectors(): { connectors: Connectors; state: AssistantConnectorS
     ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken,
   } = env;
   if (!clientId || !clientSecret || !refreshToken) return { connectors: NO_CONNECTORS, state: "not-connected" };
+  let endpoints: GoogleEndpoints;
+  try {
+    // The test-only fake Google on loopback, when the factory runs with it; Google itself otherwise.
+    endpoints = googleEndpoints(env.ASSISTANT_GOOGLE_API_BASE?.trim() || undefined);
+  } catch (error) {
+    console.error(`The Assistant ignores its Google access: ${error instanceof Error ? error.message : String(error)}`);
+    return { connectors: NO_CONNECTORS, state: "not-connected" };
+  }
   return {
-    connectors: new GoogleConnectors({ credentials: { clientId, clientSecret, refreshToken }, fetch: readOnlyFetch(globalThis.fetch as FetchFn) }),
+    connectors: new GoogleConnectors({
+      credentials: { clientId, clientSecret, refreshToken },
+      fetch: readOnlyFetch(globalThis.fetch as FetchFn, endpoints),
+      endpoints,
+      // Tells the factory, in one word, so the owner sees "needs attention" and can reconnect.
+      onRefused: () => sayConnectors("refused"),
+    }),
     state: "connected",
   };
 }
-const { connectors, state: connectorState } = ownerConnectors();
+let connectorState: AssistantConnectorState;
+function sayConnectors(state: AssistantConnectorState): void {
+  if (state === connectorState) return;
+  connectorState = state;
+  send({ type: "ConnectorsReported", connectors: state });
+}
+const owner = ownerConnectors();
+const connectors = owner.connectors;
+connectorState = owner.state;
 
 const WEB_TIMEOUT_MS = 20_000;
 

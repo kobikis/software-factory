@@ -45,7 +45,7 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     const files = readdirSync(ZONE).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
     const usesFetch = files.filter((name) => /globalThis\.fetch|(?<![\w.#])fetch\s*\(/.test(readFileSync(join(ZONE, name), "utf8")));
     expect(usesFetch).toEqual(["main.ts"]);
-    expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("fetch: readOnlyFetch(globalThis.fetch as FetchFn)");
+    expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("fetch: readOnlyFetch(globalThis.fetch as FetchFn, endpoints)");
     expect(readFileSync(join(ZONE, "main.ts"), "utf8").match(/globalThis\.fetch/g)).toHaveLength(1);
   });
 

@@ -24,10 +24,20 @@ export interface AssistantPort {
   decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome>;
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it says itself. Never a credential. */
   connectors(): Promise<AssistantConnectorState>;
+  /**
+   * Calls `listener` whenever the running Assistant says its connector state
+   * changed: Google refused its token, say. Only the word crosses.
+   */
+  onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void;
 }
 
-/** The Assistant reads the owner's Gmail, Calendar and Drive through its own Google access, from made-up demo data, or not at all. */
-export type AssistantConnectorState = "connected" | "demo" | "not-connected";
+/**
+ * The Assistant reads the owner's Gmail, Calendar and Drive through its own
+ * Google access (`connected`), from made-up demo data, or not at all; or it
+ * has Google access but Google refused its token (`refused`: the grant was
+ * revoked or has expired).
+ */
+export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
 
 export interface AssistantHeartbeatRequest {
   readonly heartbeatId: string;

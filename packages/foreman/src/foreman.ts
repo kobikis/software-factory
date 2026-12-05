@@ -255,6 +255,12 @@ export interface Foreman {
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
   assistantConnectors(): AssistantConnectorState | undefined;
   /**
+   * Asks the Assistant again whether it reads the owner's Gmail, Calendar and
+   * Drive (after the server restarts it with new connections), tells the
+   * Surfaces if that changed, and resolves with what is known.
+   */
+  refreshAssistantConnectors(): Promise<AssistantConnectorState | undefined>;
+  /**
    * Each connection (Slack, Google for the Assistant, the Assistant's model)
    * and its state, as the server last reported it with SetConnectionState.
    * Held in memory only: the server works it out again at each start.
@@ -2057,6 +2063,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     assistantConnectors() {
       return assistantConnectors.current();
+    },
+    refreshAssistantConnectors() {
+      return assistantConnectors.refresh();
     },
     ready() {
       return recovered;

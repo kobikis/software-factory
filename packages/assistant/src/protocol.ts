@@ -81,15 +81,18 @@ export interface OrderSuggestion {
 
 /**
  * Whether the Assistant reads the owner's Gmail, Calendar and Drive: through
- * its own Google access, from made-up demo data, or not at all. Only this
- * word crosses, never a credential.
+ * its own Google access, from made-up demo data, or not at all; or Google
+ * refused its token (the grant was revoked or has expired). Only this word
+ * crosses, never a credential.
  */
-export type AssistantConnectorState = "connected" | "demo" | "not-connected";
+export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
 
 /** From the Assistant to the factory. */
 export type FromAssistant =
   /** The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account. */
   | { readonly type: "Ready"; readonly pid: number; readonly cwd: string; readonly connectors: AssistantConnectorState }
+  /** Its connector state changed while it ran: Google refused its token. */
+  | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
   | { readonly type: "Answered"; readonly taskId: string; readonly result: string }

@@ -1656,18 +1656,33 @@ export class ScriptedAssistant implements AssistantPort {
   }
 
   #sayConnectors: { resolve(state: AssistantConnectorState): void; reject(error: Error): void } | undefined;
-  readonly #connectors = new Promise<AssistantConnectorState>((resolve, reject) => (this.#sayConnectors = { resolve, reject }));
+  #connectors = new Promise<AssistantConnectorState>((resolve, reject) => (this.#sayConnectors = { resolve, reject }));
+  readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive: it says once the test reports it. */
   connectors(): Promise<AssistantConnectorState> {
     return this.#connectors;
+  }
+  onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void {
+    this.#connectorListeners.push(listener);
   }
   /** The Assistant says whether it reads the owner's Gmail, Calendar and Drive. */
   reportConnectors(state: AssistantConnectorState): void {
     this.#sayConnectors!.resolve(state);
   }
-  /** The Assistant can't say, e.g. its process didn't start. */
+  /** The Assistant can't say, e.g. its process didn't start. Asking again fails the same way. */
   failConnectors(error: Error): void {
     this.#sayConnectors!.reject(error);
+    this.#connectors = Promise.reject(error);
+    this.#connectors.catch(() => {});
+  }
+  /** The running Assistant says its connector state changed (Google refused its token, say). */
+  changeConnectors(state: AssistantConnectorState): void {
+    this.#connectors = Promise.resolve(state);
+    for (const listener of this.#connectorListeners) listener(state);
+  }
+  /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
+  restartWithConnectors(state: AssistantConnectorState): void {
+    this.#connectors = Promise.resolve(state);
   }
 
   #report(report: AssistantReport): Promise<void> {

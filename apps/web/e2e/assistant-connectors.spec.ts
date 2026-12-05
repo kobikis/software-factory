@@ -27,6 +27,6 @@ test("the Assistant page says when Gmail, Calendar and Drive aren't connected, a
   await page.goto("/assistant");
 
   await expect(reach(page)).toContainText("Gmail, Calendar, Drive: not connected");
-  await expect(reach(page)).toContainText("Give the Assistant its own Google access to use them: see the README, Assistant section.");
+  await expect(reach(page)).toContainText("Connect Google for the Assistant on the Connections page (Settings → Connections) to use them.");
   await expectAccessibleInBothThemes(page);
 });

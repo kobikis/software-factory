@@ -59,7 +59,12 @@ const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
   "not-connected": [
     "Not connected: Gmail, Calendar and Drive.",
     "Don't call gmail_search, calendar_events, drive_search or drive_read. When a request needs mail, the calendar or Drive,",
-    "say right away that they aren't connected and that the owner can connect Google for the Assistant (see the README, Assistant section).",
+    "say right away that they aren't connected and that the owner can connect Google for the Assistant on the factory's Connections page (Settings → Connections).",
+  ].join(" "),
+  refused: [
+    "Google refused your access to the owner's Gmail, Calendar and Drive: the grant was revoked or has expired.",
+    "Don't call gmail_search, calendar_events, drive_search or drive_read. When a request needs mail, the calendar or Drive, say so right away",
+    "and that the owner can reconnect Google for the Assistant on the factory's Connections page (Settings → Connections).",
   ].join(" "),
 };
 

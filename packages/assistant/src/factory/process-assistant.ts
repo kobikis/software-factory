@@ -94,7 +94,7 @@ interface Running {
 /** Why a Task in flight fails when the Assistant restarts with changed connections. */
 const RESTARTED = "The Assistant restarted with its new connections, so it stopped this Task.";
 
-const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected"];
+const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected", "refused"];
 
 /**
  * The Assistant as the factory reaches it: a child process in its own trust
@@ -106,6 +106,7 @@ export class ProcessAssistant implements AssistantPort {
   readonly #options: ProcessAssistantOptions;
   #running: Running | undefined;
   #stopped = false;
+  readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
 
   constructor(options: ProcessAssistantOptions) {
     this.#options = options;
@@ -136,6 +137,11 @@ export class ProcessAssistant implements AssistantPort {
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as its process said when it started (starting it if need be). */
   async connectors(): Promise<AssistantConnectorState> {
     return (await this.#ensureRunning()).connectors ?? "not-connected";
+  }
+
+  /** Hears the running process say its connector state changed (Google refused its token). */
+  onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void {
+    this.#connectorListeners.push(listener);
   }
 
   /** The running process's id and working folder, if it is running. */
@@ -209,6 +215,14 @@ export class ProcessAssistant implements AssistantPort {
         // Only one of the known words is taken: nothing else the process sends is kept.
         running.connectors = CONNECTOR_STATES.find((state) => state === message.connectors) ?? "not-connected";
         markReady(running.info);
+        return;
+      }
+      if (message.type === "ConnectorsReported") {
+        const state = CONNECTOR_STATES.find((known) => known === message.connectors);
+        // Only a known word from the process that is running now counts.
+        if (state === undefined || this.#running !== running || running.connectors === state) return;
+        running.connectors = state;
+        for (const listener of this.#connectorListeners) listener(state);
         return;
       }
       if (message.type === "HeartbeatReported" || message.type === "HeartbeatFailed") {

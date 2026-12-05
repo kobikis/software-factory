@@ -110,7 +110,7 @@ async function digestFor(connectors: Connectors, memory: AssistantMemory, at: Da
     calendarLine,
     unreadLine,
     driveLine,
-    ...(!events || !unread || !files ? ["Connect Google for the Assistant to see them here (README, Assistant section)."] : []),
+    ...(!events || !unread || !files ? ["Connect Google for the Assistant on the Connections page (Settings → Connections) to see them here."] : []),
   ].join("\n");
 }
 

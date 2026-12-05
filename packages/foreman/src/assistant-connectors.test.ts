@@ -12,7 +12,7 @@ function factory() {
 }
 
 describe("whether the Assistant reads the owner's Gmail, Calendar and Drive", () => {
-  it.each(["connected", "demo", "not-connected"] as const)("is %s as the Assistant says, and every Surface hears it", async (state) => {
+  it.each(["connected", "demo", "not-connected", "refused"] as const)("is %s as the Assistant says, and every Surface hears it", async (state) => {
     const { ports, foreman, events } = factory();
     expect(foreman.assistantConnectors()).toBeUndefined();
 
@@ -20,6 +20,41 @@ describe("whether the Assistant reads the owner's Gmail, Calendar and Drive", ()
 
     await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe(state));
     expect(events).toEqual([{ type: "AssistantConnectorsReported", at: expect.any(String), connectors: state }]);
+  });
+
+  it("hears the Assistant say, while it runs, that Google refused its token, and tells every Surface", async () => {
+    const { ports, foreman, events } = factory();
+    ports.assistant.reportConnectors("connected");
+    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe("connected"));
+
+    ports.assistant.changeConnectors("refused");
+
+    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe("refused"));
+    expect(events.map((event) => event.type === "AssistantConnectorsReported" && event.connectors)).toEqual(["connected", "refused"]);
+  });
+
+  it("asks the Assistant again when told to (after a restart), and says so only when the answer changed", async () => {
+    const { ports, foreman, events } = factory();
+    ports.assistant.reportConnectors("not-connected");
+    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe("not-connected"));
+
+    ports.assistant.restartWithConnectors("connected");
+    expect(await foreman.refreshAssistantConnectors()).toBe("connected");
+    expect(await foreman.refreshAssistantConnectors()).toBe("connected");
+
+    expect(foreman.assistantConnectors()).toBe("connected");
+    expect(events.map((event) => event.type === "AssistantConnectorsReported" && event.connectors)).toEqual(["not-connected", "connected"]);
+  });
+
+  it("keeps what it knew when asking again fails", async () => {
+    const { ports, foreman } = factory();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    ports.assistant.reportConnectors("connected");
+    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe("connected"));
+
+    ports.assistant.failConnectors(new Error("The Assistant has been stopped."));
+
+    expect(await foreman.refreshAssistantConnectors()).toBe("connected");
   });
 
   it("stays unknown when the Assistant can't say", async () => {
@@ -49,7 +84,14 @@ describe("the Assistant's connectors, as the Assistant page says them", () => {
   it("says when Google isn't connected, and how to connect it", () => {
     expect(assistantConnectorsSummary("not-connected")).toEqual({
       status: "Gmail, Calendar, Drive: not connected",
-      hint: "Give the Assistant its own Google access to use them: see the README, Assistant section.",
+      hint: "Connect Google for the Assistant on the Connections page (Settings → Connections) to use them.",
+    });
+  });
+
+  it("says when Google refused the Assistant's token, and where to reconnect", () => {
+    expect(assistantConnectorsSummary("refused")).toEqual({
+      status: "Gmail, Calendar, Drive: Google refused access",
+      hint: "Google refused the Assistant's token: the grant was revoked or has expired. Reconnect it on the Connections page (Settings → Connections).",
     });
   });
 
