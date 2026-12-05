@@ -89,10 +89,40 @@ describe("the Assistant gateway, for GitHub", () => {
     expect(JSON.stringify(seen!.headers)).not.toContain(KEY);
   });
 
+  it.each([
+    ["an issue or PR (github_read)", "/github/repos/octo-org/widgets/issues/12"],
+    ["its comments (github_read)", "/github/repos/octo-org/widgets/issues/12/comments?per_page=20"],
+    ["a pull request (github_read, github_ci)", "/github/repos/octo-org/widgets/pulls/14"],
+    ["a pull request's reviews (github_read)", "/github/repos/octo-org/widgets/pulls/14/reviews?per_page=20"],
+    ["the latest commit on a ref (github_ci)", "/github/repos/octo-org/widgets/commits?sha=fix%2Fempty-input&per_page=1"],
+    ["a commit's check runs (github_ci)", "/github/repos/octo-org/widgets/commits/0123456789abcdef0123456789abcdef01234567/check-runs?per_page=100"],
+    ["a commit's workflow runs (github_ci)", "/github/repos/octo-org/widgets/actions/runs?head_sha=0123456789abcdef0123456789abcdef01234567"],
+    ["the repo's top folder (github_file)", "/github/repos/octo-org/widgets/contents"],
+    ["a file in a folder at a ref (github_file)", "/github/repos/octo-org/widgets/contents/src/widget%20list.ts?ref=v1.2"],
+    ["a dotfile in a dot folder (github_file)", "/github/repos/octo-org/widgets/contents/.github/workflows/ci.yml"],
+    ["a repo whose name has dots and underscores", "/github/repos/octo-org/my_widgets.js/issues/3"],
+  ])("forwards a read on its allow-list: %s", async (_what, path) => {
+    const { github, port } = await githubGateway();
+
+    const answer = await send(port, { path, headers: withKey });
+
+    expect(answer.status).toBe(200);
+    expect(github.seen.map((seen) => `${seen.method} ${seen.url}`)).toEqual([`GET ${path.slice("/github".length)}`]);
+  });
+
   it.each(["POST", "PUT", "PATCH", "DELETE"])("refuses every write the Assistant sends (%s), even to a path it reads", async (method) => {
     const { github, port } = await githubGateway();
 
-    for (const path of ["/github/search/issues", "/github/repos/octo-org/widgets/issues", "/github/repos/octo-org/widgets/issues/1/comments"]) {
+    for (const path of [
+      "/github/search/issues",
+      "/github/repos/octo-org/widgets/issues",
+      "/github/repos/octo-org/widgets/issues/1/comments",
+      "/github/repos/octo-org/widgets/issues/12",
+      "/github/repos/octo-org/widgets/pulls/14",
+      "/github/repos/octo-org/widgets/pulls/14/reviews",
+      "/github/repos/octo-org/widgets/contents/README.md",
+      "/github/repos/octo-org/widgets/actions/runs",
+    ]) {
       const answer = await send(port, { method, path, headers: { ...withKey, "content-type": "application/json" }, body: '{"body":"hi"}' });
       expectRefused(answer, 405, "refused-write");
       expect(JSON.parse(answer.body).error.message).toBe("The Assistant gateway only reads GitHub: it forwards GETs on its allow-list and nothing else.");
@@ -111,6 +141,28 @@ describe("the Assistant gateway, for GitHub", () => {
     ["GraphQL", "/github/graphql"],
     ["an org's members", "/github/orgs/octo-org/members"],
     ["the bare root", "/github/"],
+    // Neighbours of what github_read, github_file and github_ci read: more than they need, or ways to admin a repo.
+    ["a repo's issue list", "/github/repos/octo-org/widgets/issues"],
+    ["an issue's labels", "/github/repos/octo-org/widgets/issues/12/labels"],
+    ["one comment by its id", "/github/repos/octo-org/widgets/issues/comments/5"],
+    ["an issue's timeline", "/github/repos/octo-org/widgets/issues/12/timeline"],
+    ["a PR's merge state", "/github/repos/octo-org/widgets/pulls/14/merge"],
+    ["a PR's requested reviewers", "/github/repos/octo-org/widgets/pulls/14/requested_reviewers"],
+    ["one review by its id", "/github/repos/octo-org/widgets/pulls/14/reviews/3"],
+    ["an issue number that isn't one", "/github/repos/octo-org/widgets/issues/abc"],
+    ["check runs by a branch name rather than a commit", "/github/repos/octo-org/widgets/commits/main/check-runs"],
+    ["one commit", "/github/repos/octo-org/widgets/commits/0123456789abcdef0123456789abcdef01234567"],
+    ["one workflow run", "/github/repos/octo-org/widgets/actions/runs/7"],
+    ["a workflow run's logs", "/github/repos/octo-org/widgets/actions/runs/7/logs"],
+    ["the repo's Actions secrets", "/github/repos/octo-org/widgets/actions/secrets/public-key"],
+    ["the repo's Actions permissions", "/github/repos/octo-org/widgets/actions/permissions"],
+    ["the repo's collaborators", "/github/repos/octo-org/widgets/collaborators"],
+    ["the repo's webhooks", "/github/repos/octo-org/widgets/hooks"],
+    ["a branch's protection", "/github/repos/octo-org/widgets/branches/main/protection"],
+    ["the repo's git refs", "/github/repos/octo-org/widgets/git/refs"],
+    ["the repo's archive", "/github/repos/octo-org/widgets/tarball/main"],
+    ["contents under another name", "/github/repos/octo-org/widgets/contentsx/README.md"],
+    ["an owner with a character GitHub never allows", "/github/repos/octo_org!/widgets/issues/12"],
   ])("refuses a GitHub API off its allow-list: %s", async (_what, path) => {
     const { github, port } = await githubGateway();
 
