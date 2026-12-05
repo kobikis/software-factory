@@ -9,7 +9,10 @@ export interface AssistantRuntime {
   /**
    * Researches the owner's request and returns the answer for the owner.
    * Reports the Task's Cost so far, in total, as it learns it. Throws with a
-   * reason the owner can read when the Task can't be done.
+   * reason the owner can read when the Task can't be done. Calls
+   * `readExternal` when it reads untrusted content (the owner's mail,
+   * calendar or Drive, or the web), so what it remembers of the Task is
+   * marked as coming from external content.
    */
-  research(text: string, reportCost: (cost: TaskCost) => void): Promise<string>;
+  research(text: string, reportCost: (cost: TaskCost) => void, readExternal?: () => void): Promise<string>;
 }

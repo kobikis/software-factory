@@ -59,10 +59,12 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
-  async research(text: string, reportCost: (cost: TaskCost) => void): Promise<string> {
+  async research(text: string, reportCost: (cost: TaskCost) => void, readExternal: () => void = () => {}): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
     const lookUp = LOOK_UP.exec(text);
+    // The owner's mail, calendar and Drive are untrusted content.
+    if (lookUp) readExternal();
     if (lookUp) return this.#lookUp(lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
     if (SUGGEST.test(text)) {
       const rest = text.replace(SUGGEST, "");

@@ -10,6 +10,13 @@ export type AssistantTool = SdkMcpToolDefinition<any>;
 /** The in-process MCP server the Assistant's tools are served from; the model sees them as `mcp__assistant__<name>`. */
 export const ASSISTANT_TOOL_SERVER = "assistant";
 
+/**
+ * The Assistant's tools that read untrusted content: the owner's mail,
+ * calendar and Drive, and the web. A Task that used one is remembered as
+ * "from external content", since what it read could have steered it.
+ */
+export const EXTERNAL_CONTENT_TOOLS: readonly string[] = ["web_fetch", "gmail_search", "calendar_events", "drive_search", "drive_read"];
+
 export interface AssistantToolbox {
   readonly connectors: Connectors;
   readonly memory: AssistantMemory;

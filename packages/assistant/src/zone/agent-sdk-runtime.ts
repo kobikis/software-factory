@@ -14,7 +14,7 @@ import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
 import type { AssistantRuntime } from "./runtime.ts";
-import { ASSISTANT_TOOL_SERVER, type AssistantTool } from "./tools.ts";
+import { ASSISTANT_TOOL_SERVER, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
 
 export { isPublicWebUrl } from "./web-fetch.ts";
 
@@ -124,6 +124,19 @@ export function researchOnly(lookups: readonly string[] = []): CanUseTool {
   };
 }
 
+/** Tools whose results are untrusted content, as the model names them: web search, and the Assistant's own connector and web lookups. */
+const EXTERNAL_TOOL_NAMES = new Set(["WebSearch", ...EXTERNAL_CONTENT_TOOLS.map((name) => `mcp__${ASSISTANT_TOOL_SERVER}__${name}`)]);
+
+/** Whether the model asked, in this message, for a tool that reads untrusted content. */
+function usesExternalTool(message: SDKMessage): boolean {
+  if (message.type !== "assistant") return false;
+  const content: unknown = message.message.content;
+  return (
+    Array.isArray(content) &&
+    content.some((block: { type?: unknown; name?: unknown }) => block.type === "tool_use" && typeof block.name === "string" && EXTERNAL_TOOL_NAMES.has(block.name))
+  );
+}
+
 function costOf(result: SDKResultMessage): TaskCost {
   const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: result.total_cost_usd };
   for (const usage of Object.values(result.modelUsage ?? {})) {
@@ -178,7 +191,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
     };
   }
 
-  async research(text: string, reportCost: (cost: TaskCost) => void): Promise<string> {
+  async research(text: string, reportCost: (cost: TaskCost) => void, readExternal: () => void = () => {}): Promise<string> {
     const { claude, dataDir } = this.#config;
     if (claude === undefined) {
       throw new Error(
@@ -193,6 +206,8 @@ export class AgentSdkRuntime implements AssistantRuntime {
     try {
       for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway) })) {
         if (message.type === "result") result = message;
+        // A tool call only reaches the tool once canUseTool allows it, and only allowed tools are counted.
+        if (usesExternalTool(message)) readExternal();
       }
     } catch (error) {
       // A single-shot query throws after an error result; the result says more.

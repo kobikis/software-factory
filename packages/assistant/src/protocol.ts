@@ -11,6 +11,10 @@
  * Drive, and which runtime answers the owner. Before a scheduled run, the
  * factory may ask it to count the owner's unread mail from a sender or
  * matching some words (a free skip check), and only the number comes back.
+ * The owner can review its memory: the factory asks for the entries the
+ * owner is viewing (a page, maybe searched), and to forget one, forget
+ * everything, or pause new memories; the entries cross only in answer to
+ * that ask, and the factory keeps none of them.
  * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
  * The Assistant's own tokens never reach it either: its credential gateway
  * holds them (gateway-protocol.ts).
@@ -61,7 +65,44 @@ export interface CountUnreadMailMessage {
   readonly matching?: string;
 }
 
-export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage | CountUnreadMailMessage;
+export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage | CountUnreadMailMessage | MemoryRequestMessage;
+
+/** The most memory entries one ListMemory may ask for: a page the owner views, never the whole store. */
+export const MEMORY_PAGE_LIMIT = 100;
+
+/**
+ * The owner reviews the Assistant's memory: the newest `limit` entries,
+ * those matching every word of `search` if given; forget one entry, or
+ * everything; or pause (and resume) new memories.
+ */
+export type MemoryRequestMessage =
+  | { readonly type: "ListMemory"; readonly requestId: string; readonly search?: string; readonly limit: number }
+  | { readonly type: "ForgetMemory"; readonly requestId: string; readonly entryId: string }
+  | { readonly type: "ForgetAllMemory"; readonly requestId: string }
+  | { readonly type: "PauseMemory"; readonly requestId: string; readonly paused: boolean };
+
+/**
+ * One thing the Assistant remembers, as the owner reviews it: a Task (the
+ * owner's request and the answer or failure), or a digest it wrote on a
+ * heartbeat. `external` says it was made while reading untrusted content
+ * (mail, the calendar, Drive or the web), which could have steered it.
+ */
+export interface MemoryEntry {
+  /** `task:<taskId>` or `digest:<heartbeatId>`: what ForgetMemory names. */
+  readonly id: string;
+  readonly kind: "task" | "digest";
+  /** The Task it came from. */
+  readonly taskId?: string;
+  /** ISO-8601. */
+  readonly at: string;
+  /** The owner's request, for a Task. */
+  readonly request?: string;
+  /** The answer, the failure's reason, or the digest. */
+  readonly content: string;
+  /** The Task failed: `content` is why. */
+  readonly failed?: true;
+  readonly external: boolean;
+}
 
 /** Tokens and the API-equivalent dollar estimate, as the factory's Cost has them. */
 export interface TaskCost {
@@ -148,13 +189,20 @@ export type FromAssistant =
   | { readonly type: "ActionSettled"; readonly actionId: string; readonly performed: boolean; readonly detail: string }
   /** A skip check's count of unread mail: only the number. */
   | { readonly type: "UnreadMailCounted"; readonly countId: string; readonly count: number }
-  | { readonly type: "UnreadMailCountFailed"; readonly countId: string; readonly reason: string };
+  | { readonly type: "UnreadMailCountFailed"; readonly countId: string; readonly reason: string }
+  /** A page of the Assistant's memory, newest first: `total` entries match in all; `paused` says whether it makes new memories. */
+  | { readonly type: "MemoryListed"; readonly requestId: string; readonly entries: readonly MemoryEntry[]; readonly total: number; readonly paused: boolean }
+  /** A forget or pause is done: how many entries were forgotten, and whether memory is paused now. */
+  | { readonly type: "MemoryChanged"; readonly requestId: string; readonly forgotten: number; readonly paused: boolean }
+  | { readonly type: "MemoryRequestFailed"; readonly requestId: string; readonly reason: string };
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if ((message as { type?: unknown }).type === "Heartbeat") return parseHeartbeat(message as Record<string, unknown>);
   if ((message as { type?: unknown }).type === "CountUnreadMail") return parseCount(message as Record<string, unknown>);
+  const memoryRequest = parseMemoryRequest(message as Record<string, unknown>);
+  if (memoryRequest) return memoryRequest;
   const { type, taskId, text, actionId, approved } = message as Record<string, unknown>;
   if (type === "DecideAction") {
     if (typeof actionId !== "string" || actionId === "" || typeof approved !== "boolean") return undefined;
@@ -162,6 +210,19 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
   return { type, taskId, text };
+}
+
+function parseMemoryRequest({ type, requestId, search, limit, entryId, paused }: Record<string, unknown>): MemoryRequestMessage | undefined {
+  if (typeof requestId !== "string" || requestId === "") return undefined;
+  if (type === "ListMemory") {
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > MEMORY_PAGE_LIMIT) return undefined;
+    if (search !== undefined && typeof search !== "string") return undefined;
+    return { type, requestId, limit, ...(search !== undefined && search.trim() !== "" && { search }) };
+  }
+  if (type === "ForgetMemory") return typeof entryId === "string" && entryId !== "" ? { type, requestId, entryId } : undefined;
+  if (type === "ForgetAllMemory") return { type, requestId };
+  if (type === "PauseMemory") return typeof paused === "boolean" ? { type, requestId, paused } : undefined;
+  return undefined;
 }
 
 function parseCount({ countId, from, matching }: Record<string, unknown>): CountUnreadMailMessage | undefined {

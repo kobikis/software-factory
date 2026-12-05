@@ -121,6 +121,16 @@ describe("the Assistant's heartbeat", () => {
     ]);
   });
 
+  it("keeps no digest while the owner has paused memory, yet still tells each urgent thing once", async () => {
+    const { heartbeat, memory } = setup({ mail: [mail("m1", "URGENT: production is down", "2026-12-04T05:50:00.000Z", { from: "ops@example.com" })] });
+    await memory.setPaused(true);
+
+    expect(await heartbeat(EIGHT_AM, true)).toMatchObject({ digest: expect.stringContaining("Good morning"), urgent: [expect.stringContaining("production is down")] });
+    expect(await heartbeat("2026-12-04T06:10:00.000Z", false)).toMatchObject({ urgent: [] });
+
+    expect((await memory.heartbeats()).map((past) => past.digest)).toEqual([undefined, undefined]);
+  });
+
   it("reports why it couldn't check in", async () => {
     const memory = new InMemoryAssistantMemory();
     const sent: FromAssistant[] = [];

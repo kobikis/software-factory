@@ -1,7 +1,14 @@
-import { parseToAssistant, type CountUnreadMailMessage, type FromAssistant, type HeartbeatMessage, type TaskCost } from "../protocol.ts";
+import {
+  parseToAssistant,
+  type CountUnreadMailMessage,
+  type FromAssistant,
+  type HeartbeatMessage,
+  type MemoryRequestMessage,
+  type TaskCost,
+} from "../protocol.ts";
 import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { heartbeat } from "./heartbeat.ts";
-import type { AssistantMemory } from "./memory.ts";
+import { listMemory, type AssistantMemory } from "./memory.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 
@@ -53,6 +60,25 @@ export function createAssistant({ runtime, memory, connectors = NO_CONNECTORS, n
     }
   }
 
+  /** The owner reviews the memory: a page of it, or forgetting, or pausing. Only what was asked for goes back. */
+  async function onMemory(message: MemoryRequestMessage): Promise<void> {
+    const { requestId } = message;
+    try {
+      if (message.type === "ListMemory") {
+        const page = await listMemory(memory, message);
+        send({ type: "MemoryListed", requestId, ...page, paused: await memory.paused() });
+        return;
+      }
+      let forgotten = 0;
+      if (message.type === "ForgetMemory") forgotten = await memory.forget(message.entryId);
+      if (message.type === "ForgetAllMemory") forgotten = await memory.forgetAll();
+      if (message.type === "PauseMemory") await memory.setPaused(message.paused);
+      send({ type: "MemoryChanged", requestId, forgotten, paused: await memory.paused() });
+    } catch (error) {
+      send({ type: "MemoryRequestFailed", requestId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   return {
     /** Handles one message from the factory. Messages cross a process boundary, so nothing about them is trusted. */
     async handle(message: unknown): Promise<void> {
@@ -61,20 +87,28 @@ export function createAssistant({ runtime, memory, connectors = NO_CONNECTORS, n
       if (task.type === "Heartbeat") return onHeartbeat(task);
       if (task.type === "DecideAction") return outbox.decide(task);
       if (task.type === "CountUnreadMail") return onCount(task);
+      if (task.type !== "StartTask") return onMemory(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;
       const reportCost = (latest: TaskCost) => {
         cost = latest;
         send({ type: "CostReported", taskId: task.taskId, cost: latest });
       };
+      let external = false;
+      const readExternal = () => {
+        external = true;
+      };
       let outcome: { result: string } | { failure: string };
       try {
-        outcome = { result: outbox.propose(task.taskId, await runtime.research(task.text, reportCost)) };
+        outcome = { result: outbox.propose(task.taskId, await runtime.research(task.text, reportCost, readExternal)) };
       } catch (error) {
         outcome = { failure: error instanceof Error ? error.message : String(error) };
       }
       try {
-        await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }) });
+        // While the owner has paused memory, the Task is answered and not remembered.
+        if (!(await memory.paused())) {
+          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external && { external: true as const }) });
+        }
       } catch (error) {
         // The owner still gets the answer.
         console.error("The Assistant could not write its memory", error);

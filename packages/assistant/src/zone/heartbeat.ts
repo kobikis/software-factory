@@ -128,10 +128,12 @@ export async function heartbeat(
   const alerted = new Set((await memory.heartbeats()).flatMap((past) => past.alerted));
   const news = (await urgentNews(connectors, at, message.timeZone)).filter(({ key }) => !alerted.has(key));
   const digest = message.digest ? await digestFor(connectors, memory, at, message.timeZone) : undefined;
+  // While the owner has paused memory, the digest isn't kept; only what it alerted about, so it tells each thing once.
+  const keepDigest = digest !== undefined && !(await memory.paused());
   await memory.rememberHeartbeat({
     heartbeatId: message.heartbeatId,
     at: message.at,
-    ...(digest !== undefined && { digest }),
+    ...(keepDigest && { digest }),
     alerted: news.map(({ key }) => key),
   });
   return { ...(digest !== undefined && { digest }), urgent: news.map(({ text }) => text) };
