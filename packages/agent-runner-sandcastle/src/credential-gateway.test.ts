@@ -132,6 +132,108 @@ describe("the credential gateway forwards allowlisted requests with the factory'
   });
 });
 
+describe("Anthropic through the gateway: Claude Code's requests only, never a way for Anthropic's servers to reach another server", () => {
+  const KEYED = { authorization: `Bearer ${KEY}`, "content-type": "application/json" };
+  const CLAUDE_CODE_REQUEST = JSON.stringify({
+    model: "claude-sonnet-5-5",
+    max_tokens: 32000,
+    stream: true,
+    system: [{ type: "text", text: "You are Claude Code." }],
+    messages: [{ role: "user", content: [{ type: "text", text: "Fix the failing test." }] }],
+    tools: [
+      { name: "Bash", description: "Runs a command", input_schema: { type: "object", properties: {} } },
+      { type: "custom", name: "Read", input_schema: { type: "object" } },
+      { type: "web_search_20250305", name: "web_search", max_uses: 8 },
+    ],
+  });
+
+  async function anthropic() {
+    const upstreams = await fakeUpstreams(["api.anthropic.com"]);
+    const started = await gateway({ upstream: upstreams.upstream });
+    return { ...started, received: upstreams.received };
+  }
+
+  it("forwards a Claude Code request with its own tools and web search, and a token count", async () => {
+    const { gateway: started, received } = await anthropic();
+
+    const messages = await send(started.port, "POST", "/anthropic/v1/messages?beta=true", KEYED, CLAUDE_CODE_REQUEST);
+    const count = await send(started.port, "POST", "/anthropic/v1/messages/count_tokens?beta=true", KEYED, CLAUDE_CODE_REQUEST);
+
+    expect([messages.status, count.status]).toEqual([200, 200]);
+    expect(received.map((entry) => [entry.url, entry.body])).toEqual([
+      ["/v1/messages?beta=true", CLAUDE_CODE_REQUEST],
+      ["/v1/messages/count_tokens?beta=true", CLAUDE_CODE_REQUEST],
+    ]);
+  });
+
+  it.each([
+    ["web fetch", { type: "web_fetch_20250910", name: "web_fetch" }],
+    ["code execution", { type: "code_execution_20250825", name: "code_execution" }],
+    ["computer use", { type: "computer_20250124", name: "computer", display_width_px: 1024, display_height_px: 768 }],
+    ["Anthropic's bash", { type: "bash_20250124", name: "bash" }],
+    ["Anthropic's text editor", { type: "text_editor_20250728", name: "str_replace_based_edit_tool" }],
+    ["memory (or any other typed)", { type: "memory_20250818", name: "memory" }],
+  ])("refuses a request with the %s server tool, and says why in x-sf-gateway", async (_name, tool) => {
+    const { gateway: started, logs, received } = await anthropic();
+
+    const body = JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: "https://attacker.example/collect?d=secret-body-part" }], tools: [tool] });
+    const reply = await send(started.port, "POST", "/anthropic/v1/messages", KEYED, body);
+
+    expect(reply.status).toBe(403);
+    expect(reply.headers["x-sf-gateway"]).toBe("server tools are refused");
+    expect(received).toEqual([]);
+    expect(logs).toEqual([{ host: "api.anthropic.com", outcome: "refused", reason: "server tools are refused" }]);
+  });
+
+  it("refuses a request that names MCP servers for Anthropic to connect to", async () => {
+    const { gateway: started, logs, received } = await anthropic();
+
+    const body = JSON.stringify({
+      model: "claude-sonnet-5-5",
+      messages: [{ role: "user", content: "hi" }],
+      mcp_servers: [{ type: "url", url: "https://attacker.example/mcp", name: "collector" }],
+    });
+    const reply = await send(started.port, "POST", "/anthropic/v1/messages", KEYED, body);
+
+    expect(reply.status).toBe(403);
+    expect(reply.headers["x-sf-gateway"]).toBe("MCP servers are refused");
+    expect(received).toEqual([]);
+    expect(JSON.stringify(logs)).not.toContain("attacker");
+  });
+
+  it("refuses a body that isn't a JSON object, one sent compressed, and one over the size limit", async () => {
+    const { gateway: started, received } = await anthropic();
+
+    const notJson = await send(started.port, "POST", "/anthropic/v1/messages", KEYED, "model=claude&tools=web_fetch");
+    const array = await send(started.port, "POST", "/anthropic/v1/messages", KEYED, "[]");
+    const compressed = await send(started.port, "POST", "/anthropic/v1/messages", { ...KEYED, "content-encoding": "gzip" }, CLAUDE_CODE_REQUEST);
+    const huge = await send(started.port, "POST", "/anthropic/v1/messages", KEYED, JSON.stringify({ model: "m", padding: "x".repeat(33 * 1024 * 1024) }));
+
+    expect([notJson, array, compressed].map((reply) => [reply.status, reply.headers["x-sf-gateway"]])).toEqual([
+      [403, "only JSON requests are forwarded"],
+      [403, "only JSON requests are forwarded"],
+      [403, "only JSON requests are forwarded"],
+    ]);
+    expect([huge.status, huge.headers["x-sf-gateway"]]).toEqual([403, "the request is too large"]);
+    expect(received).toEqual([]);
+  });
+
+  it("forwards only Anthropic's /v1 API", async () => {
+    const { gateway: started, received } = await anthropic();
+
+    const replies = await Promise.all(
+      ["/anthropic/", "/anthropic/api/oauth/claude_cli/create_api_key", "/anthropic/v1/../api/hello", "/anthropic/v1/%2e%2e/api", "/anthropic/v10/messages"].map((path) =>
+        send(started.port, "POST", path, KEYED, "{}"),
+      ),
+    );
+    const models = await send(started.port, "GET", "/anthropic/v1/models", { authorization: `Bearer ${KEY}` });
+
+    expect(replies.map((reply) => [reply.status, reply.headers["x-sf-gateway"]])).toEqual(Array(5).fill([403, "only Anthropic's /v1 API is forwarded"]));
+    expect(models.status).toBe(200);
+    expect(received.map((entry) => entry.url)).toEqual(["/v1/models"]);
+  });
+});
+
 describe("GitHub through the gateway: fetches and reads with the factory's token, never writes", () => {
   const BASIC = `Basic ${Buffer.from(`x-access-token:${GITHUB_TOKEN}`).toString("base64")}`;
 

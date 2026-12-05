@@ -49,15 +49,30 @@ interface Route {
    * sandbox, which holds no key.
    */
   readonly anonymousWithoutKey?: true;
-  /** Why the request is refused, or undefined to forward it. */
-  readonly refuses: (method: string, path: string, body: () => Promise<string | undefined>) => Promise<string | undefined>;
+  /**
+   * A request body must be one JSON object of at most this many bytes, sent
+   * uncompressed. The gateway forwards it as it parsed it, so the upstream
+   * reads exactly what was checked (no duplicate key read two ways).
+   */
+  readonly jsonUpTo?: number;
+  /** Why the request is refused, or undefined to forward it. `json` is the parsed body of a `jsonUpTo` route, when it has one. */
+  readonly refuses: (method: string, path: string, body: () => Promise<string | undefined>, json?: Readonly<Record<string, unknown>>) => Promise<string | undefined>;
 }
 
 const READS = new Set(["GET", "HEAD"]);
 
 /** Only reads: no Run pushes with the factory's GitHub token, publishes a package or writes through GitHub's API. */
 const ROUTES: Readonly<Record<string, Route>> = {
-  anthropic: { host: "api.anthropic.com", credential: "anthropic", refuses: async () => undefined },
+  anthropic: {
+    host: "api.anthropic.com",
+    credential: "anthropic",
+    // Anthropic's own limit for a Messages request.
+    jsonUpTo: 32 * 1024 * 1024,
+    async refuses(_method, path, _body, json) {
+      if (!/^\/v1(\/[A-Za-z0-9_-]+)+$/.test(path.split("?", 1)[0]!)) return "only Anthropic's /v1 API is forwarded";
+      return json === undefined ? undefined : reachesOtherServers(json);
+    },
+  },
   github: {
     host: "github.com",
     credential: "github",
@@ -87,6 +102,40 @@ const ROUTES: Readonly<Record<string, Route>> = {
   },
   npm: { host: "registry.npmjs.org", refuses: async (method) => (READS.has(method) ? undefined : "only reads are allowed") },
 };
+
+/**
+ * Why a Messages request would have Anthropic's servers reach another server
+ * for the sandbox (ADR-0012): MCP servers, and every server tool but web
+ * search, which Claude Code's WebSearch uses. Claude Code's own tools have no
+ * `type`, or `custom`.
+ */
+function reachesOtherServers(json: Readonly<Record<string, unknown>>): string | undefined {
+  if (Object.hasOwn(json, "mcp_servers")) return "MCP servers are refused";
+  if (!Object.hasOwn(json, "tools")) return undefined;
+  const allowed = (tool: unknown) => {
+    if (typeof tool !== "object" || tool === null || Array.isArray(tool)) return false;
+    const type = (tool as { type?: unknown }).type;
+    return type === undefined || type === "custom" || (typeof type === "string" && /^web_search_\d+$/.test(type));
+  };
+  return Array.isArray(json.tools) && json.tools.every(allowed) ? undefined : "server tools are refused";
+}
+
+/** The parsed body and the bytes to forward for a `jsonUpTo` route, or why it is refused. No body is fine. */
+async function jsonRequest(req: IncomingMessage, limit: number): Promise<{ json?: Record<string, unknown>; body: Buffer } | { refused: string }> {
+  const raw = await readUpTo(req, limit);
+  if (raw === undefined) return { refused: "the request is too large" };
+  if (raw.length === 0) return { body: raw };
+  const encoding = req.headers["content-encoding"];
+  if (encoding !== undefined && encoding !== "identity") return { refused: "only JSON requests are forwarded" };
+  let json: unknown;
+  try {
+    json = JSON.parse(raw.toString("utf8"));
+  } catch {
+    return { refused: "only JSON requests are forwarded" };
+  }
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return { refused: "only JSON requests are forwarded" };
+  return { json: json as Record<string, unknown>, body: Buffer.from(JSON.stringify(json)) };
+}
 
 /** The route name the factory's own Brain MCP server is reached by. */
 const BRAIN_ROUTE = "brain-mcp";
@@ -186,7 +235,7 @@ export async function startCredentialGateway(options: CredentialGatewayOptions):
 
   const refuse = (res: ServerResponse, status: number, host: string, reason: string) => {
     log({ host, outcome: "refused", reason });
-    if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
+    if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "x-sf-gateway": reason });
     res.end(`The factory's sandbox gateway refused this request to ${host}: ${reason}. See the README's "Sandbox network".\n`);
   };
 
@@ -221,11 +270,17 @@ export async function startCredentialGateway(options: CredentialGatewayOptions):
       if (credential === undefined && route.credential === "anthropic") return refuse(res, 503, route.host, "the factory has no Claude token to add");
     }
     let body: Buffer | undefined;
+    let json: Record<string, unknown> | undefined;
+    if (route.jsonUpTo !== undefined) {
+      const checked = await jsonRequest(req, route.jsonUpTo);
+      if ("refused" in checked) return refuse(res, 403, route.host, checked.refused);
+      ({ body, json } = checked);
+    }
     const readBody = async () => {
       body ??= await readUpTo(req, MAX_INSPECTED_BODY);
       return body === undefined ? undefined : body.toString("utf8");
     };
-    const why = await route.refuses(req.method ?? "GET", path, readBody);
+    const why = await route.refuses(req.method ?? "GET", path, readBody, json);
     if (why !== undefined) return refuse(res, 403, route.host, why);
     const added = credential === undefined ? {} : { authorization: authorizationFor(route, credential) };
     return forward(req, res, route.host, `${upstream(route.host)}${path}`, { added, body, rewriteFrom: `https://${route.host}/`, rewriteTo: `/${name}/` });
