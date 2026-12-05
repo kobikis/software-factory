@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { isLocalRepo, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
+import { sandboxLimitsFromEnv } from "./sandbox-hardening.ts";
 import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
 
 const TARGET_REPO = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
@@ -118,6 +119,8 @@ export function sandcastleAgentRunnerFromEnv(
       ...(config.imageName !== undefined && { imageName: config.imageName }),
       ...(config.agentEnv !== undefined && { agentEnv: config.agentEnv }),
       brainMcpUrl: config.brainMcpUrl,
+      // Read only for the real runner, so a bad value stops it from starting but nothing else.
+      limits: sandboxLimitsFromEnv(env),
       ...(brainMcpToken !== undefined && { brainMcpToken }),
     }),
   });

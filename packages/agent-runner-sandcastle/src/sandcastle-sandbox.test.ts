@@ -148,12 +148,13 @@ describe("sandcastleSandbox", () => {
     await sandbox.invoke(invocation({ evidenceDir: "/evidence/run-1" }));
     await sandbox.invoke(invocation());
 
-    expect(dockers[0]).toEqual({
+    expect(dockers[0]).toMatchObject({
       imageName: "sandcastle:example-app",
       mounts: [{ hostPath: "/evidence/run-1", sandboxPath: "/home/agent/evidence" }],
     });
     expect(calls[0]!.agent.env).toEqual({ EVIDENCE_DIR: "/home/agent/evidence" });
-    expect(dockers[1]).toEqual({ imageName: "sandcastle:example-app" });
+    expect(dockers[1]).toMatchObject({ imageName: "sandcastle:example-app" });
+    expect(dockers[1]!.mounts).toBeUndefined();
     expect(calls[1]!.agent.env ?? {}).toEqual({});
   });
 
@@ -334,9 +335,11 @@ describe("sandcastleSandbox's commands", () => {
     const result = await sandbox.runCommand!(COMMAND);
 
     expect(result).toEqual({ exitCode: 0, output: "12 passed\n" });
-    expect(dockers).toEqual([{ imageName: "sandcastle:offline" }]);
+    expect(dockers).toHaveLength(1);
+    expect(dockers[0]).toMatchObject({ imageName: "sandcastle:offline" });
+    expect(dockers[0]!.mounts).toBeUndefined();
     expect(fake.created[0]).toMatchObject({ cwd: "/repo", branch: COMMAND.branch, baseBranch: COMMAND.baseBranch });
-    expect(fake.execs).toEqual([`timeout --kill-after=10 600 sh -c 'npm ci && npm test' 2>&1`]);
+    expect(fake.execs).toEqual([`setpriv --no-new-privs -- timeout --kill-after=10 600 sh -c 'npm ci && npm test' 2>&1`]);
     expect(JSON.stringify(fake.created)).not.toContain("oauth-token-123");
     expect(fake.closed()).toBe(1);
     expect(discarded).toEqual([["/repo", COMMAND.branch, "/repo/.sandcastle/worktrees/x"]]);
@@ -347,7 +350,7 @@ describe("sandcastleSandbox's commands", () => {
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", createSandbox: fake.createSandbox, discardBranch: async () => {} });
 
     expect(await sandbox.runCommand!({ ...COMMAND, command: "it's slow" })).toEqual({ exitCode: 124, output: "still going", timedOut: true });
-    expect(fake.execs[0]).toBe(`timeout --kill-after=10 600 sh -c 'it'\\''s slow' 2>&1`);
+    expect(fake.execs[0]).toBe(`setpriv --no-new-privs -- timeout --kill-after=10 600 sh -c 'it'\\''s slow' 2>&1`);
   });
 
   it("fails as a sandbox start failure when the sandbox can't start, and still removes the throwaway branch", async () => {

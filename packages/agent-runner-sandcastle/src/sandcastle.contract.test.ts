@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
-import { localClones, SandcastleAgentRunner, sandcastleConfigFromEnv, sandcastleSandbox } from "./index.ts";
+import { localClones, SandcastleAgentRunner, sandboxLimitsFromEnv, sandcastleConfigFromEnv, sandcastleSandbox } from "./index.ts";
 import type { Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
 
 /**
@@ -15,6 +15,10 @@ import type { Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
  *   npx sandcastle docker build-image   # in a clone of it; the image needs Matt Pocock's skills plugin
  *   CLAUDE_CODE_OAUTH_TOKEN=… SF_SANDCASTLE_CONTRACT_REPO=<you>/sf-runner-test \
  *     npx vitest run packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts
+ *
+ * Or, with the factory's own image (`make image`), add FACTORY_SANDBOX_IMAGE=software-factory-sandbox.
+ * The sandbox is hardened as every real Run's is (README "Sandbox hardening"), so a pass also proves a
+ * Run still works with no capabilities, no_new_privs, the limits (FACTORY_SANDBOX_*) and a non-root user.
  *
  * There is deliberately no default repo.
  */
@@ -41,6 +45,8 @@ if (!repo) {
           repoDir: localClones(config.reposDir),
           ...(config.imageName !== undefined && { imageName: config.imageName }),
           ...(config.agentEnv !== undefined && { agentEnv: config.agentEnv }),
+          // The sandbox is hardened as every real Run's is (no capabilities, no_new_privs, these limits, non-root).
+          limits: sandboxLimitsFromEnv(process.env),
         });
         // Records each turn and the session ids Claude Code reports in it.
         const recording: Sandbox = {
