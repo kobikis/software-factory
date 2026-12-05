@@ -50,6 +50,10 @@ export default defineConfig({
   testDir: "apps/web/e2e",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
+  // CI's runners have 2 cores, where Playwright would default to 1 worker; the tests mostly wait on the
+  // server, so 2 keep both cores busy. A test that fails once on CI is tried again and reported flaky.
+  workers: process.env.CI ? 2 : undefined,
+  retries: process.env.CI ? 1 : 0,
   reporter: "list",
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
@@ -65,12 +69,17 @@ export default defineConfig({
     },
     // Tests that restart the Assistant's process run alone, after every other
     // test: a restart fails the Tasks and heartbeats in flight, which would
-    // fail other tests' Assistant Tasks.
+    // fail other tests' Assistant Tasks. CI runs them on a server of their own
+    // (SF_E2E_RESTARTS_ALONE=1, with --project=assistant-restarts), so there
+    // they wait only for the login.
     {
       name: "assistant-restarts",
       testMatch: /assistant-restarts\.spec\.ts/,
       use: { ...devices["Desktop Chrome"], storageState: process.env.SF_E2E_STORAGE_STATE },
-      dependencies: ["chromium"],
+      dependencies: process.env.SF_E2E_RESTARTS_ALONE === "1" ? ["owner-login"] : ["chromium"],
+      // One at a time: each restart would fail the Tasks of the other's Assistant.
+      fullyParallel: false,
+      workers: 1,
     },
   ],
   // The UI runs a real Foreman wired to in-memory fakes, with the Slack Surface
