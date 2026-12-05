@@ -1,6 +1,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { startFakeOllama } from "../fake-ollama.ts";
 import { GATEWAY_REFUSAL_HEADER, type GatewayConfig } from "../gateway-protocol.ts";
 import { startGateway, type RunningGateway } from "./gateway.ts";
 
@@ -374,7 +375,8 @@ describe("the credential gateway, for the local model", () => {
     ]);
 
     expect(answers.map(({ status }) => status)).toEqual([200, 200, 200]);
-    expect(ollama.seen.map(({ method, url }) => `${method} ${url}`).sort()).toEqual(["GET /api/tags", "POST /api/chat", "POST /api/show"]);
+    // One /api/show is the gateway's own check that the model runs here.
+    expect(ollama.seen.map(({ method, url }) => `${method} ${url}`).sort()).toEqual(["GET /api/tags", "POST /api/chat", "POST /api/show", "POST /api/show"]);
     expect(ollama.seen.find(({ url }) => url === "/api/chat")!.body).toBe(chat);
     for (const seen of ollama.seen) {
       expect(JSON.stringify(seen.headers)).not.toContain(KEY);
@@ -416,6 +418,52 @@ describe("the credential gateway, for the local model", () => {
     ]);
     expect(ollama.seen).toEqual([]);
     expect(logs).toContain("The credential gateway refused POST /ollama/api/chat: refused-model");
+  });
+
+  it("refuses a chat with a model Ollama reports as remote, whatever its name, asking Ollama once per model", async () => {
+    const ollama = await startFakeOllama({
+      models: [
+        { name: "llama3.2:3b", tools: true, remote: true },
+        { name: "qwen3:8b", tools: true },
+      ],
+    });
+    closers.push(() => ollama.close());
+    const logs: string[] = [];
+    const { port } = await gateway({ ollamaBase: ollama.url }, logs);
+    const chat = (model: string) =>
+      send(port, { method: "POST", path: "/ollama/api/chat", headers: { ...withKey, "content-type": "application/json" }, body: JSON.stringify({ model, messages: [{ role: "user", content: "my mail" }], stream: false }) });
+
+    const answers = [await chat("llama3.2:3b"), await chat("llama3.2:3b"), await chat("qwen3:8b"), await chat("qwen3:8b")];
+
+    expect(answers.map(({ status, headers }) => [status, headers[GATEWAY_REFUSAL_HEADER]])).toEqual([
+      [403, "refused-model"],
+      [403, "refused-model"],
+      [200, undefined],
+      [200, undefined],
+    ]);
+    expect(ollama.requests.map(({ method, path, body }) => `${method} ${path} ${path === "/api/show" ? body : JSON.parse(body).model}`)).toEqual([
+      'POST /api/show {"model":"llama3.2:3b"}',
+      'POST /api/show {"model":"qwen3:8b"}',
+      "POST /api/chat qwen3:8b",
+      "POST /api/chat qwen3:8b",
+    ]);
+    expect(logs).toContain("The credential gateway refused POST /ollama/api/chat: refused-model");
+  });
+
+  it("refuses a chat when it can't tell whether the model runs here, and asks again next time", async () => {
+    let showStatus = 500;
+    const ollama = await upstream((seen) => (seen.url === "/api/show" ? { status: showStatus, body: '{"error":"busy"}' } : { body: '{"message":{"role":"assistant","content":"hi"}}' }));
+    const { port } = await gateway({ ollamaBase: ollama.base });
+    const chat = () =>
+      send(port, { method: "POST", path: "/ollama/api/chat", headers: { ...withKey, "content-type": "application/json" }, body: JSON.stringify({ model: "qwen3:8b", messages: [] }) });
+
+    const first = await chat();
+    showStatus = 200;
+    const second = await chat();
+
+    expect([first.status, first.headers[GATEWAY_REFUSAL_HEADER]]).toEqual([502, "upstream-failed"]);
+    expect(second.status).toBe(200);
+    expect(ollama.seen.map(({ method, url }) => `${method} ${url}`)).toEqual(["POST /api/show", "POST /api/show", "POST /api/chat"]);
   });
 
   it("holds no local model unless given one, and starts with one only on loopback", async () => {

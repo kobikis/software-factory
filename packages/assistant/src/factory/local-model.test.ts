@@ -69,8 +69,8 @@ describe("the Assistant's process on a local model", () => {
     expect(answer).toMatchObject({ type: "Answered", result: expect.stringContaining("[fake ollama llama3.2:3b] From gmail_search:") });
     // A local Task costs nothing.
     expect(reports.filter((report) => report.type === "CostReported").at(-1)).toMatchObject({ cost: { estimatedUsd: 0 } });
-    // What it read went to the model on this machine, and nowhere else.
-    expect(ollama.requests.map(({ method, path }) => `${method} ${path}`)).toEqual(["POST /api/show", "POST /api/chat", "POST /api/chat"]);
+    // What it read went to the model on this machine, and nowhere else (the second /api/show is the gateway checking the model runs here).
+    expect(ollama.requests.map(({ method, path }) => `${method} ${path}`)).toEqual(["POST /api/show", "POST /api/show", "POST /api/chat", "POST /api/chat"]);
     expect(ollama.requests.at(-1)!.body).toContain("gmail_search");
     expect(anthropic.seen).toEqual([]);
     // The gateway never held the Claude token: its Anthropic route has nothing to forward with.

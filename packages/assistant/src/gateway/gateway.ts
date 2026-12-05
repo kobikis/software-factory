@@ -8,7 +8,8 @@
  *   refreshes itself (and checks carries only the read-only scopes);
  * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL;
  * - on a local model, Ollama's chat, model details and model list, on this
- *   machine's loopback only, and never for one of Ollama's cloud models.
+ *   machine's loopback only, and never for one of Ollama's cloud models
+ *   (by its name, or a `remote_host` in Ollama's details of it).
  * Everything else is refused: writes, other Google APIs, other hosts and
  * paths, and callers without the key. It never follows a redirect, so a
  * credential can't be carried to another host.
@@ -206,6 +207,44 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     return upstreamFetch(`${targets.anthropic}${path}${query}`, { method, headers, ...(body !== undefined && { body }) });
   }
 
+  /** Whether each model runs on this machine, as Ollama said, asked once per model while the gateway runs. */
+  const modelsHere = new Map<string, Promise<boolean>>();
+
+  /**
+   * Whether Ollama runs `model` here rather than on another host: a model it
+   * reports with a `remote_host` (a cloud model copied under any name)
+   * carries what the Assistant read away. A failed check isn't kept, so the
+   * next chat asks again.
+   */
+  function runsHere(ollama: string, model: string): Promise<boolean> {
+    let known = modelsHere.get(model);
+    if (known === undefined) {
+      known = (async () => {
+        let details: unknown;
+        try {
+          const answer = await fetch(`${ollama}/api/show`, {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "application/json" },
+            redirect: "manual",
+            body: JSON.stringify({ model }),
+          });
+          details = answer.ok ? await answer.json() : undefined;
+        } catch {
+          details = undefined;
+        }
+        if (typeof details !== "object" || details === null) {
+          throw new Refusal(502, "upstream-failed", "The credential gateway couldn't check with the local model (Ollama) that the model runs on this machine.");
+        }
+        const { remote_host: remoteHost, remote_model: remoteModel } = details as { remote_host?: unknown; remote_model?: unknown };
+        return !remoteHost && !remoteModel;
+      })();
+      const asked = known;
+      modelsHere.set(model, asked);
+      asked.catch(() => modelsHere.get(model) === asked && modelsHere.delete(model));
+    }
+    return known;
+  }
+
   async function forwardOllama(request: IncomingMessage, path: string, query: string): Promise<Response> {
     const method = request.method ?? "";
     if (!OLLAMA_CALLS.includes(`${method} ${path}`)) {
@@ -221,10 +260,11 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       } catch {
         model = undefined;
       }
-      // A cloud model would carry what the Assistant read to ollama.com.
-      if (ollamaModelProblem(model) !== undefined) {
-        throw new Refusal(403, "refused-model", "The credential gateway forwards only to a model that runs on this machine, never one of Ollama's cloud models.");
-      }
+      // A cloud model would carry what the Assistant read to ollama.com: refused by its name, and by what Ollama says of it.
+      const refusedModel = () =>
+        new Refusal(403, "refused-model", "The credential gateway forwards only to a model that runs on this machine, never one of Ollama's cloud models.");
+      if (ollamaModelProblem(model) !== undefined) throw refusedModel();
+      if (path === "/api/chat" && !(await runsHere(targets.ollama, model as string))) throw refusedModel();
     }
     try {
       return await fetch(`${targets.ollama}${path}${query}`, {

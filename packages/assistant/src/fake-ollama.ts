@@ -18,7 +18,7 @@ export interface FakeOllamaModel {
   readonly name: string;
   /** Whether the model says it can use tools (`capabilities` from /api/show). */
   readonly tools: boolean;
-  /** An Ollama cloud model: /api/tags lists it with a `remote_host`, as Ollama does. */
+  /** An Ollama cloud model: /api/tags and /api/show give it a `remote_host`, as Ollama does. */
   readonly remote?: boolean;
 }
 
@@ -117,7 +117,13 @@ export async function startFakeOllama(
         });
       } else if (method === "POST" && path === "/api/show") {
         if (model === undefined) json(404, { error: `model '${String(parsed.model)}' not found` });
-        else json(200, { capabilities: model.tools ? ["completion", "tools"] : ["completion"], details: { family: "fake" } });
+        else {
+          json(200, {
+            capabilities: model.tools ? ["completion", "tools"] : ["completion"],
+            details: { family: "fake" },
+            ...(model.remote && { remote_model: model.name, remote_host: "https://ollama.com:443" }),
+          });
+        }
       } else if (method === "POST" && path === "/api/chat") {
         if (model === undefined) {
           json(404, { error: `model '${String(parsed.model)}' not found` });
