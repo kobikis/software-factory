@@ -228,7 +228,7 @@ export async function startCredentialGateway(options: CredentialGatewayOptions):
     res: ServerResponse,
     host: string,
     target: string,
-    how: { added?: OutgoingHttpHeaders; body?: Buffer; keepAuthorization?: boolean; rewriteFrom?: string; rewriteTo?: string },
+    how: { added?: OutgoingHttpHeaders; body?: Buffer | undefined; keepAuthorization?: boolean; rewriteFrom?: string; rewriteTo?: string },
   ): Promise<void> {
     return new Promise((resolve) => {
       const targetUrl = new URL(target);

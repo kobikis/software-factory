@@ -29,6 +29,7 @@ import {
   type AgentUser,
   type SandboxLimits,
 } from "./sandbox-hardening.ts";
+import type { LockedSandboxNetwork } from "./sandbox-network.ts";
 import {
   SandboxRefused,
   SandboxStartFailed,
@@ -60,6 +61,15 @@ export interface SandcastleSandboxOptions {
   readonly brainMcpUrl?: string;
   /** The MCP server's bearer token; it opens the read-only MCP server and nothing else. */
   readonly brainMcpToken?: string;
+  /**
+   * The locked sandbox network (ADR-0012): every sandbox joins its internal
+   * Docker network, reaches the outside only through the credential gateway,
+   * and holds the gateway's placeholders instead of the factory's tokens. No
+   * sandbox starts while the gateway is down. Without it, sandboxes use
+   * Docker's default network, as with FACTORY_SANDBOX_EGRESS=open; the factory
+   * always passes it otherwise (`sandcastleAgentRunnerFromEnv`).
+   */
+  readonly network?: LockedSandboxNetwork;
   /** A turn with no output for this long fails (the spec's 20-minute stall). */
   readonly idleTimeoutSeconds?: number;
   /** Sandcastle's `run()`; tests stand in a recording one. */
@@ -204,15 +214,22 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(options.imageName !== undefined && { imageName: options.imageName }),
       ...(mounts.length > 0 && { mounts }),
       ...hardening,
+      // Locked: the internal network, and where each tool reaches the outside (nothing secret: `docker inspect` shows it).
+      ...(options.network !== undefined && { network: options.network.name, env: { ...options.network.env } }),
     });
     return { provider: refusingForbiddenMounts(provider, home, (refused) => (refusal = refused)), refusal: () => refusal };
   }
   return {
     async invoke(invocation) {
+      // Fails closed: no sandbox starts while the gateway, its only way out, is down.
+      await options.network?.ready();
+      refuseUnlockingSecrets(invocation.env ?? {}, options.network);
       const cwd = await options.repoDir(invocation.targetRepo);
       await refuseSandcastleEnvFile(cwd);
-      // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash.
-      const secrets = { ...invocation.env, ...options.agentEnv };
+      // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash, and
+      // when locked, the gateway's placeholders win over both (ADR-0012).
+      const secrets = { ...invocation.env, ...options.agentEnv, ...options.network?.agentEnv };
+      refuseFactoryCredentials(secrets, options.network);
       const secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
       try {
         return await turn(invocation, cwd, secretsFolder);
@@ -225,6 +242,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       return inspectBranch(options.git ?? hostGit, await options.repoDir(work.targetRepo), work);
     },
     async runCommand(command) {
+      await options.network?.ready();
       const cwd = await options.repoDir(command.targetRepo);
       await refuseSandcastleEnvFile(cwd);
       return runCommandIn(command, cwd);
@@ -389,6 +407,37 @@ async function refuseSandcastleEnvFile(cwd: string): Promise<void> {
     `The Target Repo's clone has ${path}, so the Run was not started: Sandcastle would fill its empty keys from the factory's own environment and pass them into the sandbox. ` +
       "The factory passes a Run's secrets itself, from the Run Recipe's Required secrets and the secret store, never through .sandcastle/.env. " +
       "Remove the file from the clone (and from the repo, if it is committed), then retry the Ticket.",
+  );
+}
+
+/**
+ * Refuses (without a retry) a locked Run whose secrets would undo its routing:
+ * point a tool somewhere else, or set the placeholders the gateway checks.
+ */
+function refuseUnlockingSecrets(secrets: Readonly<Record<string, string>>, network: LockedSandboxNetwork | undefined): void {
+  if (network === undefined) return;
+  const clashes = Object.keys(secrets).filter((name) => network.reservedNames.has(name));
+  if (clashes.length === 0) return;
+  throw new SandboxRefused(
+    `The Run's secrets set ${clashes.join(", ")}, which the factory sets itself to send the sandbox's traffic through its gateway, so the Run was not started. ` +
+      "Rename the secret in the Run Recipe's Required secrets (README \"Sandbox network\").",
+  );
+}
+
+/**
+ * Refuses (without a retry) a locked Run that would get one of the factory's
+ * own credentials as a secret, e.g. a Run Recipe secret holding the GitHub
+ * token: only the gateway holds those. Names the secret, never the value.
+ */
+function refuseFactoryCredentials(secrets: Readonly<Record<string, string>>, network: LockedSandboxNetwork | undefined): void {
+  if (network === undefined) return;
+  const holding = Object.entries(secrets)
+    .filter(([, value]) => network.holdsCredential(value))
+    .map(([name]) => name);
+  if (holding.length === 0) return;
+  throw new SandboxRefused(
+    `The Run's secret ${holding.join(", ")} holds one of the factory's own credentials, which only its sandbox gateway may hold, so the Run was not started. ` +
+      "Give the Run Recipe a token of its own (README \"Sandbox network\").",
   );
 }
 

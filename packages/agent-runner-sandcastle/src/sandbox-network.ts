@@ -1,0 +1,246 @@
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { promisify } from "node:util";
+import { errorText } from "@software-factory/foreman";
+import { startCredentialGateway, type CredentialGateway, type CredentialGatewayOptions, type GatewayCredentials } from "./credential-gateway.ts";
+import type { AgentUser } from "./sandbox-hardening.ts";
+import { SandboxGatewayDown } from "./sandbox.ts";
+
+/** The Docker network every locked sandbox joins: `--internal`, so it has no way out but the relay to the gateway. */
+export const SANDBOX_NETWORK = "sf-sandbox";
+
+/** The relay's own network, its way to the host: only the relay is on it, so no other container shares its route to the gateway. */
+export const GATEWAY_EGRESS_NETWORK = "sf-sandbox-egress";
+
+/** The relay container: on both networks, it passes TCP from sandboxes to the gateway on the host, and holds nothing secret. */
+export const GATEWAY_RELAY = "sf-sandbox-gateway";
+
+/** The relay's name on the sandbox network. */
+export const GATEWAY_HOSTNAME = "sf-gateway";
+
+const RELAY_PORT = 8080;
+
+/** The gateway as sandboxes reach it. Plain HTTP stays inside the internal network; the gateway goes on to each host over TLS. */
+export const GATEWAY_URL = `http://${GATEWAY_HOSTNAME}:${RELAY_PORT}`;
+
+/**
+ * The relay: a TCP pass-through to the gateway, run with `node -e` in an image
+ * that has Node (the sandbox image). Its one argument is the gateway's port on
+ * the host, which Docker Desktop (and `--add-host … host-gateway` on Linux)
+ * forwards as host.docker.internal.
+ */
+const RELAY_SCRIPT = [
+  'const net = require("net");',
+  "const port = Number(process.argv[1]);",
+  "net.createServer((client) => {",
+  '  const host = net.connect(port, "host.docker.internal");',
+  "  const end = () => { client.destroy(); host.destroy(); };",
+  '  client.on("error", end); host.on("error", end); client.on("close", end); host.on("close", end);',
+  "  client.pipe(host).pipe(client);",
+  `}).listen(${RELAY_PORT});`,
+].join("\n");
+
+/** A Docker CLI call: its stdout, or a rejection with Docker's error. */
+export type DockerCli = (args: readonly string[]) => Promise<string>;
+
+const realDocker: DockerCli = async (args) => (await promisify(execFile)("docker", [...args])).stdout;
+
+export interface LockedSandboxNetworkOptions {
+  /** The egress allowlist (FACTORY_SANDBOX_EGRESS_ALLOW). */
+  readonly allow: readonly string[];
+  /** The factory's credentials, which only the gateway holds. */
+  readonly credentials: GatewayCredentials;
+  /** The factory's own Brain MCP server, which sandboxes reach through the gateway. */
+  readonly brainMcpUrl?: string;
+  /** An image with Node for the relay: the sandbox image. */
+  readonly relayImage: string;
+  /** The uid:gid the relay runs as, never root. */
+  readonly agentUser: AgentUser;
+  /** The placeholder sandboxes hold. Default: a new random one for this factory process. */
+  readonly key?: string;
+  /** Docker's CLI; tests stand in a scripted one. */
+  readonly docker?: DockerCli;
+  /** Starts the gateway; tests stand in a fake. */
+  readonly startGateway?: (options: CredentialGatewayOptions) => Promise<CredentialGateway>;
+}
+
+/**
+ * What a locked sandbox needs (ADR-0012): the internal network to join, the
+ * env that points its tools at the gateway, and a check that the gateway is
+ * up before any sandbox starts.
+ */
+export interface LockedSandboxNetwork {
+  /** The Docker network the sandbox joins. */
+  readonly name: string;
+  /** Env for the whole sandbox (`docker run -e`, so `docker inspect` shows it): where each tool reaches the outside. Nothing secret. */
+  readonly env: Readonly<Record<string, string>>;
+  /** Env for the agent's process only, written to its secrets file: the gateway key, as each tool's placeholder credential. */
+  readonly agentEnv: Readonly<Record<string, string>>;
+  /** The Brain's MCP server as sandboxes reach it. */
+  readonly brainMcpUrl: string;
+  /** Names a Run's secrets may not set, since they would undo the routing. */
+  readonly reservedNames: ReadonlySet<string>;
+  /** Resolves once the gateway listens and the network and relay are there; rejects with `SandboxGatewayDown` otherwise. */
+  ready(): Promise<void>;
+  /** Whether `value` is one of the factory credentials only the gateway may hold. */
+  holdsCredential(value: string): boolean;
+}
+
+export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): LockedSandboxNetwork {
+  const key = options.key ?? `sf-gateway-${randomBytes(32).toString("hex")}`;
+  const docker = options.docker ?? realDocker;
+  const startGateway = options.startGateway ?? startCredentialGateway;
+  const github = `${GATEWAY_URL}/github/`;
+  const noProxy = `${GATEWAY_HOSTNAME},localhost,127.0.0.1,::1`;
+  const env = {
+    // Claude Code: model requests to the gateway, which adds the token (https://code.claude.com/docs/en/llm-gateway).
+    ANTHROPIC_BASE_URL: `${GATEWAY_URL}/anthropic`,
+    // No auto-updates, telemetry or error reports: their hosts aren't allowed anyway.
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    // git: every way of naming GitHub goes to the gateway (git-config url.<base>.insteadOf, set through GIT_CONFIG_* env).
+    GIT_CONFIG_COUNT: "3",
+    GIT_CONFIG_KEY_0: `url.${github}.insteadOf`,
+    GIT_CONFIG_VALUE_0: "https://github.com/",
+    GIT_CONFIG_KEY_1: `url.${github}.insteadOf`,
+    GIT_CONFIG_VALUE_1: "git@github.com:",
+    GIT_CONFIG_KEY_2: `url.${github}.insteadOf`,
+    GIT_CONFIG_VALUE_2: "ssh://git@github.com/",
+    // npm, pnpm and Yarn 1 read npm_config_registry; npm swaps registry.npmjs.org in lockfiles and tarball URLs for it (replace-registry-host).
+    npm_config_registry: `${GATEWAY_URL}/npm/`,
+    YARN_NPM_REGISTRY_SERVER: `${GATEWAY_URL}/npm/`,
+    FACTORY_GITHUB_API_URL: `${GATEWAY_URL}/github-api`,
+    // Everything else (pip, curl, Playwright, …) tunnels through the gateway, which allows only the allowlist.
+    HTTPS_PROXY: GATEWAY_URL,
+    https_proxy: GATEWAY_URL,
+    HTTP_PROXY: GATEWAY_URL,
+    http_proxy: GATEWAY_URL,
+    NO_PROXY: noProxy,
+    no_proxy: noProxy,
+  };
+  const agentEnv = {
+    // Claude Code sends it as its bearer token; the gateway swaps in the real one.
+    CLAUDE_CODE_OAUTH_TOKEN: key,
+    // For anything else that calls a credential route, e.g. curl -H "Authorization: Bearer $FACTORY_GATEWAY_TOKEN" "$FACTORY_GITHUB_API_URL/…".
+    FACTORY_GATEWAY_TOKEN: key,
+    GIT_CONFIG_COUNT: "4",
+    GIT_CONFIG_KEY_3: `http.${github}.extraHeader`,
+    GIT_CONFIG_VALUE_3: `Authorization: Bearer ${key}`,
+  };
+  const reservedNames = new Set([
+    ...Object.keys(env),
+    ...Object.keys(agentEnv),
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ALL_PROXY",
+    "all_proxy",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "NPM_CONFIG_REGISTRY",
+  ]);
+  const credentials = Object.values(options.credentials).filter((value): value is string => typeof value === "string" && value !== "");
+
+  let gateway: CredentialGateway | undefined;
+  let networksMade = false;
+  /** The relay is started afresh by each factory process, since the gateway's port changes. */
+  let relayStarted = false;
+
+  async function ensureNetwork(name: string, internal: boolean): Promise<void> {
+    let state: string | undefined;
+    try {
+      state = (await docker(["network", "inspect", "--format", "{{.Internal}}", name])).trim();
+    } catch {
+      state = undefined;
+    }
+    if (state === undefined) {
+      await docker(["network", "create", ...(internal ? ["--internal"] : []), name]);
+      return;
+    }
+    if (internal && state !== "true") {
+      throw new Error(`the Docker network ${name} exists but isn't internal, so a sandbox on it could reach anywhere. Remove it (docker network rm ${name}) and the factory makes it again`);
+    }
+  }
+
+  async function startRelay(port: number): Promise<void> {
+    await docker(["rm", "-f", GATEWAY_RELAY]).catch(() => "");
+    await docker([
+      "run",
+      "--detach",
+      "--name",
+      GATEWAY_RELAY,
+      "--network",
+      GATEWAY_EGRESS_NETWORK,
+      "--add-host",
+      "host.docker.internal:host-gateway",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--read-only",
+      "--init",
+      "--user",
+      `${options.agentUser.uid}:${options.agentUser.gid}`,
+      "--pids-limit",
+      "64",
+      "--memory",
+      "128m",
+      "--cpus",
+      "0.5",
+      "--restart",
+      "unless-stopped",
+      "--entrypoint",
+      "node",
+      options.relayImage,
+      "-e",
+      RELAY_SCRIPT,
+      String(port),
+    ]);
+    await docker(["network", "connect", "--alias", GATEWAY_HOSTNAME, SANDBOX_NETWORK, GATEWAY_RELAY]);
+    relayStarted = true;
+  }
+
+  async function relayRunning(): Promise<boolean> {
+    try {
+      return (await docker(["inspect", "--format", "{{.State.Running}}", GATEWAY_RELAY])).trim() === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    name: SANDBOX_NETWORK,
+    env,
+    agentEnv,
+    brainMcpUrl: `${GATEWAY_URL}/brain-mcp`,
+    reservedNames,
+    holdsCredential: (value) => credentials.includes(value),
+    async ready() {
+      try {
+        if (gateway === undefined || !gateway.listening()) {
+          gateway = undefined;
+          const started = await startGateway({
+            allow: options.allow,
+            credentials: options.credentials,
+            key,
+            ...(options.brainMcpUrl !== undefined && { brainMcpUrl: options.brainMcpUrl }),
+          });
+          gateway = started;
+          relayStarted = false;
+        }
+        if (!networksMade) {
+          await ensureNetwork(SANDBOX_NETWORK, true);
+          await ensureNetwork(GATEWAY_EGRESS_NETWORK, false);
+          networksMade = true;
+        }
+        if (!relayStarted || !(await relayRunning())) await startRelay(gateway.port);
+      } catch (error) {
+        throw new SandboxGatewayDown(
+          `The sandbox gateway isn't running, so the Run was not started: ${errorText(error)}. ` +
+            "Sandboxes reach the network only through it (README \"Sandbox network\"). Fix that, then retry; " +
+            "or set FACTORY_SANDBOX_EGRESS=open in the env file to run sandboxes without it, as before.",
+          { cause: error },
+        );
+      }
+    },
+  };
+}
