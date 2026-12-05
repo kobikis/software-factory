@@ -1268,10 +1268,42 @@ export const CANNED_SPEC = [
 
 /** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
 export const CANNED_TICKETS = [
-  { key: "T1", title: "Walking skeleton", body: cannedTicketBody("The thinnest end-to-end path.", "A request reaches every layer and back"), roles: ["backend"], blockedBy: [] },
-  { key: "T2", title: "Main screen", body: cannedTicketBody("The screen the owner asked for.", "The screen shows the owner's data"), roles: ["frontend"], blockedBy: ["T1"] },
-  { key: "T3", title: "Saved settings", body: cannedTicketBody("Remember the owner's choice.", "The choice survives a reload"), roles: ["backend", "data"], blockedBy: ["T1"] },
-  { key: "T4", title: "End-to-end test", body: cannedTicketBody("Cover the main path.", "An end-to-end test covers the main path"), roles: ["frontend"], blockedBy: ["T2", "T3"] },
+  {
+    key: "T1",
+    title: "Walking skeleton",
+    body: cannedTicketBody("The thinnest end-to-end path.", "A request reaches every layer and back"),
+    roles: ["backend"],
+    risk: "low",
+    areas: ["api"],
+    blockedBy: [],
+  },
+  {
+    key: "T2",
+    title: "Main screen",
+    body: cannedTicketBody("The screen the owner asked for.", "The screen shows the owner's data"),
+    roles: ["frontend"],
+    risk: "low",
+    areas: ["ui"],
+    blockedBy: ["T1"],
+  },
+  {
+    key: "T3",
+    title: "Saved settings",
+    body: cannedTicketBody("Remember the owner's choice.", "The choice survives a reload"),
+    roles: ["backend", "data"],
+    risk: "low",
+    areas: ["data"],
+    blockedBy: ["T1"],
+  },
+  {
+    key: "T4",
+    title: "End-to-end test",
+    body: cannedTicketBody("Cover the main path.", "An end-to-end test covers the main path"),
+    roles: ["frontend"],
+    risk: "low",
+    areas: ["ui"],
+    blockedBy: ["T2", "T3"],
+  },
 ] as const;
 
 /** A canned Ticket's body: what to build, and its one acceptance criterion. */
@@ -1514,7 +1546,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
    * so the demo shows a pass sent back and then passing.
    */
   #cannedDiff(request: RunRequest, ticketId: string): string {
-    const note = cannedNewFile(`tickets/${ticketId}.md`, [`Canned work on Ticket #${ticketId}.`]);
+    let note = cannedNewFile(`tickets/${ticketId}.md`, [`Canned work on Ticket #${ticketId}.`]);
+    if (request.prompt.includes(": Main screen\n")) note += cannedNewFile(`tickets/${ticketId}/package.json`, ['{ "private": true }']);
     const key = `${request.orderId}#${ticketId}`;
     const trips = /\/diff-check/.test(request.targetRepo ?? "") && !this.#trippedDiffChecks.has(key);
     if (!trips) return note;
@@ -1522,17 +1555,18 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     return note + cannedNewFile(`tests/ticket-${ticketId}.test.ts`, ['import { it } from "vitest";', "", `it.only("works on Ticket #${ticketId}", () => {});`]);
   }
   readonly #trippedDiffChecks = new Set<string>();
-  /** Commits the Ticket's canned change on its branch, named as the real runner names it. */
+  /**
+   * Commits the Ticket's canned change on its branch, named as the real runner
+   * names it. "Main screen" also adds a dependency manifest, which its PM
+   * rating didn't predict, so its Ticket gains a security Lens from the
+   * changed files.
+   */
   async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
     if (!this.#repo || request.targetRepo === undefined) return {};
     const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
-    const sha = await this.#repo.commit(
-      request.targetRepo,
-      branch,
-      `Canned work on Ticket #${ticketId}`,
-      { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` },
-      request.baseBranch,
-    );
+    const files: Record<string, string> = { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` };
+    if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/package.json`] = '{ "private": true }\n';
+    const sha = await this.#repo.commit(request.targetRepo, branch, `Canned work on Ticket #${ticketId}`, files, request.baseBranch);
     return { branch, commits: [sha] };
   }
   /** Speaks after the call that prompted it returns, as a real agent would. */

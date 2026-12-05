@@ -25,7 +25,7 @@ function sectionBounds(lines: readonly string[], heading: string): { start: numb
 }
 
 /** The text of the recipe's `## <heading>` section, up to the next heading of its level or above, or undefined if empty or missing. */
-function section(recipe: string, heading: string): string | undefined {
+export function section(recipe: string, heading: string): string | undefined {
   const lines = recipe.split("\n");
   const bounds = sectionBounds(lines, heading);
   if (bounds === undefined) return undefined;

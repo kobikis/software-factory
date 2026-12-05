@@ -38,7 +38,7 @@ const RECIPE = [
 ].join("\n");
 const SECRET = "sk_test_dev_SUPERVISOR_MUST_NOT_SEE";
 
-const ONE_TICKET = [{ key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], blockedBy: [] }];
+const ONE_TICKET = [{ key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], risk: "low", blockedBy: [] }];
 
 const OFF_TRACK = { scores: { work_off_track: 0.9, meaningful_progress: 0.3 } };
 

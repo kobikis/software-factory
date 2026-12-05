@@ -1,4 +1,14 @@
-import type { ConnectionState, GlanceSummary, InboxItemKind, OrderPhase, RunLogEntry, RunStatus, TicketProgress } from "@software-factory/foreman";
+import type {
+  ConnectionState,
+  GlanceSummary,
+  InboxItemKind,
+  LensVerdict,
+  OrderPhase,
+  RunLogEntry,
+  RunStatus,
+  TicketProgress,
+  TicketRisk,
+} from "@software-factory/foreman";
 
 /**
  * The design system's state colours (theme.css) and which state takes which:
@@ -54,6 +64,24 @@ export const TICKET_TONES: Readonly<Record<TicketProgress, Tone>> = {
   NeedsInfo: "needsYou",
   Retrying: "needsYou",
   Done: "done",
+  Failed: "failed",
+  Stopped: "muted",
+};
+
+/** A Ticket's risk, as the PM rated it: high risk stands out in amber. */
+export const RISK_TONES: Readonly<Record<TicketRisk, Tone>> = {
+  low: "muted",
+  medium: "plain",
+  high: "needsYou",
+};
+
+/** How a Ticket's Lens stands: as a Reviewer's Run would. */
+export const LENS_VERDICT_TONES: Readonly<Record<LensVerdict["verdict"], Tone>> = {
+  "Not run yet": "muted",
+  Reviewing: "working",
+  "Starting again": "needsYou",
+  Passed: "done",
+  "Changes requested": "needsYou",
   Failed: "failed",
   Stopped: "muted",
 };

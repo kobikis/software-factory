@@ -4,7 +4,7 @@ import { createFakePorts } from "./fakes/index.ts";
 
 const TARGET_REPO = "kobikis/example-app";
 
-const TICKETS = [{ key: "T1", title: "Persist the choice", body: "Remember the theme across visits.", roles: ["backend", "frontend"], blockedBy: [] }];
+const TICKETS = [{ key: "T1", title: "Persist the choice", body: "Remember the theme across visits.", roles: ["backend", "frontend"], risk: "low", blockedBy: [] }];
 
 function ticketsMessage(tickets: unknown): string {
   return ["Here is the breakdown.", "", "```json", JSON.stringify(tickets), "```"].join("\n");

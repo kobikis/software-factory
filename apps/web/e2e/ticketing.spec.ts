@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { expectAccessibleInBothThemes } from "./axe";
 import { openInboxItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
 
@@ -70,6 +71,19 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
 
   await expect(page.getByTestId("tickets-progress")).toHaveText("4 of 4 done", { timeout: 15_000 });
   await expect(page.getByTestId("order-phase")).toHaveText(/Verifying|Merge Gate/);
+
+  // Each Ticket shows the PM's risk and areas, and each Lens that judged it, why, and its verdict.
+  await page.getByRole("tab", { name: /^Tickets/ }).click();
+  await expect(ticket(page, "Walking skeleton").getByTestId("ticket-rating")).toHaveText("Low risk · api");
+  const skeletonLenses = page.getByRole("list", { name: "Wave 1" }).getByLabel(/^Lenses of Ticket #\d+$/);
+  await expect(skeletonLenses.getByRole("term")).toHaveText(["security Lens"]);
+  await expect(ticket(page, "Walking skeleton").getByTestId("ticket-lens")).toHaveText(["security LensPassedareas: api"]);
+  // "Main screen" changed a dependency manifest its rating didn't predict, so a security Lens was added, saying why.
+  await expect(ticket(page, "Main screen").getByTestId("ticket-rating")).toHaveText("Low risk · ui");
+  await expect(ticket(page, "Main screen").getByTestId("ticket-lens")).toHaveText([/^security LensPassedAdded: tickets\/\d+\/package\.json changed \(deps\)$/]);
+  await expect(ticket(page, "Saved settings").getByTestId("ticket-lens")).toHaveText(["privacy LensPassedareas: data"]);
+  await expect(ticket(page, "End-to-end test").getByTestId("ticket-lens")).toHaveCount(0);
+  await expectAccessibleInBothThemes(page);
   await page.getByRole("tab", { name: "Overview" }).click();
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("All 4 Tickets are done.");
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("The Supervisor steered");

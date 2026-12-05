@@ -1,9 +1,19 @@
 "use client";
 
 import type { OrderView, TicketProgress, TicketView } from "@software-factory/foreman";
-import { clockTime, plural, ticketAttempts, ticketWaves, tokenBreakdown, tokenCount, usd } from "@software-factory/foreman/client";
+import {
+  clockTime,
+  lensVerdicts,
+  plural,
+  ticketAttempts,
+  ticketRating,
+  ticketWaves,
+  tokenBreakdown,
+  tokenCount,
+  usd,
+} from "@software-factory/foreman/client";
 import { Eyebrow } from "@/components/eyebrow";
-import { TICKET_TONES, TONE_CLASSES } from "@/lib/tones";
+import { LENS_VERDICT_TONES, RISK_TONES, TICKET_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { Card } from "./parts";
 
@@ -48,6 +58,8 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
   const tone = TONE_CLASSES[TICKET_TONES[ticket.state]];
   const { attempts, sandboxRetries } = ticketAttempts(order, ticket.id);
   const commits = ticket.commits?.length ?? 0;
+  const { risk, areas } = ticketRating(ticket);
+  const lenses = lensVerdicts(order, ticket);
   return (
     <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", OUTLINED.has(ticket.state) ? tone.border : "border-border-subtle")}>
       <span className="flex justify-between gap-2 text-xs text-muted-foreground">
@@ -64,6 +76,23 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
           </span>
         ))}
       </span>
+      <span data-testid="ticket-rating" className="text-xs text-muted-foreground">
+        <span className={cn("font-medium", TONE_CLASSES[RISK_TONES[risk]].text)}>{risk[0]!.toUpperCase() + risk.slice(1)} risk</span>
+        {areas.length > 0 ? ` · ${areas.join(", ")}` : ""}
+      </span>
+      {lenses.length > 0 && (
+        <dl aria-label={`Lenses of Ticket #${ticket.id}`} className="m-0 flex flex-col gap-1.5 text-xs">
+          {lenses.map((lens) => (
+            <div key={lens.lens} data-testid="ticket-lens" className="grid grid-cols-[1fr_auto] gap-x-2">
+              <dt className="font-medium">{lens.lens} Lens</dt>
+              <dd data-testid="lens-verdict" className={cn("m-0", TONE_CLASSES[LENS_VERDICT_TONES[lens.verdict]].text)}>
+                {lens.verdict}
+              </dd>
+              <dd className="col-span-2 m-0 text-muted-foreground">{lens.fromChanges ? `Added: ${lens.reason}` : lens.reason}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <span className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
         {attempts > 0 && <span>Attempt {attempts}</span>}
         {sandboxRetries > 0 && <span>{plural(sandboxRetries, "sandbox retry", "sandbox retries")}</span>}

@@ -26,7 +26,7 @@ async function building(options: { roles?: readonly string[]; body?: string } = 
   await ports.agentRunner.finish("run-2", "# Cart\n\nRework the cart.");
   await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
   const body = options.body ?? "Rework the cart. Remove `src/legacy/cart.test.ts` with the old cart.";
-  const tickets = [{ key: "T1", title: "New cart", body, roles: options.roles ?? ["frontend"], blockedBy: [] }];
+  const tickets = [{ key: "T1", title: "New cart", body, roles: options.roles ?? ["frontend"], risk: "low", blockedBy: [] }];
   await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
   const orderId = started.orderId;
   const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;

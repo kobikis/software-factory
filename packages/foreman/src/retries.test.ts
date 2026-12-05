@@ -4,7 +4,7 @@ import { createFakePorts } from "./fakes/index.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
-const ONE_TICKET = [{ key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], blockedBy: [] }];
+const ONE_TICKET = [{ key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], risk: "low", blockedBy: [] }];
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;

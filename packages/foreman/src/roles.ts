@@ -1,4 +1,5 @@
 import { acceptanceCriteria, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
+import type { Lens } from "./lenses.ts";
 import type { Ticket } from "./ports/index.ts";
 import { skillPrompt, SKILLS_PLUGIN } from "./skills.ts";
 import type { TicketRole } from "./tickets.ts";
@@ -43,6 +44,27 @@ export const ROLE_PACKS: Readonly<Record<TicketRole, RolePack>> = {
     implementerSkills: ["diagnosing-bugs"],
     reviewFocus:
       "build, CI, deployment and configuration changes: least privilege, no secrets in the repo, reproducibility, and rollback",
+  },
+};
+
+/** What a Lens brings to a Ticket: the one thing its read-only Reviewer looks for, whatever the Ticket's Roles. */
+export interface LensPack {
+  readonly reviewFocus: string;
+}
+
+/** The one place each Lens is mapped to its review focus, beside the Roles' packs. Which Tickets get which Lens: lenses.ts. */
+export const LENS_PACKS: Readonly<Record<Lens, LensPack>> = {
+  security: {
+    reviewFocus:
+      "what an attacker could now do that they couldn't before: authentication and authorization, secrets and credentials, untrusted input and injection, exposed APIs, infrastructure and its permissions, and new or changed dependencies",
+  },
+  privacy: {
+    reviewFocus:
+      "personal and stored data: what is collected and why, what reaches logs, events and error messages, what goes to third parties, and retention and deletion",
+  },
+  doubt: {
+    reviewFocus:
+      "every claim in the Implementer's summary (and its evidence map, if it gave one): take each claim in turn and try to prove it false from the code and the tests, and list each claim you disproved or that nothing proves",
   },
 };
 
@@ -143,9 +165,10 @@ export function skillPackOf(roles: readonly string[]): readonly string[] {
   return [...new Set(skills)].map((skill) => `/${SKILLS_PLUGIN}:${skill}`);
 }
 
-/** What a Role's Reviewer focuses on. */
+/** What a Role's Reviewer, or a Lens, focuses on. */
 export function reviewFocusOf(role: string): string {
-  return packOf(role)?.reviewFocus ?? "whether the change does what the Ticket asks, cleanly and with tests";
+  const lens = Object.hasOwn(LENS_PACKS, role) ? LENS_PACKS[role as Lens] : undefined;
+  return (lens ?? packOf(role))?.reviewFocus ?? "whether the change does what the Ticket asks, cleanly and with tests";
 }
 
 /**

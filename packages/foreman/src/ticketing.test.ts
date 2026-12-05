@@ -32,9 +32,9 @@ function ticketsMessage(tickets: unknown): string {
 }
 
 const THREE_TICKETS = [
-  { key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], blockedBy: [] },
-  { key: "T2", title: "Persist the choice", body: "Remember the theme.", roles: ["backend", "frontend"], blockedBy: ["T1"] },
-  { key: "T3", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: ["T1"] },
+  { key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], risk: "low", blockedBy: [] },
+  { key: "T2", title: "Persist the choice", body: "Remember the theme.", roles: ["backend", "frontend"], risk: "low", blockedBy: ["T1"] },
+  { key: "T3", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], risk: "low", blockedBy: ["T1"] },
 ];
 
 describe("the Ticketing Run", () => {
@@ -103,6 +103,48 @@ describe("cutting Tickets", () => {
   });
 });
 
+describe("each Ticket's risk and areas", () => {
+  it("are kept on the Ticket as the PM rated them, and default to medium risk and no areas", async () => {
+    const { ports, order } = await orderInTicketing();
+
+    await ports.agentRunner.finish(
+      "run-3",
+      ticketsMessage([
+        { key: "T1", title: "Login form", body: "Sign in.", roles: ["frontend"], risk: "high", areas: ["auth", "ui", "auth"] },
+        { key: "T2", title: "Theme tokens", body: "Tokens.", roles: ["frontend"], risk: "low", areas: [] },
+        { key: "T3", title: "Header toggle", body: "A toggle.", roles: ["frontend"] },
+      ]),
+    );
+
+    expect(order().tickets).toMatchObject([
+      { title: "Login form", risk: "high", areas: ["auth", "ui"] },
+      { title: "Theme tokens", risk: "low", areas: [] },
+      { title: "Header toggle", risk: "medium", areas: [] },
+    ]);
+  });
+
+  it("are asked for in the to-tickets prompt", async () => {
+    const { ports } = await orderInTicketing();
+
+    const prompt = ports.agentRunner.runs[2]!.request.prompt;
+    expect(prompt).toContain('"risk": "low|medium|high"');
+    expect(prompt).toContain("auth, data, api, infra, deps, ui");
+  });
+
+  it.each([
+    ["an unknown risk", { risk: "extreme" }, "a risk from low, medium, high"],
+    ["an unknown area", { areas: ["auth", "billing"] }, "areas from auth, data, api, infra, deps, ui"],
+    ["areas that aren't a list", { areas: "auth" }, "areas from auth, data, api, infra, deps, ui"],
+  ])("refuse %s, like an unknown Role", async (_, rating, error) => {
+    const { ports, order } = await orderInTicketing();
+
+    await ports.agentRunner.finish("run-3", ticketsMessage([{ key: "T1", title: "A", body: "a", roles: ["backend"], ...rating }]));
+
+    expect(order()).toMatchObject({ phase: "Ticketing", tickets: [] });
+    expect(order().conversation.at(-1)?.text).toContain(error);
+  });
+});
+
 /** An Order whose Tickets were just cut from `tickets`. */
 async function orderBuilding(tickets: unknown[] = THREE_TICKETS, options: { maxConcurrentRuns?: number } = {}) {
   const context = await orderInTicketing(options);
@@ -118,6 +160,7 @@ function independent(count: number) {
     title: `Ticket ${index + 1}`,
     body: `Slice ${index + 1}.`,
     roles: ["backend"],
+    risk: "low",
     blockedBy: [],
   }));
 }

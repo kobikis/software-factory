@@ -103,8 +103,12 @@ The single agent allowed to write code for a Ticket during a Run.
 _Avoid_: Developer agent, coder
 
 **Reviewer**:
-A read-only agent that judges a Run's result from one Role's perspective. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review. It sees only work that passed its Diff check.
+A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Reviewer by Role, one per Role on the Ticket), or through a Lens. Any Reviewer can send the work back, within one shared round limit. It sees only work that passed its Diff check. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
 _Avoid_: QA agent
+
+**Lens**:
+A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion) or doubt (tries to prove each of the Implementer's claims false). The PM's risk and areas pick them, and the files a pass actually changed can add one the PM didn't predict.
+_Avoid_: Specialist reviewer, audit agent
 
 **Verifier**:
 A read-only agent that runs an Order's Holdout Scenarios against its result.

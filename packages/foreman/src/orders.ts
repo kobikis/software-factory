@@ -7,6 +7,8 @@ import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
+import type { Lens, RoutedLens } from "./lenses.ts";
+import type { TicketArea, TicketRisk } from "./tickets.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -215,6 +217,12 @@ export interface TicketView {
   readonly title: string;
   /** The Ticket's Roles, e.g. "backend". */
   readonly roles: readonly string[];
+  /** How risky the PM rated it. None, e.g. a Ticket the factory cut itself: DEFAULT_TICKET_RISK. */
+  readonly risk?: TicketRisk;
+  /** The areas the PM expects it to touch. */
+  readonly areas?: readonly TicketArea[];
+  /** The Lenses its work goes through, and why, once it was first reviewed (see lenses.ts). */
+  readonly lenses?: readonly RoutedLens[];
   /** Ids of the Tickets that block this one. */
   readonly blockedBy: readonly string[];
   readonly state: TicketProgress;
@@ -305,8 +313,10 @@ export interface RunView {
   /** The Role applied to the agent, e.g. "pm". */
   readonly role: string;
   readonly status: RunStatus;
-  /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective. */
+  /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective, or through a Lens. */
   readonly reviewer?: boolean;
+  /** Set on a Reviewer Run that is one of its Ticket's Lenses rather than a Reviewer by Role. */
+  readonly lens?: Lens;
   /** A finished Reviewer Run's verdict. */
   readonly verdict?: ReviewVerdict;
   /** The Run's tokens and cost estimate so far, once the agent has reported any. */

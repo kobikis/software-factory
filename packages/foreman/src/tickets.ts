@@ -3,6 +3,19 @@ export const TICKET_ROLES = ["backend", "frontend", "data", "devops"] as const;
 
 export type TicketRole = (typeof TICKET_ROLES)[number];
 
+/** How much could go wrong if a Ticket's work is wrong, as the PM rates it when cutting Tickets. */
+export const TICKET_RISKS = ["low", "medium", "high"] as const;
+
+export type TicketRisk = (typeof TICKET_RISKS)[number];
+
+/** A Ticket the PM didn't rate is treated as this risky. */
+export const DEFAULT_TICKET_RISK: TicketRisk = "medium";
+
+/** The parts of a system a Ticket can touch, which choose its Lenses (see lenses.ts). */
+export const TICKET_AREAS = ["auth", "data", "api", "infra", "deps", "ui"] as const;
+
+export type TicketArea = (typeof TICKET_AREAS)[number];
+
 /** The tracker label that scopes a Ticket to its Order, so the Order's Frontier is one label query. */
 export function orderLabel(orderId: string): string {
   return `order:${orderId}`;
@@ -21,6 +34,10 @@ export interface ProposedTicket {
   /** Markdown. */
   readonly body: string;
   readonly roles: readonly TicketRole[];
+  /** As the PM rated it, else DEFAULT_TICKET_RISK. */
+  readonly risk: TicketRisk;
+  /** What the PM expects it to touch; none if it didn't say. */
+  readonly areas: readonly TicketArea[];
   /** Keys of Tickets earlier in the list. */
   readonly blockedBy: readonly string[];
 }
@@ -45,13 +62,17 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
   for (const [index, candidate] of parsed.entries()) {
     const position = `Ticket ${index + 1}`;
     if (typeof candidate !== "object" || candidate === null) return { error: `${position} isn't an object.` };
-    const { key, title, body, roles, blockedBy = [] } = candidate as Record<string, unknown>;
+    const { key, title, body, roles, risk = DEFAULT_TICKET_RISK, areas = [], blockedBy = [] } = candidate as Record<string, unknown>;
     if (typeof key !== "string" || key.trim() === "") return { error: `${position} has no key.` };
     if (tickets.some((ticket) => ticket.key === key)) return { error: `${position} repeats the key ${key}.` };
     if (typeof title !== "string" || title.trim() === "") return { error: `${position} has no title.` };
     if (typeof body !== "string") return { error: `${position} has no body.` };
     if (!Array.isArray(roles) || roles.length === 0 || !roles.every(isTicketRole)) {
       return { error: `${position} needs one or more Roles from ${TICKET_ROLES.join(", ")}.` };
+    }
+    if (!isTicketRisk(risk)) return { error: `${position} needs a risk from ${TICKET_RISKS.join(", ")}.` };
+    if (!Array.isArray(areas) || !areas.every(isTicketArea)) {
+      return { error: `${position} may only name areas from ${TICKET_AREAS.join(", ")}.` };
     }
     if (!Array.isArray(blockedBy) || !blockedBy.every((blocker) => tickets.some((ticket) => ticket.key === blocker))) {
       return { error: `${position} is blocked by a Ticket that doesn't come before it.` };
@@ -61,6 +82,8 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
       title: title.trim(),
       body,
       roles: [...new Set(roles)],
+      risk,
+      areas: [...new Set(areas)],
       blockedBy: [...new Set(blockedBy as string[])],
     });
   }
@@ -69,4 +92,12 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
 
 export function isTicketRole(value: unknown): value is TicketRole {
   return (TICKET_ROLES as readonly unknown[]).includes(value);
+}
+
+export function isTicketRisk(value: unknown): value is TicketRisk {
+  return (TICKET_RISKS as readonly unknown[]).includes(value);
+}
+
+export function isTicketArea(value: unknown): value is TicketArea {
+  return (TICKET_AREAS as readonly unknown[]).includes(value);
 }

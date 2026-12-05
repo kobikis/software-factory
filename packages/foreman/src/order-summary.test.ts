@@ -150,6 +150,8 @@ describe("what's happening, phase by phase", () => {
     expect(detail(building)).toBe("Ticket #4 · backend Implementer, attempt 2");
     const reviewing = order({ tickets: [ticket("4", "InReview")], runs: [run({ ticketId: "4", role: "frontend", reviewer: true })] });
     expect(detail(reviewing)).toBe("Ticket #4 · frontend Reviewer, attempt 1");
+    const lens = order({ tickets: [ticket("4", "InReview")], runs: [run({ ticketId: "4", role: "security", reviewer: true, lens: "security" })] });
+    expect(detail(lens)).toBe("Ticket #4 · security Lens, attempt 1");
   });
 
   it("counts several working Runs and names their Tickets", () => {

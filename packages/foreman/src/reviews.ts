@@ -1,6 +1,7 @@
 import type { ForemanContext } from "./context.ts";
 import { evidenceMapForReviewers, type EvidenceMap } from "./evidence-map.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
+import { isLens, type Lens } from "./lenses.ts";
 import { withRun, type OrderView, type ReviewVerdict, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { implementerPermissions, implementerPrompt, REVIEWER_PERMISSIONS, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
@@ -27,9 +28,15 @@ export function parseReview(summary: string): { readonly verdict: ReviewVerdict;
   };
 }
 
+/** How a Reviewer is named on its Ticket: "the backend Reviewer", or "the security Lens" for a Lens. */
+export function reviewerName(role: string): string {
+  return isLens(role) ? `${role} Lens` : `${role} Reviewer`;
+}
+
 /**
- * The prompt for one Role's Reviewer of a Ticket: Matt Pocock's code-review of
- * the work since the Integration Branch, with how the Implementer's finish check went.
+ * The prompt for one Role's Reviewer of a Ticket, or one of its Lenses: Matt
+ * Pocock's code-review of the work since the Integration Branch, with how the
+ * Implementer's finish check went.
  */
 export function reviewerPrompt(
   role: string,
@@ -40,14 +47,12 @@ export function reviewerPrompt(
   evidenceMap?: EvidenceMap,
   contradiction?: string,
 ): string {
+  const perspective = isLens(role) ? `through the ${role} Lens` : `from the ${role} Role's perspective`;
   return [
-    skillPrompt(
-      REVIEWER_SKILL,
-      `the changes on this branch since ${integrationBranch}, for Ticket #${ticket.id}: ${ticket.title}, from the ${role} Role's perspective`,
-    ),
+    skillPrompt(REVIEWER_SKILL, `the changes on this branch since ${integrationBranch}, for Ticket #${ticket.id}: ${ticket.title}, ${perspective}`),
     "",
-    `You are the ${role} Reviewer of Ticket #${ticket.id}. You are read-only: don't edit files and don't commit. The Implementer's work is the current branch (HEAD); review every change since the Integration Branch ${integrationBranch}.`,
-    `As the ${role} Reviewer, look hardest at ${reviewFocusOf(role)}.`,
+    `You are the ${reviewerName(role)} of Ticket #${ticket.id}. You are read-only: don't edit files and don't commit. The Implementer's work is the current branch (HEAD); review every change since the Integration Branch ${integrationBranch}.`,
+    `As the ${reviewerName(role)}, look hardest at ${reviewFocusOf(role)}.`,
     "",
     "The Ticket, which is the spec for this review:",
     ticket.body,
@@ -73,6 +78,8 @@ export interface Review {
 export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "save" | "emit"> {
   /** The tracker of an Order's Target Repo. */
   readonly trackerOf: (order: OrderView) => Tracker;
+  /** The Lenses the Implementer Run's pass goes through, beside the Ticket's Reviewers by Role (see lens-routing.ts). */
+  readonly lensesFor: (order: OrderView, ticketId: string, implementerRunId: string) => Promise<readonly Lens[]>;
   readonly maxRounds: number;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
@@ -96,12 +103,13 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
 
 /**
  * Reviewers by Role (ADR-0002): when a Ticket's Implementer finishes, one
- * read-only Reviewer Run per Role on the Ticket judges the work, before
- * anything lands. When all of them pass, the work lands; when any requests
- * changes, their findings go to a new Implementer pass on the same branch,
- * which is reviewed again, up to `maxRounds` times. Work that can't be
- * reviewed, or that the Reviewers still reject after the last round, fails
- * its Implementer Run: a failed attempt at the Ticket, like any other.
+ * read-only Reviewer Run per Role on the Ticket, and one per Lens its risk and
+ * changed files call for, judges the work, before anything lands. When all of
+ * them pass, the work lands; when any requests changes, their findings go to
+ * a new Implementer pass on the same branch, which is reviewed again, up to
+ * `maxRounds` times. Work that can't be reviewed, or that the Reviewers still
+ * reject after the last round, fails its Implementer Run: a failed attempt at
+ * the Ticket, like any other.
  * Reviewers and later passes start only while the Order may start Runs.
  */
 export function createReviews(deps: ReviewsDeps) {
@@ -134,10 +142,12 @@ export function createReviews(deps: ReviewsDeps) {
     }
   }
 
-  /** Starts a review round of the Implementer's finished work: one Reviewer per Role. A Ticket without Roles lands at once. */
+  /** Starts a review round of the Implementer's finished work: one Reviewer per Role and per Lens. A Ticket with neither lands at once. */
   async function startRound(order: OrderView, ticketId: string, round: number, implementerRunId: string, branch: string | undefined, summary: string) {
+    const lenses = await deps.lensesFor(order, ticketId, implementerRunId);
+    order = deps.order(order.id);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    if (ticket.roles.length === 0) {
+    if (ticket.roles.length === 0 && lenses.length === 0) {
       await deps.land(order, ticketId, implementerRunId, branch, summary);
       return;
     }
@@ -149,10 +159,10 @@ export function createReviews(deps: ReviewsDeps) {
     }
     const inReview = await deps.changeTicket(order, ticketId, { state: "InReview" });
     reviewing.set(key(order.id, ticketId), implementerRunId);
-    await deps.startWhenAllowed(inReview, () => startReviewers(order.id, ticketId, round, implementerRunId, branch, summary, tracked));
+    await deps.startWhenAllowed(inReview, () => startReviewers(order.id, ticketId, round, implementerRunId, branch, summary, tracked, lenses));
   }
 
-  /** The round's Reviewers start, one per Role, unless the attempt ended while they were held. */
+  /** The round's Reviewers start, one per Role and one per Lens, unless the attempt ended while they were held. */
   async function startReviewers(
     orderId: string,
     ticketId: string,
@@ -161,16 +171,17 @@ export function createReviews(deps: ReviewsDeps) {
     branch: string | undefined,
     summary: string,
     tracked: Ticket,
+    lenses: readonly Lens[],
   ) {
     if (reviewing.get(key(orderId, ticketId)) !== implementerRunId) return;
     const order = deps.order(orderId);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
     const review: Review = { round, implementerRunId, branch, summary, reviewerRunIds: [] };
     const reviewerRunIds: string[] = [];
-    for (const role of ticket.roles) {
+    for (const role of [...ticket.roles, ...lenses]) {
       const runId = await startReviewer(orderId, role, tracked, review);
       if (runId === undefined) {
-        await failAttempt(deps.order(order.id), ticketId, implementerRunId, `Couldn't start the ${role} Reviewer of Ticket #${ticketId}.`);
+        await failAttempt(deps.order(order.id), ticketId, implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket #${ticketId}.`);
         return;
       }
       reviewerRunIds.push(runId);
@@ -178,7 +189,7 @@ export function createReviews(deps: ReviewsDeps) {
     reviews.set(key(order.id, ticketId), { ...review, reviewerRunIds });
   }
 
-  /** One Role's Reviewer of the review's work starts. Returns its Run's id, or undefined if it couldn't start. */
+  /** One Role's Reviewer, or one Lens, of the review's work starts. Returns its Run's id, or undefined if it couldn't start. */
   function startReviewer(orderId: string, role: string, tracked: Ticket, review: Review, contradiction?: string): Promise<string | undefined> {
     const { implementerRunId, branch, summary } = review;
     const order = deps.order(orderId);
@@ -199,7 +210,7 @@ export function createReviews(deps: ReviewsDeps) {
         ),
         ...(branch !== undefined && { baseBranch: branch }),
       },
-      { role, ticketId: tracked.id, reviewer: true },
+      { role, ticketId: tracked.id, reviewer: true, ...(isLens(role) && { lens: role }) },
     );
   }
 
@@ -233,7 +244,7 @@ export function createReviews(deps: ReviewsDeps) {
       const tracked = await published(deps.order(orderId), ticketId);
       const runId = tracked && (await startReviewer(orderId, role, tracked, review, contradiction));
       if (!runId) {
-        await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${role} Reviewer of Ticket #${ticketId} again.`);
+        await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket #${ticketId} again.`);
         return;
       }
       // A Reviewer asked again keeps that standing if its sandbox fails and it starts once more.
@@ -252,14 +263,14 @@ export function createReviews(deps: ReviewsDeps) {
    */
   async function contradicted(order: OrderView, run: RunView, contradiction: string): Promise<void> {
     if (verdictRetries.has(run.id)) {
-      await deps.failRun(run.id, `The ${run.role} Reviewer's verdict contradicted its findings again: ${contradiction}.`);
+      await deps.failRun(run.id, `The ${reviewerName(run.role)}'s verdict contradicted its findings again: ${contradiction}.`);
       return;
     }
     // Finished without a verdict: the round waits for the Reviewer asked again in its place.
     const finished = deps.save(withRun(order, run.id, { status: "Finished" }));
     await deps.emit({ type: "RunFinished", at: deps.now(), order: finished, runId: run.id });
     const ticketId = run.ticketId!;
-    await comment(finished, ticketId, `The ${run.role} Reviewer's verdict contradicted its findings (${contradiction}), so it is asked again.`);
+    await comment(finished, ticketId, `The ${reviewerName(run.role)}'s verdict contradicted its findings (${contradiction}), so it is asked again.`);
     await startReviewerAgain(order.id, ticketId, run.id, contradiction);
   }
 
@@ -293,7 +304,7 @@ export function createReviews(deps: ReviewsDeps) {
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
     const findings = reviewers
       .filter((run) => run.verdict === "ChangesRequested")
-      .map((run) => `## The ${run.role} Reviewer's findings\n\n${findingsOf.get(run.id) ?? ""}`)
+      .map((run) => `## The ${reviewerName(run.role)}'s findings\n\n${findingsOf.get(run.id) ?? ""}`)
       .join("\n\n");
     const role = ticket.roles[0] ?? "implementer";
     const { editablePaths } = implementerPermissions(ticket.roles);
@@ -365,13 +376,13 @@ export function createReviews(deps: ReviewsDeps) {
       if (commits.length > 0) {
         await deps.failRun(
           run.id,
-          `The ${run.role} Reviewer is read-only, but it made ${commits.length} commit${commits.length === 1 ? "" : "s"}; none of it lands.`,
+          `The ${reviewerName(run.role)} is read-only, but it made ${commits.length} commit${commits.length === 1 ? "" : "s"}; none of it lands.`,
         );
         return;
       }
       const review = parseReview(summary);
       if (!review) {
-        await deps.failRun(run.id, `The ${run.role} Reviewer finished without a verdict.`);
+        await deps.failRun(run.id, `The ${reviewerName(run.role)} finished without a verdict.`);
         return;
       }
       const contradiction = verdictContradiction(review);
@@ -392,8 +403,8 @@ export function createReviews(deps: ReviewsDeps) {
         finished,
         ticketId,
         review.verdict === "Passed"
-          ? `The ${run.role} Reviewer passed this Ticket.${review.findings === "" ? "" : `\n\n${review.findings}`}`
-          : `The ${run.role} Reviewer requested changes:\n\n${review.findings}`,
+          ? `The ${reviewerName(run.role)} passed this Ticket.${review.findings === "" ? "" : `\n\n${review.findings}`}`
+          : `The ${reviewerName(run.role)} requested changes:\n\n${review.findings}`,
       );
 
       const current = reviews.get(key(order.id, ticketId));

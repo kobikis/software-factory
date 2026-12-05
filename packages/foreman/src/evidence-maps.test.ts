@@ -15,7 +15,7 @@ const BODY = [
   "- [ ] A reload shows the saved theme",
 ].join("\n");
 
-const TICKETS = [{ key: "T1", title: "Persist the choice", body: BODY, roles: ["backend"], blockedBy: [] }];
+const TICKETS = [{ key: "T1", title: "Persist the choice", body: BODY, roles: ["backend"], risk: "low", blockedBy: [] }];
 
 function ticketsMessage(tickets: unknown): string {
   return ["Here is the breakdown.", "", "```json", JSON.stringify(tickets), "```"].join("\n");

@@ -36,7 +36,7 @@ async function building(recipeText = WITH_TESTS, roles = ["frontend"]) {
   await ports.agentRunner.finish("run-1");
   await ports.agentRunner.finish("run-2", "# Payments\n\nTake card payments.");
   await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
-  const tickets = [{ key: "T1", title: "Checkout form", body: "A card form.", roles, blockedBy: [] }];
+  const tickets = [{ key: "T1", title: "Checkout form", body: "A card form.", roles, risk: "low", blockedBy: [] }];
   await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
   const orderId = started.orderId;
   const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;

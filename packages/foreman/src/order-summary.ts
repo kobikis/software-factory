@@ -151,7 +151,7 @@ function buildingActivity(order: OrderView): string {
   const working = order.runs.filter((run) => run.status === "Running" && run.ticketId !== undefined);
   const [only] = working;
   if (working.length === 1 && only) {
-    return `Ticket #${only.ticketId} · ${only.role} ${only.reviewer ? "Reviewer" : "Implementer"}, attempt ${only.attempt ?? 1}`;
+    return `Ticket #${only.ticketId} · ${only.role} ${only.lens ? "Lens" : only.reviewer ? "Reviewer" : "Implementer"}, attempt ${only.attempt ?? 1}`;
   }
   if (working.length > 1) {
     const tickets = [...new Set(working.map((run) => `#${run.ticketId}`))];
