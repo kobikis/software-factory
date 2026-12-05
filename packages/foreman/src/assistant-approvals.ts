@@ -3,7 +3,9 @@ import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, ResolveInboxItem, StartOrder } from "./commands.ts";
 import type { AssistantActionItem, OrderSuggestionItem } from "./inbox.ts";
 import type {
+  AssistantActionOutcome,
   AssistantActionProposal,
+  AssistantGitHubWrite,
   AssistantOrderSuggestion,
   AssistantOrderSuggestionReport,
   AssistantOutboundAction,
@@ -23,8 +25,10 @@ export interface AssistantApprovalView {
   /** One line: the action's summary, or the start of the suggested request. */
   readonly summary: string;
   readonly status: AssistantApprovalStatus;
-  /** What came of an approved action, in the Assistant's words. */
+  /** What came of an approved action, in the Assistant's words (or the gateway's, for a GitHub write). */
   readonly detail?: string;
+  /** The comment or issue an approved GitHub write made, on github.com. */
+  readonly url?: string;
   /** The Order an approved suggestion started. */
   readonly orderId?: string;
 }
@@ -63,10 +67,49 @@ function id(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" && value.length <= 200 ? value : undefined;
 }
 
+/** The longest GitHub issue title, and the longest comment or issue text. Twin: GITHUB_TITLE_LIMIT and GITHUB_BODY_LIMIT in the assistant package's gateway-protocol.ts. */
+export const GITHUB_TITLE_LIMIT = 256;
+export const GITHUB_BODY_LIMIT = 3000;
+const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9_.-]{1,100}$/;
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const CONTROL_IN_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+/**
+ * A GitHub write as the gateway would make it, checked field by field, or
+ * nothing: never trimmed or cut, so what the owner approves is what is
+ * posted. Twin: checkGitHubWrite in the assistant package's gateway-protocol.ts.
+ */
+export function checkGitHubWrite(value: unknown): AssistantGitHubWrite | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { op, repo, number, title, body } = value as Record<string, unknown>;
+  if (typeof repo !== "string" || !GITHUB_REPO.test(repo)) return undefined;
+  if (typeof body !== "string" || body.length > GITHUB_BODY_LIMIT || CONTROL_IN_TEXT.test(body)) return undefined;
+  if (op === "comment") {
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || body.trim() === "") return undefined;
+    return { op, repo, number, body };
+  }
+  if (op === "open-issue") {
+    if (typeof title !== "string" || title.trim() === "" || title.length > GITHUB_TITLE_LIMIT || CONTROL.test(title)) return undefined;
+    return { op, repo, title, body };
+  }
+  return undefined;
+}
+
+/** A GitHub action as the owner sees it: the write decides the target and the text, whatever else the report says. */
+function checkGitHubAction(fields: Record<string, unknown>): AssistantOutboundAction | undefined {
+  const github = checkGitHubWrite(fields.github);
+  if (!github) return undefined;
+  const target = github.op === "comment" ? `${github.repo}#${github.number}` : github.repo;
+  const fallback = github.op === "comment" ? `Comment on ${target}` : `Open an issue on ${github.repo}: ${github.title}`;
+  return { kind: "create", target, summary: line(fields.summary) ?? line(fallback)!, body: github.body, github };
+}
+
 /** The action as the owner will see it, or nothing when the Assistant's report doesn't hold one. */
 function checkAction(value: unknown): AssistantOutboundAction | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const fields = value as Record<string, unknown>;
+  // A GitHub action that doesn't check out is dropped whole, never shown as a plain one.
+  if (fields.github !== undefined) return checkGitHubAction(fields);
   const kind = KINDS.find((candidate) => candidate === fields.kind);
   const target = line(fields.target);
   const summary = line(fields.summary);
@@ -144,6 +187,27 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
       .catch((error: unknown) => console.error("Foreman could not record what came of an Assistant action", error));
   }
 
+  /**
+   * Hands an approved GitHub write to the Assistant gateway (ADR-0015), under
+   * the Inbox item's id so the gateway makes it once, outside the Foreman's
+   * queue, and records the link or why not on the Task.
+   */
+  function writeToGitHub(item: AssistantActionItem, write: AssistantGitHubWrite): void {
+    void host.assistant
+      .writeGitHub({ writeId: item.id, write })
+      .catch((error: unknown): AssistantActionOutcome => ({ performed: false, detail: `Couldn't reach the Assistant gateway: ${errorText(error)}` }))
+      .then((outcome) =>
+        host.serially(() =>
+          change(item.taskId, item.id, {
+            status: outcome.performed ? "Done" : "Failed",
+            detail: outcome.detail,
+            ...(outcome.performed && typeof outcome.url === "string" && outcome.url.startsWith("https://github.com/") && { url: outcome.url }),
+          }),
+        ),
+      )
+      .catch((error: unknown) => console.error("Foreman could not record what came of an approved GitHub write", error));
+  }
+
   async function resolveAction(item: AssistantActionItem, command: ResolveInboxItem, comment: string): Promise<CommandResult> {
     const approved = command.decision === "approve";
     await host.closeInboxItem(item, {
@@ -152,7 +216,10 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
       ...(!approved && comment !== "" && { comment }),
     });
     await change(item.taskId, item.id, { status: approved ? "Approved" : "Rejected" });
-    tellAssistant(item, approved);
+    // A GitHub action is the gateway's to write, on approval only; rejecting it asks nothing of anyone.
+    if (item.action.github !== undefined) {
+      if (approved) writeToGitHub(item, item.action.github);
+    } else tellAssistant(item, approved);
     return { ok: true };
   }
 

@@ -4,6 +4,7 @@ import type {
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
+  AssistantGitHubWriteRequest,
   AssistantAccessEntry,
   AssistantConnectorState,
   AssistantOrderSuggestion,
@@ -1798,6 +1799,22 @@ export class ScriptedAssistant implements AssistantPort {
     if (!decision.approved) return { performed: false, detail: "Rejected by the owner." };
     return new Promise((resolve) => this.#settlers.set(decision.actionId, resolve));
   }
+  /** The approved GitHub writes handed to the gateway, in order. */
+  readonly githubWrites: AssistantGitHubWriteRequest[] = [];
+  readonly #githubSettlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
+  /** An approved GitHub write waits until the test says what the gateway made of it. */
+  async writeGitHub(request: AssistantGitHubWriteRequest): Promise<AssistantActionOutcome> {
+    this.githubWrites.push(request);
+    return new Promise((resolve) => this.#githubSettlers.set(request.writeId, resolve));
+  }
+  /** Says what the gateway made of an approved GitHub write. */
+  async settleGitHubWrite(writeId: string, outcome: AssistantActionOutcome): Promise<void> {
+    const settle = this.#githubSettlers.get(writeId);
+    if (!settle) throw new Error(`No approved GitHub write ${writeId}`);
+    this.#githubSettlers.delete(writeId);
+    settle(outcome);
+  }
+
   /** Says what came of carrying out an approved action. */
   async settleAction(actionId: string, outcome: AssistantActionOutcome): Promise<void> {
     const settle = this.#settlers.get(actionId);

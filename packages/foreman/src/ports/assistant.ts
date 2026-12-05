@@ -22,6 +22,13 @@ export interface AssistantPort {
    * describes) and resolves with what came of it.
    */
   decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome>;
+  /**
+   * Makes a GitHub write the owner approved (ADR-0015): the factory hands it
+   * to the Assistant gateway, which makes it once with the Assistant's own
+   * token and says what came of it (the link, or why not). The Assistant's
+   * process is never asked, and has no way to write itself.
+   */
+  writeGitHub(request: AssistantGitHubWriteRequest): Promise<AssistantActionOutcome>;
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it says itself. Never a credential. */
   connectors(): Promise<AssistantConnectorState>;
   /**
@@ -197,6 +204,19 @@ export interface AssistantOutboundAction {
   readonly summary: string;
   /** The full content, such as the email's text. */
   readonly body: string;
+  /** A GitHub comment or new issue, field by field (ADR-0015): what the gateway posts, exactly, on approval. */
+  readonly github?: AssistantGitHubWrite;
+}
+
+/** A comment on a GitHub issue or pull request, or a new issue, as it would be posted. */
+export type AssistantGitHubWrite =
+  | { readonly op: "comment"; readonly repo: string; readonly number: number; readonly body: string }
+  | { readonly op: "open-issue"; readonly repo: string; readonly title: string; readonly body: string };
+
+/** An approved GitHub write, under an id the gateway makes it once for (the Inbox item's). */
+export interface AssistantGitHubWriteRequest {
+  readonly writeId: string;
+  readonly write: AssistantGitHubWrite;
 }
 
 /** The Assistant would take an action. It waits for the owner's decision. */
@@ -233,4 +253,6 @@ export interface AssistantActionDecision {
 export interface AssistantActionOutcome {
   readonly performed: boolean;
   readonly detail: string;
+  /** For a GitHub write that was made: the comment's or issue's link on github.com. */
+  readonly url?: string;
 }
