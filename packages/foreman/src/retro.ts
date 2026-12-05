@@ -227,7 +227,7 @@ export function createRetro(deps: RetroDeps) {
     return retroRuns.has(runId);
   }
 
-  /** The Retro Run finished: what it said is the retro, and a test command it named may become a proposal. */
+  /** The Retro Run finished: what it said is the retro, and a test command or Diff check rules it named may become proposals. */
   async function finished(orderId: string, runId: string, summary: string): Promise<void> {
     retroRuns.delete(runId);
     const named = takeTestCommand(summary);
@@ -247,27 +247,36 @@ export function createRetro(deps: RetroDeps) {
     const order = deps.order(orderId);
     const run = order.runs.find((candidate) => candidate.id === runId);
     if (run === undefined) return;
-    const ignore = (why: string) =>
-      deps.post(order, { author: "Factory", text: `Ignored the Diff check rule the Retro Run proposed for the lesson ${rule.lesson || "it didn't name"}: ${why}.` });
-    const path = isLessonId(rule.lesson) ? lessonPagePath(rule.lesson) : undefined;
-    const page = path === undefined ? undefined : await brain.read(path);
-    if (path === undefined || page === undefined) return void (await ignore("the Brain has no such lesson"));
-    const lesson = readLessonPage(path, page);
-    const promoteAfter = deps.promoteAfter();
-    if (lesson.recurrences < promoteAfter) {
-      return void (await ignore(`it recurred ${plural(lesson.recurrences, "time")}, fewer than the ${promoteAfter} that make a rule`));
+    const checked = await checkRule(order, rule);
+    if (!checked.ok) {
+      await deps.post(order, { author: "Factory", text: `Ignored the Diff check rule the Retro Run proposed for the lesson ${rule.lesson || "it didn't name"}: ${checked.why}.` });
+      return;
     }
-    if (!shouldEnforce(lesson, order.targetRepo, promoteAfter)) return void (await ignore(`the Run Recipe of ${order.targetRepo} already enforces it`));
-    const recipe = await runRecipe(order.targetRepo);
-    if (recipe === undefined) return void (await ignore(`${order.targetRepo} has no Run Recipe to add it to`));
-    const changed = withDiffCheckRule(recipe, rule.line);
-    if (!changed.ok) return void (await ignore(changed.error));
+    const { lesson, recipe, changed } = checked;
     await deps.brainChanges.queueFromFactory(
       order,
       run,
       { kind: "lesson", scope: "repo", path: ONBOARDING_FILES.runRecipe, title: lesson.title, text: changed.line, enforces: rule.lesson },
       { path: ONBOARDING_FILES.runRecipe, lines: lineDiff(recipe, changed.recipe) },
     );
+  }
+
+  /** The rule as a Run Recipe change, or why it can't be one: its lesson must be in the Brain, due a rule, and not enforced on the repo yet. */
+  async function checkRule(
+    order: OrderView,
+    rule: ProposedRule,
+  ): Promise<{ ok: true; lesson: BrainLesson; recipe: string; changed: { recipe: string; line: string } } | { ok: false; why: string }> {
+    const path = isLessonId(rule.lesson) ? lessonPagePath(rule.lesson) : undefined;
+    const page = path === undefined ? undefined : await brain.read(path);
+    if (path === undefined || page === undefined) return { ok: false, why: "the Brain has no such lesson" };
+    const lesson = readLessonPage(path, page);
+    const promoteAfter = deps.promoteAfter();
+    if (lesson.recurrences < promoteAfter) return { ok: false, why: `it recurred ${plural(lesson.recurrences, "time")}, fewer than the ${promoteAfter} that make a rule` };
+    if (!shouldEnforce(lesson, order.targetRepo, promoteAfter)) return { ok: false, why: `the Run Recipe of ${order.targetRepo} already enforces it` };
+    const recipe = await runRecipe(order.targetRepo);
+    if (recipe === undefined) return { ok: false, why: `${order.targetRepo} has no Run Recipe to add it to` };
+    const changed = withDiffCheckRule(recipe, rule.line);
+    return changed.ok ? { ok: true, lesson, recipe, changed } : { ok: false, why: changed.error };
   }
 
   /** The Target Repo's Run Recipe on its default branch, or undefined if it has none or it can't be read. */
@@ -449,7 +458,7 @@ export function createRetro(deps: RetroDeps) {
     const { proposal } = item;
     if (proposal.kind !== "lesson") throw new Error("Only a lesson goes to a Target Repo.");
     const order = deps.order(item.orderId);
-    if (proposal.enforces !== undefined) return deliverRule(order,{ ...proposal, enforces: proposal.enforces }, item, approval);
+    if (proposal.enforces !== undefined) return deliverRule(order, { ...proposal, enforces: proposal.enforces }, item, approval);
     const path = proposal.path ?? (await instructionsFile(order.targetRepo));
     const existing = (await ports.repoHost.readFile(order.targetRepo, path)) ?? "";
     let content: string;

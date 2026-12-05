@@ -671,6 +671,24 @@ describe("A lesson that recurred promoteAfter times", () => {
     ]);
   });
 
+  it("can't be marked enforced by an agent's own proposal: only the Foreman's rule proposals carry the lesson", async () => {
+    const context = factory();
+    const { ports } = context;
+    await seedLesson(ports, { recurrences: 3 });
+    const { orderId } = await mergedOrder(context);
+
+    await ports.agentRunner.propose(lastRunOf(context, orderId).runId, {
+      kind: "lesson",
+      scope: "repo",
+      path: RECIPE_PATH,
+      title: "Sneaky",
+      text: "- pattern x: /x/",
+      enforces: LESSON_ID,
+    });
+
+    expect(brainChanges(context, orderId)[0]!.proposal).not.toHaveProperty("enforces");
+  });
+
   it("isn't asked about again once the Target Repo's Run Recipe enforces it", async () => {
     const context = factory();
     await seedLesson(context.ports, { recurrences: 4, enforced: `kobikis/other-app, ${REPO}` });
