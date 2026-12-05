@@ -96,7 +96,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
 
   return {
     async start(command: StartAssistantTask): Promise<CommandResult<StartAssistantTask>> {
-      if (command.from !== "ui" && command.from !== "slack") {
+      if (command.from !== "ui" && command.from !== "slack" && command.from !== "telegram") {
         return { ok: false, error: "An Assistant Task must say which Surface it came from." };
       }
       const text = typeof command.text === "string" ? command.text.trim() : "";
