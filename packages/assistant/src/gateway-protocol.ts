@@ -9,7 +9,7 @@
  *   (`GatewayConfig`), never in its env or on its command line, and hears
  *   back over IPC where it listens (`FromGateway`).
  * - The Assistant sends every Google read to `<url>/google/…`, every GitHub
- *   read to `<url>/github/…`, every
+ *   read to `<url>/github/…`, every web page it reads to `<url>/web?url=…`, every
  *   Claude request to `<url>/anthropic/…` (as ANTHROPIC_BASE_URL), and on a
  *   local model every Ollama request to `<url>/ollama/…`, carrying
  *   the key as `authorization: Bearer <key>` or `x-api-key: <key>`. The
@@ -29,6 +29,22 @@ export const GATEWAY_ANTHROPIC_PATH = "/anthropic";
 export const GATEWAY_GITHUB_PATH = "/github";
 /** Where the gateway forwards the local model's requests: Ollama on this machine's loopback. */
 export const GATEWAY_OLLAMA_PATH = "/ollama";
+/**
+ * Where the gateway reads a public web page for the Assistant's `web_fetch`:
+ * `GET /web?url=<page>`, answered with the page as JSON (`WebPage` in
+ * web-fetch.ts). Credential-free: the gateway adds nothing to what it fetches,
+ * and checks every address after DNS, as web-fetch.ts says.
+ */
+export const GATEWAY_WEB_PATH = "/web";
+/**
+ * The gateway as the Assistant reaches it from its Docker container: the
+ * relay container's name and port on the Assistant's internal network,
+ * which passes TCP to the gateway on the Mac's loopback. The Assistant takes
+ * this address, or one on loopback, and no other.
+ */
+export const GATEWAY_CONTAINER_HOST = "sf-assistant-gateway";
+export const GATEWAY_CONTAINER_PORT = 8080;
+export const GATEWAY_CONTAINER_URL = `http://${GATEWAY_CONTAINER_HOST}:${GATEWAY_CONTAINER_PORT}`;
 /** The header on every answer the gateway makes itself, naming why. */
 export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
 
@@ -45,7 +61,8 @@ export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
  * - `github-refused`: GitHub refused the Assistant's token (revoked, expired or deleted);
  * - `github-notifications-refused`: GitHub refused the Assistant's notifications token (revoked, expired or deleted);
  * - `github-scope`: GitHub says the notifications token isn't a classic token with only the `notifications` scope, so the gateway won't use it;
- * - `upstream-failed`: Google, GitHub, Anthropic or the local model couldn't be reached.
+ * - `not-public`: a web page that isn't http or https on the public web, by its name or by any address it resolves to (or redirects to);
+ * - `upstream-failed`: Google, GitHub, Anthropic, the local model or a web page couldn't be reached (or took too long).
  */
 export type GatewayRefusal =
   | "unauthorized"
@@ -59,6 +76,7 @@ export type GatewayRefusal =
   | "github-refused"
   | "github-notifications-refused"
   | "github-scope"
+  | "not-public"
   | "upstream-failed";
 
 /** Which kind of Claude credential the gateway holds, so the Assistant knows which placeholder to hand Claude Code. */

@@ -1,8 +1,10 @@
 /**
  * The Assistant's process (ADR-0004). The factory starts it with `fork` and
- * talks to it only over the IPC channel, using the messages in protocol.ts.
- * Its environment holds the Assistant's own settings and credentials and
- * nothing of the factory's.
+ * talks to it only over the IPC channel, or in its Docker container
+ * (`docker run -i`) over JSON lines on stdin and stdout, using the messages
+ * in protocol.ts either way (channel.ts). Its environment holds the
+ * Assistant's own settings and nothing of the factory's. It reaches nothing
+ * itself: every request, web pages included, goes to its Assistant gateway.
  *
  * Environment:
  * - ASSISTANT_DATA_DIR: its private folder (required);
@@ -13,8 +15,9 @@
  *   listed model and a budget from 0.05 to 20 count; anything else falls back to the default, with the reason logged;
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
  * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out);
- * - set by the factory only: ASSISTANT_GATEWAY_URL and ASSISTANT_GATEWAY_KEY, where its
- *   Assistant gateway listens on loopback and the key it carries there; ASSISTANT_GATEWAY_GOOGLE=1
+ * - set by the factory only: ASSISTANT_CHANNEL=stdio in its container; ASSISTANT_GATEWAY_URL and ASSISTANT_GATEWAY_KEY, where its
+ *   Assistant gateway listens on loopback (or the relay's address, from its container) and the key it carries there
+ *   (in its container, the key comes as the first line on stdin instead); ASSISTANT_GATEWAY_GOOGLE=1
  *   when the gateway holds its read-only Google access, ASSISTANT_GATEWAY_GITHUB=1 when it holds its
  *   GitHub token, ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS=1 when it holds its GitHub notifications token too,
  *   and ASSISTANT_GATEWAY_CLAUDE
@@ -27,10 +30,7 @@
  * refuses its token while it runs, it tells the factory "refused"; likewise
  * if GitHub refuses its GitHub token or its notifications token.
  */
-import { lookup } from "node:dns/promises";
 import { mkdir } from "node:fs/promises";
-import * as http from "node:http";
-import * as https from "node:https";
 import { join } from "node:path";
 import { assistantSettingsFromEnv } from "../assistant-settings.ts";
 import { DEFAULT_OLLAMA_URL, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
@@ -54,19 +54,27 @@ import { FileAssistantMemory } from "./memory.ts";
 import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { LocalModelFetchFn } from "./ollama-runtime.ts";
 import { claudeTranscripts, type AssistantRuntime } from "./runtime.ts";
-import { fetchPublicPage, type WebTransport } from "./web-fetch.ts";
+import type { WebPage } from "../web-fetch.ts";
+import { openChannel } from "./channel.ts";
+import { gatewayWeb, type WebFetchFn } from "./web-gateway.ts";
 
 const env = process.env;
 const dataDir = env.ASSISTANT_DATA_DIR;
-if (!dataDir || !process.send) {
+const channel = await openChannel(env);
+if (!dataDir || channel === undefined) {
   console.error("The Assistant runs as a child of the factory, with ASSISTANT_DATA_DIR set.");
   process.exit(1);
 }
-const send = (message: FromAssistant) => process.send!(message);
+const send = (message: FromAssistant) => channel.send(message);
 const memory = new FileAssistantMemory(join(dataDir, "memory"), { transcripts: claudeTranscripts(dataDir) });
 
-/** Where the Assistant gateway listens and the key the Assistant carries there, if the factory started one. */
-const gateway = env.ASSISTANT_GATEWAY_URL && env.ASSISTANT_GATEWAY_KEY ? { url: env.ASSISTANT_GATEWAY_URL, key: env.ASSISTANT_GATEWAY_KEY } : undefined;
+/**
+ * Where the Assistant gateway listens and the key the Assistant carries
+ * there, if the factory started one: the key in its env as a process on the
+ * Mac, or as the first line on its channel in its container.
+ */
+const gatewayKey = channel.gatewayKey ?? env.ASSISTANT_GATEWAY_KEY;
+const gateway = env.ASSISTANT_GATEWAY_URL && gatewayKey ? { url: env.ASSISTANT_GATEWAY_URL, key: gatewayKey } : undefined;
 
 /**
  * The owner's Gmail, Calendar and Drive through the Assistant gateway,
@@ -169,76 +177,6 @@ const ownedGitHub = ownerGitHub();
 githubState = ownedGitHub.state;
 githubNotificationsState = ownedGitHub.notificationsState;
 
-const WEB_TIMEOUT_MS = 20_000;
-
-/**
- * The network under web_fetch: resolves names, and GETs a URL connecting to
- * the address web-fetch.ts already checked, never resolving the name again.
- * TLS still checks the certificate against the URL's name.
- */
-const pinnedWebTransport: WebTransport = {
-  async resolve(hostname) {
-    return (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
-  },
-  get(url, address, maxBytes) {
-    const family = address.includes(":") ? 6 : 4;
-    const client = url.startsWith("https:") ? https : http;
-    return new Promise((resolve, reject) => {
-      const outgoing = client.request(
-        url,
-        {
-          method: "GET",
-          headers: { "user-agent": "software-factory-assistant", accept: "text/html,text/plain,application/json;q=0.9,*/*;q=0.5" },
-          timeout: WEB_TIMEOUT_MS,
-          lookup: (_hostname, options, callback) => {
-            if ((options as { all?: boolean }).all)
-              (callback as (e: null, a: { address: string; family: number }[]) => void)(null, [{ address, family }]);
-            else (callback as (e: null, a: string, f: number) => void)(null, address, family);
-          },
-        },
-        (response) => {
-          const chunks: Buffer[] = [];
-          let size = 0;
-          let truncated = false;
-          response.on("data", (chunk: Buffer) => {
-            if (truncated) return;
-            const room = maxBytes - size;
-            if (chunk.length > room) {
-              chunks.push(chunk.subarray(0, room));
-              size = maxBytes;
-              truncated = true;
-              response.destroy();
-              finish();
-              return;
-            }
-            chunks.push(chunk);
-            size += chunk.length;
-          });
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            const location = response.headers.location;
-            const contentType = response.headers["content-type"];
-            resolve({
-              status: response.statusCode ?? 0,
-              ...(location !== undefined && { location }),
-              ...(contentType !== undefined && { contentType }),
-              body: Buffer.concat(chunks).toString("utf8"),
-              truncated,
-            });
-          };
-          response.on("end", finish);
-          response.on("error", (error) => (done ? undefined : reject(error)));
-        },
-      );
-      outgoing.on("timeout", () => outgoing.destroy(new Error(`Timed out reading ${url}`)));
-      outgoing.on("error", reject);
-      outgoing.end();
-    });
-  },
-};
-
 /** Claude on the Agent SDK with ASSISTANT_RUNTIME=agent-sdk, a local model with `ollama`, canned answers otherwise: the factory hears which. */
 const runtimeName: AssistantRuntimeName = env.ASSISTANT_RUNTIME === "agent-sdk" ? "agent-sdk" : env.ASSISTANT_RUNTIME === "ollama" ? "ollama" : "canned";
 /** On a local model: Ollama's address and the model. Each Task refuses an address off this machine, or a cloud model. */
@@ -283,6 +221,22 @@ async function runtime(): Promise<AssistantRuntime> {
   });
 }
 
+/**
+ * Its `web_fetch`: public pages through the gateway's credential-free `/web`
+ * route, which checks every address after DNS. Without a gateway, no
+ * `web_fetch` at all: nothing in this process reaches the web itself.
+ */
+function ownerWeb(): ((url: string) => Promise<WebPage>) | undefined {
+  if (gateway === undefined) return undefined;
+  try {
+    return gatewayWeb(globalThis.fetch as WebFetchFn, gateway.url, gateway.key);
+  } catch (error) {
+    console.error(`The Assistant reads no web pages: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+const web = ownerWeb();
+
 await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
 const assistant = createAssistant({
   runtime: await runtime(),
@@ -290,7 +244,7 @@ const assistant = createAssistant({
   connectors,
   github: ownedGitHub.github,
   ...(ownedGitHub.notifications !== undefined && { githubNotifications: ownedGitHub.notifications }),
-  web: (url) => fetchPublicPage(url, { transport: pinnedWebTransport }),
+  ...(web !== undefined && { web }),
   // What it looked up, never what it read: the factory reads it only by asking (README "What the Assistant read").
   accessLog: new FileAccessLog(join(dataDir, "access-log.jsonl")),
   now: () => new Date(),
@@ -298,11 +252,11 @@ const assistant = createAssistant({
   // Until a connector can act, an approved action is carried out only by the canned stand-in.
   performer: runtimeName === "canned" ? cannedPerformer : noConnectorPerformer,
 });
-process.on("message", (message) => {
+channel.onMessage((message) => {
   assistant.handle(message).catch((error: unknown) => console.error("The Assistant failed to handle a message", error));
 });
 // The factory went away: so does the Assistant.
-process.on("disconnect", () => process.exit(0));
+channel.onClose(() => process.exit(0));
 send({
   type: "Ready",
   pid: process.pid,

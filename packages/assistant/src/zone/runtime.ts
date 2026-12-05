@@ -4,7 +4,7 @@ import type { Connectors } from "./connectors.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { RememberedTask } from "./memory.ts";
-import type { WebPage } from "./web-fetch.ts";
+import type { WebPage } from "../web-fetch.ts";
 
 /**
  * What the model may look things up in for one Task: the owner's Gmail,

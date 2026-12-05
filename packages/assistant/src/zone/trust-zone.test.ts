@@ -25,6 +25,7 @@ function gatewayImports(): { file: string; specifier: string }[] {
       .map((name) => join(GATEWAY, name)),
     join(ZONE, "..", "gateway-protocol.ts"),
     join(ZONE, "..", "google-scopes.ts"),
+    join(ZONE, "..", "web-fetch.ts"),
   ]);
 }
 
@@ -32,13 +33,33 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
   it("is a process of its own: it imports nothing of the factory or of the Assistant, only Node and the files they share", () => {
     const outside = gatewayImports()
       .map(({ specifier }) => specifier)
-      .filter((specifier) => !specifier.startsWith("node:") && !["./gateway.ts", "./github-allow-list.ts", "../gateway-protocol.ts", "../google-scopes.ts", "../local-model.ts"].includes(specifier));
+      .filter(
+        (specifier) =>
+          !specifier.startsWith("node:") &&
+          ![
+            "./gateway.ts",
+            "./github-allow-list.ts",
+            "./web-transport.ts",
+            "../gateway-protocol.ts",
+            "../google-scopes.ts",
+            "../local-model.ts",
+            "../web-fetch.ts",
+          ].includes(specifier),
+      );
     expect(outside).toEqual([]);
     expect(gatewayImports().map(({ specifier }) => specifier)).toEqual(expect.arrayContaining(["node:http", "./gateway.ts", "../gateway-protocol.ts"]));
   });
 
   it("starts no processes", () => {
     expect(gatewayImports().filter(({ specifier }) => specifier === "node:child_process")).toEqual([]);
+  });
+
+  it("reads web pages for the Assistant only through web-fetch.ts's checks, over its pinned transport", () => {
+    const gateway = readFileSync(join(GATEWAY, "gateway.ts"), "utf8");
+    expect(gateway).toContain("fetchPublicPage(url, { transport: options.web ?? pinnedWebTransport");
+    // Only the transport resolves names and opens its own connections.
+    const resolvers = gatewayImports().filter(({ specifier }) => ["node:dns", "node:dns/promises", "node:https"].includes(specifier));
+    expect(new Set(resolvers.map(({ file }) => file.split("/").at(-1)))).toEqual(new Set(["web-transport.ts"]));
   });
 });
 
@@ -56,29 +77,27 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     expect(factory).toEqual([]);
   });
 
-  it("has no way to run commands or open connections of its own, except main.ts's transport for web_fetch", () => {
+  it("has no way to run commands or open connections of its own: not even for web_fetch, which its gateway's /web route serves", () => {
     // zod only describes the Assistant's tool inputs.
     const allowed = new Set(["node:fs/promises", "node:path", "@anthropic-ai/claude-agent-sdk", "zod"]);
-    // main.ts alone resolves names and opens connections, for web_fetch, which checks every address first (web-fetch.ts).
-    const webTransport = new Set(["node:dns/promises", "node:http", "node:https"]);
     const outside = zoneImports()
-      .filter(({ file, specifier }) => !(file.endsWith("/main.ts") && webTransport.has(specifier)))
       .map(({ specifier }) => specifier)
       .filter((specifier) => !specifier.startsWith(".") && !allowed.has(specifier));
     expect(outside).toEqual([]);
     const main = readFileSync(join(ZONE, "main.ts"), "utf8");
-    expect(main).toContain("fetchPublicPage(url, { transport: pinnedWebTransport })");
-    expect(main.match(/\brequest\(/g)).toHaveLength(1);
+    expect(main).toContain("gatewayWeb(globalThis.fetch as WebFetchFn, gateway.url, gateway.key)");
+    expect(main).not.toMatch(/\brequest\(/);
   });
 
-  it("reaches the network itself only through the Google and GitHub connectors' read-only fetches and the local model's fetch to its gateway", () => {
+  it("reaches the network itself only through its gateway: the Google and GitHub connectors' read-only fetches, web_fetch and the local model's fetch", () => {
     const files = readdirSync(ZONE).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
     const usesFetch = files.filter((name) => /globalThis\.fetch|(?<![\w.#])fetch\s*\(/.test(readFileSync(join(ZONE, name), "utf8")));
     expect(usesFetch).toEqual(["main.ts"]);
-    expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("fetch: readOnlyFetch(globalThis.fetch as FetchFn, endpoints)");
-    expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("fetch: githubReadOnlyFetch(globalThis.fetch as GitHubFetchFn, gateway.url)");
-    expect(readFileSync(join(ZONE, "main.ts"), "utf8")).toContain("localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url)");
-    expect(readFileSync(join(ZONE, "main.ts"), "utf8").match(/globalThis\.fetch/g)).toHaveLength(3);
+    const main = readFileSync(join(ZONE, "main.ts"), "utf8");
+    expect(main).toContain("fetch: readOnlyFetch(globalThis.fetch as FetchFn, endpoints)");
+    expect(main).toContain("fetch: githubReadOnlyFetch(globalThis.fetch as GitHubFetchFn, gateway.url)");
+    expect(main).toContain("localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url)");
+    expect(main.match(/globalThis\.fetch/g)).toHaveLength(4);
   });
 
   it("knows nothing of its Assistant gateway's code, which holds its tokens: only the protocol they share", () => {

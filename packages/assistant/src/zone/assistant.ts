@@ -15,7 +15,7 @@ import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
-import type { WebPage } from "./web-fetch.ts";
+import type { WebPage } from "../web-fetch.ts";
 
 /** A skip check counts at most this many unread messages: enough to tell some from none. */
 const MAIL_COUNT_LIMIT = 50;
