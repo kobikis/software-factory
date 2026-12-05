@@ -1,4 +1,4 @@
-import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/assistant";
+import { assistantDataDirFromEnv, ProcessAssistant, type AssistantConnectorReason } from "@software-factory/assistant";
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
@@ -214,6 +214,11 @@ export async function assistantRunning(): Promise<AssistantRunning | undefined> 
   return holder.__softwareFactoryAssistant?.running();
 }
 
+/** Why the running Assistant says it isn't connected although it has Google access (its credential gateway is down), if it said so. */
+export function assistantConnectorsReason(): AssistantConnectorReason | undefined {
+  return holder.__softwareFactoryAssistant?.connectorsReason();
+}
+
 function assistant(): ProcessAssistant {
   holder.__softwareFactoryAssistant = new ProcessAssistant({
     dataDir: assistantDataDirFromEnv(process.env),
@@ -223,7 +228,8 @@ function assistant(): ProcessAssistant {
       factoryDataDirFromEnv(process.env),
     ],
     // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in
-    // (and the fake Google's address only while the factory runs with it).
+    // (and the fake Google's address only while the factory runs with it). Its tokens go only to the
+    // credential gateway it starts beside the Assistant; the Assistant gets the gateway's address and key.
     env: () => assistantLaunchEnv(connectionEnv()),
   });
   return holder.__softwareFactoryAssistant;
@@ -346,7 +352,8 @@ export function getForeman(): Foreman {
       eventLog: eventLog(),
       supervisor: supervisor(),
     },
-    { settings: startingSettings(), ...assistantHeartbeat(), supervisor: supervisorOptions() },
+    // Schedules keep the owner's time: the host's time zone, which TZ sets.
+    { settings: startingSettings(), ...assistantHeartbeat(), supervisor: supervisorOptions(), timeZone: hostTimeZone() },
   );
   return holder.__softwareFactoryForeman;
 }

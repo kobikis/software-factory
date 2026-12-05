@@ -12,7 +12,7 @@ describe("the Slack Surface across a restart", () => {
     const foreman = createForeman(ports);
     const slack = new InMemorySlackApi();
     const messageStore = new InMemoryStateStore();
-    const before = createSlackSurface({ foreman, slack, factoryChannel: "CFACTORY", messageStore });
+    const before = createSlackSurface({ foreman, slack, factoryChannel: "CFACTORY", messageStore, owner: () => "UOWNER" });
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
     if (!started.ok) throw new Error(started.error);
     await ports.agentRunner.finish("run-1");
@@ -23,7 +23,7 @@ describe("the Slack Surface across a restart", () => {
 
     // The factory restarts: a new Slack Surface, with nothing in memory but what it saved.
     before.stop();
-    createSlackSurface({ foreman, slack, factoryChannel: "CFACTORY", messageStore });
+    createSlackSurface({ foreman, slack, factoryChannel: "CFACTORY", messageStore, owner: () => "UOWNER" });
     await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
 
     await vi.waitFor(() => expect(gate()?.text).toContain("*Approved* via UI"));

@@ -5,6 +5,18 @@ export type * from "./assistant-tasks.ts";
 export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
 export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
 export type * from "./assistant-approvals.ts";
+export type * from "./schedules.ts";
+export {
+  checkScheduleRule,
+  describeScheduleRule,
+  describeSkipCheck,
+  nextScheduledRun,
+  parseScheduleWords,
+  SCHEDULE_RULE_KINDS,
+  scheduleWords,
+} from "./schedule-rules.ts";
+export type * from "./schedule-rules.ts";
+export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export type * from "./commands.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
 export {
@@ -44,6 +56,7 @@ export {
   SLACK_APP_MANIFEST,
   SLACK_BOT_SCOPES,
   SLACK_CHANNEL_LIST_SCOPES,
+  isSlackUserId,
   slackAppIdFromToken,
   slackAppInstallUrl,
   slackAppSettingsUrl,
@@ -61,6 +74,7 @@ export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
+  unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
@@ -184,3 +198,5 @@ export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.
 export { boardColumns, groupOrders, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";
+export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
+export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";

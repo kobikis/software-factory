@@ -44,6 +44,9 @@ describe("what an Inbox item is about", () => {
         orders,
       ),
     ).toBe("The Assistant");
+    expect(
+      inboxItemSubject({ id: "x", kind: "UnknownSender", title: "t", openedAt: "", channel: "slack", senderId: "U1", senderLabel: "Slack user U1" }, orders),
+    ).toBe("Slack user U1 on Slack");
   });
 
   it("falls back to the Order's id while the Order isn't known yet", () => {
@@ -175,6 +178,7 @@ describe("what a rejection asks the owner", () => {
       "OrderSuggestion",
       "CreateRepo",
       "DeliveryRefused",
+      "Schedule",
     ] as const) {
       expect(rejectionComment(kind)).toBe("none");
     }

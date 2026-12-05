@@ -1,55 +1,36 @@
 /**
  * The real connectors: Google's own REST APIs (Gmail v1, Calendar v3, Drive
- * v3), called with the Assistant's own OAuth client and refresh token, never
- * the owner's or the factory's. Read-only three ways (ADR-0004):
- * - the token must carry only the `.readonly` scopes, checked on every refresh;
- * - the fetch they get refuses anything but GETs to those three APIs (and the
- *   token refresh itself), so even a bug here can't send, change or delete;
+ * v3), reached only through the Assistant's credential gateway, which holds
+ * its OAuth client and refresh token (ADR-0004, amendment). The Assistant
+ * carries the gateway's key, never a Google token. Read-only three ways:
+ * - the gateway forwards only GETs to those three APIs, and uses a token
+ *   only if Google says it carries just the `.readonly` scopes;
+ * - the fetch they get refuses anything but GETs to those three APIs on the
+ *   gateway, so even a bug here can't send, change or delete;
  * - the Connectors interface has no method that writes.
- * No third-party MCP server holds the token; the model reaches these through
+ * No third-party MCP server is involved; the model reaches these through
  * the Assistant's own in-process tools.
  */
-import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
+import { GATEWAY_GOOGLE_PATH, GATEWAY_REFUSAL_HEADER } from "../gateway-protocol.ts";
 import { NotConnectedError, type CalendarEvent, type Connectors, type DriveFile, type MailMessage } from "./connectors.ts";
+import { gatewayBase } from "./gateway-address.ts";
 
-/** This machine's loopback, as a URL names it: where the test-only fake Google may be. */
-const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
-
-/** Google's endpoints the connectors use: the token refresh, and the bases of the three APIs they read. */
+/** The bases of the three Google APIs the connectors read, on the credential gateway. */
 export interface GoogleEndpoints {
-  readonly token: string;
   readonly gmail: string;
   readonly calendar: string;
   readonly drive: string;
 }
 
-const GOOGLE: GoogleEndpoints = {
-  token: "https://oauth2.googleapis.com/token",
-  gmail: "https://gmail.googleapis.com/gmail/v1/users/me",
-  calendar: "https://www.googleapis.com/calendar/v3/calendars/primary",
-  drive: "https://www.googleapis.com/drive/v3/files",
-};
-
 /**
- * Google's endpoints, or the test-only fake Google's when `base` is given
- * (ASSISTANT_GOOGLE_API_BASE, set by the factory only with its fake Google
- * on): the same paths under that base. The base must be plain http on this
- * machine's loopback, so the Assistant's token can't be sent anywhere else.
+ * The Google APIs on the credential gateway at `gatewayUrl`
+ * (ASSISTANT_GATEWAY_URL): Google's own paths under its `/google`. The
+ * gateway must be plain http on this machine's loopback, so the gateway's
+ * key can't be sent anywhere else.
  */
-export function googleEndpoints(base: string | undefined): GoogleEndpoints {
-  if (base === undefined) return GOOGLE;
-  let url: URL | undefined;
-  try {
-    url = new URL(base);
-  } catch {
-    url = undefined;
-  }
-  if (url === undefined || url.protocol !== "http:" || !LOOPBACK_HOSTS.includes(url.hostname) || url.username || url.password) {
-    throw new Error("The Assistant talks only to Google, or to the test-only fake Google on this machine (http on 127.0.0.1, localhost or [::1]).");
-  }
-  const root = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+export function gatewayEndpoints(gatewayUrl: string): GoogleEndpoints {
+  const root = `${gatewayBase(gatewayUrl)}${GATEWAY_GOOGLE_PATH}`;
   return {
-    token: `${root}/token`,
     gmail: `${root}/gmail/v1/users/me`,
     calendar: `${root}/calendar/v3/calendars/primary`,
     drive: `${root}/drive/v3/files`,
@@ -72,6 +53,37 @@ export class GoogleRefusedError extends NotConnectedError {
   }
 }
 
+/**
+ * The Assistant's credential gateway, which holds its Google token, isn't
+ * running or isn't answering. Nothing hands the Assistant the token instead:
+ * its lookups say so until the factory starts the gateway again.
+ */
+export class GatewayDownError extends NotConnectedError {
+  constructor() {
+    super(
+      "The Assistant's credential gateway isn't answering, so it can't reach Gmail, Calendar or Drive right now.",
+      "The factory starts the gateway again with the Assistant's next Task; if this keeps happening, the owner can check the factory's log.",
+    );
+    this.name = "GatewayDownError";
+  }
+}
+
+/** Google access the Assistant has, held by a credential gateway that isn't running: every lookup says so. */
+export function gatewayDownConnectors(): Connectors {
+  const down = async (): Promise<never> => {
+    throw new GatewayDownError();
+  };
+  return { mail: { search: down }, calendar: { events: down }, drive: { search: down, read: down } };
+}
+
+/** The read-only fetch refused a request before it left the Assistant: a bug, never the gateway being down. */
+export class ReadOnlyRefusedError extends Error {
+  constructor(method: string, url: string) {
+    super(`The Assistant's Google connectors only read; refused ${method} ${url}.`);
+    this.name = "ReadOnlyRefusedError";
+  }
+}
+
 export interface FetchInit {
   readonly method?: string;
   readonly headers?: Record<string, string>;
@@ -81,6 +93,7 @@ export interface FetchInit {
 export interface FetchResponse {
   readonly ok: boolean;
   readonly status: number;
+  readonly headers: { get(name: string): string | null };
   json(): Promise<unknown>;
   text(): Promise<string>;
 }
@@ -91,37 +104,35 @@ export type FetchFn = (url: string, init?: FetchInit) => Promise<FetchResponse>;
 const MAX_FILE_TEXT = 100_000;
 
 /**
- * Wraps fetch so it can only read the owner's Gmail, Calendar and Drive, and
- * refresh the Assistant's token. Every other request is refused before it
+ * Wraps fetch so it can only read the owner's Gmail, Calendar and Drive
+ * through the credential gateway. Every other request is refused before it
  * leaves the process.
  */
-export function readOnlyFetch(inner: FetchFn, endpoints: GoogleEndpoints = GOOGLE): FetchFn {
+export function readOnlyFetch(inner: FetchFn, endpoints: GoogleEndpoints): FetchFn {
   // The only places a GET may go.
   const readable = [`${endpoints.gmail}/`, `${endpoints.calendar}/`, `${endpoints.drive}?`, `${endpoints.drive}/`];
   return (url, init = {}) => {
     const method = (init.method ?? "GET").toUpperCase();
-    const allowed = method === "GET" ? readable.some((prefix) => url.startsWith(prefix)) : method === "POST" && url === endpoints.token;
-    if (!allowed) return Promise.reject(new Error(`The Assistant's Google connectors only read; refused ${method} ${url}.`));
+    if (method !== "GET" || !readable.some((prefix) => url.startsWith(prefix)) || init.body !== undefined) {
+      return Promise.reject(new ReadOnlyRefusedError(method, url));
+    }
     return inner(url, init);
   };
 }
 
-export interface GoogleCredentials {
-  readonly clientId: string;
-  readonly clientSecret: string;
-  readonly refreshToken: string;
-}
-
 export interface GoogleConnectorsOptions {
-  /** The Assistant's own OAuth client and refresh token. */
-  readonly credentials: GoogleCredentials;
+  /** The credential gateway's key: what the Assistant carries in place of a Google token. */
+  readonly key: string;
   /** Should be `readOnlyFetch(...)` with the same endpoints. */
   readonly fetch: FetchFn;
-  /** Google's own by default; the test-only fake Google's from `googleEndpoints(base)`. */
-  readonly endpoints?: GoogleEndpoints;
+  /** The Google APIs on the credential gateway, from `gatewayEndpoints(url)`. */
+  readonly endpoints: GoogleEndpoints;
   /** Called when Google refuses the token (revoked or expired grant, deleted client), so the Assistant can tell the factory. */
   readonly onRefused?: () => void;
-  readonly now?: () => Date;
+  /** Called when the gateway doesn't answer, so the Assistant can tell the factory it isn't connected, and why. */
+  readonly onGatewayDown?: () => void;
+  /** Called whenever the gateway answers, so the Assistant can say it reads Google again. */
+  readonly onGatewayAnswered?: () => void;
 }
 
 type Json = Record<string, unknown>;
@@ -129,50 +140,33 @@ type Json = Record<string, unknown>;
 export class GoogleConnectors implements Connectors {
   readonly #options: GoogleConnectorsOptions;
   readonly #endpoints: GoogleEndpoints;
-  #token: { value: string; until: number } | undefined;
 
   constructor(options: GoogleConnectorsOptions) {
     this.#options = options;
-    this.#endpoints = options.endpoints ?? GOOGLE;
-  }
-
-  async #accessToken(): Promise<string> {
-    const now = (this.#options.now ?? (() => new Date()))().getTime();
-    if (this.#token && this.#token.until > now) return this.#token.value;
-    const { clientId, clientSecret, refreshToken } = this.#options.credentials;
-    const response = await this.#options.fetch(this.#endpoints.token, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken }).toString(),
-    });
-    // Google answers a revoked or expired grant with 400 invalid_grant, and a deleted client with 401 invalid_client.
-    if (response.status === 400 || response.status === 401) {
-      this.#options.onRefused?.();
-      throw new GoogleRefusedError();
-    }
-    if (!response.ok) throw new Error(`Google refused the Assistant's token refresh (${response.status}).`);
-    const { access_token, expires_in, scope } = (await response.json()) as Json;
-    const beyondReading = String(scope ?? "")
-      .split(/\s+/)
-      .filter((granted) => granted !== "" && !(GOOGLE_READ_ONLY_SCOPES as readonly string[]).includes(granted) && !(GOOGLE_IDENTITY_SCOPES as readonly string[]).includes(granted));
-    if (beyondReading.length > 0) {
-      throw new Error(
-        `The Assistant's Google token can do more than read (${beyondReading.join(", ")}). Grant it only gmail.readonly, calendar.readonly and drive.readonly.`,
-      );
-    }
-    if (typeof access_token !== "string") throw new Error("Google gave the Assistant no access token.");
-    this.#token = { value: access_token, until: now + (Number(expires_in) - 60) * 1000 };
-    return access_token;
+    this.#endpoints = options.endpoints;
   }
 
   async #get(url: string): Promise<FetchResponse> {
-    let response = await this.#options.fetch(url, { headers: { authorization: `Bearer ${await this.#accessToken()}` } });
-    if (response.status === 401) {
-      // The access token was revoked with its grant (or expired early): refresh once more, which says whether Google still takes the grant.
-      this.#token = undefined;
-      response = await this.#options.fetch(url, { headers: { authorization: `Bearer ${await this.#accessToken()}` } });
+    let response: FetchResponse;
+    try {
+      response = await this.#options.fetch(url, { headers: { authorization: `Bearer ${this.#options.key}` } });
+    } catch (error) {
+      if (error instanceof ReadOnlyRefusedError) throw error;
+      this.#options.onGatewayDown?.();
+      throw new GatewayDownError();
     }
-    if (!response.ok) throw new Error(`Google answered ${response.status} to ${new URL(url).pathname}.`);
+    const refusal = response.headers.get(GATEWAY_REFUSAL_HEADER);
+    if (refusal === "google-refused") {
+      this.#options.onRefused?.();
+      throw new GoogleRefusedError();
+    }
+    this.#options.onGatewayAnswered?.();
+    if (refusal !== null) {
+      // The gateway's own words: why it wouldn't use the token, or what it refused.
+      const { error } = (await response.json().catch(() => ({}))) as { error?: { message?: unknown } };
+      throw new Error(typeof error?.message === "string" ? error.message : `The Assistant's credential gateway refused that (${refusal}).`);
+    }
+    if (!response.ok) throw new Error(`Google answered ${response.status} to ${new URL(url).pathname.slice(GATEWAY_GOOGLE_PATH.length)}.`);
     return response;
   }
 

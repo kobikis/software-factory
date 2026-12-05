@@ -35,6 +35,19 @@ describe("connection views", () => {
     expect(slackReinstallHint({ name: "slack", state: "connected", details: { channel: "#factory" } })).toBeUndefined();
   });
 
+  it("names Slack's owner on the card, and where it was set, but never in the one-line summary anyone in the channel sees", () => {
+    const fromCard = { name: "slack", state: "connected", details: { workspace: "Acme", channel: "#factory", owner: "U0OWNER" } } as const;
+    expect(connectionDetailRows(fromCard)).toEqual([
+      { label: "Workspace", value: "Acme" },
+      { label: "Channel", value: "#factory" },
+      { label: "Owner", value: "U0OWNER" },
+    ]);
+    expect(connectionDetailRows({ name: "slack", state: "from-env", details: { owner: "U0OWNER", ownerFromEnv: true } })).toEqual([
+      { label: "Owner", value: "U0OWNER (SLACK_OWNER_USER_ID in the env file)" },
+    ]);
+    expect(connectionSummary(fromCard)).not.toContain("U0OWNER");
+  });
+
   it("says when a grant from a consent screen in Testing ends, and that a saved client is waiting to connect", () => {
     expect(
       connectionDetailRows(

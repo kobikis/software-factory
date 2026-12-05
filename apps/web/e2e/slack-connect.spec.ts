@@ -154,6 +154,82 @@ test("the owner creates the app from its manifest, connects with checked tokens 
   expect(await storedSlackValues(api)).toEqual({ "slack-bot": false, "slack-app": false, "slack-channel": false });
 });
 
+/** Delivers a Slack payload to the own factory's fake Slack, as `user`. */
+async function mentionAs(api: APIRequestContext, user: string, text: string) {
+  const { botUserId } = await (await api.get(`${factory.url}/api/fake-slack`)).json();
+  const ts = `${Math.floor(Date.now() / 1000)}.${String(Math.floor(Math.random() * 1e6)).padStart(6, "0")}`;
+  const sent = await api.post(`${factory.url}/api/fake-slack`, {
+    data: {
+      type: "event_callback",
+      team_id: "TACME",
+      api_app_id: "AFAKEAPP",
+      event_id: `Ev${randomUUID()}`,
+      event_time: 1,
+      event: { type: "app_mention", user, text: `<@${botUserId}> ${text}`, channel: "CFACTORY", ts, event_ts: ts },
+    },
+  });
+  expect(sent.ok()).toBe(true);
+  return ts;
+}
+
+/** What the fake Slack said in the thread of the message at `ts`. */
+async function saidInThread(api: APIRequestContext, ts: string): Promise<string[]> {
+  const { messages } = await (await api.get(`${factory.url}/api/fake-slack`)).json();
+  return (messages as { text: string; threadTs?: string }[]).filter((message) => message.threadTs === ts).map((message) => message.text);
+}
+
+test("the owner sets their Slack member ID on the card, and Slack then takes requests from them only", async ({ page }) => {
+  test.setTimeout(90_000);
+  const api = page.request;
+  await openConnections(page);
+  const card = slackCard(page);
+  const owner = card.getByRole("region", { name: "Slack owner" });
+  await expect(owner.getByRole("note")).toContainText("No owner is set, so Slack refuses Assistant requests and changes from everyone");
+
+  await checkTokens(page, TOKENS.bot, TOKENS.app);
+  await card.getByRole("group", { name: "Factory channel" }).getByRole("radio", { name: "#factory", exact: true }).check();
+  await card.getByRole("button", { name: "Connect Slack" }).click();
+  await expect(card.getByText("Connected", { exact: true })).toBeVisible();
+
+  // No owner yet: even the owner's request is refused, with a hint to set one.
+  const before = await mentionAs(api, "UOWNER", "ask what's on my calendar?");
+  await expect.poll(() => saidInThread(api, before)).toEqual([expect.stringContaining("until the factory knows who its owner is")]);
+
+  const memberId = owner.getByLabel("Your Slack member ID");
+  await memberId.fill("@kobi");
+  await owner.getByRole("button", { name: "Save owner" }).click();
+  await expect(memberId).toHaveAttribute("aria-invalid", "true");
+  await expect(memberId).toHaveAccessibleDescription(/isn't a Slack member ID/);
+  await memberId.fill("UOWNER");
+  await owner.getByRole("button", { name: "Save owner" }).click();
+
+  await expect(card.getByRole("definition")).toHaveText(["Acme", "@factory", "#factory", "UOWNER"]);
+  await expect(owner).toContainText("Only UOWNER can ask the Assistant or change the factory from Slack.");
+  await expectAccessibleInBothThemes(page);
+
+  // The running Surface has it at once: the owner's request runs, a colleague's is refused.
+  const asked = await mentionAs(api, "UOWNER", "ask what's on my calendar?");
+  await expect.poll(() => saidInThread(api, asked)).toContain("Asked the Assistant. It's working on it.");
+  const refused = await mentionAs(api, "UCOLLEAGUE", "ask what's on the owner's calendar?");
+  await expect.poll(() => saidInThread(api, refused)).toEqual(["Only this factory's owner can ask the Assistant."]);
+
+  // The owner hears of it in the Inbox, with who and where but nothing they asked.
+  await page.goto(`${factory.url}/inbox`);
+  const row = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: "Slack user UCOLLEAGUE tried to use the factory from Slack" });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Unknown sender");
+  await expect(row).not.toContainText("calendar");
+
+  await page.goto(`${factory.url}/settings/connections`);
+  await owner.getByRole("button", { name: "Clear owner" }).click();
+  await expect(owner.getByRole("note")).toContainText("No owner is set");
+  await expect(card.getByRole("definition")).toHaveText(["Acme", "@factory", "#factory"]);
+
+  await card.getByRole("button", { name: "Disconnect" }).click();
+  await page.getByRole("dialog", { name: "Disconnect Slack?" }).getByRole("button", { name: "Disconnect Slack" }).click();
+  await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+});
+
 test("when Slack refuses the stored tokens, the card needs attention and offers to connect again or disconnect", async ({ page }) => {
   const slack = { name: "slack", state: "needs-attention", details: {}, problem: "Slack refused the stored tokens. Connect Slack again." };
   const others = [
@@ -194,6 +270,13 @@ test("when the env file sets Slack, the card is read-only and the server refuses
   expect(await connect.json()).toMatchObject({ ok: false, error: expect.stringContaining("Slack is set in the env file") });
   expect(disconnect.status()).toBe(409);
   expect((await page.request.get("/api/fake-slack")).ok()).toBe(true);
+
+  // Its owner comes from SLACK_OWNER_USER_ID too, so the card shows it and won't change it.
+  await expect(card.getByRole("definition").last()).toHaveText("UOWNER (SLACK_OWNER_USER_ID in the env file)");
+  await expect(card.getByRole("region", { name: "Slack owner" }).getByLabel(/Slack member ID/)).toHaveCount(0);
+  const setOwner = await page.request.put("/api/connections/slack/owner", { data: { owner: "UCOLLEAGUE" } });
+  expect(setOwner.status()).toBe(409);
+  expect((await page.request.delete("/api/connections/slack/owner")).status()).toBe(409);
 });
 
 test("an app installed before the factory asked for channels:read and groups:read still runs, and its card says to reinstall it", async ({ page }) => {

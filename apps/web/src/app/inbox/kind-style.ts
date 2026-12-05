@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bot,
   Brain,
+  CalendarClock,
   CirclePause,
   CircleHelp,
   FileText,
@@ -15,6 +16,7 @@ import {
   PackageOpen,
   RotateCcw,
   ShieldAlert,
+  UserX,
   Wallet,
   type LucideIcon,
 } from "lucide-react";
@@ -44,6 +46,8 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   CreateRepo: FolderPlus,
   DeliveryRefused: AlertTriangle,
   SandboxGatewayDown: AlertTriangle,
+  Schedule: CalendarClock,
+  UnknownSender: UserX,
 };
 
 export function kindStyle(item: InboxItem): { readonly icon: LucideIcon; readonly tone: Tone } {

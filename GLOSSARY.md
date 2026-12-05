@@ -110,6 +110,10 @@ _Avoid_: Bot, Claude, personal agent
 A request to the Assistant that changes no code, such as research, summarising, or scheduling.
 _Avoid_: Order, chore, errand
 
+**Schedule**:
+An Assistant Task the owner set to run once or on a repeating rule. Each run is an ordinary Assistant Task. Only the owner makes one; one asked for in chat waits for approval in the Inbox.
+_Avoid_: Cron job, reminder, routine
+
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. Runs are billed to the Claude subscription, so Cost is a measure, not a charge.
 _Avoid_: Spend, bill, price

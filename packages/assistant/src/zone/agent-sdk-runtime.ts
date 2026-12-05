@@ -9,7 +9,9 @@ import {
   type SDKMessage,
   type SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { GATEWAY_ANTHROPIC_PATH, type GatewayClaudeKind } from "../gateway-protocol.ts";
 import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
+import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { ASSISTANT_TOOL_SERVER, type AssistantTool } from "./tools.ts";
@@ -68,18 +70,31 @@ const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
   ].join(" "),
 };
 
-/** The Assistant's own credentials, never the factory's (ADR-0004). One is enough. */
-export interface AssistantCredentials {
-  readonly apiKey?: string;
-  readonly oauthToken?: string;
+/**
+ * How the Assistant reaches Claude with its own credential, never the
+ * factory's (ADR-0004): through its credential gateway, which holds the
+ * credential. The Assistant knows only which kind it is, and the gateway's
+ * address and key, which it hands Claude Code as ANTHROPIC_BASE_URL and in
+ * place of the credential.
+ */
+export interface AssistantClaudeAccess {
+  /** A Console API key or a subscription token (`claude setup-token`): Claude Code sends each its own way. */
+  readonly kind: GatewayClaudeKind;
+  /** Where its gateway listens and the key it carries; missing when the gateway couldn't start. */
+  readonly gateway?: { readonly url: string; readonly key: string };
 }
+
+/** Why a Task fails when the credential gateway isn't running: nothing gives the Assistant its token instead. */
+const GATEWAY_DOWN =
+  "The Assistant's credential gateway isn't running, so it can't reach Claude. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.";
 
 export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
 
 export interface AgentSdkRuntimeConfig {
   /** The Assistant's private folder: its workspace, its Claude config and its memory live here. */
   readonly dataDir: string;
-  readonly credentials: AssistantCredentials;
+  /** How it reaches Claude: through its credential gateway. Without it, every Task fails saying it has no credentials. */
+  readonly claude?: AssistantClaudeAccess | undefined;
   readonly model: string;
   /** Each Task stops once its estimated Cost reaches this. */
   readonly taskBudgetUsd: number;
@@ -127,9 +142,9 @@ export class AgentSdkRuntime implements AssistantRuntime {
     this.#config = config;
   }
 
-  /** The Agent SDK options that fence the model in. */
-  #options(): Options {
-    const { dataDir, credentials, model, taskBudgetUsd, path } = this.#config;
+  /** The Agent SDK options that fence the model in, reaching Claude through the credential gateway at `gateway`. */
+  #options(kind: GatewayClaudeKind, gateway: { readonly base: string; readonly key: string }): Options {
+    const { dataDir, model, taskBudgetUsd, path } = this.#config;
     const tools = this.#config.tools ?? [];
     return {
       model,
@@ -146,29 +161,37 @@ export class AgentSdkRuntime implements AssistantRuntime {
       cwd: join(dataDir, "workspace"),
       maxBudgetUsd: taskBudgetUsd,
       maxTurns: 30,
-      // The SDK replaces the environment with exactly this.
+      // The SDK replaces the environment with exactly this. Claude Code reaches the Anthropic API at
+      // ANTHROPIC_BASE_URL (the SDK's `env` option and its "customEndpoint" provider: "ANTHROPIC_BASE_URL … such as an
+      // LLM gateway", sdk.d.ts), here the credential gateway, carrying the gateway's key where it would carry the
+      // credential: as its API key (x-api-key) or its subscription token (a bearer token). The gateway swaps in the real one.
       env: {
         PATH: path,
         HOME: join(dataDir, "home"),
         CLAUDE_CONFIG_DIR: join(dataDir, "claude"),
         CLAUDE_AGENT_SDK_CLIENT_APP: "software-factory-assistant",
-        ...(credentials.apiKey ? { ANTHROPIC_API_KEY: credentials.apiKey } : { CLAUDE_CODE_OAUTH_TOKEN: credentials.oauthToken }),
+        // No telemetry, error reports or update checks: its only traffic is to the gateway.
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        ANTHROPIC_BASE_URL: `${gateway.base}${GATEWAY_ANTHROPIC_PATH}`,
+        ...(kind === "api-key" ? { ANTHROPIC_API_KEY: gateway.key } : { CLAUDE_CODE_OAUTH_TOKEN: gateway.key }),
       },
     };
   }
 
   async research(text: string, reportCost: (cost: TaskCost) => void): Promise<string> {
-    const { credentials, dataDir } = this.#config;
-    if (!credentials.apiKey && !credentials.oauthToken) {
+    const { claude, dataDir } = this.#config;
+    if (claude === undefined) {
       throw new Error(
         "The Assistant has no credentials of its own: set ASSISTANT_ANTHROPIC_API_KEY or ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN.",
       );
     }
+    if (claude.gateway === undefined) throw new Error(GATEWAY_DOWN);
+    const gateway = { base: gatewayBase(claude.gateway.url), key: claude.gateway.key };
     for (const dir of ["workspace", "home", "claude"]) await mkdir(join(dataDir, dir), { recursive: true, mode: 0o700 });
     const query = this.#config.query ?? (sdkQuery as QueryFn);
     let result: SDKResultMessage | undefined;
     try {
-      for await (const message of query({ prompt: text, options: this.#options() })) {
+      for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway) })) {
         if (message.type === "result") result = message;
       }
     } catch (error) {

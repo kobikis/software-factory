@@ -7,6 +7,7 @@ import {
   type AssistantSettingVariable,
 } from "./assistant-models.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
+import { isSlackUserId } from "./slack-app.ts";
 import type { ForemanContext } from "./context.ts";
 
 /**
@@ -49,6 +50,12 @@ export interface SlackConnectionDetails {
   readonly appId?: string;
   /** Scopes the installed app lacks (`channels:read`, `groups:read` after an upgrade): reinstalling it adds them. */
   readonly missingScopes?: readonly string[];
+  /** The owner's Slack user id: the only person Slack takes Assistant requests and changes from. None until set. */
+  readonly owner?: string;
+  /** True when the env file sets the owner (`SLACK_OWNER_USER_ID`), so the card can't change it. */
+  readonly ownerFromEnv?: boolean;
+  /** Why the owner set can't be used (not a Slack member id, an unreadable Keychain): Slack then takes requests from no one. */
+  readonly ownerProblem?: string;
 }
 
 /** Google for the Assistant's non-secret details: whose mail it reads, and with which permissions. */
@@ -163,6 +170,9 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     appId: (value) => (typeof value === "string" && /^A[0-9A-Z]{2,30}$/.test(value) ? undefined : "is a Slack app id"),
     missingScopes: (value) =>
       Array.isArray(value) && value.length <= 20 && value.every((scope) => typeof scope === "string" && /^[a-z]+(:[a-z.]+)+$/.test(scope)) ? undefined : "must be a list of scopes",
+    owner: (value) => (isSlackUserId(value) ? undefined : "is a Slack user id"),
+    ownerFromEnv: flag,
+    ownerProblem: text,
   },
   "google-assistant": {
     account: text,

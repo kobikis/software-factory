@@ -17,7 +17,7 @@ async function awaitingDeliveredOnboarding() {
   ports.localRepos.add(`${ROOT}/notes`, REPO);
   ports.repoHost.setFiles(REPO, ["README.md"]);
   const foreman = createForeman(ports);
-  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   await slack.receive({
     type: "event_callback",
     team_id: "T1",
@@ -99,7 +99,7 @@ async function atLocalMergeGate() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: ROOT });
   ports.localRepos.add(`${ROOT}/notes`, REPO);
   const foreman = createForeman(ports);
-  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   await slack.receive({
     type: "event_callback",
     team_id: "T1",
@@ -137,7 +137,7 @@ describe("a Local repo's refused delivery in Slack", () => {
     const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: ROOT });
     ports.localRepos.add(`${ROOT}/notes`, REPO);
     const foreman = createForeman(ports);
-    const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY" });
+    const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: REPO, slackThread: THREAD });
     if (!started.ok) throw new Error(started.error);
     ports.repoHost.checkOut(REPO, `factory/order-${started.orderId.slice(0, 8)}`);

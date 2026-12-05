@@ -6,6 +6,7 @@ import {
   CONNECTION_TITLES,
   DEFAULT_ASSISTANT_MODEL,
   isAssistantModelId,
+  isSlackUserId,
   listed,
   parseTaskBudget,
   TASK_BUDGET_USD,
@@ -74,6 +75,24 @@ export interface ResolvedAssistantSetting {
 
 export type ResolvedAssistantSettings = Readonly<Record<AssistantSettingVariable, ResolvedAssistantSetting>>;
 
+/** The env-file variable that sets Slack's owner, and the connection secret that holds it when set from the Slack card. */
+export const SLACK_OWNER_VARIABLE = "SLACK_OWNER_USER_ID";
+export const SLACK_OWNER_SECRET: ConnectionSecretName = "slack-owner-user-id";
+
+/** Why the env file's owner is left out, when it isn't a Slack member id. */
+export const ENV_OWNER_PROBLEM = `${SLACK_OWNER_VARIABLE} in the env file isn't a Slack member ID (like U0123ABCD), so Slack takes requests from no one.`;
+
+/**
+ * Slack's owner: the env file's `SLACK_OWNER_USER_ID`, else the Slack card's
+ * (the Keychain), whatever sets Slack's tokens. A value that isn't a Slack
+ * member id is left out, with the problem, so Slack refuses everyone rather
+ * than trust it.
+ */
+export type ResolvedSlackOwner =
+  | { readonly source: "env" | "keychain"; readonly value: string }
+  | { readonly source: "env" | "keychain"; readonly problem: string }
+  | { readonly source: "none" };
+
 /** The variables a connection needs all of to work. */
 const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
@@ -95,6 +114,8 @@ export type ResolvedConnections = Readonly<Record<ConnectionName, ResolvedConnec
   readonly fakeSlack: boolean;
   /** The Assistant's Claude model and Task budget, field by field. */
   readonly assistantSettings: ResolvedAssistantSettings;
+  /** Slack's owner, on its own: the env file's, else the Keychain's. */
+  readonly slackOwner: ResolvedSlackOwner;
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -131,7 +152,49 @@ export async function resolveConnections(env: Env, secrets: ConnectionSecrets): 
     ...connections,
     fakeSlack: env.FACTORY_FAKE_SLACK === "1",
     assistantSettings: await resolveAssistantSettings(env, secrets, connections["assistant-model"].source === "env"),
+    slackOwner: await resolveSlackOwner(env, secrets, { slackFromEnv: connections.slack.source === "env" || env.FACTORY_FAKE_SLACK === "1" }),
   };
+}
+
+/**
+ * Slack's owner: the env file's, else the Keychain's, or none. While the env
+ * file sets Slack itself (`slackFromEnv`), the owner comes from there too,
+ * never the Keychain, as the rest of the card does.
+ */
+export async function resolveSlackOwner(env: Env, secrets: ConnectionSecrets, { slackFromEnv = false } = {}): Promise<ResolvedSlackOwner> {
+  const fromEnv = env[SLACK_OWNER_VARIABLE]?.trim();
+  if (fromEnv) {
+    return isSlackUserId(fromEnv)
+      ? { source: "env", value: fromEnv }
+      : { source: "env", problem: ENV_OWNER_PROBLEM };
+  }
+  if (slackFromEnv) return { source: "none" };
+  try {
+    const stored = await secrets.read(SLACK_OWNER_SECRET);
+    if (stored === undefined) return { source: "none" };
+    return isSlackUserId(stored)
+      ? { source: "keychain", value: stored }
+      : { source: "keychain", problem: "The Slack owner kept in the Keychain isn't a Slack member ID, so Slack takes requests from no one. Set it again." };
+  } catch (error) {
+    // The Keychain adapter's errors name the secret and say why, never a value.
+    return { source: "keychain", problem: `Slack takes requests from no one: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/** The Slack card's details about the owner: who, whether the env file sets it, or why the value set can't be used. */
+export function slackOwnerDetails(owner: ResolvedSlackOwner): SlackOwnerDetails {
+  if ("problem" in owner) return { ownerProblem: owner.problem, ...(owner.source === "env" && { ownerFromEnv: true }) };
+  if (!("value" in owner)) return {};
+  return { owner: owner.value, ...(owner.source === "env" && { ownerFromEnv: true }) };
+}
+
+/** The part of Slack's details about its owner, which changes on its own (the Slack card's owner form). */
+export type SlackOwnerDetails = Pick<SlackConnectionDetails, "owner" | "ownerFromEnv" | "ownerProblem">;
+
+/** Slack's details with the owner's replaced. */
+export function withSlackOwner(details: SlackConnectionDetails, owner: SlackOwnerDetails): SlackConnectionDetails {
+  const { owner: _owner, ownerFromEnv: _fromEnv, ownerProblem: _problem, ...rest } = details;
+  return { ...rest, ...owner };
 }
 
 /** Each of the Assistant's settings: the env file's, else (unless the env file sets the rest of the card) the Keychain's, else its default. */
@@ -174,6 +237,8 @@ export function effectiveEnv(env: Env, resolved: ResolvedConnections): Record<st
     const setting = resolved.assistantSettings[variable];
     if (setting.source === "keychain") effective[variable] = setting.value;
   }
+  // Only a usable owner reaches the Slack Surface; without one it refuses everyone.
+  effective[SLACK_OWNER_VARIABLE] = "value" in resolved.slackOwner ? resolved.slackOwner.value : undefined;
   return effective;
 }
 
@@ -212,25 +277,36 @@ export interface GoogleStateFacts {
   readonly testing?: boolean;
   /** What the running Assistant says it reads: the card never claims more. */
   readonly assistantConnectors?: AssistantConnectorState;
+  /** Why the running Assistant says it isn't connected although it has Google access: its credential gateway is down. */
+  readonly assistantConnectorsReason?: "gateway-down";
 }
+
+/** The card's words when the Assistant's credential gateway is down: nothing hands the Assistant the token instead. */
+const GATEWAY_DOWN_PROBLEM =
+  "The Assistant's credential gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.";
 
 /** How long Google keeps a grant from a consent screen in Testing. */
 export const TESTING_GRANT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Slack's state: the fake Slack, the env file's values, or the Keychain's; with the scopes its app lacks, if any. */
 export function slackState(resolved: ResolvedConnections, options: SlackStateOptions = {}): ConnectionReport {
+  const owner = slackOwnerDetails(resolved.slackOwner);
+  const problem = options.slackProblem;
   if (resolved.fakeSlack) {
     return {
       name: "slack",
       state: "from-env",
-      details: { fake: true, ...(options.fakeSlackChannel !== undefined && { channel: options.fakeSlackChannel }) },
+      details: { fake: true, ...(options.fakeSlackChannel !== undefined && { channel: options.fakeSlackChannel }), ...owner },
       envVariables: ["FACTORY_FAKE_SLACK"],
+      ...(problem !== undefined && { problem }),
     };
   }
   const connection = resolved.slack;
   const channel = connection.values.SLACK_FACTORY_CHANNEL;
-  const details = options.slackDetails ?? (channel === undefined ? {} : { channel });
-  return { name: "slack", ...common("slack", connection, details, options.slackProblem) };
+  const details = { ...(options.slackDetails ?? (channel === undefined ? {} : { channel })), ...owner };
+  const state = { name: "slack" as const, ...common("slack", connection, details, problem) };
+  // An owner set before Slack is connected still shows on the card.
+  return state.state === "not-connected" && Object.keys(owner).length > 0 ? { ...state, details } : state;
 }
 
 /**
@@ -249,12 +325,16 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
   const refused = facts.assistantConnectors === "refused";
   // A grant is kept, but the Assistant's process runs without it.
   const unused = facts.assistantConnectors === "not-connected" && connection.values.ASSISTANT_GOOGLE_REFRESH_TOKEN !== undefined;
+  // ...because the credential gateway that holds it is down.
+  const gatewayDown = unused && facts.assistantConnectorsReason === "gateway-down";
   if (connection.source === "env") {
     const problem = refused
       ? "Google refused the Assistant's token from the env file: the grant was revoked or has expired. Put a new one there."
-      : unused
-        ? "The Assistant says it isn't connected to Google, although the env file sets its token. Check ASSISTANT_GOOGLE_API_BASE and the server log, then restart the factory."
-        : undefined;
+      : gatewayDown
+        ? GATEWAY_DOWN_PROBLEM
+        : unused
+          ? "The Assistant says it isn't connected to Google, although the env file sets its token. Check ASSISTANT_GOOGLE_API_BASE and the server log, then restart the factory."
+          : undefined;
     return { name, ...common(name, connection, {}, problem) };
   }
   const { ASSISTANT_GOOGLE_CLIENT_ID: clientId, ASSISTANT_GOOGLE_CLIENT_SECRET: clientSecret, ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken } = connection.values;
@@ -273,9 +353,11 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
   };
   const problem = refused
     ? "Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one."
-    : unused
-      ? "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again."
-      : undefined;
+    : gatewayDown
+      ? GATEWAY_DOWN_PROBLEM
+      : unused
+        ? "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again."
+        : undefined;
   return { name, ...common(name, connection, details, problem) };
 }
 
