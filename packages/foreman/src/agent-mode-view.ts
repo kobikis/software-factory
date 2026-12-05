@@ -53,6 +53,39 @@ export function agentModeLines(saved: Pick<Settings, "agentMode" | "sandboxImage
   ];
 }
 
+/** Each agent mode as Settings → Agents says it in one plain line; pretend's is also what its For testing fold says it is. */
+export const AGENT_MODE_LINES: Record<AgentMode, string> = {
+  real: "Real agents: Claude Code in Docker, spends real money",
+  pretend: "Pretend agents: free, made-up work, for trying the factory and for tests",
+};
+
+/** Settings → Agents' Agent mode, at a glance: its line, whether the For testing fold starts open, and why. */
+export interface AgentModeSummary {
+  /** The mode the factory uses from its next start (the env file's, else the saved one). */
+  readonly line: string;
+  /** Open while pretend agents run or are saved, so nobody runs on a hidden setting without seeing it. */
+  readonly testingOpen: boolean;
+  /** Says pretend agents are on (or saved), while they are. */
+  readonly pretendNotice: string | undefined;
+}
+
+/**
+ * The Agent mode's plain line and its For testing fold (README "Agents"):
+ * the pretend/real choice lives in the fold, closed while real agents are
+ * both running and saved, and open, saying so, while pretend agents run or
+ * are saved.
+ */
+export function agentModeSummary({ running, saved }: { running: RunningAgentMode; saved: Pick<Settings, "agentMode"> }): AgentModeSummary {
+  const mode = running.sources.mode === "env" ? running.mode : saved.agentMode;
+  const pretendNotice =
+    running.mode === "pretend"
+      ? "Pretend agents are on: Orders get made-up work."
+      : mode === "pretend"
+        ? "Pretend agents are saved: Orders get made-up work after a restart."
+        : undefined;
+  return { line: AGENT_MODE_LINES[mode], testingOpen: pretendNotice !== undefined, pretendNotice };
+}
+
 /** The words for where a running value came from. */
 export function agentModeSourceLabel(source: AgentModeSource): string {
   return SOURCE_LABELS[source];

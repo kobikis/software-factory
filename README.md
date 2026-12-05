@@ -86,7 +86,7 @@ Then, in the browser:
 4. One agent will ask you a question; answer it in the Inbox.
 5. When testing is done, approve the merge in the Inbox. The Order finishes.
 
-Look around **Settings**, the **Brain** and the **Assistant** too. The pretend agents give made-up answers and cost nothing.
+Look around **Settings**, the **Brain** and the **Assistant** too. The pretend agents give made-up answers and cost nothing. **Settings → Agents** says "Pretend agents are on" and shows the choice in its open **For testing** fold.
 
 ### Part 2: run real agents
 
@@ -107,7 +107,7 @@ You need Docker Desktop running and the GitHub CLI signed in (`gh auth login`).
    gh repo create <you>/sf-playground --private --add-readme
    make real              # checks everything, then starts the factory with real agents
    ```
-   Or skip `make real` and choose **Real agents** on **Settings → Agents** instead. It asks first and checks what real agents need: Docker running, the sandbox image built, a Claude API key. It saves only when all three are there, unless you choose **Save anyway**. The choice takes effect when the factory restarts. Running as the always-on service (Part 3), the page offers **Restart now**. `make dev` and `make demo` always use pretend agents, whatever is saved, so they never spend money.
+   Or skip `make real` and choose **Real agents** on **Settings → Agents** instead, in its **For testing** fold. It asks first and checks what real agents need: Docker running, the sandbox image built, a Claude API key. It saves only when all three are there, unless you choose **Save anyway**. The choice takes effect when the factory restarts. Running as the always-on service (Part 3), the page offers **Restart now**. `make dev` and `make demo` always use pretend agents, whatever is saved, so they never spend money.
 4. Start an Order on `<you>/sf-playground`. The first Order on a repo sets it up first (**Onboarding**): it adds a few files the agents need, as a PR for you to approve.
 
 Rebuild the container (`make image`) after you update the factory.
@@ -139,7 +139,7 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 - **Inbox**: everything waiting on you.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules, what it looked up, and what it remembers.
-- **Settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, connections, and more.
+- **Settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, connections, and more. Choices that exist for trying the factory and for tests (**Pretend agents**, and the Assistant's **Canned** runtime) wait in a closed **For testing** fold. It opens by itself, and says so, while one of them is in use.
 
 Press **⌘K** for the command menu and **?** for keyboard shortcuts.
 

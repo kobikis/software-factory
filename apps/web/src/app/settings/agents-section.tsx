@@ -1,11 +1,21 @@
 "use client";
 
 import type { AgentMode, RunningAgentMode, Settings } from "@software-factory/foreman";
-import { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODES, agentModeNotice, agentModeSourceLabel, DEFAULT_SANDBOX_IMAGE } from "@software-factory/foreman/client";
-import { Check, CircleAlert, CircleCheck, CircleHelp, CircleX, RotateCw } from "lucide-react";
+import {
+  AGENT_MODE_HINTS,
+  AGENT_MODE_LABELS,
+  AGENT_MODE_LINES,
+  AGENT_MODES,
+  agentModeNotice,
+  agentModeSourceLabel,
+  agentModeSummary,
+  DEFAULT_SANDBOX_IMAGE,
+} from "@software-factory/foreman/client";
+import { Check, CircleAlert, CircleCheck, CircleHelp, CircleX, FlaskConical, RotateCw } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ForTestingFold } from "@/components/ui/for-testing-fold";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -71,7 +81,8 @@ export function AgentsSection({ running, underService }: AgentsSectionProps) {
   );
 }
 
-function AgentsForm({ settings, running, underService }: AgentsSectionProps & { settings: Settings }) {
+/** The section's form, once the Settings are in: exported for its render test. */
+export function AgentsForm({ settings, running, underService }: AgentsSectionProps & { settings: Settings }) {
   const id = useId();
   const modeFromEnv = running.sources.mode === "env";
   const imageFromEnv = running.sources.sandboxImage === "env";
@@ -97,6 +108,7 @@ function AgentsForm({ settings, running, underService }: AgentsSectionProps & { 
   };
   const unsaved = Object.keys(change).length > 0;
   const notice = agentModeNotice({ running, saved: settings, underService });
+  const summary = agentModeSummary({ running, saved: settings });
 
   async function save(override = false): Promise<boolean> {
     setSending(true);
@@ -131,42 +143,55 @@ function AgentsForm({ settings, running, underService }: AgentsSectionProps & { 
     <form onSubmit={submit} aria-label="Agents" className="flex flex-col gap-4">
       {notice !== undefined && <AgentsNotice notice={notice} />}
 
-      <fieldset disabled={modeFromEnv} className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0" aria-describedby={`${id}-mode-source`}>
-        <legend className="mb-2 flex items-center gap-2 p-0 text-sm font-medium">
+      <div role="group" aria-labelledby={`${id}-mode-label`} aria-describedby={`${id}-mode-source`} className="flex min-w-0 flex-col gap-2">
+        <p id={`${id}-mode-label`} className="m-0 flex items-center gap-2 text-sm font-medium">
           Agent mode
           <SourceBadge id={`${id}-mode-source`} label={source(modeFromEnv, settings.agentMode, "pretend", running.sources.mode)} />
-        </legend>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {AGENT_MODES.map((candidate) => (
-            <label
-              key={candidate}
-              className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-background p-3 text-sm has-checked:border-primary has-checked:bg-primary/10 has-disabled:cursor-not-allowed has-disabled:opacity-70 has-focus-visible:ring-[3px] has-focus-visible:ring-ring/50"
-            >
-              <input
-                type="radio"
-                name={`${id}-mode`}
-                value={candidate}
-                checked={mode === candidate}
-                onChange={() => {
-                  setMode(candidate);
-                  setSaved(undefined);
-                  setError(undefined);
-                }}
-                className="mt-0.5 size-4 accent-primary"
-              />
-              <span className="flex flex-col gap-0.5">
-                <span className="font-medium">{AGENT_MODE_LABELS[candidate]}</span>
-                <span className="text-xs text-muted-foreground">{AGENT_MODE_HINTS[candidate]}</span>
-              </span>
-            </label>
-          ))}
-        </div>
+        </p>
+        <p className="m-0 text-sm">{summary.line}</p>
+        {summary.pretendNotice !== undefined && (
+          <p role="note" aria-label="Pretend agents" className={cn("m-0 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm", TONE_CLASSES.needsYou.border, TONE_CLASSES.needsYou.tint)}>
+            <FlaskConical aria-hidden className={cn("size-3.5 shrink-0", TONE_CLASSES.needsYou.text)} />
+            {summary.pretendNotice}
+          </p>
+        )}
         {modeFromEnv && (
           <p className="m-0 text-xs leading-relaxed text-muted-foreground">
             Set in the env file (<code className="font-mono">FACTORY_AGENT_RUNNER</code>). Change it there, or remove it to choose here.
           </p>
         )}
-      </fieldset>
+        <ForTestingFold open={summary.testingOpen}>
+          <fieldset disabled={modeFromEnv} className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+            <legend className="sr-only">Agent mode</legend>
+            <p className="m-0 text-xs leading-relaxed text-muted-foreground">{AGENT_MODE_LINES.pretend}.</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {AGENT_MODES.map((candidate) => (
+                <label
+                  key={candidate}
+                  className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-background p-3 text-sm has-checked:border-primary has-checked:bg-primary/10 has-disabled:cursor-not-allowed has-disabled:opacity-70 has-focus-visible:ring-[3px] has-focus-visible:ring-ring/50"
+                >
+                  <input
+                    type="radio"
+                    name={`${id}-mode`}
+                    value={candidate}
+                    checked={mode === candidate}
+                    onChange={() => {
+                      setMode(candidate);
+                      setSaved(undefined);
+                      setError(undefined);
+                    }}
+                    className="mt-0.5 size-4 accent-primary"
+                  />
+                  <span className="flex flex-col gap-0.5">
+                    <span className="font-medium">{AGENT_MODE_LABELS[candidate]}</span>
+                    <span className="text-xs text-muted-foreground">{AGENT_MODE_HINTS[candidate]}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        </ForTestingFold>
+      </div>
 
       <div className="flex max-w-[480px] flex-col gap-1.5">
         <Label>

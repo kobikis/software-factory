@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { startFakeOllama } from "../../../packages/assistant/src/fake-ollama.ts";
 import { expectAccessibleInBothThemes } from "./axe";
+import { forTestingFold, openForTesting } from "./for-testing";
 
 // Runs alone, after every other test (the `assistant-restarts` project): it
 // restarts the Assistant's process, which fails any Task in flight. The env
@@ -100,11 +101,17 @@ test("the owner checks a subscription token, switches the Assistant to Claude wi
   expect(snapshot).not.toContain(GOOD_TOKEN);
 
   // Back to canned, keeping the token: the Assistant restarts again and answers canned.
+  // Canned waits in the For testing fold, closed while the Assistant runs on Claude.
+  await expect(forTestingFold(card)).not.toHaveAttribute("open");
+  await openForTesting(card);
   await card.getByRole("radio", { name: /Canned/ }).click();
   await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
   await expectToast(page, "Saved. The Assistant restarted with canned answers.");
   await expect(details(page).first()).toHaveText("Canned answers (no model)");
   await expect(details(page).nth(2)).toHaveText("Its own Claude subscription token (personal use only)");
+  // On Canned, the card says so, and the fold stays open.
+  await expect(card.getByRole("note", { name: "Canned answers" })).toBeVisible();
+  await expect(forTestingFold(card)).toHaveAttribute("open", "");
 
   const request = `After the restart ${randomUUID()}`;
   await page.goto("/assistant");
@@ -273,6 +280,7 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
 
     // Back to canned answers: the Assistant restarts again and answers canned.
     await page.goto("/settings/connections");
+    await openForTesting(modelCard(page));
     await modelCard(page).getByRole("radio", { name: /Canned/ }).click();
     await modelCard(page).getByRole("button", { name: "Save and restart the Assistant" }).click();
     await expectToast(page, "Saved. The Assistant restarted with canned answers.");
