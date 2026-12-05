@@ -461,9 +461,9 @@ const LESSON_TITLE = "Keep console.log out of src";
 /** A Brain lesson page as the Foreman writes one, its mistake recurred `recurrences` times. */
 async function seedLesson(
   ports: FakePorts,
-  { recurrences = 0, id = LESSON_ID, title = LESSON_TITLE, enforced }: { recurrences?: number; id?: string; title?: string; enforced?: string } = {},
+  { recurrences = 0, id = LESSON_ID, title = LESSON_TITLE, enforced, rules }: { recurrences?: number; id?: string; title?: string; enforced?: string; rules?: string } = {},
 ) {
-  const front = ["---", "audience: everyone", "areas: all", `recurrences: ${recurrences}`, ...(enforced ? [`enforced: ${enforced}`] : []), "---"];
+  const front = ["---", "audience: everyone", "areas: all", `recurrences: ${recurrences}`, ...(enforced ? [`enforced: ${enforced}`] : []), ...(rules ? [`rules: ${rules}`] : []), "---"];
   const index = (await ports.brainStore.read("lessons/index.md")) ?? "# Lessons\n";
   await ports.brainStore.commit({
     message: `Seed ${title}`,
@@ -687,6 +687,56 @@ describe("A lesson that recurred promoteAfter times", () => {
     });
 
     expect(brainChanges(context, orderId)[0]!.proposal).not.toHaveProperty("enforces");
+  });
+
+  it("isn't offered for a repeat, only for a rule, so its count stops rising", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 3 });
+    await seedLesson(context.ports, { id: BELOW_ID, title: "Name the flag in the spec", recurrences: 2 });
+    const { orderId } = await mergedOrder(context);
+    const { prompt } = lastRunOf(context, orderId).request;
+    const known = prompt.slice(prompt.indexOf("## Lessons the Brain already has"), prompt.indexOf("## Lessons to enforce"));
+
+    expect(known).toContain(BELOW_ID);
+    expect(known).not.toContain(LESSON_ID);
+    expect(ruleRequest(prompt)).toContain(LESSON_ID);
+  });
+
+  it("counts as enforced only while the default branch's Run Recipe has its rule: a pull request closed unmerged asks again", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe("`npm test`"));
+    await seedLesson(ports, { recurrences: 3 });
+    const first = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, first.orderId).runId, `${RETRO}\n\n<diff-check-rule lesson="${LESSON_ID}">pattern no-console-log: /console\\.log\\(/ in src/**</diff-check-rule>`);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: brainChanges(context, first.orderId)[0]!.id, decision: "approve", from: "ui" });
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Diff check rule: ${LESSON_TITLE}`)!;
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain(`enforced: ${REPO}`);
+
+    // The owner closes the pull request without merging it: the default branch's Run Recipe never got the rule.
+    await ports.repoHost.closePullRequest(REPO, pr.number, "Not this way.");
+    const second = await mergedOrder(context, "Add a footer");
+    expect(ruleRequest(lastRunOf(context, second.orderId).request.prompt)).toContain(LESSON_ID);
+    await ports.agentRunner.finish(lastRunOf(context, second.orderId).runId, RETRO);
+
+    // Once a recipe with the rule is on the default branch, it is enforced there.
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)!);
+    const third = await mergedOrder(context, "Add a header");
+    expect(ruleRequest(lastRunOf(context, third.orderId).request.prompt)).toBeUndefined();
+  });
+
+  it("counts a lowered limit as enforced while the recipe's limit is at most the rule's", async () => {
+    const context = factory();
+    const { ports } = context;
+    await seedLesson(ports, { recurrences: 3, enforced: REPO, rules: `${REPO} = change lines: 400` });
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, `${recipe("`npm test`")}\n## Diff check\n\n- change lines: 600\n`);
+    const loosened = await mergedOrder(context);
+    expect(ruleRequest(lastRunOf(context, loosened.orderId).request.prompt)).toContain(LESSON_ID);
+    await ports.agentRunner.finish(lastRunOf(context, loosened.orderId).runId, RETRO);
+
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, `${recipe("`npm test`")}\n## Diff check\n\n- change lines: 300\n`);
+    const tighter = await mergedOrder(context, "Add a footer");
+    expect(ruleRequest(lastRunOf(context, tighter.orderId).request.prompt)).toBeUndefined();
   });
 
   it("isn't asked about again once the Target Repo's Run Recipe enforces it", async () => {

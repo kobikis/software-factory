@@ -33,6 +33,27 @@ export interface DiffCheckSettings {
   readonly fromRecipe: boolean;
   /** Why the section couldn't be read, so the defaults apply. */
   readonly problem?: string;
+  /** The same, line by line: each line it couldn't read (1 is the section's first line after its heading) and why. */
+  readonly problems?: readonly DiffCheckLineProblem[];
+}
+
+/** A line of the Diff check section that couldn't be read, and why, in words. */
+export interface DiffCheckLineProblem {
+  readonly line: number;
+  readonly why: string;
+}
+
+/** One `key: value` line of a Run Recipe's `## Diff check` section, as both its readers see it. */
+export interface DiffCheckLine {
+  /** The line's number in the section, from 1. */
+  readonly number: number;
+  /** Whether it is a bullet (`-`, `*` or `+`). */
+  readonly bullet: boolean;
+  /** Its key as written, without bold or backticks, spaces collapsed: "pattern no-console". */
+  readonly written: string;
+  /** The same, lower case: what a key is matched on. */
+  readonly key: string;
+  readonly value: string;
 }
 
 /** The longest regex a pattern may have: each one runs over every added line in its paths. */
@@ -47,11 +68,43 @@ const PATTERN_VALUE = /^\/(.+?)\/([a-z]*)(?:\s+in\s+(.+))?$/i;
 const ALLOWED_FLAGS = /^[imsu]*$/;
 
 /** Comma-separated globs, each maybe in backticks. */
-function globs(text: string): string[] {
+export function globs(text: string): string[] {
   return text
     .split(",")
     .map((glob) => glob.trim().replace(/^`+|`+$/g, "").trim())
     .filter((glob) => glob !== "");
+}
+
+/** A setting's key as a line writes it, without bold or backticks, spaces collapsed: "**Change  lines**" is "Change lines". */
+export function writtenKey(key: string): string {
+  return key.replace(/\*\*|`/g, "").trim().replace(/\s+/g, " ");
+}
+
+/** A setting's key as it is matched: written, in lower case. */
+export function settingKey(key: string): string {
+  return writtenKey(key).toLowerCase();
+}
+
+/** One line of the section read as `key: value`, or undefined for a line that isn't one. */
+export function diffCheckLine(line: string, number = 1): DiffCheckLine | undefined {
+  const setting = SETTING.exec(line);
+  if (!setting) return undefined;
+  const written = writtenKey(setting[2]!);
+  return { number, bullet: setting[1] !== undefined, written, key: written.toLowerCase(), value: setting[3]!.trim() };
+}
+
+/**
+ * The `- area <name>: <globs>` lines of a Run Recipe's Diff check section,
+ * which belong to the Lenses (lenses.ts): the area as written, in lower case,
+ * and its globs.
+ */
+export function diffCheckAreaLines(recipe: string | undefined): { readonly area: string; readonly globs: readonly string[] }[] {
+  const text = recipe === undefined ? undefined : section(recipe, "Diff check");
+  return (text?.split("\n") ?? []).flatMap((line) => {
+    const read = diffCheckLine(line);
+    const area = read === undefined ? null : /^area\s+(\S+)$/.exec(read.key);
+    return area ? [{ area: area[1]!, globs: globs(read!.value) }] : [];
+  });
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -63,18 +116,16 @@ export function diffCheckSettings(recipe: string | undefined): DiffCheckSettings
   const rules: Mutable<DiffCheckRules> = { ...DEFAULT_DIFF_CHECK_RULES };
   const patterns: DiffCheckPattern[] = [];
   const seen = new Set<string>();
-  const problems: string[] = [];
+  const problems: DiffCheckLineProblem[] = [];
   text.split("\n").forEach((line, index) => {
     if (/^\s*(```|~~~)/.test(line) || line.trim() === "") return;
-    const problem = (why: string) => problems.push(`line ${index + 1}: ${why}`);
-    const setting = SETTING.exec(line);
+    const problem = (why: string) => problems.push({ line: index + 1, why });
+    const setting = diffCheckLine(line, index + 1);
     if (!setting) {
       if (BULLET.test(line)) problem(`“${line.trim().replace(BULLET, "").trim()}” isn't a Diff check setting`);
       return;
     }
-    const written = setting[2]!.replace(/\*\*|`/g, "").trim().replace(/\s+/g, " ");
-    const key = written.toLowerCase();
-    const value = setting[3]!.trim();
+    const { written, key, value } = setting;
     if (key === "area" || key.startsWith("area ")) return;
     const patternKey = PATTERN_KEY.exec(written);
     if (patternKey) {
@@ -107,7 +158,7 @@ export function diffCheckSettings(recipe: string | undefined): DiffCheckSettings
     }
     if (!SETTINGS.has(key)) {
       // A line of prose with a colon is fine; a bullet must be a setting.
-      if (setting[1] !== undefined) problem(`${key} isn't a Diff check setting`);
+      if (setting.bullet) problem(`${key} isn't a Diff check setting`);
       return;
     }
     const name = SETTINGS.get(key)!;
@@ -120,7 +171,8 @@ export function diffCheckSettings(recipe: string | undefined): DiffCheckSettings
     return {
       rules: DEFAULT_DIFF_CHECK_RULES,
       fromRecipe: true,
-      problem: `The Run Recipe's Diff check section couldn't be read, so the default Diff check applies: ${problems.join("; ")}.`,
+      problem: `The Run Recipe's Diff check section couldn't be read, so the default Diff check applies: ${problems.map(({ line, why }) => `line ${line}: ${why}`).join("; ")}.`,
+      problems,
     };
   }
   return { rules: { ...rules, ...(patterns.length > 0 && { patterns }) }, fromRecipe: true };

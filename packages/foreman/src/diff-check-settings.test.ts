@@ -106,10 +106,12 @@ describe("a Run Recipe's Diff check settings", () => {
       (regex) => [`a backreference, ${regex}`, `- pattern back: ${regex}`, "line 1: pattern back uses a backreference, which isn't allowed"] as [string, string, string],
     ),
   ])("fall back to the defaults, and say why, for %s", (_, section, problem) => {
+    const [, line, why] = /^line (\d+): (.*)$/.exec(problem)!;
     expect(diffCheckSettings(recipe(section))).toEqual({
       rules: DEFAULT_DIFF_CHECK_RULES,
       fromRecipe: true,
       problem: `The Run Recipe's Diff check section couldn't be read, so the default Diff check applies: ${problem}.`,
+      problems: [{ line: Number(line), why }],
     });
   });
 

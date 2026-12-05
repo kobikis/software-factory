@@ -1,5 +1,5 @@
 import { INFRA_PATHS, pathMatchesAny } from "./roles.ts";
-import { section } from "./run-recipe.ts";
+import { diffCheckAreaLines } from "./diff-check-settings.ts";
 import { reviewerState, type OrderView, type ReviewerState, type RunView, type TicketView } from "./orders.ts";
 import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
 
@@ -155,7 +155,6 @@ export function routeLenses({ risk, areas, changedPaths, areaGlobs }: LensRoutin
 }
 
 /** "- area deps: vendor/manifest.txt, tools/*.lock", maybe with backticks or bold around the area and the globs. */
-const AREA_LINE = /^\s*[-*+]?\s*(?:\*\*)?area\s+`?([\w-]+)`?(?:\*\*)?\s*:(.*)$/i;
 
 /**
  * The area globs for routing Lenses: the defaults, with any area a Run
@@ -165,17 +164,10 @@ const AREA_LINE = /^\s*[-*+]?\s*(?:\*\*)?area\s+`?([\w-]+)`?(?:\*\*)?\s*:(.*)$/i
  * leaves its area at the defaults and says why.
  */
 export function lensAreaGlobs(recipe: string | undefined): { readonly areaGlobs: AreaGlobs; readonly problems: readonly string[] } {
-  const text = recipe === undefined ? undefined : section(recipe, "Diff check");
   const areaGlobs: Record<TicketArea, readonly string[]> = { ...DEFAULT_AREA_GLOBS };
   const problems: string[] = [];
-  for (const line of text?.split("\n") ?? []) {
-    const match = AREA_LINE.exec(line);
-    if (!match) continue;
-    const area = match[1]!.toLowerCase();
-    const globs = match[2]!
-      .split(",")
-      .map((glob) => glob.trim().replace(/^`+|`+$/g, "").trim())
-      .filter((glob) => glob !== "");
+  // The section's one line reader (diff-check-settings.ts), which leaves these lines to the Lenses.
+  for (const { area, globs } of diffCheckAreaLines(recipe)) {
     if (!isTicketArea(area)) {
       problems.push(`The Run Recipe's Diff check names an unknown area, ${area} (areas: ${TICKET_AREAS.join(", ")}); its defaults stay.`);
     } else if (globs.length === 0) {

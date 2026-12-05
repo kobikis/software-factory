@@ -34,6 +34,10 @@ describe("withDiffCheckRule: a lesson's rule in the Run Recipe's Diff check sect
     ["pattern no-todo: /FIXME/", "pattern no-todo is given twice"],
     ["pattern no-eval: /eval(/", "pattern no-eval's regex doesn't compile"],
     ["pattern no-eval: /eval/g", "pattern no-eval may only use the flags i, m, s and u"],
+    [
+      "pattern slow: /(a+)+$/",
+      "pattern slow repeats a group that itself repeats or has alternatives, which can take forever on some lines; rewrite it without the nesting",
+    ],
     ["pattern no-eval: /eval/\n- pattern no-exec: /exec/", "a rule is one line"],
     ["", "it names no rule"],
   ] as const) {

@@ -139,8 +139,8 @@ export interface BrainChanges {
   closeDossierOf(order: OrderView, outcome: string): Promise<void>;
   /** A proposal the Foreman made itself (a Diff check rule) waits in the Inbox as it is, with the change approving would make. */
   queueFromFactory(order: OrderView, run: RunView, proposal: ApprovableBrainProposal, diff: BrainChangeDiff): Promise<void>;
-  /** A Diff check rule enforcing the lesson went to the Target Repo: the lesson says it is enforced there. Throws if the Brain can't be written. */
-  markEnforced(lessonId: string, targetRepo: string): Promise<void>;
+  /** A Diff check rule enforcing the lesson went to the Target Repo: the lesson says it is enforced there, by `rule` (`pattern <name>` or a lowered limit). Throws if the Brain can't be written. */
+  markEnforced(lessonId: string, targetRepo: string, rule: string): Promise<void>;
 }
 
 export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
@@ -302,8 +302,8 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
 
     queueFromFactory: (order, run, proposal, diff) => queue(order, run, proposal, diff),
 
-    async markEnforced(id, targetRepo) {
-      await brain.commit(await countPagesFor(id, { enforcedIn: targetRepo }, `Mark a lesson enforced by the Diff check of ${targetRepo}: ${id}`));
+    async markEnforced(id, targetRepo, rule) {
+      await brain.commit(await countPagesFor(id, { enforcedIn: { targetRepo, rule } }, `Mark a lesson enforced by the Diff check of ${targetRepo}: ${id}`));
     },
 
     async closeDossierOf(order, outcome) {

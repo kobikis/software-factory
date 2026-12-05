@@ -30,8 +30,14 @@ export interface BrainLesson {
   readonly areas: readonly LessonArea[];
   /** How often the mistake it warns about came back after it was learned. */
   readonly recurrences: number;
-  /** The Target Repos whose Run Recipe enforces it with a Diff check rule, when any do. */
+  /** The Target Repos marked as enforcing it with a Diff check rule (its rule was proposed to them), when any are. */
   readonly enforcedIn?: readonly string[];
+  /**
+   * The rule each of those repos was given, by repo: `pattern <name>` or a
+   * lowered limit (`change lines: 400`), so the mark counts only while the
+   * repo's Run Recipe has it (lesson-rules.ts `shouldEnforce`).
+   */
+  readonly enforcedRules?: Readonly<Record<string, string>>;
   /** ISO-8601, when the owner approved it, if the page says. */
   readonly learnedAt?: string;
 }
@@ -78,16 +84,19 @@ const FRONT_MATTER = /^---\n([\s\S]*?)\n---\n/;
 
 /**
  * The front matter a lesson page starts with: its tags, how often the
- * mistake it warns about recurred (0 when it's new), and the Target Repos
- * whose Run Recipe enforces it, if any.
+ * mistake it warns about recurred (0 when it's new), the Target Repos whose
+ * Run Recipe it is marked enforced in, if any, and the rule each was given
+ * (`rules: <repo> = <rule>; …`).
  */
-export function lessonFrontMatter(tags: LessonTags, recurrences = 0, enforcedIn: readonly string[] = []): string {
+export function lessonFrontMatter(tags: LessonTags, recurrences = 0, enforcedIn: readonly string[] = [], rules: Readonly<Record<string, string>> = {}): string {
+  const ruleList = Object.entries(rules).map(([repo, rule]) => `${repo} = ${rule}`);
   return [
     "---",
     `audience: ${tags.audience.join(", ")}`,
     `areas: ${tags.areas.join(", ")}`,
     `recurrences: ${recurrences}`,
     ...(enforcedIn.length > 0 ? [`enforced: ${enforcedIn.join(", ")}`] : []),
+    ...(ruleList.length > 0 ? [`rules: ${ruleList.join("; ")}`] : []),
     "---",
     "",
   ].join("\n");
@@ -112,11 +121,19 @@ export function lessonPagePath(id: string): string {
  * The lesson page with its counts changed: one more recurrence, or one more
  * Target Repo that enforces it. Its tags, title and text stay as they are.
  */
-export function withLessonCounts(path: string, page: string, change: { readonly recurred?: true; readonly enforcedIn?: string }): string {
+export function withLessonCounts(
+  path: string,
+  page: string,
+  change: { readonly recurred?: true; readonly enforcedIn?: { readonly targetRepo: string; readonly rule: string } },
+): string {
   const lesson = readLessonPage(path, page);
   const enforcedIn = [...(lesson.enforcedIn ?? [])];
-  if (change.enforcedIn !== undefined && !enforcedIn.includes(change.enforcedIn)) enforcedIn.push(change.enforcedIn);
-  return `${lessonFrontMatter(lesson, lesson.recurrences + (change.recurred ? 1 : 0), enforcedIn)}${splitFrontMatter(page).body}`;
+  const rules = { ...lesson.enforcedRules };
+  if (change.enforcedIn !== undefined) {
+    if (!enforcedIn.includes(change.enforcedIn.targetRepo)) enforcedIn.push(change.enforcedIn.targetRepo);
+    rules[change.enforcedIn.targetRepo] = change.enforcedIn.rule;
+  }
+  return `${lessonFrontMatter(lesson, lesson.recurrences + (change.recurred ? 1 : 0), enforcedIn, rules)}${splitFrontMatter(page).body}`;
 }
 
 /** What the lessons index says after a lesson's tags: how often it recurred and where it is enforced, e.g. " · Recurred 2 times · Enforced in kobikis/app". */
@@ -180,6 +197,12 @@ export function readLessonPage(path: string, page: string): BrainLesson {
   const recurrences = Number(fields.recurrences);
   const learnedAt = /^- Learned: (\S+)/m.exec(body)?.[1];
   const enforcedIn = list(fields.enforced).filter((repo) => repo !== "");
+  const enforcedRules = Object.fromEntries(
+    (fields.rules ?? "")
+      .split(";")
+      .map((entry) => entry.split(" = ").map((part) => part.trim()))
+      .filter((parts): parts is [string, string] => parts.length === 2 && parts[0] !== "" && parts[1] !== ""),
+  );
   return {
     path,
     title,
@@ -188,6 +211,7 @@ export function readLessonPage(path: string, page: string): BrainLesson {
     areas,
     recurrences: Number.isInteger(recurrences) && recurrences > 0 ? recurrences : 0,
     ...(enforcedIn.length > 0 && { enforcedIn }),
+    ...(Object.keys(enforcedRules).length > 0 && { enforcedRules }),
     ...(learnedAt !== undefined && { learnedAt }),
   };
 }

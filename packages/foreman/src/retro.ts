@@ -9,7 +9,7 @@ import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
 import { isLessonId, lessonId, lessonPagePath, readBrainLessons, readLessonPage, type BrainLesson } from "./lessons.ts";
 import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
-import { ruleRequest, shouldEnforce, takeDiffCheckRules, withDiffCheckRule, type ProposedRule } from "./lesson-rules.ts";
+import { ruleName, ruleRequest, shouldEnforce, takeDiffCheckRules, withDiffCheckRule, type ProposedRule } from "./lesson-rules.ts";
 import { lineDiff } from "./line-diff.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
@@ -147,7 +147,8 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
     `- "areas": which areas of code it applies to, any of ${LESSON_AREAS.join(", ")}. A Run on a Ticket reads it only if the Ticket touches one of them. Leave it out for all.`,
     "The owner approves or rejects each one.",
     "",
-    ...knownLessons(options.lessons ?? []),
+    // A lesson due a rule is offered only for the rule, so its count stops rising.
+    ...knownLessons((options.lessons ?? []).filter((lesson) => !(options.enforce?.lessons ?? []).some((due) => due.path === lesson.path))),
     ...(options.enforce ? ruleRequest(options.enforce.lessons, order.targetRepo, options.enforce.settings, options.enforce.promoteAfter) : []),
     ...(options.asksForTestCommand === true ? testCommandRequest() : []),
     "End with the retro as your final message: the candidates in order of severity, in markdown. It is kept in the Order's Dossier.",
@@ -211,7 +212,8 @@ export function createRetro(deps: RetroDeps) {
       const recipe = await runRecipe(order.targetRepo);
       const lessons = await readBrainLessons(brain);
       const promoteAfter = deps.promoteAfter();
-      const enforce = { lessons: lessons.filter((lesson) => shouldEnforce(lesson, order.targetRepo, promoteAfter)), settings: diffCheckSettings(recipe), promoteAfter };
+      const settings = diffCheckSettings(recipe);
+      const enforce = { lessons: lessons.filter((lesson) => shouldEnforce(lesson, order.targetRepo, promoteAfter, settings)), settings, promoteAfter };
       const prompt = retroPrompt(order, { asksForTestCommand: lacksTestSection(recipe), lessons, enforce });
       const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt, readOnly: true });
       if (runId === undefined) {
@@ -272,8 +274,8 @@ export function createRetro(deps: RetroDeps) {
     const lesson = readLessonPage(path, page);
     const promoteAfter = deps.promoteAfter();
     if (lesson.recurrences < promoteAfter) return { ok: false, why: `it recurred ${plural(lesson.recurrences, "time")}, fewer than the ${promoteAfter} that make a rule` };
-    if (!shouldEnforce(lesson, order.targetRepo, promoteAfter)) return { ok: false, why: `the Run Recipe of ${order.targetRepo} already enforces it` };
     const recipe = await runRecipe(order.targetRepo);
+    if (!shouldEnforce(lesson, order.targetRepo, promoteAfter, diffCheckSettings(recipe))) return { ok: false, why: `the Run Recipe of ${order.targetRepo} already enforces it` };
     if (recipe === undefined) return { ok: false, why: `${order.targetRepo} has no Run Recipe to add it to` };
     const changed = withDiffCheckRule(recipe, rule.line);
     return changed.ok ? { ok: true, lesson, recipe, changed } : { ok: false, why: changed.error };
@@ -533,7 +535,7 @@ export function createRetro(deps: RetroDeps) {
       from: approval.from,
     });
     try {
-      await deps.brainChanges.markEnforced(proposal.enforces, order.targetRepo);
+      await deps.brainChanges.markEnforced(proposal.enforces, order.targetRepo, ruleName(changed.line));
     } catch (error) {
       await deps.post(deps.order(order.id), { author: "Factory", text: `Couldn't mark the lesson "${proposal.title}" enforced in the Brain: ${errorText(error)}` });
     }
