@@ -1207,7 +1207,7 @@ export const CANNED_RETRO_LESSONS: readonly BrainProposal[] = [
     title: "Point agents at the agent map",
     text: "Implementers searched for the test command; docs/agents/agent-map.md has it.",
   },
-  { kind: "lesson", title: "Ask where settings are saved while grilling", text: "An Implementer had to ask it as a Question." },
+  { kind: "lesson", title: "Ask where settings are saved while grilling", text: "An Implementer had to ask it as a Question.", audience: ["pm"] },
 ];
 
 /** What the canned Retro Run ends with. */

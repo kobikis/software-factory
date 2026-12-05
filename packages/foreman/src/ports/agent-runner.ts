@@ -1,4 +1,5 @@
 import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
+import type { LessonArea, LessonAudience } from "../lesson-tags.ts";
 
 /**
  * Starts Runs: one agent working one Ticket (or one Order phase) in its own
@@ -361,6 +362,10 @@ export type BrainProposal =
       readonly text: string;
       readonly scope?: LessonScope;
       readonly path?: string;
+      /** Who a Brain lesson is for; untagged means everyone. A repo lesson has none: every agent reads the repo's instructions. */
+      readonly audience?: readonly LessonAudience[];
+      /** Which areas of code a Brain lesson applies to; untagged means all. */
+      readonly areas?: readonly LessonArea[];
     };
 
 /** Where a lesson belongs: the factory's Brain, or the Order's Target Repo. */

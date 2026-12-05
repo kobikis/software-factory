@@ -1,6 +1,8 @@
 import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
 import type { ApprovableBrainProposal, BrainChangeDiff, BrainChangeItem, NewInboxItem } from "./inbox.ts";
 import { brainChangeDestination } from "./inbox-view.ts";
+import { lessonTags, lessonTagsText, parseLessonTags } from "./lesson-tags.ts";
+import { lessonFrontMatter } from "./lessons.ts";
 import { lineDiff } from "./line-diff.ts";
 import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type RunView, type Surface } from "./orders.ts";
 import type { BrainChange, BrainPage, BrainProposal, BrainStore } from "./ports/index.ts";
@@ -98,7 +100,9 @@ export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainP
       if (scope !== "factory" && scope !== "repo") return { ok: false, error: 'a lesson\'s scope must be "factory" or "repo"' };
       if (scope === "factory") {
         if (fields.path !== undefined) return { ok: false, error: "only a repo lesson names a file in the repo" };
-        return { ok: true, proposal: { kind: "lesson", title, text } };
+        const tags = parseLessonTags(fields);
+        if (!tags.ok) return tags;
+        return { ok: true, proposal: { kind: "lesson", title, text, ...tags.tags } };
       }
       if (fields.path !== undefined && !isRepoMarkdownPath(fields.path)) {
         return { ok: false, error: "a repo lesson's path must be a markdown file in the repo, like CODING_STANDARDS.md" };
@@ -225,8 +229,9 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
         let file = `${date}-${slug(proposal.title)}.md`;
         for (let n = 2; existing.has(`${BRAIN_PATHS.lessons}/${file}`); n++) file = `${date}-${slug(proposal.title)}-${n}.md`;
         const path = `${BRAIN_PATHS.lessons}/${file}`;
+        const tags = lessonTags(proposal);
         const page = [
-          `# ${proposal.title}`,
+          `${lessonFrontMatter(tags)}# ${proposal.title}`,
           "",
           `- Learned: ${approval.at} via ${ORIGIN_NAMES[approval.from]}`,
           ...(order ? [`- Order: ${orderLink(order, path)}`] : []),
@@ -234,7 +239,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
           proposal.text,
           "",
         ].join("\n");
-        const index = await withEntry(`${BRAIN_PATHS.lessons}/index.md`, `- [${date} ${proposal.title}](${file})`);
+        const index = await withEntry(`${BRAIN_PATHS.lessons}/index.md`, `- [${date} ${proposal.title}](${file}) · ${lessonTagsText(tags)}`);
         return { message: `Record a lesson: ${proposal.title}`, pages: [{ path, content: page }, index] };
       }
     }
@@ -281,6 +286,23 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
 /** A Brain page as the Brain starts, before anything is written to it. */
 function skeletonOf(path: string): string {
   return BRAIN_SKELETON.find((candidate) => candidate.path === path)?.content ?? "";
+}
+
+/**
+ * The item as the owner approves it: a Brain lesson with the audience and
+ * areas they set in its place (either left out keeps the proposal's). Any
+ * other proposal is unchanged. Refused if the edit names a tag the factory
+ * doesn't have.
+ */
+export function withLessonEdit(
+  item: BrainChangeItem,
+  edit: { readonly audience?: unknown; readonly areas?: unknown },
+): { ok: true; item: BrainChangeItem } | { ok: false; error: string } {
+  const { proposal } = item;
+  if (proposal.kind !== "lesson" || proposal.scope === "repo" || (edit.audience === undefined && edit.areas === undefined)) return { ok: true, item };
+  const tags = parseLessonTags({ audience: edit.audience ?? proposal.audience, areas: edit.areas ?? proposal.areas });
+  if (!tags.ok) return tags;
+  return { ok: true, item: { ...item, proposal: { ...proposal, ...tags.tags } } };
 }
 
 /** A relative path to a markdown file inside a repo, outside its .git folder. */

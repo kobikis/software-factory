@@ -95,20 +95,31 @@ describe("Retro", () => {
     expect(order().runs.at(-1)).toMatchObject({ id: retro.runId, role: "retro", status: "Running" });
   });
 
-  it("puts the lessons the Retro Run proposes in the Inbox for the owner", async () => {
+  it("asks the Retro Run to aim each Brain lesson: who it's for and which areas it applies to", async () => {
+    const context = factory();
+    const { orderId } = await mergedOrder(context);
+    const { prompt } = lastRunOf(context, orderId).request;
+
+    expect(prompt).toContain('"audience": ["implementer", "backend"], "areas": ["auth"]');
+    expect(prompt).toContain("pm, implementer, reviewer, verifier, backend, frontend, data, devops, security, privacy, doubt, everyone");
+    expect(prompt).toContain("auth, data, api, infra, deps, ui, all");
+  });
+
+  it("puts the lessons the Retro Run proposes in the Inbox for the owner, a Brain lesson with its tags", async () => {
     const context = factory();
     const { ports } = context;
     const { orderId } = await mergedOrder(context);
     const retro = lastRunOf(context, orderId);
 
     await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Point agents at the theme tokens", text: "Add a navigation pointer.", scope: "repo" });
-    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Reviewers miss flaky tests", text: "Run the suite twice." });
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Reviewers miss flaky tests", text: "Run the suite twice.", audience: ["reviewer"], areas: ["ui"] });
 
     expect(brainChanges(context, orderId).map((item) => item.title)).toEqual([
       `Approve a lesson for ${REPO}: Point agents at the theme tokens`,
       "Approve a lesson: Reviewers miss flaky tests",
     ]);
     expect(brainChanges(context, orderId)[0]!.proposedBy).toEqual({ runId: retro.runId, role: "retro" });
+    expect(brainChanges(context, orderId)[1]!.proposal).toMatchObject({ audience: ["reviewer"], areas: ["ui"] });
   });
 
   it("approves a factory lesson into the Brain, and a repo lesson as a PR against the repo's agent instructions", async () => {

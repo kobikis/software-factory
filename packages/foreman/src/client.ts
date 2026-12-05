@@ -27,6 +27,16 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORIGIN_NAMES } from "./orders.ts";
+export {
+  ALL_AREAS,
+  EVERYONE,
+  LESSON_AREAS,
+  LESSON_AUDIENCE_LABELS,
+  LESSON_AUDIENCES,
+  lessonTagRows,
+  lessonTags,
+  lessonTagsText,
+} from "./lesson-tags.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
 export {
   ASSISTANT_MODEL_IDS,
