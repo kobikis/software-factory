@@ -1,7 +1,6 @@
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessSource, type AccessTool } from "../protocol.ts";
 import { NotConnectedError, type Connectors } from "./connectors.ts";
+import { jsonlStore } from "./jsonl-store.ts";
 import type { Lookups } from "./runtime.ts";
 
 /** How long the access log keeps an entry. */
@@ -59,12 +58,13 @@ export class InMemoryAccessLog implements AccessLog {
  * The access log as append-only JSON lines in one file, readable by the
  * owner's user only. Entries past retention are deleted on every read and,
  * at most hourly, on a write; that and Clear are the only rewrites. Writes
- * happen one at a time, so a rewrite never loses an entry being appended.
+ * happen one at a time, so a rewrite never loses an entry being appended
+ * (jsonl-store.ts, which the memory shares).
  */
 export class FileAccessLog implements AccessLog {
   readonly #file: string;
   readonly #now: () => Date;
-  #queue: Promise<unknown> = Promise.resolve();
+  readonly #store = jsonlStore();
   #prunedAt = Number.NEGATIVE_INFINITY;
 
   constructor(file: string, options: { now?: () => Date } = {}) {
@@ -73,21 +73,20 @@ export class FileAccessLog implements AccessLog {
   }
 
   record(entry: AccessEntry): Promise<void> {
-    return this.#serially(async () => {
+    return this.#store.serially(async () => {
       if (this.#now().getTime() - this.#prunedAt >= PRUNE_EVERY_MS) await this.#prune();
-      await mkdir(dirname(this.#file), { recursive: true, mode: 0o700 });
-      await appendFile(this.#file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+      await this.#store.append(this.#file, entry);
     });
   }
 
   entries(): Promise<readonly AccessEntry[]> {
-    return this.#serially(async () => newestFirst(await this.#prune()));
+    return this.#store.serially(async () => newestFirst(await this.#prune()));
   }
 
   clear(): Promise<number> {
-    return this.#serially(async () => {
+    return this.#store.serially(async () => {
       const removed = (await this.#read()).length;
-      await this.#write([]);
+      await this.#store.rewrite(this.#file, []);
       return removed;
     });
   }
@@ -96,38 +95,13 @@ export class FileAccessLog implements AccessLog {
   async #prune(): Promise<AccessEntry[]> {
     const all = await this.#read();
     const left = kept(all, this.#now());
-    if (left.length < all.length) await this.#write(left);
+    if (left.length < all.length) await this.#store.rewrite(this.#file, left);
     this.#prunedAt = this.#now().getTime();
     return left;
   }
 
-  async #read(): Promise<AccessEntry[]> {
-    let text: string;
-    try {
-      text = await readFile(this.#file, "utf8");
-    } catch {
-      return [];
-    }
-    return text.split("\n").flatMap((line) => {
-      if (line.trim() === "") return [];
-      try {
-        const entry = parseAccessEntry(JSON.parse(line));
-        return entry === undefined ? [] : [entry];
-      } catch {
-        return [];
-      }
-    });
-  }
-
-  async #write(entries: readonly AccessEntry[]): Promise<void> {
-    await mkdir(dirname(this.#file), { recursive: true, mode: 0o700 });
-    await writeFile(this.#file, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""), { mode: 0o600 });
-  }
-
-  #serially<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.#queue.then(work, work);
-    this.#queue = next.catch(() => {});
-    return next;
+  #read(): Promise<AccessEntry[]> {
+    return this.#store.read(this.#file, parseAccessEntry);
   }
 }
 

@@ -1,6 +1,7 @@
-import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { MemoryEntry, TaskCost } from "../protocol.ts";
+import { jsonlStore } from "./jsonl-store.ts";
 
 /** One Task as the Assistant remembers it. */
 export interface RememberedTask {
@@ -167,12 +168,13 @@ const PAUSED = "paused";
  * Memory as JSON lines in the Assistant's data folder: `tasks.jsonl` and
  * `heartbeats.jsonl`, readable by the owner's user only, and a `paused` file
  * while the owner has paused new memories. Changes happen one at a time, so a
- * Task remembered while the owner forgets something is never lost.
+ * Task remembered while the owner forgets something is never lost
+ * (jsonl-store.ts, which the access log shares).
  */
 export class FileAssistantMemory implements AssistantMemory {
   readonly #dir: string;
   readonly #transcripts: string | undefined;
-  #queue: Promise<unknown> = Promise.resolve();
+  readonly #store = jsonlStore();
   /** `transcripts`: a folder of Claude Code session transcripts that Forget everything deletes too (runtime.ts, `claudeTranscripts`). */
   constructor(dataDir: string, { transcripts }: { readonly transcripts?: string } = {}) {
     this.#dir = dataDir;
@@ -228,32 +230,16 @@ export class FileAssistantMemory implements AssistantMemory {
       await writeFile(join(this.#dir, PAUSED), "", { mode: 0o600 });
     });
   }
-  /** Runs file work one piece at a time, in the order asked. */
   #serially<T>(run: () => Promise<T>): Promise<T> {
-    const next = this.#queue.then(run, run);
-    this.#queue = next.catch(() => {});
-    return next;
+    return this.#store.serially(run);
   }
-  /** Replaces a file with these entries, whole: written beside it, then renamed over it. */
-  async #rewrite(file: string, entries: readonly unknown[]): Promise<void> {
-    const path = join(this.#dir, file);
-    await writeFile(`${path}.new`, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""), { mode: 0o600 });
-    await rename(`${path}.new`, path);
+  #rewrite(file: string, entries: readonly unknown[]): Promise<void> {
+    return this.#store.rewrite(join(this.#dir, file), entries);
   }
-  async #append(file: string, entry: unknown): Promise<void> {
-    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
-    await appendFile(join(this.#dir, file), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  #append(file: string, entry: unknown): Promise<void> {
+    return this.#store.append(join(this.#dir, file), entry);
   }
-  async #read<T>(file: string): Promise<readonly T[]> {
-    let text: string;
-    try {
-      text = await readFile(join(this.#dir, file), "utf8");
-    } catch {
-      return [];
-    }
-    return text
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line) as T);
+  #read<T>(file: string): Promise<readonly T[]> {
+    return this.#store.read<T>(join(this.#dir, file));
   }
 }
