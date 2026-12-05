@@ -51,3 +51,14 @@ test("the owner's session is an HttpOnly, SameSite=Strict cookie", async ({ cont
   expect(cookie).toMatchObject({ name: "sf_owner", httpOnly: true, sameSite: "Strict" });
   expect(cookie!.value).not.toBe(process.env.SF_E2E_OWNER_TOKEN);
 });
+
+test("the tab icon is the factory's, on the login page too", async ({ baseURL }) => {
+  const api = await anonymous(baseURL);
+  const login = await (await api.get("/login")).text();
+  const href = /<link rel="icon" href="([^"]+)"[^>]*type="image\/svg\+xml"/.exec(login)?.[1];
+  expect(href).toMatch(/^\/icon\.svg/);
+  const icon = await api.get(href!);
+  expect(icon.status()).toBe(200);
+  expect(icon.headers()["content-type"]).toContain("image/svg+xml");
+  await api.dispose();
+});
