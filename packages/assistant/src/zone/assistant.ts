@@ -38,12 +38,13 @@ export interface AssistantOptions {
  * A Task's lookups that call `readExternal` whenever the Task reads untrusted
  * content: the owner's mail, calendar or Drive, or a web page (and, through
  * `readExternal`, anything a runtime reads otherwise, such as web search).
- * Its own memory isn't external. Each call still goes through `lookups`, so
- * the access log watches it as before.
+ * Its own memory is external only where what it recalls was: a recalled Task
+ * marked "from external content" carries the mark to this one. Each call
+ * still goes through `lookups`, so the access log watches it as before.
  */
 function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
   const { mail, calendar, drive } = lookups.connectors;
-  const { web } = lookups;
+  const { web, recall } = lookups;
   const reading =
     <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> => {
@@ -58,6 +59,11 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
       drive: { search: reading((query) => drive.search(query)), read: reading((fileId) => drive.read(fileId)) },
     },
     web: web === undefined ? undefined : reading((url: string) => web(url)),
+    async recall(query, limit) {
+      const tasks = await recall(query, limit);
+      if (tasks.some((task) => task.external === true)) readExternal();
+      return tasks;
+    },
     readExternal,
   };
 }
