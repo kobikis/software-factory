@@ -6,6 +6,15 @@ It runs on your own Mac. You watch and steer it from a web page, from Slack, or 
 
 > **New here?** Read "How it works", then try "Quick start, part 1". It uses pretend agents, so it costs nothing and touches nothing.
 
+### Built on Matt Pocock's work
+
+The factory is a thin layer over two open-source projects by [Matt Pocock](https://github.com/mattpocock):
+
+- **[mattpocock/skills](https://github.com/mattpocock/skills)**: the agent skills that define how the work is done. Every agent Run starts on one of them: grilling you (`grill-with-docs`), writing the spec (`to-spec`), splitting it into tickets (`to-tickets`), building test-first (`tdd`) and reviewing (`code-review`).
+- **[mattpocock/sandcastle](https://github.com/mattpocock/sandcastle)**: runs each agent in its own Docker sandbox and git worktree, so agents can't touch your machine or each other's work.
+
+The factory adds the coordination around them: the Foreman, the Inbox and its approvals, the Surfaces (web page, Slack, Telegram), costs and limits, and the Assistant. Why it is built this way is in [ADR-0001](docs/adr/0001-build-on-matt-pocock-skills-and-sandcastle.md).
+
 ---
 
 ## How it works
