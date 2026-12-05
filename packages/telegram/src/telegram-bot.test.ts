@@ -1,0 +1,294 @@
+import { createForeman, type Foreman, type ForemanEvent, type InboxItem } from "@software-factory/foreman";
+import { createFakePorts } from "@software-factory/foreman/fakes";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FAKE_TELEGRAM_TOKENS, FakeTelegram } from "./fakes.ts";
+import { startTelegramBot, type TelegramBotHandle } from "./telegram-bot.ts";
+
+const OWNER = { id: 4242, username: "kobi_owner", first_name: "Kobi" };
+const STRANGER = { id: 9999, username: "curious_cat", first_name: "Cat" };
+const GROUP = { id: -1001234, type: "supergroup", title: "Family" };
+const REPLY = { kind: "send" as const, target: "dana@example.com", summary: "Reply to Dana", body: "Hi Dana, Friday at 10 works." };
+const SUGGESTION = { request: "Fix the CSV export crash", targetRepo: "kobikis/example-app", reason: "A customer wrote about it." };
+
+const bots: TelegramBotHandle[] = [];
+afterEach(async () => {
+  for (const bot of bots.splice(0)) await bot.stop();
+});
+
+const HOUR = 3_600_000;
+
+async function factory({ paired = true, heartbeat = false }: { paired?: boolean; heartbeat?: boolean } = {}) {
+  // Thursday 3 December 2026, 07:00 in Jerusalem: the digest is due in an hour.
+  const ports = createFakePorts({ now: new Date("2026-12-03T05:00:00Z") });
+  const foreman: Foreman = createForeman(ports, {
+    reconcileEveryMs: 0,
+    ...(heartbeat && { assistantHeartbeat: { everyMinutes: 30, digestAt: "08:00", timeZone: "Asia/Jerusalem" } }),
+  });
+  await foreman.ready();
+  const events: ForemanEvent[] = [];
+  foreman.subscribe((event) => events.push(event));
+  const telegram = new FakeTelegram();
+  let owner: string | undefined = paired ? String(OWNER.id) : undefined;
+  const pairings: string[] = [];
+  const bot = startTelegramBot({
+    foreman,
+    api: telegram,
+    token: FAKE_TELEGRAM_TOKENS.bot,
+    owner: () => owner,
+    pair: async (code, userId) => {
+      pairings.push(code);
+      if (code !== "K7QXM2PD") return false;
+      owner = userId;
+      return true;
+    },
+  });
+  bots.push(bot);
+  const toOwner = () => telegram.messages(OWNER.id).map((message) => message.text);
+  const items = <K extends InboxItem["kind"]>(kind: K) =>
+    foreman.inbox().filter((item): item is Extract<InboxItem, { kind: K }> => item.kind === kind);
+  return { ports, foreman, events, telegram, bot, toOwner, items, pairings, owner: () => owner };
+}
+
+describe("the owner talks to the Assistant from Telegram", () => {
+  it("makes the owner's private message an Assistant Task, and sends the answer back to the chat", async () => {
+    const { ports, foreman, telegram, toOwner } = await factory();
+
+    telegram.message(OWNER, "Anything urgent in my mail?");
+
+    await vi.waitFor(() => expect(ports.assistant.tasks).toEqual([{ taskId: expect.any(String), text: "Anything urgent in my mail?" }]));
+    expect(foreman.assistantTasks()[0]).toMatchObject({ from: "telegram", text: "Anything urgent in my mail?" });
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it."]));
+
+    await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "Nothing urgent. Dana asked about Friday.");
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Assistant: Nothing urgent. Dana asked about Friday."]));
+  });
+
+  it("says why a Task failed, and answers only Tasks asked on Telegram", async () => {
+    const { ports, foreman, telegram, toOwner } = await factory();
+    telegram.message(OWNER, "Summarise my week");
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
+    await foreman.execute({ type: "StartAssistantTask", text: "Asked in the UI", from: "ui" });
+
+    await ports.assistant.fail(ports.assistant.tasks[0]!.taskId, "The Assistant has no credentials.");
+    await ports.assistant.answer(ports.assistant.tasks[1]!.taskId, "An answer for the UI");
+
+    await vi.waitFor(() =>
+      expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "The Assistant couldn't do that: The Assistant has no credentials."]),
+    );
+    expect(toOwner().join("\n")).not.toContain("An answer for the UI");
+  });
+
+  it("reads text only, and answers commands with what the bot does", async () => {
+    const { ports, telegram, toOwner } = await factory();
+
+    telegram.message(OWNER, undefined);
+    telegram.message(OWNER, "/start");
+
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(2));
+    expect(toOwner()[0]).toBe("I read text messages only. Send your request as text.");
+    expect(toOwner()[1]).toContain("Send me a message and the Assistant works on it");
+    expect(ports.assistant.tasks).toEqual([]);
+  });
+});
+
+describe("the digest, urgent news and approvals come to the owner's chat", () => {
+  it("sends the morning digest and urgent heartbeat news, and nothing before the bot is paired", async () => {
+    const DIGEST = "Good morning. Your digest for Thursday 3 December:\n• Unread mail (1): dana@example.com: Friday's demo";
+    const URGENT = "Urgent mail from ops@example.com: URGENT: the demo server is down";
+    const paired = await factory({ heartbeat: true });
+    const unpaired = await factory({ heartbeat: true, paired: false });
+    for (const { telegram, toOwner } of [paired, unpaired]) {
+      telegram.message(OWNER, "/help");
+      await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
+    }
+
+    for (const { ports } of [paired, unpaired]) {
+      await ports.clock.advance(HOUR);
+      await ports.assistant.reportHeartbeat({ digest: DIGEST });
+      await ports.clock.advance(HOUR / 2);
+      await ports.assistant.reportHeartbeat({ urgent: [URGENT] });
+    }
+
+    await vi.waitFor(() => expect(paired.toOwner().slice(1)).toEqual([`Assistant digest\n${DIGEST}`, `Urgent, from the Assistant: ${URGENT}`]));
+    expect(unpaired.toOwner()).toEqual([expect.stringContaining("isn't paired")]);
+  });
+
+  it("puts each proposal in the chat with buttons, and the owner's press decides it on every Surface", async () => {
+    const { ports, foreman, telegram, items } = await factory();
+    telegram.message(OWNER, "Reply to Dana");
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
+    await ports.assistant.proposeAction(ports.assistant.tasks[0]!.taskId, "a1", REPLY);
+    const item = items("AssistantAction")[0]!;
+
+    const proposal = await vi.waitFor(() => {
+      const found = telegram.messages(OWNER.id).find((message) => message.buttons !== undefined);
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(proposal.text).toBe(
+      "Approve the Assistant's action: Reply to Dana\nThe Assistant would send this (dana@example.com). Nothing happens unless you approve.\n\nHi Dana, Friday at 10 works.",
+    );
+    expect(proposal.buttons).toEqual([
+      [
+        { text: "Approve", callback_data: `approve:${item.id}` },
+        { text: "Reject", callback_data: `reject:${item.id}` },
+      ],
+    ]);
+
+    const press = telegram.press(OWNER, proposal.messageId, `approve:${item.id}`);
+
+    await vi.waitFor(() => expect(foreman.inbox()).toEqual([]));
+    expect(foreman.resolvedInbox()[0]).toMatchObject({ id: item.id, resolution: { outcome: "Approved", from: "telegram" } });
+    await vi.waitFor(() => expect(telegram.callbackAnswers()).toEqual([{ callbackQueryId: press, text: "Approved" }]));
+    await vi.waitFor(() =>
+      expect(telegram.messages(OWNER.id).find((message) => message.messageId === proposal.messageId)).toEqual({
+        chatId: OWNER.id,
+        messageId: proposal.messageId,
+        text: "Approve the Assistant's action: Reply to Dana\nApproved. Resolved in Telegram.",
+      }),
+    );
+
+    await ports.assistant.settleAction("a1", { performed: true, detail: "Sent to dana@example.com." });
+    await vi.waitFor(() => expect(telegram.messages(OWNER.id).at(-1)?.text).toBe("Assistant: Done: Reply to Dana. Sent to dana@example.com."));
+  });
+
+  it("offers Start Order and Dismiss on an Order suggestion, and a decision in the UI takes the buttons away", async () => {
+    const { ports, foreman, telegram, items, toOwner } = await factory();
+    // The owner wrote to the bot when pairing: a bot can't start a chat.
+    telegram.message(OWNER, "/help");
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
+    const started = await foreman.execute({ type: "StartAssistantTask", text: "Anything to fix?", from: "ui" });
+    if (!started.ok) throw new Error(started.error);
+    await ports.assistant.suggestOrder(started.taskId, "s1", SUGGESTION);
+    const item = items("OrderSuggestion")[0]!;
+
+    const proposal = await vi.waitFor(() => {
+      const found = telegram.messages(OWNER.id).find((message) => message.buttons !== undefined);
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(proposal.text).toContain("Request: Fix the CSV export crash\nTarget Repo: kobikis/example-app\nWhy: A customer wrote about it.");
+    expect(proposal.buttons?.[0]?.map((button) => button.text)).toEqual(["Start Order", "Dismiss"]);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "reject", from: "ui" });
+
+    await vi.waitFor(() =>
+      expect(telegram.messages(OWNER.id).find((message) => message.messageId === proposal.messageId)).toEqual({
+        chatId: OWNER.id,
+        messageId: proposal.messageId,
+        text: `${item.title}\nDismissed. Resolved in the UI.`,
+      }),
+    );
+  });
+});
+
+describe("only the owner is let in", () => {
+  it("refuses anyone else in a private chat, starts nothing, and tells the owner once a day", async () => {
+    const { ports, telegram, items } = await factory();
+
+    telegram.message(STRANGER, "What's in the owner's inbox?");
+    telegram.message(STRANGER, "Please?");
+
+    await vi.waitFor(() => expect(telegram.messages(STRANGER.id).map((message) => message.text)).toEqual(["This bot answers its owner only.", "This bot answers its owner only."]));
+    expect(ports.assistant.tasks).toEqual([]);
+    expect(items("UnknownSender")).toEqual([
+      expect.objectContaining({ channel: "telegram", senderId: "9999", senderLabel: "Telegram user 9999 (@curious_cat)" }),
+    ]);
+    expect(JSON.stringify(items("UnknownSender"))).not.toContain("inbox?");
+  });
+
+  it("refuses group chats outright, even the owner in one, and tells the owner about the group", async () => {
+    const { ports, telegram, items } = await factory();
+
+    telegram.message(OWNER, "Anything urgent?", GROUP);
+    telegram.message(STRANGER, "/pair K7QXM2PD", GROUP);
+
+    await vi.waitFor(() =>
+      expect(telegram.messages(GROUP.id).map((message) => message.text)).toEqual([
+        "This bot works only in a private chat with its owner.",
+        "This bot works only in a private chat with its owner.",
+      ]),
+    );
+    expect(ports.assistant.tasks).toEqual([]);
+    expect(items("UnknownSender")).toEqual([expect.objectContaining({ channel: "telegram", senderId: "-1001234", senderLabel: "Telegram group -1001234" })]);
+  });
+
+  it("refuses a button pressed by anyone but the owner, and a button for anything but the Assistant's proposals", async () => {
+    const { ports, foreman, telegram, items, toOwner } = await factory();
+    telegram.message(OWNER, "/help");
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
+    const started = await foreman.execute({ type: "StartAssistantTask", text: "Reply to Dana", from: "ui" });
+    if (!started.ok) throw new Error(started.error);
+    await ports.assistant.proposeAction(started.taskId, "a1", REPLY);
+    await foreman.reportUnknownSender({ channel: "slack", senderId: "UOTHER", senderLabel: "Slack user UOTHER" });
+    const action = items("AssistantAction")[0]!;
+    const notAssistant = items("UnknownSender")[0]!;
+    const proposal = await vi.waitFor(() => {
+      const found = telegram.messages(OWNER.id).find((message) => message.buttons !== undefined);
+      expect(found).toBeDefined();
+      return found!;
+    });
+
+    const strangers = telegram.press(STRANGER, proposal.messageId, `approve:${action.id}`);
+    const forged = telegram.press(OWNER, proposal.messageId, `approve:${notAssistant.id}`);
+    const junk = telegram.press(OWNER, proposal.messageId, "approve:../../etc");
+
+    await vi.waitFor(() => expect(telegram.callbackAnswers()).toHaveLength(3));
+    expect(telegram.callbackAnswers()).toEqual([
+      { callbackQueryId: strangers, text: "Only this factory's owner can decide that." },
+      { callbackQueryId: forged, text: "Telegram reaches the Assistant only. Decide the factory's Orders and Gates in the UI or Slack." },
+      { callbackQueryId: junk, text: "That button isn't one of the factory's." },
+    ]);
+    expect(foreman.inbox().map((item) => item.id)).toEqual(expect.arrayContaining([action.id, notAssistant.id]));
+    expect(items("UnknownSender").map((item) => item.channel)).toEqual(["slack", "telegram"]);
+  });
+});
+
+describe("pairing", () => {
+  it("before pairing, takes requests from no one and reports no one, and pairs whoever sends the right code", async () => {
+    const { ports, telegram, toOwner, items, owner, pairings } = await factory({ paired: false });
+
+    telegram.message(OWNER, "Anything urgent?");
+    telegram.message(OWNER, "/pair WRONG-CODE");
+    telegram.message(OWNER, "/pair@acme_factory_bot k7qx-m2pd");
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(3));
+    telegram.message(OWNER, "Anything urgent?");
+
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
+    expect(toOwner().slice(0, 3)).toEqual([
+      expect.stringContaining("This bot isn't paired with its owner yet."),
+      expect.stringContaining("That pairing code didn't work."),
+      "Paired: you're this factory's owner on Telegram. Send me a message to ask the Assistant.",
+    ]);
+    expect(pairings).toEqual(["WRONGCODE", "K7QXM2PD"]);
+    expect(owner()).toBe("4242");
+    expect(items("UnknownSender")).toEqual([]);
+  });
+
+  it("once paired, a stranger's wrong code is refused like a wrong code, and reported", async () => {
+    const { telegram, items, owner } = await factory();
+
+    telegram.message(STRANGER, "/pair AAAA-BBBB");
+
+    await vi.waitFor(() => expect(telegram.messages(STRANGER.id).map((message) => message.text)).toEqual([expect.stringContaining("That pairing code didn't work.")]));
+    expect(owner()).toBe("4242");
+    expect(items("UnknownSender")).toEqual([expect.objectContaining({ senderId: "9999" })]);
+  });
+});
+
+describe("stopping the bot", () => {
+  it("stops long polling and stops writing to the chat", async () => {
+    const { ports, foreman, telegram, bot } = await factory();
+    await vi.waitFor(() => expect(telegram.polling()).toBe(1));
+
+    await bot.stop();
+    telegram.message(OWNER, "Are you there?");
+    await foreman.execute({ type: "StartAssistantTask", text: "From the UI", from: "ui" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(telegram.polling()).toBe(0);
+    expect(ports.assistant.tasks.map((task) => task.text)).toEqual(["From the UI"]);
+    expect(telegram.messages()).toEqual([]);
+    expect(telegram.pendingUpdates()).toBe(1);
+  });
+});

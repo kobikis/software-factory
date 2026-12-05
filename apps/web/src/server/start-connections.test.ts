@@ -1,15 +1,17 @@
-import { ProcessAssistant } from "@software-factory/assistant";
+import { assistantProcessEnv, ProcessAssistant } from "@software-factory/assistant";
 import { createForeman, type ConnectionView, type Foreman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FAKE_TELEGRAM_TOKENS, FakeTelegram } from "@software-factory/telegram/fakes";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAssistantModelConnection } from "./assistant-model";
 import type { Env } from "./connection-changes";
 import { FakeGoogle } from "./fake-google";
 import { assistantLaunchEnv, createGoogleAssistantConnection } from "./google-assistant";
 import { startFactory } from "./start-connections";
+import { createTelegramConnector, type TelegramConnector } from "./telegram-connector";
 
 const READ_SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
@@ -34,8 +36,10 @@ const SAVED = {
 } as const;
 
 const assistants: ProcessAssistant[] = [];
-afterEach(() => {
+const telegrams: TelegramConnector[] = [];
+afterEach(async () => {
   for (const assistant of assistants.splice(0)) assistant.stop();
+  for (const telegram of telegrams.splice(0)) await telegram.shutdown();
 });
 
 /**
@@ -78,6 +82,11 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
       return built;
     },
     attachSlack: async () => ({}),
+    attachTelegram: async (built, launch) => {
+      const telegram = createTelegramConnector({ foreman: built, secrets, api: new FakeTelegram({ maxHoldMs: 100 }), fromEnv: () => false, now, log: () => {} });
+      telegrams.push(telegram);
+      return launch.TELEGRAM_BOT_TOKEN ? telegram.attach(launch.TELEGRAM_BOT_TOKEN) : {};
+    },
     connectors: (built) => ({
       google: createGoogleAssistantConnection({
         ...context(built),
@@ -97,7 +106,7 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
   });
   const card = <N extends ConnectionView["name"]>(name: N) =>
     foreman.connections().find((view) => view.name === name) as Extract<ConnectionView, { name: N }>;
-  return { foreman, assistant, card, events };
+  return { foreman, assistant, card, events, connectionEnv: () => connectionEnv, dataDir };
 }
 
 describe("a factory starting with values saved from the Connections page", () => {
@@ -124,10 +133,25 @@ describe("a factory starting with values saved from the Connections page", () =>
 
     expect(events.flatMap((event) => (event.type === "ConnectionChanged" ? [`${event.connection.name}: ${event.reason}`] : []))).toEqual([
       "slack: start",
+      "telegram: start",
       "google-assistant: start",
       "assistant-model: start",
     ]);
     expect(JSON.stringify(events)).not.toContain("PLANTED");
+  });
+
+  it("starts the Telegram bot on its saved token with its paired owner, and keeps the token from the Assistant's process and every event", async () => {
+    const { card, events, connectionEnv, dataDir } = await startWith({ "telegram-bot": FAKE_TELEGRAM_TOKENS.bot, "telegram-owner-user-id": "4242" });
+
+    expect(card("telegram")).toEqual(expect.objectContaining({ state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } }));
+    expect(Object.values(assistantProcessEnv(connectionEnv(), dataDir))).not.toContain(FAKE_TELEGRAM_TOKENS.bot);
+    expect(JSON.stringify(events)).not.toContain(FAKE_TELEGRAM_TOKENS.bot);
+  });
+
+  it("says Telegram needs attention when Telegram refuses its saved token", async () => {
+    const { card } = await startWith({ "telegram-bot": FAKE_TELEGRAM_TOKENS.revoked });
+
+    expect(card("telegram")).toMatchObject({ state: "needs-attention", problem: expect.stringMatching(/^Telegram refused the bot token/) });
   });
 
   it("with nothing saved, starts the Assistant canned and without Google, and no card claims otherwise", async () => {

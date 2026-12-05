@@ -8,15 +8,16 @@ import {
 } from "./assistant-models.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
 import { isSlackUserId } from "./slack-app.ts";
+import { isTelegramUserId, isTelegramUsername, TELEGRAM_TOKEN_PATTERN } from "./telegram-bot.ts";
 import type { ForemanContext } from "./context.ts";
 
 /**
  * The services the owner connects the factory to, in the order the
- * Connections page shows them: Slack (a Surface), Google for the Assistant
- * (its read-only Gmail, Calendar and Drive), and the Assistant's model (canned
- * or Claude, with its own credentials).
+ * Connections page shows them: Slack (a Surface), Telegram (an Assistant-only
+ * Surface), Google for the Assistant (its read-only Gmail, Calendar and
+ * Drive), and the Assistant's model (canned or Claude, with its own credentials).
  */
-export const CONNECTION_NAMES = ["slack", "google-assistant", "assistant-model"] as const;
+export const CONNECTION_NAMES = ["slack", "telegram", "google-assistant", "assistant-model"] as const;
 
 export type ConnectionName = (typeof CONNECTION_NAMES)[number];
 
@@ -58,6 +59,16 @@ export interface SlackConnectionDetails {
   readonly ownerProblem?: string;
 }
 
+/** Telegram's non-secret details: the bot, and who it's paired with. */
+export interface TelegramConnectionDetails {
+  /** The bot's username, without the `@`. */
+  readonly bot?: string;
+  /** The paired owner's Telegram user id: the only person the bot takes requests from. None until paired. */
+  readonly owner?: string;
+  /** True on the fake Telegram the end-to-end tests run against. */
+  readonly fake?: boolean;
+}
+
 /** Google for the Assistant's non-secret details: whose mail it reads, and with which permissions. */
 export interface GoogleAssistantConnectionDetails {
   /** The Google account's address. */
@@ -93,6 +104,7 @@ export interface AssistantModelConnectionDetails {
 
 export interface ConnectionDetailsByName {
   readonly slack: SlackConnectionDetails;
+  readonly telegram: TelegramConnectionDetails;
   readonly "google-assistant": GoogleAssistantConnectionDetails;
   readonly "assistant-model": AssistantModelConnectionDetails;
 }
@@ -147,12 +159,13 @@ export type ConnectionChangeReason = (typeof CONNECTION_CHANGE_REASONS)[number];
 const MAX_TEXT = 300;
 
 /**
- * Shapes of the secrets connections use (Slack bot and app tokens, Anthropic
- * keys and tokens, Google refresh and access tokens, Google client secrets).
+ * Shapes of the secrets connections use (Slack bot and app tokens, Telegram
+ * bot tokens, Anthropic keys and tokens, Google refresh and access tokens,
+ * Google client secrets).
  * Connection state is for Surfaces to show, so anything shaped like one is
  * refused, wherever it appears.
  */
-const SECRET_SHAPES = [/xox[a-z]-/i, /xapp-/i, /sk-ant-/i, /\b1\/\/[\w-]{6,}/, /\bya29\./, /GOCSPX-/];
+const SECRET_SHAPES = [/xox[a-z]-/i, /xapp-/i, /sk-ant-/i, /\b1\/\/[\w-]{6,}/, /\bya29\./, /GOCSPX-/, TELEGRAM_TOKEN_PATTERN];
 
 type DetailCheck = (value: unknown) => string | undefined;
 
@@ -173,6 +186,11 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     owner: (value) => (isSlackUserId(value) ? undefined : "is a Slack user id"),
     ownerFromEnv: flag,
     ownerProblem: text,
+  },
+  telegram: {
+    bot: (value) => (isTelegramUsername(value) ? undefined : "is a Telegram bot username"),
+    owner: (value) => (isTelegramUserId(value) ? undefined : "is a Telegram user id"),
+    fake: flag,
   },
   "google-assistant": {
     account: text,

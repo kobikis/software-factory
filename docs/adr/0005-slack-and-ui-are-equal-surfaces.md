@@ -11,3 +11,7 @@ A Surface is the owner's, not its channel's. In a shared Slack workspace anyone 
 ## Amendment: what stays UI-only
 
 The owner's stated requirement is "everything I can do from Slack I can do in the UI", not the reverse. So Slack covers the work an Order needs (starting it, answering, deciding Inbox items, `cap $<n>` and `abandon` in its thread, `status`, `ask`), and `settings` only shows the current Settings with a link to the UI. Editing Settings, the Brain browser and Brain search are UI-only: they are dense forms and long pages that read badly as chat, and nothing in an Order waits on them.
+
+## Amendment: Telegram is an Assistant-only Surface
+
+Telegram reaches the owner's phone without opening the factory to the internet (long polling, never a webhook), but its bot chats aren't end-to-end encrypted and a phone is easy to lose, so it isn't an equal Surface: it asks the Assistant and decides what the Assistant proposes (its actions and Order suggestions, with inline buttons), and hears the Assistant's answers, digest and urgent news. The factory's Orders, Gates, caps and Settings stay in the UI and Slack, and the Foreman refuses any other command from Telegram, so a Surface bug can't widen that. The owner-only rule above applies: the owner pairs once with a one-time code from the Telegram card, anyone else and any group is refused and reported, and with no owner paired the bot takes requests from no one.

@@ -112,6 +112,7 @@ import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
+import { telegramRefusal } from "./telegram-scope.ts";
 import { errorText } from "./text.ts";
 import { createUnknownSenders, type UnknownSender, type UnknownSenderReport } from "./unknown-senders.ts";
 
@@ -124,7 +125,7 @@ function isSlackThread(value: unknown): value is SlackThread {
 }
 
 function isSurface(value: unknown): value is Surface {
-  return value === "slack" || value === "ui";
+  return value === "slack" || value === "ui" || value === "telegram";
 }
 
 
@@ -2061,6 +2062,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
       if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
       return serially(async (): Promise<CommandResult> => {
+        const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
+        if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
         switch (typeof command === "object" && command !== null ? command.type : undefined) {
           case "StartOrder":
             return startOrder(command as StartOrder);
