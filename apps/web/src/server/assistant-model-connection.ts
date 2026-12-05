@@ -5,7 +5,7 @@ import { claudeTokenCheckFromEnv } from "./claude-token-check";
 import { setConnectionEnv } from "./connection-env";
 import { getConnectionSecrets } from "./connection-secrets";
 import { factoryDataDirFromEnv } from "./data-dir";
-import { assistantRuntime, getForeman, restartAssistant } from "./foreman";
+import { assistantRunning, getForeman, restartAssistant } from "./foreman";
 
 // One per server, on globalThis like the Foreman, so a pending check of a pasted token survives dev-mode reloads.
 const holder = globalThis as typeof globalThis & { __softwareFactoryAssistantModel?: AssistantModelConnection };
@@ -25,7 +25,7 @@ export function getAssistantModelConnection(): AssistantModelConnection {
     env: () => process.env,
     setConnectionEnv,
     restartAssistant,
-    assistantRuntime,
+    assistantRunning,
     checkToken: claudeTokenCheckFromEnv(process.env),
     checks: new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), "assistant-token-check.json") }),
     now: () => new Date(),

@@ -7,9 +7,10 @@ import { join } from "node:path";
  * Assistant's own code is in ../zone and never imports the factory.
  */
 export { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
-export type { ProcessAssistantOptions } from "./process-assistant.ts";
+export type { AssistantRunning, ProcessAssistantOptions } from "./process-assistant.ts";
 export type { AssistantRuntimeName } from "../protocol.ts";
 export { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
+export { assistantSettingsFromEnv } from "../assistant-settings.ts";
 
 /** Where the Assistant keeps its private data: ASSISTANT_DATA_DIR, or ~/.local/share/software-factory/assistant. */
 export function assistantDataDirFromEnv(env: Readonly<Record<string, string | undefined>>): string {

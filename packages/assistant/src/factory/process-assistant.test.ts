@@ -103,13 +103,27 @@ describe("the Assistant's process", () => {
     expect(statSync(join(dataDir, "memory")).mode & 0o777).toBe(0o700);
   });
 
-  describe("says which runtime its process runs, as the process itself chose it", () => {
-    it("canned, without ASSISTANT_RUNTIME", async () => {
-      expect(await assistant().instance.runtime()).toBe("canned");
+  describe("says what its process runs, as the process itself chose it", () => {
+    it("canned, without ASSISTANT_RUNTIME: no model", async () => {
+      expect(await assistant({ ASSISTANT_MODEL: "claude-opus-5-5" }).instance.running()).toEqual({ runtime: "canned" });
     });
 
-    it("Claude on the Agent SDK, with ASSISTANT_RUNTIME=agent-sdk", async () => {
-      expect(await assistant({ ASSISTANT_RUNTIME: "agent-sdk" }).instance.runtime()).toBe("agent-sdk");
+    it("Claude on the Agent SDK, with ASSISTANT_RUNTIME=agent-sdk, on Sonnet 5.5 with a $1 budget by default", async () => {
+      expect(await assistant({ ASSISTANT_RUNTIME: "agent-sdk" }).instance.running()).toEqual({
+        runtime: "agent-sdk",
+        model: "claude-sonnet-5-5",
+        taskBudgetUsd: 1,
+      });
+    });
+
+    it("on the model and budget its env names", async () => {
+      const env = { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" };
+      expect(await assistant(env).instance.running()).toEqual({ runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5 });
+    });
+
+    it("on the default model and budget when its env names an unknown model or a budget out of range", async () => {
+      const env = { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_MODEL: "claude-unknown-1", ASSISTANT_TASK_BUDGET_USD: "100" };
+      expect(await assistant(env).instance.running()).toEqual({ runtime: "agent-sdk", model: "claude-sonnet-5-5", taskBudgetUsd: 1 });
     });
   });
 

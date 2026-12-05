@@ -95,7 +95,7 @@ export type AssistantRuntimeName = "canned" | "agent-sdk";
 export type FromAssistant =
   /**
    * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account,
-   * and `runtime` what answers the owner.
+   * and `runtime` what answers the owner. On Claude, `model` and `taskBudgetUsd` say which model it runs on and where each Task stops.
    */
   | {
       readonly type: "Ready";
@@ -103,6 +103,8 @@ export type FromAssistant =
       readonly cwd: string;
       readonly connectors: AssistantConnectorState;
       readonly runtime: AssistantRuntimeName;
+      readonly model?: string;
+      readonly taskBudgetUsd?: number;
     }
   /** Its connector state changed while it ran: Google refused its token. */
   | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState }

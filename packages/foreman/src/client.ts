@@ -28,6 +28,19 @@ export {
 export { ORIGIN_NAMES } from "./orders.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
 export {
+  ASSISTANT_MODEL_IDS,
+  ASSISTANT_MODELS,
+  ASSISTANT_SETTING_VARIABLES,
+  DEFAULT_ASSISTANT_MODEL,
+  TASK_BUDGET_USD,
+  assistantModelLabel,
+  assistantModelProblem,
+  assistantModelWords,
+  isAssistantModelId,
+  parseTaskBudget,
+} from "./assistant-models.ts";
+export type { AssistantModelId, AssistantSettingVariable } from "./assistant-models.ts";
+export {
   CONNECTION_PURPOSES,
   CONNECTION_STATE_LABELS,
   CONNECTION_TITLES,

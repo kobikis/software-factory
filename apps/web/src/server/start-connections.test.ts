@@ -29,6 +29,8 @@ const SAVED = {
   }),
   "assistant-runtime": "agent-sdk",
   "assistant-claude-token": "sk-ant-oat01-saved-PLANTED",
+  "assistant-model-id": "claude-opus-5-5",
+  "assistant-task-budget": "2.5",
 } as const;
 
 const assistants: ProcessAssistant[] = [];
@@ -84,7 +86,7 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
       }),
       model: createAssistantModelConnection({
         ...context(built),
-        assistantRuntime: () => assistant.runtime(),
+        assistantRunning: () => assistant.running(),
         checkToken: async () => ({
           ok: true,
           message: "Claude took the token.",
@@ -99,12 +101,12 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
 }
 
 describe("a factory starting with values saved from the Connections page", () => {
-  it("starts the Assistant with the Keychain's values: it reads Google and runs Claude, and the cards say just that", async () => {
+  it("starts the Assistant with the Keychain's values: it reads Google and runs Claude on the saved model and budget, and the cards say just that", async () => {
     const { foreman, assistant, card } = await startWith(SAVED);
 
     // The Assistant's own word: its first process already had the saved grant and runtime.
     expect(foreman.assistantConnectors()).toBe("connected");
-    expect(await assistant.runtime()).toBe("agent-sdk");
+    expect(await assistant.running()).toEqual({ runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5 });
     expect(card("google-assistant")).toMatchObject({
       state: "connected",
       details: { account: "owner@example.com", scopes: READ_SCOPES },
@@ -112,7 +114,7 @@ describe("a factory starting with values saved from the Connections page", () =>
     expect(card("google-assistant")).not.toHaveProperty("problem");
     expect(card("assistant-model")).toMatchObject({
       state: "connected",
-      details: { runtime: "agent-sdk", credentials: "claude-token" },
+      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
     });
     expect(card("assistant-model")).not.toHaveProperty("problem");
   });
@@ -132,7 +134,7 @@ describe("a factory starting with values saved from the Connections page", () =>
     const { foreman, assistant, card } = await startWith({});
 
     expect(foreman.assistantConnectors()).toBe("not-connected");
-    expect(await assistant.runtime()).toBe("canned");
+    expect((await assistant.running()).runtime).toBe("canned");
     expect(card("google-assistant")).toMatchObject({ state: "not-connected" });
     expect(card("assistant-model")).toMatchObject({
       state: "not-connected",

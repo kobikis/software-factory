@@ -8,7 +8,8 @@
  * - ASSISTANT_DATA_DIR: its private folder (required);
  * - ASSISTANT_RUNTIME: `agent-sdk` for Claude on the Agent SDK, otherwise canned;
  * - ASSISTANT_ANTHROPIC_API_KEY or ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: its credentials;
- * - ASSISTANT_MODEL (default claude-sonnet-5-5), ASSISTANT_TASK_BUDGET_USD (default 1);
+ * - ASSISTANT_MODEL (default claude-sonnet-5-5), ASSISTANT_TASK_BUDGET_USD (default 1): only a
+ *   listed model and a budget from 0.05 to 20 count; anything else falls back to the default, with the reason logged;
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
  * - ASSISTANT_GOOGLE_CLIENT_ID, ASSISTANT_GOOGLE_CLIENT_SECRET and
  *   ASSISTANT_GOOGLE_REFRESH_TOKEN: its own read-only Google access. Without
@@ -23,6 +24,7 @@ import { mkdir } from "node:fs/promises";
 import * as http from "node:http";
 import * as https from "node:https";
 import { join } from "node:path";
+import { assistantSettingsFromEnv } from "../assistant-settings.ts";
 import type { AssistantConnectorState, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
@@ -156,6 +158,9 @@ const pinnedWebTransport: WebTransport = {
 
 /** Claude on the Agent SDK with ASSISTANT_RUNTIME=agent-sdk, canned answers otherwise: the factory hears which. */
 const runtimeName: AssistantRuntimeName = env.ASSISTANT_RUNTIME === "agent-sdk" ? "agent-sdk" : "canned";
+/** The Claude model and per-Task budget: the default for anything unknown, and the log says which variable was wrong. */
+const settings = assistantSettingsFromEnv(env);
+if (runtimeName === "agent-sdk") for (const problem of settings.problems) console.error(`The Assistant ignores a setting: ${problem}`);
 
 async function runtime(): Promise<AssistantRuntime> {
   if (runtimeName === "canned") {
@@ -163,15 +168,14 @@ async function runtime(): Promise<AssistantRuntime> {
   }
   const { AgentSdkRuntime } = await import("./agent-sdk-runtime.ts");
   const { assistantTools } = await import("./tools.ts");
-  const budget = Number(env.ASSISTANT_TASK_BUDGET_USD);
   return new AgentSdkRuntime({
     dataDir: dataDir!,
     credentials: {
       ...(env.ASSISTANT_ANTHROPIC_API_KEY && { apiKey: env.ASSISTANT_ANTHROPIC_API_KEY }),
       ...(env.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN && { oauthToken: env.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN }),
     },
-    model: env.ASSISTANT_MODEL || "claude-sonnet-5-5",
-    taskBudgetUsd: Number.isFinite(budget) && budget > 0 ? budget : 1,
+    model: settings.model,
+    taskBudgetUsd: settings.taskBudgetUsd,
     path: env.PATH ?? "/usr/bin:/bin",
     tools: assistantTools({ connectors, memory, web: (url) => fetchPublicPage(url, { transport: pinnedWebTransport }) }),
     connectors: connectorState,
@@ -193,4 +197,12 @@ process.on("message", (message) => {
 });
 // The factory went away: so does the Assistant.
 process.on("disconnect", () => process.exit(0));
-send({ type: "Ready", pid: process.pid, cwd: process.cwd(), connectors: connectorState, runtime: runtimeName });
+send({
+  type: "Ready",
+  pid: process.pid,
+  cwd: process.cwd(),
+  connectors: connectorState,
+  runtime: runtimeName,
+  // What it runs on, for the model card: only on Claude, since canned answers use no model.
+  ...(runtimeName === "agent-sdk" && { model: settings.model, taskBudgetUsd: settings.taskBudgetUsd }),
+});

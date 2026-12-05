@@ -78,11 +78,17 @@ function apiMessage(error: InstanceType<typeof Anthropic.APIError>): string {
 /**
  * A stand-in for Claude's Messages API, for FACTORY_FAKE_CLAUDE_CHECK=1 (the
  * end-to-end tests): it reaches nothing, refuses a token with "refused" in
- * it as Claude refuses a revoked one, and takes any other.
+ * it as Claude refuses a revoked one, and takes any other. It answers only a
+ * check on the cheapest model, so a check that used the Assistant's own model
+ * would fail.
  */
 export async function fakeClaudeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const request = new Request(input, init);
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const { model } = (await request.json().catch(() => ({}))) as { model?: unknown };
+  if (model !== CHECK_MODEL) {
+    return json(400, { type: "error", error: { type: "invalid_request_error", message: `The fake Claude answers only checks on ${CHECK_MODEL}.` } });
+  }
   if (request.headers.get("authorization")?.includes("refused")) {
     return json(401, { type: "error", error: { type: "authentication_error", message: "Invalid bearer token" } });
   }

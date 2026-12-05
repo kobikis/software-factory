@@ -1,9 +1,10 @@
-import { assistantProcessEnv } from "@software-factory/assistant";
+import { assistantProcessEnv, assistantSettingsFromEnv } from "@software-factory/assistant";
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAssistantModelConnection } from "./assistant-model";
 import type { ClaudeTokenCheck } from "./claude-token-check";
+import type { AssistantRunning } from "./connections";
 
 const TOKEN = "sk-ant-oat01-PLANTED-assistant-token";
 
@@ -29,8 +30,8 @@ async function setUp({
   /** The env the Assistant's process would start with after each restart. */
   const restarts: Record<string, string>[] = [];
   let connectionEnv: Readonly<Record<string, string | undefined>> = env;
-  /** What the running Assistant's process says answers the owner: what it was started with. */
-  let running = runningAtStart;
+  /** What the running Assistant's process says it runs: what it was started with, as its process reads it. */
+  let running: AssistantRunning | undefined = runningAtStart === undefined ? undefined : startedWith(runningAtStart === "agent-sdk" ? { ASSISTANT_RUNTIME: "agent-sdk" } : {});
   const checked: string[] = [];
   const checkToken: ClaudeTokenCheck = async (token) => {
     checked.push(token);
@@ -46,9 +47,9 @@ async function setUp({
     restartAssistant: async () => {
       const started = assistantProcessEnv(connectionEnv, "/data");
       restarts.push(started);
-      running = started.ASSISTANT_RUNTIME === "agent-sdk" ? "agent-sdk" : "canned";
+      running = startedWith(started);
     },
-    assistantRuntime: async () => running,
+    assistantRunning: async () => running,
     checks,
     checkToken,
     now: () => new Date("2026-12-04T10:05:00Z"),
@@ -57,19 +58,29 @@ async function setUp({
   return { ports, foreman, events, secrets, model, restarts, checked, card, checks, connectionEnv: () => connectionEnv };
 }
 
+/** What the Assistant's process says it runs, started with `env`. */
+function startedWith(env: Record<string, string>): AssistantRunning {
+  if (env.ASSISTANT_RUNTIME !== "agent-sdk") return { runtime: "canned" };
+  const { model, taskBudgetUsd } = assistantSettingsFromEnv(env);
+  return { runtime: "agent-sdk", model, taskBudgetUsd };
+}
+
+/** The model and budget the card shows on Claude when nothing sets them. */
+const DEFAULTS = { model: "claude-sonnet-5-5", taskBudgetUsd: 1 } as const;
+
 describe("the Assistant's model, from the Connections page", () => {
   it("saves the runtime and token in the Keychain and restarts the Assistant, which starts with them", async () => {
     const { model, secrets, restarts, card } = await setUp();
 
     const result = await model.save({ runtime: "agent-sdk", token: TOKEN });
 
-    expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK and its own Claude token." });
+    expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK (Sonnet 5.5 · up to $1 a Task) and its own Claude token." });
     expect(await secrets.read("assistant-runtime")).toBe("agent-sdk");
     expect(await secrets.read("assistant-claude-token")).toBe(TOKEN);
     expect(restarts).toEqual([{ ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ASSISTANT_DATA_DIR: "/data" }]);
     expect(card()).toMatchObject({
       state: "connected",
-      details: { runtime: "agent-sdk", credentials: "claude-token" },
+      details: { runtime: "agent-sdk", credentials: "claude-token", ...DEFAULTS },
     });
   });
 
@@ -146,7 +157,7 @@ describe("the Assistant's model, from the Connections page", () => {
 
     await model.save({ runtime: "agent-sdk", token: TOKEN });
     expect(checked).toHaveLength(1);
-    expect(card().details).toEqual({ runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T10:05:00.000Z", tokenWorks: true });
+    expect(card().details).toEqual({ runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T10:05:00.000Z", tokenWorks: true, ...DEFAULTS });
   });
 
   it("checks the saved token, and says it needs attention when Claude refuses it", async () => {
@@ -173,7 +184,7 @@ describe("the Assistant's model, from the Connections page", () => {
     const after = await setUp({ stored, checks: before.checks, running: "agent-sdk" });
     await after.model.report("start");
 
-    expect(after.card().details).toEqual({ runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T10:05:00.000Z", tokenWorks: true });
+    expect(after.card().details).toEqual({ runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T10:05:00.000Z", tokenWorks: true, ...DEFAULTS });
     expect(before.checks.text).not.toContain("PLANTED");
     expect(JSON.parse(before.checks.text!)).toEqual({ at: "2026-12-04T10:05:00.000Z", works: true });
   });
@@ -184,7 +195,7 @@ describe("the Assistant's model, from the Connections page", () => {
 
     await model.save({ runtime: "agent-sdk", token: "sk-ant-oat01-another-PLANTED" });
 
-    expect(card().details).toEqual({ runtime: "agent-sdk", credentials: "claude-token" });
+    expect(card().details).toEqual({ runtime: "agent-sdk", credentials: "claude-token", ...DEFAULTS });
   });
 
   it("records every save, removal and check as a change, even when the card looks the same", async () => {
@@ -206,6 +217,99 @@ describe("the Assistant's model, from the Connections page", () => {
       state: "needs-attention",
       details: { runtime: "canned", credentials: "claude-token" },
       problem: "The Assistant is running canned answers, not Claude on the Agent SDK as set. Save again to restart it.",
+    });
+  });
+
+  describe("its Claude model and Task budget", () => {
+    const CLAUDE = { "assistant-runtime": "agent-sdk", "assistant-claude-token": TOKEN } as const;
+
+    it("saves them and restarts the Assistant, which then runs with them, and the card shows them", async () => {
+      const { model, secrets, restarts, card } = await setUp({ stored: CLAUDE, running: "agent-sdk" });
+
+      const result = await model.save({ runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: "2.50" });
+
+      expect(result).toEqual({ ok: true, message: "Saved. The Assistant restarted with Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task) and its own Claude token." });
+      expect(await secrets.read("assistant-model-id")).toBe("claude-opus-5-5");
+      expect(await secrets.read("assistant-task-budget")).toBe("2.5");
+      expect(restarts).toEqual([{ ...restarts[0], ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" }]);
+      expect(card()).toMatchObject({ state: "connected", details: { runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5 } });
+    });
+
+    it("changes either one alone, without the runtime", async () => {
+      const { model, restarts, card } = await setUp({ stored: CLAUDE, running: "agent-sdk" });
+
+      await model.save({ taskBudgetUsd: 3 });
+
+      expect(restarts).toHaveLength(1);
+      expect(card().details).toMatchObject({ model: "claude-sonnet-5-5", taskBudgetUsd: 3 });
+    });
+
+    it("restarts nothing when they are saved as they are, defaults included", async () => {
+      const { model, restarts, secrets } = await setUp({ stored: { ...CLAUDE, "assistant-task-budget": "2" }, running: "agent-sdk" });
+
+      const result = await model.save({ runtime: "agent-sdk", model: "claude-sonnet-5-5", taskBudgetUsd: "2.00" });
+
+      expect(result).toEqual({ ok: true, message: "Nothing changed, so the Assistant didn't restart." });
+      expect(restarts).toEqual([]);
+      expect(await secrets.read("assistant-model-id")).toBeUndefined();
+    });
+
+    it("refuses an unknown model, and a budget that isn't a number from 0.05 to 20, saving nothing", async () => {
+      const { model, secrets, restarts } = await setUp({ stored: CLAUDE });
+
+      const results = [
+        await model.save({ runtime: "agent-sdk", model: "claude-opus-4" }),
+        await model.save({ runtime: "agent-sdk", model: 7 }),
+        await model.save({ runtime: "agent-sdk", taskBudgetUsd: "0.01" }),
+        await model.save({ runtime: "agent-sdk", taskBudgetUsd: 21 }),
+        await model.save({ runtime: "agent-sdk", taskBudgetUsd: "lots" }),
+        await model.save({}),
+      ];
+
+      expect(results).toEqual([
+        { ok: false, status: 400, error: "The Assistant's model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5." },
+        { ok: false, status: 400, error: "The Assistant's model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5." },
+        { ok: false, status: 400, error: "The Task budget is from $0.05 to $20." },
+        { ok: false, status: 400, error: "The Task budget is from $0.05 to $20." },
+        { ok: false, status: 400, error: "The Task budget is a number of dollars, like 1 or 2.50." },
+        { ok: false, status: 400, error: "Send the runtime, the model or the Task budget." },
+      ]);
+      expect(await secrets.read("assistant-model-id")).toBeUndefined();
+      expect(await secrets.read("assistant-task-budget")).toBeUndefined();
+      expect(restarts).toEqual([]);
+    });
+
+    it("leaves a field the env file sets alone, naming its variable, while the rest of the card stays the page's", async () => {
+      const { model, secrets, restarts, card } = await setUp({ env: { ASSISTANT_MODEL: "claude-haiku-5-5" }, stored: CLAUDE, running: "agent-sdk" });
+
+      const refused = await model.save({ runtime: "agent-sdk", model: "claude-opus-5-5" });
+      const budget = await model.save({ runtime: "agent-sdk", taskBudgetUsd: 4 });
+
+      expect(refused).toEqual({
+        ok: false,
+        status: 409,
+        error: "The env file sets the Assistant's Claude model (ASSISTANT_MODEL). Change it there, or remove it to choose it here.",
+      });
+      expect(budget.ok).toBe(true);
+      expect(await secrets.read("assistant-model-id")).toBeUndefined();
+      expect(restarts.at(-1)).toMatchObject({ ASSISTANT_MODEL: "claude-haiku-5-5", ASSISTANT_TASK_BUDGET_USD: "4" });
+      expect(card()).toMatchObject({
+        state: "connected",
+        details: { model: "claude-haiku-5-5", taskBudgetUsd: 4, settingsFromEnv: ["ASSISTANT_MODEL"] },
+      });
+    });
+
+    it("can't be changed while the env file sets the rest of the card", async () => {
+      const { model, restarts } = await setUp({ env: { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: TOKEN } });
+
+      const result = await model.save({ model: "claude-opus-5-5" });
+
+      expect(result).toEqual({
+        ok: false,
+        status: 409,
+        error: "The env file sets the Assistant's model (ASSISTANT_RUNTIME, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN). Change it there, or remove it to manage it here.",
+      });
+      expect(restarts).toEqual([]);
     });
   });
 

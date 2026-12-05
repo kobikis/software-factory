@@ -1,4 +1,5 @@
-import type { ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
+import { assistantModelWords, DEFAULT_ASSISTANT_MODEL, TASK_BUDGET_USD } from "./assistant-models.ts";
+import type { AssistantModelConnectionDetails, ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
 import { slackAppInstallUrl } from "./slack-app.ts";
 import { clockTime, listed } from "./text.ts";
 
@@ -76,6 +77,7 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
     case "assistant-model": {
       const { runtime, credentials, tokenCheckedAt, tokenWorks } = connection.details;
       add("Runtime", runtime === undefined ? undefined : runtime === "agent-sdk" ? "Claude on the Agent SDK" : "Canned answers (no model)");
+      add("Model", claudeModelWords(connection.details));
       if (runtime !== undefined || credentials !== undefined) {
         add(
           "Credentials",
@@ -100,6 +102,12 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
     }
   }
   return rows;
+}
+
+/** On Claude, the model and budget it runs with, e.g. "Sonnet 5.5 · up to $1 a Task"; nothing on canned answers, which use no model. */
+function claudeModelWords({ runtime, model, taskBudgetUsd }: AssistantModelConnectionDetails): string | undefined {
+  if (runtime !== "agent-sdk" || (model === undefined && taskBudgetUsd === undefined)) return undefined;
+  return assistantModelWords(model ?? DEFAULT_ASSISTANT_MODEL, taskBudgetUsd ?? TASK_BUDGET_USD.default);
 }
 
 /** The Google card's warning while a grant from a consent screen in Testing is in use: when Google ends it. */
@@ -156,7 +164,8 @@ function summaryParts(connection: ConnectionView): string[] {
     case "assistant-model": {
       const { runtime } = connection.details;
       if (runtime === undefined) return [];
-      return [runtime === "agent-sdk" ? "Claude on the Agent SDK" : "canned answers (no model)"];
+      const model = claudeModelWords(connection.details);
+      return [runtime === "agent-sdk" ? `Claude on the Agent SDK${model === undefined ? "" : ` (${model})`}` : "canned answers (no model)"];
     }
   }
 }

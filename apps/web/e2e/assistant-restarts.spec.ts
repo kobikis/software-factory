@@ -49,9 +49,14 @@ test("the owner checks a token, switches the Assistant to Claude with it and bac
   // Claude needs the token: saving both restarts the Assistant with them.
   await card.getByRole("radio", { name: /Claude/ }).click();
   await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
-  await expectToast(page, "Saved. The Assistant restarted with Claude on the Agent SDK and its own Claude token.");
+  await expectToast(page, "Saved. The Assistant restarted with Claude on the Agent SDK (Sonnet 5.5 · up to $1 a Task) and its own Claude token.");
   await expect(card.getByText("Connected", { exact: true })).toBeVisible();
-  await expect(details(page)).toHaveText(["Claude on the Agent SDK", "Its own Claude token", /^Worked on \d+ \w+ at \d\d:\d\d$/]);
+  await expect(details(page)).toHaveText([
+    "Claude on the Agent SDK",
+    "Sonnet 5.5 · up to $1 a Task",
+    "Its own Claude token",
+    /^Worked on \d+ \w+ at \d\d:\d\d$/,
+  ]);
   await expect(card.getByLabel("Claude token")).toHaveValue("");
   await expect(card.getByRole("radio", { name: /Claude/ })).toHaveAttribute("aria-checked", "true");
   await expectAccessibleInBothThemes(page);
@@ -94,6 +99,68 @@ test("the owner checks a token, switches the Assistant to Claude with it and bac
   await modelCard(page).getByRole("button", { name: "Remove token" }).click();
   await expectToast(page, "Removed the Assistant's token. It restarted with canned answers.");
   await expect(modelCard(page).getByText("Not connected", { exact: true })).toBeVisible();
+  await expect(details(page)).toHaveText(["Canned answers (no model)", "None (canned answers need none)"]);
+});
+
+test("on Claude, the owner picks the model and the Task budget; the Assistant restarts and runs with them, and only a change restarts it", async ({ page }) => {
+  await page.goto("/settings/connections");
+  const card = modelCard(page);
+  await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+  // Canned answers use no model: the picker and the budget show only with Claude.
+  await expect(card.getByRole("radiogroup", { name: "Model" })).toHaveCount(0);
+  await card.getByRole("radio", { name: /Claude/ }).click();
+  const budget = card.getByLabel("Task budget ($)");
+  await expect(card.getByRole("radio", { name: /Sonnet 5.5/ })).toHaveAttribute("aria-checked", "true");
+  await expect(card.getByRole("radio", { name: /Opus 5.5/ })).toContainText("Most capable, but slower and the most expensive");
+  await expect(card.getByRole("radio", { name: /Haiku 5.5/ })).toContainText("Fastest and cheapest");
+  await expect(budget).toHaveValue("1");
+
+  // A budget that isn't a number from 0.05 to 20 is refused in the card, before anything is sent.
+  await card.getByLabel("Claude token").fill(GOOD_TOKEN);
+  for (const [value, problem] of [
+    ["lots", "The Task budget is a number of dollars, like 1 or 2.50."],
+    ["25", "The Task budget is from $0.05 to $20."],
+  ] as const) {
+    await budget.fill(value);
+    await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
+    await expect(card.getByRole("alert")).toHaveText(problem);
+    await expect(budget).toHaveAttribute("aria-invalid", "true");
+  }
+  await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+
+  // And at the route, with an unknown model too.
+  for (const [data, error] of [
+    [{ runtime: "agent-sdk", model: "claude-opus-4-1" }, "The Assistant's model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5."],
+    [{ runtime: "agent-sdk", taskBudgetUsd: 0.01 }, "The Task budget is from $0.05 to $20."],
+    [{ runtime: "agent-sdk", taskBudgetUsd: "lots" }, "The Task budget is a number of dollars, like 1 or 2.50."],
+  ] as const) {
+    const response = await page.request.put("/api/connections/assistant-model", { data });
+    expect(response.status()).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error });
+  }
+
+  // Opus with $2.50 a Task: the Assistant restarts, and the card shows what the new process says it runs.
+  await card.getByRole("radio", { name: /Opus 5.5/ }).click();
+  await budget.fill("2.50");
+  await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
+  await expectToast(page, "Saved. The Assistant restarted with Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task) and its own Claude token.");
+  await expect(details(page)).toHaveText(["Claude on the Agent SDK", "Opus 5.5 · up to $2.50 a Task", "Its own Claude token", "Not checked yet"]);
+  await expect(card.getByRole("radio", { name: /Opus 5.5/ })).toHaveAttribute("aria-checked", "true");
+  await expect(budget).toHaveValue("2.5");
+  await expectAccessibleInBothThemes(page);
+
+  // Saving them as they are restarts nothing.
+  await card.getByRole("button", { name: "Save and restart the Assistant" }).click();
+  await expectToast(page, "Nothing changed, so the Assistant didn't restart.");
+
+  // Check token still asks the cheapest model (the fake Claude answers no other), whatever the Assistant runs on.
+  await card.getByRole("button", { name: "Check token" }).click();
+  await expect(card.getByRole("status", { name: "Token check" })).toHaveText("Token works. Claude took the token.");
+
+  // Back to where it started: canned, without a token.
+  await card.getByRole("button", { name: "Remove token" }).click();
+  await expectToast(page, "Removed the Assistant's token. It restarted with canned answers.");
+  await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(details(page)).toHaveText(["Canned answers (no model)", "None (canned answers need none)"]);
 });
 

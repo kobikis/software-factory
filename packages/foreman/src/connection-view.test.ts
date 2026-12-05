@@ -69,6 +69,24 @@ describe("connection views", () => {
     expect(googleTestingWarning({ name: "slack", state: "connected", details: {} })).toBeUndefined();
   });
 
+  it("shows the Claude model and Task budget the Assistant runs with, on the card and in the one-line summary, only on Claude", () => {
+    const claude = {
+      name: "assistant-model",
+      state: "connected",
+      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
+    } as const;
+
+    expect(connectionDetailRows(claude).slice(0, 3)).toEqual([
+      { label: "Runtime", value: "Claude on the Agent SDK" },
+      { label: "Model", value: "Opus 5.5 · up to $2.50 a Task" },
+      { label: "Credentials", value: "Its own Claude token" },
+    ]);
+    expect(connectionSummary(claude)).toBe("The Assistant's model: Connected, Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task)");
+    const canned = { ...claude, details: { ...claude.details, runtime: "canned" } } as const;
+    expect(connectionDetailRows(canned).map((row) => row.label)).not.toContain("Model");
+    expect(connectionSummary(canned)).toBe("The Assistant's model: Connected, canned answers (no model)");
+  });
+
   it("lists a connection's details as label and value rows", () => {
     expect(
       connectionDetailRows({

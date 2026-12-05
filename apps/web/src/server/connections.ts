@@ -1,7 +1,16 @@
 import {
+  ASSISTANT_SETTING_VARIABLES,
+  assistantModelLabel,
+  assistantModelWords,
   CONNECTION_NAMES,
   CONNECTION_TITLES,
+  DEFAULT_ASSISTANT_MODEL,
+  isAssistantModelId,
   listed,
+  parseTaskBudget,
+  TASK_BUDGET_USD,
+  type AssistantModelId,
+  type AssistantSettingVariable,
   type AssistantConnectorState,
   type AssistantModelConnectionDetails,
   type AssistantRuntime,
@@ -46,6 +55,25 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
   ],
 };
 
+/**
+ * The Assistant's Claude model and Task budget: not secret, and set field by
+ * field. The env file sets one without taking over the rest of the card;
+ * while it sets the rest of the card, these come from the env file or their
+ * defaults, never the Keychain.
+ */
+export const ASSISTANT_SETTINGS: Readonly<Record<AssistantSettingVariable, ConnectionSecretName>> = {
+  ASSISTANT_MODEL: "assistant-model-id",
+  ASSISTANT_TASK_BUDGET_USD: "assistant-task-budget",
+};
+
+/** Where one of the Assistant's settings comes from, and its value as it was set (which may be wrong, from the env file). */
+export interface ResolvedAssistantSetting {
+  readonly source: "env" | "keychain" | "default";
+  readonly value?: string;
+}
+
+export type ResolvedAssistantSettings = Readonly<Record<AssistantSettingVariable, ResolvedAssistantSetting>>;
+
 /** The variables a connection needs all of to work. */
 const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
@@ -65,6 +93,8 @@ export type ResolvedConnection =
 export type ResolvedConnections = Readonly<Record<ConnectionName, ResolvedConnection>> & {
   /** FACTORY_FAKE_SLACK=1: the Slack Surface runs on the fake Slack, whatever else is set. */
   readonly fakeSlack: boolean;
+  /** The Assistant's Claude model and Task budget, field by field. */
+  readonly assistantSettings: ResolvedAssistantSettings;
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -96,7 +126,41 @@ export async function resolveConnections(env: Env, secrets: ConnectionSecrets): 
       }
     }),
   );
-  return { ...(Object.fromEntries(entries) as Record<ConnectionName, ResolvedConnection>), fakeSlack: env.FACTORY_FAKE_SLACK === "1" };
+  const connections = Object.fromEntries(entries) as Record<ConnectionName, ResolvedConnection>;
+  return {
+    ...connections,
+    fakeSlack: env.FACTORY_FAKE_SLACK === "1",
+    assistantSettings: await resolveAssistantSettings(env, secrets, connections["assistant-model"].source === "env"),
+  };
+}
+
+/** Each of the Assistant's settings: the env file's, else (unless the env file sets the rest of the card) the Keychain's, else its default. */
+async function resolveAssistantSettings(env: Env, secrets: ConnectionSecrets, cardFromEnv: boolean): Promise<ResolvedAssistantSettings> {
+  const entries = await Promise.all(
+    ASSISTANT_SETTING_VARIABLES.map(async (variable): Promise<[AssistantSettingVariable, ResolvedAssistantSetting]> => {
+      const fromEnv = env[variable]?.trim();
+      if (fromEnv) return [variable, { source: "env", value: fromEnv }];
+      if (cardFromEnv) return [variable, { source: "default" }];
+      try {
+        const stored = await secrets.read(ASSISTANT_SETTINGS[variable]);
+        return [variable, stored === undefined ? { source: "default" } : { source: "keychain", value: stored }];
+      } catch {
+        // The card's own values can't be read either, and it says so; the Assistant runs on the default.
+        return [variable, { source: "default" }];
+      }
+    }),
+  );
+  return Object.fromEntries(entries) as Record<AssistantSettingVariable, ResolvedAssistantSetting>;
+}
+
+/** The model and budget the Assistant runs with, as the settings say: the default for anything it wouldn't take. */
+export function assistantSettingValues(settings: ResolvedAssistantSettings): { model: AssistantModelId; taskBudgetUsd: number } {
+  const model = settings.ASSISTANT_MODEL.value;
+  const budget = settings.ASSISTANT_TASK_BUDGET_USD.value === undefined ? undefined : parseTaskBudget(settings.ASSISTANT_TASK_BUDGET_USD.value);
+  return {
+    model: isAssistantModelId(model) ? model : DEFAULT_ASSISTANT_MODEL,
+    taskBudgetUsd: budget?.ok ? budget.usd : TASK_BUDGET_USD.default,
+  };
 }
 
 /** The env as what the factory runs uses it: the env file's values, with each connection's Keychain values filled in. */
@@ -105,6 +169,10 @@ export function effectiveEnv(env: Env, resolved: ResolvedConnections): Record<st
   for (const name of CONNECTION_NAMES) {
     const connection = resolved[name];
     if (connection.source === "keychain") Object.assign(effective, connection.values);
+  }
+  for (const variable of ASSISTANT_SETTING_VARIABLES) {
+    const setting = resolved.assistantSettings[variable];
+    if (setting.source === "keychain") effective[variable] = setting.value;
   }
   return effective;
 }
@@ -213,12 +281,26 @@ export function googleState(connection: ResolvedConnection, facts: GoogleStateFa
 
 const RUNTIME_WORDS: Readonly<Record<AssistantRuntime, string>> = { canned: "canned answers", "agent-sdk": "Claude on the Agent SDK" };
 
+/** What the running Assistant's process says it runs: canned answers, or Claude with its model and per-Task budget. */
+export interface AssistantRunning {
+  readonly runtime: AssistantRuntime;
+  readonly model?: AssistantModelId;
+  readonly taskBudgetUsd?: number;
+}
+
 export interface AssistantModelFacts {
   /** The owner's latest check of the token in use. */
   readonly check?: TokenCheck | undefined;
-  /** What the running Assistant says answers the owner: the card shows that, never only what is saved. */
-  readonly running?: AssistantRuntime | undefined;
+  /** What the running Assistant says it runs: the card shows that, never only what is saved. */
+  readonly running?: AssistantRunning | undefined;
+  /** Its Claude model and Task budget as set; without them the card leaves them out. */
+  readonly settings?: ResolvedAssistantSettings | undefined;
 }
+
+const ENV_SETTING_PROBLEMS: Readonly<Record<AssistantSettingVariable, string>> = {
+  ASSISTANT_MODEL: `The env file's ASSISTANT_MODEL isn't a model the Assistant knows, so it runs on ${assistantModelLabel(DEFAULT_ASSISTANT_MODEL)}.`,
+  ASSISTANT_TASK_BUDGET_USD: `The env file's ASSISTANT_TASK_BUDGET_USD isn't dollars and cents from $${TASK_BUDGET_USD.min} to $${TASK_BUDGET_USD.max}, so each Task stops at $${TASK_BUDGET_USD.default}.`,
+};
 
 /**
  * The Assistant's model's state: the runtime the running Assistant says it
@@ -227,19 +309,34 @@ export interface AssistantModelFacts {
  * check. If the Assistant runs something other than what is saved, it needs
  * attention.
  */
-export function assistantModelState(connection: ResolvedConnection, { check, running }: AssistantModelFacts = {}): ConnectionReport {
+export function assistantModelState(connection: ResolvedConnection, { check, running, settings }: AssistantModelFacts = {}): ConnectionReport {
   const { ASSISTANT_RUNTIME: runtimeValue, ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: token, ASSISTANT_ANTHROPIC_API_KEY: apiKey } = connection.values;
   const saved: AssistantRuntime = runtimeValue === "agent-sdk" ? "agent-sdk" : "canned";
-  const runtime = running ?? saved;
+  const runtime = running?.runtime ?? saved;
   const credentials = token !== undefined ? "claude-token" : apiKey !== undefined ? "api-key" : undefined;
   // A check is of the token kept in the Keychain; the page can't check the env file's.
   const checked = token !== undefined && connection.source === "keychain" ? check : undefined;
+  const set = settings === undefined ? undefined : assistantSettingValues(settings);
+  // What it runs on: what the running Assistant says on Claude, otherwise what is set.
+  const inUse = set === undefined ? undefined : { model: running?.model ?? set.model, taskBudgetUsd: running?.taskBudgetUsd ?? set.taskBudgetUsd };
+  const settingsFromEnv = ASSISTANT_SETTING_VARIABLES.filter((variable) => settings?.[variable].source === "env");
+  // On canned answers they matter only once something sets them.
+  const showSettings = inUse !== undefined && (runtime === "agent-sdk" || ASSISTANT_SETTING_VARIABLES.some((variable) => settings?.[variable].source !== "default"));
   const details: AssistantModelConnectionDetails = {
     runtime,
     ...(credentials !== undefined && { credentials }),
     ...(checked !== undefined && { tokenCheckedAt: checked.at, tokenWorks: checked.works }),
+    ...(showSettings && inUse),
+    ...(settingsFromEnv.length > 0 && { settingsFromEnv }),
   };
-  const fix = connection.source === "env" ? "Restart the factory." : "Save again to restart it.";
+  const fix = connection.source === "env" || settingsFromEnv.length > 0 ? "Restart the factory." : "Save again to restart it.";
+  const wrongInEnv = ASSISTANT_SETTING_VARIABLES.filter((variable) => {
+    const setting = settings?.[variable];
+    if (setting?.source !== "env") return false;
+    return variable === "ASSISTANT_MODEL" ? !isAssistantModelId(setting.value) : !parseTaskBudget(setting.value).ok;
+  });
+  const modelDiffers =
+    runtime === "agent-sdk" && saved === "agent-sdk" && set !== undefined && inUse !== undefined && (inUse.model !== set.model || inUse.taskBudgetUsd !== set.taskBudgetUsd);
   const problem =
     runtime !== saved
       ? `The Assistant is running ${RUNTIME_WORDS[runtime]}, not ${RUNTIME_WORDS[saved]} as set. ${fix}`
@@ -247,10 +344,20 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
         ? "The Assistant has no credentials of its own, so real Tasks fail."
         : checked?.works === false
           ? "Claude refused its token at the last check. Paste a new one from `claude setup-token`."
-          : undefined;
+          : modelDiffers
+            ? `The Assistant is running ${assistantModelWords(inUse.model, inUse.taskBudgetUsd)}, not ${assistantModelWords(set.model, set.taskBudgetUsd)} as set. ${fix}`
+            : runtime === "agent-sdk" && wrongInEnv.length > 0
+              ? wrongInEnv.map((variable) => ENV_SETTING_PROBLEMS[variable]).join(" ")
+              : undefined;
   const state = common("assistant-model", connection, details, problem);
-  // Without anything set, the Assistant still runs: canned.
-  return { name: "assistant-model", ...state, ...(state.state === "not-connected" && { details }) };
+  return {
+    name: "assistant-model",
+    ...state,
+    // The env file's model and budget are among the card's variables there.
+    ...(state.state === "from-env" && { envVariables: [...state.envVariables, ...settingsFromEnv] }),
+    // Without anything set, the Assistant still runs: canned.
+    ...(state.state === "not-connected" && { details }),
+  };
 }
 
 /** What every connection's state has in common, from where its values come from. */

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectAccessibleInBothThemes } from "./axe";
 
 // The Connections page (Settings → Connections). The e2e server runs on the
@@ -41,16 +41,100 @@ test("Settings links to Connections, which shows each connection as the server f
   await expect(page.getByRole("note", { name: "Where secrets are kept" })).toContainText("won't survive a restart");
 });
 
-test("a card set in the env file is read-only, the Assistant's model's controls included", async ({ page }) => {
-  const fromEnv = STATES.map((connection) => ({ ...connection, state: "from-env", envVariables: ["SOME_VARIABLE"] }));
+/** Every button, field and radio in `scope`. */
+function controlsIn(scope: Locator): Locator {
+  return scope.locator("button, input, select, textarea, [role=radio]");
+}
+
+/** What a control looks like: whether its cursor says it's locked, and whether it is drawn on the muted surface rather than its own colour. */
+async function lookOf(control: Locator): Promise<{ cursor: string; muted: boolean }> {
+  return control.evaluate((element) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--muted)";
+    document.body.append(probe);
+    const muted = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const style = getComputedStyle(element);
+    return { cursor: style.cursor, muted: style.backgroundColor === muted };
+  });
+}
+
+/** Each control in `scope` is disabled and looks it: not-allowed cursor, and buttons and fields on the muted surface. */
+async function expectLocked(scope: Locator) {
+  const controls = await controlsIn(scope).all();
+  for (const control of controls) {
+    await expect(control).toBeDisabled();
+    const look = await lookOf(control);
+    expect(look.cursor).toBe("not-allowed");
+    if ((await control.getAttribute("role")) !== "radio") expect(look.muted).toBe(true);
+  }
+  return controls.length;
+}
+
+test("a card set in the env file is read-only and looks it, on every card, the Assistant's model's controls included", async ({ page }) => {
+  const fromEnv: Record<string, unknown>[] = STATES.map((connection) => ({ ...connection, state: "from-env", envVariables: ["SOME_VARIABLE"] }));
+  // On Claude, so its model and budget show too.
+  fromEnv[2] = { ...fromEnv[2], details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2 } };
   await stubEvents(page, snapshot(fromEnv));
   await page.goto("/settings/connections");
 
   const model = card(page, "The Assistant's model");
   await expect(model.getByText("Set in the env file", { exact: true })).toBeVisible();
-  for (const control of [model.getByRole("radio", { name: /Claude/ }), model.getByLabel("Claude token"), model.getByRole("button", { name: "Check token" })]) {
+  for (const control of [
+    model.getByRole("radio", { name: /Claude/ }),
+    model.getByRole("radio", { name: /Opus 5.5/ }),
+    model.getByLabel("Task budget ($)"),
+    model.getByLabel("Claude token"),
+    model.getByRole("button", { name: "Save and restart the Assistant" }),
+    model.getByRole("button", { name: "Check token" }),
+  ]) {
     await expect(control).toBeDisabled();
   }
+  await expect(model.getByRole("radio", { name: /Opus 5.5/ })).toHaveAttribute("aria-checked", "true");
+  expect(await expectLocked(model)).toBeGreaterThanOrEqual(9);
+  // The primary button is no longer drawn in the primary colour.
+  const save = model.getByRole("button", { name: "Save and restart the Assistant" });
+  expect(await save.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(
+    await page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.style.backgroundColor = "var(--primary)";
+      document.body.append(probe);
+      const primary = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return primary;
+    }),
+  );
+  // Slack's and Google's cards offer nothing to change from the env file: whatever they show is locked too.
+  for (const title of ["Slack", "Google for the Assistant"]) {
+    await expect(card(page, title).getByText("Set in the env file", { exact: true })).toBeVisible();
+    await expectLocked(card(page, title));
+  }
+  await expectAccessibleInBothThemes(page);
+});
+
+test("a model or budget the env file sets is read-only on its own and names its variable, while the rest of the card works", async ({ page }) => {
+  const states: unknown[] = [...STATES];
+  states[2] = {
+    name: "assistant-model",
+    state: "connected",
+    details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 1, settingsFromEnv: ["ASSISTANT_MODEL"] },
+  };
+  await stubEvents(page, snapshot(states));
+  await page.goto("/settings/connections");
+
+  const model = card(page, "The Assistant's model");
+  await expect(model.getByRole("definition").nth(1)).toHaveText("Haiku 5.5 · up to $1 a Task");
+  // The model's own fieldset, inside the card's.
+  const picker = model.getByRole("radiogroup", { name: "Model" }).locator("xpath=ancestor::fieldset[1]");
+  await expect(picker).toContainText("Set in the env file (ASSISTANT_MODEL)");
+  await expectLocked(picker);
+  await expect(model.getByRole("radio", { name: /Haiku 5.5/ })).toHaveAttribute("aria-checked", "true");
+  for (const control of [model.getByRole("radio", { name: /Canned/ }), model.getByLabel("Task budget ($)"), model.getByRole("button", { name: "Save and restart the Assistant" })]) {
+    await expect(control).toBeEnabled();
+    expect((await lookOf(control)).cursor).not.toBe("not-allowed");
+  }
+  await expect(model).not.toContainText("ASSISTANT_TASK_BUDGET_USD");
+  await expectAccessibleInBothThemes(page);
 });
 
 test("Google for the Assistant set in the env file can't be connected, changed or disconnected from the page", async ({ page }) => {
