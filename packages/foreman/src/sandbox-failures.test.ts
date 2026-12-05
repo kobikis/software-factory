@@ -33,6 +33,7 @@ async function building(roles: readonly string[] = ["frontend"]) {
       title: "Theme tokens",
       body: "Add light and dark tokens.",
       roles,
+      risk: "low",
       blockedBy: [],
     },
   ];
@@ -217,7 +218,7 @@ function factory() {
     await ports.agentRunner.finish(latest().runId, `Done.\n<holdout-scenarios>${JSON.stringify(scenarios)}</holdout-scenarios>`);
     await ports.agentRunner.finish(latest().runId, "# Dark mode\n\nA toggle.");
     await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
-    const tickets = [{ key: "T1", title: "Toggle", body: "A toggle.", roles: ["frontend"], blockedBy: [] }];
+    const tickets = [{ key: "T1", title: "Toggle", body: "A toggle.", roles: ["frontend"], risk: "low", blockedBy: [] }];
     await ports.agentRunner.finish(latest().runId, "```json\n" + JSON.stringify(tickets) + "\n```");
     await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Added the toggle.");
     expect(latest("verifier")).toBeDefined();

@@ -34,6 +34,11 @@ export interface Repo {
   commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary>;
   /** The text of the file at `path` on `branch`'s tip, or undefined if the branch or the file isn't there. Reads only. */
   readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined>;
+  /**
+   * Every file these commits changed, relative to the repo root, each once, e.g. to check an evidence map. A rename counts
+   * as changing both its old and its new path, as the agent runner's permission check reads a Run's changes. Reads only.
+   */
+  changedFiles(targetRepo: string, commits: readonly string[]): Promise<readonly string[]>;
 }
 
 export interface FileChange {

@@ -25,7 +25,8 @@ import type {
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
-import { createBrainChanges, guardClosedDossiers, isRepoLesson } from "./brain-changes.ts";
+import { createBrainChanges, guardClosedDossiers, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
+import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
@@ -49,6 +50,8 @@ import {
   type SeamCheckItem,
 } from "./inbox.ts";
 import { landTicketRun } from "./integration.ts";
+import { createEvidenceChecks } from "./evidence-checks.ts";
+import { describeEvidenceMap } from "./evidence-map.ts";
 import { integrationBranchOf } from "./branches.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
@@ -101,10 +104,12 @@ import {
   STALLED_REASON,
   withActivity,
 } from "./retries.ts";
+import { createDiffChecks, targetReposDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
+import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
-import { implementerPermissions, implementerPrompt } from "./roles.ts";
+import { implementerPassRequest, implementerPrompt } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
@@ -112,7 +117,7 @@ import { chooseTargetRepo, type TargetRepoChoice } from "./target-repos.ts";
 import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
-import { orderLabel, parseProposedTickets, roleLabel, TICKET_ROLES } from "./tickets.ts";
+import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
 import { createVerifying } from "./verifying.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
 import { telegramRefusal } from "./telegram-scope.ts";
@@ -179,6 +184,14 @@ function specPrompt(order: OrderView): string {
   ].join("\n");
 }
 
+/** How a Ticketing Run gives its Tickets: Roles, risk and areas for each, as JSON. */
+const TICKET_FORMAT: readonly string[] = [
+  "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
+  `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. And name the areas it touches, any of: ${TICKET_AREAS.join(", ")}. They choose its security, privacy and doubt Lenses.`,
+  "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
+  '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "blockedBy": ["keys of earlier Tickets"]}.',
+];
+
 /** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
 function ticketingPrompt(order: OrderView, spec: SpecView): string {
   return [
@@ -188,9 +201,7 @@ function ticketingPrompt(order: OrderView, spec: SpecView): string {
     spec.body,
     "",
     "The owner has already approved this spec, so don't quiz them about the breakdown.",
-    "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
-    "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
-    '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
+    ...TICKET_FORMAT,
   ].join("\n");
 }
 
@@ -207,9 +218,7 @@ function feedbackTicketingPrompt(order: OrderView, comment: string): string {
     ...order.tickets.map((ticket) => `- #${ticket.id} ${ticket.title}`),
     "",
     "Cut only the new work the feedback asks for. Don't quiz the owner; they have said what they want.",
-    "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
-    "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
-    '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "blockedBy": ["keys of earlier Tickets"]}.',
+    ...TICKET_FORMAT,
   ].join("\n");
 }
 
@@ -259,6 +268,12 @@ export interface Foreman {
   previewTargetRepo(input: string): Promise<TargetRepoChoice>;
   /** The caps, the Run limit and the model per Role, as the owner last set them. */
   settings(): Settings;
+  /**
+   * The effective Diff check settings of each Target Repo the factory has
+   * Orders on, by name: read now from each Run Recipe on its default branch,
+   * as the next Implementer pass would get them. It changes nothing.
+   */
+  diffCheckSettings(): Promise<readonly TargetRepoDiffCheckSettings[]>;
   /** The owner's Assistant Tasks, oldest first, with their answers. */
   assistantTasks(): readonly AssistantTaskView[];
   /** The Assistant's latest digests and urgent notices, oldest first. */
@@ -353,6 +368,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const pmSteps = new Map<string, PmStep>();
   /** The owner's merge Gate comment that each feedback Ticketing PM Run cuts into Tickets. */
   const feedback = new Map<string, string>();
+  /**
+   * The summary of each Ticket's latest finished Implementer pass, by Order and
+   * Ticket, so a restart can take the pass's next step again when it was held
+   * (see `resumeHeldSteps`).
+   */
+  const passSummaries = new Map<string, { readonly runId: string; readonly summary: string }>();
   /** Open Inbox items, oldest first. */
   const inbox = new Map<string, InboxItem>();
   /** The latest resolved Inbox items, newest first. */
@@ -449,6 +470,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       assistant: assistantTasks.snapshot(),
       assistantNotices: assistantHeartbeat?.notices() ?? [],
       schedules: schedules.snapshot(),
+      // Only a Ticket still being worked can have a step to take again.
+      passSummaries: [...passSummaries].filter(([ticketKey]) => {
+        const [orderId, ticketId] = ticketKey.split("#");
+        const state = orders.get(orderId!)?.tickets.find((ticket) => ticket.id === ticketId)?.state;
+        return state === "Running" || state === "InReview";
+      }),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -524,9 +551,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     modelRole: ModelRole,
   ): Promise<OrderView | undefined> {
     let runId: string;
+    // Every Run reads the Brain lessons aimed at it, and no others.
+    const ticket = request.ticketId === undefined ? undefined : order.tickets.find((candidate) => candidate.id === request.ticketId);
+    const lessons = selectLessons(await readBrainLessons(ports.brainStore), lessonReader({ ...view, role: request.role }, ticket));
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { ...request, orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
+        { ...request, prompt: withLessons(request.prompt, lessons), orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -648,37 +678,97 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
 
+  const lensRouting = createLensRouting({ repoHost: ports.repoHost, repo: ports.repo, trackerOf, changeTicket });
+
+  /** Starts a read-only Reviewer Run of a Ticket's current attempt, on the reviewer model. Returns its Run's id, or undefined. */
+  function startReviewerRun(order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">, view: Partial<RunView>) {
+    return startTicketPass(order, { ...request, readOnly: true }, view, undefined);
+  }
+
+  /**
+   * Starts another Implementer pass of `tracked`'s current attempt with this
+   * prompt, on the implementer model, put together like the first
+   * (`implementerPassRequest`), with the dev secrets, the finish check and the
+   * Diff check: every Implementer pass is Diff-checked (ADR-0014), so the
+   * Ticket isn't optional. Returns its Run's id, or undefined.
+   */
+  function startImplementerPass(order: OrderView, tracked: Ticket, prompt: string): Promise<string | undefined> {
+    const { roles } = order.tickets.find((candidate) => candidate.id === tracked.id)!;
+    const request = implementerPassRequest(roles, tracked.id, prompt, order.integrationBranch);
+    return startTicketPass(order, request, { role: request.role, ticketId: tracked.id }, tracked);
+  }
+
+  /** A later Run of a Ticket's current attempt: an Implementer pass of `implementing`, or a read-only Reviewer when none. */
+  async function startTicketPass(
+    order: OrderView,
+    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
+    view: Partial<RunView>,
+    implementing: Ticket | undefined,
+  ): Promise<string | undefined> {
+    const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
+    const implementer = implementing !== undefined;
+    const secrets = implementer ? await runSecrets.devValues(order) : {};
+    const finishCheck = implementer ? await finishChecks.plan(order) : undefined;
+    const diffCheck = implementer ? await diffChecks.forPass(order, implementing) : undefined;
+    const started = await launchRun(
+      orders.get(order.id)!,
+      {
+        ...request,
+        ...(Object.keys(secrets).length > 0 && { secrets }),
+        ...(finishCheck?.request && { finishCheck: finishCheck.request }),
+        ...(diffCheck !== undefined && { diffCheck: diffCheck.rules }),
+      },
+      {
+        ...view,
+        ...(attempt !== undefined && attempt > 0 && { attempt }),
+        ...(diffCheck?.problem !== undefined && { diffCheckProblem: diffCheck.problem }),
+      },
+      implementer ? "implementer" : "reviewer",
+    );
+    if (!started) return undefined;
+    const runId = started.runs.at(-1)!.id;
+    await emit({ type: "RunStarted", at: now(), order: started, runId });
+    if (finishCheck) await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
+    return runId;
+  }
+
   const reviews = createReviews({
     ...context,
     trackerOf,
+    lensesFor: (order, ticketId, implementerRunId) => lensRouting.lensesFor(order, ticketId, implementerRunId),
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    async startRun(order, request, view) {
-      // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
-      // Ticket's current attempt.
-      const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
-      // Another Implementer pass gets the dev secrets and the finish check like the first; a read-only Reviewer neither.
-      const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
-      const finishCheck = request.readOnly === true ? undefined : await finishChecks.plan(order);
-      const started = await launchRun(
-        orders.get(order.id)!,
-        {
-          ...request,
-          ...(Object.keys(secrets).length > 0 && { secrets }),
-          ...(finishCheck?.request && { finishCheck: finishCheck.request }),
-        },
-        { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
-        request.readOnly === true ? "reviewer" : "implementer",
-      );
-      if (!started) return undefined;
-      const runId = started.runs.at(-1)!.id;
-      await emit({ type: "RunStarted", at: now(), order: started, runId });
-      if (finishCheck) await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
-      return runId;
-    },
+    startReviewer: startReviewerRun,
+    startPass: startImplementerPass,
     changeTicket,
     failRun,
     land: landTicket,
+  });
+
+  const evidenceChecks = createEvidenceChecks({
+    ...context,
+    repo: ports.repo,
+    trackerOf,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    startPass: startImplementerPass,
+    changeTicket,
+    failRun,
+  });
+
+  const diffChecks = createDiffChecks({
+    ...context,
+    repoHost: ports.repoHost,
+    trackerOf,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    startPass: startImplementerPass,
+    changeTicket,
+    failRun,
+    // A clean pass goes on: its evidence map is checked, then its Reviewers start.
+    async clean(order, runId, ticketId, branch, summary, again) {
+      const proven = await evidenceChecks.implementerFinished(order, runId, ticketId, summary, again);
+      if (proven === undefined) return;
+      await reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, branch, proven);
+    },
   });
 
   const sandboxFailures = createSandboxFailures({
@@ -832,6 +922,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     brain,
     brainChanges,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    promoteAfter: () => budget.settings().promoteAfter,
     async startRun(order, request) {
       const started = await launchRun(orders.get(order.id)!, request, {}, "pm");
       if (!started) return undefined;
@@ -1083,8 +1174,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * A Ticket's Implementer Run finished: its Reviewers judge the work before
-   * anything lands (see reviews.ts).
+   * A Ticket's Implementer Run finished: its Diff check, then its Reviewers,
+   * judge the work before anything lands (see diff-checks.ts and reviews.ts).
    */
   async function finishTicketRun(
     order: OrderView,
@@ -1098,10 +1189,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         status: "Finished",
         ...(event.branch !== undefined && { branch: event.branch }),
         ...(event.commits !== undefined && { commits: [...event.commits] }),
+        ...(event.diffCheck !== undefined && { diffCheck: event.diffCheck }),
       }),
     );
     await emit({ type: "RunFinished", at: now(), order: finished, runId });
-    await reviews.implementerFinished(finished, runId, ticketId, event.branch, summary);
+    passSummaries.set(`${order.id}#${ticketId}`, { runId, summary });
+    await diffChecks.finished(finished, finished.runs.find((run) => run.id === runId)!, event.branch, summary);
   }
 
   /**
@@ -1305,7 +1398,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         });
         ids.set(proposed.key, ticket.id);
         // Whether a Ticket is Ready is the tracker's Frontier's call, made when the Order is reconciled.
-        tickets.push({ id: ticket.id, title: proposed.title, roles: proposed.roles, blockedBy, state: "Blocked" });
+        tickets.push({
+          id: ticket.id,
+          title: proposed.title,
+          roles: proposed.roles,
+          risk: proposed.risk,
+          areas: proposed.areas,
+          blockedBy,
+          state: "Blocked",
+        });
       }
     } catch (error) {
       await post(order, { author: "Factory", text: `Couldn't publish the Tickets to the tracker: ${errorText(error)}` });
@@ -1340,8 +1441,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     summary: string,
     commits: readonly CommitSummary[],
   ): Promise<void> {
+    const evidenceMap = order.tickets.find((ticket) => ticket.id === ticketId)?.evidenceMap;
+    const landing = [summary, ...(evidenceMap === undefined ? [] : [describeEvidenceMap(evidenceMap)])].filter((part) => part !== "").join("\n\n");
     try {
-      if (summary !== "") await trackerOf(order).comment(ticketId, summary);
+      if (landing !== "") await trackerOf(order).comment(ticketId, landing);
       await trackerOf(order).closeTicket(ticketId);
     } catch (error) {
       const posted = await post(order, {
@@ -1430,23 +1533,19 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<boolean> {
     const baseBranch = await ensureIntegrationBranch(order);
     if (baseBranch === undefined) return false;
-    const role = ticket.roles[0] ?? "implementer";
     const secrets = await runSecrets.devValues(order);
     const finishCheck = await finishChecks.plan(order);
+    const diffCheck = await diffChecks.forPass(order, published);
     const attempt = nextAttempt(orders.get(order.id)!, ticket.id);
-    const { editablePaths } = implementerPermissions(ticket.roles);
     const started = await launchRun(
       orders.get(order.id)!,
       {
-        role,
-        prompt: implementerPrompt(published, ticket.roles),
-        ticketId: ticket.id,
-        baseBranch,
-        ...(editablePaths !== undefined && { editablePaths }),
+        ...implementerPassRequest(ticket.roles, ticket.id, implementerPrompt(published, ticket.roles), baseBranch),
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
+        diffCheck: diffCheck.rules,
       },
-      { ticketId: ticket.id, attempt },
+      { ticketId: ticket.id, attempt, ...(diffCheck.problem !== undefined && { diffCheckProblem: diffCheck.problem }) },
       "implementer",
     );
     if (!started) return true;
@@ -1521,6 +1620,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantHeartbeat?.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
+    for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
 
     const open = () => [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
     /** Orders whose lost Runs' work was started again: they have taken their next step. */
@@ -1540,6 +1640,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const lost = lostRuns.get(order.id);
       if (lost === undefined) await takeNextStep(order.id);
       else for (const run of lost) await startWorkAgain(order.id, run);
+      await resumeHeldSteps(order.id);
     }
     await pauses.restore(checkpoint.pauses);
     await repoQueue.releaseAll();
@@ -1643,7 +1744,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const asked = (ticketId: string) => [...inbox.values()].some((item) => item.kind === "Question" && item.ticketId === ticketId);
     for (const ticket of orders.get(orderId)!.tickets) {
       const stale =
-        ((ticket.state === "Running" || ticket.state === "InReview") && !active(ticket.id)) ||
+        ((ticket.state === "Running" || ticket.state === "InReview") && !active(ticket.id) && heldStep(orders.get(orderId)!, ticket) === undefined) ||
         (ticket.state === "NeedsInfo" && !asked(ticket.id));
       if (stale) {
         reviews.forget(orderId, ticket.id);
@@ -1664,6 +1765,43 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await emit({ type: "OrderPhaseChanged", at: now(), order: building });
     }
     await verifyIfAllDone(orderId);
+  }
+
+  /**
+   * The step a Running or InReview Ticket was due to take when the factory
+   * went down, held (an Order cap, the monthly ceiling) or about to start: its
+   * latest Run finished and nothing has started since. An Implementer pass's
+   * finish (the Diff check, evidence check and Reviewers that follow it), or
+   * its review round's (a contradicted Reviewer asked again, the round's end).
+   * Undefined when there is none, or the Foreman can't take it again.
+   */
+  function heldStep(order: OrderView, ticket: TicketView): { readonly kind: "pass"; readonly run: RunView; readonly summary: string } | { readonly kind: "review" } | undefined {
+    if (ticket.state !== "Running" && ticket.state !== "InReview") return undefined;
+    const runs = order.runs.filter((run) => run.ticketId === ticket.id);
+    if (runs.some((run) => run.status === "Running" || run.status === "WaitingOnOwner")) return undefined;
+    const latest = runs.at(-1);
+    if (latest?.status !== "Finished") return undefined;
+    if (latest.reviewer === true) return reviews.inProgress(order.id, ticket.id) ? { kind: "review" } : undefined;
+    const pass = passSummaries.get(`${order.id}#${ticket.id}`);
+    return pass?.runId === latest.id ? { kind: "pass", run: latest, summary: pass.summary } : undefined;
+  }
+
+  /**
+   * After a restart, each Ticket whose next step was held or about to start
+   * takes it again (ADR-0009): the held starts lived only in memory. Each
+   * starts when the Order may start Runs, as it would have.
+   */
+  async function resumeHeldSteps(orderId: string): Promise<void> {
+    for (const ticket of orders.get(orderId)!.tickets) {
+      const order = orders.get(orderId)!;
+      // A round with Reviewers at work may still have a contradicted one to ask again.
+      if (ticket.state === "InReview" && reviews.inProgress(orderId, ticket.id)) {
+        await reviews.resume(orderId, ticket.id);
+        continue;
+      }
+      const step = heldStep(order, ticket);
+      if (step?.kind === "pass") await diffChecks.finished(order, step.run, step.run.branch, step.summary, true);
+    }
   }
 
   /** The Brain holds the Order's Dossier even if the factory went down before it noted the path. */
@@ -2026,10 +2164,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
-  /** Approving a Brain change commits it; rejecting it writes nothing. The item stays open if the Brain can't be written. */
-  async function resolveBrainChange(item: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
+  /**
+   * Approving a Brain change commits it, a lesson with the audience and areas
+   * the owner set; rejecting it writes nothing. The item stays open if the
+   * Brain can't be written.
+   */
+  async function resolveBrainChange(proposed: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
+    let item = proposed;
     if (command.decision === "approve") {
+      const edited = withLessonEdit(proposed, command);
+      if (!edited.ok) return { ok: false, error: `Couldn't take that edit: ${edited.error}.` };
+      item = edited.item;
       const approval = { at: now(), from: command.from };
       try {
         // A lesson about one Target Repo goes to that repo as a PR; everything else to the Brain.
@@ -2150,6 +2296,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     settings() {
       return budget.settings();
+    },
+    diffCheckSettings() {
+      return targetReposDiffCheckSettings(ports.repoHost, [...orders.values()]);
     },
     assistantTasks() {
       return assistantTasks.tasks();

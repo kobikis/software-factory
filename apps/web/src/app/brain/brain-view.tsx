@@ -1,4 +1,13 @@
-import { isBrainFolder, isBrainPagePath, type BrainStore, type SearchHit } from "@software-factory/foreman";
+import {
+  isBrainFolder,
+  isBrainPagePath,
+  isLessonPage,
+  lessonRows,
+  readLessonPage,
+  splitFrontMatter,
+  type BrainStore,
+  type SearchHit,
+} from "@software-factory/foreman";
 import { FileText, Folder, Search } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -51,7 +60,10 @@ export async function BrainView({ segments, query }: { segments: readonly string
     notFound();
   }
 
-  const content = searching ? undefined : await brain.read(pagePath);
+  const page = searching ? undefined : await brain.read(pagePath);
+  // Front matter is the Foreman's bookkeeping: a lesson's tags show as their own rows, never as raw lines.
+  const content = page === undefined ? undefined : splitFrontMatter(page).body;
+  const lesson = page !== undefined && isLessonPage(pagePath) ? readLessonPage(pagePath, page) : undefined;
   if (!searching && content === undefined && !pages?.length) notFound();
   const title = searching ? "Brain" : ((content && titleOf(content)) ?? path);
   const body = content === undefined ? "" : withoutTitle(content);
@@ -99,6 +111,16 @@ export async function BrainView({ segments, query }: { segments: readonly string
               <SearchResults query={query} hits={await getForeman().search(query, { limit: SEARCH_LIMIT })} />
             ) : (
               <>
+                {lesson && (
+                  <dl data-testid="lesson-tags" className="m-0 flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                    {lessonRows(lesson).map((row) => (
+                      <div key={row.label} className="flex gap-1.5">
+                        <dt className="text-muted-foreground">{row.label}</dt>
+                        <dd className="m-0 font-medium">{row.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
                 {body.trim() !== "" && (
                   <article aria-label={title} data-testid="brain-page">
                     <Markdown source={body} renderLink={linkFrom(pagePath)} />
@@ -249,7 +271,9 @@ function linkFrom(from: string): LinkRenderer {
 async function pagesIn(brain: BrainStore, folder: string): Promise<PageLink[]> {
   const index = `${folder}/index.md`;
   const listed = (await brain.list(folder)).filter((candidate) => candidate !== index);
-  return Promise.all(listed.map(async (candidate) => ({ path: candidate, title: titleOf((await brain.read(candidate)) ?? "") ?? candidate })));
+  return Promise.all(
+    listed.map(async (candidate) => ({ path: candidate, title: titleOf(splitFrontMatter((await brain.read(candidate)) ?? "").body) ?? candidate })),
+  );
 }
 
 function decode(segment: string): string {

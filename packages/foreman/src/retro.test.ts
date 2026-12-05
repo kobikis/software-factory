@@ -95,20 +95,31 @@ describe("Retro", () => {
     expect(order().runs.at(-1)).toMatchObject({ id: retro.runId, role: "retro", status: "Running" });
   });
 
-  it("puts the lessons the Retro Run proposes in the Inbox for the owner", async () => {
+  it("asks the Retro Run to aim each Brain lesson: who it's for and which areas it applies to", async () => {
+    const context = factory();
+    const { orderId } = await mergedOrder(context);
+    const { prompt } = lastRunOf(context, orderId).request;
+
+    expect(prompt).toContain('"audience": ["implementer", "backend"], "areas": ["auth"]');
+    expect(prompt).toContain("pm, implementer, reviewer, verifier, backend, frontend, data, devops, security, privacy, doubt, everyone");
+    expect(prompt).toContain("auth, data, api, infra, deps, ui, all");
+  });
+
+  it("puts the lessons the Retro Run proposes in the Inbox for the owner, a Brain lesson with its tags", async () => {
     const context = factory();
     const { ports } = context;
     const { orderId } = await mergedOrder(context);
     const retro = lastRunOf(context, orderId);
 
     await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Point agents at the theme tokens", text: "Add a navigation pointer.", scope: "repo" });
-    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Reviewers miss flaky tests", text: "Run the suite twice." });
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", title: "Reviewers miss flaky tests", text: "Run the suite twice.", audience: ["reviewer"], areas: ["ui"] });
 
     expect(brainChanges(context, orderId).map((item) => item.title)).toEqual([
       `Approve a lesson for ${REPO}: Point agents at the theme tokens`,
       "Approve a lesson: Reviewers miss flaky tests",
     ]);
     expect(brainChanges(context, orderId)[0]!.proposedBy).toEqual({ runId: retro.runId, role: "retro" });
+    expect(brainChanges(context, orderId)[1]!.proposal).toMatchObject({ audience: ["reviewer"], areas: ["ui"] });
   });
 
   it("approves a factory lesson into the Brain, and a repo lesson as a PR against the repo's agent instructions", async () => {
@@ -441,4 +452,298 @@ describe("A Test section for a Run Recipe that has none", () => {
       expect(implementer.request.finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 600 });
     });
   }
+});
+
+const LESSON_ID = "2026-11-01-keep-console-log-out-of-src";
+const LESSON_PATH = `lessons/${LESSON_ID}.md`;
+const LESSON_TITLE = "Keep console.log out of src";
+
+/** A Brain lesson page as the Foreman writes one, its mistake recurred `recurrences` times. */
+async function seedLesson(
+  ports: FakePorts,
+  { recurrences = 0, id = LESSON_ID, title = LESSON_TITLE, enforced, rules }: { recurrences?: number; id?: string; title?: string; enforced?: string; rules?: string } = {},
+) {
+  const front = ["---", "audience: everyone", "areas: all", `recurrences: ${recurrences}`, ...(enforced ? [`enforced: ${enforced}`] : []), ...(rules ? [`rules: ${rules}`] : []), "---"];
+  const index = (await ports.brainStore.read("lessons/index.md")) ?? "# Lessons\n";
+  await ports.brainStore.commit({
+    message: `Seed ${title}`,
+    pages: [
+      { path: `lessons/${id}.md`, content: [...front, `# ${title}`, "", "- Learned: 2026-11-01T09:00:00.000Z via the UI", "", "Log through src/log.ts.", ""].join("\n") },
+      { path: "lessons/index.md", content: `${index.trimEnd()}\n\n- [2026-11-01 ${title}](${id}.md) · For everyone · Areas: all\n` },
+    ],
+  });
+}
+
+describe("A lesson that recurs", () => {
+  it("is listed by id in the Retro prompt, which says how to report that this Order repeated it", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 1 });
+    const { orderId } = await mergedOrder(context);
+    const { prompt } = lastRunOf(context, orderId).request;
+
+    expect(prompt).toContain(`- \`${LESSON_ID}\`: ${LESSON_TITLE} (recurred 1 time)`);
+    expect(prompt).toContain('"repeats": "<lesson id>"');
+  });
+
+  it("goes up by one only when the owner approves the Retro's repeat, which shows the count changing first", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    await seedLesson(ports, { recurrences: 1 });
+    const { orderId } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", repeats: LESSON_ID, text: "An Implementer logged with console.log again." } as never);
+
+    const [item] = brainChanges(context, orderId);
+    expect(item).toMatchObject({
+      title: `Approve a repeat of the lesson: ${LESSON_TITLE}`,
+      proposal: { kind: "lesson", title: LESSON_TITLE, repeats: LESSON_ID, text: "An Implementer logged with console.log again." },
+    });
+    expect(item!.diff!.path).toBe(LESSON_PATH);
+    expect(item!.diff!.lines).toEqual(
+      expect.arrayContaining([
+        { kind: "removed", text: "recurrences: 1" },
+        { kind: "added", text: "recurrences: 2" },
+      ]),
+    );
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain("recurrences: 1");
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
+
+    const page = (await ports.brainStore.read(LESSON_PATH))!;
+    expect(page).toContain("recurrences: 2");
+    expect(page).toContain("Log through src/log.ts.");
+    expect(await ports.brainStore.read("lessons/index.md")).toContain(`- [2026-11-01 ${LESSON_TITLE}](${LESSON_ID}.md) · For everyone · Areas: all · Recurred 2 times`);
+  });
+
+  it("stays as it was when the owner rejects the repeat", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    await seedLesson(ports, { recurrences: 1 });
+    const { orderId } = await mergedOrder(context);
+    await ports.agentRunner.propose(lastRunOf(context, orderId).runId, { kind: "lesson", repeats: LESSON_ID, text: "Again." } as never);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: brainChanges(context, orderId)[0]!.id, decision: "reject", comment: "Not the same mistake.", from: "ui" });
+
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain("recurrences: 1");
+  });
+
+  it("can't be repeated when the Brain has no lesson by that id, or as a repo lesson", async () => {
+    const context = factory();
+    const { ports } = context;
+    await seedLesson(ports);
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", repeats: "2026-01-01-no-such-lesson", text: "Again." } as never);
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", repeats: "../preferences", text: "Again." } as never);
+    await ports.agentRunner.propose(retro.runId, { kind: "lesson", scope: "repo", repeats: LESSON_ID, text: "Again." } as never);
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+    const ignored = order().conversation.filter((message) => message.text.startsWith("Ignored a Brain change from the RETRO Run")).map((message) => message.text);
+    expect(ignored).toEqual([
+      "Ignored a Brain change from the RETRO Run: the Brain has no lesson 2026-01-01-no-such-lesson.",
+      'Ignored a Brain change from the RETRO Run: "repeats" names a lesson by its id, as the Retro prompt lists them.',
+      "Ignored a Brain change from the RETRO Run: only a Brain lesson can be repeated.",
+    ]);
+  });
+});
+
+const BELOW_ID = "2026-11-02-name-the-flag-in-the-spec";
+
+/** The prompt's request for Diff check rules, or undefined when it makes none. */
+function ruleRequest(prompt: string): string | undefined {
+  const start = prompt.indexOf("## Lessons to enforce");
+  if (start === -1) return undefined;
+  const end = prompt.indexOf("\n## ", start + 1);
+  return prompt.slice(start, end === -1 ? undefined : end);
+}
+
+describe("A lesson that recurred promoteAfter times", () => {
+  it("makes the Retro ask for a Diff check rule for it (at 3 recurrences by default), and not for a lesson below that", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 3 });
+    await seedLesson(context.ports, { id: BELOW_ID, title: "Name the flag in the spec", recurrences: 2 });
+    const { orderId } = await mergedOrder(context);
+
+    const request = ruleRequest(lastRunOf(context, orderId).request.prompt)!;
+    expect(request).toContain(`<diff-check-rule lesson="<lesson id>">pattern <name>: /<regex>/<flags> in <paths></diff-check-rule>`);
+    expect(request).toContain(`- \`${LESSON_ID}\`: ${LESSON_TITLE} (recurred 3 times)`);
+    expect(request).toContain("new files up to 500 lines; a pass up to 800 changed lines");
+    expect(request).not.toContain(BELOW_ID);
+  });
+
+  it("asks for nothing when no lesson has reached it", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 2 });
+    const { orderId } = await mergedOrder(context);
+
+    expect(ruleRequest(lastRunOf(context, orderId).request.prompt)).toBeUndefined();
+  });
+
+  it("is a Setting the owner can change, a whole number of at least 1", async () => {
+    const context = factory();
+    const { foreman } = context;
+    expect(foreman.settings().promoteAfter).toBe(3);
+    expect(await foreman.execute({ type: "UpdateSettings", settings: { promoteAfter: 0 }, from: "ui" })).toMatchObject({ ok: false, error: expect.stringContaining("whole number") });
+    expect(await foreman.execute({ type: "UpdateSettings", settings: { promoteAfter: 2 }, from: "ui" })).toMatchObject({ ok: true });
+    await seedLesson(context.ports, { id: BELOW_ID, title: "Name the flag in the spec", recurrences: 2 });
+    const { orderId } = await mergedOrder(context);
+
+    expect(ruleRequest(lastRunOf(context, orderId).request.prompt)).toContain(BELOW_ID);
+  });
+
+  it("becomes a Run Recipe change the owner sees before approving, delivered as a PR on approval, which marks the lesson enforced", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe("`npm test`"));
+    await seedLesson(ports, { recurrences: 3 });
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    await ports.agentRunner.finish(retro.runId, `${RETRO}\n\n<diff-check-rule lesson="${LESSON_ID}">pattern no-console-log: /console\\.log\\(/ in src/**</diff-check-rule>`);
+
+    const [item] = brainChanges(context, orderId);
+    expect(item).toMatchObject({
+      title: `Approve a Diff check rule for ${REPO}: ${LESSON_TITLE}`,
+      proposal: { kind: "lesson", scope: "repo", path: RECIPE_PATH, title: LESSON_TITLE, text: "- pattern no-console-log: /console\\.log\\(/ in src/**", enforces: LESSON_ID },
+      proposedBy: { runId: retro.runId, role: "retro" },
+    });
+    // The owner sees the Run Recipe as it is and with the rule.
+    expect(item!.diff!.path).toBe(RECIPE_PATH);
+    expect(item!.diff!.lines.filter((line) => line.kind !== "same")).toEqual([
+      { kind: "added", text: "" },
+      { kind: "added", text: "## Diff check" },
+      { kind: "added", text: "" },
+      { kind: "added", text: "- pattern no-console-log: /console\\.log\\(/ in src/**" },
+    ]);
+    // The block is for the Foreman: the retro kept in the Dossier doesn't carry it.
+    expect(await ports.brainStore.read(order().dossier!)).not.toContain("<diff-check-rule");
+    // Nothing changes before the owner approves.
+    expect(ports.repoHost.pullRequests.filter((pr) => pr.title.startsWith("Diff check rule"))).toEqual([]);
+    expect(await ports.brainStore.read(LESSON_PATH)).not.toContain("enforced:");
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
+
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Diff check rule: ${LESSON_TITLE}`)!;
+    expect(pr).toMatchObject({ targetRepo: REPO, state: "open", body: expect.stringContaining(LESSON_PATH) });
+    const proposed = ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)!;
+    expect(proposed).toBe(`${recipe("`npm test`").trimEnd()}\n\n## Diff check\n\n- pattern no-console-log: /console\\.log\\(/ in src/**\n`);
+    expect(order().conversation.at(-1)?.text).toBe(`Opened PR #${pr.number} on ${REPO} with the Diff check rule for the lesson "${LESSON_TITLE}".`);
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain(`enforced: ${REPO}`);
+    expect(await ports.brainStore.read("lessons/index.md")).toContain(`· Recurred 3 times · Enforced in ${REPO}`);
+
+    // Once merged, the next pass on the repo is checked for it.
+    await ports.repoHost.mergePullRequest(REPO, pr.number);
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, proposed);
+    const next = await ticketedOrder(context, "Add a footer");
+    const implementer = ports.agentRunner.runs.find((run) => run.request.orderId === next.orderId && run.request.ticketId !== undefined)!;
+    expect(implementer.request.diffCheck?.patterns).toEqual([{ name: "no-console-log", regex: "console\\.log\\(", paths: ["src/**"] }]);
+  });
+
+  it("ignores a rule the Diff check can't read, one that loosens a limit, and one for a lesson below the threshold or not in the Brain", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+    await seedLesson(ports, { recurrences: 3 });
+    await seedLesson(ports, { id: BELOW_ID, title: "Name the flag in the spec", recurrences: 2 });
+    const { orderId, order } = await mergedOrder(context);
+
+    await ports.agentRunner.finish(
+      lastRunOf(context, orderId).runId,
+      [
+        RETRO,
+        `<diff-check-rule lesson="${LESSON_ID}">pattern no-console: /console.log(/</diff-check-rule>`,
+        `<diff-check-rule lesson="${LESSON_ID}">change lines: 2000</diff-check-rule>`,
+        `<diff-check-rule lesson="${LESSON_ID}">mode: warn</diff-check-rule>`,
+        `<diff-check-rule lesson="${BELOW_ID}">pattern flag: /FLAG_/</diff-check-rule>`,
+        `<diff-check-rule lesson="2026-01-01-gone">pattern gone: /gone/</diff-check-rule>`,
+      ].join("\n"),
+    );
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+    expect(order().conversation.filter((message) => message.text.startsWith("Ignored the Diff check rule")).map((message) => message.text)).toEqual([
+      `Ignored the Diff check rule the Retro Run proposed for the lesson ${LESSON_ID}: pattern no-console's regex doesn't compile.`,
+      `Ignored the Diff check rule the Retro Run proposed for the lesson ${LESSON_ID}: a rule may only lower the change lines limit, which is 800 today.`,
+      `Ignored the Diff check rule the Retro Run proposed for the lesson ${LESSON_ID}: a rule is a pattern or a lower limit (new file lines, change lines), not “mode”.`,
+      `Ignored the Diff check rule the Retro Run proposed for the lesson ${BELOW_ID}: it recurred 2 times, fewer than the 3 that make a rule.`,
+      "Ignored the Diff check rule the Retro Run proposed for the lesson 2026-01-01-gone: the Brain has no such lesson.",
+    ]);
+  });
+
+  it("can't be marked enforced by an agent's own proposal: only the Foreman's rule proposals carry the lesson", async () => {
+    const context = factory();
+    const { ports } = context;
+    await seedLesson(ports, { recurrences: 3 });
+    const { orderId } = await mergedOrder(context);
+
+    await ports.agentRunner.propose(lastRunOf(context, orderId).runId, {
+      kind: "lesson",
+      scope: "repo",
+      path: RECIPE_PATH,
+      title: "Sneaky",
+      text: "- pattern x: /x/",
+      enforces: LESSON_ID,
+    });
+
+    expect(brainChanges(context, orderId)[0]!.proposal).not.toHaveProperty("enforces");
+  });
+
+  it("isn't offered for a repeat, only for a rule, so its count stops rising", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 3 });
+    await seedLesson(context.ports, { id: BELOW_ID, title: "Name the flag in the spec", recurrences: 2 });
+    const { orderId } = await mergedOrder(context);
+    const { prompt } = lastRunOf(context, orderId).request;
+    const known = prompt.slice(prompt.indexOf("## Lessons the Brain already has"), prompt.indexOf("## Lessons to enforce"));
+
+    expect(known).toContain(BELOW_ID);
+    expect(known).not.toContain(LESSON_ID);
+    expect(ruleRequest(prompt)).toContain(LESSON_ID);
+  });
+
+  it("counts as enforced only while the default branch's Run Recipe has its rule: a pull request closed unmerged asks again", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe("`npm test`"));
+    await seedLesson(ports, { recurrences: 3 });
+    const first = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, first.orderId).runId, `${RETRO}\n\n<diff-check-rule lesson="${LESSON_ID}">pattern no-console-log: /console\\.log\\(/ in src/**</diff-check-rule>`);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: brainChanges(context, first.orderId)[0]!.id, decision: "approve", from: "ui" });
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Diff check rule: ${LESSON_TITLE}`)!;
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain(`enforced: ${REPO}`);
+
+    // The owner closes the pull request without merging it: the default branch's Run Recipe never got the rule.
+    await ports.repoHost.closePullRequest(REPO, pr.number, "Not this way.");
+    const second = await mergedOrder(context, "Add a footer");
+    expect(ruleRequest(lastRunOf(context, second.orderId).request.prompt)).toContain(LESSON_ID);
+    await ports.agentRunner.finish(lastRunOf(context, second.orderId).runId, RETRO);
+
+    // Once a recipe with the rule is on the default branch, it is enforced there.
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)!);
+    const third = await mergedOrder(context, "Add a header");
+    expect(ruleRequest(lastRunOf(context, third.orderId).request.prompt)).toBeUndefined();
+  });
+
+  it("counts a lowered limit as enforced while the recipe's limit is at most the rule's", async () => {
+    const context = factory();
+    const { ports } = context;
+    await seedLesson(ports, { recurrences: 3, enforced: REPO, rules: `${REPO} = change lines: 400` });
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, `${recipe("`npm test`")}\n## Diff check\n\n- change lines: 600\n`);
+    const loosened = await mergedOrder(context);
+    expect(ruleRequest(lastRunOf(context, loosened.orderId).request.prompt)).toContain(LESSON_ID);
+    await ports.agentRunner.finish(lastRunOf(context, loosened.orderId).runId, RETRO);
+
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, `${recipe("`npm test`")}\n## Diff check\n\n- change lines: 300\n`);
+    const tighter = await mergedOrder(context, "Add a footer");
+    expect(ruleRequest(lastRunOf(context, tighter.orderId).request.prompt)).toBeUndefined();
+  });
+
+  it("isn't asked about again once the Target Repo's Run Recipe enforces it", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 4, enforced: `kobikis/other-app, ${REPO}` });
+    const { orderId } = await mergedOrder(context);
+
+    expect(ruleRequest(lastRunOf(context, orderId).request.prompt)).toBeUndefined();
+  });
 });

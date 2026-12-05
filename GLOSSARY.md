@@ -53,12 +53,20 @@ The one-time preparation that makes a repo a Target Repo. It is approved by the 
 _Avoid_: Setup, init, bootstrap
 
 **Run Recipe**:
-A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests. It is produced during Onboarding.
+A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests. It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths; like the Test section, it is read from the default branch, so a Ticket can't loosen its own checks.
 _Avoid_: Start script, dev setup
 
 **Finish check**:
 The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done. While they fail, the agent keeps working, up to twice per turn; then the attempt fails.
 _Avoid_: Completion gate, pre-commit check
+
+**Diff check**:
+A deterministic scan of each Implementer pass's changes against the Integration Branch it started from, run by code before any Reviewer: new suppressions, skipped or focused tests, deleted test files, anything shaped like a credential, and oversized files and changes. A failing pass goes back to the Implementer with each finding's file and line (ADR-0014). A Target Repo tunes it in its Run Recipe's Diff check section; nothing turns off the credential rule.
+_Avoid_: Lint gate, diff lint, static review
+
+**Evidence map**:
+The fenced block an Implementer ends its pass with, giving each of its Ticket's acceptance criteria (by number) the committed test or file that proves it, with the commit. The Foreman checks it before review: a criterion without proof, or a file or commit the attempt's work didn't make, sends the work back once; a second bad map fails the attempt. Reviewers get the map, and the owner sees it on the Ticket page and in its landing comment. Not the Verifier's evidence (screenshots and logs of Holdout Scenarios).
+_Avoid_: Proof list, test matrix, traceability matrix
 
 **Sandbox gateway**:
 The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012). Not the Assistant gateway, which holds the Assistant's own credentials, apart (ADR-0004).
@@ -95,8 +103,12 @@ The single agent allowed to write code for a Ticket during a Run.
 _Avoid_: Developer agent, coder
 
 **Reviewer**:
-A read-only agent that judges a Run's result from one Role's perspective.
+A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Role Reviewer, one per Role on the Ticket), or through a Lens. Any Reviewer can send the work back, within one shared round limit. It sees only work that passed its Diff check. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
 _Avoid_: QA agent
+
+**Lens**:
+A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion) or doubt (tries to prove each of the Implementer's claims false). The PM's risk and areas pick them, and the files a pass actually changed can add one the PM didn't predict.
+_Avoid_: Specialist reviewer, audit agent
 
 **Verifier**:
 A read-only agent that runs an Order's Holdout Scenarios against its result.
@@ -133,7 +145,7 @@ _Avoid_: Spend, bill, price
 ## Knowledge
 
 **Brain**:
-The versioned body of curated knowledge that persists across Orders: cross-repo decisions, Dossiers, per-repo summaries, working preferences and retro lessons. Each fact lives in exactly one place, and everything else links to it.
+The versioned body of curated knowledge that persists across Orders: cross-repo decisions, Dossiers, per-repo summaries, working preferences and retro lessons. Each fact lives in exactly one place, and everything else links to it. Each lesson is aimed: its page's front matter says who it's for (its audience: the PM, Implementers, Reviewers, the Verifier, a Role, a Lens, or everyone) and which areas of code it applies to (auth, data, api, infra, deps, ui, or all), and each Run's prompt carries only the lessons aimed at it. A lesson from before tags is for everyone, in all areas. A lesson also counts its recurrences: each time a Retro says an Order repeated its mistake and the owner approves, the count goes up. At `promoteAfter` recurrences (a Setting, 3 by default) the Retro proposes a Diff check rule for the Target Repo's Run Recipe instead, and once the owner approves it the lesson is enforced on that repo.
 _Avoid_: Memory, knowledge base, wiki, context store
 
 **Dossier**:
@@ -143,7 +155,7 @@ _Avoid_: Order log, history, report
 ## Interaction
 
 **Surface**:
-A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, Forget, Forget everything, Pause memory, Clear log and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant, never Orders or Gates (ADR-0005).
+A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, aiming a lesson (editing its audience and areas before approving it; Slack approves it as proposed), Forget, Forget everything, Pause memory, Clear log and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant, never Orders or Gates (ADR-0005).
 _Avoid_: Channel, client, frontend
 
 **Coding Hours**:

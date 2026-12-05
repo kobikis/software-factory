@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type BrainChangeItem, type ForemanEvent, type InboxItem } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
+import { readLessonPage } from "./lessons.ts";
 
 /**
  * An Order whose spec is approved, so it has a Dossier, and whose Ticketing
@@ -144,10 +145,10 @@ describe("agents propose Brain changes; only the Foreman commits", () => {
     await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" });
 
     const page = (await ports.brainStore.read("lessons/2026-12-04-ask-about-feature-flags.md"))!;
-    expect(page).toMatch(/^# Ask about feature flags\n/);
+    expect(page).toMatch(/^---\naudience: everyone\nareas: all\nrecurrences: 0\n---\n# Ask about feature flags\n/);
     expect(page).toContain("Two Orders stalled on it.");
     expect(await ports.brainStore.read("lessons/index.md")).toContain(
-      "- [2026-12-04 Ask about feature flags](2026-12-04-ask-about-feature-flags.md)",
+      "- [2026-12-04 Ask about feature flags](2026-12-04-ask-about-feature-flags.md) · For everyone · Areas: all",
     );
   });
 
@@ -279,5 +280,119 @@ describe("a closed Dossier never changes", () => {
     await ports.agentRunner.propose(runId, { kind: "decision", title: "Fix", text: "x", corrects: "dossiers/nope.md" });
 
     expect(foreman.inbox()).toEqual([]);
+  });
+});
+
+describe("aimed lessons: who a lesson is for and where it applies", () => {
+  it("a lesson proposal's audience and areas are kept on its Inbox item", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+
+    await ports.agentRunner.propose(runId, {
+      kind: "lesson",
+      title: "Check the session first",
+      text: "Every handler checks the session before anything else.",
+      audience: ["Implementer", "backend", "security"],
+      areas: ["api", "auth"],
+    } as never);
+
+    const [item] = brainChangeItems(foreman.inbox());
+    expect(item!.proposal).toEqual({
+      kind: "lesson",
+      title: "Check the session first",
+      text: "Every handler checks the session before anything else.",
+      audience: ["implementer", "backend", "security"],
+      areas: ["auth", "api"],
+    });
+  });
+
+  it("a lesson that names no audience or areas is for everyone, in all areas", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "Grill harder", text: "Ask about flags." });
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "Mixed", text: "x", audience: ["pm", "everyone"], areas: ["ui", "all"] });
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "One string", text: "x", audience: "pm", areas: "ui" } as never);
+
+    expect(brainChangeItems(foreman.inbox()).map((item) => item.proposal)).toMatchObject([
+      { title: "Grill harder", audience: ["everyone"], areas: ["all"] },
+      { title: "Mixed", audience: ["everyone"], areas: ["all"] },
+      { title: "One string", audience: ["pm"], areas: ["ui"] },
+    ]);
+  });
+
+  it("a lesson for an audience or area the factory doesn't have is refused, and the owner is told", async () => {
+    const { foreman, ports, order, runId } = await orderWithDossier();
+
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "For wizards", text: "x", audience: ["wizard"] } as never);
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "On the moon", text: "x", areas: ["moon"] } as never);
+
+    expect(foreman.inbox()).toEqual([]);
+    expect(order().conversation.map((message) => message.text).filter((text) => text.startsWith("Ignored a Brain change"))).toEqual([
+      'Ignored a Brain change from the PM Run: a lesson can\'t be for "wizard"; its audience is any of pm, implementer, reviewer, verifier, backend, frontend, data, devops, security, privacy, doubt, everyone.',
+      'Ignored a Brain change from the PM Run: a lesson can\'t apply to "moon"; its areas are any of auth, data, api, infra, deps, ui, all.',
+    ]);
+  });
+
+  it("approving a tagged lesson keeps its tags in the page's front matter and on the lessons index", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "Check the session first", text: "Always.", audience: ["implementer", "backend"], areas: ["auth"] });
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: brainChangeItems(foreman.inbox())[0]!.id, decision: "approve", from: "ui" });
+
+    const page = (await ports.brainStore.read("lessons/2026-12-04-check-the-session-first.md"))!;
+    expect(page).toMatch(/^---\naudience: implementer, backend\nareas: auth\nrecurrences: 0\n---\n# Check the session first\n/);
+    expect(readLessonPage("lessons/2026-12-04-check-the-session-first.md", page)).toMatchObject({
+      title: "Check the session first",
+      audience: ["implementer", "backend"],
+      areas: ["auth"],
+      recurrences: 0,
+      learnedAt: "2026-12-04T10:00:00.000Z",
+    });
+    expect(await ports.brainStore.read("lessons/index.md")).toContain(
+      "- [2026-12-04 Check the session first](2026-12-04-check-the-session-first.md) · For Implementers, backend · Areas: auth",
+    );
+  });
+
+  it("the owner's edit of the audience and areas on approving is what the Brain page keeps", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "Check the session first", text: "Always.", audience: ["implementer"], areas: ["auth"] });
+    const [item] = brainChangeItems(foreman.inbox());
+
+    const approved = await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: item!.id,
+      decision: "approve",
+      audience: ["reviewer", "security"],
+      areas: ["auth", "api"],
+      from: "ui",
+    });
+
+    expect(approved).toEqual({ ok: true, orderId: item!.orderId });
+    const page = (await ports.brainStore.read("lessons/2026-12-04-check-the-session-first.md"))!;
+    expect(readLessonPage("lessons/2026-12-04-check-the-session-first.md", page)).toMatchObject({ audience: ["reviewer", "security"], areas: ["auth", "api"] });
+    expect(foreman.resolvedInbox().find((resolved) => resolved.id === item!.id)).toMatchObject({
+      proposal: { audience: ["reviewer", "security"], areas: ["auth", "api"] },
+      resolution: { outcome: "Approved" },
+    });
+  });
+
+  it("an edit naming an audience or area the factory doesn't have is refused, and the item stays open", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "Check the session first", text: "Always." });
+    const [item] = brainChangeItems(foreman.inbox());
+    const commits = ports.brainStore.commits.length;
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", audience: ["wizard"] as never, from: "ui" });
+
+    expect(result).toEqual({ ok: false, error: expect.stringContaining('a lesson can\'t be for "wizard"') });
+    expect(ports.brainStore.commits.length).toBe(commits);
+    expect(foreman.inbox()).toHaveLength(1);
+  });
+
+  it("a repo lesson goes to the repo's agent instructions as before, untagged", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+
+    await ports.agentRunner.propose(runId, { kind: "lesson", scope: "repo", title: "Run lint", text: "x", audience: ["pm"], areas: ["ui"] });
+
+    expect(brainChangeItems(foreman.inbox())[0]!.proposal).toEqual({ kind: "lesson", scope: "repo", title: "Run lint", text: "x" });
   });
 });

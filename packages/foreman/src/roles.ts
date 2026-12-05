@@ -1,3 +1,5 @@
+import { acceptanceCriteria, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
+import type { Lens } from "./lenses.ts";
 import type { Ticket } from "./ports/index.ts";
 import { skillPrompt, SKILLS_PLUGIN } from "./skills.ts";
 import type { TicketRole } from "./tickets.ts";
@@ -42,6 +44,27 @@ export const ROLE_PACKS: Readonly<Record<TicketRole, RolePack>> = {
     implementerSkills: ["diagnosing-bugs"],
     reviewFocus:
       "build, CI, deployment and configuration changes: least privilege, no secrets in the repo, reproducibility, and rollback",
+  },
+};
+
+/** What a Lens brings to a Ticket: the one thing its read-only Reviewer looks for, whatever the Ticket's Roles. */
+export interface LensPack {
+  readonly reviewFocus: string;
+}
+
+/** The one place each Lens is mapped to its review focus, beside the Roles' packs. Which Tickets get which Lens: lenses.ts. */
+export const LENS_PACKS: Readonly<Record<Lens, LensPack>> = {
+  security: {
+    reviewFocus:
+      "what an attacker could now do that they couldn't before: authentication and authorization, secrets and credentials, untrusted input and injection, exposed APIs, infrastructure and its permissions, and new or changed dependencies",
+  },
+  privacy: {
+    reviewFocus:
+      "personal and stored data: what is collected and why, what reaches logs, events and error messages, what goes to third parties, and retention and deletion",
+  },
+  doubt: {
+    reviewFocus:
+      "every claim in the Implementer's summary (and its evidence map, if it gave one): take each claim in turn and try to prove it false from the code and the tests, and list each claim you disproved or that nothing proves",
   },
 };
 
@@ -105,6 +128,28 @@ export function implementerPermissions(roles: readonly string[]): PermissionProf
   return { readOnly: false, editablePaths: [...new Set(profiles.flatMap((profile) => profile.editablePaths ?? []))] };
 }
 
+/**
+ * What a Ticket's Implementer pass asks of the runner, first or sent back:
+ * its Ticket's first Role (or "implementer"), the paths its Roles may edit,
+ * the branch it starts from and its prompt. The one place a pass is put
+ * together; the Foreman adds the secrets, finish check and Diff check.
+ */
+export function implementerPassRequest(
+  roles: readonly string[],
+  ticketId: string,
+  prompt: string,
+  baseBranch: string | undefined,
+): { readonly role: string; readonly ticketId: string; readonly prompt: string; readonly editablePaths?: readonly string[]; readonly baseBranch?: string } {
+  const { editablePaths } = implementerPermissions(roles);
+  return {
+    role: roles[0] ?? "implementer",
+    ticketId,
+    prompt,
+    ...(editablePaths !== undefined && { editablePaths }),
+    ...(baseBranch !== undefined && { baseBranch }),
+  };
+}
+
 /** Whether a Run with this profile may change the file at `path` (relative to the repo root). */
 export function mayChange(profile: PermissionProfile, path: string): boolean {
   if (profile.readOnly) return false;
@@ -142,18 +187,54 @@ export function skillPackOf(roles: readonly string[]): readonly string[] {
   return [...new Set(skills)].map((skill) => `/${SKILLS_PLUGIN}:${skill}`);
 }
 
-/** What a Role's Reviewer focuses on. */
+/** What a Role's Reviewer, or a Lens, focuses on. */
 export function reviewFocusOf(role: string): string {
-  return packOf(role)?.reviewFocus ?? "whether the change does what the Ticket asks, cleanly and with tests";
+  const lens = Object.hasOwn(LENS_PACKS, role) ? LENS_PACKS[role as Lens] : undefined;
+  return (lens ?? packOf(role))?.reviewFocus ?? "whether the change does what the Ticket asks, cleanly and with tests";
+}
+
+/**
+ * What an Implementer of a Ticket with acceptance criteria must end with: an
+ * evidence map proving each criterion with a committed file (see evidence-map.ts).
+ */
+export function evidenceMapInstructions(ticket: Ticket): readonly string[] {
+  const criteria = acceptanceCriteria(ticket.body);
+  if (criteria.length === 0) return [];
+  return [
+    "",
+    `End your final message with an evidence map: a fenced \`\`\`${EVIDENCE_MAP_FENCE} block with one line per proof, "<criterion>. <file> @ <commit> — what it shows", where <criterion> numbers the Ticket's acceptance criteria from 1 (${criteria.length} here), <file> is a committed test (or other file) your commits on this branch changed, and <commit> is the sha it is in. Every criterion needs at least one line; give a criterion more lines for more proofs. For example:`,
+    "",
+    `\`\`\`${EVIDENCE_MAP_FENCE}`,
+    "1. src/theme.test.ts @ 1a2b3c4 — saving on change",
+    "2. e2e/theme.spec.ts @ 1a2b3c4 — a reload keeps the theme",
+    "```",
+    "",
+    "The factory checks the map before review: a criterion without proof, or a file or commit this Ticket's work didn't make, sends the work back once, and a second bad map fails the attempt.",
+    "",
+  ];
 }
 
 /**
  * The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds
  * it, the skill packs of its Roles, and, on a later pass, the Reviewers'
- * findings to address.
+ * findings to address, what was wrong with the last pass's evidence map,
+ * or the Diff check's findings (`from: "diffCheck"`).
  */
-export function implementerPrompt(ticket: Ticket, roles: readonly string[], findings?: string): string {
-  const task = findings === undefined ? "Implement" : "Address the review findings on";
+export function implementerPrompt(
+  ticket: Ticket,
+  roles: readonly string[],
+  findings?: string,
+  evidenceProblems?: readonly string[],
+  from: "review" | "diffCheck" = "review",
+): string {
+  const task =
+    evidenceProblems !== undefined
+      ? "Fix the evidence map of"
+      : findings === undefined
+        ? "Implement"
+        : from === "review"
+          ? "Address the review findings on"
+          : "Fix the Diff check findings on";
   const skills = skillPackOf(roles);
   const { editablePaths } = implementerPermissions(roles);
   return [
@@ -167,15 +248,26 @@ export function implementerPrompt(ticket: Ticket, roles: readonly string[], find
     ...(findings === undefined
       ? []
       : [
-          "Your earlier work on this Ticket is already on this branch. Its Reviewers requested changes; address every finding, then commit on top:",
+          from === "review"
+            ? "Your earlier work on this Ticket is already on this branch. Its Reviewers requested changes; address every finding, then commit on top:"
+            : "Your earlier work on this Ticket is already on this branch. The factory's Diff check, a scan of your changes against the Integration Branch, failed it before any review. Fix every finding at its file and line, then commit on top. Don't weaken a test or a check to get past it: lift a skip, remove a suppression by fixing what it hid, restore a deleted test, split an oversized change.",
           "",
           findings,
+          "",
+        ]),
+    ...(evidenceProblems === undefined
+      ? []
+      : [
+          "Your earlier work on this Ticket is already on this branch, but its evidence map doesn't hold up. Fix what's wrong (commit a missing test if a criterion has none), then end with a corrected evidence map:",
+          "",
+          ...evidenceProblems.map((problem) => `- ${problem}`),
           "",
         ]),
     ...(editablePaths === undefined
       ? []
       : [`Change only infrastructure files matching ${editablePaths.join(", ")}: the Run fails if your commits change anything else.`, ""]),
     "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
+    ...evidenceMapInstructions(ticket),
     "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
   ].join("\n");
 }

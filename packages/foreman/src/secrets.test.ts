@@ -40,7 +40,7 @@ function factory(options: { tickets?: unknown[]; dev?: Record<string, string> } 
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
   const tickets = options.tickets ?? [
-    { key: "T1", title: "Checkout form", body: "A card form.", roles: ["frontend"], blockedBy: [] },
+    { key: "T1", title: "Checkout form", body: "A card form.", roles: ["frontend"], risk: "low", blockedBy: [] },
   ];
 
   /** Grills, approves the spec and cuts the Tickets, so the first Ticket Run is working. */

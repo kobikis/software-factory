@@ -25,7 +25,7 @@ function sectionBounds(lines: readonly string[], heading: string): { start: numb
 }
 
 /** The text of the recipe's `## <heading>` section, up to the next heading of its level or above, or undefined if empty or missing. */
-function section(recipe: string, heading: string): string | undefined {
+export function section(recipe: string, heading: string): string | undefined {
   const lines = recipe.split("\n");
   const bounds = sectionBounds(lines, heading);
   if (bounds === undefined) return undefined;
@@ -48,6 +48,30 @@ export function withTestSection(recipe: string, testSectionText: string): string
   if (bounds === undefined) return recipe.trim() === "" ? `${testSectionText}\n` : `${recipe.trimEnd()}\n\n${testSectionText}\n`;
   const after = lines.slice(bounds.end);
   return [...lines.slice(0, bounds.start), testSectionText, ...(after.length > 0 ? ["", ...after] : [""])].join("\n");
+}
+
+/**
+ * The recipe with `line` in its `## <heading>` section: in place of the first
+ * line `replaces` picks, else after the section's last line of text. A recipe
+ * without the section gets it at its end.
+ */
+export function withSectionLine(recipe: string, heading: string, line: string, replaces: (line: string) => boolean = () => false): string {
+  const lines = recipe.split("\n");
+  const bounds = sectionBounds(lines, heading);
+  if (bounds === undefined) return `${recipe.trimEnd()}${recipe.trim() === "" ? "" : "\n\n"}## ${heading}\n\n${line}\n`;
+  const inSection = lines.slice(bounds.start + 1, bounds.end);
+  const replaced = inSection.findIndex(replaces);
+  if (replaced !== -1) {
+    lines[bounds.start + 1 + replaced] = line;
+    return lines.join("\n");
+  }
+  const lastText = inSection.findLastIndex((candidate) => candidate.trim() !== "");
+  if (lastText === -1) {
+    // A section that is only its heading: the line goes between blank lines.
+    return [...lines.slice(0, bounds.start + 1), "", line, "", ...lines.slice(bounds.start + 1).filter((_, index) => index >= inSection.length)].join("\n");
+  }
+  const at = bounds.start + 1 + lastText + 1;
+  return [...lines.slice(0, at), line, ...lines.slice(at)].join("\n");
 }
 
 /** The Run Recipe's Boot, Seed and Health check sections, or undefined if it lacks Boot or Health check. */

@@ -1,4 +1,5 @@
 import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
+import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import type { SettingsChange } from "./settings.ts";
@@ -135,6 +136,10 @@ export interface ResolveInboxItem {
   readonly request?: string;
   /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */
   readonly targetRepo?: string;
+  /** Approving a Brain lesson only: who it's for, instead of the audience the Retro proposed. */
+  readonly audience?: readonly LessonAudience[];
+  /** Approving a Brain lesson only: the areas it applies to, instead of the ones the Retro proposed. */
+  readonly areas?: readonly LessonArea[];
   /** The Surface the owner acted on. */
   readonly from: Surface;
 }

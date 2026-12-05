@@ -1,9 +1,19 @@
 "use client";
 
 import type { OrderView, TicketProgress, TicketView } from "@software-factory/foreman";
-import { clockTime, plural, ticketAttempts, ticketWaves, tokenBreakdown, tokenCount, usd } from "@software-factory/foreman/client";
+import {
+  clockTime,
+  lensVerdicts,
+  plural,
+  ticketAttempts,
+  ticketRating,
+  ticketWaves,
+  tokenBreakdown,
+  tokenCount,
+  usd,
+} from "@software-factory/foreman/client";
 import { Eyebrow } from "@/components/eyebrow";
-import { TICKET_TONES, TONE_CLASSES } from "@/lib/tones";
+import { LENS_VERDICT_TONES, RISK_TONES, TICKET_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { Card } from "./parts";
 
@@ -39,6 +49,7 @@ export function TicketsTab({ order }: { order: OrderView }) {
         ))}
       </div>
       {order.integrationBranch !== undefined && <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />}
+      <EvidenceMaps tickets={order.tickets} />
     </div>
   );
 }
@@ -47,6 +58,8 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
   const tone = TONE_CLASSES[TICKET_TONES[ticket.state]];
   const { attempts, sandboxRetries } = ticketAttempts(order, ticket.id);
   const commits = ticket.commits?.length ?? 0;
+  const { risk, areas } = ticketRating(ticket);
+  const lenses = lensVerdicts(order, ticket);
   return (
     <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", OUTLINED.has(ticket.state) ? tone.border : "border-border-subtle")}>
       <span className="flex justify-between gap-2 text-xs text-muted-foreground">
@@ -63,6 +76,23 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
           </span>
         ))}
       </span>
+      <span data-testid="ticket-rating" className="text-xs text-muted-foreground">
+        <span className={cn("font-medium", TONE_CLASSES[RISK_TONES[risk]].text)}>{risk[0]!.toUpperCase() + risk.slice(1)} risk</span>
+        {areas.length > 0 ? ` · ${areas.join(", ")}` : ""}
+      </span>
+      {lenses.length > 0 && (
+        <dl aria-label={`Lenses of Ticket #${ticket.id}`} className="m-0 flex flex-col gap-1.5 text-xs">
+          {lenses.map((lens) => (
+            <div key={lens.lens} data-testid="ticket-lens" className="grid grid-cols-[1fr_auto] gap-x-2">
+              <dt className="font-medium">{lens.lens} Lens</dt>
+              <dd data-testid="lens-verdict" className={cn("m-0", TONE_CLASSES[LENS_VERDICT_TONES[lens.verdict]].text)}>
+                {lens.verdict}
+              </dd>
+              <dd className="col-span-2 m-0 text-muted-foreground">{lens.fromChanges ? `Added: ${lens.reason}` : lens.reason}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <span className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
         {attempts > 0 && <span>Attempt {attempts}</span>}
         {sandboxRetries > 0 && <span>{plural(sandboxRetries, "sandbox retry", "sandbox retries")}</span>}
@@ -76,6 +106,11 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
             {plural(commits, "commit")}
           </a>
         )}
+        {ticket.evidenceMap && (
+          <a href={`#evidence-${ticket.id}`} className="text-link">
+            Evidence map
+          </a>
+        )}
       </span>
       {ticket.state === "Retrying" && ticket.retryAt && (
         <span className="text-xs text-needs-you">
@@ -86,6 +121,53 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
         <span className="text-xs text-muted-foreground">Blocked by {ticket.blockedBy.map((id) => `#${id}`).join(", ")}</span>
       )}
     </li>
+  );
+}
+
+/**
+ * Each Ticket's evidence map, from its latest checked Implementer pass: every
+ * acceptance criterion with the committed files that prove it, so the owner
+ * sees the proof at the merge Gate. Nothing until a Ticket has one.
+ */
+function EvidenceMaps({ tickets }: { tickets: readonly TicketView[] }) {
+  const mapped = tickets.filter((ticket) => ticket.evidenceMap !== undefined);
+  if (mapped.length === 0) return null;
+  return (
+    <Card className="px-[18px] py-4">
+      <section aria-labelledby="evidence-maps-heading" className="flex flex-col gap-3">
+        <h2 id="evidence-maps-heading" className="m-0 text-sm font-semibold text-muted-foreground">
+          Evidence maps
+        </h2>
+        <p className="m-0 text-xs text-muted-foreground">Each acceptance criterion, and the committed test or file the Implementer cites as its proof. The factory checked every file and commit before review.</p>
+        {mapped.map((ticket) => (
+          <div key={ticket.id} id={`evidence-${ticket.id}`} className="flex scroll-mt-4 flex-col gap-1">
+            <h3 className="m-0 text-xs font-medium">
+              <span className="font-mono text-muted-foreground">#{ticket.id}</span> {ticket.title}
+            </h3>
+            <ol aria-label={`Evidence map of Ticket #${ticket.id}`} className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs">
+              {ticket.evidenceMap!.criteria.map((criterion) => (
+                <li key={criterion.number} className="flex flex-col gap-0.5">
+                  <span>
+                    {criterion.number}. {criterion.text}
+                  </span>
+                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0 pl-4 text-muted-foreground">
+                    {criterion.proofs.map((proof) => (
+                      <li key={`${proof.path}@${proof.commit}`}>
+                        <code className="font-mono text-xs text-foreground">{proof.path}</code> @{" "}
+                        <code title={proof.commit} className="font-mono text-xs">
+                          {proof.commit.slice(0, 7)}
+                        </code>
+                        {proof.note !== undefined && ` — ${proof.note}`}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))}
+      </section>
+    </Card>
   );
 }
 

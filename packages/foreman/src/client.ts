@@ -27,6 +27,16 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORIGIN_NAMES } from "./orders.ts";
+export {
+  ALL_AREAS,
+  EVERYONE,
+  LESSON_AREAS,
+  LESSON_AUDIENCE_LABELS,
+  LESSON_AUDIENCES,
+  lessonTagRows,
+  lessonTags,
+  lessonTagsText,
+} from "./lesson-tags.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES } from "./connections.ts";
 export {
   ASSISTANT_MODEL_IDS,
@@ -117,6 +127,8 @@ export {
   holdoutSummary,
   mergeGateChangeSize,
   inboxItemSubject,
+  isAimedLesson,
+  lessonChangeNote,
   newestFirst,
   orderInboxItems,
   resolutionSummary,
@@ -146,6 +158,12 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { diffCheckFailed, diffCheckFindingText, diffCheckText } from "./diff-check.ts";
+export type { DiffCheckFinding, DiffCheckResult } from "./diff-check.ts";
+export { diffCheckSettingsView } from "./diff-check-settings.ts";
+export type { DiffCheckSettings, DiffCheckSettingsRow, DiffCheckSettingsView } from "./diff-check-settings.ts";
+export type { TargetRepoDiffCheckSettings } from "./diff-checks.ts";
+export { lensVerdicts, ticketRating } from "./lenses.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
   TELEGRAM_BOT_GUIDE_URL,

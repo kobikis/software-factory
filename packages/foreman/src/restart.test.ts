@@ -26,6 +26,7 @@ function independent(count: number) {
     title: `Ticket ${index + 1}`,
     body: `Slice ${index + 1}.`,
     roles: ["backend"],
+    risk: "low",
     blockedBy: [],
   }));
 }
@@ -109,8 +110,8 @@ describe("restarting the factory mid-Building", () => {
 
   it("goes on dispatching the Frontier as Tickets land after the restart", async () => {
     const tickets = [
-      { key: "T1", title: "Tokens", body: "Tokens.", roles: ["frontend"], blockedBy: [] },
-      { key: "T2", title: "Toggle", body: "Toggle.", roles: ["frontend"], blockedBy: ["T1"] },
+      { key: "T1", title: "Tokens", body: "Tokens.", roles: ["frontend"], risk: "low", blockedBy: [] },
+      { key: "T2", title: "Toggle", body: "Toggle.", roles: ["frontend"], risk: "low", blockedBy: ["T1"] },
     ];
     const { ports, orderId } = await orderBuilding(tickets);
 
@@ -407,8 +408,8 @@ describe("the tracker as the control plane", () => {
 
   it("reconciles on its own every minute, picking up a blocker the owner closed by hand", async () => {
     const tickets = [
-      { key: "T1", title: "Tokens", body: "Tokens.", roles: ["frontend"], blockedBy: [] },
-      { key: "T2", title: "Toggle", body: "Toggle.", roles: ["frontend"], blockedBy: ["T1"] },
+      { key: "T1", title: "Tokens", body: "Tokens.", roles: ["frontend"], risk: "low", blockedBy: [] },
+      { key: "T2", title: "Toggle", body: "Toggle.", roles: ["frontend"], risk: "low", blockedBy: ["T1"] },
     ];
     const { ports, foreman, orderId } = await orderBuilding(tickets);
     // The owner did Tokens by hand and closed it on GitHub; no event tells the Foreman.

@@ -101,8 +101,11 @@ export const MAX_COMMAND_OUTPUT = 64_000;
 /** The exit status of `timeout` when it stopped the command at its limit. */
 const TIMED_OUT = 124;
 
+/** The most of git's output read at once: a pass's whole diff, for the Diff check. Past it, reading fails. */
+export const MAX_GIT_OUTPUT = 64 * 1024 * 1024;
+
 async function hostGit(cwd: string, args: readonly string[]): Promise<string> {
-  const { stdout } = await promisify(execFile)("git", [...args], { cwd, maxBuffer: 8 * MAX_INSPECTED_DIFF });
+  const { stdout } = await promisify(execFile)("git", [...args], { cwd, maxBuffer: MAX_GIT_OUTPUT });
   return stdout;
 }
 
@@ -141,11 +144,44 @@ export async function inspectBranch(
   return { changedFiles, diff: diff.length > MAX_INSPECTED_DIFF ? diff.slice(0, MAX_INSPECTED_DIFF) : diff };
 }
 
-/** Every file the commits changed, by asking git in the host clone. */
-async function gitChangedFiles(cwd: string, commits: readonly string[]): Promise<readonly string[]> {
+/**
+ * The git arguments for a pass's diff, which the Diff check scans: its
+ * branch's commits since it left `baseBranch` (three dots: what the base did
+ * since isn't the pass's), renames detected, no context lines, paths as
+ * they are, and no diff drivers or text filters a repo could configure.
+ */
+export function passDiffArgs(work: { readonly branch: string; readonly baseBranch: string }): string[] {
+  return ["-c", "core.quotePath=false", "diff", "-M", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", `${work.baseBranch}...${work.branch}`, "--"];
+}
+
+/** The git arguments for each of a pass's commits' own diffs, after a `commit <sha>` line each, where the Diff check looks for credentials. */
+export function passHistoryArgs(work: { readonly branch: string; readonly baseBranch: string }): string[] {
+  return [
+    "-c",
+    "core.quotePath=false",
+    "log",
+    "-p",
+    "-M",
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--format=commit %H",
+    `${work.baseBranch}..${work.branch}`,
+    "--",
+  ];
+}
+
+/**
+ * Every file the commits changed, by asking git in the host clone. A rename
+ * counts as changing both its old and its new path (`--no-renames`, whatever
+ * the clone's git config says), as `GitRepo.changedFiles` reads it: moving a
+ * file out of a folder a Run may not edit changes that folder.
+ */
+export async function gitChangedFiles(cwd: string, commits: readonly string[]): Promise<readonly string[]> {
   const files = new Set<string>();
   for (const sha of commits) {
-    const { stdout } = await promisify(execFile)("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha], { cwd });
+    const { stdout } = await promisify(execFile)("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "--no-renames", sha], { cwd });
     for (const path of stdout.split("\n")) if (path !== "") files.add(path);
   }
   return [...files];
@@ -240,6 +276,12 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     },
     async inspect(work) {
       return inspectBranch(options.git ?? hostGit, await options.repoDir(work.targetRepo), work);
+    },
+    async passDiff(work) {
+      const git = options.git ?? hostGit;
+      const cwd = await options.repoDir(work.targetRepo);
+      const [diff, history] = await Promise.all([git(cwd, passDiffArgs(work)), git(cwd, passHistoryArgs(work))]);
+      return { diff, history };
     },
     async runCommand(command) {
       await options.network?.ready();

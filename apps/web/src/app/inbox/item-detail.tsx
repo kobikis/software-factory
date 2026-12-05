@@ -7,7 +7,11 @@ import {
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
+  isAimedLesson,
   isDeliveredItem,
+  lessonChangeNote,
+  lessonTags,
+  lessonTagsText,
   plural,
   resolutionSummary,
   scheduleWhen,
@@ -242,7 +246,10 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             )}
             .
           </Para>
-          {proposal.kind === "lesson" && proposal.scope === "repo" && (
+          {isAimedLesson(proposal) && <Para testId="lesson-tags">{lessonTagsText(lessonTags(proposal))}</Para>}
+          {proposal.kind === "lesson" && proposal.repeats !== undefined && <Para testId="lesson-repeat">{lessonChangeNote(proposal)}</Para>}
+          {proposal.kind === "lesson" && proposal.enforces !== undefined && <Para testId="lesson-destination">{lessonChangeNote(proposal)}</Para>}
+          {proposal.kind === "lesson" && proposal.scope === "repo" && proposal.enforces === undefined && (
             <Para testId="lesson-destination">
               Approving opens a pull request adding it to the Target Repo&apos;s{" "}
               {proposal.path ? <code className="font-mono text-sm">{proposal.path}</code> : "agent instructions (CLAUDE.md or AGENTS.md)"}.
@@ -341,7 +348,12 @@ function PageDiff({ path, lines }: { path: string; lines: readonly DiffLine[] })
   return (
     <figure className="m-0 flex flex-col overflow-hidden rounded-xl border border-border-subtle bg-card">
       <figcaption className="border-b border-border-subtle px-4 py-2 font-mono text-xs text-muted-foreground">{path}</figcaption>
-      <pre aria-label={`Changes to ${path}`} className="m-0 max-h-[480px] overflow-auto py-3 font-mono text-xs">
+      {/* Focusable, so a long diff can be scrolled from the keyboard. */}
+      <pre
+        aria-label={`Changes to ${path}`}
+        tabIndex={0}
+        className="m-0 max-h-[480px] overflow-auto py-3 font-mono text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
         {lines.map((line, index) => {
           const mark = DIFF_MARKS[line.kind];
           return (

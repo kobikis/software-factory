@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  checkDiff,
   CREDENTIALS_ROLE,
   errorText,
   runBranch,
@@ -11,6 +12,8 @@ import {
   type AgentRunner,
   type BrainProposal,
   type Cost,
+  type DiffCheckResult,
+  type DiffCheckRules,
   type FinishCheck,
   type ReattachedRun,
   type ResumedTurn,
@@ -465,12 +468,25 @@ export class SandcastleAgentRunner implements AgentRunner {
           this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: stillFailing(lastCheck) });
           return;
         }
+        const branch = result?.branch ?? run.branch;
+        // The Diff check, beside the permission checks above: code scans the pass's changes before any Reviewer.
+        let diffCheck: DiffCheckResult | undefined;
+        if (run.request.diffCheck !== undefined) {
+          const checked = await this.#diffCheck(run.request, run.request.diffCheck, branch);
+          if (run.state !== "Running") return;
+          if (typeof checked === "string") {
+            this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: `The Diff check couldn't read the pass's changes: ${checked}` });
+            return;
+          }
+          diffCheck = checked;
+        }
         this.#end(run, "Finished", {
           type: "RunFinished",
           runId: run.id,
           ...(reply.summary !== undefined && { summary: reply.summary }),
-          branch: result?.branch ?? run.branch,
+          branch,
           commits: run.commits,
+          ...(diffCheck !== undefined && { diffCheck }),
         });
         return;
       }
@@ -480,6 +496,22 @@ export class SandcastleAgentRunner implements AgentRunner {
           runId: run.id,
           reason: "The agent stopped without finishing or asking anything.",
         });
+    }
+  }
+
+  /**
+   * The Diff check of the pass on `branch` against the branch it started
+   * from, or why its changes couldn't be read. Only the result leaves here:
+   * rule, path and line, never the diff or anything it matched.
+   */
+  async #diffCheck(request: RunRequest & { readonly targetRepo: string }, rules: DiffCheckRules, branch: string): Promise<DiffCheckResult | string> {
+    if (this.#sandbox.passDiff === undefined) return "this sandbox can't show them.";
+    if (request.baseBranch === undefined) return "the Run has no branch it started from.";
+    try {
+      const { diff, history } = await this.#sandbox.passDiff({ targetRepo: request.targetRepo, branch, baseBranch: request.baseBranch });
+      return await checkDiff(diff, rules, history);
+    } catch (error) {
+      return errorText(error);
     }
   }
 

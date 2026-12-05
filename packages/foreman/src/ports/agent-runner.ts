@@ -1,3 +1,6 @@
+import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
+import type { LessonArea, LessonAudience } from "../lesson-tags.ts";
+
 /**
  * Starts Runs: one agent working one Ticket (or one Order phase) in its own
  * isolated workspace. A Run reports back through `onEvent`, which resolves
@@ -149,6 +152,13 @@ export interface RunRequest {
    */
   readonly finishCheck?: FinishCheckRequest;
   /**
+   * An Implementer Run's Diff check (ADR-0014): the rules its changes against
+   * `baseBranch` are scanned with when it finishes, by code, before any
+   * Reviewer. The runner reports the result on `RunFinished.diffCheck`, and
+   * fails the Run if it can't run the check. Other Runs have none.
+   */
+  readonly diffCheck?: DiffCheckRules;
+  /**
    * Environment variables for this Run's agent process only, by name: the dev
    * and test values of the Run Recipe's Required secrets. A runner passes them
    * to the sandbox at run time and never logs, persists or bakes them into an
@@ -267,6 +277,8 @@ export type RunEvent =
       readonly branch?: string;
       /** The Run's commits, oldest first, by sha. */
       readonly commits?: readonly string[];
+      /** Its Diff check, when the request had one: rule, path and line of each finding, never what matched. */
+      readonly diffCheck?: DiffCheckResult;
     }
   | {
       readonly type: "RunFailed";
@@ -350,6 +362,22 @@ export type BrainProposal =
       readonly text: string;
       readonly scope?: LessonScope;
       readonly path?: string;
+      /** Who a Brain lesson is for; untagged means everyone. A repo lesson has none: every agent reads the repo's instructions. */
+      readonly audience?: readonly LessonAudience[];
+      /** Which areas of code a Brain lesson applies to; untagged means all. */
+      readonly areas?: readonly LessonArea[];
+      /**
+       * The id of a Brain lesson whose mistake this Order made again: approving
+       * counts one more recurrence on that lesson instead of adding a new one.
+       * `title` is then that lesson's and `text` says how it happened again.
+       */
+      readonly repeats?: string;
+      /**
+       * Only from the Foreman, never an agent: a repo lesson that adds a Diff
+       * check rule (`text`, one line) to the Run Recipe, enforcing the Brain
+       * lesson with this id. Approving marks that lesson enforced there.
+       */
+      readonly enforces?: string;
     };
 
 /** Where a lesson belongs: the factory's Brain, or the Order's Target Repo. */

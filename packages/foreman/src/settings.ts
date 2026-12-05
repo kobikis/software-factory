@@ -36,6 +36,12 @@ export interface Settings {
   readonly newRunsPaused: boolean;
   /** Whether the Supervisor watches working Runs, and when it acts. */
   readonly supervisor: SupervisorSettings;
+  /**
+   * How many recurrences make a Brain lesson a Diff check rule: once a
+   * lesson's mistake came back this often, the Retro proposes a rule for the
+   * Target Repo's Run Recipe instead of another repeat.
+   */
+  readonly promoteAfter: number;
 }
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
@@ -57,6 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   codingHours: NO_CODING_HOURS,
   newRunsPaused: false,
   supervisor: DEFAULT_SUPERVISOR_SETTINGS,
+  promoteAfter: 3,
 };
 
 /** A change to some Settings. Models not named keep their current value. */
@@ -81,7 +88,7 @@ export interface SupervisorSettingsChange {
  */
 export function applySettings(current: Settings, change: unknown): { settings: Settings } | { error: string } {
   if (typeof change !== "object" || change === null) return { error: "Settings must be an object." };
-  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours, newRunsPaused, supervisor } =
+  const { runBudgetUsd, orderCapUsd, monthlyCeilingUsd, maxConcurrentRuns, maxOpenOrdersPerRepo, models, codingHours, newRunsPaused, supervisor, promoteAfter } =
     change as Record<
     string,
     unknown
@@ -98,6 +105,9 @@ export function applySettings(current: Settings, change: unknown): { settings: S
   }
   if (maxOpenOrdersPerRepo !== undefined && !(Number.isInteger(maxOpenOrdersPerRepo) && (maxOpenOrdersPerRepo as number) > 0)) {
     return { error: "The open-Order limit per Target Repo must be a positive whole number." };
+  }
+  if (promoteAfter !== undefined && !(Number.isInteger(promoteAfter) && (promoteAfter as number) > 0)) {
+    return { error: "The recurrences that make a lesson a Diff check rule must be a whole number of at least 1." };
   }
   if (newRunsPaused !== undefined && typeof newRunsPaused !== "boolean") return { error: "New Runs are either paused or not." };
   const nextModels: Record<ModelRole, string> = { ...current.models };
@@ -130,6 +140,7 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       codingHours: nextCodingHours,
       newRunsPaused: (newRunsPaused as boolean | undefined) ?? current.newRunsPaused,
       supervisor: nextSupervisor.supervisor,
+      promoteAfter: (promoteAfter as number | undefined) ?? current.promoteAfter,
     },
   };
 }

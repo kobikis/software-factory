@@ -441,6 +441,7 @@ describe("Settings", () => {
         thresholds: { needs_human: 0.8, worker_stuck: 0.8, work_off_track: 0.8, instructions_drift: 0.8 },
         graceMinutes: 5,
       },
+      promoteAfter: 3,
     });
   });
 

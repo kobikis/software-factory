@@ -1,10 +1,14 @@
 import type { OrderCost } from "./costs.ts";
+import type { DiffCheckResult } from "./diff-check.ts";
 import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
+import type { EvidenceMap } from "./evidence-map.ts";
 import type { CommitSummary } from "./ports/repo.ts";
 import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
+import type { Lens, RoutedLens } from "./lenses.ts";
+import type { TicketArea, TicketRisk } from "./tickets.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -213,6 +217,12 @@ export interface TicketView {
   readonly title: string;
   /** The Ticket's Roles, e.g. "backend". */
   readonly roles: readonly string[];
+  /** How risky the PM rated it. None, e.g. a Ticket the factory cut itself: DEFAULT_TICKET_RISK. */
+  readonly risk?: TicketRisk;
+  /** The areas the PM expects it to touch. */
+  readonly areas?: readonly TicketArea[];
+  /** The Lenses its work goes through, and why, once it was first reviewed (see lenses.ts). */
+  readonly lenses?: readonly RoutedLens[];
   /** Ids of the Tickets that block this one. */
   readonly blockedBy: readonly string[];
   readonly state: TicketProgress;
@@ -231,6 +241,8 @@ export interface TicketView {
   readonly fixesVerifyingRound?: number;
   /** What all of the Ticket's Runs have spent, once any has reported a Cost. */
   readonly cost?: Cost;
+  /** The latest Implementer pass's checked evidence map: each acceptance criterion and the committed files that prove it. */
+  readonly evidenceMap?: EvidenceMap;
 }
 
 /** A spec as published to the tracker. */
@@ -301,8 +313,10 @@ export interface RunView {
   /** The Role applied to the agent, e.g. "pm". */
   readonly role: string;
   readonly status: RunStatus;
-  /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective. */
+  /** True for a read-only Reviewer Run, which judges its Ticket's Implementer's work from its Role's perspective, or through a Lens. */
   readonly reviewer?: boolean;
+  /** Set on a Reviewer Run that is one of its Ticket's Lenses rather than a Role Reviewer. */
+  readonly lens?: Lens;
   /** A finished Reviewer Run's verdict. */
   readonly verdict?: ReviewVerdict;
   /** The Run's tokens and cost estimate so far, once the agent has reported any. */
@@ -325,6 +339,12 @@ export interface RunView {
   readonly supervision?: RunSupervision;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
   readonly finishCheck?: FinishCheck;
+  /** A finished Implementer Run's Diff check: its findings by file and line, never what matched. */
+  readonly diffCheck?: DiffCheckResult;
+  /** Why an Implementer pass was checked with the default Diff check: its Run Recipe's Diff check section, or the recipe, couldn't be read. */
+  readonly diffCheckProblem?: string;
+  /** What was wrong with a finished Implementer pass's evidence map, which sent its work back or failed its attempt. */
+  readonly evidenceProblems?: readonly string[];
 }
 
 /**
@@ -410,4 +430,52 @@ export function withRun(order: OrderView, runId: string, change: Partial<RunView
  */
 export function latestAttempt(order: OrderView, ticketId: string): number {
   return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
+}
+
+/** Where a Reviewer Run (a Role Reviewer or a Lens) stands in its review round. */
+export type ReviewerState = "reviewing" | "starting again" | "passed" | "changes requested" | "failed" | "stopped";
+
+/**
+ * Where a Reviewer Run stands, for the review round (reviews.ts: it waits
+ * while any Reviewer is reviewing or starting again) and the Ticket card
+ * (lenses.ts). A Reviewer whose sandbox failed starts again; so does one that
+ * finished without a verdict, because its verdict contradicted its findings
+ * and it is being asked again.
+ */
+export function reviewerState(run: Pick<RunView, "status" | "verdict">): ReviewerState {
+  switch (run.status) {
+    case "Running":
+    case "WaitingOnOwner":
+      return "reviewing";
+    case "SandboxFailed":
+      return "starting again";
+    case "Finished":
+      return run.verdict === "Passed" ? "passed" : run.verdict === "ChangesRequested" ? "changes requested" : "starting again";
+    case "Failed":
+      return "failed";
+    case "Interrupted":
+    case "Stopped":
+      return "stopped";
+  }
+}
+
+/** Whether the review round still waits for this Reviewer. */
+export function reviewerPending(run: Pick<RunView, "status" | "verdict">): boolean {
+  const state = reviewerState(run);
+  return state === "reviewing" || state === "starting again";
+}
+
+/**
+ * The Implementer passes of `run`'s attempt at its Ticket, oldest first: the
+ * finished ones, and `run` itself whatever its status. What "this attempt's
+ * work" means for its changed files, its evidence map and its Diff checks.
+ */
+export function attemptPasses(order: OrderView, run: RunView): RunView[] {
+  return order.runs.filter(
+    (candidate) =>
+      candidate.ticketId === run.ticketId &&
+      candidate.reviewer !== true &&
+      (candidate.attempt ?? 1) === (run.attempt ?? 1) &&
+      (candidate.status === "Finished" || candidate.id === run.id),
+  );
 }

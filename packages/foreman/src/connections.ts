@@ -9,7 +9,8 @@ import {
 import { CONNECTION_TITLES } from "./connection-view.ts";
 import { ollamaAddressProblem, ollamaModelProblem } from "./local-model.ts";
 import { isSlackUserId } from "./slack-app.ts";
-import { isTelegramUserId, isTelegramUsername, TELEGRAM_TOKEN_PATTERN } from "./telegram-bot.ts";
+import { SECRET_SHAPES } from "./secret-shapes.ts";
+import { isTelegramUserId, isTelegramUsername } from "./telegram-bot.ts";
 import type { ForemanContext } from "./context.ts";
 
 /**
@@ -185,15 +186,6 @@ export type ConnectionChangeReason = (typeof CONNECTION_CHANGE_REASONS)[number];
 
 /** The longest text a connection's detail or problem may hold. */
 const MAX_TEXT = 300;
-
-/**
- * Shapes of the secrets connections use (Slack bot and app tokens, Telegram
- * bot tokens, Anthropic keys and tokens, Google refresh and access tokens,
- * Google client secrets).
- * Connection state is for Surfaces to show, so anything shaped like one is
- * refused, wherever it appears.
- */
-const SECRET_SHAPES = [/xox[a-z]-/i, /xapp-/i, /sk-ant-/i, /\b1\/\/[\w-]{6,}/, /\bya29\./, /GOCSPX-/, TELEGRAM_TOKEN_PATTERN];
 
 type DetailCheck = (value: unknown) => string | undefined;
 

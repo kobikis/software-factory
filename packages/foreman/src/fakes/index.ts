@@ -70,6 +70,8 @@ import type {
   WorkInProgress,
 } from "../ports/index.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
+import type { DiffCheckResult } from "../diff-check.ts";
+import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
@@ -339,6 +341,11 @@ export class InMemoryRepo implements Repo {
 
   async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
     return this.fileAt(targetRepo, branch, path);
+  }
+
+  async changedFiles(targetRepo: string, commits: readonly string[]): Promise<readonly string[]> {
+    const { commits: known } = this.#repo(targetRepo);
+    return [...new Set(commits.flatMap((sha) => Object.keys(known.get(sha)?.changes ?? {})))];
   }
 
   /** The file's content at the branch's tip, or undefined if no commit on it wrote the file. */
@@ -643,7 +650,7 @@ export class InMemoryRepoHost implements RepoHost {
     const content = this.#contents.get(targetRepo)?.get(path);
     if (content !== undefined) return content;
     // An onboarded repo's Run Recipe says how to boot its app, as Onboarding asks.
-    return path === ONBOARDING_FILES.runRecipe ? CANNED_RUN_RECIPE : "";
+    return path === ONBOARDING_FILES.runRecipe ? cannedRunRecipe(targetRepo) : "";
   }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
@@ -1073,7 +1080,13 @@ export class ScriptedAgentRunner implements AgentRunner {
   requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
     return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
   }
-  finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+  /**
+   * The Run finishes. A Run whose request has Diff check rules reports
+   * `work.diffCheck`, or a clean check of the files it says it changed (none).
+   */
+  finish(runId: string, summary?: string, work: ScriptedWork = {}): Promise<void> {
+    const rules = this.runs.find((run) => run.runId === runId)?.request.diffCheck;
+    const diffCheck = work.diffCheck ?? (rules === undefined ? undefined : { files: 0, findings: [] });
     return this.#emit(
       {
         type: "RunFinished",
@@ -1081,6 +1094,7 @@ export class ScriptedAgentRunner implements AgentRunner {
         ...(summary !== undefined && { summary }),
         ...(work.branch !== undefined && { branch: work.branch }),
         ...(work.commits !== undefined && { commits: work.commits }),
+        ...(diffCheck !== undefined && { diffCheck }),
       },
       "Finished",
     );
@@ -1096,7 +1110,7 @@ export class ScriptedAgentRunner implements AgentRunner {
     for (const { runId } of reviewers) await this.finish(runId, `No findings.\n\n${PASS_VERDICT}`);
   }
   /** The Implementer Run finishes, and then every Reviewer of its Ticket passes the work. */
-  async finishReviewed(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+  async finishReviewed(runId: string, summary?: string, work: ScriptedWork = {}): Promise<void> {
     const ticketId = this.runs.find((run) => run.runId === runId)?.request.ticketId;
     await this.finish(runId, summary, work);
     await this.passReviews(ticketId);
@@ -1143,6 +1157,13 @@ export class ScriptedAgentRunner implements AgentRunner {
 
 type RunEventOf<T extends RunEvent["type"]> = Extract<RunEvent, { type: T }>;
 
+/** What a scripted Run finishes with besides its summary. */
+export interface ScriptedWork {
+  readonly branch?: string;
+  readonly commits?: readonly string[];
+  readonly diffCheck?: DiffCheckResult;
+}
+
 /** One scripted grilling round: what the PM says first, then its questions. */
 export interface CannedRound {
   readonly preamble: string;
@@ -1187,7 +1208,7 @@ export const CANNED_RETRO_LESSONS: readonly BrainProposal[] = [
     title: "Point agents at the agent map",
     text: "Implementers searched for the test command; docs/agents/agent-map.md has it.",
   },
-  { kind: "lesson", title: "Ask where settings are saved while grilling", text: "An Implementer had to ask it as a Question." },
+  { kind: "lesson", title: "Ask where settings are saved while grilling", text: "An Implementer had to ask it as a Question.", audience: ["pm"] },
 ];
 
 /** What the canned Retro Run ends with. */
@@ -1197,6 +1218,34 @@ export const CANNED_RETRO = [
   "1. **Navigation**: Implementers searched for the test command. A pointer to the agent map would save them the search.",
   "2. **Information access**: where settings are saved was only settled by a Question mid-build.",
 ].join("\n");
+
+/** The rule the canned Retro proposes for a lesson it is asked to enforce. */
+export const CANNED_DIFF_CHECK_RULE = "pattern no-console-log: /console\\.log\\(/ in src/**";
+
+/** The lessons a Retro prompt lists under `## <heading>`, as `- \`id\`: title (recurred …)` lines. */
+function lessonsListedUnder(prompt: string, heading: string): { id: string; title: string }[] {
+  const start = prompt.indexOf(`\n## ${heading}\n`);
+  if (start === -1) return [];
+  const end = prompt.indexOf("\n## ", start + 1);
+  const section = prompt.slice(start, end === -1 ? undefined : end);
+  return [...section.matchAll(/^- `([^`]+)`: (.+) \(recurred \d+ times?\)$/gm)].map((match) => ({ id: match[1]!, title: match[2]! }));
+}
+
+/**
+ * What the canned Retro adds for the Brain's lessons that name its Order's
+ * repo (only a test plants such lessons, so other Orders' Retros are as
+ * before): a Diff check rule for each lesson its prompt asks it to enforce,
+ * and a repeat of each other one.
+ */
+export function cannedLessonFollowUps(prompt: string, targetRepo: string): { repeats: BrainProposal[]; rules: string[] } {
+  const name = targetRepo.split("/").at(-1)!;
+  const mine = (lessons: { id: string; title: string }[]) => lessons.filter((lesson) => name !== "" && lesson.title.includes(name));
+  const toEnforce = mine(lessonsListedUnder(prompt, "Lessons to enforce"));
+  const repeats = mine(lessonsListedUnder(prompt, "Lessons the Brain already has"))
+    .filter((lesson) => !toEnforce.some((enforced) => enforced.id === lesson.id))
+    .map((lesson): BrainProposal => ({ kind: "lesson", title: lesson.title, repeats: lesson.id, text: "The canned Retro saw this mistake again." }));
+  return { repeats, rules: toEnforce.map((lesson) => `<diff-check-rule lesson="${lesson.id}">${CANNED_DIFF_CHECK_RULE}</diff-check-rule>`) };
+}
 
 /** The scenario ids a Verifier prompt lists: "H1: …", or "S1: …" from the Holdout Suite. */
 function scenarioIdsIn(prompt: string): string[] {
@@ -1248,11 +1297,56 @@ export const CANNED_SPEC = [
 
 /** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
 export const CANNED_TICKETS = [
-  { key: "T1", title: "Walking skeleton", body: "The thinnest end-to-end path.", roles: ["backend"], blockedBy: [] },
-  { key: "T2", title: "Main screen", body: "The screen the owner asked for.", roles: ["frontend"], blockedBy: ["T1"] },
-  { key: "T3", title: "Saved settings", body: "Remember the owner's choice.", roles: ["backend", "data"], blockedBy: ["T1"] },
-  { key: "T4", title: "End-to-end test", body: "Cover the main path.", roles: ["frontend"], blockedBy: ["T2", "T3"] },
+  {
+    key: "T1",
+    title: "Walking skeleton",
+    body: cannedTicketBody("The thinnest end-to-end path.", "A request reaches every layer and back"),
+    roles: ["backend"],
+    risk: "low",
+    areas: ["api"],
+    blockedBy: [],
+  },
+  {
+    key: "T2",
+    title: "Main screen",
+    body: cannedTicketBody("The screen the owner asked for.", "The screen shows the owner's data"),
+    roles: ["frontend"],
+    risk: "low",
+    areas: ["ui"],
+    blockedBy: ["T1"],
+  },
+  {
+    key: "T3",
+    title: "Saved settings",
+    body: cannedTicketBody("Remember the owner's choice.", "The choice survives a reload"),
+    roles: ["backend", "data"],
+    risk: "low",
+    areas: ["data"],
+    blockedBy: ["T1"],
+  },
+  {
+    key: "T4",
+    title: "End-to-end test",
+    body: cannedTicketBody("Cover the main path.", "An end-to-end test covers the main path"),
+    roles: ["frontend"],
+    risk: "low",
+    areas: ["ui"],
+    blockedBy: ["T2", "T3"],
+  },
 ] as const;
+
+/** A canned Ticket's body: what to build, and its one acceptance criterion. */
+function cannedTicketBody(what: string, criterion: string): string {
+  return `${what}\n\n## Acceptance criteria\n\n- [ ] ${criterion}`;
+}
+
+/** What the canned Implementer of a Ticket ends with: a summary, and an evidence map proving its one criterion with its commit. */
+function cannedTicketSummary(ticketId: string, work: { readonly commits?: readonly string[] }): string {
+  const sha = work.commits?.[0];
+  const summary = `Canned work on Ticket #${ticketId}.`;
+  if (sha === undefined) return summary;
+  return [summary, "", "```evidence-map", `1. tickets/${ticketId}.md @ ${sha} — the canned change`, "```"].join("\n");
+}
 
 /** The Question the canned Implementer of each canned Ticket asks before it works, by Ticket title. */
 export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
@@ -1296,6 +1390,28 @@ export const CANNED_RUN_RECIPE = [
   "```",
   "",
 ].join("\n");
+
+/** The Diff check section of a fake Target Repo named `diff-check-settings…`, so the Settings page has something to show. */
+export const CANNED_DIFF_CHECK_SECTION = [
+  "## Diff check",
+  "",
+  "- new file lines: 400",
+  "- change lines: 1200",
+  "- ignored: vendor/**",
+  "- pattern no-console: /console\\.log\\(/ in src/**",
+  "",
+].join("\n");
+
+/**
+ * The Run Recipe of an onboarded fake Target Repo: CANNED_RUN_RECIPE, with
+ * CANNED_DIFF_CHECK_SECTION for a repo named `diff-check-settings…` and a
+ * malformed Diff check section for one named `diff-check-malformed…`.
+ */
+export function cannedRunRecipe(targetRepo: string): string {
+  if (/\/diff-check-settings/.test(targetRepo)) return `${CANNED_RUN_RECIPE}\n${CANNED_DIFF_CHECK_SECTION}`;
+  if (/\/diff-check-malformed/.test(targetRepo)) return `${CANNED_RUN_RECIPE}\n## Diff check\n\n- mode: strict\n`;
+  return CANNED_RUN_RECIPE;
+}
 
 /** What canned tests print when they pass. */
 export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 passed (12)";
@@ -1403,8 +1519,9 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     const { runId } = handle;
     if (request.prompt.startsWith("/mattpocock-skills:retro")) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_PM_TURN_USD)));
-      for (const lesson of CANNED_RETRO_LESSONS) this.#later(runId, () => this.propose(runId, lesson));
-      this.#later(runId, () => this.finish(runId, CANNED_RETRO), this.#retroRunMs);
+      const { repeats, rules } = cannedLessonFollowUps(request.prompt, request.targetRepo ?? "");
+      for (const lesson of [...CANNED_RETRO_LESSONS, ...repeats]) this.#later(runId, () => this.propose(runId, lesson));
+      this.#later(runId, () => this.finish(runId, [CANNED_RETRO, ...rules].join("\n\n")), this.#retroRunMs);
     } else if (request.readOnly === true) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_REVIEW_RUN_USD)));
       this.#later(runId, () => this.finish(runId, `Canned review: no findings.\n\n${PASS_VERDICT}`), this.#reviewRunMs);
@@ -1416,7 +1533,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
         // The sandbox's finish check runs the repo's tests as the Implementer says it's done; canned tests pass.
         const { finishCheck } = request;
         if (finishCheck !== undefined) await this.progress(runId, { kind: "finishCheck", check: { outcome: "passed", command: finishCheck.command } });
-        await this.finish(runId, `Canned work on Ticket #${ticketId}.`, work);
+        const diffCheck = request.diffCheck === undefined ? undefined : await checkDiff(this.#cannedDiff(request, ticketId), request.diffCheck);
+        await this.finish(runId, cannedTicketSummary(ticketId, work), { ...work, ...(diffCheck !== undefined && { diffCheck }) });
       };
       this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${ticketId}.` }));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
@@ -1473,17 +1591,34 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
     else if (this.#asked.has(runId)) this.#next(runId);
   }
-  /** Commits the Ticket's canned change on its branch, named as the real runner names it. */
+  /**
+   * The canned pass's diff, which the real Diff check engine reads: the
+   * Ticket's canned change, plus, on the first pass of a Ticket of a Target
+   * Repo named `diff-check…` (e.g. kobikis/diff-check-demo), a focused test,
+   * so the demo shows a pass sent back and then passing.
+   */
+  #cannedDiff(request: RunRequest, ticketId: string): string {
+    let note = cannedNewFile(`tickets/${ticketId}.md`, [`Canned work on Ticket #${ticketId}.`]);
+    if (request.prompt.includes(": Main screen\n")) note += cannedNewFile(`tickets/${ticketId}/package.json`, ['{ "private": true }']);
+    const key = `${request.orderId}#${ticketId}`;
+    const trips = /\/diff-check/.test(request.targetRepo ?? "") && !this.#trippedDiffChecks.has(key);
+    if (!trips) return note;
+    this.#trippedDiffChecks.add(key);
+    return note + cannedNewFile(`tests/ticket-${ticketId}.test.ts`, ['import { it } from "vitest";', "", `it.only("works on Ticket #${ticketId}", () => {});`]);
+  }
+  readonly #trippedDiffChecks = new Set<string>();
+  /**
+   * Commits the Ticket's canned change on its branch, named as the real runner
+   * names it. "Main screen" also adds a dependency manifest, which its PM
+   * rating didn't predict, so its Ticket gains a security Lens from the
+   * changed files.
+   */
   async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
     if (!this.#repo || request.targetRepo === undefined) return {};
     const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
-    const sha = await this.#repo.commit(
-      request.targetRepo,
-      branch,
-      `Canned work on Ticket #${ticketId}`,
-      { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` },
-      request.baseBranch,
-    );
+    const files: Record<string, string> = { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` };
+    if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/package.json`] = '{ "private": true }\n';
+    const sha = await this.#repo.commit(request.targetRepo, branch, `Canned work on Ticket #${ticketId}`, files, request.baseBranch);
     return { branch, commits: [sha] };
   }
   /** Speaks after the call that prompted it returns, as a real agent would. */
@@ -1512,6 +1647,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       speak().catch((error: unknown) => console.error("Canned agent failed to speak", error));
     }, ms);
   }
+}
+
+/** A new file in a unified diff, as `git diff -M -U0` prints it. */
+function cannedNewFile(path: string, lines: readonly string[]): string {
+  return [`diff --git a/${path} b/${path}`, "new file mode 100644", "--- /dev/null", `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((text) => `+${text}`), ""].join("\n");
 }
 
 /** Scores where nothing is wrong: the Supervisor's model would let the Run continue. */

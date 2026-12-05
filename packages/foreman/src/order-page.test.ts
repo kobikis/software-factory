@@ -49,6 +49,7 @@ describe("an Order's Runs", () => {
         run({ id: "pm-2", role: "pm", status: "Finished" }),
         run({ id: "impl-1", role: "backend", ticketId: "3", attempt: 1, status: "Finished" }),
         run({ id: "review-1", role: "frontend", ticketId: "3", attempt: 1, reviewer: true, status: "SandboxFailed", failure: "git said no" }),
+        run({ id: "lens-1", role: "security", ticketId: "3", attempt: 1, reviewer: true, lens: "security", status: "Finished" }),
         run({ id: "impl-2", role: "backend", ticketId: "3", attempt: 1, status: "Running", startedAt: "2026-12-04T10:24:00.000Z" }),
         run({ id: "verifier", role: "verifier", status: "WaitingOnOwner" }),
       ],
@@ -57,6 +58,7 @@ describe("an Order's Runs", () => {
     expect(orderRuns(view, NOW).map(({ run, ...summary }) => ({ id: run.id, ...summary }))).toEqual([
       { id: "verifier", name: "Verifier", status: "Waiting on you" },
       { id: "impl-2", name: "Ticket #3 · backend", attempt: "attempt 1, pass 2", status: "Working", durationMs: 6 * 60_000 },
+      { id: "lens-1", name: "Ticket #3 · security Lens", attempt: "attempt 1", status: "Finished" },
       { id: "review-1", name: "Ticket #3 · frontend review", attempt: "attempt 1", status: "Sandbox failed to start" },
       { id: "impl-1", name: "Ticket #3 · backend", attempt: "attempt 1", status: "Finished" },
       { id: "pm-2", name: "PM Run 2", status: "Finished" },
@@ -167,6 +169,21 @@ describe("a Run's log", () => {
     });
     expect(runLog(run({ status: "Running", supervision: { assessments: 3, errors: 3, interventions: [], off: "3 errors in a row" } }))).toEqual([
       { kind: "Supervisor", text: "Supervisor: 3 errors in a row", tone: "muted" },
+    ]);
+  });
+
+  it("ends a finished Implementer pass with its Diff check, before why its attempt failed", () => {
+    const at = "2026-12-04T10:05:00.000Z";
+    const failing = { files: 2, findings: [{ rule: "skipped-test", severity: "fail", path: "src/a.test.ts", line: 3, detail: ".skip(" }] } as const;
+    const warning = { files: 1, findings: [{ rule: "file-too-long", severity: "warn", path: "src/big.ts", detail: "612 lines; the limit is 500" }] } as const;
+
+    expect(runLog(run({ status: "Finished", diffCheck: { files: 2, findings: [] }, lastActivityAt: at }))).toEqual([
+      { at, kind: "Diff check", text: "Diff check: clean (2 files).", tone: "done" },
+    ]);
+    expect(runLog(run({ status: "Finished", diffCheck: warning }))).toEqual([{ kind: "Diff check", text: "Diff check: clean, 1 warning (1 file).", tone: "warning" }]);
+    expect(runLog(run({ status: "Failed", diffCheck: failing, failure: "Its Diff check is not converging." }))).toEqual([
+      { kind: "Diff check", text: "Diff check: 1 finding.", tone: "failed" },
+      { kind: "Failed", text: "Its Diff check is not converging.", tone: "failed" },
     ]);
   });
 });

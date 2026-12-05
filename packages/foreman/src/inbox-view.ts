@@ -104,11 +104,29 @@ export function brainChangeDestination(proposal: ApprovableBrainProposal): strin
     case "preference":
       return BRAIN_PATHS.preferences;
     case "lesson":
+      if (proposal.repeats !== undefined) return `${BRAIN_PATHS.lessons}/${proposal.repeats}.md`;
       if (proposal.scope !== "repo") return `${BRAIN_PATHS.lessons}/`;
       return `${proposal.path ?? "CLAUDE.md or AGENTS.md"} in the Target Repo`;
   }
 }
 
+
+/** True for a new Brain lesson, the kind the owner aims (its audience and areas) before approving. A repeat keeps its lesson's tags. */
+export function isAimedLesson(
+  proposal: ApprovableBrainProposal,
+): proposal is Extract<ApprovableBrainProposal, { kind: "lesson" }> {
+  return proposal.kind === "lesson" && proposal.scope !== "repo" && proposal.repeats === undefined;
+}
+
+/** What approving a repeat or a Diff check rule does, in a sentence; undefined for any other Brain change. */
+export function lessonChangeNote(proposal: ApprovableBrainProposal): string | undefined {
+  if (proposal.kind !== "lesson") return undefined;
+  if (proposal.repeats !== undefined) return "This Order made the mistake this Brain lesson warns about again. Approving counts one more recurrence on it instead of adding a new lesson.";
+  if (proposal.enforces !== undefined) {
+    return `The lesson's mistake kept recurring, so the Retro proposes a Diff check rule that catches it. Approving opens a pull request adding the rule to the Target Repo's Run Recipe (${proposal.path ?? "docs/agents/run-recipe.md"}), and marks the lesson enforced there.`;
+  }
+  return undefined;
+}
 
 /** How a resolved item ended: where ("Resolved in Slack"), the outcome in the kind's own word, and the owner's comment or answer. */
 export interface ResolutionSummary {

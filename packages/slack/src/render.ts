@@ -16,9 +16,14 @@ import {
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
+  isAimedLesson,
   isAnswerItem,
   isDeliveredItem,
+  lessonChangeNote,
+  lessonTags,
+  lessonTagsText,
   ORIGIN_NAMES,
+  plural,
   rejectionComment,
   rejectionPrompt,
   changeSizeText,
@@ -267,6 +272,7 @@ export function renderSettings(settings: Settings, uiUrl?: string, connections: 
     `Monthly ceiling: ${usd(settings.monthlyCeilingUsd)}`,
     `Run limit: ${settings.maxConcurrentRuns}`,
     `Open Orders per Target Repo: ${settings.maxOpenOrdersPerRepo}`,
+    `A lesson becomes a Diff check rule after ${plural(settings.promoteAfter, "recurrence")}`,
     `Models: ${Object.entries(settings.models)
       .map(([role, model]) => `${role} ${escapeMrkdwn(model)}`)
       .join(", ")}`,
@@ -390,6 +396,9 @@ function inboxDetail(item: InboxItem): string {
         : "the Brain";
       const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
       if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
+      if (isAimedLesson(proposal)) lines.push(escapeMrkdwn(lessonTagsText(lessonTags(proposal))));
+      const note = lessonChangeNote(proposal);
+      if (note !== undefined) lines.push(escapeMrkdwn(note));
       // A change to a page that exists shows what it adds and removes there, as the UI's diff does; a new page, its text.
       const changed = item.diff?.lines.some((line) => line.kind !== "added") ? item.diff : undefined;
       if (changed) {

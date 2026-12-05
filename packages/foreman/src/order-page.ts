@@ -1,3 +1,4 @@
+import { diffCheckFailed, diffCheckText } from "./diff-check.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
@@ -99,7 +100,7 @@ function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string 
 /** One Run as the Order's Run list shows it. */
 export interface RunSummary {
   readonly run: RunView;
-  /** "Ticket #3 · backend", "Ticket #3 · frontend review", or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro". */
+  /** "Ticket #3 · backend", "Ticket #3 · frontend review", "Ticket #3 · security Lens", or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro". */
   readonly name: string;
   /** A Ticket Run's attempt: "attempt 2", or "attempt 2, pass 2" for a later pass after its Reviewers' findings. */
   readonly attempt?: string;
@@ -145,7 +146,7 @@ export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary
 }
 
 function runName(run: RunView, all: readonly RunView[], earlier: readonly RunView[]): string {
-  if (run.ticketId !== undefined) return `Ticket #${run.ticketId} · ${run.role}${run.reviewer ? " review" : ""}`;
+  if (run.ticketId !== undefined) return `Ticket #${run.ticketId} · ${run.role}${run.lens ? " Lens" : run.reviewer ? " review" : ""}`;
   const name = PHASE_RUN_NAMES[run.role] ?? run.role;
   const sameRole = (candidate: RunView) => candidate.ticketId === undefined && candidate.role === run.role;
   if (all.filter(sameRole).length === 1) return name;
@@ -204,9 +205,10 @@ const INTERVENTION_TEXT = { steer: "Steered", stop: "Stopped", ask: "Asked the o
 /**
  * A Run's log, oldest first: the agent's activity (its words, its tool calls
  * and its finish checks) and the Supervisor's interventions in time order,
- * then why it stopped, when it did: a sandbox that failed to start or an
- * interruption (a plan limit, a restart), neither a failed attempt; a
- * failure; a Reviewer's verdict; the Supervisor giving up on it.
+ * then its Diff check, if it had one, and why it stopped, when it did: a
+ * sandbox that failed to start or an interruption (a plan limit, a
+ * restart), neither a failed attempt; a failure; a Reviewer's verdict; the
+ * Supervisor giving up on it.
  */
 export function runLog(run: RunView): RunLogEntry[] {
   const timed: RunLogEntry[] = [
@@ -232,6 +234,10 @@ export function runLog(run: RunView): RunLogEntry[] {
   const at = run.lastActivityAt === undefined ? {} : { at: run.lastActivityAt };
   const closing: RunLogEntry[] = [];
   if (run.supervision?.off) closing.push({ kind: "Supervisor", text: `Supervisor: ${run.supervision.off}`, tone: "muted" });
+  if (run.diffCheck) {
+    const tone = diffCheckFailed(run.diffCheck) ? "failed" : run.diffCheck.findings.length > 0 ? "warning" : "done";
+    closing.push({ ...at, kind: "Diff check", text: diffCheckText(run.diffCheck).split("\n")[0]!, tone });
+  }
   if (run.failure !== undefined && run.status === "SandboxFailed") {
     closing.push({ ...at, kind: "Sandbox", text: `Sandbox failed to start, not a failed attempt: ${run.failure}`, tone: "warning" });
   } else if (run.failure !== undefined && run.status === "Interrupted") {

@@ -118,13 +118,18 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";
+export { acceptanceCriteria, checkEvidenceMap, describeEvidenceMap, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
+export type { AttemptWork, EvidenceCheck, EvidenceCriterion, EvidenceMap, EvidenceProof } from "./evidence-map.ts";
+export { BLOCKING_MARK, NON_BLOCKING_MARK, verdictContradiction } from "./verdict-consistency.ts";
 export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
-export { orderLabel, roleLabel, TICKET_ROLES } from "./tickets.ts";
+export { DEFAULT_TICKET_RISK, orderLabel, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
+export { DEFAULT_AREA_GLOBS, LENSES, lensAreaGlobs, lensVerdicts, routeLenses, ticketRating } from "./lenses.ts";
+export type { AreaGlobs, Lens, LensRouting, LensVerdict, RoutedLens } from "./lenses.ts";
 export { MAX_ATTEMPTS, STALL_TIMEOUT_MS } from "./retries.ts";
 export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
-export type { TicketRole } from "./tickets.ts";
+export type { TicketArea, TicketRisk, TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
 export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
@@ -154,6 +159,20 @@ export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_P
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
 export { deliveredBranchFor, integrationBranchOf, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
+export { checkDiffWith, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, MAX_SCANNED_LINE, testsToRemove } from "./diff-check.ts";
+export { checkDiff, PATTERN_SCAN_TIMEOUT_MS, scanPatternsOffThread } from "./diff-check-patterns.ts";
+export type * from "./diff-check.ts";
+export {
+  diffCheckSettings,
+  diffCheckSettingsView,
+  MAX_PATTERN_LENGTH,
+  type DiffCheckSettings,
+  type DiffCheckSettingsRow,
+  type DiffCheckSettingsView,
+} from "./diff-check-settings.ts";
+export { readDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
+export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
+export type { CredentialShape } from "./secret-shapes.ts";
 export {
   FINISH_CHECK_COMMAND_VAR,
   FINISH_CHECK_HOOK,
@@ -176,6 +195,19 @@ export { BOOT_ENTRY, EVIDENCE_DIR_VAR, parseVerdict, readHoldoutPage, verifierPr
 export type { HoldoutScenario, ScenarioVerdict } from "./holdout.ts";
 export { CREDENTIALS_ROLE } from "./secrets.ts";
 export { closeDossier, isDossierClosed, parseBrainProposal } from "./brain-changes.ts";
+export { isLessonPage, LESSON_LIMIT, lessonRows, readLessonPage, splitFrontMatter } from "./lessons.ts";
+export type { BrainLesson } from "./lessons.ts";
+export {
+  ALL_AREAS,
+  EVERYONE,
+  LESSON_AREAS,
+  LESSON_AUDIENCE_LABELS,
+  LESSON_AUDIENCES,
+  lessonTagRows,
+  lessonTags,
+  lessonTagsText,
+} from "./lesson-tags.ts";
+export type { LessonArea, LessonAudience, LessonTags } from "./lesson-tags.ts";
 export { DEFAULT_SEARCH_LIMIT } from "./search.ts";
 export type { SearchHit, SearchOptions } from "./search.ts";
 export {
@@ -186,11 +218,12 @@ export {
   pathMatchesAny,
   REVIEWER_PERMISSIONS,
   REVIEWER_SKILL,
+  LENS_PACKS,
   ROLE_PACKS,
   ROLE_PERMISSIONS,
   skillPackOf,
 } from "./roles.ts";
-export type { PermissionProfile, RolePack } from "./roles.ts";
+export type { LensPack, PermissionProfile, RolePack } from "./roles.ts";
 export { ACTED_CHECKS, CHECK_QUESTIONS, DEFAULT_SUPERVISOR_SETTINGS, parseScores, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export type * from "./supervisor-policy.ts";
 export {
@@ -212,6 +245,8 @@ export {
   holdoutSummary,
   mergeGateChangeSize,
   inboxItemSubject,
+  isAimedLesson,
+  lessonChangeNote,
   newestFirst,
   orderInboxItems,
   resolutionSummary,
