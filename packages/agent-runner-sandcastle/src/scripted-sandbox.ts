@@ -1,4 +1,4 @@
-import type { BranchWork, Sandbox, SandboxCommand, SandboxCommandResult, SandboxInvocation, SandboxResult } from "./sandbox.ts";
+import type { BranchWork, PassWork, Sandbox, SandboxCommand, SandboxCommandResult, SandboxInvocation, SandboxResult } from "./sandbox.ts";
 
 /**
  * A stand-in for Sandcastle + Claude Code in tests: no Docker, no tokens. Each
@@ -28,6 +28,19 @@ export class ScriptedSandbox implements Sandbox {
   async inspect(work: { readonly targetRepo: string; readonly branch: string; readonly baseBranch?: string }): Promise<BranchWork> {
     this.inspections.push(work);
     return this.branchWork.get(work.branch) ?? {};
+  }
+
+  /** What `passDiff` reports for a branch, as a test set it; none: an empty diff. */
+  readonly passDiffs = new Map<string, string>();
+  /** Set to make `passDiff` fail with it. */
+  passDiffFailure: unknown;
+  /** Every pass diff read, in order. */
+  readonly diffRequests: PassWork[] = [];
+
+  async passDiff(work: PassWork): Promise<string> {
+    this.diffRequests.push(work);
+    if (this.passDiffFailure !== undefined) throw this.passDiffFailure;
+    return this.passDiffs.get(work.branch) ?? "";
   }
 
   /** Every command run, in order. */

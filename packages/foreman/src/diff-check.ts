@@ -137,8 +137,12 @@ interface ChangedFile {
 
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
-/** A path as git prints it in a diff header, unquoted, without its `a/` or `b/`. */
-function headerPath(raw: string): string {
+/**
+ * A path as git prints it in a diff header, unquoted, without its `a/` or
+ * `b/`, and without the tab git puts after a `---`/`+++` path with a space.
+ */
+function headerPath(printed: string): string {
+  const raw = printed.endsWith("\t") ? printed.slice(0, -1) : printed;
   const text = raw.startsWith('"') && raw.endsWith('"') ? unquote(raw.slice(1, -1)) : raw;
   return text.replace(/^[ab]\//, "");
 }

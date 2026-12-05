@@ -15,6 +15,13 @@ export interface Sandbox {
    */
   inspect?(work: { readonly targetRepo: string; readonly branch: string; readonly baseBranch?: string }): Promise<BranchWork>;
   /**
+   * The unified diff (`git diff -M -U0`) of the commits on `branch` since it
+   * left `baseBranch`: what the Diff check scans after an Implementer's turn.
+   * Read on the host, changing nothing; uncommitted work never lands, so it
+   * isn't in it. Without it, a Run with Diff check rules fails.
+   */
+  passDiff?(work: PassWork): Promise<string>;
+  /**
    * Runs one shell command, not an agent, in a sandbox of the Target Repo's
    * image on `branch`, a throwaway branch cut from `baseBranch`, and then
    * removes that branch and its worktree. The sandbox gets no secrets and no
@@ -43,6 +50,13 @@ export interface SandboxCommandResult {
   readonly output: string;
   /** It was killed at its time limit. */
   readonly timedOut?: boolean;
+}
+
+/** A pass's branch and the branch it started from. */
+export interface PassWork {
+  readonly targetRepo: string;
+  readonly branch: string;
+  readonly baseBranch: string;
 }
 
 /** A Run's branch's changes so far. */

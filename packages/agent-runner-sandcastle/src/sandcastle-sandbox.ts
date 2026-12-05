@@ -101,8 +101,11 @@ export const MAX_COMMAND_OUTPUT = 64_000;
 /** The exit status of `timeout` when it stopped the command at its limit. */
 const TIMED_OUT = 124;
 
+/** The most of git's output read at once: a pass's whole diff, for the Diff check. Past it, reading fails. */
+export const MAX_GIT_OUTPUT = 64 * 1024 * 1024;
+
 async function hostGit(cwd: string, args: readonly string[]): Promise<string> {
-  const { stdout } = await promisify(execFile)("git", [...args], { cwd, maxBuffer: 8 * MAX_INSPECTED_DIFF });
+  const { stdout } = await promisify(execFile)("git", [...args], { cwd, maxBuffer: MAX_GIT_OUTPUT });
   return stdout;
 }
 
@@ -139,6 +142,16 @@ export async function inspectBranch(
   ]);
   const changedFiles = [...new Set([...names.split("\n"), ...untracked.split("\n")].filter((path) => path !== ""))];
   return { changedFiles, diff: diff.length > MAX_INSPECTED_DIFF ? diff.slice(0, MAX_INSPECTED_DIFF) : diff };
+}
+
+/**
+ * The git arguments for a pass's diff, which the Diff check scans: its
+ * branch's commits since it left `baseBranch` (three dots: what the base did
+ * since isn't the pass's), renames detected, no context lines, paths as
+ * they are, and no diff drivers or text filters a repo could configure.
+ */
+export function passDiffArgs(work: { readonly branch: string; readonly baseBranch: string }): string[] {
+  return ["-c", "core.quotePath=false", "diff", "-M", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", `${work.baseBranch}...${work.branch}`, "--"];
 }
 
 /** Every file the commits changed, by asking git in the host clone. */
@@ -240,6 +253,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     },
     async inspect(work) {
       return inspectBranch(options.git ?? hostGit, await options.repoDir(work.targetRepo), work);
+    },
+    async passDiff(work) {
+      return (options.git ?? hostGit)(await options.repoDir(work.targetRepo), passDiffArgs(work));
     },
     async runCommand(command) {
       await options.network?.ready();
