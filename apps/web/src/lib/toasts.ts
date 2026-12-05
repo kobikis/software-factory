@@ -19,6 +19,7 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   UpdateSettings: { done: "Settings saved", doing: "save the Settings" },
   StartAssistantTask: { done: "Sent to the Assistant", doing: "send it to the Assistant" },
   LinkSlackThread: { done: "Slack thread linked", doing: "link the Slack thread" },
+  ClearAssistantActivity: { done: "Activity log cleared", doing: "clear the activity log" },
   CreateSchedule: { done: "Schedule saved", doing: "save the schedule" },
   ScheduleFromChat: { done: "Schedule waits for your approval in the Inbox", doing: "schedule that" },
   ChangeSchedule: { done: "Schedule changed", doing: "change the schedule" },

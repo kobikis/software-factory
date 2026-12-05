@@ -53,6 +53,8 @@ export interface SlackConnectionDetails {
   readonly missingScopes?: readonly string[];
   /** The owner's Slack user id: the only person Slack takes Assistant requests and changes from. None until set. */
   readonly owner?: string;
+  /** The owner's name in Slack, when Slack told it (the bot asks with `users:read`). */
+  readonly ownerName?: string;
   /** True when the env file sets the owner (`SLACK_OWNER_USER_ID`), so the card can't change it. */
   readonly ownerFromEnv?: boolean;
   /** Why the owner set can't be used (not a Slack member id, an unreadable Keychain): Slack then takes requests from no one. */
@@ -149,9 +151,21 @@ export type ConnectionReport = {
  * - `connected` / `disconnected`: the owner connected or disconnected it;
  * - `changed`: the owner changed it otherwise (a new token, the runtime, the client), or the factory found it changed;
  * - `checked`: the owner checked its token with the service;
- * - `refused`: the service refused it.
+ * - `refused`: the service refused it;
+ * - `owner-claimed` / `owner-typed` / `owner-cleared`: Slack's owner changed: claimed by a DM to the bot, typed on the
+ *   Slack card, or cleared there. The claim's code is never recorded.
  */
-export const CONNECTION_CHANGE_REASONS = ["start", "connected", "disconnected", "changed", "checked", "refused"] as const;
+export const CONNECTION_CHANGE_REASONS = [
+  "start",
+  "connected",
+  "disconnected",
+  "changed",
+  "checked",
+  "refused",
+  "owner-claimed",
+  "owner-typed",
+  "owner-cleared",
+] as const;
 
 export type ConnectionChangeReason = (typeof CONNECTION_CHANGE_REASONS)[number];
 
@@ -184,6 +198,7 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     missingScopes: (value) =>
       Array.isArray(value) && value.length <= 20 && value.every((scope) => typeof scope === "string" && /^[a-z]+(:[a-z.]+)+$/.test(scope)) ? undefined : "must be a list of scopes",
     owner: (value) => (isSlackUserId(value) ? undefined : "is a Slack user id"),
+    ownerName: text,
     ownerFromEnv: flag,
     ownerProblem: text,
   },

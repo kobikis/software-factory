@@ -2,6 +2,7 @@ import { SidePanel } from "@/components/resizable-panel";
 import { Page } from "@/components/shell/page";
 import { PANELS } from "@/lib/panels";
 import { SHORTCUTS } from "@/lib/shortcuts";
+import { AssistantActivity } from "./assistant-activity";
 import { AssistantChat } from "./assistant-chat";
 import { AssistantMemory } from "./assistant-memory";
 import { AssistantNotices } from "./assistant-notices";
@@ -34,6 +35,7 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
             </div>
           ),
           memory: <AssistantMemory />,
+          activity: <AssistantActivity />,
         }}
       />
     </Page>

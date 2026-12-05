@@ -203,8 +203,8 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
   await memberId.fill("UOWNER");
   await owner.getByRole("button", { name: "Save owner" }).click();
 
-  await expect(card.getByRole("definition")).toHaveText(["Acme", "@factory", "#factory", "UOWNER"]);
-  await expect(owner).toContainText("Only UOWNER can ask the Assistant or change the factory from Slack.");
+  await expect(card.getByRole("definition")).toHaveText(["Acme", "@factory", "#factory", "Olive Owner (UOWNER)"]);
+  await expect(owner).toContainText("Only Olive Owner (UOWNER) can ask the Assistant or change the factory from Slack.");
   await expectAccessibleInBothThemes(page);
 
   // The running Surface has it at once: the owner's request runs, a colleague's is refused.
@@ -271,12 +271,16 @@ test("when the env file sets Slack, the card is read-only and the server refuses
   expect(disconnect.status()).toBe(409);
   expect((await page.request.get("/api/fake-slack")).ok()).toBe(true);
 
-  // Its owner comes from SLACK_OWNER_USER_ID too, so the card shows it and won't change it.
-  await expect(card.getByRole("definition").last()).toHaveText("UOWNER (SLACK_OWNER_USER_ID in the env file)");
+  // Its owner comes from SLACK_OWNER_USER_ID, which wins over the card: the card shows it and won't change or claim it.
+  await expect(card.getByRole("definition").last()).toHaveText("Olive Owner (UOWNER, SLACK_OWNER_USER_ID in the env file)");
   await expect(card.getByRole("region", { name: "Slack owner" }).getByLabel(/Slack member ID/)).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Claim from Slack" })).toHaveCount(0);
   const setOwner = await page.request.put("/api/connections/slack/owner", { data: { owner: "UCOLLEAGUE" } });
   expect(setOwner.status()).toBe(409);
   expect((await page.request.delete("/api/connections/slack/owner")).status()).toBe(409);
+  const claim = await page.request.post("/api/connections/slack/owner/claim", { data: { replace: true } });
+  expect(claim.status()).toBe(409);
+  expect(await claim.json()).toEqual({ ok: false, error: expect.stringContaining("The env file sets Slack's owner (SLACK_OWNER_USER_ID)") });
 });
 
 test("an app installed before the factory asked for channels:read and groups:read still runs, and its card says to reinstall it", async ({ page }) => {

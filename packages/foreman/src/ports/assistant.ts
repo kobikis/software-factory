@@ -36,6 +36,14 @@ export interface AssistantPort {
    */
   countUnreadMail(query: AssistantMailQuery): Promise<number>;
   /**
+   * What the Assistant looked up (README "What the Assistant read"), newest
+   * first, as it keeps it in its own data folder: one entry per lookup, the
+   * shape only, never what the lookup read.
+   */
+  accessLog(): Promise<readonly AssistantAccessEntry[]>;
+  /** Deletes the Assistant's whole access log, and resolves with how many entries went. */
+  clearAccessLog(): Promise<number>;
+  /**
    * A page of what the Assistant remembers, newest first, as the owner views
    * it: only the entries asked for cross, and the factory keeps none of them.
    */
@@ -92,6 +100,30 @@ export interface AssistantMemoryChangeOutcome {
 export interface AssistantMailQuery {
   readonly from?: string;
   readonly matching?: string;
+}
+
+/** The lookups the Assistant's access log records. */
+export type AssistantLookupTool = "gmail_search" | "calendar_events" | "drive_search" | "drive_read" | "web_fetch" | "memory_recall";
+
+/** What a lookup was for: one of the owner's Tasks, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
+export type AssistantLookupSource = "task" | "heartbeat" | "digest" | "schedule";
+
+/**
+ * One lookup the Assistant made: when, what for, which tool, the query or
+ * URL as given and how many results came back. Never a message body, a
+ * subject, a file's contents or a page's text.
+ */
+export interface AssistantAccessEntry {
+  /** ISO-8601. */
+  readonly at: string;
+  readonly source: AssistantLookupSource;
+  /** The Task's id, the heartbeat's, or the skip check's. */
+  readonly sourceId: string;
+  readonly tool: AssistantLookupTool;
+  readonly query: string;
+  readonly results: number;
+  /** Why it found nothing: its connector isn't connected, or the lookup failed. Missing when it worked. */
+  readonly outcome?: "not-connected" | "failed";
 }
 
 /**

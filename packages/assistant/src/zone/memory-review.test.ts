@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { FromAssistant, TaskCost } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { InMemoryConnectors } from "./connectors.ts";
-import { FileAssistantMemory, InMemoryAssistantMemory, type AssistantMemory } from "./memory.ts";
+import { FileAssistantMemory, InMemoryAssistantMemory, recall, type AssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { assistantTools } from "./tools.ts";
 
@@ -13,8 +13,8 @@ const COST: TaskCost = { inputTokens: 10, outputTokens: 5, cacheCreationInputTok
 
 /** A runtime that answers "Findings on <text>", and reads untrusted content first when the text says "read mail". */
 const scripted: AssistantRuntime = {
-  async research(text, reportCost, readExternal) {
-    if (/read mail/.test(text)) readExternal?.();
+  async research(text, reportCost, lookups) {
+    if (/read mail/.test(text)) await lookups.connectors.mail.search({ text: "bank" });
     reportCost(COST);
     return `Findings on ${text}`;
   },
@@ -100,7 +100,7 @@ describe("searching, forgetting and pausing the Assistant's memory", () => {
     await zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers for Node" });
     await zone.handle({ type: "StartTask", taskId: "t2", text: "TOML linters" });
     const recallToml = async () => {
-      const tool = assistantTools({ connectors: new InMemoryConnectors(), memory }).find((candidate) => candidate.name === "memory_recall")!;
+      const tool = assistantTools({ connectors: new InMemoryConnectors(), recall: (query, limit) => recall(memory, query, limit) }).find((candidate) => candidate.name === "memory_recall")!;
       const result = await tool.handler({ query: "toml" } as never, undefined);
       return (JSON.parse((result.content[0] as { text: string }).text) as { taskId: string }[]).map((task) => task.taskId);
     };

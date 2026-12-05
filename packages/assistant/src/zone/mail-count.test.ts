@@ -76,7 +76,7 @@ describe("counting unread mail for a schedule's skip check", () => {
 
 describe("what the Assistant can't do", () => {
   it("has no tool to make a schedule: its tools only look things up", () => {
-    const tools = assistantTools({ connectors: CONNECTORS, memory: new InMemoryAssistantMemory(), web: async () => ({ url: "", status: 200, text: "", truncated: false }) });
+    const tools = assistantTools({ connectors: CONNECTORS, recall: async () => [], web: async () => ({ url: "", status: 200, text: "", truncated: false }) });
 
     expect(tools.map((tool) => tool.name)).toEqual(["web_fetch", "gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"]);
     expect(tools.filter((tool) => /schedul|remind|cron|timer/i.test(`${tool.name} ${tool.description}`))).toEqual([]);

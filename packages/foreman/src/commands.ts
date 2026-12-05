@@ -22,7 +22,8 @@ export type ForemanCommand =
   | ChangeSchedule
   | ForgetAssistantMemory
   | ForgetAllAssistantMemory
-  | PauseAssistantMemory;
+  | PauseAssistantMemory
+  | ClearAssistantActivity;
 
 /** The owner forgets one thing the Assistant remembers, by its memory entry id. */
 export interface ForgetAssistantMemory {
@@ -46,6 +47,13 @@ export interface PauseAssistantMemory {
 
 /** The memory commands. */
 export type AssistantMemoryCommand = ForgetAssistantMemory | ForgetAllAssistantMemory | PauseAssistantMemory;
+
+/** The owner clears what the Assistant read: its whole access log. */
+export interface ClearAssistantActivity {
+  readonly type: "ClearAssistantActivity";
+  /** The Surface the owner cleared it on. */
+  readonly from: Surface;
+}
 
 /**
  * The owner schedules an Assistant Task on the Assistant page's Schedules
@@ -204,5 +212,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
             ? { readonly ok: true; readonly scheduleId: string }
             : C extends AssistantMemoryCommand
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
-              : { readonly ok: true; readonly orderId: string })
+              : C extends ClearAssistantActivity
+                ? { readonly ok: true; readonly removed: number }
+                : { readonly ok: true; readonly orderId: string })
   | CommandRefusal;

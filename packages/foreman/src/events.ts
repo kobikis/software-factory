@@ -44,7 +44,8 @@ export type ForemanEvent =
   | ScheduleChanged
   | ScheduleRan
   | ScheduleSkipped
-  | AssistantMemoryChanged;
+  | AssistantMemoryChanged
+  | AssistantActivityCleared;
 
 /**
  * The owner forgot something the Assistant remembered, forgot everything, or
@@ -64,6 +65,16 @@ export interface AssistantMemoryChanged {
 }
 
 export type AssistantMemoryChangeKind = "Forgot" | "ForgotEverything" | "Paused" | "Resumed";
+
+/** The owner cleared what the Assistant read: its access log, `removed` entries. Nothing the entries held is in the event. */
+export interface AssistantActivityCleared {
+  readonly type: "AssistantActivityCleared";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly from: Surface;
+  readonly removed: number;
+  readonly order?: undefined;
+}
 
 interface ScheduleEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */

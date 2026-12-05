@@ -4,15 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FromAssistant } from "../protocol.ts";
+import { InMemoryAccessLog } from "./access-log.ts";
 import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import { demoConnectors, InMemoryConnectors } from "./connectors.ts";
+import { demoConnectors, InMemoryConnectors, type Connectors } from "./connectors.ts";
 import { InMemoryAssistantMemory, listMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { assistantTools } from "./tools.ts";
 
 const DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant");
+const NOW = new Date("2026-12-04T10:00:00Z");
 
 const RESULT = {
   type: "result",
@@ -32,7 +34,7 @@ function toolUse(name: string): SDKMessage {
   } as unknown as SDKMessage;
 }
 
-/** Claude on the Agent SDK, replaying a model that uses these tools. */
+/** Claude on the Agent SDK, replaying a model that asks for these tools. */
 function claudeUsing(...tools: string[]): AssistantRuntime {
   return new AgentSdkRuntime({
     dataDir: DATA_DIR,
@@ -40,7 +42,6 @@ function claudeUsing(...tools: string[]): AssistantRuntime {
     model: "claude-sonnet-5-5",
     taskBudgetUsd: 1,
     path: "/usr/bin:/bin",
-    tools: assistantTools({ connectors: new InMemoryConnectors(), memory: new InMemoryAssistantMemory(), web: async (url) => ({ url, status: 200, text: "", truncated: false }) }),
     query: (_params: { prompt: string; options: Options }) =>
       (async function* () {
         yield* tools.map(toolUse);
@@ -49,15 +50,40 @@ function claudeUsing(...tools: string[]): AssistantRuntime {
   });
 }
 
-/** Whether what the Assistant remembers of one Task is marked as from external content. */
-async function markedExternal(runtime: AssistantRuntime, text = "What's new?"): Promise<boolean> {
+/** Runs one Task; says whether what the Assistant remembers of it is marked as from external content, and what the access log holds. */
+async function taskWith(runtime: AssistantRuntime, text = "What's new?", connectors: Connectors = new InMemoryConnectors()) {
   const memory = new InMemoryAssistantMemory();
+  const accessLog = new InMemoryAccessLog();
   const sent: FromAssistant[] = [];
-  const zone = createAssistant({ runtime, memory, now: () => new Date("2026-12-04T10:00:00Z"), send: (message) => sent.push(message) });
+  const zone = createAssistant({
+    runtime,
+    memory,
+    connectors,
+    web: async (url) => ({ url, status: 200, text: "A page.", truncated: false }),
+    accessLog,
+    now: () => NOW,
+    send: (message) => sent.push(message),
+  });
   await zone.handle({ type: "StartTask", taskId: "t1", text });
   const { entries } = await listMemory(memory, { limit: 1 });
   if (entries.length !== 1) throw new Error(`Nothing remembered: ${JSON.stringify(sent)}`);
-  return entries[0]!.external;
+  return { external: entries[0]!.external, logged: await accessLog.entries() };
+}
+
+async function markedExternal(runtime: AssistantRuntime, text?: string, connectors?: Connectors): Promise<boolean> {
+  return (await taskWith(runtime, text, connectors)).external;
+}
+
+/** A runtime that calls one of its Task's tools itself, as the SDK would on the model's behalf. */
+function callingTool(name: string, args: Record<string, unknown>): AssistantRuntime {
+  return {
+    async research(_text, reportCost, lookups) {
+      const tool = assistantTools(lookups).find((candidate) => candidate.name === name)!;
+      await tool.handler(args as never, undefined);
+      reportCost({ inputTokens: 1, outputTokens: 1, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0 });
+      return "Done.";
+    },
+  };
 }
 
 describe("the 'from external content' mark", () => {
@@ -77,11 +103,32 @@ describe("the 'from external content' mark", () => {
     expect(await markedExternal(claudeUsing("WebFetch", "Bash"))).toBe(false);
   });
 
+  it.each([
+    ["gmail_search", { query: "invoice" }],
+    ["calendar_events", { from: "2026-12-04T00:00:00Z", to: "2026-12-05T00:00:00Z" }],
+    ["drive_search", { query: "plan" }],
+    ["drive_read", { file_id: "f1" }],
+    ["web_fetch", { url: "https://example.com/" }],
+  ])("is set when the Task's %s tool runs, and the access log still records the lookup", async (tool, args) => {
+    const { external, logged } = await taskWith(callingTool(tool, args), "What's new?", demoConnectors(NOW));
+
+    expect(external).toBe(true);
+    expect(logged).toEqual([expect.objectContaining({ source: "task", sourceId: "t1", tool })]);
+  });
+
+  it("isn't set by the Task's memory_recall, which the access log still records", async () => {
+    const { external, logged } = await taskWith(callingTool("memory_recall", { query: "toml" }));
+
+    expect(external).toBe(false);
+    expect(logged).toEqual([expect.objectContaining({ source: "task", sourceId: "t1", tool: "memory_recall" })]);
+  });
+
   it("is set when the canned Assistant looks up mail, the calendar or Drive, and not otherwise", async () => {
-    const canned = new CannedResearchRuntime({ connectors: demoConnectors(new Date("2026-12-04T10:00:00Z")), now: () => new Date("2026-12-04T10:00:00Z") });
-    expect(await markedExternal(canned, "look up mail: invoice")).toBe(true);
-    expect(await markedExternal(canned, "look up calendar")).toBe(true);
-    expect(await markedExternal(canned, "look up drive: plan")).toBe(true);
-    expect(await markedExternal(canned, "TOML parsers")).toBe(false);
+    const canned = new CannedResearchRuntime({ now: () => NOW });
+    const demo = demoConnectors(NOW);
+    expect(await markedExternal(canned, "look up mail: invoice", demo)).toBe(true);
+    expect(await markedExternal(canned, "look up calendar", demo)).toBe(true);
+    expect(await markedExternal(canned, "look up drive: plan", demo)).toBe(true);
+    expect(await markedExternal(canned, "TOML parsers", demo)).toBe(false);
   });
 });

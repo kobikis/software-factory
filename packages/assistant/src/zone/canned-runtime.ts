@@ -1,6 +1,6 @@
 import type { TaskCost } from "../protocol.ts";
 import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
-import type { AssistantRuntime } from "./runtime.ts";
+import type { AssistantRuntime, Lookups } from "./runtime.ts";
 
 /** What each canned Task costs. */
 export const CANNED_TASK_COST: TaskCost = {
@@ -31,6 +31,7 @@ export class CannedResearchRuntime implements AssistantRuntime {
   readonly #delayMs: number;
   readonly #connectors: Connectors;
   readonly #now: () => Date;
+  /** `connectors` are read only when a Task comes without its own lookups (the zone always gives them, watched by the access log). */
   constructor(options: { delayMs?: number; connectors?: Connectors; now?: () => Date } = {}) {
     this.#delayMs = options.delayMs ?? 0;
     this.#connectors = options.connectors ?? NO_CONNECTORS;
@@ -38,34 +39,32 @@ export class CannedResearchRuntime implements AssistantRuntime {
   }
 
   /** What the connectors say: matches, or why they can't look (not connected, refused, gateway down). */
-  async #lookUp(source: string, words: string): Promise<string> {
+  async #lookUp(connectors: Connectors, source: string, words: string): Promise<string> {
     try {
       if (source === "calendar") {
         const from = this.#now();
-        const events = await this.#connectors.calendar.events({ from: from.toISOString(), to: new Date(from.getTime() + 86_400_000).toISOString() });
+        const events = await connectors.calendar.events({ from: from.toISOString(), to: new Date(from.getTime() + 86_400_000).toISOString() });
         return events.length === 0 ? "Calendar, the next 24 hours: nothing." : `Calendar, the next 24 hours:\n${events.map((event) => `• ${event.start} ${event.title}`).join("\n")}`;
       }
       if (source === "mail") {
-        const mail = await this.#connectors.mail.search({ text: words, limit: 5 });
+        const mail = await connectors.mail.search({ text: words, limit: 5 });
         return mail.length === 0 ? `Mail matching "${words}": none.` : `Mail matching "${words}":\n${mail.map((message) => `• ${message.from}: ${message.subject}`).join("\n")}`;
       }
-      const files = await this.#connectors.drive.search({ text: words, limit: 5 });
+      const files = await connectors.drive.search({ text: words, limit: 5 });
       if (files.length === 0) return `Drive files matching "${words}": none.`;
       const first = files[0]!;
-      return `Drive files matching "${words}":\n${files.map((file) => `• ${file.name}`).join("\n")}\n\n${first.name} says: ${await this.#connectors.drive.read(first.id)}`;
+      return `Drive files matching "${words}":\n${files.map((file) => `• ${file.name}`).join("\n")}\n\n${first.name} says: ${await connectors.drive.read(first.id)}`;
     } catch (error) {
       if (error instanceof NotConnectedError) return error.message;
       throw error;
     }
   }
 
-  async research(text: string, reportCost: (cost: TaskCost) => void, readExternal: () => void = () => {}): Promise<string> {
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
     const lookUp = LOOK_UP.exec(text);
-    // The owner's mail, calendar and Drive are untrusted content.
-    if (lookUp) readExternal();
-    if (lookUp) return this.#lookUp(lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
+    if (lookUp) return this.#lookUp(lookups?.connectors ?? this.#connectors, lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
     if (SUGGEST.test(text)) {
       const rest = text.replace(SUGGEST, "");
       const targetRepo = REPO.exec(rest)?.[1];

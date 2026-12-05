@@ -1,4 +1,27 @@
 import type { TaskCost } from "../protocol.ts";
+import type { Connectors } from "./connectors.ts";
+import type { RememberedTask } from "./memory.ts";
+import type { WebPage } from "./web-fetch.ts";
+
+/**
+ * What the model may look things up in for one Task: the owner's Gmail,
+ * Calendar and Drive (read-only), its own memory, and the public web. Each
+ * Task gets its own, so the access log knows which Task every lookup was for.
+ */
+export interface Lookups {
+  readonly connectors: Connectors;
+  /** The remembered Tasks that best match some words (memory.ts, `recall`). */
+  readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
+  /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */
+  readonly web?: ((url: string) => Promise<WebPage>) | undefined;
+  /**
+   * Tells the Task it read untrusted content (mail, the calendar, Drive or
+   * the web), so what it remembers of the Task is marked as coming from
+   * external content. Its connectors and `web` already say so when used; a
+   * runtime calls this for what doesn't go through them, such as web search.
+   */
+  readonly readExternal?: (() => void) | undefined;
+}
 
 /**
  * The model behind the Assistant. It does read-only research: it may look
@@ -7,12 +30,10 @@ import type { TaskCost } from "../protocol.ts";
  */
 export interface AssistantRuntime {
   /**
-   * Researches the owner's request and returns the answer for the owner.
-   * Reports the Task's Cost so far, in total, as it learns it. Throws with a
-   * reason the owner can read when the Task can't be done. Calls
-   * `readExternal` when it reads untrusted content (the owner's mail,
-   * calendar or Drive, or the web), so what it remembers of the Task is
-   * marked as coming from external content.
+   * Researches the owner's request and returns the answer for the owner,
+   * looking things up only through `lookups`. Reports the Task's Cost so far,
+   * in total, as it learns it. Throws with a reason the owner can read when
+   * the Task can't be done.
    */
-  research(text: string, reportCost: (cost: TaskCost) => void, readExternal?: () => void): Promise<string>;
+  research(text: string, reportCost: (cost: TaskCost) => void, lookups: Lookups): Promise<string>;
 }

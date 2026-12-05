@@ -2,6 +2,7 @@
 export const ASSISTANT_TABS = [
   { id: "chat", label: "Chat" },
   { id: "memory", label: "Memory" },
+  { id: "activity", label: "Activity" },
 ] as const;
 
 export type AssistantTab = (typeof ASSISTANT_TABS)[number]["id"];

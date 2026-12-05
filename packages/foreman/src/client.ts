@@ -73,6 +73,15 @@ export {
 export { assistantConnectorsSummary } from "./assistant-connectors.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
+export {
+  ASSISTANT_LOOKUP_LABELS,
+  ASSISTANT_LOOKUP_TOOLS,
+  SLACK_ACTIVITY_COUNT,
+  assistantActivityGroups,
+  assistantActivityLine,
+  assistantActivityTitle,
+  latestAssistantActivity,
+} from "./assistant-activity.ts";
 export { DEFAULT_SETTINGS, MODEL_ROLES } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";

@@ -13,8 +13,8 @@ import { GATEWAY_ANTHROPIC_PATH, type GatewayClaudeKind } from "../gateway-proto
 import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
-import type { AssistantRuntime } from "./runtime.ts";
-import { ASSISTANT_TOOL_SERVER, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
+import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import { ASSISTANT_TOOL_SERVER, assistantTools, EXTERNAL_CONTENT_TOOLS, type AssistantTool } from "./tools.ts";
 
 export { isPublicWebUrl } from "./web-fetch.ts";
 
@@ -100,8 +100,6 @@ export interface AgentSdkRuntimeConfig {
   readonly taskBudgetUsd: number;
   /** PATH for Claude Code, so it can find what it runs on. */
   readonly path: string;
-  /** Its read-only lookups (connectors and memory), served in-process as `mcp__assistant__<name>`. */
-  readonly tools?: readonly AssistantTool[];
   /** Whether its Gmail, Calendar and Drive lookups reach anything; not connected by default. */
   readonly connectors?: AssistantConnectorState;
   /** The Agent SDK's `query`; tests replace it. */
@@ -156,9 +154,8 @@ export class AgentSdkRuntime implements AssistantRuntime {
   }
 
   /** The Agent SDK options that fence the model in, reaching Claude through the credential gateway at `gateway`. */
-  #options(kind: GatewayClaudeKind, gateway: { readonly base: string; readonly key: string }): Options {
+  #options(kind: GatewayClaudeKind, gateway: { readonly base: string; readonly key: string }, tools: readonly AssistantTool[]): Options {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
-    const tools = this.#config.tools ?? [];
     return {
       model,
       systemPrompt: `${SYSTEM_PROMPT}\n${CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}`,
@@ -191,7 +188,8 @@ export class AgentSdkRuntime implements AssistantRuntime {
     };
   }
 
-  async research(text: string, reportCost: (cost: TaskCost) => void, readExternal: () => void = () => {}): Promise<string> {
+  /** Researches with the Task's own lookups as its tools, served in-process as `mcp__assistant__<name>`; without them, web search alone. */
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     const { claude, dataDir } = this.#config;
     if (claude === undefined) {
       throw new Error(
@@ -204,10 +202,11 @@ export class AgentSdkRuntime implements AssistantRuntime {
     const query = this.#config.query ?? (sdkQuery as QueryFn);
     let result: SDKResultMessage | undefined;
     try {
-      for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway) })) {
+      const tools = lookups === undefined ? [] : assistantTools(lookups);
+      for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway, tools) })) {
         if (message.type === "result") result = message;
         // A tool call only reaches the tool once canUseTool allows it, and only allowed tools are counted.
-        if (usesExternalTool(message)) readExternal();
+        if (usesExternalTool(message)) lookups?.readExternal?.();
       }
     } catch (error) {
       // A single-shot query throws after an error result; the result says more.

@@ -10,6 +10,7 @@ const PAGES = [
   { path: "/inbox", heading: "Inbox" },
   { path: "/assistant", heading: "Assistant" },
   { path: "/assistant?tab=memory", heading: "Assistant" },
+  { path: "/assistant?tab=activity", heading: "Assistant" },
   { path: "/brain", heading: "Brain" },
   { path: "/brain/dossiers", heading: "Dossiers" },
   { path: "/brain?q=Dossier", heading: "Brain" },
