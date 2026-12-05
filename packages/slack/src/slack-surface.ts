@@ -14,6 +14,7 @@ import {
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
+  ANSWERED_BY_DM,
   CAP_OUTSIDE_THREAD,
   renderCapRefusal,
   renderCapSet,
@@ -439,11 +440,25 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
   }
 
   /**
-   * `assistant memory`: the newest things the Assistant remembers, for the
-   * owner only, read from the Assistant now and kept nowhere. False when the
-   * text is something else.
+   * Answers the owner with what only they may see: in the DM they asked in,
+   * or, asked in a channel, in a DM (a user ID as the channel), with only a
+   * note in the thread, where others read.
    */
-  async function onMemoryCommand(text: string, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
+  async function answerPrivately(ownerId: string, direct: boolean, where: ReplyPlace & { readonly channel: string }, text: string): Promise<void> {
+    if (direct) {
+      await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text });
+      return;
+    }
+    await slack.postMessage({ channel: ownerId, text });
+    await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text: ANSWERED_BY_DM });
+  }
+
+  /**
+   * `assistant memory`: the newest things the Assistant remembers, for the
+   * owner only, by DM, read from the Assistant now and kept nowhere. False
+   * when the text is something else.
+   */
+  async function onMemoryCommand(text: string, direct: boolean, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
     if (!ASSISTANT_MEMORY.test(text)) return false;
     if (!(await fromOwner(userId, "assistant", where))) return true;
     let reply: string;
@@ -452,12 +467,12 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     } catch (error) {
       reply = renderAssistantMemoryRefusal(error instanceof Error ? error.message : String(error));
     }
-    await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text: reply });
+    await answerPrivately(userId!, direct, where, reply);
     return true;
   }
 
-  /** Replies with what the Assistant read lately: the owner's alone, since the queries are theirs. */
-  async function activity(userId: string | undefined, where: ReplyPlace & { readonly channel: string }): Promise<void> {
+  /** Replies with what the Assistant read lately: the owner's alone, by DM, since the queries are theirs. */
+  async function activity(userId: string | undefined, direct: boolean, where: ReplyPlace & { readonly channel: string }): Promise<void> {
     if (!(await fromOwner(userId, "assistant", where))) return;
     let text: string;
     try {
@@ -465,7 +480,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     } catch (error) {
       text = renderAssistantActivityRefusal(error instanceof Error ? error.message : String(error));
     }
-    await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text });
+    await answerPrivately(userId!, direct, where, text);
   }
 
   function orderInThread(channel: string, threadTs: string | undefined): OrderView | undefined {
@@ -539,9 +554,9 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         if (await mayRead(event.user, where)) await slack.postMessage({ ...where, text: renderStatus(foreman.status()) });
         return;
       }
-      if (await onMemoryCommand(text, where, event.user)) return;
+      if (await onMemoryCommand(text, false, where, event.user)) return;
       if (ACTIVITY.test(text)) {
-        await activity(event.user, where);
+        await activity(event.user, false, where);
         return;
       }
       if (await onScheduleCommand(text.replace(ASK, ""), where, event.user)) return;
@@ -600,7 +615,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       // In a DM the owner reviews memory and schedules without mentioning the factory.
-      if (direct && (await onMemoryCommand(unescapeMrkdwn(event.text), { channel: event.channel }, event.user))) return;
+      if (direct && (await onMemoryCommand(unescapeMrkdwn(event.text), true, { channel: event.channel }, event.user))) return;
       if (direct && (await onScheduleCommand(unescapeMrkdwn(event.text), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
       }
@@ -609,7 +624,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         const order = orderInThread(event.channel, event.thread_ts);
         if (!order || event.thread_ts === undefined) {
           if (direct && ACTIVITY.test(unescapeMrkdwn(event.text))) {
-            await activity(event.user, { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) });
+            await activity(event.user, true, { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) });
             return;
           }
           // A DM is an Assistant request, with or without `ask`; anything else said in a channel isn't for the factory.

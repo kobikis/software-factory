@@ -100,7 +100,7 @@ test("filters the lookups by tool", async ({ page }) => {
   await expect(activity(page).getByRole("listitem").filter({ hasText: "Gmail search" })).toHaveCount(0);
 });
 
-test("Slack's `assistant activity` shows the same entries, in the same words", async ({ page, request: api }) => {
+test("Slack's `assistant activity` shows the same entries, in the same words, by DM", async ({ page, request: api }) => {
   await askAndWait(page, "look up mail: demo");
   const { botUserId } = await fakeSlack(api);
   const ts = newTs();
@@ -114,10 +114,12 @@ test("Slack's `assistant activity` shows the same entries, in the same words", a
       event: { type: "app_mention", user: "UOWNER", text: `<@${botUserId}> assistant activity`, channel: "CWORK", ts, event_ts: ts },
     },
   });
+  // Asked in a channel: the thread hears only that the answer went to the owner's DM.
+  await expect.poll(async () => (await fakeSlack(api)).messages.find((message) => message.threadTs === ts)?.text).toMatch(/sent you that in a DM/);
   let reply: PostedMessage | undefined;
   await expect
     .poll(async () => {
-      reply = (await fakeSlack(api)).messages.find((message) => message.threadTs === ts);
+      reply = (await fakeSlack(api)).messages.findLast((message) => message.channel === "UOWNER" && message.text.startsWith("*What the Assistant read*"));
       return reply?.text;
     })
     .toMatch(/^\*What the Assistant read\*, latest 10 of \d+:/);

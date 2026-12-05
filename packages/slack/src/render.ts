@@ -103,6 +103,9 @@ export function renderAbandonRefusal(error: string): string {
 
 export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
 
+/** What the thread hears when `assistant memory` or `assistant activity` is asked in a channel: the answer itself goes to the owner's DM. */
+export const ANSWERED_BY_DM = "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only.";
+
 /** What the bot says to whoever claimed the factory from Slack with the Slack card's code. */
 export const OWNERSHIP_CLAIMED = "You're now this factory's owner.";
 

@@ -31,7 +31,7 @@ describe("`assistant memory` in Slack", () => {
       entry(12, { request: "Summarise my unread mail", external: true }),
     ]);
 
-    await slack.receive(message({ type: "app_mention", user: "UOWNER", text: `<@${slack.botUserId}> assistant memory`, channel: "CWORK" }));
+    await slack.receive(message({ type: "message", channel_type: "im", user: "UOWNER", text: "assistant memory", channel: "DOWNER" }));
 
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
     const text = slack.messages()[0]!.text;
@@ -41,6 +41,19 @@ describe("`assistant memory` in Slack", () => {
     expect(text).toContain("Summarise my unread mail_ · from external content");
     expect(text).not.toContain("Question 2\n");
     expect(text).toContain("Forget on the Assistant page's Memory tab");
+  });
+
+  it("asked in a channel, answers the owner by DM and says only that in the thread", async () => {
+    const { slack } = await setup([entry(1, { request: "Summarise my unread mail", content: "Private mail words" })]);
+    const asked = message({ type: "app_mention", user: "UOWNER", text: `<@${slack.botUserId}> assistant memory`, channel: "CWORK" });
+
+    await slack.receive(asked);
+
+    await vi.waitFor(() => expect(slack.messages()).toHaveLength(2));
+    const inThread = slack.messages().filter((posted) => posted.channel === "CWORK");
+    expect(inThread).toEqual([expect.objectContaining({ threadTs: asked.event.ts, text: "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only." })]);
+    expect(slack.messages().filter((posted) => posted.channel === "UOWNER")).toEqual([expect.objectContaining({ text: expect.stringContaining("Private mail words") })]);
+    expect(JSON.stringify(inThread)).not.toContain("Private mail words");
   });
 
   it("answers the owner in a DM too", async () => {
@@ -66,7 +79,7 @@ describe("`assistant memory` in Slack", () => {
     const { slack, ports } = await setup([entry(1)]);
     ports.assistant.memoryFailure = "The Assistant's process stopped.";
 
-    await slack.receive(message({ type: "app_mention", user: "UOWNER", text: `<@${slack.botUserId}> assistant memory`, channel: "CWORK" }));
+    await slack.receive(message({ type: "message", channel_type: "im", user: "UOWNER", text: "assistant memory", channel: "DOWNER" }));
 
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
     expect(slack.messages()[0]!.text).toBe("Couldn't read the Assistant's memory: The Assistant's process stopped.");

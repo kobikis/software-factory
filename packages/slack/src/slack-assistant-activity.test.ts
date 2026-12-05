@@ -57,13 +57,13 @@ describe("`assistant activity` in Slack", () => {
     const { slack, ports } = setup();
     for (let minute = 1; minute <= 12; minute++) ports.assistant.recordAccess(entry(minute));
     ports.assistant.recordAccess(entry(30, { source: "digest", sourceId: "h1", tool: "drive_search", query: "", results: 0 }));
-    const payload = mention(slack.botUserId, "assistant activity");
+    const payload = dm("assistant activity");
 
     await slack.receive(payload);
 
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
     const reply = slack.messages()[0]!;
-    expect(reply).toMatchObject({ channel: "CWORK", threadTs: payload.event.ts });
+    expect(reply).toMatchObject({ channel: "DUOWNER" });
     const lines = reply.text.split("\n");
     expect(lines[0]).toBe("*What the Assistant read*, latest 10 of 13:");
     expect(lines.slice(1, 11)).toEqual([
@@ -87,9 +87,25 @@ describe("`assistant activity` in Slack", () => {
     expect(ports.assistant.tasks).toEqual([]);
   });
 
+  it("asked in a channel, answers the owner by DM and says only that in the thread", async () => {
+    const { slack, ports } = setup();
+    ports.assistant.recordAccess(entry(1, { query: "private words" }));
+    const payload = mention(slack.botUserId, "assistant activity");
+
+    await slack.receive(payload);
+
+    await vi.waitFor(() => expect(slack.messages()).toHaveLength(2));
+    const inThread = slack.messages().filter((message) => message.channel === "CWORK");
+    expect(inThread).toEqual([expect.objectContaining({ threadTs: payload.event.ts, text: "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only." })]);
+    expect(slack.messages().filter((message) => message.channel === "UOWNER")).toEqual([
+      expect.objectContaining({ text: expect.stringContaining("Gmail search “private words”") }),
+    ]);
+    expect(JSON.stringify(inThread)).not.toContain("private words");
+  });
+
   it("says when the Assistant has looked nothing up", async () => {
     const { slack } = setup();
-    await slack.receive(mention(slack.botUserId, "assistant activity"));
+    await slack.receive(dm("assistant activity"));
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
     expect(slack.messages()[0]!.text).toBe(
       "The Assistant hasn't looked anything up in the last 30 days.\n<http://127.0.0.1:3000/assistant?tab=activity|What the Assistant read, in the factory UI>",
@@ -99,7 +115,7 @@ describe("`assistant activity` in Slack", () => {
   it("says why when it can't read the log", async () => {
     const { slack, ports } = setup();
     ports.assistant.failAccessLog(new Error("The Assistant's process stopped."));
-    await slack.receive(mention(slack.botUserId, "assistant activity"));
+    await slack.receive(dm("assistant activity"));
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
     expect(slack.messages()[0]!.text).toBe("Couldn't read what the Assistant read: The Assistant's process stopped.");
   });
