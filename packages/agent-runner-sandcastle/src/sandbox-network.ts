@@ -26,8 +26,10 @@ export const GATEWAY_URL = `http://${GATEWAY_HOSTNAME}:${RELAY_PORT}`;
 /**
  * The relay: a TCP pass-through to the gateway, run with `node -e` in an image
  * that has Node (the sandbox image). Its one argument is the gateway's port on
- * the host, which Docker Desktop (and `--add-host … host-gateway` on Linux)
- * forwards as host.docker.internal.
+ * the host, which Docker Desktop forwards as host.docker.internal to the
+ * host's loopback. Verified on Docker Desktop for Mac only: on Linux,
+ * `--add-host … host-gateway` points at the bridge's address, which the
+ * gateway (on 127.0.0.1) doesn't listen on (README "Sandbox network").
  */
 const RELAY_SCRIPT = [
   'const net = require("net");',
