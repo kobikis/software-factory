@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { GATEWAY_OLLAMA_PATH } from "../gateway-protocol.ts";
 import { LOCAL_TASK_LIMITS, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
-import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
+import { lookupsWhere, type AssistantConnectorState, type TaskCost } from "../protocol.ts";
 import { CONNECTOR_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
@@ -9,11 +9,12 @@ import type { AssistantRuntime, Lookups } from "./runtime.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, type AssistantTool } from "./tools.ts";
 
 /**
- * Lookups that read the owner's private data: the connectors and the
- * Assistant's own memory. Once a local Task has called one, it can't reach
- * the web for the rest of the Task, so nothing it read leaves the machine.
+ * Lookups that read the owner's private data (protocol.ts, LOOKUP_TOOLS):
+ * the connectors and the Assistant's own memory. Once a local Task has
+ * called one, it can't reach the web for the rest of the Task, so nothing it
+ * read leaves the machine.
  */
-const PRIVATE_LOOKUPS = new Set(["gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"]);
+const PRIVATE_LOOKUPS: ReadonlySet<string> = new Set(lookupsWhere((kind) => kind.private));
 /** The one lookup that reaches off this machine. */
 const WEB_LOOKUP = "web_fetch";
 

@@ -64,9 +64,35 @@ export type AccessLogRequestMessage =
   | { readonly type: "ClearAccessLog"; readonly requestId: string };
 
 
+/**
+ * The Assistant's lookups, by the name the access log (and its own tools)
+ * use, each classified once:
+ * - `external`: what it returns is untrusted content, so a Task that used it
+ *   is remembered "from external content";
+ * - `private`: it reads the owner's own data, so on a local model the web
+ *   closes for the rest of the Task after one;
+ * - `runtime`: the runtime runs it itself (Claude Code's WebSearch), not one
+ *   of the Assistant's own tools (zone/tools.ts).
+ * A public page is external and not private; its own memory is private, and
+ * external only when a memory it recalls was (zone/assistant.ts).
+ */
+export const LOOKUP_TOOLS = {
+  gmail_search: { external: true, private: true },
+  calendar_events: { external: true, private: true },
+  drive_search: { external: true, private: true },
+  drive_read: { external: true, private: true },
+  web_fetch: { external: true, private: false },
+  web_search: { external: true, private: false, runtime: true },
+  memory_recall: { external: false, private: true },
+} as const satisfies Record<string, { readonly external: boolean; readonly private: boolean; readonly runtime?: true }>;
+export type AccessTool = keyof typeof LOOKUP_TOOLS;
 /** The lookups the access log records: one entry per call. */
-export const ACCESS_TOOLS = ["gmail_search", "calendar_events", "drive_search", "drive_read", "web_fetch", "web_search", "memory_recall"] as const;
-export type AccessTool = (typeof ACCESS_TOOLS)[number];
+export const ACCESS_TOOLS = Object.keys(LOOKUP_TOOLS) as readonly AccessTool[];
+
+/** The lookups whose classification passes `test`, in the table's order. */
+export function lookupsWhere(test: (kind: { readonly external: boolean; readonly private: boolean; readonly runtime?: true }) => boolean): readonly AccessTool[] {
+  return ACCESS_TOOLS.filter((tool) => test(LOOKUP_TOOLS[tool]));
+}
 /** What a lookup was for: an owner's Task, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
 export const ACCESS_SOURCES = ["task", "heartbeat", "digest", "schedule"] as const;
 export type AccessSource = (typeof ACCESS_SOURCES)[number];

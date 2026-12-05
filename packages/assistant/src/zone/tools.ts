@@ -1,5 +1,6 @@
 import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
+import { lookupsWhere } from "../protocol.ts";
 import { NotConnectedError } from "./connectors.ts";
 import type { Lookups } from "./runtime.ts";
 
@@ -10,11 +11,12 @@ export type AssistantTool = SdkMcpToolDefinition<any>;
 export const ASSISTANT_TOOL_SERVER = "assistant";
 
 /**
- * The Assistant's tools that read untrusted content: the owner's mail,
- * calendar and Drive, and the web. A Task that used one is remembered as
- * "from external content", since what it read could have steered it.
+ * The Assistant's own tools that read untrusted content (protocol.ts,
+ * LOOKUP_TOOLS): the owner's mail, calendar and Drive, and the web. A Task
+ * that used one is remembered as "from external content", since what it
+ * read could have steered it.
  */
-export const EXTERNAL_CONTENT_TOOLS: readonly string[] = ["web_fetch", "gmail_search", "calendar_events", "drive_search", "drive_read"];
+export const EXTERNAL_CONTENT_TOOLS: readonly string[] = lookupsWhere((kind) => kind.external && kind.runtime !== true);
 
 /** What the tools look things up in: one Task's lookups, which the access log watches (access-log.ts). */
 export type AssistantToolbox = Lookups;
