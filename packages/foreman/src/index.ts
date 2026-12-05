@@ -154,6 +154,10 @@ export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_P
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
 export { deliveredBranchFor, integrationBranchOf, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
+export { checkDiff, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, testsToRemove } from "./diff-check.ts";
+export type * from "./diff-check.ts";
+export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
+export type { CredentialShape } from "./secret-shapes.ts";
 export {
   FINISH_CHECK_COMMAND_VAR,
   FINISH_CHECK_HOOK,

@@ -70,6 +70,7 @@ import type {
   WorkInProgress,
 } from "../ports/index.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
+import type { DiffCheckResult } from "../diff-check.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
@@ -1073,7 +1074,13 @@ export class ScriptedAgentRunner implements AgentRunner {
   requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
     return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
   }
-  finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+  /**
+   * The Run finishes. A Run whose request has Diff check rules reports
+   * `work.diffCheck`, or a clean check of the files it says it changed (none).
+   */
+  finish(runId: string, summary?: string, work: ScriptedWork = {}): Promise<void> {
+    const rules = this.runs.find((run) => run.runId === runId)?.request.diffCheck;
+    const diffCheck = work.diffCheck ?? (rules === undefined ? undefined : { files: 0, findings: [] });
     return this.#emit(
       {
         type: "RunFinished",
@@ -1081,6 +1088,7 @@ export class ScriptedAgentRunner implements AgentRunner {
         ...(summary !== undefined && { summary }),
         ...(work.branch !== undefined && { branch: work.branch }),
         ...(work.commits !== undefined && { commits: work.commits }),
+        ...(diffCheck !== undefined && { diffCheck }),
       },
       "Finished",
     );
@@ -1096,7 +1104,7 @@ export class ScriptedAgentRunner implements AgentRunner {
     for (const { runId } of reviewers) await this.finish(runId, `No findings.\n\n${PASS_VERDICT}`);
   }
   /** The Implementer Run finishes, and then every Reviewer of its Ticket passes the work. */
-  async finishReviewed(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+  async finishReviewed(runId: string, summary?: string, work: ScriptedWork = {}): Promise<void> {
     const ticketId = this.runs.find((run) => run.runId === runId)?.request.ticketId;
     await this.finish(runId, summary, work);
     await this.passReviews(ticketId);
@@ -1142,6 +1150,13 @@ export class ScriptedAgentRunner implements AgentRunner {
 }
 
 type RunEventOf<T extends RunEvent["type"]> = Extract<RunEvent, { type: T }>;
+
+/** What a scripted Run finishes with besides its summary. */
+export interface ScriptedWork {
+  readonly branch?: string;
+  readonly commits?: readonly string[];
+  readonly diffCheck?: DiffCheckResult;
+}
 
 /** One scripted grilling round: what the PM says first, then its questions. */
 export interface CannedRound {

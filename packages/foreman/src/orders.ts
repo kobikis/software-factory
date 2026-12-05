@@ -1,4 +1,5 @@
 import type { OrderCost } from "./costs.ts";
+import type { DiffCheckResult } from "./diff-check.ts";
 import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { CommitSummary } from "./ports/repo.ts";
@@ -325,6 +326,8 @@ export interface RunView {
   readonly supervision?: RunSupervision;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
   readonly finishCheck?: FinishCheck;
+  /** A finished Implementer Run's Diff check: its findings by file and line, never what matched. */
+  readonly diffCheck?: DiffCheckResult;
 }
 
 /**

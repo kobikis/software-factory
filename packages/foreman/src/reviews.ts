@@ -71,6 +71,8 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
     order: OrderView,
     request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
     view: Partial<RunView>,
+    /** For another Implementer pass: the Ticket it works, so it gets its Diff check. */
+    ticket?: Ticket,
   ) => Promise<string | undefined>;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
   /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
@@ -241,6 +243,7 @@ export function createReviews(deps: ReviewsDeps) {
         ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
       },
       { role, ticketId },
+      tracked,
     );
     if (runId === undefined) {
       await failAttempt(order, ticketId, review.implementerRunId, `Couldn't start another Implementer pass on Ticket #${ticketId}.`);

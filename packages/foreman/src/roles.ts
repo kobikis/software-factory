@@ -150,10 +150,10 @@ export function reviewFocusOf(role: string): string {
 /**
  * The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds
  * it, the skill packs of its Roles, and, on a later pass, the Reviewers'
- * findings to address.
+ * findings to address, or the Diff check's.
  */
-export function implementerPrompt(ticket: Ticket, roles: readonly string[], findings?: string): string {
-  const task = findings === undefined ? "Implement" : "Address the review findings on";
+export function implementerPrompt(ticket: Ticket, roles: readonly string[], findings?: string, from: "review" | "diffCheck" = "review"): string {
+  const task = findings === undefined ? "Implement" : from === "review" ? "Address the review findings on" : "Fix the Diff check findings on";
   const skills = skillPackOf(roles);
   const { editablePaths } = implementerPermissions(roles);
   return [
@@ -167,7 +167,9 @@ export function implementerPrompt(ticket: Ticket, roles: readonly string[], find
     ...(findings === undefined
       ? []
       : [
-          "Your earlier work on this Ticket is already on this branch. Its Reviewers requested changes; address every finding, then commit on top:",
+          from === "review"
+            ? "Your earlier work on this Ticket is already on this branch. Its Reviewers requested changes; address every finding, then commit on top:"
+            : "Your earlier work on this Ticket is already on this branch. The factory's Diff check, a scan of your changes against the Integration Branch, failed it before any review. Fix every finding at its file and line, then commit on top. Don't weaken a test or a check to get past it: lift a skip, remove a suppression by fixing what it hid, restore a deleted test, split an oversized change.",
           "",
           findings,
           "",

@@ -1,3 +1,5 @@
+import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
+
 /**
  * Starts Runs: one agent working one Ticket (or one Order phase) in its own
  * isolated workspace. A Run reports back through `onEvent`, which resolves
@@ -149,6 +151,13 @@ export interface RunRequest {
    */
   readonly finishCheck?: FinishCheckRequest;
   /**
+   * An Implementer Run's Diff check (ADR-0014): the rules its changes against
+   * `baseBranch` are scanned with when it finishes, by code, before any
+   * Reviewer. The runner reports the result on `RunFinished.diffCheck`, and
+   * fails the Run if it can't run the check. Other Runs have none.
+   */
+  readonly diffCheck?: DiffCheckRules;
+  /**
    * Environment variables for this Run's agent process only, by name: the dev
    * and test values of the Run Recipe's Required secrets. A runner passes them
    * to the sandbox at run time and never logs, persists or bakes them into an
@@ -267,6 +276,8 @@ export type RunEvent =
       readonly branch?: string;
       /** The Run's commits, oldest first, by sha. */
       readonly commits?: readonly string[];
+      /** Its Diff check, when the request had one: rule, path and line of each finding, never what matched. */
+      readonly diffCheck?: DiffCheckResult;
     }
   | {
       readonly type: "RunFailed";

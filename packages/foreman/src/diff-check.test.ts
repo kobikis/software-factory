@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkDiff, DEFAULT_DIFF_CHECK_RULES, type DiffCheckFinding } from "./diff-check.ts";
+import { checkDiff, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, testsToRemove, type DiffCheckFinding } from "./diff-check.ts";
 
 // Fixtures are unified diffs as `git diff -M -U0` prints them.
 
@@ -249,5 +249,63 @@ describe("the Diff check's result", () => {
 
   it("is clean for an empty diff", () => {
     expect(checkDiff("", DEFAULT_DIFF_CHECK_RULES)).toEqual({ files: 0, findings: [] });
+  });
+});
+
+describe("a Diff check result in words", () => {
+  it("is one line when clean", () => {
+    expect(diffCheckText({ files: 3, findings: [] })).toBe("Diff check: clean (3 files).");
+    expect(diffCheckFailed({ files: 3, findings: [] })).toBe(false);
+    expect(diffCheckText({ files: 0, findings: [] })).toBe("Diff check: clean (no files changed).");
+  });
+
+  it("lists each finding by file and line, never more than the rule's own words", () => {
+    const result = {
+      files: 4,
+      findings: [
+        { rule: "suppression", severity: "fail", path: "src/a.ts", line: 2, detail: "@ts-ignore" },
+        { rule: "credential", severity: "fail", path: "src/config.ts", line: 7, detail: "a GitHub token" },
+        { rule: "deleted-test", severity: "fail", path: "src/cart.test.ts" },
+        { rule: "change-too-large", severity: "fail", detail: "912 changed lines; the limit is 800" },
+      ],
+    } as const;
+
+    expect(diffCheckFailed(result)).toBe(true);
+    expect(diffCheckText(result)).toBe(
+      [
+        "Diff check: 4 findings.",
+        "",
+        "1. `src/a.ts` line 2: a new suppression (`@ts-ignore`).",
+        "2. `src/config.ts` line 7: something shaped like a credential (a GitHub token); its value is never shown. Remove it from the branch's history, not just the file.",
+        "3. `src/cart.test.ts`: a deleted test file the Ticket doesn't say to remove.",
+        "4. The whole change: too large (912 changed lines; the limit is 800).",
+      ].join("\n"),
+    );
+  });
+
+  it("is clean with warnings when only size findings warn", () => {
+    const result = { files: 1, findings: [{ rule: "file-too-long", severity: "warn", path: "src/big.ts", detail: "612 lines; the limit is 500" }] } as const;
+
+    expect(diffCheckFailed(result)).toBe(false);
+    expect(diffCheckText(result)).toBe("Diff check: clean, 1 warning (1 file).\n\n1. `src/big.ts`: a new file too long (612 lines; the limit is 500). A warning.");
+  });
+});
+
+describe("the test files a Ticket says to remove", () => {
+  it("are the paths in backticks on lines that say to remove or delete them", () => {
+    const body = [
+      "Replace the old cart.",
+      "",
+      "- Remove `src/legacy/cart.test.ts` and the rest of `src/legacy/`.",
+      "- Delete the `e2e/old-*.spec.ts` suites.",
+      "- Keep `src/cart.test.ts` passing.",
+      "- Drop the `--legacy` flag.",
+    ].join("\n");
+
+    expect(testsToRemove(body)).toEqual(["src/legacy/cart.test.ts", "src/legacy/**", "e2e/old-*.spec.ts"]);
+  });
+
+  it("are none when the Ticket says nothing of the kind", () => {
+    expect(testsToRemove("Add a dark mode toggle. Test it in `src/theme.test.ts`.")).toEqual([]);
   });
 });

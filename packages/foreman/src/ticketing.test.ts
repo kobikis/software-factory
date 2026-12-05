@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, type ForemanEvent } from "./index.ts";
+import { createForeman, DEFAULT_DIFF_CHECK_RULES, type ForemanEvent } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
@@ -140,6 +140,8 @@ describe("dispatching the Frontier", () => {
           budgetUsd: 5,
           // The fake repo host's Run Recipe has a Test section.
           finishCheck: { command: "npm ci && npm test", timeoutSeconds: 600 },
+          // Its changes are scanned before any Reviewer.
+          diffCheck: DEFAULT_DIFF_CHECK_RULES,
         },
       },
     ]);
@@ -156,6 +158,7 @@ describe("dispatching the Frontier", () => {
 
     expect(await ports.tracker.getTicket(ticketId("Theme tokens"))).toMatchObject({ state: "closed" });
     expect(await ports.tracker.listComments(ticketId("Theme tokens"))).toEqual([
+      { author: "factory", body: "Diff check: clean (no files changed)." },
       { author: "factory", body: expect.stringMatching(/^The frontend Reviewer passed this Ticket/) },
       { author: "factory", body: "Added the tokens." },
     ]);

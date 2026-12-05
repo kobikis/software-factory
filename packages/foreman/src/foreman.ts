@@ -101,6 +101,7 @@ import {
   STALLED_REASON,
   withActivity,
 } from "./retries.ts";
+import { createDiffChecks } from "./diff-checks.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
@@ -648,37 +649,76 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
 
+  /**
+   * Starts a later Run of a Ticket's current attempt: a Reviewer, on the
+   * reviewer model, or another Implementer pass of `ticket`, on the
+   * implementer model. Another Implementer pass gets the dev secrets, the
+   * finish check and the Diff check like the first; a read-only Reviewer none of them.
+   */
+  async function startTicketPass(
+    order: OrderView,
+    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
+    view: Partial<RunView>,
+    ticket?: Ticket,
+  ): Promise<string | undefined> {
+    const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
+    const implementer = request.readOnly !== true;
+    const secrets = implementer ? await runSecrets.devValues(order) : {};
+    const finishCheck = implementer ? await finishChecks.plan(order) : undefined;
+    const diffCheck = implementer && ticket !== undefined ? diffChecks.rules(ticket) : undefined;
+    const started = await launchRun(
+      orders.get(order.id)!,
+      {
+        ...request,
+        ...(Object.keys(secrets).length > 0 && { secrets }),
+        ...(finishCheck?.request && { finishCheck: finishCheck.request }),
+        ...(diffCheck !== undefined && { diffCheck }),
+      },
+      { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
+      implementer ? "implementer" : "reviewer",
+    );
+    if (!started) return undefined;
+    const runId = started.runs.at(-1)!.id;
+    await emit({ type: "RunStarted", at: now(), order: started, runId });
+    if (finishCheck) await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
+    return runId;
+  }
+
   const reviews = createReviews({
     ...context,
     trackerOf,
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    async startRun(order, request, view) {
-      // A Reviewer runs on the reviewer model; another Implementer pass on the implementer model. Both belong to the
-      // Ticket's current attempt.
-      const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
-      // Another Implementer pass gets the dev secrets and the finish check like the first; a read-only Reviewer neither.
-      const secrets = request.readOnly === true ? {} : await runSecrets.devValues(order);
-      const finishCheck = request.readOnly === true ? undefined : await finishChecks.plan(order);
-      const started = await launchRun(
-        orders.get(order.id)!,
-        {
-          ...request,
-          ...(Object.keys(secrets).length > 0 && { secrets }),
-          ...(finishCheck?.request && { finishCheck: finishCheck.request }),
-        },
-        { ...view, ...(attempt !== undefined && attempt > 0 && { attempt }) },
-        request.readOnly === true ? "reviewer" : "implementer",
-      );
-      if (!started) return undefined;
-      const runId = started.runs.at(-1)!.id;
-      await emit({ type: "RunStarted", at: now(), order: started, runId });
-      if (finishCheck) await finishChecks.started(orders.get(order.id)!, runId, finishCheck);
-      return runId;
-    },
+    startRun: startTicketPass,
     changeTicket,
     failRun,
     land: landTicket,
+  });
+
+  const diffChecks = createDiffChecks({
+    ...context,
+    trackerOf,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    startPass(order, ticket, findings) {
+      const roles = order.tickets.find((candidate) => candidate.id === ticket.id)!.roles;
+      const role = roles[0] ?? "implementer";
+      const { editablePaths } = implementerPermissions(roles);
+      return startTicketPass(
+        order,
+        {
+          role,
+          ticketId: ticket.id,
+          prompt: implementerPrompt(ticket, roles, findings, "diffCheck"),
+          ...(editablePaths !== undefined && { editablePaths }),
+          ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
+        },
+        { role, ticketId: ticket.id },
+        ticket,
+      );
+    },
+    changeTicket,
+    failRun,
+    review: (order, runId, ticketId, branch, summary) => reviews.implementerFinished(order, runId, ticketId, branch, summary),
   });
 
   const sandboxFailures = createSandboxFailures({
@@ -1083,8 +1123,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * A Ticket's Implementer Run finished: its Reviewers judge the work before
-   * anything lands (see reviews.ts).
+   * A Ticket's Implementer Run finished: its Diff check, then its Reviewers,
+   * judge the work before anything lands (see diff-checks.ts and reviews.ts).
    */
   async function finishTicketRun(
     order: OrderView,
@@ -1098,10 +1138,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         status: "Finished",
         ...(event.branch !== undefined && { branch: event.branch }),
         ...(event.commits !== undefined && { commits: [...event.commits] }),
+        ...(event.diffCheck !== undefined && { diffCheck: event.diffCheck }),
       }),
     );
     await emit({ type: "RunFinished", at: now(), order: finished, runId });
-    await reviews.implementerFinished(finished, runId, ticketId, event.branch, summary);
+    await diffChecks.finished(finished, finished.runs.find((run) => run.id === runId)!, event.branch, summary);
   }
 
   /**
@@ -1445,6 +1486,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         ...(editablePaths !== undefined && { editablePaths }),
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
+        diffCheck: diffChecks.rules(published),
       },
       { ticketId: ticket.id, attempt },
       "implementer",

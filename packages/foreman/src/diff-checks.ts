@@ -1,0 +1,117 @@
+import type { ForemanContext } from "./context.ts";
+import { DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, testsToRemove, type DiffCheckResult, type DiffCheckRules } from "./diff-check.ts";
+import type { OrderView, RunView, TicketView } from "./orders.ts";
+import type { Ticket, Tracker } from "./ports/index.ts";
+
+/** How many times one attempt's Diff check may send a pass back before the attempt fails. */
+export const MAX_DIFF_CHECK_SEND_BACKS = 3;
+
+export interface DiffChecksDeps extends Pick<ForemanContext, "order"> {
+  /** The tracker of an Order's Target Repo. */
+  readonly trackerOf: (order: OrderView) => Tracker;
+  /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
+  readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
+  /** Starts another Implementer pass of the Ticket on its branch, told the findings. Returns its Run's id, or undefined if it couldn't start. */
+  readonly startPass: (order: OrderView, ticket: Ticket, findings: string) => Promise<string | undefined>;
+  readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
+  /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
+  readonly failRun: (runId: string, reason: string) => Promise<void>;
+  /** The pass's Diff check is clean: its Reviewers start (see reviews.ts). */
+  readonly review: (order: OrderView, implementerRunId: string, ticketId: string, branch: string | undefined, summary: string) => Promise<void>;
+}
+
+/** Whether two results found the same things, finding for finding. */
+function sameFindings(a: DiffCheckResult, b: DiffCheckResult): boolean {
+  return JSON.stringify(a.findings) === JSON.stringify(b.findings);
+}
+
+/**
+ * The Foreman's side of the Diff check (ADR-0014; the check itself is
+ * diff-check.ts, run by the agent runner): every Implementer pass gets the
+ * rules, and its result decides what happens next, before any Reviewer.
+ * A clean pass (warnings at most) goes on to review. A failing one goes back
+ * to a new Implementer pass on the same branch with its findings, at most
+ * `MAX_DIFF_CHECK_SEND_BACKS` times per attempt; the same findings twice in
+ * a row fail the attempt as not converging. Each result is commented on the
+ * Ticket. What a pass and its attempt found is read from the Order's Runs,
+ * so nothing else needs keeping across a restart.
+ */
+export function createDiffChecks(deps: DiffChecksDeps) {
+  async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
+    try {
+      await deps.trackerOf(order).comment(ticketId, body);
+    } catch (error) {
+      console.error(`Foreman could not comment the Diff check on Ticket ${ticketId}`, error);
+    }
+  }
+
+  async function published(order: OrderView, ticketId: string): Promise<Ticket | undefined> {
+    try {
+      return await deps.trackerOf(order).getTicket(ticketId);
+    } catch (error) {
+      console.error(`Foreman could not read Ticket ${ticketId} to send its Diff check back`, error);
+      return undefined;
+    }
+  }
+
+  /** The Diff check results of the attempt's Implementer passes before `run`, oldest first. */
+  function earlierResults(order: OrderView, run: RunView): DiffCheckResult[] {
+    const attempt = run.attempt ?? 1;
+    const passes = order.runs.filter((candidate) => candidate.ticketId === run.ticketId && candidate.reviewer !== true && (candidate.attempt ?? 1) === attempt);
+    return passes
+      .slice(0, passes.findIndex((candidate) => candidate.id === run.id))
+      .flatMap((candidate) => (candidate.diffCheck === undefined ? [] : [candidate.diffCheck]));
+  }
+
+  /** A failing pass's findings go to a new Implementer pass, unless the attempt ended while it was held. */
+  async function sendBack(orderId: string, ticketId: string, runId: string, tracked: Ticket, result: DiffCheckResult): Promise<void> {
+    const ticket = deps.order(orderId).tickets.find((candidate) => candidate.id === ticketId);
+    if (ticket?.state !== "Running" || ticket.runId !== runId) return;
+    const next = await deps.startPass(deps.order(orderId), tracked, diffCheckText(result));
+    if (next === undefined) {
+      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket #${ticketId} to fix its Diff check.`);
+      return;
+    }
+    await deps.changeTicket(deps.order(orderId), ticketId, { state: "Running", runId: next });
+  }
+
+  return {
+    /** The Diff check rules for an Implementer pass of the Ticket: the defaults, and the test files its text says to remove. */
+    rules(ticket: Ticket): DiffCheckRules {
+      return { ...DEFAULT_DIFF_CHECK_RULES, removableTests: testsToRemove(ticket.body) };
+    },
+
+    /**
+     * A Ticket's Implementer pass finished, with its Diff check on its Run:
+     * the result goes on the Ticket, and the pass goes on to review, back to
+     * the Implementer, or fails its attempt. A pass without a result (its
+     * runner had no rules for it) goes on to review.
+     */
+    async finished(order: OrderView, run: RunView, branch: string | undefined, summary: string): Promise<void> {
+      const ticketId = run.ticketId!;
+      const result = run.diffCheck;
+      if (result !== undefined) await comment(order, ticketId, diffCheckText(result));
+      if (result === undefined || !diffCheckFailed(result)) {
+        await deps.review(deps.order(order.id), run.id, ticketId, branch, summary);
+        return;
+      }
+      const earlier = earlierResults(order, run);
+      const previous = earlier.at(-1);
+      if (previous !== undefined && diffCheckFailed(previous) && sameFindings(previous, result)) {
+        await deps.failRun(run.id, "Its Diff check is not converging: the pass came back with the same findings twice in a row.");
+        return;
+      }
+      const sendBacks = earlier.filter(diffCheckFailed).length;
+      if (sendBacks >= MAX_DIFF_CHECK_SEND_BACKS) {
+        await deps.failRun(run.id, `Its Diff check still fails after ${MAX_DIFF_CHECK_SEND_BACKS} send-backs.`);
+        return;
+      }
+      const tracked = await published(order, ticketId);
+      if (!tracked) {
+        await deps.failRun(run.id, `Couldn't read Ticket #${ticketId} to send its Diff check findings back.`);
+        return;
+      }
+      await deps.startWhenAllowed(deps.order(order.id), () => sendBack(order.id, ticketId, run.id, tracked, result));
+    },
+  };
+}

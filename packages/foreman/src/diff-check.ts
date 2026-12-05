@@ -1,5 +1,6 @@
 import { pathMatchesAny } from "./roles.ts";
 import { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
+import { plural } from "./text.ts";
 
 /**
  * The Diff check (ADR-0014): a deterministic scan of an Implementer pass's
@@ -239,4 +240,72 @@ export function checkDiff(diff: string, rules: DiffCheckRules): DiffCheckResult 
     findings.push({ rule: "change-too-large", severity: sizeSeverity, detail: `${changeLines} changed lines; the limit is ${rules.maxChangeLines}` });
   }
   return { findings, files: files.length };
+}
+
+/** Whether the pass fails its Diff check: any finding that isn't only a warning. */
+export function diffCheckFailed(result: DiffCheckResult): boolean {
+  return result.findings.some((finding) => finding.severity === "fail");
+}
+
+const RULE_TEXT: Readonly<Record<DiffCheckRule, string>> = {
+  suppression: "a new suppression",
+  "skipped-test": "a skipped or focused test",
+  "deleted-test": "a deleted test file the Ticket doesn't say to remove",
+  credential: "something shaped like a credential",
+  "file-too-long": "a new file too long",
+  "change-too-large": "too large",
+};
+
+/** One finding in words: where, and what the rule saw, never what matched. */
+export function diffCheckFindingText(finding: DiffCheckFinding): string {
+  const where = finding.path === undefined ? "The whole change" : `\`${finding.path}\`${finding.line === undefined ? "" : ` line ${finding.line}`}`;
+  const detail =
+    finding.detail === undefined ? "" : finding.rule === "suppression" || finding.rule === "skipped-test" ? ` (\`${finding.detail}\`)` : ` (${finding.detail})`;
+  const after =
+    finding.rule === "credential"
+      ? "; its value is never shown. Remove it from the branch's history, not just the file."
+      : finding.severity === "warn"
+        ? ". A warning."
+        : ".";
+  return `${where}: ${RULE_TEXT[finding.rule]}${detail}${after}`;
+}
+
+/**
+ * The Diff check in words, for the Ticket comment, the Run page and the
+ * Implementer's next prompt: "Diff check: clean (3 files)." or its findings,
+ * numbered, by file and line.
+ */
+export function diffCheckText(result: DiffCheckResult): string {
+  const failing = result.findings.filter((finding) => finding.severity === "fail").length;
+  const warnings = result.findings.length - failing;
+  const files = result.files === 0 ? "no files changed" : plural(result.files, "file");
+  const heading =
+    result.findings.length === 0
+      ? `Diff check: clean (${files}).`
+      : failing === 0
+        ? `Diff check: clean, ${plural(warnings, "warning")} (${files}).`
+        : `Diff check: ${plural(result.findings.length, "finding")}.`;
+  if (result.findings.length === 0) return heading;
+  return [heading, "", ...result.findings.map((finding, index) => `${index + 1}. ${diffCheckFindingText(finding)}`)].join("\n");
+}
+
+const REMOVAL = /\b(remove|removes|removing|delete|deletes|deleting|drop|drops|dropping)\b/i;
+
+/**
+ * The paths a Ticket's text says to remove, as globs, so the Diff check lets
+ * their tests be deleted: each path in backticks on a line that says to
+ * remove, delete or drop something. A folder (`src/legacy/`) means
+ * everything in it.
+ */
+export function testsToRemove(ticketBody: string): string[] {
+  const paths: string[] = [];
+  for (const line of ticketBody.split("\n")) {
+    if (!REMOVAL.test(line)) continue;
+    for (const [, token] of line.matchAll(/`([^`\s]+)`/g)) {
+      if (token!.startsWith("-") || !/[./]/.test(token!)) continue;
+      const glob = token!.endsWith("/") ? `${token}**` : token!;
+      if (!paths.includes(glob)) paths.push(glob);
+    }
+  }
+  return paths;
 }
