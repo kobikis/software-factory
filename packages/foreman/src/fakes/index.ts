@@ -1073,7 +1073,11 @@ export class ScriptedAgentRunner implements AgentRunner {
   requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
     return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
   }
-  finish(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+  finish(
+    runId: string,
+    summary?: string,
+    work: { branch?: string; commits?: readonly string[]; changedFiles?: readonly string[] } = {},
+  ): Promise<void> {
     return this.#emit(
       {
         type: "RunFinished",
@@ -1081,6 +1085,7 @@ export class ScriptedAgentRunner implements AgentRunner {
         ...(summary !== undefined && { summary }),
         ...(work.branch !== undefined && { branch: work.branch }),
         ...(work.commits !== undefined && { commits: work.commits }),
+        ...(work.changedFiles !== undefined && { changedFiles: work.changedFiles }),
       },
       "Finished",
     );
@@ -1096,7 +1101,11 @@ export class ScriptedAgentRunner implements AgentRunner {
     for (const { runId } of reviewers) await this.finish(runId, `No findings.\n\n${PASS_VERDICT}`);
   }
   /** The Implementer Run finishes, and then every Reviewer of its Ticket passes the work. */
-  async finishReviewed(runId: string, summary?: string, work: { branch?: string; commits?: readonly string[] } = {}): Promise<void> {
+  async finishReviewed(
+    runId: string,
+    summary?: string,
+    work: { branch?: string; commits?: readonly string[]; changedFiles?: readonly string[] } = {},
+  ): Promise<void> {
     const ticketId = this.runs.find((run) => run.runId === runId)?.request.ticketId;
     await this.finish(runId, summary, work);
     await this.passReviews(ticketId);
@@ -1248,10 +1257,10 @@ export const CANNED_SPEC = [
 
 /** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
 export const CANNED_TICKETS = [
-  { key: "T1", title: "Walking skeleton", body: "The thinnest end-to-end path.", roles: ["backend"], blockedBy: [] },
-  { key: "T2", title: "Main screen", body: "The screen the owner asked for.", roles: ["frontend"], blockedBy: ["T1"] },
-  { key: "T3", title: "Saved settings", body: "Remember the owner's choice.", roles: ["backend", "data"], blockedBy: ["T1"] },
-  { key: "T4", title: "End-to-end test", body: "Cover the main path.", roles: ["frontend"], blockedBy: ["T2", "T3"] },
+  { key: "T1", title: "Walking skeleton", body: "The thinnest end-to-end path.", roles: ["backend"], risk: "low", areas: ["api"], blockedBy: [] },
+  { key: "T2", title: "Main screen", body: "The screen the owner asked for.", roles: ["frontend"], risk: "low", areas: ["ui"], blockedBy: ["T1"] },
+  { key: "T3", title: "Saved settings", body: "Remember the owner's choice.", roles: ["backend", "data"], risk: "low", areas: ["data"], blockedBy: ["T1"] },
+  { key: "T4", title: "End-to-end test", body: "Cover the main path.", roles: ["frontend"], risk: "low", areas: ["ui"], blockedBy: ["T2", "T3"] },
 ] as const;
 
 /** The Question the canned Implementer of each canned Ticket asks before it works, by Ticket title. */

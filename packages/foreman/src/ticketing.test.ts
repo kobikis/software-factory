@@ -32,9 +32,9 @@ function ticketsMessage(tickets: unknown): string {
 }
 
 const THREE_TICKETS = [
-  { key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], blockedBy: [] },
-  { key: "T2", title: "Persist the choice", body: "Remember the theme.", roles: ["backend", "frontend"], blockedBy: ["T1"] },
-  { key: "T3", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: ["T1"] },
+  { key: "T1", title: "Theme tokens", body: "Add light and dark tokens.", roles: ["frontend"], risk: "low", blockedBy: [] },
+  { key: "T2", title: "Persist the choice", body: "Remember the theme.", roles: ["backend", "frontend"], risk: "low", blockedBy: ["T1"] },
+  { key: "T3", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], risk: "low", blockedBy: ["T1"] },
 ];
 
 describe("the Ticketing Run", () => {
@@ -160,6 +160,7 @@ function independent(count: number) {
     title: `Ticket ${index + 1}`,
     body: `Slice ${index + 1}.`,
     roles: ["backend"],
+    risk: "low",
     blockedBy: [],
   }));
 }

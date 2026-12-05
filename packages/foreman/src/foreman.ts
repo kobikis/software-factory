@@ -101,6 +101,7 @@ import {
   STALLED_REASON,
   withActivity,
 } from "./retries.ts";
+import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
@@ -652,9 +653,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
 
+  const lensRouting = createLensRouting({ repoHost: ports.repoHost, trackerOf, changeTicket });
+
   const reviews = createReviews({
     ...context,
     trackerOf,
+    lensesFor: (order, ticketId, implementerRunId) => lensRouting.lensesFor(order, ticketId, implementerRunId),
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     async startRun(order, request, view) {
@@ -1102,6 +1106,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         status: "Finished",
         ...(event.branch !== undefined && { branch: event.branch }),
         ...(event.commits !== undefined && { commits: [...event.commits] }),
+        ...(event.changedFiles !== undefined && { changedFiles: [...event.changedFiles] }),
       }),
     );
     await emit({ type: "RunFinished", at: now(), order: finished, runId });

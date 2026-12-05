@@ -14,9 +14,10 @@ const TICKETS = [
     title: "Persist the choice",
     body: "Remember the theme across visits.",
     roles: ["backend", "frontend"],
+    risk: "low",
     blockedBy: [],
   },
-  { key: "T2", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: ["T1"] },
+  { key: "T2", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], risk: "low", blockedBy: ["T1"] },
 ];
 
 const PASS = "Looks right to me.\n\n<verdict>pass</verdict>";

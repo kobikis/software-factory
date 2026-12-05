@@ -39,10 +39,13 @@ describe("the canned agent runner", () => {
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
     const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined && !run.request.readOnly);
     expect(ticketRuns).toHaveLength(CANNED_TICKETS.length);
-    // Every Ticket was reviewed by one canned Reviewer per Role, and each passed it.
+    // Every Ticket was reviewed by one canned Reviewer per Role and per Lens its areas call for, and each passed it.
     const reviews = order().runs.filter((run) => run.reviewer);
+    expect(order().tickets.map((ticket) => ticket.lenses?.map((lens) => lens.lens))).toEqual([["security"], [], ["privacy"], []]);
     expect(reviews.map((run) => `${run.ticketId}:${run.role}`).sort()).toEqual(
-      order().tickets.flatMap((ticket) => ticket.roles.map((role) => `${ticket.id}:${role}`)).sort(),
+      order()
+        .tickets.flatMap((ticket) => [...ticket.roles, ...(ticket.lenses ?? []).map((lens) => lens.lens)].map((role) => `${ticket.id}:${role}`))
+        .sort(),
     );
     expect(reviews.every((run) => run.verdict === "Passed")).toBe(true);
     // Each canned Implementer commits on its Ticket's branch, which lands on the Integration Branch.
