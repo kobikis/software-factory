@@ -1,4 +1,5 @@
 import type {
+  AssistantAccessEntry,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
   AssistantActionDecision,
@@ -10,12 +11,13 @@ import type {
   AssistantTaskRequest,
 } from "@software-factory/foreman";
 import { fork, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "../assistant-settings.ts";
 import { ollamaModelProblem } from "../local-model.ts";
-import type { AssistantConnectorReason, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
+import { parseAccessEntry, type AssistantConnectorReason, type AssistantRuntimeName, type FromAssistant } from "../protocol.ts";
 import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess } from "./process-gateway.ts";
 
 /**
@@ -118,6 +120,8 @@ interface Running {
   readonly heartbeatReporters: Map<string, (report: AssistantHeartbeatReport) => Promise<void>>;
   /** Decisions sent to the process, waiting to hear what came of them. */
   readonly decisions: Map<string, (outcome: AssistantActionOutcome) => void>;
+  /** Access-log requests sent to the process, waiting for its answer. */
+  readonly accessRequests: Map<string, { resolve(answer: AccessLogAnswer): void; reject(error: Error): void }>;
   /** Skip-check counts sent to the process, waiting for the number. */
   readonly counts: Map<string, { resolve(count: number): void; reject(error: Error): void }>;
   connectors?: AssistantConnectorState;
@@ -134,6 +138,14 @@ export interface AssistantRunning {
   /** On a local model: its name as Ollama lists it. */
   readonly localModel?: string;
 }
+
+/** What the process answered an access-log request with: the entries, or how many it deleted. */
+type AccessLogAnswer = { readonly entries: readonly AssistantAccessEntry[] } | { readonly removed: number };
+
+/** How long the factory waits for the Assistant to read or clear its access log. */
+const ACCESS_LOG_TIMEOUT_MS = 15_000;
+/** The most entries the factory takes from one read: a month of lookups, with room to spare. */
+const MAX_ACCESS_ENTRIES = 20_000;
 
 /** Why a Task in flight fails when the Assistant restarts with changed connections. */
 const RESTARTED = "The Assistant restarted with its new connections, so it stopped this Task.";
@@ -226,6 +238,41 @@ export class ProcessAssistant implements AssistantPort {
     return (await this.#ensureRunning()).running ?? { runtime: "canned" };
   }
 
+  /**
+   * What the Assistant looked up, newest first, as its process reads it from
+   * its data folder (starting it if need be). Only an entry's fields are
+   * taken from what it answers: anything else is dropped.
+   */
+  async accessLog(): Promise<readonly AssistantAccessEntry[]> {
+    const answer = await this.#askAccessLog("ReadAccessLog");
+    return "entries" in answer ? answer.entries : [];
+  }
+
+  /** Deletes the Assistant's whole access log; resolves with how many entries went. */
+  async clearAccessLog(): Promise<number> {
+    const answer = await this.#askAccessLog("ClearAccessLog");
+    return "removed" in answer ? answer.removed : 0;
+  }
+
+  async #askAccessLog(type: "ReadAccessLog" | "ClearAccessLog"): Promise<AccessLogAnswer> {
+    const running = await this.#ensureRunning();
+    const child = running.child!;
+    const requestId = randomUUID();
+    return new Promise((resolveAnswer, rejectAnswer) => {
+      const timer = setTimeout(() => {
+        running.accessRequests.delete(requestId);
+        rejectAnswer(new Error("The Assistant didn't answer about its access log in time."));
+      }, ACCESS_LOG_TIMEOUT_MS);
+      const settle = <T>(then: (value: T) => void) => (value: T) => {
+        clearTimeout(timer);
+        running.accessRequests.delete(requestId);
+        then(value);
+      };
+      running.accessRequests.set(requestId, { resolve: settle(resolveAnswer), reject: settle(rejectAnswer) });
+      child.send({ type, requestId });
+    });
+  }
+
   /** Hears the running process say its connector state changed (Google refused its token, its gateway went down). */
   onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void {
     this.#connectorListeners.push(listener);
@@ -304,6 +351,7 @@ export class ProcessAssistant implements AssistantPort {
       reporters: new Map(),
       heartbeatReporters: new Map(),
       decisions: new Map(),
+      accessRequests: new Map(),
       counts: new Map(),
     };
     this.#running = running;
@@ -361,8 +409,20 @@ export class ProcessAssistant implements AssistantPort {
 
   /** Takes what the Assistant's process says, and fails what it was asked when it stops. */
   #follow(running: Running, child: ChildProcess, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
-    const { reporters, heartbeatReporters, decisions, counts } = running;
+    const { reporters, heartbeatReporters, decisions, counts, accessRequests } = running;
     child.on("message", (message: FromAssistant) => {
+      if (message.type === "AccessLogRead" || message.type === "AccessLogCleared" || message.type === "AccessLogFailed") {
+        const request = accessRequests.get(message.requestId);
+        if (request === undefined) return;
+        if (message.type === "AccessLogFailed") request.reject(new Error(`The Assistant couldn't read its access log: ${String(message.reason)}`));
+        else if (message.type === "AccessLogCleared") request.resolve({ removed: Number.isInteger(message.removed) && message.removed >= 0 ? message.removed : 0 });
+        else {
+          // Only the entry fields cross: anything else in what the process sent is dropped here.
+          const sent: unknown[] = Array.isArray(message.entries) ? message.entries.slice(0, MAX_ACCESS_ENTRIES) : [];
+          request.resolve({ entries: sent.map(parseAccessEntry).filter((entry): entry is AssistantAccessEntry => entry !== undefined) });
+        }
+        return;
+      }
       if (message.type === "Ready") {
         running.info = { pid: message.pid, cwd: message.cwd };
         // Only one of the known words is taken: nothing else the process sends is kept.
@@ -431,6 +491,7 @@ export class ProcessAssistant implements AssistantPort {
       const uncounted = [...counts.values()];
       counts.clear();
       for (const waiting of uncounted) waiting.reject(new Error(reason));
+      for (const request of [...accessRequests.values()]) request.reject(new Error("The Assistant's process stopped before it answered about its access log."));
       const orphans = [...reporters];
       reporters.clear();
       for (const [taskId, onReport] of orphans) {

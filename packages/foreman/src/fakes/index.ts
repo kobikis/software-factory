@@ -4,6 +4,7 @@ import type {
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
+  AssistantAccessEntry,
   AssistantConnectorState,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
@@ -1688,6 +1689,28 @@ export class ScriptedAssistant implements AssistantPort {
   /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
   restartWithConnectors(state: AssistantConnectorState): void {
     this.#connectors = Promise.resolve(state);
+  }
+
+  #accessEntries: AssistantAccessEntry[] = [];
+  #accessFailure: Error | undefined;
+  /** The Assistant looked something up: an entry for its access log. */
+  recordAccess(entry: AssistantAccessEntry): void {
+    this.#accessEntries.push(entry);
+  }
+  /** The Assistant can't read or clear its access log from now on (its process stopped, say). */
+  failAccessLog(error: Error): void {
+    this.#accessFailure = error;
+  }
+  /** Its access log, newest first: the latest recorded first among equal times. */
+  async accessLog(): Promise<readonly AssistantAccessEntry[]> {
+    if (this.#accessFailure) throw this.#accessFailure;
+    return this.#accessEntries.toReversed().sort((a, b) => b.at.localeCompare(a.at));
+  }
+  async clearAccessLog(): Promise<number> {
+    if (this.#accessFailure) throw this.#accessFailure;
+    const removed = this.#accessEntries.length;
+    this.#accessEntries = [];
+    return removed;
   }
 
   /** How many unread messages `countUnreadMail` finds, whatever the query. */

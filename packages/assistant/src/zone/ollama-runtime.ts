@@ -5,8 +5,8 @@ import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
 import { CONNECTOR_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS } from "./outbound.ts";
-import type { AssistantRuntime } from "./runtime.ts";
-import { ASSISTANT_TOOL_SERVER, type AssistantTool } from "./tools.ts";
+import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import { ASSISTANT_TOOL_SERVER, assistantTools, type AssistantTool } from "./tools.ts";
 
 /**
  * Lookups that read the owner's private data: the connectors and the
@@ -88,8 +88,6 @@ export interface OllamaRuntimeConfig {
   readonly gateway?: { readonly url: string; readonly key: string } | undefined;
   /** Its network: `localModelFetch` to that gateway. Without it, every Task fails saying the gateway isn't running. */
   readonly fetch?: LocalModelFetchFn | undefined;
-  /** Its read-only lookups: the same as on Claude. */
-  readonly tools?: readonly AssistantTool[];
   /** Whether its Gmail, Calendar and Drive lookups reach anything; not connected by default. */
   readonly connectors?: AssistantConnectorState;
   /** Tests replace it. */
@@ -113,7 +111,8 @@ export class OllamaRuntime implements AssistantRuntime {
     this.#config = config;
   }
 
-  async research(text: string, reportCost: (cost: TaskCost) => void): Promise<string> {
+  /** Researches with the Task's own lookups as its tools, the same as on Claude; without them, or on a model that can't use tools, none. */
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     const { address, model, gateway } = this.#config;
     const addressProblem = ollamaAddressProblem(address);
     if (addressProblem !== undefined) throw new Error(addressProblem);
@@ -126,7 +125,7 @@ export class OllamaRuntime implements AssistantRuntime {
     const call = this.#caller(`${gatewayBase(gateway.url)}${GATEWAY_OLLAMA_PATH}`, gateway.key, () => deadline - now());
 
     this.#toolUse ??= await this.#canUseTools(call, model);
-    const tools = this.#toolUse ? (this.#config.tools ?? []) : [];
+    const tools = this.#toolUse && lookups !== undefined ? assistantTools(lookups) : [];
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     const guard = researchOnly(tools.map((tool) => tool.name));
     const messages: ChatMessage[] = [

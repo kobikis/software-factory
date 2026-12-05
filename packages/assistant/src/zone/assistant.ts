@@ -1,9 +1,11 @@
-import { parseToAssistant, type CountUnreadMailMessage, type FromAssistant, type HeartbeatMessage, type TaskCost } from "../protocol.ts";
+import { parseToAssistant, type AccessLogRequestMessage, type CountUnreadMailMessage, type FromAssistant, type HeartbeatMessage, type TaskCost } from "../protocol.ts";
+import { describedQuery, InMemoryAccessLog, watchedLookup, watchLookups, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { heartbeat } from "./heartbeat.ts";
-import type { AssistantMemory } from "./memory.ts";
+import { recall, type AssistantMemory } from "./memory.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
-import type { AssistantRuntime } from "./runtime.ts";
+import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import type { WebPage } from "./web-fetch.ts";
 
 /** A skip check counts at most this many unread messages: enough to tell some from none. */
 const MAIL_COUNT_LIMIT = 50;
@@ -13,6 +15,10 @@ export interface AssistantOptions {
   readonly memory: AssistantMemory;
   /** The owner's Gmail, Calendar and Drive, read-only. By default they find nothing. */
   readonly connectors?: Connectors;
+  /** Reads one public web page. Without it, the model has no `web_fetch`. */
+  readonly web?: (url: string) => Promise<WebPage>;
+  /** Where every lookup is recorded, shape only (access-log.ts). By default, in memory. */
+  readonly accessLog?: AccessLog;
   readonly now: () => Date;
   /** Sends a message back to the factory. */
   readonly send: (message: FromAssistant) => void;
@@ -24,29 +30,78 @@ export interface AssistantOptions {
  * The Assistant inside its own trust zone (ADR-0004). It takes Tasks from the
  * factory, does read-only research on them, remembers them privately and
  * reports back the answer and the Cost. On each heartbeat it checks the
- * owner's connectors for the digest and for anything urgent. Anything it would
- * do outside itself, and any Order it would start, goes back as a proposal for
- * the owner; an action is carried out only once the owner approves it.
- * Anything else the factory sends is refused.
+ * owner's connectors for the digest and for anything urgent. Every lookup it
+ * makes goes in its access log, which the factory may read (entries only,
+ * never contents) or clear. Anything it would do outside itself, and any
+ * Order it would start, goes back as a proposal for the owner; an action is
+ * carried out only once the owner approves it. Anything else the factory
+ * sends is refused.
  */
-export function createAssistant({ runtime, memory, connectors = NO_CONNECTORS, now, send, performer = noConnectorPerformer }: AssistantOptions) {
+export function createAssistant({
+  runtime,
+  memory,
+  connectors = NO_CONNECTORS,
+  web,
+  accessLog = new InMemoryAccessLog(),
+  now,
+  send,
+  performer = noConnectorPerformer,
+}: AssistantOptions) {
   const outbox = createOutbox(send, performer);
+  const lookups: Lookups = { connectors, recall: (query, limit) => recall(memory, query, limit), web };
+  const watched = (context: AccessContext) => watchLookups(lookups, accessLog, context, now);
 
-  async function onHeartbeat(message: HeartbeatMessage): Promise<void> {
+  // One heartbeat at a time: each reads what earlier ones reported before it remembers its own, so overlapping
+  // heartbeats (the factory doesn't wait for one before the next) would report the same urgent news twice.
+  let heartbeats: Promise<void> = Promise.resolve();
+  function onHeartbeat(message: HeartbeatMessage): Promise<void> {
+    heartbeats = heartbeats.then(() => beat(message));
+    return heartbeats;
+  }
+
+  async function beat(message: HeartbeatMessage): Promise<void> {
     try {
-      const outcome = await heartbeat(message, { connectors, memory });
+      const outcome = await heartbeat(message, {
+        connectors: watched({ source: "heartbeat", sourceId: message.heartbeatId }).connectors,
+        digestConnectors: watched({ source: "digest", sourceId: message.heartbeatId }).connectors,
+        memory,
+      });
       send({ type: "HeartbeatReported", heartbeatId: message.heartbeatId, ...outcome });
     } catch (error) {
       send({ type: "HeartbeatFailed", heartbeatId: message.heartbeatId, reason: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  /** A schedule's skip check: unread mail from a sender and/or with some words, counted without the model. */
-  async function onCount(message: CountUnreadMailMessage): Promise<void> {
+  /** Reads or clears the access log for the factory: entries only, never what a lookup read. */
+  async function onAccessLog({ type, requestId }: AccessLogRequestMessage): Promise<void> {
     try {
-      const unread = await connectors.mail.search({ unreadOnly: true, limit: MAIL_COUNT_LIMIT, ...(message.matching !== undefined && { text: message.matching }) });
-      const from = message.from?.toLowerCase();
-      const count = unread.filter((mail) => mail.unread && (from === undefined || mail.from.toLowerCase().includes(from))).length;
+      if (type === "ReadAccessLog") send({ type: "AccessLogRead", requestId, entries: await accessLog.entries() });
+      else send({ type: "AccessLogCleared", requestId, removed: await accessLog.clear() });
+    } catch (error) {
+      send({ type: "AccessLogFailed", requestId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /**
+   * A schedule's skip check: unread mail from a sender and/or with some words, counted without the model.
+   * It reads mail, so it is in the access log too: one Gmail search for the schedule, with how many matched.
+   */
+  async function onCount(message: CountUnreadMailMessage): Promise<void> {
+    const from = message.from?.toLowerCase();
+    const query = describedQuery(message.matching, message.from !== undefined && `from ${message.from}`, "unread only");
+    try {
+      const count = await watchedLookup(
+        accessLog,
+        { source: "schedule", sourceId: message.countId },
+        "gmail_search",
+        query,
+        async () => {
+          const unread = await connectors.mail.search({ unreadOnly: true, limit: MAIL_COUNT_LIMIT, ...(message.matching !== undefined && { text: message.matching }) });
+          return unread.filter((mail) => mail.unread && (from === undefined || mail.from.toLowerCase().includes(from))).length;
+        },
+        (matched) => matched,
+        now,
+      );
       send({ type: "UnreadMailCounted", countId: message.countId, count });
     } catch (error) {
       send({ type: "UnreadMailCountFailed", countId: message.countId, reason: error instanceof Error ? error.message : String(error) });
@@ -61,6 +116,7 @@ export function createAssistant({ runtime, memory, connectors = NO_CONNECTORS, n
       if (task.type === "Heartbeat") return onHeartbeat(task);
       if (task.type === "DecideAction") return outbox.decide(task);
       if (task.type === "CountUnreadMail") return onCount(task);
+      if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;
       const reportCost = (latest: TaskCost) => {
@@ -69,7 +125,8 @@ export function createAssistant({ runtime, memory, connectors = NO_CONNECTORS, n
       };
       let outcome: { result: string } | { failure: string };
       try {
-        outcome = { result: outbox.propose(task.taskId, await runtime.research(task.text, reportCost)) };
+        const research = await runtime.research(task.text, reportCost, watched({ source: "task", sourceId: task.taskId }));
+        outcome = { result: outbox.propose(task.taskId, research) };
       } catch (error) {
         outcome = { failure: error instanceof Error ? error.message : String(error) };
       }

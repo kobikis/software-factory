@@ -1,8 +1,7 @@
 import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
-import { NotConnectedError, type Connectors } from "./connectors.ts";
-import { recall, type AssistantMemory } from "./memory.ts";
-import type { WebPage } from "./web-fetch.ts";
+import { NotConnectedError } from "./connectors.ts";
+import type { Lookups } from "./runtime.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AssistantTool = SdkMcpToolDefinition<any>;
@@ -10,12 +9,8 @@ export type AssistantTool = SdkMcpToolDefinition<any>;
 /** The in-process MCP server the Assistant's tools are served from; the model sees them as `mcp__assistant__<name>`. */
 export const ASSISTANT_TOOL_SERVER = "assistant";
 
-export interface AssistantToolbox {
-  readonly connectors: Connectors;
-  readonly memory: AssistantMemory;
-  /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */
-  readonly web?: (url: string) => Promise<WebPage>;
-}
+/** What the tools look things up in: one Task's lookups, which the access log watches (access-log.ts). */
+export type AssistantToolbox = Lookups;
 
 /** A tool that only looks things up (ADR-0004), as the Agent SDK serves it. */
 function lookupTool<Shape extends ZodRawShape>(
@@ -54,7 +49,7 @@ async function lookup(run: () => Promise<unknown>) {
  * lookups in the owner's Gmail, Calendar and Drive, and recall from its own
  * private memory. None of them sends, creates or changes anything.
  */
-export function assistantTools({ connectors, memory, web }: AssistantToolbox): readonly AssistantTool[] {
+export function assistantTools({ connectors, recall, web }: AssistantToolbox): readonly AssistantTool[] {
   return [
     ...(web === undefined
       ? []
@@ -118,7 +113,7 @@ export function assistantTools({ connectors, memory, web }: AssistantToolbox): r
       "memory_recall",
       "Recall the owner's earlier Assistant Tasks and their answers that match some words, best match first.",
       { query: z.string(), limit: z.number().int().min(1).max(20).optional() },
-      (args) => lookup(() => recall(memory, args.query, args.limit)),
+      (args) => lookup(() => recall(args.query, args.limit)),
     ),
   ];
 }

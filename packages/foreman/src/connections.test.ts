@@ -58,6 +58,19 @@ describe("Connections", () => {
     expect(events.map((event) => (event.type === "ConnectionChanged" ? event.reason : event.type))).toEqual(["start", "changed", "checked"]);
   });
 
+  it("records how Slack's owner changed: claimed from Slack, typed on the card, or cleared, with the owner's Slack name", async () => {
+    const { foreman, events } = await factory();
+    const owned = { name: "slack", state: "connected", details: { owner: "U0OWNER", ownerName: "Olive Owner" } } as const;
+
+    await foreman.setConnectionState(owned, "owner-claimed");
+    await foreman.setConnectionState(owned, "owner-typed");
+    await foreman.setConnectionState({ name: "slack", state: "connected" }, "owner-cleared");
+
+    expect(events.map((event) => event.type === "ConnectionChanged" && event.reason)).toEqual(["owner-claimed", "owner-typed", "owner-cleared"]);
+    const named = await foreman.setConnectionState({ name: "slack", state: "connected", details: { owner: "U0OWNER", ownerName: " " } }, "owner-typed");
+    expect(named).toEqual({ ok: false, error: "Slack's ownerName must be some text." });
+  });
+
   it("records what the factory finds by itself only when it changes the card", async () => {
     const { foreman, events } = await factory();
     const refused = { name: "google-assistant", state: "needs-attention", problem: "Google refused the Assistant's access." } as const;

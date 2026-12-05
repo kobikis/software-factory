@@ -11,6 +11,8 @@
  * Drive, and which runtime answers the owner. Before a scheduled run, the
  * factory may ask it to count the owner's unread mail from a sender or
  * matching some words (a free skip check), and only the number comes back.
+ * On request it hands over its access log: the shape of each lookup it
+ * made, never what the lookup read.
  * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
  * The Assistant's own tokens never reach it either: its credential gateway
  * holds them (gateway-protocol.ts).
@@ -50,6 +52,73 @@ export interface DecideActionMessage {
 }
 
 /**
+ * The factory asks to read the Assistant's access log (what it looked up,
+ * never what it read), or to clear it. The answer carries the same `requestId`.
+ */
+export type AccessLogRequestMessage =
+  | { readonly type: "ReadAccessLog"; readonly requestId: string }
+  | { readonly type: "ClearAccessLog"; readonly requestId: string };
+
+
+/** The lookups the access log records: one entry per call. */
+export const ACCESS_TOOLS = ["gmail_search", "calendar_events", "drive_search", "drive_read", "web_fetch", "memory_recall"] as const;
+export type AccessTool = (typeof ACCESS_TOOLS)[number];
+/** What a lookup was for: an owner's Task, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
+export const ACCESS_SOURCES = ["task", "heartbeat", "digest", "schedule"] as const;
+export type AccessSource = (typeof ACCESS_SOURCES)[number];
+/** Why a lookup found nothing: its connector isn't connected, or it failed. A lookup that worked has no outcome. */
+export const ACCESS_OUTCOMES = ["not-connected", "failed"] as const;
+export type AccessOutcome = (typeof ACCESS_OUTCOMES)[number];
+/** The longest query or URL an entry keeps. */
+export const ACCESS_QUERY_MAX = 500;
+
+/**
+ * One lookup the Assistant made, as its access log records it: the shape of
+ * the lookup, never what came back. No message body, subject, file content
+ * or page text: only when, what for, which tool, the query or URL as the
+ * caller gave it, and how many results.
+ */
+export interface AccessEntry {
+  /** ISO-8601. */
+  readonly at: string;
+  readonly source: AccessSource;
+  /** The Task's id, the heartbeat's, or the skip check's. */
+  readonly sourceId: string;
+  readonly tool: AccessTool;
+  /** The query or URL as given, with any filters; at most ACCESS_QUERY_MAX characters. */
+  readonly query: string;
+  readonly results: number;
+  readonly outcome?: AccessOutcome;
+}
+
+const oneOf = <T extends string>(known: readonly T[], value: unknown): T | undefined => known.find((candidate) => candidate === value);
+
+/**
+ * An access entry, checked, with only an entry's fields: anything else it
+ * carries is dropped, so nothing but the lookup's shape crosses.
+ */
+export function parseAccessEntry(value: unknown): AccessEntry | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { at, source, sourceId, tool, query, results, outcome } = value as Record<string, unknown>;
+  const knownSource = oneOf(ACCESS_SOURCES, source);
+  const knownTool = oneOf(ACCESS_TOOLS, tool);
+  const knownOutcome = oneOf(ACCESS_OUTCOMES, outcome);
+  if (typeof at !== "string" || Number.isNaN(Date.parse(at)) || knownSource === undefined || knownTool === undefined) return undefined;
+  if (typeof sourceId !== "string" || sourceId === "" || sourceId.length > 200 || typeof query !== "string") return undefined;
+  if (typeof results !== "number" || !Number.isInteger(results) || results < 0) return undefined;
+  if (outcome !== undefined && knownOutcome === undefined) return undefined;
+  return {
+    at: new Date(at).toISOString(),
+    source: knownSource,
+    sourceId,
+    tool: knownTool,
+    query: query.slice(0, ACCESS_QUERY_MAX),
+    results,
+    ...(knownOutcome !== undefined && { outcome: knownOutcome }),
+  };
+}
+
+/**
  * Before a scheduled run: how many unread messages are from `from` (part of
  * the sender) and/or contain `matching`. Counted through the connectors,
  * without the model, so it costs nothing.
@@ -61,7 +130,7 @@ export interface CountUnreadMailMessage {
   readonly matching?: string;
 }
 
-export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage | CountUnreadMailMessage;
+export type ToAssistant = StartTaskMessage | HeartbeatMessage | DecideActionMessage | CountUnreadMailMessage | AccessLogRequestMessage;
 
 /** Tokens and the API-equivalent dollar estimate, as the factory's Cost has them. */
 export interface TaskCost {
@@ -150,6 +219,12 @@ export type FromAssistant =
   | { readonly type: "OrderSuggested"; readonly taskId: string; readonly suggestionId: string; readonly suggestion: OrderSuggestion }
   /** What came of the owner's decision on an action: carried out, or not and why. */
   | { readonly type: "ActionSettled"; readonly actionId: string; readonly performed: boolean; readonly detail: string }
+  /** The access log, newest first: entries only, never what a lookup read. */
+  | { readonly type: "AccessLogRead"; readonly requestId: string; readonly entries: readonly AccessEntry[] }
+  /** The access log is empty now; `removed` says how many entries were deleted. */
+  | { readonly type: "AccessLogCleared"; readonly requestId: string; readonly removed: number }
+  /** The Assistant couldn't read or clear its access log. */
+  | { readonly type: "AccessLogFailed"; readonly requestId: string; readonly reason: string }
   /** A skip check's count of unread mail: only the number. */
   | { readonly type: "UnreadMailCounted"; readonly countId: string; readonly count: number }
   | { readonly type: "UnreadMailCountFailed"; readonly countId: string; readonly reason: string };
@@ -159,7 +234,11 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if ((message as { type?: unknown }).type === "Heartbeat") return parseHeartbeat(message as Record<string, unknown>);
   if ((message as { type?: unknown }).type === "CountUnreadMail") return parseCount(message as Record<string, unknown>);
-  const { type, taskId, text, actionId, approved } = message as Record<string, unknown>;
+  const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
+  if (type === "ReadAccessLog" || type === "ClearAccessLog") {
+    if (typeof requestId !== "string" || requestId === "") return undefined;
+    return type === "ReadAccessLog" ? { type, requestId } : { type, requestId };
+  }
   if (type === "DecideAction") {
     if (typeof actionId !== "string" || actionId === "" || typeof approved !== "boolean") return undefined;
     return { type, actionId, approved };

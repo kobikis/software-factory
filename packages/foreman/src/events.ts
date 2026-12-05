@@ -4,7 +4,7 @@ import type { ConnectionChangeReason, ConnectionView } from "./connections.ts";
 import type { CostReport } from "./costs.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
-import type { ConversationMessage, OrderView, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
+import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 import type { AssistantConnectorState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
 
@@ -43,7 +43,18 @@ export type ForemanEvent =
   | ScheduleCreated
   | ScheduleChanged
   | ScheduleRan
-  | ScheduleSkipped;
+  | ScheduleSkipped
+  | AssistantActivityCleared;
+
+/** The owner cleared what the Assistant read: its access log, `removed` entries. Nothing the entries held is in the event. */
+export interface AssistantActivityCleared {
+  readonly type: "AssistantActivityCleared";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly from: Surface;
+  readonly removed: number;
+  readonly order?: undefined;
+}
 
 interface ScheduleEvent {
   /** ISO-8601 timestamp from the Foreman's clock. */

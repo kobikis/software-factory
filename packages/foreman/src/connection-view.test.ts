@@ -48,6 +48,13 @@ describe("connection views", () => {
     expect(connectionDetailRows({ name: "slack", state: "from-env", details: { owner: "U0OWNER", ownerFromEnv: true } })).toEqual([
       { label: "Owner", value: "U0OWNER (SLACK_OWNER_USER_ID in the env file)" },
     ]);
+    // With the owner's Slack name, when Slack told it.
+    expect(connectionDetailRows({ name: "slack", state: "connected", details: { owner: "U0OWNER", ownerName: "Olive Owner" } })).toEqual([
+      { label: "Owner", value: "Olive Owner (U0OWNER)" },
+    ]);
+    expect(connectionDetailRows({ name: "slack", state: "from-env", details: { owner: "U0OWNER", ownerName: "Olive Owner", ownerFromEnv: true } })).toEqual([
+      { label: "Owner", value: "Olive Owner (U0OWNER, SLACK_OWNER_USER_ID in the env file)" },
+    ]);
     expect(connectionSummary(fromCard)).not.toContain("U0OWNER");
   });
 

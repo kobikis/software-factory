@@ -3,9 +3,8 @@ import { FAKE_OLLAMA_TOKENS, startFakeOllama, type FakeOllama, type FakeOllamaCh
 import { startGateway } from "../gateway/gateway.ts";
 import type { TaskCost } from "../protocol.ts";
 import { InMemoryConnectors } from "./connectors.ts";
-import { InMemoryAssistantMemory } from "./memory.ts";
 import { localModelFetch, OllamaRuntime, type OllamaRuntimeConfig } from "./ollama-runtime.ts";
-import { assistantTools } from "./tools.ts";
+import type { Lookups } from "./runtime.ts";
 
 const KEY = "gateway-key-local-0123456789";
 const PRIVATE_SUBJECT = "Biopsy results from Dr. Levi";
@@ -31,19 +30,22 @@ async function local(options: { chat?: (request: FakeOllamaChatRequest) => FakeO
   const gateway = await startGateway({ key: KEY, ollamaBase: ollama.url });
   closers.push(() => gateway.close());
   const web = vi.fn(async (url: string) => ({ url, status: 200, contentType: "text/plain", text: "A public page.", truncated: false }));
-  const tools = assistantTools({ connectors, memory: new InMemoryAssistantMemory(), web });
+  // What a Task may look things up in: the same lookups as on Claude.
+  const lookups: Lookups = { connectors, recall: async () => [], web };
   const gatewayUrl = `http://127.0.0.1:${gateway.port}`;
-  const runtime = (config: Partial<OllamaRuntimeConfig> = {}) =>
-    new OllamaRuntime({
+  /** The runtime, researching each Task with the lookups above, as the Assistant hands them over. */
+  const runtime = (config: Partial<OllamaRuntimeConfig> = {}) => {
+    const local = new OllamaRuntime({
       address: ollama.url,
       model: "llama3.2:3b",
       gateway: { url: gatewayUrl, key: KEY },
       // As main.ts wires it, over the global fetch (which a test may spy on).
       fetch: localModelFetch((url, init) => globalThis.fetch(url, init), gatewayUrl),
-      tools,
       connectors: "connected",
       ...config,
     });
+    return { research: (text: string, reportCost: (cost: TaskCost) => void) => local.research(text, reportCost, lookups) };
+  };
   return { ollama, gateway, gatewayUrl, web, runtime };
 }
 

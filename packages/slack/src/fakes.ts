@@ -3,7 +3,7 @@ import type { Foreman, StateStore } from "@software-factory/foreman";
 import { attachSlackSurface } from "./bolt.ts";
 import type { SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
 import type { SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
-import { createSlackSurface } from "./slack-surface.ts";
+import { createSlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
 
 /** A message the fake Slack was asked to post, with the `ts` it was given. */
 export interface PostedMessage extends SlackMessage {
@@ -76,6 +76,8 @@ export function createFakeSlack(options: {
   uiUrl?: string;
   /** The owner's Slack user id, or a function reading it live; undefined when no owner is set (Slack then refuses requests and changes). */
   ownerUserId: string | undefined | (() => string | undefined);
+  /** Judges a `claim <code>` sent to the bot; without it every claim is refused. */
+  claimOwnership?: NonNullable<SlackSurfaceOptions["claimOwnership"]>;
 }): FakeSlack {
   const botUserId = "UFACTORY";
   const receiver = new DirectReceiver();
@@ -130,12 +132,20 @@ const FAKE_CHANNELS: readonly FakeChannel[] = [
   { id: "COLD", name: "old-factory", is_private: false, is_member: true, is_archived: true },
 ];
 
-const FAKE_BOTS: readonly string[] = [FAKE_SLACK_TOKENS.bot, FAKE_SLACK_TOKENS.botWithoutChannelScopes, FAKE_SLACK_TOKENS.botInNoChannel];
+/** The fake workspace's people, by Slack user id, as `users.info` gives them. */
+const FAKE_USERS: Readonly<Record<string, { readonly name: string; readonly real_name: string; readonly profile: { readonly display_name: string; readonly real_name: string } }>> = {
+  UOWNER: { name: "olive", real_name: "Olive Owner", profile: { display_name: "", real_name: "Olive Owner" } },
+  UCOLLEAGUE: { name: "colin", real_name: "Colin Colleague", profile: { display_name: "colin", real_name: "Colin Colleague" } },
+  UNEWOWNER: { name: "nadia", real_name: "Nadia New", profile: { display_name: "nadia", real_name: "Nadia New" } },
+};
+
+const FAKE_BOTS: readonly string[] =[FAKE_SLACK_TOKENS.bot, FAKE_SLACK_TOKENS.botWithoutChannelScopes, FAKE_SLACK_TOKENS.botInNoChannel];
 
 /**
  * A fake Slack workspace "Acme", answering the Web API calls connecting Slack
  * makes (`auth.test`, `apps.connections.open`, `conversations.list`,
- * `conversations.info`) the way Slack does, errors included.
+ * `conversations.info`) and the card's owner name lookup (`users.info`) the
+ * way Slack does, errors included.
  */
 export class FakeSlackWorkspace implements SlackWebCalls {
   /** Every method called, in order, without its token. */
@@ -172,6 +182,12 @@ export class FakeSlackWorkspace implements SlackWebCalls {
         if (!isBot) return { ok: false, error: "invalid_auth" };
         const channel = FAKE_CHANNELS.find((candidate) => candidate.id === params.channel);
         return channel === undefined ? { ok: false, error: "channel_not_found" } : { ok: true, channel };
+      }
+      case "users.info": {
+        if (!isBot) return { ok: false, error: "invalid_auth" };
+        if (token === FAKE_SLACK_TOKENS.botWithoutChannelScopes) return { ok: false, error: "missing_scope", needed: "users:read", provided: "app_mentions:read,chat:write" };
+        const user = params.user === undefined ? undefined : FAKE_USERS[params.user];
+        return user === undefined ? { ok: false, error: "user_not_found" } : { ok: true, user: { id: params.user, ...user } };
       }
       default:
         return { ok: false, error: "unknown_method" };

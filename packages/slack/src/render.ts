@@ -37,6 +37,8 @@ import {
   type Settings,
   connectionSummary,
   type ConnectionView,
+  latestAssistantActivity,
+  type AssistantAccessEntry,
   scheduleLastResult,
   scheduleNextRun,
   scheduleWhen,
@@ -96,6 +98,17 @@ export function renderAbandonRefusal(error: string): string {
 
 export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
 
+/** What the bot says to whoever claimed the factory from Slack with the Slack card's code. */
+export const OWNERSHIP_CLAIMED = "You're now this factory's owner.";
+
+/**
+ * What the bot says to every claim that didn't work: a wrong, expired or used
+ * code, a claim outside a DM, or none in progress. The same words each time,
+ * so they say nothing about the claim.
+ */
+export const OWNERSHIP_CLAIM_REFUSED =
+  "That claim didn't work. To claim this factory, start a claim on the Slack card under Settings → Connections, then DM me the one-time code it shows.";
+
 /**
  * What the Slack Surface says to someone other than the owner, by what they
  * tried: neutral, naming no one and showing nothing of the owner's.
@@ -128,6 +141,31 @@ export function renderAssistantTaskEnded(task: AssistantTaskView): string {
 export function renderAssistantNotice(notice: AssistantNotice): string {
   const text = escapeMrkdwn(notice.text);
   return notice.kind === "Digest" ? `*Assistant digest*\n${text}` : `:rotating_light: *Assistant:* ${text}`;
+}
+
+/**
+ * `assistant activity`: the latest lookups the Assistant made, newest first,
+ * each with what it was for, in the same words as the UI's Activity tab
+ * (ADR-0005), and a link to all of it there. Never what a lookup read.
+ */
+export function renderAssistantActivity(entries: readonly AssistantAccessEntry[], tasks: readonly AssistantTaskView[], uiUrl?: string): string {
+  // "What the Assistant read, in the factory UI", linked when the UI's address is known.
+  const link = (label: string) =>
+    uiUrl === undefined ? `${label} on the Assistant page's Activity tab in the factory UI` : `<${uiUrl.replace(/\/$/, "")}/assistant?tab=activity|${label}, in the factory UI>`;
+  if (entries.length === 0) return `The Assistant hasn't looked anything up in the last 30 days.\n${link("What the Assistant read")}`;
+  const latest = latestAssistantActivity(entries, tasks);
+  return [
+    `*What the Assistant read*, latest ${latest.length} of ${entries.length}:`,
+    ...latest.map(
+      ({ entry, title, line }) =>
+        `• <!date^${Math.floor(Date.parse(entry.at) / 1000)}^{date_short_pretty} {time}|${entry.at}> · ${escapeMrkdwn(title)} · ${escapeMrkdwn(line)}`,
+    ),
+    link("All of it, by Task"),
+  ].join("\n");
+}
+
+export function renderAssistantActivityRefusal(error: string): string {
+  return `Couldn't read what the Assistant read: ${escapeMrkdwn(error)}`;
 }
 
 /** A schedule's run starting, in the thread or DM it was made in. */

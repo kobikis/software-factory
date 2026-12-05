@@ -33,6 +33,7 @@ import { assistantSettingsFromEnv } from "../assistant-settings.ts";
 import { DEFAULT_OLLAMA_URL, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
 import type { GatewayClaudeKind } from "../gateway-protocol.ts";
 import type { AssistantConnectorReason, AssistantConnectorState, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
+import { FileAccessLog } from "./access-log.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
@@ -187,23 +188,20 @@ if (runtimeName === "agent-sdk") for (const problem of settings.problems) consol
 
 async function runtime(): Promise<AssistantRuntime> {
   if (runtimeName === "canned") {
-    return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0, connectors });
+    return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0 });
   }
   if (runtimeName === "ollama") {
     const { localModelFetch, OllamaRuntime } = await import("./ollama-runtime.ts");
-    const { assistantTools } = await import("./tools.ts");
     // Only through its gateway, and only if the gateway forwards to the local model.
     const localGateway = env.ASSISTANT_GATEWAY_OLLAMA === "1" ? gateway : undefined;
     return new OllamaRuntime({
       ...local,
       gateway: localGateway,
       fetch: localGateway === undefined ? undefined : localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url),
-      tools: assistantTools({ connectors, memory, web: (url) => fetchPublicPage(url, { transport: pinnedWebTransport }) }),
       connectors: connectorState,
     });
   }
   const { AgentSdkRuntime } = await import("./agent-sdk-runtime.ts");
-  const { assistantTools } = await import("./tools.ts");
   const claudeKind = (["api-key", "oauth-token"] as const).find((kind: GatewayClaudeKind) => kind === env.ASSISTANT_GATEWAY_CLAUDE);
   return new AgentSdkRuntime({
     dataDir: dataDir!,
@@ -212,7 +210,6 @@ async function runtime(): Promise<AssistantRuntime> {
     model: settings.model,
     taskBudgetUsd: settings.taskBudgetUsd,
     path: env.PATH ?? "/usr/bin:/bin",
-    tools: assistantTools({ connectors, memory, web: (url) => fetchPublicPage(url, { transport: pinnedWebTransport }) }),
     connectors: connectorState,
   });
 }
@@ -222,6 +219,9 @@ const assistant = createAssistant({
   runtime: await runtime(),
   memory,
   connectors,
+  web: (url) => fetchPublicPage(url, { transport: pinnedWebTransport }),
+  // What it looked up, never what it read: the factory reads it only by asking (README "What the Assistant read").
+  accessLog: new FileAccessLog(join(dataDir, "access-log.jsonl")),
   now: () => new Date(),
   send,
   // Until a connector can act, an approved action is carried out only by the canned stand-in.

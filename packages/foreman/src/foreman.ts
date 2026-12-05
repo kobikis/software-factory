@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createAssistantActivity } from "./assistant-activity.ts";
 import { watchAssistantConnectors } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
@@ -10,6 +11,7 @@ import type {
   AbandonOrder,
   Answer,
   AnswerQuestion,
+  ClearAssistantActivity,
   CommandResult,
   ForemanCommand,
   LinkSlackThread,
@@ -71,6 +73,7 @@ import {
   type TicketView,
 } from "./orders.ts";
 import type {
+  AssistantAccessEntry,
   AssistantConnectorState,
   CommitSummary,
   ForemanPorts,
@@ -262,6 +265,12 @@ export interface Foreman {
   schedules(): readonly ScheduleView[];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
   assistantConnectors(): AssistantConnectorState | undefined;
+  /**
+   * What the Assistant read (README "What the Assistant read"): its access
+   * log, newest first, asked of the Assistant each time and never kept by the
+   * factory. Each entry is a lookup's shape, never what it read.
+   */
+  assistantActivity(): Promise<readonly AssistantAccessEntry[]>;
   /**
    * Asks the Assistant again whether it reads the owner's Gmail, Calendar and
    * Drive (after the server restarts it with new connections), tells the
@@ -625,6 +634,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     options.assistantHeartbeat && createAssistantHeartbeat({ assistant: ports.assistant, clock: ports.clock, now, emit, serially }, options.assistantHeartbeat);
   assistantHeartbeat?.start();
   const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
+  const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
 
   const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
 
@@ -2085,6 +2095,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return schedules.fromChat(command as ScheduleFromChat);
           case "ChangeSchedule":
             return schedules.change(command as ChangeSchedule);
+          case "ClearAssistantActivity":
+            if (!isSurface((command as ClearAssistantActivity).from)) {
+              return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
+            }
+            return assistantActivity.clear(command as ClearAssistantActivity);
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -2147,6 +2162,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     refreshAssistantConnectors() {
       return assistantConnectors.refresh();
+    },
+    assistantActivity() {
+      return assistantActivity.entries();
     },
     ready() {
       return recovered;

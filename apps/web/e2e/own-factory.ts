@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, openSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -73,6 +73,7 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
       FACTORY_FAKE_TELEGRAM: "1",
     },
   });
+  closeSync(log);
   const stop = () => {
     if (child.pid === undefined) return;
     try {
@@ -98,5 +99,5 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
     stop();
     throw error;
   }
-  return { url, dataDir, logFile, assistantDataDir, stop };
+  return { url, stop, assistantDataDir, dataDir, logFile };
 }

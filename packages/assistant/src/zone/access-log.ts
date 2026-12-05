@@ -1,0 +1,218 @@
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessSource, type AccessTool } from "../protocol.ts";
+import { NotConnectedError, type Connectors } from "./connectors.ts";
+import type { Lookups } from "./runtime.ts";
+
+/** How long the access log keeps an entry. */
+export const ACCESS_LOG_RETENTION_DAYS = 30;
+const RETENTION_MS = ACCESS_LOG_RETENTION_DAYS * 86_400_000;
+/** How often a write also deletes what is past retention; every read does. */
+const PRUNE_EVERY_MS = 60 * 60_000;
+
+/**
+ * What the Assistant looked up, so the owner can check what it read to
+ * answer each question: one entry per lookup, holding the lookup's shape and
+ * never what came back (protocol.ts, `AccessEntry`). It lives in the
+ * Assistant's own data folder; the factory sees it only by asking over the
+ * protocol.
+ */
+export interface AccessLog {
+  record(entry: AccessEntry): Promise<void>;
+  /** Every entry still kept, newest first. */
+  entries(): Promise<readonly AccessEntry[]>;
+  /** Deletes every entry, and says how many there were. */
+  clear(): Promise<number>;
+}
+
+/** Newest first; of two in the same millisecond, the one written later. */
+function newestFirst(entries: readonly AccessEntry[]): AccessEntry[] {
+  return entries.toReversed().sort((a, b) => b.at.localeCompare(a.at));
+}
+
+function kept(entries: readonly AccessEntry[], now: Date): AccessEntry[] {
+  const oldest = now.getTime() - RETENTION_MS;
+  return entries.filter((entry) => Date.parse(entry.at) >= oldest);
+}
+
+export class InMemoryAccessLog implements AccessLog {
+  #entries: AccessEntry[] = [];
+  readonly #now: () => Date;
+  constructor(options: { now?: () => Date } = {}) {
+    this.#now = options.now ?? (() => new Date());
+  }
+  async record(entry: AccessEntry): Promise<void> {
+    this.#entries = [...kept(this.#entries, this.#now()), entry];
+  }
+  async entries(): Promise<readonly AccessEntry[]> {
+    this.#entries = kept(this.#entries, this.#now());
+    return newestFirst(this.#entries);
+  }
+  async clear(): Promise<number> {
+    const removed = this.#entries.length;
+    this.#entries = [];
+    return removed;
+  }
+}
+
+/**
+ * The access log as append-only JSON lines in one file, readable by the
+ * owner's user only. Entries past retention are deleted on every read and,
+ * at most hourly, on a write; that and Clear are the only rewrites. Writes
+ * happen one at a time, so a rewrite never loses an entry being appended.
+ */
+export class FileAccessLog implements AccessLog {
+  readonly #file: string;
+  readonly #now: () => Date;
+  #queue: Promise<unknown> = Promise.resolve();
+  #prunedAt = Number.NEGATIVE_INFINITY;
+
+  constructor(file: string, options: { now?: () => Date } = {}) {
+    this.#file = file;
+    this.#now = options.now ?? (() => new Date());
+  }
+
+  record(entry: AccessEntry): Promise<void> {
+    return this.#serially(async () => {
+      if (this.#now().getTime() - this.#prunedAt >= PRUNE_EVERY_MS) await this.#prune();
+      await mkdir(dirname(this.#file), { recursive: true, mode: 0o700 });
+      await appendFile(this.#file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    });
+  }
+
+  entries(): Promise<readonly AccessEntry[]> {
+    return this.#serially(async () => newestFirst(await this.#prune()));
+  }
+
+  clear(): Promise<number> {
+    return this.#serially(async () => {
+      const removed = (await this.#read()).length;
+      await this.#write([]);
+      return removed;
+    });
+  }
+
+  /** Deletes what is past retention, and returns what is left, oldest first. */
+  async #prune(): Promise<AccessEntry[]> {
+    const all = await this.#read();
+    const left = kept(all, this.#now());
+    if (left.length < all.length) await this.#write(left);
+    this.#prunedAt = this.#now().getTime();
+    return left;
+  }
+
+  async #read(): Promise<AccessEntry[]> {
+    let text: string;
+    try {
+      text = await readFile(this.#file, "utf8");
+    } catch {
+      return [];
+    }
+    return text.split("\n").flatMap((line) => {
+      if (line.trim() === "") return [];
+      try {
+        const entry = parseAccessEntry(JSON.parse(line));
+        return entry === undefined ? [] : [entry];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  async #write(entries: readonly AccessEntry[]): Promise<void> {
+    await mkdir(dirname(this.#file), { recursive: true, mode: 0o700 });
+    await writeFile(this.#file, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""), { mode: 0o600 });
+  }
+
+  #serially<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.#queue.then(work, work);
+    this.#queue = next.catch(() => {});
+    return next;
+  }
+}
+
+/** What a run of lookups is for: an owner's Task, a heartbeat (its urgent check or its digest), or a schedule's skip check. */
+export interface AccessContext {
+  readonly source: AccessSource;
+  readonly sourceId: string;
+}
+
+/** A query's words and filters, as given, in one line. */
+export function describedQuery(...parts: readonly (string | false | undefined)[]): string {
+  return parts
+    .filter((part): part is string => typeof part === "string" && part.trim() !== "")
+    .map((part) => part.trim())
+    .join(" · ");
+}
+
+/**
+ * Runs one lookup and records exactly one entry for it in `log`: the query
+ * or URL as given and `count` of what came back (never what came back), or
+ * why nothing did. What the lookup returns or throws is passed on unchanged;
+ * a log that can't be written never fails the lookup.
+ */
+export async function watchedLookup<T>(
+  log: AccessLog,
+  context: AccessContext,
+  tool: AccessTool,
+  query: string,
+  run: () => Promise<T>,
+  count: (found: T) => number,
+  now: () => Date = () => new Date(),
+): Promise<T> {
+  const record = (fields: Pick<AccessEntry, "results" | "outcome">) =>
+    log
+      .record({ at: now().toISOString(), ...context, tool, query: query.slice(0, ACCESS_QUERY_MAX), ...fields })
+      .catch((error: unknown) => console.error(`The Assistant could not write its access log: ${error instanceof Error ? error.message : String(error)}`));
+  let found: T;
+  try {
+    found = await run();
+  } catch (error) {
+    await record({ results: 0, outcome: error instanceof NotConnectedError ? "not-connected" : "failed" });
+    throw error;
+  }
+  await record({ results: count(found) });
+  return found;
+}
+
+/**
+ * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
+ * search or read, a web page, a memory recall) records exactly one entry in
+ * `log` for `context` (`watchedLookup`).
+ */
+export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessContext, now: () => Date = () => new Date()): Lookups {
+  const watched = <T>(tool: AccessTool, query: string, run: () => Promise<T>, count: (found: T) => number) =>
+    watchedLookup(log, context, tool, query, run, count, now);
+  const described = describedQuery;
+  const length = (found: readonly unknown[]) => found.length;
+  const one = () => 1;
+  const { mail, calendar, drive } = lookups.connectors;
+  const connectors: Connectors = {
+    mail: {
+      search: (query) =>
+        watched(
+          "gmail_search",
+          described(query.text, query.unreadOnly && "unread only", query.since && `since ${query.since}`, query.limit !== undefined && `limit ${query.limit}`),
+          () => mail.search(query),
+          length,
+        ),
+    },
+    calendar: { events: (range) => watched("calendar_events", `${range.from} → ${range.to}`, () => calendar.events(range), length) },
+    drive: {
+      search: (query) =>
+        watched(
+          "drive_search",
+          described(query.text, query.modifiedSince && `modified since ${query.modifiedSince}`, query.limit !== undefined && `limit ${query.limit}`),
+          () => drive.search(query),
+          length,
+        ),
+      read: (fileId) => watched("drive_read", fileId, () => drive.read(fileId), one),
+    },
+  };
+  const web = lookups.web;
+  return {
+    connectors,
+    recall: (query, limit) => watched("memory_recall", described(query, limit !== undefined && `limit ${limit}`), () => lookups.recall(query, limit), length),
+    ...(web !== undefined && { web: (url: string) => watched("web_fetch", url, () => web(url), one) }),
+  };
+}
