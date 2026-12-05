@@ -106,3 +106,24 @@ export function checkEvidenceMap(summary: string, criteria: readonly string[], w
   if (problems.length > 0) return { ok: false, rest, problems };
   return { ok: true, rest, map: { criteria: criteria.map((text, index) => ({ number: index + 1, text, proofs: proofs.get(index + 1)! })) } };
 }
+
+/** "`src/theme.test.ts` @ 1a2b3c4 — saving on change" */
+export function proofText(proof: EvidenceProof): string {
+  return `\`${proof.path}\` @ ${proof.commit}${proof.note === undefined ? "" : ` — ${proof.note}`}`;
+}
+
+/** The map in a Reviewer's prompt: each criterion, and under it the proofs to check. */
+export function evidenceMapForReviewers(map: EvidenceMap): readonly string[] {
+  return [
+    "The Implementer's evidence map: each acceptance criterion, and the committed files it says prove it. Check that each proof really proves its criterion, and request changes for one that doesn't:",
+    ...map.criteria.flatMap((criterion) => [
+      `${criterion.number}. ${criterion.text}`,
+      ...criterion.proofs.map((proof) => `   - ${proof.path} @ ${proof.commit}${proof.note === undefined ? "" : ` — ${proof.note}`}`),
+    ]),
+  ];
+}
+
+/** The map as Markdown, for the Ticket's landing comment: one numbered line per criterion, with its proofs. */
+export function describeEvidenceMap(map: EvidenceMap): string {
+  return ["**Evidence map**", "", ...map.criteria.map((criterion) => `${criterion.number}. ${criterion.text}: ${criterion.proofs.map(proofText).join("; ")}`)].join("\n");
+}
