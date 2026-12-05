@@ -135,6 +135,8 @@ npm run test:e2e    # Playwright: builds and starts the UI on port 3100 against 
 npm run dev         # the UI at http://127.0.0.1:3000 (loopback only), with in-memory fakes behind the Foreman
 ```
 
+CI (`.github/workflows/ci.yml`) runs the same checks side by side: typecheck and unit tests in one job, and the end-to-end tests in five, each with its own UI server: the `chromium` project split into four shards (`--shard=N/4`), and the tests that restart the Assistant (`--project=assistant-restarts` with `SF_E2E_RESTARTS_ALONE=1`, so they wait only for the login, not for every other test). On CI each shard uses 2 workers and retries a failed test once, reporting it as flaky. Playwright's Chromium and the Next.js compiler cache are cached between runs.
+
 The GitHub tracker's contract test against real GitHub is off by default. It creates issues, labels, a branch and a pull request, so give it a throwaway repo (never this one):
 
 ```sh
