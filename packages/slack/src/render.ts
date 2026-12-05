@@ -37,6 +37,8 @@ import {
   type Settings,
   connectionSummary,
   type ConnectionView,
+  latestAssistantActivity,
+  type AssistantAccessEntry,
 } from "@software-factory/foreman";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
 
@@ -123,6 +125,31 @@ export function renderAssistantTaskEnded(task: AssistantTaskView): string {
 export function renderAssistantNotice(notice: AssistantNotice): string {
   const text = escapeMrkdwn(notice.text);
   return notice.kind === "Digest" ? `*Assistant digest*\n${text}` : `:rotating_light: *Assistant:* ${text}`;
+}
+
+/**
+ * `assistant activity`: the latest lookups the Assistant made, newest first,
+ * each with what it was for, in the same words as the UI's Activity tab
+ * (ADR-0005), and a link to all of it there. Never what a lookup read.
+ */
+export function renderAssistantActivity(entries: readonly AssistantAccessEntry[], tasks: readonly AssistantTaskView[], uiUrl?: string): string {
+  // "What the Assistant read, in the factory UI", linked when the UI's address is known.
+  const link = (label: string) =>
+    uiUrl === undefined ? `${label} on the Assistant page's Activity tab in the factory UI` : `<${uiUrl.replace(/\/$/, "")}/assistant?tab=activity|${label}, in the factory UI>`;
+  if (entries.length === 0) return `The Assistant hasn't looked anything up in the last 30 days.\n${link("What the Assistant read")}`;
+  const latest = latestAssistantActivity(entries, tasks);
+  return [
+    `*What the Assistant read*, latest ${latest.length} of ${entries.length}:`,
+    ...latest.map(
+      ({ entry, title, line }) =>
+        `• <!date^${Math.floor(Date.parse(entry.at) / 1000)}^{date_short_pretty} {time}|${entry.at}> · ${escapeMrkdwn(title)} · ${escapeMrkdwn(line)}`,
+    ),
+    link("All of it, by Task"),
+  ].join("\n");
+}
+
+export function renderAssistantActivityRefusal(error: string): string {
+  return `Couldn't read what the Assistant read: ${escapeMrkdwn(error)}`;
 }
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";

@@ -21,6 +21,8 @@ import {
   renderAssistantRefusal,
   renderAssistantTaskEnded,
   renderAssistantApprovalSettled,
+  renderAssistantActivity,
+  renderAssistantActivityRefusal,
   REWRITE_ACTION,
   rewriteModal,
   ANSWER_ACTION,
@@ -163,6 +165,8 @@ const CAP = /^\s*cap\s+\$?\s*(-?\d+(?:\.\d+)?)\s*$/i;
 const SETTINGS = /^\s*settings\??\s*$/i;
 /** A mention that starts with `ask` is an Assistant Task. */
 const ASK = /^\s*ask\b\s*/i;
+/** `assistant activity` lists what the Assistant read lately. */
+const ACTIVITY = /^\s*assistant\s+activity\??\s*$/i;
 
 /** What someone tried: asking the Assistant, changing the factory, or a read-only question. */
 type Attempt = keyof typeof OWNER_ONLY_REPLIES;
@@ -370,6 +374,18 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     if (!result.ok) await slack.postMessage({ ...thread, text: renderAssistantRefusal(result.error) });
   }
 
+  /** Replies with what the Assistant read lately: the owner's alone, since the queries are theirs. */
+  async function activity(userId: string | undefined, where: ReplyPlace & { readonly channel: string }): Promise<void> {
+    if (!(await fromOwner(userId, "assistant", where))) return;
+    let text: string;
+    try {
+      text = renderAssistantActivity(await foreman.assistantActivity(), foreman.assistantTasks(), uiUrl);
+    } catch (error) {
+      text = renderAssistantActivityRefusal(error instanceof Error ? error.message : String(error));
+    }
+    await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text });
+  }
+
   function orderInThread(channel: string, threadTs: string | undefined): OrderView | undefined {
     if (threadTs === undefined) return undefined;
     return foreman
@@ -394,6 +410,10 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       const where = { channel: event.channel, threadTs };
       if (STATUS.test(text)) {
         if (await mayRead(event.user, where)) await slack.postMessage({ ...where, text: renderStatus(foreman.status()) });
+        return;
+      }
+      if (ACTIVITY.test(text)) {
+        await activity(event.user, where);
         return;
       }
       if (ASK.test(text)) {
@@ -448,6 +468,10 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         // Anything else the owner says in an Order's thread answers its grilling.
         const order = orderInThread(event.channel, event.thread_ts);
         if (!order || event.thread_ts === undefined) {
+          if (direct && ACTIVITY.test(unescapeMrkdwn(event.text))) {
+            await activity(event.user, { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) });
+            return;
+          }
           // A DM is an Assistant request, with or without `ask`; anything else said in a channel isn't for the factory.
           if (!direct || !(await fromOwner(event.user, "assistant", { channel: event.channel }))) return;
           await ask(unescapeMrkdwn(event.text).replace(ASK, "").trim(), { channel: event.channel, threadTs: event.thread_ts ?? event.ts });
