@@ -1,6 +1,6 @@
 "use client";
 
-import type { DiffLine, InboxItem, OrderView } from "@software-factory/foreman";
+import type { AssistantGitHubWrite, DiffLine, InboxItem, OrderView } from "@software-factory/foreman";
 import {
   brainChangeDestination,
   createRepoText,
@@ -104,6 +104,35 @@ function TextCard({ children, testId }: { children: ReactNode; testId?: string }
   return (
     <div className="max-h-[480px] overflow-auto rounded-xl border border-border-subtle bg-card p-4 leading-relaxed whitespace-pre-wrap" data-testid={testId}>
       {children}
+    </div>
+  );
+}
+
+/** A GitHub action (ADR-0015): each field, and the text whole and unformatted, exactly as the gateway would post it. */
+function GitHubActionDetail({ github }: { github: AssistantGitHubWrite }) {
+  const rows: [string, string][] =
+    github.op === "comment"
+      ? [
+          ["Repo", github.repo],
+          ["Issue or PR", `#${github.number}`],
+        ]
+      : [["Repo", github.repo], ["Title", github.title], ...(github.body === "" ? [["Text", "None"] as [string, string]] : [])];
+  return (
+    <div className="flex flex-col gap-3">
+      <Para>
+        {github.op === "comment"
+          ? "The Assistant would comment on a GitHub issue or pull request. Nothing is posted unless you approve; then the factory posts exactly this, once."
+          : "The Assistant would open a GitHub issue. Nothing is posted unless you approve; then the factory posts exactly this, once."}
+      </Para>
+      <dl aria-label="What would be posted" className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="m-0 font-mono break-words">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {github.body !== "" && <TextCard testId="github-text">{github.body}</TextCard>}
     </div>
   );
 }
@@ -281,6 +310,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
         </div>
       );
     case "AssistantAction":
+      if (item.action.github !== undefined) return <GitHubActionDetail github={item.action.github} />;
       return (
         <div className="flex flex-col gap-3">
           <Para>

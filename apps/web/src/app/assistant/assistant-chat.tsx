@@ -230,6 +230,14 @@ function Approval({ approval }: { approval: AssistantApprovalView }) {
         </>
       )}
       {approval.detail && <>. {approval.detail}</>}
+      {approval.url?.startsWith("https://github.com/") && (
+        <>
+          {" "}
+          <a href={approval.url} target="_blank" rel="noreferrer" className="text-link underline underline-offset-2">
+            Open it on GitHub
+          </a>
+        </>
+      )}
     </li>
   );
 }
