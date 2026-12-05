@@ -50,9 +50,6 @@ export interface LessonTags {
   readonly areas: readonly LessonArea[];
 }
 
-/** The tags of a lesson that names none: for everyone, in all areas. */
-export const UNTAGGED: LessonTags = { audience: [EVERYONE], areas: [ALL_AREAS] };
-
 /**
  * The tags from raw values, leniently: what each list knows, in canonical
  * order. A list naming `everyone` (or `all`), or nothing it knows, is just that.
