@@ -9,7 +9,7 @@ import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
-import { submitOnModEnter } from "@/lib/field-submit";
+import { submitOnEnter } from "@/lib/field-submit";
 import { keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
@@ -17,7 +17,7 @@ import { sendCommand } from "../send-command";
 
 /**
  * The Assistant chat: every Assistant Task, from either Surface, oldest first,
- * and the box to ask a new one, pinned to the bottom. ⌘↵ (Ctrl+↵) asks.
+ * and the box to ask a new one, pinned to the bottom. ↵ asks; ⇧↵ or Ctrl+↵ starts a new line, as in Slack.
  */
 export function AssistantChat() {
   const { assistantTasks, schedules, status } = useForemanOrders();
@@ -82,7 +82,7 @@ export function AssistantChat() {
           id="assistant-ask"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onKeyDown={submitOnModEnter}
+          onKeyDown={submitOnEnter}
           rows={3}
           placeholder="Ask the Assistant to look something up, or: schedule every monday 8:00 summarise my mail"
           aria-describedby="assistant-ask-hint"
@@ -99,7 +99,8 @@ export function AssistantChat() {
             Ask
           </Button>
           <span id="assistant-ask-hint" className="text-xs text-muted-foreground">
-            <kbd className="rounded-sm border border-input px-1 py-px">{keyHints(SHORTCUTS.fieldSubmit.keys)}</kbd> to send
+            <kbd className="rounded-sm border border-input px-1 py-px">{keyHints(SHORTCUTS.chatSend.keys)}</kbd> to send ·{" "}
+            <kbd className="rounded-sm border border-input px-1 py-px">⇧↵</kbd> or <kbd className="rounded-sm border border-input px-1 py-px">Ctrl ↵</kbd> new line
           </span>
         </div>
       </form>
