@@ -393,7 +393,7 @@ export interface DeliveryRefusedItem extends InboxItemBase {
 }
 
 /**
- * A Run didn't start because the sandbox network is locked and its credential
+ * A Run didn't start because the sandbox network is locked and the sandbox
  * gateway, a sandbox's only way out, is down (ADR-0012): the factory fails
  * closed. It isn't a failed attempt and isn't retried by itself. Approving
  * (Retry) starts the Run again, as the same attempt; rejecting (Stop) fails it
