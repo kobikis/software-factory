@@ -1,0 +1,338 @@
+import { timingSafeEqual } from "node:crypto";
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
+
+/**
+ * The hosts a sandbox may reach by default (FACTORY_SANDBOX_EGRESS_ALLOW
+ * replaces the list): Anthropic's API, GitHub (git, its API and its download
+ * hosts), and the npm and PyPI registries. See the README's "Sandbox network".
+ */
+export const DEFAULT_EGRESS_ALLOW: readonly string[] = [
+  "api.anthropic.com",
+  "github.com",
+  "api.github.com",
+  "codeload.github.com",
+  "objects.githubusercontent.com",
+  "registry.npmjs.org",
+  "registry.yarnpkg.com",
+  "pypi.org",
+  "files.pythonhosted.org",
+];
+
+/** The factory's own credentials, which the gateway adds to requests and no sandbox ever holds. */
+export interface GatewayCredentials {
+  /** The Claude Code OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`), added to requests to Anthropic. */
+  readonly anthropic?: string;
+  /** A GitHub token, added to git fetches and GitHub API reads. Without one they go out anonymously. */
+  readonly github?: string;
+}
+
+type Credential = keyof GatewayCredentials;
+
+/**
+ * A route: base-URL redirection to one upstream host. A sandbox's tool is
+ * pointed at `<gateway>/<name>/` (ANTHROPIC_BASE_URL, git's insteadOf, npm's
+ * registry), and the gateway forwards to `https://<host>/` over TLS, adding
+ * the credential. A routed host is never reachable by tunnel, so the gateway
+ * always sees, and can refuse, what goes to it.
+ */
+interface Route {
+  readonly host: string;
+  /** The factory credential the gateway adds. Requests to a route with one must carry the gateway key. */
+  readonly credential?: Credential;
+  /** How the credential is sent: HTTP Basic (git, with GitHub's `x-access-token` user) or, by default, a bearer token. */
+  readonly scheme?: "basic";
+  /** Why the request is refused, or undefined to forward it. */
+  readonly refuses: (method: string, path: string, body: () => Promise<string | undefined>) => Promise<string | undefined>;
+}
+
+const READS = new Set(["GET", "HEAD"]);
+
+/** Only reads: no Run pushes with the factory's GitHub token, publishes a package or writes through GitHub's API. */
+const ROUTES: Readonly<Record<string, Route>> = {
+  anthropic: { host: "api.anthropic.com", credential: "anthropic", refuses: async () => undefined },
+  github: {
+    host: "github.com",
+    credential: "github",
+    scheme: "basic",
+    async refuses(method, path) {
+      const [pathname = "", query = ""] = path.split("?", 2);
+      if (pathname.endsWith("/git-receive-pack") || new URLSearchParams(query).get("service") === "git-receive-pack") return "pushes are refused";
+      if (READS.has(method)) return undefined;
+      if (method === "POST" && pathname.endsWith("/git-upload-pack")) return undefined;
+      return "only git fetches and reads are allowed";
+    },
+  },
+  "github-api": {
+    host: "api.github.com",
+    credential: "github",
+    async refuses(method, path, body) {
+      if (READS.has(method)) return undefined;
+      if (method === "POST" && path.split("?", 1)[0] === "/graphql") {
+        const text = await body();
+        if (text === undefined) return "the GraphQL request is too large";
+        return /mutation/i.test(text) ? "GraphQL mutations are refused" : undefined;
+      }
+      return "only reads are allowed";
+    },
+  },
+  npm: { host: "registry.npmjs.org", refuses: async (method) => (READS.has(method) ? undefined : "only reads are allowed") },
+};
+
+/** The route name the factory's own Brain MCP server is reached by. */
+const BRAIN_ROUTE = "brain-mcp";
+
+/** Where the gateway's logs name a request that went to no host: an unknown route on the gateway itself. */
+const GATEWAY_ITSELF = "(gateway)";
+
+/** The most of a GraphQL request body the gateway reads to check it holds no mutation. */
+const MAX_INSPECTED_BODY = 1_000_000;
+
+/** One line of the gateway's log: a host name and what happened, never a URL path, header or body. */
+export interface GatewayLogEntry {
+  readonly host: string;
+  readonly outcome: "forwarded" | "tunnelled" | "refused";
+  /** Why it was refused. Never holds the path, a header or the body. */
+  readonly reason?: string;
+}
+
+export interface CredentialGatewayOptions {
+  /** The egress allowlist: host names (`example.com`) or wildcards (`*.example.com`). */
+  readonly allow: readonly string[];
+  readonly credentials: GatewayCredentials;
+  /**
+   * The placeholder sandboxes hold instead of credentials. Requests to a route
+   * that adds a credential must carry it as `Authorization: Bearer <key>`, so
+   * only the factory's sandboxes, and not any other container or process that
+   * can reach the gateway, get the factory's credentials added.
+   */
+  readonly key: string;
+  /** The factory's own Brain MCP server (`http://127.0.0.1:<port>/api/mcp`), reached at `<gateway>/brain-mcp`. */
+  readonly brainMcpUrl?: string;
+  /** Default: one console line per refusal. */
+  readonly log?: (entry: GatewayLogEntry) => void;
+  /** The base URL the gateway forwards a routed host's requests to. Default `https://<host>`; tests stand in fakes. */
+  readonly upstream?: (host: string) => string;
+  /** Opens a tunnel's connection to an allowlisted host. Default: a TCP connection to it; tests stand in fakes. */
+  readonly connect?: (host: string, port: number) => Socket;
+  /** Default 127.0.0.1: only this machine (and, through the relay, the sandboxes) can reach it. */
+  readonly host?: string;
+  /** Default: any free port. */
+  readonly port?: number;
+}
+
+export interface CredentialGateway {
+  readonly port: number;
+  /** Whether it still accepts connections. */
+  listening(): boolean;
+  close(): Promise<void>;
+}
+
+const HOST_PATTERN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** Whether `entry` is an allowlist entry the gateway takes: a lower-case host name, or `*.` and one. */
+export function isAllowlistEntry(entry: string): boolean {
+  return HOST_PATTERN.test(entry);
+}
+
+/** Whether the allowlist lets a sandbox reach `host`. `*.example.com` covers its subdomains, not example.com itself. */
+export function allows(allow: readonly string[], host: string): boolean {
+  const name = host.toLowerCase();
+  return allow.some((entry) => (entry.startsWith("*.") ? name.endsWith(entry.slice(1)) : name === entry));
+}
+
+const HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+]);
+
+/** Headers that carry a credential: whatever a sandbox sends in them is dropped. */
+const CREDENTIAL_HEADERS = new Set(["authorization", "x-api-key", "cookie"]);
+
+function sameSecret(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * The credential gateway sandboxes reach the outside through (ADR-0012). Each
+ * route forwards to one host with the factory's credential added; CONNECT
+ * tunnels reach the other allowlisted hosts, with nothing added; everything
+ * else is refused, and logged by host name only.
+ */
+export async function startCredentialGateway(options: CredentialGatewayOptions): Promise<CredentialGateway> {
+  const log = options.log ?? ((entry: GatewayLogEntry) => entry.outcome === "refused" && console.warn(`[sandbox gateway] refused ${entry.host}: ${entry.reason}`));
+  const upstream = options.upstream ?? ((host: string) => `https://${host}`);
+  const connect = options.connect ?? ((host: string, port: number) => netConnect(port, host));
+  const routedHosts = new Set(Object.values(ROUTES).map((route) => route.host));
+
+  const refuse = (res: ServerResponse, status: number, host: string, reason: string) => {
+    log({ host, outcome: "refused", reason });
+    if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
+    res.end(`The factory's sandbox gateway refused this request to ${host}: ${reason}. See the README's "Sandbox network".\n`);
+  };
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch(() => refuse(res, 502, GATEWAY_ITSELF, "the request failed"));
+  });
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = req.url ?? "/";
+    // An absolute URL is a plain-HTTP proxy request (HTTP_PROXY): nothing goes out unencrypted.
+    if (!url.startsWith("/")) {
+      let host = GATEWAY_ITSELF;
+      try {
+        host = new URL(url).hostname || GATEWAY_ITSELF;
+      } catch {}
+      return refuse(res, 403, host, "plain-HTTP proxying is refused");
+    }
+    const [, name = "", ...rest] = url.split("/");
+    const path = `/${rest.join("/")}`;
+    if (name === BRAIN_ROUTE && options.brainMcpUrl !== undefined && (path === "/" || path.startsWith("/?"))) {
+      return forward(req, res, "brain-mcp", options.brainMcpUrl + path.slice(1), { keepAuthorization: true });
+    }
+    const route = Object.hasOwn(ROUTES, name) ? ROUTES[name] : undefined;
+    if (route === undefined) return refuse(res, 404, GATEWAY_ITSELF, "no such route");
+    if (!allows(options.allow, route.host)) return refuse(res, 403, route.host, "not on the egress allowlist");
+    let credential: string | undefined;
+    if (route.credential !== undefined) {
+      const given = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+      if (given === undefined || !sameSecret(given, options.key)) return refuse(res, 401, route.host, "the request doesn't carry the gateway key");
+      credential = options.credentials[route.credential];
+      if (credential === undefined && route.credential === "anthropic") return refuse(res, 503, route.host, "the factory has no Claude token to add");
+    }
+    let body: Buffer | undefined;
+    const readBody = async () => {
+      body ??= await readUpTo(req, MAX_INSPECTED_BODY);
+      return body === undefined ? undefined : body.toString("utf8");
+    };
+    const why = await route.refuses(req.method ?? "GET", path, readBody);
+    if (why !== undefined) return refuse(res, 403, route.host, why);
+    const added = credential === undefined ? {} : { authorization: authorizationFor(route, credential) };
+    return forward(req, res, route.host, `${upstream(route.host)}${path}`, { added, body, rewriteFrom: `https://${route.host}/`, rewriteTo: `/${name}/` });
+  }
+
+  /** Sends the request on to `target` and its answer back, with the sandbox's credentials (and anything holding the key) dropped. */
+  function forward(
+    req: IncomingMessage,
+    res: ServerResponse,
+    host: string,
+    target: string,
+    how: { added?: OutgoingHttpHeaders; body?: Buffer; keepAuthorization?: boolean; rewriteFrom?: string; rewriteTo?: string },
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      const targetUrl = new URL(target);
+      const headers: OutgoingHttpHeaders = {};
+      for (const [header, value] of Object.entries(req.headers)) {
+        if (value === undefined || HOP_BY_HOP.has(header)) continue;
+        if (CREDENTIAL_HEADERS.has(header) && !(how.keepAuthorization === true && header === "authorization")) continue;
+        if ([value].flat().some((part) => part.includes(options.key))) continue;
+        headers[header] = value;
+      }
+      // A routed host's own name, even when tests stand in a fake upstream.
+      Object.assign(headers, how.added, { host: routedHosts.has(host) ? host : targetUrl.host });
+      if (how.body !== undefined) headers["content-length"] = String(how.body.length);
+      const send = targetUrl.protocol === "https:" ? httpsRequest : httpRequest;
+      const out = send(targetUrl, { method: req.method, headers }, (answer) => {
+        log({ host, outcome: "forwarded" });
+        res.writeHead(answer.statusCode ?? 502, answerHeaders(answer.headers, how.rewriteFrom, how.rewriteTo));
+        answer.pipe(res);
+        answer.on("end", resolve);
+        answer.on("error", () => (res.destroy(), resolve()));
+      });
+      out.on("error", () => {
+        refuse(res, 502, host, "the host could not be reached");
+        resolve();
+      });
+      if (how.body !== undefined) out.end(how.body);
+      else req.pipe(out);
+    });
+  }
+
+  server.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
+    const [host = "", portText = ""] = (req.url ?? "").split(":");
+    const port = Number(portText);
+    const deny = (reason: string) => {
+      log({ host: host || GATEWAY_ITSELF, outcome: "refused", reason });
+      client.end("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n");
+    };
+    client.on("error", () => client.destroy());
+    if (!isAllowlistEntry(host.toLowerCase())) return deny("not a host name");
+    if (port !== 443) return deny("only port 443 is tunnelled");
+    if (routedHosts.has(host.toLowerCase())) return deny("reached only through the gateway's route for it");
+    if (!allows(options.allow, host)) return deny("not on the egress allowlist");
+    const out = connect(host, port);
+    out.on("connect", () => {
+      log({ host, outcome: "tunnelled" });
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length > 0) out.write(head);
+      out.pipe(client).pipe(out);
+    });
+    out.on("error", () => {
+      if (client.writable) client.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+      out.destroy();
+    });
+    client.on("close", () => out.destroy());
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port ?? 0, options.host ?? "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  return {
+    port: (server.address() as AddressInfo).port,
+    listening: () => server.listening,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+function authorizationFor(route: Route, value: string): string {
+  // git sends HTTP Basic; GitHub takes its `x-access-token` user with a token as the password.
+  if (route.scheme === "basic") return `Basic ${Buffer.from(`x-access-token:${value}`).toString("base64")}`;
+  return `Bearer ${value}`;
+}
+
+/** The upstream's answer headers, without hop-by-hop ones, and with a redirect to the routed host pointed back at its route. */
+function answerHeaders(headers: IncomingHttpHeaders, from: string | undefined, to: string | undefined): OutgoingHttpHeaders {
+  const kept: OutgoingHttpHeaders = {};
+  for (const [header, value] of Object.entries(headers)) {
+    if (value === undefined || (HOP_BY_HOP.has(header) && header !== "host")) continue;
+    kept[header] = value;
+  }
+  const location = kept.location;
+  if (typeof location === "string" && from !== undefined && to !== undefined && location.startsWith(from)) kept.location = to + location.slice(from.length);
+  return kept;
+}
+
+/** The whole body, or undefined when it is longer than `limit` bytes. */
+function readUpTo(req: IncomingMessage, limit: number): Promise<Buffer | undefined> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let over = false;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) over = true;
+      else chunks.push(chunk);
+    });
+    req.on("end", () => resolve(over ? undefined : Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
