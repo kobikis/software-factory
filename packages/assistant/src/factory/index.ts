@@ -10,7 +10,9 @@ import { join } from "node:path";
 export { assistantContainerEnv, assistantIsolationFromEnv, assistantProcessEnv, checkAssistantDataDir, ProcessAssistant } from "./process-assistant.ts";
 export type { AssistantIsolation, AssistantRunning, ProcessAssistantOptions } from "./process-assistant.ts";
 export {
+  ASSISTANT_CONTAINER_NAMES,
   ASSISTANT_IMAGE,
+  assistantContainerNames,
   assistantContainerSpec,
   ContainerUnavailable,
   DOCKER_NOT_RUNNING,
@@ -18,7 +20,7 @@ export {
   dockerRunArgs,
   imageMissing,
 } from "./assistant-container.ts";
-export type { AssistantContainers, AssistantContainerSpec } from "./assistant-container.ts";
+export type { AssistantContainerNames, AssistantContainers, AssistantContainerSpec } from "./assistant-container.ts";
 export { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv } from "./process-gateway.ts";
 export type { GatewayAccess, GatewayHolds } from "./process-gateway.ts";
 export type { AssistantConnectorReason, AssistantRuntimeName } from "../protocol.ts";

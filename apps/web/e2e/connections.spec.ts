@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectAccessibleInBothThemes } from "./axe";
+import { forTestingFold, openForTesting } from "./for-testing";
 
 // The Connections page (Settings → Connections). The e2e server runs on the
 // fake Slack, the Assistant's demo connectors and its canned runtime, all set
@@ -42,6 +43,9 @@ test("Settings links to Connections, which shows each connection as the server f
   const model = card(page, "The Assistant's model");
   await expect(model.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(model).toContainText("Canned answers (no model)");
+  // It runs on Canned, so its For testing fold is open and says so.
+  await expect(model.getByRole("note", { name: "Canned answers" })).toBeVisible();
+  await expect(model.getByRole("radio", { name: /Canned/ })).toHaveAttribute("aria-checked", "true");
   await expect(model.getByRole("button", { name: "Check API key" })).toBeEnabled();
 
   // Telegram isn't set up: the card says what Telegram sees before anything else, then how to connect.
@@ -147,11 +151,51 @@ test("a model or budget the env file sets is read-only on its own and names its 
   await expect(picker).toContainText("Set in the env file (ASSISTANT_MODEL)");
   await expectLocked(picker);
   await expect(model.getByRole("radio", { name: /Haiku 5.5/ })).toHaveAttribute("aria-checked", "true");
+  await openForTesting(model);
   for (const control of [model.getByRole("radio", { name: /Canned/ }), model.getByLabel("Task budget ($)"), model.getByRole("button", { name: "Save and restart the Assistant" })]) {
     await expect(control).toBeEnabled();
     expect((await lookOf(control)).cursor).not.toBe("not-allowed");
   }
   await expect(model).not.toContainText("ASSISTANT_TASK_BUDGET_USD");
+  await expectAccessibleInBothThemes(page);
+});
+
+test("on Claude, the Assistant's model card keeps Canned in a closed For testing fold, which opens and picks Canned by keyboard", async ({ page }) => {
+  const states: unknown[] = [...STATES];
+  states[2] = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } };
+  await stubEvents(page, snapshot(states));
+  await page.goto("/settings/connections");
+
+  const model = card(page, "The Assistant's model");
+  const fold = forTestingFold(model);
+  await expect(model.getByRole("radiogroup", { name: "Runtime" }).getByRole("radio")).toHaveText([/^Claude/, /^Local \(Ollama\)/]);
+  await expect(model.getByRole("radio", { name: /Claude/ })).toHaveAttribute("aria-checked", "true");
+  await expect(fold).not.toHaveAttribute("open");
+  await expect(model.getByRole("radio", { name: /Canned/ })).toBeHidden();
+  await expect(model.getByRole("note", { name: "Canned answers" })).toHaveCount(0);
+  await expectAccessibleInBothThemes(page);
+
+  await fold.getByText("For testing", { exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(fold).toHaveAttribute("open", "");
+  await expect(fold).toContainText("Canned: made-up answers, with no model and no cost, for trying the factory and for tests.");
+  await page.keyboard.press("Tab");
+  await expect(model.getByRole("radio", { name: /Canned/ })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(model.getByRole("radio", { name: /Canned/ })).toHaveAttribute("aria-checked", "true");
+  await expect(model.getByRole("radio", { name: /Claude/ })).toHaveAttribute("aria-checked", "false");
+  await expectAccessibleInBothThemes(page);
+});
+
+test("on Canned, the Assistant's model card opens its For testing fold and says Canned answers are on", async ({ page }) => {
+  await stubEvents(page, snapshot(STATES));
+  await page.goto("/settings/connections");
+
+  const model = card(page, "The Assistant's model");
+  await expect(model.getByRole("note", { name: "Canned answers" })).toHaveText("Canned answers are on: the Assistant makes up its answers and looks nothing up.");
+  await expect(forTestingFold(model)).toHaveAttribute("open", "");
+  await expect(model.getByRole("radio", { name: /Canned/ })).toHaveAttribute("aria-checked", "true");
+  await expect(model.getByRole("radiogroup", { name: "Runtime" }).getByRole("radio", { checked: true })).toHaveCount(0);
   await expectAccessibleInBothThemes(page);
 });
 

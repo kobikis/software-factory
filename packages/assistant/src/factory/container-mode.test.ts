@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ASSISTANT_IMAGE, ASSISTANT_NETWORK } from "./assistant-container.ts";
+import { ASSISTANT_IMAGE, ASSISTANT_NETWORK, assistantContainerNames } from "./assistant-container.ts";
 import { FakeAssistantContainers } from "./fake-containers.ts";
 import { assistantIsolationFromEnv, ProcessAssistant } from "./process-assistant.ts";
 
@@ -53,6 +53,14 @@ describe("where the Assistant runs (ASSISTANT_ISOLATION)", () => {
 });
 
 describe("the Assistant in its Docker container", () => {
+  it("runs under its runner's own names, so a second runner (the contract test's) leaves the owner's Assistant alone", async () => {
+    const { instance, containers } = inContainer({ ASSISTANT_CONNECTORS: "demo" }, new FakeAssistantContainers({ names: assistantContainerNames("-contract-9z") }));
+
+    expect(await instance.connectors()).toBe("demo");
+
+    expect(containers.specs[0]).toMatchObject({ name: "sf-assistant-contract-9z", network: "sf-assistant-contract-9z" });
+  });
+
   it("starts in its locked-down container on the internal network, with a gateway beside it on the Mac that holds every token", async () => {
     const { instance, containers, dataDir } = inContainer(PLANTED);
 

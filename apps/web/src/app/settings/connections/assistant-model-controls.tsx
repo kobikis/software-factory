@@ -15,24 +15,31 @@ import {
   PERSONAL_USE_ONLY,
   TASK_BUDGET_USD,
 } from "@software-factory/foreman/client";
-import { FileLock2, Info } from "lucide-react";
+import { FileLock2, FlaskConical, Info } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { ForTestingFold } from "@/components/ui/for-testing-fold";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { showToast } from "@/lib/show-toast";
+import { TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { Hint } from "./card-parts";
 import { connectionRequest } from "./request";
 
 type AssistantModelView = Extract<ConnectionView, { name: "assistant-model" }>;
 
-const RUNTIMES: readonly { readonly value: AssistantRuntime; readonly label: string; readonly hint: string }[] = [
-  { value: "canned", label: "Canned", hint: "Made-up answers, no cost" },
+type RuntimeChoice = { readonly value: AssistantRuntime; readonly label: string; readonly hint: string };
+
+/** The everyday runtimes. */
+const RUNTIMES: readonly RuntimeChoice[] = [
   { value: "agent-sdk", label: "Claude", hint: "The Agent SDK, with its own API key" },
   { value: "ollama", label: "Local (Ollama)", hint: "On this machine: private and free" },
 ];
+
+/** Canned answers, for trying the factory and for tests: in the card's For testing fold. */
+const TESTING_RUNTIMES: readonly RuntimeChoice[] = [{ value: "canned", label: "Canned", hint: "Made-up answers, no cost" }];
 
 /** Where the Assistant runs: its locked-down Docker container, recommended, first. */
 const ISOLATIONS: readonly { readonly value: AssistantIsolationChoice; readonly label: string; readonly hint: string }[] = [
@@ -68,7 +75,9 @@ function checkOutcomeWords(outcome: "works" | "refused" | "error", kind: Credent
 }
 
 /**
- * The Assistant's model card's controls: the runtime switch; with Claude,
+ * The Assistant's model card's controls: the runtime switch (Claude or a
+ * local model; Canned waits in a For testing fold, open, and said plainly,
+ * while the Assistant runs on it); with Claude,
  * its model and Task budget; its own Claude credential, an Anthropic API key
  * (recommended, first) or a subscription token (labelled personal use only,
  * with Anthropic's legal page), sent to the server once and never shown
@@ -200,6 +209,16 @@ export function AssistantModelControls({ connection }: { connection: AssistantMo
       <div className="flex flex-col gap-1.5">
         <Label id={`${id}-runtime`}>Runtime</Label>
         <SegmentedControl labelledBy={`${id}-runtime`} choices={RUNTIMES} value={runtime} onChange={setRuntime} />
+        {current === "canned" && (
+          <p role="note" aria-label="Canned answers" className={cn("m-0 flex w-fit items-center gap-2 rounded-lg border px-3 py-2 text-sm", TONE_CLASSES.needsYou.border, TONE_CLASSES.needsYou.tint)}>
+            <FlaskConical aria-hidden className={cn("size-3.5 shrink-0", TONE_CLASSES.needsYou.text)} />
+            Canned answers are on: the Assistant makes up its answers and looks nothing up.
+          </p>
+        )}
+        <ForTestingFold open={current === "canned"} className="mt-1 w-full max-w-[560px]">
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">Canned: made-up answers, with no model and no cost, for trying the factory and for tests.</p>
+          <SegmentedControl label="For testing" choices={TESTING_RUNTIMES} value={runtime} onChange={setRuntime} />
+        </ForTestingFold>
       </div>
 
       <LockableField locked={isolationLocked} variable="ASSISTANT_ISOLATION" noteId={`${id}-isolation-env`}>

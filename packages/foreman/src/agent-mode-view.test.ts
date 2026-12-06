@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentModeNotice, agentModeSourceLabel, type RunningAgentMode } from "./agent-mode-view.ts";
+import { agentModeNotice, agentModeSourceLabel, agentModeSummary, type RunningAgentMode } from "./agent-mode-view.ts";
 
 const PRETEND: RunningAgentMode = { mode: "pretend", sandboxImage: "software-factory-sandbox", sources: { mode: "default", sandboxImage: "default" } };
 const REAL: RunningAgentMode = { mode: "real", sandboxImage: "software-factory-sandbox", sources: { mode: "settings", sandboxImage: "settings" } };
@@ -45,6 +45,46 @@ describe("the Agents section's notice", () => {
       text: "make dev and make demo always use pretend agents, whatever is saved here, so they never spend money. The saved mode applies when the factory runs as the always-on service.",
       restartNow: false,
     });
+  });
+});
+
+describe("the Agent mode line and its For testing fold", () => {
+  const savedReal = { agentMode: "real", sandboxImage: "software-factory-sandbox" } as const;
+  const savedPretend = { agentMode: "pretend", sandboxImage: "software-factory-sandbox" } as const;
+
+  it("with real agents saved and running, says so in a plain line and keeps the fold closed, with no notice", () => {
+    expect(agentModeSummary({ running: REAL, saved: savedReal })).toEqual({
+      line: "Real agents: Claude Code in Docker, spends real money",
+      testingOpen: false,
+      pretendNotice: undefined,
+    });
+  });
+
+  it("with pretend agents running, opens the fold and says pretend agents are on", () => {
+    expect(agentModeSummary({ running: PRETEND, saved: savedPretend })).toEqual({
+      line: "Pretend agents: free, made-up work, for trying the factory and for tests",
+      testingOpen: true,
+      pretendNotice: "Pretend agents are on: Orders get made-up work.",
+    });
+    // Saved real, but still running pretend until the restart: still on.
+    expect(agentModeSummary({ running: PRETEND, saved: savedReal })).toMatchObject({
+      line: "Real agents: Claude Code in Docker, spends real money",
+      testingOpen: true,
+      pretendNotice: "Pretend agents are on: Orders get made-up work.",
+    });
+  });
+
+  it("with pretend agents saved while real ones run, opens the fold and says they start after a restart", () => {
+    expect(agentModeSummary({ running: REAL, saved: savedPretend })).toEqual({
+      line: "Pretend agents: free, made-up work, for trying the factory and for tests",
+      testingOpen: true,
+      pretendNotice: "Pretend agents are saved: Orders get made-up work after a restart.",
+    });
+  });
+
+  it("follows the env file's mode over a saved one", () => {
+    const fromEnv: RunningAgentMode = { mode: "real", sandboxImage: "env-image", sources: { mode: "env", sandboxImage: "env" } };
+    expect(agentModeSummary({ running: fromEnv, saved: savedPretend })).toMatchObject({ line: "Real agents: Claude Code in Docker, spends real money", testingOpen: false });
   });
 });
 

@@ -114,7 +114,7 @@ export type * from "./costs.ts";
 export { AGENT_MODES, DEFAULT_SANDBOX_IMAGE, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
 export type * from "./settings.ts";
 export { latestOwnerSettings, type CarriedSettings, type OwnerSettingsTimes } from "./owner-settings.ts";
-export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, agentModeLines, agentModeNotice, agentModeSourceLabel, type AgentModeNotice, type AgentModeSource, type RunningAgentMode } from "./agent-mode-view.ts";
+export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, type AgentModeNotice, type AgentModeSummary, type AgentModeSource, type RunningAgentMode } from "./agent-mode-view.ts";
 export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./coding-hours.ts";
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";

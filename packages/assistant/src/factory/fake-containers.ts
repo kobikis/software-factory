@@ -3,9 +3,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GATEWAY_CONTAINER_URL } from "../gateway-protocol.ts";
 import {
+  ASSISTANT_CONTAINER_NAMES,
   ASSISTANT_IMAGE_ENTRY,
   ContainerUnavailable,
   dockerRunArgs,
+  type AssistantContainerNames,
   type AssistantContainers,
   type AssistantContainerSpec,
   type ContainerUser,
@@ -20,6 +22,8 @@ function localEntry(): string {
 export interface FakeAssistantContainersOptions {
   /** What's missing, as the real one would say it (Docker not running, the image missing); asked at each start. */
   readonly problem?: () => string | undefined;
+  /** The names it reports (`assistantContainerNames`): the live Assistant's unless given. */
+  readonly names?: AssistantContainerNames;
 }
 
 /**
@@ -41,8 +45,11 @@ export class FakeAssistantContainers implements AssistantContainers {
   readonly #options: FakeAssistantContainersOptions;
   #gatewayPort: number | undefined;
 
+  readonly names: AssistantContainerNames;
+
   constructor(options: FakeAssistantContainersOptions = {}) {
     this.#options = options;
+    this.names = options.names ?? ASSISTANT_CONTAINER_NAMES;
   }
 
   async prepare(options: { readonly gatewayPort?: number; readonly image: string }): Promise<void> {

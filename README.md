@@ -86,7 +86,7 @@ Then, in the browser:
 4. One agent will ask you a question; answer it in the Inbox.
 5. When testing is done, approve the merge in the Inbox. The Order finishes.
 
-Look around **Settings**, the **Brain** and the **Assistant** too. The pretend agents give made-up answers and cost nothing.
+Look around **Settings**, the **Brain** and the **Assistant** too. The pretend agents give made-up answers and cost nothing. **Settings → Agents** says "Pretend agents are on" and shows the choice in its open **For testing** fold.
 
 ### Part 2: run real agents
 
@@ -107,7 +107,7 @@ You need Docker Desktop running, the GitHub CLI signed in (`gh auth login`), and
    ```
 3. On the page (http://127.0.0.1:3000):
    - **Settings → Connections → Claude for the factory:** paste the API key. It's checked with Claude, kept in the macOS Keychain, and used from the next Run on, with no restart.
-   - **Settings → Agents:** choose **Real agents**. It checks that Docker is running, the image is built and the key is set, then offers **Restart now**.
+   - **Settings → Agents:** open **For testing** (open already while pretend agents are on) and choose **Real agents**. It checks that Docker is running, the image is built and the key is set, then offers **Restart now**.
 4. Start an Order on `<you>/sf-playground`. The first Order on a repo sets it up first (**Onboarding**): it adds a few files the agents need, as a PR for you to approve.
 
 Prefer the terminal? `make real` starts the factory with real agents in the foreground instead, and anything the page sets can go in the settings file (`ANTHROPIC_API_KEY`, `FACTORY_AGENT_RUNNER`, `FACTORY_SANDBOX_IMAGE`; see [docs/reference.md](docs/reference.md)). The settings file wins over the page, and the page shows **Set in the env file** for anything set there.
@@ -141,7 +141,7 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 - **Inbox**: everything waiting on you.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules, what it looked up, and what it remembers.
-- **Settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, connections, and more.
+- **Settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, connections, and more. Choices that exist for trying the factory and for tests (**Pretend agents**, and the Assistant's **Canned** runtime) wait in a closed **For testing** fold. It opens by itself, and says so, while one of them is in use.
 
 Press **⌘K** for the command menu and **?** for keyboard shortcuts.
 
