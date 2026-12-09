@@ -13,7 +13,7 @@ import {
   type SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { GATEWAY_ANTHROPIC_PATH, type GatewayClaudeKind } from "../gateway-protocol.ts";
-import { SKILLS_PLUGIN_NAME, type AssistantConnectorState, type TaskCost, type TaskSkills } from "../protocol.ts";
+import { LIBRARY_PLUGIN, type AssistantConnectorState, type TaskCost, type TaskSkills } from "../protocol.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { claudeConfigDir, type AssistantRuntime, type Lookups } from "./runtime.ts";
@@ -183,7 +183,7 @@ function givenSkill(skills: TaskSkills | undefined, input: Record<string, unknow
 /** The name of the Task's Skill a Skill tool call loads, or undefined when it loads none of them. */
 function givenSkillName(skills: TaskSkills | undefined, input: Record<string, unknown>): string | undefined {
   const named = typeof input.skill === "string" ? input.skill.trim() : "";
-  const name = named.startsWith(`${SKILLS_PLUGIN_NAME}:`) ? named.slice(SKILLS_PLUGIN_NAME.length + 1) : named;
+  const name = named.startsWith(`${LIBRARY_PLUGIN}:`) ? named.slice(LIBRARY_PLUGIN.length + 1) : named;
   return skills?.skills.find((skill) => skill.name === name)?.name;
 }
 
@@ -353,7 +353,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
       // Only the Task's Skills, and only by their names in it: none of Claude Code's own.
       ...(skills !== undefined && {
         plugins: [{ type: "local" as const, path: skills.plugin }],
-        skills: skills.skills.map((skill) => `${SKILLS_PLUGIN_NAME}:${skill.name}`),
+        skills: skills.skills.map((skill) => `${LIBRARY_PLUGIN}:${skill.name}`),
       }),
       // None of the owner's (or the factory's) Claude settings, hooks, plugins or MCP servers.
       settingSources: [],

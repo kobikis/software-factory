@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { TaskCost } from "../protocol.ts";
+import { shortSkillVersion, type TaskCost } from "../protocol.ts";
 import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
@@ -162,7 +162,7 @@ export class CannedResearchRuntime implements AssistantRuntime {
     if (skills === undefined || skill === undefined) return `No Skill called ${name} was given for this Task.`;
     const text = await readFile(join(skills.plugin, "skills", name, "SKILL.md"), "utf8");
     lookups?.loadedSkill?.(name);
-    return `Loaded the ${name} Skill (version ${skill.version.slice(0, 7)}):\n${text}`;
+    return `Loaded the ${name} Skill (version ${shortSkillVersion(skill.version)}):\n${text}`;
   }
 
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -79,6 +80,9 @@ export interface SandcastleAgentRunnerOptions {
 export const NO_CLAUDE_CREDENTIAL =
   "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
   "or set ANTHROPIC_API_KEY in the env file, then retry.";
+
+/** A Run's id, as `startRun` makes it: a random UUID. */
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** A Run waiting on the owner, as the runner keeps it across a restart. */
 interface SavedRun {
@@ -182,17 +186,41 @@ export class SandcastleAgentRunner implements AgentRunner {
 
   async #load(): Promise<void> {
     const saved = (await this.#store?.load()) as SavedRuns | undefined;
-    if (saved?.version !== 1) return;
-    for (const [key, totals] of saved.sessions) this.#sessions.set(key, totals);
-    for (const kept of saved.runs) {
-      this.#runs.set(kept.id, {
-        ...kept,
-        commits: [...kept.commits],
-        state: "WaitingOnOwner",
-        // Until the Foreman re-attaches it, nobody listens.
-        onEvent: async () => {},
-        reports: Promise.resolve(),
-      });
+    if (saved?.version === 1) {
+      for (const [key, totals] of saved.sessions) this.#sessions.set(key, totals);
+      for (const kept of saved.runs) {
+        this.#runs.set(kept.id, {
+          ...kept,
+          commits: [...kept.commits],
+          state: "WaitingOnOwner",
+          // Until the Foreman re-attaches it, nobody listens.
+          onEvent: async () => {},
+          reports: Promise.resolve(),
+        });
+      }
+    }
+    await this.#sweepLibraryPlugins();
+  }
+
+  /**
+   * Removes the Skills folders no Run this runner has uses: a Run that was
+   * working when the factory went down died with it, and left its folder.
+   * Only folders named as a Run's are touched. Runs with Skills start only
+   * after this, so a new Run's folder is never swept.
+   */
+  async #sweepLibraryPlugins(): Promise<void> {
+    const kept = new Set([...this.#runs.values()].flatMap((run) => (run.pluginDir === undefined ? [] : [run.pluginDir])));
+    let entries: string[];
+    try {
+      entries = await readdir(this.#skillsDir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const folder = join(this.#skillsDir, entry);
+      if (RUN_ID.test(entry) && !kept.has(folder)) {
+        await removeLibraryPlugin(folder).catch((error: unknown) => console.error(`The agent runner could not remove the left-over Skills in ${folder}`, error));
+      }
     }
   }
 
@@ -234,6 +262,8 @@ export class SandcastleAgentRunner implements AgentRunner {
     const evidenceDir =
       request.collectsEvidence === true && this.#evidenceFolder !== undefined ? await this.#evidenceFolder(id) : undefined;
     // Its Skills are copied once, as they were when it started: every turn sees these versions, whatever the library does meanwhile.
+    // Not before the left-over folders are swept, which would take this one too.
+    if (skills.length > 0) await this.#loaded;
     const pluginDir = skills.length > 0 ? await this.#libraryPlugin(id, skills) : undefined;
     const run: Run = {
       id,

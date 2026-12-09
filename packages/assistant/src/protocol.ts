@@ -50,11 +50,25 @@ export interface TaskSkills {
   readonly skills: readonly { readonly name: string; readonly version: string }[];
 }
 
-/** The plugin a Task's Skills come in: its Skills are `library:<name>` to Claude Code. */
-export const SKILLS_PLUGIN_NAME = "library";
+/** A Skill's version as the owner reads it: a mirror of the Foreman's `shortSkillVersion`, since this module imports nothing; a test holds the two the same. */
+export function shortSkillVersion(version: string): string {
+  return version.slice(0, 7);
+}
 
-/** A Skill's name as the library allows it, so it can name a folder. */
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/**
+ * The plugin a Task's Skills come in: its Skills are `library:<name>` to
+ * Claude Code. The same plugin name a Run's Skills come in, the Foreman's
+ * `LIBRARY_PLUGIN`; this module imports nothing, so it keeps a copy, which a
+ * test holds the same.
+ */
+export const LIBRARY_PLUGIN = "library";
+
+/**
+ * A Skill's name as the library allows it, so it can name a folder. A copy of
+ * the Foreman's `SKILL_NAME`, since this module imports nothing; a test holds
+ * the two the same.
+ */
+export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * From the factory's clock: time for the Assistant to check the owner's

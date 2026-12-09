@@ -1,7 +1,14 @@
 "use client";
 
 import type { BuiltInSkillView, LibrarySkill, SkillAudience, SkillFileChange, SkillLibraryView, SkillReview, SkillUpdate } from "@software-factory/foreman";
-import { crowdedSkillAudiences, EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, SKILLS_PER_AUDIENCE_WARNING } from "@software-factory/foreman/client";
+import {
+  crowdedSkillAudiences,
+  EVERYONE,
+  LESSON_AUDIENCE_LABELS,
+  LESSON_AUDIENCES,
+  shortSkillVersion,
+  SKILLS_PER_AUDIENCE_WARNING,
+} from "@software-factory/foreman/client";
 import { Ellipsis, ExternalLink, Lock, Plus, TriangleAlert, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState, type FormEvent } from "react";
@@ -123,7 +130,7 @@ function SkillRow({ skill }: { skill: LibrarySkill }) {
             <p className="m-0 text-xs leading-relaxed text-muted-foreground">{skill.description}</p>
             <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
               <span>
-                Version <code title={skill.version}>{skill.version.slice(0, 7)}</code>
+                Version <code title={skill.version}>{shortSkillVersion(skill.version)}</code>
               </span>
               <span aria-hidden>·</span>
               {skill.source.kind === "upload" ? (
@@ -514,7 +521,7 @@ function UpdateSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
     }
     showToast({
       kind: "success",
-      title: `${skill.name} updated to version ${update.review.version.slice(0, 7)}`,
+      title: `${skill.name} updated to version ${shortSkillVersion(update.review.version)}`,
       description: answer.note ?? "It keeps whether it's enabled and who it's for.",
     });
     onClose();
@@ -573,7 +580,7 @@ function UpdateComparison({ update }: { update: SkillUpdate }) {
     <section aria-label="Comparison" className="flex flex-col gap-3 text-sm">
       <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
         <span>
-          Version <code title={update.from}>{update.from.slice(0, 7)}</code> → <code title={review.version}>{review.version.slice(0, 7)}</code>
+          Version <code title={update.from}>{shortSkillVersion(update.from)}</code> → <code title={review.version}>{shortSkillVersion(review.version)}</code>
         </span>
         {review.source.kind === "github" && (
           <a href={review.source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-link hover:underline">

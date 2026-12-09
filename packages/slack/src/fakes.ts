@@ -1,5 +1,5 @@
 import { App, LogLevel, type Receiver, type ReceiverEvent } from "@slack/bolt";
-import type { Foreman, StateStore } from "@software-factory/foreman";
+import type { StateStore, SurfaceForeman } from "@software-factory/foreman";
 import { attachSlackSurface } from "./bolt.ts";
 import type { SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
 import type { SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
@@ -70,7 +70,7 @@ export interface FakeSlack {
  * delivery and the Web API replaced by an in-memory recorder.
  */
 export function createFakeSlack(options: {
-  foreman: Foreman;
+  foreman: SurfaceForeman;
   factoryChannel: string;
   messageStore?: StateStore;
   uiUrl?: string;

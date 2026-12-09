@@ -121,9 +121,18 @@ const FILE_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._+@-]*$/;
 
 /** A Skill Library file path the Brain accepts: inside `skills/`, relative, `/`-separated, no dot-files or `..`. Any extension. */
 export function isBrainFilePath(path: unknown): boolean {
-  if (typeof path !== "string") return false;
-  const segments = path.split("/");
-  return segments.length > 1 && segments[0] === BRAIN_PATHS.skills && segments.slice(1).every((segment) => FILE_SEGMENT.test(segment));
+  if (typeof path !== "string" || !path.startsWith(`${BRAIN_PATHS.skills}/`)) return false;
+  return isSkillFilePath(path.slice(BRAIN_PATHS.skills.length + 1));
+}
+
+/**
+ * A path inside a Skill's folder (or the library's) that the Brain keeps:
+ * relative, `/`-separated, no dot-files or `..`. The one rule for it, so
+ * whatever writes a saved Skill to disk (a Run's sandbox, the Assistant)
+ * accepts every file the library saved.
+ */
+export function isSkillFilePath(path: unknown): boolean {
+  return typeof path === "string" && path.split("/").every((segment) => FILE_SEGMENT.test(segment));
 }
 
 /** Throws unless the path is a Skill Library file path the Brain accepts. Every store calls it. */

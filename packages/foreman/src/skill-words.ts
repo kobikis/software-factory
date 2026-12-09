@@ -1,4 +1,5 @@
 import { LESSON_AUDIENCE_LABELS } from "./lesson-tags.ts";
+import { listed } from "./text.ts";
 import type { BuiltInSkillView, SkillAudience, SkillLibraryView, SkillVersion } from "./skill-library.ts";
 
 // How the Skill Library and a Run's or Task's Skills used read to the owner,
@@ -17,8 +18,7 @@ export function skillsUsedText(skills: readonly SkillVersion[]): string {
 /** Who a Skill is for, e.g. "Implementers, Reviewers and the Assistant", or "nobody". */
 export function skillAudienceText(audience: SkillAudience): string {
   const names = [...audience.factory.map((value) => LESSON_AUDIENCE_LABELS[value]), ...(audience.assistant ? ["the Assistant"] : [])];
-  if (names.length === 0) return "nobody";
-  return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return names.length === 0 ? "nobody" : listed(names);
 }
 
 /** One Skill of the library as a chat Surface lists it. */
@@ -52,9 +52,15 @@ export function skillListings(view: SkillLibraryView): { readonly library: reado
 
 function builtInWho(skill: BuiltInSkillView): string {
   if (skill.kind === "process") return "for every Order: the Foreman starts Runs with it";
-  const roles = skill.roles.length === 1 ? skill.roles[0]! : `${skill.roles.slice(0, -1).join(", ")} and ${skill.roles.at(-1)}`;
-  return `for ${roles} Implementers`;
+  return `for ${listed(skill.roles)} Implementers`;
 }
+
+/**
+ * The words that ask a chat Surface to change the library (`skills disable
+ * trip-planner` and the like), as a regex alternation: each Surface refuses
+ * them, saying where the library changes.
+ */
+export const SKILL_CHANGE_VERBS = "add|install|upload|update|upgrade|enable|disable|turn|aim|change|set|remove|delete|uninstall";
 
 /** What a chat Surface says when asked to change the library: it can't. */
 export const SKILL_LIBRARY_READ_ONLY = "The Skill Library changes only on the Skills page in the factory UI, where you can review a Skill's files first.";

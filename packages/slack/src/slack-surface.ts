@@ -3,9 +3,9 @@ import {
   isSettledApproval,
   rejectionComment,
   scheduleWords,
+  SKILL_CHANGE_VERBS,
   type ScheduleChange,
   type ConversationMessage,
-  type Foreman,
   type ForemanEvent,
   type InboxDecision,
   type InboxItem,
@@ -13,6 +13,7 @@ import {
   type OrderView,
   type RunningAgentMode,
   type StateStore,
+  type SurfaceForeman,
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
@@ -65,7 +66,7 @@ import {
 import type { SlackApi } from "./slack-api.ts";
 
 export interface SlackSurfaceOptions {
-  readonly foreman: Foreman;
+  readonly foreman: SurfaceForeman;
   readonly slack: SlackApi;
   /** Where Orders started on another Surface get their Slack thread. */
   readonly factoryChannel: string;
@@ -210,7 +211,7 @@ const SCHEDULE_CHANGE = /^\s*schedule\s+(pause|resume|delete)\s+#?(\d+)\s*$/i;
 /** `skills` lists the Skill Library. */
 const SKILLS = /^\s*skills\??\s*$/i;
 /** `skills disable trip-planner` and the like: Slack can't change the library, and says where to. */
-const SKILL_CHANGE = /^\s*skills?\s+(?:add|install|upload|update|upgrade|enable|disable|turn|aim|change|set|remove|delete|uninstall)\b/i;
+const SKILL_CHANGE = new RegExp(String.raw`^\s*skills?\s+(?:${SKILL_CHANGE_VERBS})\b`, "i");
 /** `claim 482913`: the one-time code the Slack card shows, to claim the factory. */
 const CLAIM = /^\s*claim\s+#?(\d{4,12})\s*$/i;
 

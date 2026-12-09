@@ -336,6 +336,36 @@ describe("adding a Skill by upload", () => {
     expect(await log()).toEqual(["Start the Brain"]);
   });
 
+  it("refuses an upload too big to be a Skill before reading it all, whether or not it says its size, and takes a 4 MB zip", async () => {
+    const { api, foreman } = await factory();
+    const review = vi.spyOn(foreman.skills, "review");
+    const huge = JSON.stringify({ upload: { zip: "A".repeat(9 * 1024 * 1024) } });
+    const streamed = (body: string) =>
+      new Request("http://factory.test/api/skills/review", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: new Blob([body]).stream(),
+        duplex: "half",
+      } as RequestInit);
+    const said = new Request("http://factory.test/api/skills/review", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": String(huge.length) },
+      body: huge,
+    });
+
+    const unsaid = await json(api.review(streamed(huge)));
+    const declared = await json(api.add(said));
+    const fourMegabytes = await json(api.review(streamed(JSON.stringify({ upload: { zip: base64(new Uint8Array(4 * 1024 * 1024)) } }))));
+
+    for (const refused of [unsaid, declared]) {
+      expect(refused.status).toBe(413);
+      expect(refused.body.error).toMatch(/too big/);
+    }
+    expect(fourMegabytes.status).toBe(400);
+    expect(fourMegabytes.body.error).toMatch(/isn't a zip/);
+    expect(review).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses an upload that isn't a zip, or a damaged one", async () => {
     const { api } = await factory();
     const damaged = zipArchive([{ name: "SKILL.md", content: TRIP_SKILL }]);

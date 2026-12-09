@@ -1,8 +1,8 @@
-import { runsCode, type AssistantTaskSkill } from "@software-factory/foreman";
+import { isSkillFilePath, isSkillName, LIBRARY_PLUGIN, runsCode, type DeliveredSkill } from "@software-factory/foreman";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { SKILLS_PLUGIN_NAME, type TaskSkills } from "../protocol.ts";
+import type { TaskSkills } from "../protocol.ts";
 
 /**
  * A Task's Skills on disk, for the Assistant (ADR-0004, Skill Library
@@ -19,10 +19,6 @@ export function defaultSkillsDir(dataDir: string): string {
   return `${dataDir}-skills`;
 }
 
-/** A Skill's name, as the library allows it. */
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-/** A segment of a path inside a Skill, as the Brain keeps it: no dot-files, no `..`. */
-const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** Folders being written are named this way, so a half-written one is never taken for a set of Skills. */
 const WRITING = ".writing-";
 
@@ -31,19 +27,19 @@ const WRITING = ".writing-";
  * a SKILL.md at its top, and no file that would run code. The Foreman checks
  * all this already; this is the last check before anything is written.
  */
-export function deliverableSkills(skills: readonly AssistantTaskSkill[]): AssistantTaskSkill[] {
+export function deliverableSkills(skills: readonly DeliveredSkill[]): DeliveredSkill[] {
   const names = new Set<string>();
   return skills.filter((skill) => {
-    if (!SKILL_NAME.test(skill.name) || names.has(skill.name) || typeof skill.version !== "string" || skill.version === "") return false;
+    if (!isSkillName(skill.name) || names.has(skill.name) || typeof skill.version !== "string" || skill.version === "") return false;
     if (!skill.files.some((file) => file.path === "SKILL.md")) return false;
-    if (skill.files.some((file) => !file.path.split("/").every((segment) => SEGMENT.test(segment)) || runsCode(file))) return false;
+    if (skill.files.some((file) => !isSkillFilePath(file.path) || runsCode(file))) return false;
     names.add(skill.name);
     return true;
   });
 }
 
 /** The folder name for a set of Skills: a hash of every name, version, path and byte, so the same set reuses its folder. */
-function snapshotName(skills: readonly AssistantTaskSkill[]): string {
+function snapshotName(skills: readonly DeliveredSkill[]): string {
   const hash = createHash("sha256");
   for (const skill of [...skills].sort((a, b) => a.name.localeCompare(b.name))) {
     hash.update(`skill\0${skill.name}\0${skill.version}\0`);
@@ -61,7 +57,7 @@ function snapshotName(skills: readonly AssistantTaskSkill[]): string {
  * exactly them. Returns what the Task is told, and the folder's name, or
  * undefined when none may be given.
  */
-export async function writeSkillsPlugin(skillsDir: string, skills: readonly AssistantTaskSkill[]): Promise<{ readonly folder: string; readonly given: TaskSkills } | undefined> {
+export async function writeSkillsPlugin(skillsDir: string, skills: readonly DeliveredSkill[]): Promise<{ readonly folder: string; readonly given: TaskSkills } | undefined> {
   const deliverable = deliverableSkills(skills);
   if (deliverable.length === 0) return undefined;
   const folder = snapshotName(deliverable);
@@ -71,7 +67,7 @@ export async function writeSkillsPlugin(skillsDir: string, skills: readonly Assi
   await mkdir(skillsDir, { recursive: true, mode: 0o700 });
   const writing = join(skillsDir, `${WRITING}${randomUUID()}`);
   try {
-    const manifest = { name: SKILLS_PLUGIN_NAME, description: "The owner's Skill Library: Skills turned on for the Assistant." };
+    const manifest = { name: LIBRARY_PLUGIN, description: "The owner's Skill Library: Skills turned on for the Assistant." };
     await put(join(writing, ".claude-plugin", "plugin.json"), new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`));
     for (const skill of deliverable) {
       for (const file of skill.files) await put(join(writing, "skills", skill.name, ...file.path.split("/")), file.bytes);

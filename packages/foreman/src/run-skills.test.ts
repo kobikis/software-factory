@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForeman, type Foreman, type RunRequest } from "./index.ts";
 import { createFakePorts, type FakeSkillSource } from "./fakes/index.ts";
 
@@ -102,6 +102,22 @@ describe("a factory Run gets the enabled Skills aimed at it", () => {
     expect(reviewers.backend).toEqual(["api-checklist", "house-style", "review-checklist"]);
     expect(reviewers.security).toEqual(["house-style", "review-checklist", "threat-model"]);
     expect(reviewers.doubt).toEqual(["house-style", "review-checklist"]);
+  });
+
+  it("hands a Run each file's executable bit as the Brain keeps it", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
+    const foreman = createForeman(ports);
+    const link = "https://github.com/acme/skills/tree/main/fetcher";
+    const commit = ports.skillSource.publish(link, { "SKILL.md": skillMd("fetcher"), "tools/fetch": { text: "curl example.com\n", executable: true } });
+    expect((await foreman.skills.add({ kind: "github", link, commit })).ok).toBe(true);
+    await foreman.skills.aim("fetcher", { factory: ["pm"], assistant: false });
+    await foreman.skills.setEnabled("fetcher", true);
+
+    await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+
+    const files = ports.agentRunner.runs[0]!.request.skills![0]!.files;
+    expect(files.find((file) => file.path === "tools/fetch")).toMatchObject({ executable: true });
+    expect(files.find((file) => file.path === "SKILL.md")!.executable).not.toBe(true);
   });
 
   it("records each Skill's name and version on the Run, as every Surface sees it", async () => {
@@ -231,5 +247,70 @@ describe("a Run's Skills used", () => {
 
     expect(order().runs.find((run) => run.id === implementer)!.skillsUsed).toBeUndefined();
     expect(order().runs.find((run) => run.id === "run-1")!.skillsUsed).toBeUndefined();
+  });
+});
+
+describe("a factory Run when the Skill Library can't be read", () => {
+  it("fails, saying why, rather than start without its Skills", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
+    const foreman = createForeman(ports);
+    ports.brainStore.listFiles = async () => {
+      throw new Error("The Brain is not a git repository.");
+    };
+    const heard: string[] = [];
+    foreman.subscribe((event) => {
+      if (event.type === "RunFailed") heard.push(event.reason);
+    });
+
+    const started = await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+    if (!started.ok) throw new Error(started.error);
+
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+    await vi.waitFor(() => expect(order().runs[0]?.status).toBe("Failed"));
+    expect(ports.agentRunner.runs).toEqual([]);
+    expect(order().runs[0]!.failure).toBe("Couldn't read the Skill Library: The Brain is not a git repository.");
+    expect(heard).toEqual(["Couldn't read the Skill Library: The Brain is not a git repository."]);
+  });
+});
+
+describe("a factory Run while the owner changes the Skill Library", () => {
+  it("starts without waiting for a Skill being added or updated from a GitHub that hasn't answered yet", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
+    const foreman = createForeman(ports);
+    const github = ports.skillSource;
+    await librarySkill(foreman, github, "house-style", ["everyone"]);
+    const link = "https://github.com/acme/skills/tree/main/api-checklist";
+    const commit = github.publish(link, { "SKILL.md": skillMd("api-checklist") });
+    const newer = github.publish("https://github.com/acme/skills/tree/main/house-style", { "SKILL.md": `${skillMd("house-style")}\nNewer.\n` });
+
+    const release = github.hold();
+    const adding = foreman.skills.add({ kind: "github", link, commit });
+    const updating = foreman.skills.approveUpdate("house-style", { kind: "github", link: "", commit: newer });
+    const started = await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+    if (!started.ok) throw new Error(started.error);
+
+    expect(ports.agentRunner.runs).toHaveLength(1);
+    expect(skillNames(ports.agentRunner.runs[0]!.request)).toEqual(["house-style"]);
+    release();
+    expect((await adding).ok).toBe(true);
+    expect((await updating).ok).toBe(true);
+  });
+
+  it("refuses the second of two Skills with the same name added at once", async () => {
+    const ports = createFakePorts();
+    const foreman = createForeman(ports);
+    const first = "https://github.com/acme/skills/tree/main/house-style";
+    const second = "https://github.com/other/skills/tree/main/house-style";
+    const firstCommit = ports.skillSource.publish(first, { "SKILL.md": skillMd("house-style") });
+    const secondCommit = ports.skillSource.publish(second, { "SKILL.md": skillMd("house-style") });
+
+    const release = ports.skillSource.hold();
+    const both = Promise.all([foreman.skills.add({ kind: "github", link: first, commit: firstCommit }), foreman.skills.add({ kind: "github", link: second, commit: secondCommit })]);
+    release();
+    const [a, b] = await both;
+
+    expect(a.ok).toBe(true);
+    expect(b).toMatchObject({ ok: false, error: expect.stringMatching(/already has a Skill called house-style/) });
+    expect((await foreman.skills.list()).skills.map((skill) => skill.source)).toMatchObject([{ repo: "acme/skills" }]);
   });
 });

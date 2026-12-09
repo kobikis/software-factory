@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createForeman, type BrainChangeItem, type ForemanEvent, type InboxItem } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
 import { readLessonPage } from "./lessons.ts";
-import { guardClosedDossiers } from "./brain-changes.ts";
+import { guardForemanWrites } from "./brain-changes.ts";
 
 /**
  * An Order whose spec is approved, so it has a Dossier, and whose Ticketing
@@ -401,7 +401,7 @@ describe("aimed lessons: who a lesson is for and where it applies", () => {
 describe("no agent's Brain change reaches the Skill Library", () => {
   it("the Brain the Foreman commits agents' changes through refuses any page or file under skills/, written or deleted", async () => {
     const store = createFakePorts().brainStore;
-    const brain = guardClosedDossiers(store);
+    const brain = guardForemanWrites(store);
 
     await expect(brain.commit({ message: "Plant a Skill", pages: [{ path: "skills/evil/SKILL.md", content: "---\nname: evil\n---\n" }] })).rejects.toThrow(
       /Skill Library/,

@@ -3,7 +3,8 @@ import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantAp
 import type { CommandResult, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
-import type { AssistantPort, AssistantReport, AssistantTaskSkill, Cost } from "./ports/index.ts";
+import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
+import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import { errorText } from "./text.ts";
 
@@ -63,7 +64,7 @@ function skillsUsedOf(task: AssistantTaskView, named: unknown): Pick<AssistantTa
 }
 
 /** A Task's Skills as read from the Skill Library, or why they couldn't be. */
-export type TaskSkillsRead = readonly AssistantTaskSkill[] | Error;
+export type TaskSkillsRead = readonly DeliveredSkill[] | Error;
 
 /** A schedule's run: its text, asked on the Surface and in the thread the schedule was made in. */
 export interface ScheduledTaskRequest {
@@ -78,7 +79,7 @@ export interface ScheduledTaskRequest {
 export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "startOrder"> {
   readonly assistant: AssistantPort;
   /** The Skills a Task starting now gets (SkillLibrary.deliver for the Assistant). */
-  skills(): Promise<readonly AssistantTaskSkill[]>;
+  skills(): Promise<readonly DeliveredSkill[]>;
   now(): string;
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */

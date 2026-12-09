@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -94,6 +94,48 @@ describe("a Run's library Skills in its sandbox", () => {
     expect(readdirSync(join(plugin, "skills")).sort()).toEqual(["review-checklist", "trip-planner"]);
   });
 
+  it("include every file name the library keeps, such as a Python package's __init__.py", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const pkg: DeliveredSkill = {
+      name: "py-helper",
+      version: "3333333ccccccccccccccccccccccccccccccccc",
+      files: [
+        { path: "SKILL.md", bytes: text("---\nname: py-helper\ndescription: Helps.\n---\n") },
+        { path: "helper/__init__.py", bytes: text("") },
+        { path: "notes/c++@v2.md", bytes: text("# Notes\n") },
+      ],
+    };
+    const { onEvent, events } = recorder();
+
+    await runner.startRun({ ...REQUEST, skills: [pkg] }, onEvent);
+
+    const plugin = (await sandbox.next()).invocation.pluginDir!;
+    expect(readdirSync(join(plugin, "skills", "py-helper", "helper"))).toEqual(["__init__.py"]);
+    expect(readFileSync(join(plugin, "skills", "py-helper", "notes", "c++@v2.md"), "utf8")).toBe("# Notes\n");
+    expect(events.some((event) => event.type === "RunFailed")).toBe(false);
+  });
+
+  it("keep a file's executable bit, which the library's Brain keeps, shebang or not", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const tool: DeliveredSkill = {
+      name: "fetcher",
+      version: "4444444ddddddddddddddddddddddddddddddddd",
+      files: [
+        { path: "SKILL.md", bytes: text("---\nname: fetcher\ndescription: Fetches.\n---\n") },
+        { path: "tools/fetch", bytes: text("curl example.com\n"), executable: true },
+        { path: "tools/notes", bytes: text("curl example.com\n") },
+      ],
+    };
+
+    await runner.startRun({ ...REQUEST, skills: [tool] }, recorder().onEvent);
+
+    const plugin = (await sandbox.next()).invocation.pluginDir!;
+    expect(statSync(join(plugin, "skills", "fetcher", "tools", "fetch")).mode & 0o777).toBe(0o555);
+    expect(statSync(join(plugin, "skills", "fetcher", "tools", "notes")).mode & 0o777).toBe(0o444);
+  });
+
   it("are none for a Run without Skills: no plugin folder at all", async () => {
     const root = skillsRoot();
     const sandbox = new ScriptedSandbox();
@@ -177,6 +219,31 @@ describe("a Run's library Skills in its sandbox", () => {
     const turn = await sandboxAfter.next();
     expect(turn.invocation.pluginDir).toBe(first.invocation.pluginDir);
     expect(readFileSync(join(turn.invocation.pluginDir!, "skills", "trip-planner", "SKILL.md"), "utf8")).toContain("# Trip planner");
+  });
+});
+
+describe("Run Skill folders left behind", () => {
+  it("are swept when the runner starts: only a waiting Run's folder is kept", async () => {
+    const store = new InMemoryStateStore();
+    const root = skillsRoot();
+    const sandbox = new ScriptedSandbox();
+    const before = recorder();
+    const { runId } = await new SandcastleAgentRunner({ sandbox, store, skillsDir: root }).startRun(REQUEST, before.onEvent);
+    (await sandbox.next()).stream(line.init("s8"), line.result({ text: "Follow the OS setting?", sessionId: "s8" })).exit();
+    await before.reported("RunAsked");
+    await vi.waitFor(() => expect(store.text).toContain("s8"));
+    // A Run that was working when the factory went down left its folder behind, read-only files and all.
+    const lost = join(root, "0d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6");
+    mkdirSync(join(lost, "skills", "trip-planner"), { recursive: true });
+    writeFileSync(join(lost, "skills", "trip-planner", "SKILL.md"), "# Trip planner\n");
+    chmodSync(join(lost, "skills", "trip-planner", "SKILL.md"), 0o444);
+    // Whatever else is in the folder isn't a Run's, so it stays.
+    writeFileSync(join(root, "README"), "Not a Run's.\n");
+
+    const restarted = new SandcastleAgentRunner({ sandbox: new ScriptedSandbox(), store, skillsDir: root });
+    expect(await restarted.reattach(runId, recorder().onEvent)).toBe("waiting");
+
+    expect(readdirSync(root).sort()).toEqual(["README", runId].sort());
   });
 });
 

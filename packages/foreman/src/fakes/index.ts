@@ -75,7 +75,7 @@ import type {
   SkillFile,
   SkillSource,
 } from "../ports/index.ts";
-import { findSkillFolder } from "../skill-library.ts";
+import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { DiffCheckResult } from "../diff-check.ts";
 import { checkDiff } from "../diff-check-patterns.ts";
@@ -494,6 +494,8 @@ export class InMemoryBrainStore implements BrainStore {
   readonly #pages = new Map<string, string>(BRAIN_SKELETON.map((page) => [page.path, page.content]));
   /** The Skill Library's files; its markdown files are pages too, as in a git Brain. */
   readonly #files = new Map<string, Uint8Array>();
+  /** The paths of the files whose executable bit is set. */
+  readonly #executable = new Set<string>();
   readonly commits: BrainChange[] = [];
   async read(path: string): Promise<string | undefined> {
     assertBrainPagePath(path);
@@ -514,24 +516,44 @@ export class InMemoryBrainStore implements BrainStore {
     const folder = brainFileFolder(dir);
     return [...this.#files.keys()].filter((path) => isInBrainFolder(path, folder)).sort();
   }
+  async executableFiles(dir: string): Promise<readonly string[]> {
+    return (await this.listFiles(dir)).filter((path) => this.#executable.has(path));
+  }
   async commit(change: BrainChange): Promise<void> {
     assertBrainChange(change);
     for (const page of change.pages) this.#pages.set(page.path, page.content);
-    for (const path of change.remove ?? []) this.#files.delete(path);
-    for (const file of change.files ?? []) this.#files.set(file.path, new Uint8Array(file.bytes));
+    for (const path of change.remove ?? []) {
+      this.#files.delete(path);
+      this.#executable.delete(path);
+    }
+    for (const file of change.files ?? []) {
+      this.#files.set(file.path, new Uint8Array(file.bytes));
+      if (file.executable === true) this.#executable.add(file.path);
+      else this.#executable.delete(file.path);
+    }
     this.commits.push(change);
   }
   /** Its pages and files as plain JSON, so a fake world can outlive a restart of the UI server. */
   snapshot(): unknown {
-    return { pages: [...this.#pages], files: [...this.#files].map(([path, bytes]) => [path, Buffer.from(bytes).toString("base64")]) };
+    return {
+      pages: [...this.#pages],
+      files: [...this.#files].map(([path, bytes]) => [path, Buffer.from(bytes).toString("base64")]),
+      executable: [...this.#executable],
+    };
   }
   restore(saved: unknown): void {
     this.#pages.clear();
     this.#files.clear();
+    this.#executable.clear();
     // Before the Skill Library, a snapshot was the pages alone.
-    const { pages, files = [] } = (Array.isArray(saved) ? { pages: saved } : saved) as { pages: [string, string][]; files?: [string, string][] };
+    const { pages, files = [], executable = [] } = (Array.isArray(saved) ? { pages: saved } : saved) as {
+      pages: [string, string][];
+      files?: [string, string][];
+      executable?: string[];
+    };
     for (const [path, content] of pages) this.#pages.set(path, content);
     for (const [path, base64] of files) this.#files.set(path, new Uint8Array(Buffer.from(base64, "base64")));
+    for (const path of executable) this.#executable.add(path);
   }
 }
 
@@ -1779,6 +1801,18 @@ export class FakeSkillSource implements SkillSource {
   #commits = 0;
   /** Every fetch, in order: the link and the commit asked for. */
   readonly fetches: { readonly link: string; readonly commit?: string }[] = [];
+  /** While set, every fetch waits for it: a GitHub that hasn't answered yet. */
+  #held: Promise<void> | undefined;
+
+  /** Holds every fetch until the returned function is called. */
+  hold(): () => void {
+    let release!: () => void;
+    this.#held = new Promise((resolve) => (release = resolve));
+    return () => {
+      this.#held = undefined;
+      release();
+    };
+  }
 
   /** Puts files at the link as a new commit (made up if not given). Returns the commit. */
   publish(link: string, files: Readonly<Record<string, FakeSkillFile>>, commit?: string): string {
@@ -1799,13 +1833,13 @@ export class FakeSkillSource implements SkillSource {
 
   async fetch(link: string, commit?: string): Promise<SkillFetch> {
     this.fetches.push({ link, ...(commit !== undefined && { commit }) });
+    await this.#held;
     const found = this.#find(trimLink(link), commit);
     if (found === undefined) return { ok: false, error: `GitHub has nothing at ${link}${commit === undefined ? "" : ` at commit ${commit}`}.` };
     const { at, version } = found;
     const folder = findSkillFolder(version.files.map((file) => file.path), link);
     if (!folder.ok) return folder;
-    const prefix = folder.folder === "" ? "" : `${folder.folder}/`;
-    const files = version.files.filter((file) => file.path.startsWith(prefix)).map((file) => ({ ...file, path: file.path.slice(prefix.length) }));
+    const files = splitAtFolder(version.files, folder.folder).inside;
     const { repo, path } = fakeGitHubLink(at);
     const skillPath = [path, folder.folder].filter(Boolean).join("/");
     const url = `https://github.com/${repo}/tree/${version.commit}${skillPath ? `/${skillPath}` : ""}`;

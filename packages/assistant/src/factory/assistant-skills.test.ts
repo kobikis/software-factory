@@ -1,8 +1,9 @@
-import type { AssistantReport, AssistantTaskSkill } from "@software-factory/foreman";
+import { LIBRARY_PLUGIN, shortSkillVersion, SKILL_NAME, type AssistantReport, type DeliveredSkill } from "@software-factory/foreman";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LIBRARY_PLUGIN as PROTOCOL_LIBRARY_PLUGIN, SKILL_NAME as PROTOCOL_SKILL_NAME, shortSkillVersion as protocolShortSkillVersion } from "../protocol.ts";
 import { FakeAssistantContainers } from "./fake-containers.ts";
 import { ProcessAssistant } from "./process-assistant.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
@@ -27,14 +28,14 @@ function assistant(mode: Mode, containers?: FakeAssistantContainers) {
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
-function skill(name: string, version: string, files: Record<string, string>): AssistantTaskSkill {
+function skill(name: string, version: string, files: Record<string, string>): DeliveredSkill {
   return { name, version, files: Object.entries(files).map(([path, text]) => ({ path, bytes: bytes(text) })) };
 }
 
 const TRIP_MD = "---\nname: trip-planner\ndescription: Plans a trip day by day.\n---\n\n# Trip planner\nDay one: the old town.\n";
 const TRIP = skill("trip-planner", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", { "SKILL.md": TRIP_MD, "reference/cities.md": "# Cities\nLisbon.\n" });
 
-async function answer(instance: ProcessAssistant, taskId: string, text: string, skills?: readonly AssistantTaskSkill[]): Promise<string> {
+async function answer(instance: ProcessAssistant, taskId: string, text: string, skills?: readonly DeliveredSkill[]): Promise<string> {
   const reports: AssistantReport[] = [];
   await instance.startTask({ taskId, text, ...(skills && { skills }) }, async (report) => void reports.push(report));
   await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ taskId, type: expect.stringMatching(/Answered|Failed/) }), { timeout: 10_000 });
@@ -81,6 +82,17 @@ describe.each(MODES)("a Task's Skills, with the Assistant run as a %s", (mode) =
       "skills/trip-planner/reference/cities.md": 0o444,
     });
     expect(JSON.parse(readFileSync(join(skillsDir, snapshot!, ".claude-plugin", "plugin.json"), "utf8"))).toMatchObject({ name: "library" });
+  });
+
+  it("include every file name the library keeps, such as one starting with an underscore", async () => {
+    const { instance, skillsDir } = assistant(mode);
+    const notes = skill("trip-planner", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", { "SKILL.md": TRIP_MD, "reference/_index.md": "# Index\n", "reference/c++@v2.md": "# Notes\n" });
+
+    const result = await answer(instance, "t1", "Use the trip-planner skill", [notes]);
+
+    expect(result).toContain("Loaded the trip-planner Skill");
+    const [snapshot] = readdirSync(skillsDir);
+    expect(readdirSync(join(skillsDir, snapshot!, "skills", "trip-planner", "reference")).sort()).toEqual(["_index.md", "c++@v2.md"]);
   });
 
   it("never include a Skill with a file that would run code, whatever the factory was handed", async () => {
@@ -163,6 +175,23 @@ describe("where the Assistant's Skills are written", () => {
       started.push(instance);
 
       await expect(instance.startTask({ taskId: "t1", text: "hi", skills: [TRIP] }, async () => {})).rejects.toThrow(/Skills folder .* overlaps/);
+    }
+  });
+});
+
+describe("a Skill in the Assistant's protocol", () => {
+  it("follows the library's name rule: the protocol imports nothing, so it keeps a copy", () => {
+    expect(PROTOCOL_SKILL_NAME.source).toBe(SKILL_NAME.source);
+    expect(PROTOCOL_SKILL_NAME.flags).toBe(SKILL_NAME.flags);
+  });
+
+  it("comes in the plugin a Run's Skills come in", () => {
+    expect(PROTOCOL_LIBRARY_PLUGIN).toBe(LIBRARY_PLUGIN);
+  });
+
+  it("shows a version as the factory does", () => {
+    for (const version of ["1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "abc", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]) {
+      expect(protocolShortSkillVersion(version)).toBe(shortSkillVersion(version));
     }
   });
 });

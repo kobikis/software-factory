@@ -1,4 +1,4 @@
-import { findSkillFolder, isSkippedSkillPath, skillSizeProblem, type SkillFetch, type SkillFile, type SkillSource } from "@software-factory/foreman";
+import { findSkillFolder, isSkippedSkillPath, skillSizeProblem, splitAtFolder, type SkillFetch, type SkillFile, type SkillSource } from "@software-factory/foreman";
 import { runGh, type GhExec, type GhResult } from "./gh.ts";
 
 export interface GitHubSkillSourceOptions {
@@ -57,18 +57,14 @@ export class GitHubSkillSource implements SkillSource {
     const { tree: entries, truncated } = tree.body as { tree: TreeEntry[]; truncated?: boolean };
     if (truncated) return { ok: false, error: `${repo} is too big for GitHub to list at once, so the factory can't be sure it saw every file.` };
 
-    const base = resolved.path === "" ? "" : `${resolved.path}/`;
-    const under = entries
-      .filter((entry) => entry.type !== "tree" && entry.path.startsWith(base))
-      .map((entry) => ({ ...entry, path: entry.path.slice(base.length) }));
+    const under = splitAtFolder(
+      entries.filter((entry) => entry.type !== "tree"),
+      resolved.path,
+    ).inside;
     const where = `https://github.com/${repo}${resolved.path === "" ? "" : `/tree/${resolved.ref}/${resolved.path}`}`;
     const folder = findSkillFolder(under.map((entry) => entry.path), where);
     if (!folder.ok) return folder;
-    const prefix = folder.folder === "" ? "" : `${folder.folder}/`;
-    const files = under
-      .filter((entry) => entry.path.startsWith(prefix))
-      .map((entry) => ({ ...entry, path: entry.path.slice(prefix.length) }))
-      .filter((entry) => !isSkippedSkillPath(entry.path));
+    const files = splitAtFolder(under, folder.folder).inside.filter((entry) => !isSkippedSkillPath(entry.path));
     const linked = files.find((entry) => entry.mode === "120000" || entry.type === "commit");
     if (linked !== undefined) return { ok: false, error: `${linked.path} is a link; a Skill can't hold links or submodules.` };
     const size = skillSizeProblem(files.map((entry) => ({ size: entry.size ?? 0 })));
