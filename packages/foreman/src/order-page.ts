@@ -198,6 +198,8 @@ export interface RunLogEntry {
   readonly kind: string;
   readonly text: string;
   readonly tone: "text" | "tool" | "done" | "failed" | "warning" | "muted";
+  /** Set when `text` is the agent's own words, to show as Markdown; tool calls, checks and the factory's notes stay as they are. */
+  readonly markdown?: true;
 }
 
 const INTERVENTION_TEXT = { steer: "Steered", stop: "Stopped", ask: "Asked the owner" } as const;
@@ -215,7 +217,7 @@ export function runLog(run: RunView): RunLogEntry[] {
     ...(run.activity ?? []).map((entry): RunLogEntry => {
       switch (entry.kind) {
         case "text":
-          return { at: entry.at, kind: "Says", text: entry.text, tone: "text" };
+          return { at: entry.at, kind: "Says", text: entry.text, tone: "text", markdown: true };
         case "toolCall":
           return { at: entry.at, kind: entry.name, text: entry.args, tone: "tool" };
         case "finishCheck":

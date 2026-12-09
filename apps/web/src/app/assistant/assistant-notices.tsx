@@ -5,6 +5,7 @@ import { Newspaper, TriangleAlert } from "lucide-react";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "@/components/eyebrow";
+import { Markdown, webLink } from "@/components/markdown";
 
 const KIND_LABELS: Record<AssistantNotice["kind"], string> = { Digest: "Digest", Urgent: "Urgent" };
 
@@ -39,7 +40,7 @@ export function AssistantNotices() {
                   <strong className={cn("font-semibold", urgent ? "text-failed" : "text-foreground")}>{KIND_LABELS[notice.kind]}</strong>
                   <time dateTime={notice.at}> · {new Date(notice.at).toLocaleString()}</time>
                 </span>
-                <p className="m-0 text-sm leading-relaxed whitespace-pre-wrap">{notice.text}</p>
+                <Markdown source={notice.text} renderLink={webLink} compact className="text-sm leading-relaxed" />
               </li>
             );
           })}

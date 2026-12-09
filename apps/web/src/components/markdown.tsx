@@ -10,23 +10,122 @@ import { cn } from "@/lib/utils";
  */
 export type LinkRenderer = (href: string, content: ReactNode) => ReactNode | undefined;
 
+/** The only schemes a link in agent or Assistant text may have. */
+const WEB_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:", "mailto:"]);
+
+/**
+ * Links for text an agent or the Assistant wrote, which may carry what it read
+ * in mail or on a web page (ADR-0004): only an absolute http, https or mailto
+ * address becomes a link, opening in a new tab that can't reach back to this
+ * one. Anything else (javascript:, data:, a relative path) stays plain words.
+ */
+export const webLink: LinkRenderer = (href, content) => {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return undefined;
+  }
+  if (!WEB_SCHEMES.has(url.protocol)) return undefined;
+  return (
+    <a href={url.href} target="_blank" rel="noopener noreferrer" className="text-link underline underline-offset-2">
+      {content}
+    </a>
+  );
+};
+
 /**
  * Markdown (GitHub flavour, a line break inside a paragraph kept as a break),
- * rendered with the design system's type: for reading Brain pages. Raw HTML
- * stays text, and images are shown as their alt text.
+ * rendered with the design system's type: Brain pages, specs, and what agents
+ * and the Assistant write. Raw HTML stays text, and images are shown as their
+ * alt text, so nothing remote ever loads. `compact` is for chat bubbles, log
+ * lines and Inbox rows: the size of the text around it, headings no bigger
+ * than the text, and tight spacing.
  */
-export function Markdown({ source, renderLink, className }: { source: string; renderLink: LinkRenderer; className?: string }) {
+export function Markdown({
+  source,
+  renderLink,
+  compact = false,
+  className,
+  testId,
+}: {
+  source: string;
+  renderLink: LinkRenderer;
+  compact?: boolean;
+  className?: string;
+  testId?: string;
+}) {
   return (
-    <div className={cn("flex flex-col gap-3 text-base leading-[1.65] text-foreground", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={components(renderLink)} urlTransform={(url) => url}>
+    <div data-testid={testId} className={cn(compact ? "min-w-0 break-words [&>*+*]:mt-1.5" : "flex flex-col gap-3 text-base leading-[1.65] text-foreground", className)}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={compact ? compactComponents(renderLink) : components(renderLink)} urlTransform={(url) => url}>
         {source}
       </ReactMarkdown>
     </div>
   );
 }
 
+/** What both variants draw the same way: links, images, text styles and task boxes. */
+function shared(renderLink: LinkRenderer): Components {
+  return {
+    code: ({ children }) => <code className="rounded-sm bg-muted px-1 py-px font-mono text-[0.85em]">{children}</code>,
+    strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+    a: ({ href, children }) => <>{(href !== undefined && renderLink(href, children)) ?? children}</>,
+    img: ({ alt }) => <>{alt ?? ""}</>,
+    // A task list's box (`- [ ]`, `- [x]`): read-only, and named, since it has no label of its own.
+    input: ({ type, checked }) =>
+      type === "checkbox" ? <input type="checkbox" disabled aria-label={checked ? "Done" : "Not done"} checked={checked === true} className="mr-1.5 align-middle" /> : null,
+  };
+}
+
+/** The compact variant: block flow (so a line clamp around it works), every heading the text's size, small margins. */
+function compactComponents(renderLink: LinkRenderer): Components {
+  const heading = "m-0 text-[1em] leading-snug font-semibold";
+  return {
+    ...shared(renderLink),
+    h1: ({ children }) => <h1 className={heading}>{children}</h1>,
+    h2: ({ children }) => <h2 className={heading}>{children}</h2>,
+    h3: ({ children }) => <h3 className={heading}>{children}</h3>,
+    h4: ({ children }) => <h4 className={heading}>{children}</h4>,
+    h5: ({ children }) => <h5 className={cn(heading, "text-muted-foreground")}>{children}</h5>,
+    h6: ({ children }) => <h6 className={cn(heading, "text-muted-foreground")}>{children}</h6>,
+    p: ({ children }) => <p className="m-0">{children}</p>,
+    ul: ({ children }) => <ul className="m-0 list-disc pl-5 marker:text-muted-foreground [&>li+li]:mt-0.5">{children}</ul>,
+    ol: ({ children, start }) => (
+      <ol start={start === 1 ? undefined : start} className="m-0 list-decimal pl-5 marker:text-muted-foreground [&>li+li]:mt-0.5">
+        {children}
+      </ol>
+    ),
+    li: ({ children }) => <li className="pl-0.5 [&>*+*]:mt-1">{children}</li>,
+    blockquote: ({ children }) => <blockquote className="m-0 border-l-2 border-border pl-2.5 text-muted-foreground [&>*+*]:mt-1">{children}</blockquote>,
+    hr: () => <hr className="my-1 border-border-subtle" />,
+    pre: ({ children }) => (
+      <pre className="m-0 overflow-x-auto rounded-md border border-border-subtle bg-sidebar px-2.5 py-1.5 font-mono text-[0.85em] leading-normal [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[inherit]">
+        {children}
+      </pre>
+    ),
+    table: ({ children }) => (
+      <div className="overflow-x-auto rounded-md border border-border-subtle">
+        <table className="w-full border-collapse text-[0.9em]">{children}</table>
+      </div>
+    ),
+    thead: ({ children }) => <thead className="bg-card text-left text-muted-foreground">{children}</thead>,
+    tr: ({ children }) => <tr className="border-b border-border-subtle last:border-0">{children}</tr>,
+    th: ({ children, style }) => (
+      <th scope="col" className="border-b border-border-subtle px-2 py-1 font-medium" style={style}>
+        {children}
+      </th>
+    ),
+    td: ({ children, style }) => (
+      <td className="px-2 py-1" style={style}>
+        {children}
+      </td>
+    ),
+  };
+}
+
 function components(renderLink: LinkRenderer): Components {
   return {
+    ...shared(renderLink),
     h1: ({ children }) => <h1 className="m-0 mt-4 text-xl leading-snug font-semibold">{children}</h1>,
     h2: ({ children }) => <h2 className="m-0 mt-5 border-b border-border-subtle pb-1.5 text-lg leading-snug font-semibold first:mt-0">{children}</h2>,
     h3: ({ children }) => <h3 className="m-0 mt-3 text-base leading-snug font-semibold">{children}</h3>,
@@ -48,8 +147,6 @@ function components(renderLink: LinkRenderer): Components {
         {children}
       </pre>
     ),
-    code: ({ children }) => <code className="rounded-sm bg-muted px-1 py-px font-mono text-[0.85em]">{children}</code>,
-    strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     table: ({ children }) => (
       <div className="overflow-x-auto rounded-lg border border-border-subtle">
         <table className="w-full border-collapse text-sm">{children}</table>
@@ -67,10 +164,5 @@ function components(renderLink: LinkRenderer): Components {
         {children}
       </td>
     ),
-    a: ({ href, children }) => <>{(href !== undefined && renderLink(href, children)) ?? children}</>,
-    img: ({ alt }) => <>{alt ?? ""}</>,
-    // A task list's box (`- [ ]`, `- [x]`): read-only, and named, since it has no label of its own.
-    input: ({ type, checked }) =>
-      type === "checkbox" ? <input type="checkbox" disabled aria-label={checked ? "Done" : "Not done"} checked={checked === true} className="mr-1.5 align-middle" /> : null,
   };
 }

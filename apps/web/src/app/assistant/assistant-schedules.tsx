@@ -6,6 +6,7 @@ import { CalendarClock, CircleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Eyebrow } from "@/components/eyebrow";
+import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -90,9 +91,7 @@ function ScheduleRow({ schedule, lastResult, approvalId }: { schedule: ScheduleV
       </span>
       <p className="m-0 leading-relaxed whitespace-pre-wrap">{schedule.text}</p>
       <p className="m-0 text-xs text-muted-foreground">{scheduleWhen(schedule)}</p>
-      <p className="m-0 text-xs text-muted-foreground">
-        {scheduleNextRun(schedule)} · {lastResult}
-      </p>
+      <Markdown source={`${scheduleNextRun(schedule)} · ${lastResult}`} renderLink={webLink} compact className="text-xs text-muted-foreground" />
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {schedule.status === "Waiting" && (
           <Link href={approvalId ? inboxItemHref(approvalId) : "/inbox"} className="text-xs text-link underline underline-offset-2">

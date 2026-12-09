@@ -225,3 +225,58 @@ describe("the Inbox's detail pane", () => {
     expect(render(item)).toContain("Added: - Spaces");
   });
 });
+
+describe("agent prose in the Inbox's detail pane", () => {
+  const html = (item: InboxItem) => renderToStaticMarkup(createElement(ItemDetail, { item, orders: [order], onResolved: () => {} }));
+  /** A hostile line an agent may have copied from what it read: a tracking pixel, a javascript: link, raw HTML. */
+  const HOSTILE = "![pixel](https://evil.example/p.png) [run me](javascript:alert(1)) <img src=x onerror=alert(1)>";
+  const expectSafe = (page: string) => {
+    expect(page).not.toContain("<img");
+    expect(page).not.toContain("javascript:");
+    expect(page).not.toContain("evil.example");
+    expect(page).toContain("&lt;img src=x");
+  };
+
+  it("renders an agent's question, its preamble and recommended answer as Markdown, safely", () => {
+    const page = html({
+      ...SAMPLES.Question.item,
+      preamble: `Rows are **soft-deleted**. ${HOSTILE}`,
+      questions: [{ question: "Include `deleted_at` rows? See [the schema](https://example.com/schema).", recommendedAnswer: "- No\n- Unless *asked*" }],
+    } as InboxItem);
+    expect(page).toMatch(/<strong[^>]*>soft-deleted<\/strong>/);
+    expect(page).toMatch(/<code[^>]*>deleted_at<\/code>/);
+    expect(page).toContain('<a href="https://example.com/schema" target="_blank" rel="noopener noreferrer"');
+    expect(page).toMatch(/Recommended:[\s\S]*<ul[^>]*>[\s\S]*<em>asked<\/em>/);
+    expectSafe(page);
+  });
+
+  it("renders an Onboarding summary, an Order suggestion's reason and a Credential request's reason as Markdown, safely", () => {
+    for (const item of [
+      { ...SAMPLES.Onboarding.item, summary: `Added **docs/agents/run-recipe.md**. ${HOSTILE}` },
+      { ...SAMPLES.OrderSuggestion.item, suggestion: { ...(SAMPLES.OrderSuggestion.item as Extract<InboxItem, { kind: "OrderSuggestion" }>).suggestion, reason: `An **email** asked. ${HOSTILE}` } },
+      { ...SAMPLES.CredentialRequest.item, reason: `To run the **migration**. ${HOSTILE}` },
+    ] as InboxItem[]) {
+      const page = html(item);
+      expect(page, item.kind).toMatch(/<strong[^>]*>(docs\/agents\/run-recipe.md|email|migration)<\/strong>/);
+      expectSafe(page);
+    }
+  });
+
+  it("renders the Verifier's Holdout evidence as Markdown, safely", () => {
+    const gate = SAMPLES.MergeGate.item as Extract<InboxItem, { kind: "MergeGate" }>;
+    const page = html({
+      ...gate,
+      holdout: { ...gate.holdout, boot: { passed: true, evidence: "`npm start` answered on **:3000**" }, results: [{ scenarioId: "H1", passed: true, evidence: `Saw the **toggle**. ${HOSTILE}` }] },
+    });
+    expect(page).toMatch(/<strong[^>]*>toggle<\/strong>/);
+    expect(page).toMatch(/<code[^>]*>npm start<\/code>/);
+    expectSafe(page);
+  });
+
+  it("links only http, https and mailto addresses in a spec, whoever wrote it", () => {
+    const spec = SAMPLES.SpecGate.item as Extract<InboxItem, { kind: "SpecGate" }>;
+    const page = html({ ...spec, spec: { ...spec.spec, body: `## Notes\n\n[the RFC](https://example.com/rfc) ${HOSTILE}` } });
+    expect(page).toContain('<a href="https://example.com/rfc" target="_blank" rel="noopener noreferrer"');
+    expectSafe(page);
+  });
+});

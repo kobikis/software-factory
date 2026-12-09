@@ -115,7 +115,7 @@ describe("an Order's Cost by Role", () => {
 });
 
 describe("a Run's log", () => {
-  it("puts the agent's activity, finish checks and the Supervisor's interventions in time order, in words", () => {
+  it("puts the agent's activity, finish checks and the Supervisor's interventions in time order, in words; only the agent's own words are Markdown", () => {
     const log = runLog(
       run({
         status: "Running",
@@ -136,7 +136,7 @@ describe("a Run's log", () => {
 
     expect(log).toEqual([
       { at: "2026-12-04T10:00:01.000Z", kind: "Read", text: "docs/agents/run-recipe.md", tone: "tool" },
-      { at: "2026-12-04T10:00:05.000Z", kind: "Says", text: "Working on Ticket #3.", tone: "text" },
+      { at: "2026-12-04T10:00:05.000Z", kind: "Says", text: "Working on Ticket #3.", tone: "text", markdown: true },
       { at: "2026-12-04T10:00:07.000Z", kind: "Supervisor", text: "Supervisor: Steered. work_off_track 0.86", tone: "warning" },
       {
         at: "2026-12-04T10:00:09.000Z",
