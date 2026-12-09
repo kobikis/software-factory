@@ -161,6 +161,7 @@ export {
 } from "./skill-library.ts";
 export type {
   BuiltInSkillView,
+  DeliveredSkill,
   LibrarySkill,
   SkillAudience,
   SkillFileInfo,
@@ -172,6 +173,7 @@ export type {
   SkillRefusal,
   SkillReview,
   SkillReviewResult,
+  SkillVersion,
   SkillWriteResult,
 } from "./skill-library.ts";
 export { BUILT_IN_SKILLS, isBuiltInSkill, PROCESS_SKILLS } from "./built-in-skills.ts";

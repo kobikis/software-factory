@@ -667,8 +667,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemUpdated", at: now(), item, ...(order && { order }) });
   }
 
+  const skills = createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() });
+
   const assistantTasks = createAssistantTasks({
     assistant: ports.assistant,
+    skills: () => skills.deliver("assistant"),
     now,
     emit,
     serially,
@@ -2381,7 +2384,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantActivity() {
       return assistantActivity.entries();
     },
-    skills: createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() }),
+    skills,
     ready() {
       return recovered;
     },

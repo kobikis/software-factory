@@ -198,6 +198,20 @@ export interface AssistantTaskRequest {
   readonly taskId: string;
   /** The owner's request, in their words. */
   readonly text: string;
+  /**
+   * The Skills the Assistant gets for this Task: the enabled Skills turned on
+   * for it, instructions only (never one with a file that would run code), at
+   * the versions the Task started with. Read-only to it (ADR-0004). Missing
+   * when none are on.
+   */
+  readonly skills?: readonly AssistantTaskSkill[];
+}
+
+/** A Skill handed to the Assistant for a Task: its name, its version and every file, paths relative to its folder. */
+export interface AssistantTaskSkill {
+  readonly name: string;
+  readonly version: string;
+  readonly files: readonly { readonly path: string; readonly bytes: Uint8Array }[];
 }
 
 export type AssistantReport =
