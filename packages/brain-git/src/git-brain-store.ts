@@ -94,23 +94,31 @@ export class GitBrainStore implements BrainStore {
       ...change.pages.map((page) => ({ path: page.path, content: page.content })),
       ...(change.files ?? []).map((file) => ({ path: file.path, content: file.bytes })),
     ];
-    const paths = writes.map((write) => write.path);
+    // Only what git tracks can be deleted; a path that isn't there is passed over.
+    const removals = change.remove === undefined || change.remove.length === 0 ? [] : await tracked(root, change.remove);
+    const paths = [...removals, ...writes.map((write) => write.path)];
+    if (paths.length === 0) return;
     const previous = await Promise.all(paths.map((path) => this.#readBytes(path)));
     try {
+      // Deletions first, so a file can make way for a folder of the same name.
+      if (removals.length > 0) await git(root, ["rm", "-q", "-f", "--", ...removals]);
       for (const write of writes) {
         await mkdir(dirname(join(root, write.path)), { recursive: true });
         await writeFile(join(root, write.path), write.content);
       }
-      await git(root, ["add", "--", ...paths]);
+      if (writes.length > 0) await git(root, ["add", "--", ...writes.map((write) => write.path)]);
       if (await nothingStaged(root, paths)) return;
       await git(root, [...AUTHOR, "-c", "commit.gpgsign=false", "commit", "-q", "-m", change.message, "--", ...paths]);
     } catch (error) {
-      // Put the pages back as they were, so a failed change leaves nothing behind.
+      // Put the pages and files back as they were, so a failed change leaves nothing behind.
       await git(root, ["reset", "-q", "--", ...paths]).catch(() => {});
       for (const [index, path] of paths.entries()) {
         const before = previous[index];
         if (before === undefined) await rm(join(root, path), { force: true });
-        else await writeFile(join(root, path), before);
+        else {
+          await mkdir(dirname(join(root, path)), { recursive: true });
+          await writeFile(join(root, path), before);
+        }
       }
       throw error;
     }
@@ -175,6 +183,12 @@ async function hasCommits(root: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** The paths among `paths` that git tracks in the Brain. */
+async function tracked(root: string, paths: readonly string[]): Promise<string[]> {
+  const known = new Set((await git(root, ["ls-files", "-z", "--", ...paths])).split("\0"));
+  return paths.filter((path) => known.has(path));
 }
 
 async function nothingStaged(root: string, paths: readonly string[]): Promise<boolean> {

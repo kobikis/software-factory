@@ -399,7 +399,7 @@ describe("aimed lessons: who a lesson is for and where it applies", () => {
 });
 
 describe("no agent's Brain change reaches the Skill Library", () => {
-  it("the Brain the Foreman commits agents' changes through refuses any page or file under skills/", async () => {
+  it("the Brain the Foreman commits agents' changes through refuses any page or file under skills/, written or deleted", async () => {
     const store = createFakePorts().brainStore;
     const brain = guardClosedDossiers(store);
 
@@ -410,6 +410,9 @@ describe("no agent's Brain change reaches the Skill Library", () => {
       /Skill Library/,
     );
     expect(await store.listFiles("skills")).toEqual([]);
+    await store.commit({ message: "The owner adds a Skill", pages: [], files: [{ path: "skills/kept.json", bytes: new Uint8Array([1]) }] });
+    await expect(brain.commit({ message: "Delete a Skill", pages: [], remove: ["skills/kept.json"] })).rejects.toThrow(/Skill Library/);
+    expect(await store.listFiles("skills")).toEqual(["skills/kept.json"]);
     await brain.commit({ message: "A lesson", pages: [{ path: "lessons/2026-12-09-x.md", content: "# x\n" }] });
     expect(await brain.readFile("skills/evil.json")).toBeUndefined();
   });

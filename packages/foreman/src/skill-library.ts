@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { BRAIN_PATHS, isBrainFilePath } from "./brain.ts";
 import { BUILT_IN_SKILLS, isBuiltInSkill, type BuiltInSkill } from "./built-in-skills.ts";
 import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
+import { lineDiff, type DiffLine } from "./line-diff.ts";
 import type { BrainFile, BrainStore, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
 import { unpackZip, uploadPath, uploadPathProblem } from "./skill-zip.ts";
 
@@ -30,6 +31,28 @@ export interface SkillLibrary {
   aim(name: string, audience: unknown): Promise<SkillWriteResult>;
   /** The Enable switch: turns a Skill on or off everywhere, keeping its version and who it is for. One Brain commit. */
   setEnabled(name: string, enabled: boolean): Promise<SkillWriteResult>;
+  /**
+   * Deletes a Skill's files and manifest in one Brain commit, so git keeps
+   * them, and frees its name. It reaches no Run or Task that starts after.
+   * Answers with the manifest it had.
+   */
+  remove(name: string): Promise<SkillWriteResult>;
+  /**
+   * Check for update (a GitHub Skill, with no `origin`: the newest commit of
+   * the link it was added from) or Upload new version (an uploaded Skill, with
+   * the upload): the new version checked as an added Skill is, and which files
+   * change and how. Saves nothing.
+   */
+  checkUpdate(name: string, origin?: SkillOrigin): Promise<SkillUpdateCheck>;
+  /**
+   * Approve update: saves the version the owner checked (`origin.commit`, or
+   * an upload's `origin.hash`) in one Brain commit, replacing the Skill's
+   * files. It keeps whether the Skill is enabled and who it is for, except
+   * that a version with scripts is taken off for the Assistant, which `note`
+   * then says. The version before stays in git; it reaches no Run or Task
+   * that starts after.
+   */
+  approveUpdate(name: string, origin: SkillOrigin): Promise<SkillUpdateResult>;
   /**
    * The enabled Skills a reader gets, by name: a factory Run by its audiences
    * (its kind, Roles and Lens, as `lessonReader` works them out), or the
@@ -66,7 +89,12 @@ export interface UploadedSkillOrigin {
 }
 
 /** Where a Skill in the library came from. */
-export type LibrarySkillSource = GitHubSkillOrigin | UploadedSkillOrigin;
+export type LibrarySkillSource = LibraryGitHubSource | UploadedSkillOrigin;
+
+/** A GitHub Skill's source, with the link the owner added it from, which Check for update follows. */
+export interface LibraryGitHubSource extends GitHubSkillOrigin {
+  readonly link?: string;
+}
 
 /** A factory Run, by the audiences it belongs to, or the Assistant. */
 export type SkillReader = { readonly audiences: readonly string[] } | "assistant";
@@ -124,6 +152,36 @@ export interface SkillRefusal {
 }
 
 export type SkillReviewResult = { readonly ok: true; readonly review: SkillReview } | SkillRefusal;
+
+/** A file that a new version of a Skill adds, removes or changes. */
+export interface SkillFileChange {
+  readonly path: string;
+  readonly change: "added" | "removed" | "changed";
+  /** Whether the file, as the new version has it (or the old one, if removed), would run code. */
+  readonly runsCode: boolean;
+  /** Line by line, for a text file; left out for a binary file or one too long to compare. */
+  readonly lines?: readonly DiffLine[];
+}
+
+/** What Check for update or Upload new version shows before the owner approves. */
+export interface SkillUpdate {
+  readonly name: string;
+  /** The version the library has. */
+  readonly from: string;
+  /** The new version, checked as an added Skill is: what Approve update saves. */
+  readonly review: SkillReview;
+  /** The files that differ, by path. */
+  readonly changes: readonly SkillFileChange[];
+  /** How many files are the same in both. */
+  readonly unchanged: number;
+  /** Whether the new version is the one the library has. */
+  readonly upToDate: boolean;
+  /** Set when approving would take the Skill off for the Assistant, saying why. */
+  readonly assistantOff?: string;
+}
+
+export type SkillUpdateCheck = { readonly ok: true; readonly update: SkillUpdate } | SkillRefusal;
+export type SkillUpdateResult = { readonly ok: true; readonly skill: LibrarySkill; readonly note?: string } | SkillRefusal;
 export type SkillWriteResult = { readonly ok: true; readonly skill: LibrarySkill } | SkillRefusal;
 
 /** How big a Skill may be, so the library stays small and reviewable. */
@@ -229,12 +287,12 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
   }
 
   /** Fetches or unpacks a Skill and checks it, or says why not. */
-  async function fetchAndCheck(origin: SkillOrigin): Promise<{ ok: true; files: readonly SkillFile[]; review: SkillReview } | SkillRefusal> {
+  async function fetchAndCheck(origin: SkillOrigin, updating?: string): Promise<{ ok: true; files: readonly SkillFile[]; review: SkillReview } | SkillRefusal> {
     if (origin?.kind === "upload") {
       const uploaded = unpackUpload(origin);
       if (!uploaded.ok) return uploaded;
       const source: UploadedSkillOrigin = { kind: "upload", hash: skillContentHash(uploaded.files) };
-      const checked = await check(uploaded.files, source, source.hash, uploaded.outside);
+      const checked = await check(uploaded.files, source, source.hash, uploaded.outside, updating);
       return checked.ok ? { ok: true, files: uploaded.files, review: checked.review } : checked;
     }
     if (origin?.kind !== "github" || typeof origin.link !== "string" || origin.link.trim() === "") {
@@ -243,11 +301,18 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     if (origin.commit !== undefined && typeof origin.commit !== "string") return { ok: false, error: "The commit must be text." };
     const fetched = await source.fetch(origin.link.trim(), origin.commit);
     if (!fetched.ok) return fetched;
-    const checked = await check(fetched.skill.files, fetched.skill.origin, fetched.skill.origin.commit, []);
+    const checked = await check(fetched.skill.files, fetched.skill.origin, fetched.skill.origin.commit, [], updating);
     return checked.ok ? { ok: true, files: fetched.skill.files, review: checked.review } : checked;
   }
 
-  async function check(all: readonly SkillFile[], origin: LibrarySkillSource, version: string, outside: readonly string[]): Promise<SkillReviewResult> {
+  /** Checks a Skill's files: a new one's name must be free; `updating` names the Skill a new version is for, whose name it must keep. */
+  async function check(
+    all: readonly SkillFile[],
+    origin: LibrarySkillSource,
+    version: string,
+    outside: readonly string[],
+    updating?: string,
+  ): Promise<SkillReviewResult> {
     const skipped = [...outside, ...all.filter((file) => isSkippedSkillPath(file.path)).map((file) => file.path)];
     const files = all.filter((file) => !isSkippedSkillPath(file.path)).sort(skillFileOrder);
     const size = skillSizeProblem(files.map((file) => ({ size: file.bytes.length })));
@@ -262,7 +327,10 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     if (!SKILL_NAME.test(front.name) || front.name.length > MAX_NAME) {
       return { ok: false, error: `The name ${JSON.stringify(front.name)} isn't one agents can call: use lowercase letters, digits and hyphens, at most ${MAX_NAME}.` };
     }
-    const taken = await nameTaken(front.name);
+    if (updating !== undefined && front.name !== updating) {
+      return { ok: false, error: `The new version's ${SKILL_ENTRY} calls it ${front.name}, but a Skill keeps its name: add it as a new Skill instead.` };
+    }
+    const taken = updating === undefined ? await nameTaken(front.name) : undefined;
     if (taken !== undefined) return { ok: false, error: taken };
     const infos = files.map((file) => ({ path: file.path, size: file.bytes.length, runsCode: runsCode(file) }));
     return {
@@ -332,6 +400,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
         const { skipped: _, ...kept } = review;
         const skill: LibrarySkill = {
           ...kept,
+          ...(kept.source.kind === "github" && origin.kind === "github" && { source: { ...kept.source, link: origin.link.trim() } }),
           audience: { factory: [], assistant: false },
           enabled: false,
           changed: changed(uploaded ? "Uploaded" : "Added from GitHub"),
@@ -364,6 +433,100 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       });
     },
 
+    remove(name) {
+      return serially(async () => {
+        const skill = typeof name === "string" ? await manifest(name) : undefined;
+        if (skill === undefined) return { ok: false, error: `The library has no Skill called ${JSON.stringify(name)}.`, missing: true };
+        const files = await brain.listFiles(skillFolder(skill.name));
+        await brain.commit({ message: `Remove Skill ${describe(skill)}`, pages: [], remove: [manifestPath(skill.name), ...files] });
+        return { ok: true, skill };
+      });
+    },
+
+    async checkUpdate(name, origin) {
+      const skill = typeof name === "string" ? await manifest(name) : undefined;
+      if (skill === undefined) return missing(name);
+      const fetched = await fetchUpdate(skill, origin);
+      if (!fetched.ok) return fetched;
+      const saved = await savedFiles(skill.name);
+      const after = new Map(fetched.files.filter((file) => !isSkippedSkillPath(file.path)).map((file) => [file.path, file]));
+      const changes: SkillFileChange[] = [];
+      let unchanged = 0;
+      for (const path of [...new Set([...saved.keys(), ...after.keys()])].sort()) {
+        const before = saved.get(path);
+        const now = after.get(path);
+        if (before !== undefined && now !== undefined && sameBytes(before, now.bytes)) {
+          unchanged++;
+          continue;
+        }
+        const lines = textDiff(before, now?.bytes);
+        changes.push({
+          path,
+          change: before === undefined ? "added" : now === undefined ? "removed" : "changed",
+          runsCode: runsCode(now ?? { path, bytes: before! }),
+          ...(lines !== undefined && { lines }),
+        });
+      }
+      changes.sort((a, b) => Number(b.path === SKILL_ENTRY) - Number(a.path === SKILL_ENTRY) || a.path.localeCompare(b.path));
+      const { review } = fetched;
+      return {
+        ok: true,
+        update: {
+          name: skill.name,
+          from: skill.version,
+          review,
+          changes,
+          unchanged,
+          upToDate: review.version === skill.version && changes.length === 0,
+          ...(skill.audience.assistant && review.runsCode && { assistantOff: assistantOffNote(skill.name) }),
+        },
+      };
+    },
+
+    approveUpdate(name, origin) {
+      return serially(async (): Promise<SkillUpdateResult> => {
+        const skill = typeof name === "string" ? await manifest(name) : undefined;
+        if (skill === undefined) return missing(name);
+        const uploaded = skill.source.kind === "upload";
+        const reviewed = origin?.kind === "upload" ? origin.hash : origin?.commit;
+        if (typeof reviewed !== "string" || reviewed.trim() === "") {
+          return {
+            ok: false,
+            error: `${uploaded ? "Upload the new version" : "Check for update"} first: approving needs the ${uploaded ? "content hash" : "commit"} you reviewed.`,
+          };
+        }
+        if (reviewed.trim() === skill.version) return { ok: false, error: `${skill.name} is already at version ${skill.version.slice(0, 7)}.` };
+        const fetched = await fetchUpdate(skill, origin);
+        if (!fetched.ok) return fetched;
+        const { review } = fetched;
+        if (review.version !== reviewed.trim()) {
+          return uploaded
+            ? { ok: false, error: `The upload's content hash is ${review.version}, not the ${reviewed} you reviewed. Upload it again.` }
+            : { ok: false, error: `GitHub gave commit ${review.version}, not the ${reviewed} you reviewed. Check for update again.` };
+        }
+        const takenOff = skill.audience.assistant && review.runsCode;
+        const { skipped: _, ...kept } = review;
+        const next: LibrarySkill = {
+          ...kept,
+          audience: takenOff ? { ...skill.audience, assistant: false } : skill.audience,
+          enabled: skill.enabled,
+          changed: changed(`Updated from version ${skill.version.slice(0, 7)}${takenOff ? ", and taken off for the Assistant: it has scripts now" : ""}`),
+        };
+        const files: BrainFile[] = fetched.files
+          .filter((file) => !isSkippedSkillPath(file.path))
+          .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes }));
+        const keep = new Set(files.map((file) => file.path));
+        const stale = (await brain.listFiles(skillFolder(skill.name))).filter((path) => !keep.has(path));
+        await brain.commit({
+          message: `Update Skill ${describe(next)} from version ${skill.version.slice(0, 7)}${takenOff ? ", and take it off for the Assistant: it has scripts now" : ""}`,
+          pages: [],
+          files: [...files, manifestFile(next)],
+          remove: stale,
+        });
+        return { ok: true, skill: next, ...(takenOff && { note: assistantOffNote(skill.name) }) };
+      });
+    },
+
     async enabledFor(reader) {
       const enabled = (await skills()).filter((skill) => skill.enabled);
       if (reader === "assistant") {
@@ -378,6 +541,31 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     },
   };
 
+  /**
+   * A new version of a Skill, fetched and checked: a GitHub Skill's from the
+   * link it was added from (at `origin.commit` when approving), an uploaded
+   * Skill's from the upload. Each kind updates only from its own source.
+   */
+  async function fetchUpdate(skill: LibrarySkill, origin: SkillOrigin | undefined): Promise<{ ok: true; files: readonly SkillFile[]; review: SkillReview } | SkillRefusal> {
+    if (skill.source.kind === "upload") {
+      if (origin?.kind !== "upload") return { ok: false, error: `${skill.name} was uploaded: upload its new version as a folder or a zip.` };
+      return fetchAndCheck(origin, skill.name);
+    }
+    if (origin?.kind === "upload") return { ok: false, error: `${skill.name} came from GitHub: use Check for update to get its new version.` };
+    const fetched = await fetchAndCheck({ kind: "github", link: updateLink(skill.source), ...(origin?.commit !== undefined && { commit: origin.commit }) }, skill.name);
+    if (!fetched.ok) return fetched;
+    const source = fetched.review.source as GitHubSkillOrigin;
+    return { ...fetched, review: { ...fetched.review, source: { ...source, ...(skill.source.link !== undefined && { link: skill.source.link }) } } };
+  }
+
+  /** The files the library has for a Skill, by their paths inside its folder. */
+  async function savedFiles(name: string): Promise<Map<string, Uint8Array>> {
+    const folder = skillFolder(name);
+    const files = new Map<string, Uint8Array>();
+    for (const path of await brain.listFiles(folder)) files.set(path.slice(folder.length + 1), (await brain.readFile(path)) ?? new Uint8Array());
+    return files;
+  }
+
   /** Whether any file saved for the Skill would run code, from the files themselves rather than its manifest. */
   async function savedFilesRunCode(name: string): Promise<boolean> {
     const folder = skillFolder(name);
@@ -386,6 +574,51 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       if (runsCode({ path: path.slice(folder.length + 1), bytes })) return true;
     }
     return false;
+  }
+}
+
+function missing(name: unknown): SkillRefusal {
+  return { ok: false, error: `The library has no Skill called ${JSON.stringify(name)}.`, missing: true };
+}
+
+function assistantOffNote(name: string): string {
+  return `The new version of ${name} has scripts, and the Assistant has no shell: approving it takes ${name} off for the Assistant.`;
+}
+
+/**
+ * Where Check for update looks: the link the Skill was added from, or, for a
+ * link pinned to a commit (or none recorded), the folder on the repo's
+ * default branch.
+ */
+function updateLink(source: LibraryGitHubSource): string {
+  if (source.link !== undefined && !/\/(?:tree|blob)\/[0-9a-f]{40}(?:\/|$)/.test(source.link)) return source.link;
+  return `https://github.com/${source.repo}${source.path === "" ? "" : `/tree/HEAD/${source.path}`}`;
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, index) => byte === b[index]);
+}
+
+/** Lines compared at most, before and after multiplied, so a long file can't make the comparison slow. */
+const MAX_DIFF_CELLS = 4_000_000;
+
+/** A file's change line by line, or undefined for a binary file or one too long to compare. */
+function textDiff(before: Uint8Array | undefined, after: Uint8Array | undefined): DiffLine[] | undefined {
+  const from = before === undefined ? undefined : text(before);
+  const to = after === undefined ? undefined : text(after);
+  if ((before !== undefined && from === undefined) || (after !== undefined && to === undefined)) return undefined;
+  const count = (value: string | undefined) => (value === undefined ? 0 : value.split("\n").length);
+  if (count(from) * count(to) > MAX_DIFF_CELLS) return undefined;
+  return lineDiff(from, to ?? "");
+}
+
+/** Bytes as text, or undefined if they aren't UTF-8 text. */
+function text(bytes: Uint8Array): string | undefined {
+  if (bytes.includes(0)) return undefined;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
   }
 }
 
@@ -464,10 +697,17 @@ function readManifest(name: string, raw: unknown): LibrarySkill {
 }
 
 function manifestSource(raw: unknown, version: string): LibrarySkillSource {
-  const source = (typeof raw === "object" && raw !== null ? raw : {}) as Record<keyof GitHubSkillOrigin | "hash", unknown>;
+  const source = (typeof raw === "object" && raw !== null ? raw : {}) as Record<keyof LibraryGitHubSource | "hash", unknown>;
   if (source.kind === "upload" && typeof source.hash === "string") return { kind: "upload", hash: source.hash };
   if (source.kind !== "github" || typeof source.url !== "string") throw new Error("it has no source");
-  return { kind: "github", repo: String(source.repo ?? ""), path: String(source.path ?? ""), commit: String(source.commit ?? version), url: source.url };
+  return {
+    kind: "github",
+    repo: String(source.repo ?? ""),
+    path: String(source.path ?? ""),
+    commit: String(source.commit ?? version),
+    url: source.url,
+    ...(typeof source.link === "string" && { link: source.link }),
+  };
 }
 
 /**

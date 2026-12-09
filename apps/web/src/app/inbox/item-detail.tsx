@@ -1,6 +1,6 @@
 "use client";
 
-import type { AssistantGitHubWrite, DiffLine, InboxItem, OrderView } from "@software-factory/foreman";
+import type { AssistantGitHubWrite, InboxItem, OrderView } from "@software-factory/foreman";
 import {
   brainChangeDestination,
   createRepoText,
@@ -21,6 +21,7 @@ import {
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
 import { Markdown } from "@/components/markdown";
+import { PageDiff } from "@/components/page-diff";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../inbox-words";
 import { Delivered } from "./delivered-branch";
@@ -355,39 +356,4 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
     case "SandboxGatewayDown":
       return <Para testId="gateway-down">{item.reason}</Para>;
   }
-}
-
-/** A Brain change's text as a diff: every line is new. */
-const DIFF_MARKS: Readonly<Record<DiffLine["kind"], { readonly sign: string; readonly spoken: string; readonly className: string }>> = {
-  same: { sign: " ", spoken: "", className: "text-muted-foreground" },
-  removed: { sign: "−", spoken: "Removed: ", className: "bg-failed/10 [&>[data-sign]]:text-failed" },
-  added: { sign: "+", spoken: "Added: ", className: "bg-done/10 [&>[data-sign]]:text-done" },
-};
-
-/** A Brain change's page, before and after: kept lines plain, removed ones marked −, added ones +. */
-function PageDiff({ path, lines }: { path: string; lines: readonly DiffLine[] }) {
-  return (
-    <figure className="m-0 flex flex-col overflow-hidden rounded-xl border border-border-subtle bg-card">
-      <figcaption className="border-b border-border-subtle px-4 py-2 font-mono text-xs text-muted-foreground">{path}</figcaption>
-      {/* Focusable, so a long diff can be scrolled from the keyboard. */}
-      <pre
-        aria-label={`Changes to ${path}`}
-        tabIndex={0}
-        className="m-0 max-h-[480px] overflow-auto py-3 font-mono text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-      >
-        {lines.map((line, index) => {
-          const mark = DIFF_MARKS[line.kind];
-          return (
-            <span key={index} data-diff={line.kind} className={cn("block px-4 whitespace-pre-wrap", mark.className)}>
-              <span data-sign aria-hidden className="select-none">
-                {mark.sign}{" "}
-              </span>
-              {mark.spoken && <span className="sr-only">{mark.spoken}</span>}
-              {line.text}
-            </span>
-          );
-        })}
-      </pre>
-    </figure>
-  );
 }

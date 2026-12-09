@@ -144,8 +144,9 @@ export function assertBrainChange(change: BrainChange): void {
     throw new Error("A Brain change needs a message.");
   }
   const files = change.files ?? [];
-  if (!Array.isArray(change.pages) || !Array.isArray(files) || change.pages.length + files.length === 0) {
-    throw new Error("A Brain change needs pages or files.");
+  const removed = change.remove ?? [];
+  if (!Array.isArray(change.pages) || !Array.isArray(files) || !Array.isArray(removed) || change.pages.length + files.length + removed.length === 0) {
+    throw new Error("A Brain change needs pages, files or deletions.");
   }
   for (const page of change.pages) {
     assertBrainPagePath(page.path);
@@ -155,8 +156,9 @@ export function assertBrainChange(change: BrainChange): void {
     assertBrainFilePath(file.path);
     if (!(file.bytes instanceof Uint8Array)) throw new Error(`File ${file.path} has no bytes.`);
   }
-  const paths = [...change.pages.map((page) => page.path), ...files.map((file) => file.path)];
-  if (new Set(paths).size !== paths.length) throw new Error("A Brain change writes each path once.");
+  for (const path of removed) assertBrainFilePath(path);
+  const paths = [...change.pages.map((page) => page.path), ...files.map((file) => file.path), ...removed];
+  if (new Set(paths).size !== paths.length) throw new Error("A Brain change writes or deletes each path once.");
 }
 
 /**

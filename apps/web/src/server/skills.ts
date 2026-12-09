@@ -50,6 +50,41 @@ export function skillsApi(library: () => SkillLibrary) {
       if (body instanceof Response) return body;
       return answer(await library().setEnabled(name, body.enabled as boolean));
     },
+
+    /**
+     * POST /api/skills/<name>/update `{}` (Check for update, a GitHub Skill) or
+     * `{upload}` (Upload new version, an uploaded Skill): the new version and
+     * which files change, saving nothing.
+     */
+    async checkUpdate(name: string, request: Request): Promise<Response> {
+      const body = await jsonBody(request);
+      if (body instanceof Response) return body;
+      const origin = body.upload === undefined ? undefined : originOf(body);
+      if (origin !== undefined && "error" in origin) return answer({ ok: false, error: origin.error });
+      return answer(await library().checkUpdate(name, origin));
+    },
+
+    /**
+     * POST /api/skills/<name>/update/approve `{commit}` or `{upload, hash}`:
+     * saves the version the owner checked, keeping whether the Skill is
+     * enabled and who it's for (`note` says if it was taken off for the
+     * Assistant).
+     */
+    async approveUpdate(name: string, request: Request): Promise<Response> {
+      const body = await jsonBody(request);
+      if (body instanceof Response) return body;
+      const origin: SkillOrigin | { error: string } =
+        body.upload === undefined ? { kind: "github", link: "", ...(body.commit !== undefined && { commit: text(body.commit) }) } : originOf(body);
+      if ("error" in origin) return answer({ ok: false, error: origin.error });
+      return answer(await library().approveUpdate(name, origin));
+    },
+
+    /** DELETE /api/skills/<name> `{}`: removes the Skill in one Brain commit, which git keeps. */
+    async remove(name: string, request: Request): Promise<Response> {
+      const body = await jsonBody(request);
+      if (body instanceof Response) return body;
+      return answer(await library().remove(name));
+    },
   };
 }
 
