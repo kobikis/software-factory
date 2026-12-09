@@ -3,7 +3,7 @@
 import type { Check, ConversationMessage, OrderView, SeamCheckItem } from "@software-factory/foreman";
 import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, ORIGIN_NAMES, orderWaitingOn, pullRequestName, specSummary } from "@software-factory/foreman/client";
 import { useState, type FormEvent } from "react";
-import { Markdown, type LinkRenderer } from "@/components/markdown";
+import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
@@ -34,27 +34,20 @@ function SpecCard({ order, spec }: { order: OrderView; spec: NonNullable<OrderVi
           Spec
         </h2>
         <p className="m-0 font-medium">{spec.title}</p>
-        {summary !== "" && <p className="m-0 leading-relaxed text-foreground/85">{summary}</p>}
+        {summary !== "" && <Markdown source={summary} renderLink={webLink} compact className="leading-relaxed text-foreground/85" />}
         <a href={spec.url} target="_blank" rel="noreferrer" className="w-fit text-xs text-link">
           Spec #{spec.ticketId} on the tracker
         </a>
         <details open={order.phase === "SpecGate"} className="text-xs">
           <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">The full spec</summary>
           <div data-testid="spec-body" className="mt-2 max-h-[560px] overflow-auto rounded-lg border border-border-subtle bg-background p-4">
-            <Markdown source={spec.body} renderLink={externalLink} className="text-sm" />
+            <Markdown source={spec.body} renderLink={webLink} className="text-sm" />
           </div>
         </details>
       </section>
     </Card>
   );
 }
-
-/** The spec's links open where they point, in a new tab. */
-const externalLink: LinkRenderer = (href, content) => (
-  <a href={href} target="_blank" rel="noreferrer" className="text-link">
-    {content}
-  </a>
-);
 
 function MergeGateCard({ order, mergeGate }: { order: OrderView; mergeGate: NonNullable<OrderView["mergeGate"]> }) {
   // Set when the merge Gate's pull request is a Delivered branch, on a Local repo.
@@ -186,7 +179,12 @@ function Message({ message, now }: { message: ConversationMessage; now: Date }) 
   return (
     <MessageFrame author={message.author} meta={`${via} · ${whenText(message.at, now)}`}>
       {message.round && <strong className="font-semibold">Grilling round {message.round.number}</strong>}
-      {message.text && <p className="m-0 leading-relaxed whitespace-pre-wrap text-foreground/90">{message.text}</p>}
+      {message.text &&
+        (message.author === "PM" ? (
+          <Prose source={message.text} />
+        ) : (
+          <p className="m-0 leading-relaxed whitespace-pre-wrap text-foreground/90">{message.text}</p>
+        ))}
       {message.round && <Questions questions={message.round.questions.map(({ number, question, recommendedAnswer }) => ({ number, question, recommendedAnswer }))} />}
     </MessageFrame>
   );
@@ -197,7 +195,7 @@ function SeamCheckMessage({ item, now }: { item: SeamCheckItem; now: Date }) {
   return (
     <MessageFrame author="PM" meta={` · ${whenText(item.openedAt, now)}`}>
       <strong className="font-semibold">Seam check</strong>
-      {item.preamble && <p className="m-0 leading-relaxed text-foreground/90">{item.preamble}</p>}
+      {item.preamble && <Prose source={item.preamble} />}
       <Questions questions={item.questions.map((question, index) => ({ number: index + 1, ...question }))} />
     </MessageFrame>
   );
@@ -207,17 +205,23 @@ function Questions({ questions }: { questions: readonly { number: number; questi
   return (
     <div className="flex flex-col gap-2">
       {questions.map((question) => (
-        <div key={question.number}>
-          <p className="m-0 leading-relaxed">
-            <strong>{question.number}.</strong> {question.question}
-          </p>
-          {question.recommendedAnswer !== undefined && (
-            <p className="m-0 text-xs text-muted-foreground">Recommended: {question.recommendedAnswer}</p>
-          )}
+        <div key={question.number} className="flex gap-1.5">
+          <strong className="leading-relaxed">{question.number}.</strong>{" "}
+          <div className="min-w-0 flex-1">
+            <Prose source={question.question} className="text-foreground" />
+            {question.recommendedAnswer !== undefined && (
+              <Prose source={`Recommended: ${question.recommendedAnswer}`} className="text-xs text-muted-foreground" />
+            )}
+          </div>
         </div>
       ))}
     </div>
   );
+}
+
+/** What the PM wrote: compact Markdown, its links only to the web, opening in a new tab. */
+function Prose({ source, className }: { source: string; className?: string }) {
+  return <Markdown source={source} renderLink={webLink} compact className={cn("leading-relaxed text-foreground/90", className)} />;
 }
 
 /** Sends `Answer`: the grilling round's answers, or the Order's one open Question or seam check. */

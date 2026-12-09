@@ -21,7 +21,7 @@ import {
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
-import { Markdown } from "@/components/markdown";
+import { Markdown, webLink } from "@/components/markdown";
 import { PageDiff } from "@/components/page-diff";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../inbox-words";
@@ -93,15 +93,6 @@ export function ItemDetail({
   );
 }
 
-/** A spec's links open in a new tab, so the Inbox stays where it is. */
-function externalLink(href: string, content: ReactNode): ReactNode {
-  return (
-    <a href={href} target="_blank" rel="noreferrer" className="text-link">
-      {content}
-    </a>
-  );
-}
-
 /** A card holding an item's text: a spec, a Brain change, a proposed message. */
 function TextCard({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
@@ -128,6 +119,11 @@ function GitHubActionDetail({ github }: { github: AssistantGitHubWrite }) {
       {text !== undefined && <TextCard testId="github-text">{text}</TextCard>}
     </div>
   );
+}
+
+/** What an agent or the Assistant wrote: compact Markdown, its links only to the web, opening in a new tab so the Inbox stays where it is. */
+function Prose({ source, className }: { source: string; className?: string }) {
+  return <Markdown source={source} renderLink={webLink} compact className={cn("leading-relaxed text-foreground/90", className)} />;
 }
 
 function Para({ children, testId }: { children: ReactNode; testId?: string }) {
@@ -158,7 +154,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             : {item.spec.title}
           </Para>
           <div className="max-h-[560px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
-            <Markdown source={item.spec.body} renderLink={externalLink} />
+            <Markdown source={item.spec.body} renderLink={webLink} />
           </div>
         </>
       );
@@ -171,12 +167,12 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
               Ticket #{item.ticketId} · the Run waits for your answer.
             </Para>
           )}
-          {item.preamble && <Para>{item.preamble}</Para>}
+          {item.preamble && <Prose source={item.preamble} />}
           <ol aria-label="Questions" className="m-0 flex flex-col gap-2.5 pl-5">
             {item.questions.map((question, index) => (
               <li key={index} className="leading-relaxed">
-                <p className="m-0">{question.question}</p>
-                {question.recommendedAnswer !== undefined && <p className="m-0 text-sm text-muted-foreground">Recommended: {question.recommendedAnswer}</p>}
+                <Prose source={question.question} className="text-foreground" />
+                {question.recommendedAnswer !== undefined && <Prose source={`Recommended: ${question.recommendedAnswer}`} className="text-sm text-muted-foreground" />}
               </li>
             ))}
           </ol>
@@ -198,7 +194,11 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
               )}
             </Para>
           )}
-          {item.summary !== "" && <TextCard>{item.summary}</TextCard>}
+          {item.summary !== "" && (
+            <div className="max-h-[480px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
+              <Prose source={item.summary} />
+            </div>
+          )}
         </div>
       );
     case "MergeGate":
@@ -296,7 +296,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
               ))}
             </span>
           </div>
-          <Para>Why: {item.reason}</Para>
+          <Prose source={`Why: ${item.reason}`} />
           <Para>
             Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.
           </Para>
@@ -314,15 +314,10 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
       );
     case "OrderSuggestion":
       return (
-        <Para>
-          {item.suggestion.reason !== "" && (
-            <>
-              Why: {item.suggestion.reason}
-              <br />
-            </>
-          )}
-          No Order starts unless you approve. Only the request and the Target Repo below reach the factory.
-        </Para>
+        <div className="flex flex-col gap-1">
+          {item.suggestion.reason !== "" && <Prose source={`Why: ${item.suggestion.reason}`} />}
+          <Para>No Order starts unless you approve. Only the request and the Target Repo below reach the factory.</Para>
+        </div>
       );
     case "CreateRepo":
       return (

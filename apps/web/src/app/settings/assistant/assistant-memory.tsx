@@ -11,6 +11,7 @@ import {
 } from "@software-factory/foreman/client";
 import { Brain, Globe, Newspaper } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -174,9 +175,12 @@ function MemoryRow({ entry, tasks, onForget }: { entry: AssistantMemoryEntry; ta
         )}
       </span>
       <p className="m-0 font-medium">{title}</p>
-      <p className={cn("m-0 line-clamp-4 leading-relaxed whitespace-pre-wrap", entry.failed && "text-failed")}>
-        {entry.failed ? `Failed: ${entry.content}` : entry.content}
-      </p>
+      <Markdown
+        source={entry.failed ? `Failed: ${entry.content}` : entry.content}
+        renderLink={webLink}
+        compact
+        className={cn("line-clamp-4 leading-relaxed", entry.failed && "text-failed")}
+      />
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {confirming ? (
           <span role="group" aria-label={`Forget “${title}”?`} className="flex items-center gap-2 text-xs">

@@ -6,6 +6,7 @@ import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eyebrow } from "@/components/eyebrow";
+import { Markdown, webLink } from "@/components/markdown";
 import { SkillsUsed } from "@/components/skills-used";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -110,7 +111,8 @@ export function AssistantChat() {
   );
 }
 
-function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; scheduleNumber: number | undefined }) {
+/** One Task: the owner's words as typed, then the Assistant's answer or failure as Markdown, and what it proposed. */
+export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; scheduleNumber: number | undefined }) {
   return (
     <li className="flex flex-col gap-4 border-b border-border-subtle px-[18px] py-4 last:border-0">
       <Message
@@ -125,7 +127,7 @@ function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; sche
           </>
         }
       >
-        <p className="m-0 whitespace-pre-wrap">{task.text}</p>
+        <p className="m-0 text-sm whitespace-pre-wrap">{task.text}</p>
       </Message>
       <Message
         avatar={<Sparkles aria-hidden className="size-3.5" />}
@@ -155,12 +157,12 @@ function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; sche
           </>
         }
       >
-        {task.result !== undefined && <p className="m-0 whitespace-pre-wrap">{task.result}</p>}
+        {task.result !== undefined && <Markdown source={task.result} renderLink={webLink} compact className="text-sm leading-relaxed" testId="assistant-answer" />}
         {task.failure !== undefined && (
-          <p role="status" className="m-0 flex items-center gap-1.5 text-failed">
-            <CircleAlert aria-hidden className="size-4 shrink-0" />
-            Couldn&apos;t do that: {task.failure}
-          </p>
+          <div role="status" className="flex items-start gap-1.5 text-sm text-failed">
+            <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+            <Markdown source={`Couldn't do that: ${task.failure}`} renderLink={webLink} compact />
+          </div>
         )}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
         {task.approvals && task.approvals.length > 0 && (
@@ -233,7 +235,7 @@ function Approval({ approval }: { approval: AssistantApprovalView }) {
           </Link>
         </>
       )}
-      {approval.detail && <>. {approval.detail}</>}
+      {approval.detail && <Markdown source={approval.detail} renderLink={webLink} compact className="mt-1" />}
       {isGitHubLink(approval.url) && (
         <>
           {" "}

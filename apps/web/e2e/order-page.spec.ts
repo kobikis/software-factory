@@ -5,7 +5,7 @@ import { expectAccessibleInBothThemes } from "./axe";
 // The Order page: header, phase stepper, tabs (the selected one in `?tab=`),
 // the "Waiting on" rail and the Runs tab's live log. The server's agents are
 // canned: the PM grills two rounds then writes the canned spec, which cuts
-// four canned Tickets; each Implementer says "Working on Ticket #<n>." at
+// four canned Tickets; each Implementer says "Working on Ticket **#<n>**." at
 // once and passes its finish check a second later.
 
 async function openNewOrder(page: Page, request: string): Promise<string> {
@@ -72,7 +72,7 @@ test("the header, stepper and rail follow the Order, and the reply box answers t
   await expect(page.getByRole("region", { name: "Progress" })).toContainText(/of 4 done/);
 });
 
-test("the selected tab lives in the URL and survives a reload, and the Runs tab streams the selected Run's log live", async ({ page }) => {
+test("the selected tab lives in the URL and survives a reload, and the Runs tab streams the selected Run's log live, its agent's words as Markdown", async ({ page }) => {
   const request = `Add a footer ${randomUUID()}`;
   await openNewOrder(page, request);
 
@@ -107,6 +107,13 @@ test("the selected tab lives in the URL and survives a reload, and the Runs tab 
   await expect(log).toContainText(/Working on Ticket #\d+\./);
   await expect(log).toContainText("Finish check passed: the tests pass (npm ci && npm test).");
   await expect(log.getByRole("listitem").first().locator("time")).toHaveText(/^\d\d:\d\d:\d\d$/);
+  // The agent's words are Markdown, and the log renders them: its bold is bold, with no asterisks left.
+  const says = log.getByRole("listitem").filter({ hasText: /Working on Ticket/ });
+  await expect(says.locator("strong")).toHaveText(/^#\d+$/);
+  await expect(says).not.toContainText("**");
+  // The finish check's line is the factory's, and stays plain.
+  await expect(log.getByRole("listitem").filter({ hasText: "Finish check passed" }).locator("strong")).toHaveCount(0);
+  await expectAccessibleInBothThemes(page);
 
   // The selected Run survives a reload too.
   const selected = page.url();

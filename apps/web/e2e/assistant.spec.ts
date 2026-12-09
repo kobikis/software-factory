@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { expectAccessibleInBothThemes } from "./axe";
 
 // The server runs the Assistant in its own process with the canned runtime:
 // it looks nothing up, answers "Canned research on …" and each Task costs $0.01.
@@ -35,6 +36,46 @@ test("the owner gives the Assistant a Task in the UI chat and reads its answer a
   // Its Cost counts in the Assistant's totals, apart from the factory's.
   await page.goto("/");
   await expect(page.getByRole("table", { name: "Cost totals" }).getByTestId("cost-today-assistant")).not.toHaveText("$0.00");
+});
+
+test("the Assistant's answer is Markdown, rendered safely: bold, a list and a web link, but no image, no javascript: link and no raw HTML", async ({ page }) => {
+  // The canned Assistant quotes the request in its answer, so the request's Markdown comes back as the Assistant's own.
+  const id = randomUUID();
+  const request = [
+    `Markdown check ${id}`,
+    "",
+    "**bold words** and a list:",
+    "",
+    "- first point",
+    "- second point",
+    "",
+    "[the docs](https://example.com/docs) [run me](javascript:alert(1)) ![tracking pixel](https://example.com/pixel.png)",
+    '<img src="https://example.com/x.png" alt="raw image">',
+  ].join("\n");
+  await page.goto("/assistant");
+  await expect(page.getByTestId("assistant-status")).toHaveText("Live");
+  await page.getByLabel("Ask the Assistant").fill(request);
+  await page.getByRole("button", { name: "Ask" }).click();
+
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: id });
+  const answer = task.getByTestId("assistant-answer");
+  await expect(answer).toContainText(`Canned research on "Markdown check ${id}`);
+  await expect(answer.locator("strong")).toHaveText("bold words");
+  await expect(answer.getByRole("list").getByRole("listitem")).toHaveText(["first point", "second point"]);
+  const docs = answer.getByRole("link", { name: "the docs" });
+  await expect(docs).toHaveAttribute("href", "https://example.com/docs");
+  await expect(docs).toHaveAttribute("target", "_blank");
+  await expect(docs).toHaveAttribute("rel", "noopener noreferrer");
+  // Only http, https and mailto become links; images show as their alt text; raw HTML stays text.
+  await expect(answer.getByRole("link")).toHaveCount(1);
+  await expect(answer).toContainText("run me");
+  await expect(answer).toContainText("tracking pixel");
+  await expect(answer).toContainText('<img src="https://example.com/x.png" alt="raw image">');
+  await expect(task.locator("img")).toHaveCount(0);
+  // The owner's words stay as typed.
+  await expect(task).toContainText("**bold words** and a list:");
+
+  await expectAccessibleInBothThemes(page);
 });
 
 test("as in Slack, ↵ in the Assistant's box asks and ⇧↵ or Ctrl+↵ starts a new line; digests and urgent news sit beside the chat", async ({ page }) => {

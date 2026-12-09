@@ -4,6 +4,7 @@ import type { Check, EvidenceFile, InboxItem } from "@software-factory/foreman";
 import { checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, plural, usd } from "@software-factory/foreman/client";
 import { CheckCircle2, CircleDashed, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
+import { Markdown, webLink } from "@/components/markdown";
 import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { evidenceUrl } from "../evidence-files";
@@ -54,10 +55,13 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
       <div className="flex flex-col gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3.5">
         <span className="text-xs text-muted-foreground">Verifier evidence</span>
         {item.holdout.boot && (
-          <p className="m-0 text-sm" data-testid="gate-boot">
-            <strong className={item.holdout.boot.passed ? "text-done" : "text-failed"}>{item.holdout.boot.passed ? "Booted" : "Didn't boot"}</strong> from the
-            Run Recipe: {item.holdout.boot.evidence}
-          </p>
+          <div className="text-sm" data-testid="gate-boot">
+            <p className="m-0">
+              <strong className={item.holdout.boot.passed ? "text-done" : "text-failed"}>{item.holdout.boot.passed ? "Booted" : "Didn't boot"}</strong> from the
+              Run Recipe:
+            </p>{" "}
+            <Markdown source={item.holdout.boot.evidence} renderLink={webLink} compact className="leading-relaxed" />
+          </div>
         )}
         <EvidenceGrid runId={item.holdout.runId} files={item.holdout.files} />
         <ul aria-label="Holdout evidence" className="m-0 flex list-none flex-col gap-2 p-0">
@@ -67,7 +71,7 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
                 {result.passed ? <CheckCircle2 aria-hidden className="size-3.5 text-done" /> : <XCircle aria-hidden className="size-3.5 text-failed" />}
                 <strong>{result.scenarioId}</strong> {result.passed ? "Pass" : "Fail"}
               </span>
-              <p className="m-0 text-sm text-muted-foreground">{result.evidence}</p>
+              <Markdown source={result.evidence} renderLink={webLink} compact className="text-sm leading-relaxed text-muted-foreground" />
               <EvidenceGrid runId={item.holdout.runId} files={result.files} />
             </li>
           ))}
