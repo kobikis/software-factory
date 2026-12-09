@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
-import { inboxRows } from "./inbox";
+import { inboxRows, openInboxItem } from "./inbox";
 
 // The Inbox's All / Factory / Assistant filter. Each item kind is the
 // factory's, the Assistant's or shared (INBOX_SIDES); shared items show under
@@ -52,6 +52,8 @@ test("the Inbox filter shows one side's items, shared ones under both, and is re
   const sharedRow = inboxRows(page, stranger);
   await expect(filter(page).getByRole("radio", { name: "All" })).toBeChecked();
   for (const row of [factoryRow, assistantRow, sharedRow]) await expect(row).toHaveCount(1);
+  // Our own item open, so what axe sees doesn't change as other tests' items arrive.
+  await openInboxItem(page, `Filtered suggestion ${id}`);
   await expectAccessibleInBothThemes(page);
 
   await filter(page).getByRole("radio", { name: "Factory" }).click();

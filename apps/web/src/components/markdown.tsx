@@ -69,5 +69,8 @@ function components(renderLink: LinkRenderer): Components {
     ),
     a: ({ href, children }) => <>{(href !== undefined && renderLink(href, children)) ?? children}</>,
     img: ({ alt }) => <>{alt ?? ""}</>,
+    // A task list's box (`- [ ]`, `- [x]`): read-only, and named, since it has no label of its own.
+    input: ({ type, checked }) =>
+      type === "checkbox" ? <input type="checkbox" disabled aria-label={checked ? "Done" : "Not done"} checked={checked === true} className="mr-1.5 align-middle" /> : null,
   };
 }
