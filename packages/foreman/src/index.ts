@@ -156,13 +156,17 @@ export {
   runsCode,
   SKILL_ENTRY,
   SKILL_LIMITS,
+  skillContentHash,
   skillFrontMatter,
   skillSizeProblem,
 } from "./skill-library.ts";
+export { ZIP_LIMITS } from "./skill-zip.ts";
 export type {
   BuiltInSkillView,
   DeliveredSkill,
+  GitHubLinkOrigin,
   LibrarySkill,
+  LibrarySkillSource,
   SkillAudience,
   SkillFileInfo,
   SkillLibrary,
@@ -175,6 +179,8 @@ export type {
   SkillReviewResult,
   SkillVersion,
   SkillWriteResult,
+  UploadedSkillOrigin,
+  UploadOrigin,
 } from "./skill-library.ts";
 export { BUILT_IN_SKILLS, isBuiltInSkill, PROCESS_SKILLS } from "./built-in-skills.ts";
 export type { BuiltInSkill } from "./built-in-skills.ts";

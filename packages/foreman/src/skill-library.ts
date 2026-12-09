@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { BRAIN_PATHS, isBrainFilePath } from "./brain.ts";
 import { BUILT_IN_SKILLS, isBuiltInSkill, type BuiltInSkill } from "./built-in-skills.ts";
 import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
-import type { BrainFile, BrainStore, FetchedSkill, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
+import type { BrainFile, BrainStore, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
+import { unpackZip, uploadPath, uploadPathProblem } from "./skill-zip.ts";
 
 /**
  * The Skill Library (GLOSSARY): the Skills the owner has approved, each at a
@@ -10,7 +12,8 @@ import type { BrainFile, BrainStore, FetchedSkill, GitHubSkillOrigin, SkillFile,
  * `skills/<name>.json` (a Built-in skill's disabled state would be a manifest
  * there too, under its own name, since names are unique across both). Only the
  * owner changes it, each action one Brain commit; both trust zones read it
- * read-only (ADR-0004). A new Skill comes from a SkillSource by link (GitHub);
+ * read-only (ADR-0004). A new Skill comes from a SkillSource by link (GitHub)
+ * or as an upload (a folder or a zip, unpacked here on the factory's side);
  * whatever the source, it goes through the same checks before it is saved.
  */
 export interface SkillLibrary {
@@ -18,7 +21,10 @@ export interface SkillLibrary {
   list(): Promise<SkillLibraryView>;
   /** Fetches a Skill and checks it without saving anything: what the review screen shows, or why it is refused. */
   review(origin: SkillOrigin): Promise<SkillReviewResult>;
-  /** Saves the Skill at the version the owner reviewed (`origin.commit`), disabled and for nobody: one Brain commit. */
+  /**
+   * Saves the Skill at the version the owner reviewed (`origin.commit`, or an
+   * upload's `origin.hash`), disabled and for nobody: one Brain commit.
+   */
   add(origin: SkillOrigin): Promise<SkillWriteResult>;
   /** Changes who a Skill is for, keeping whether it is enabled: one Brain commit. */
   aim(name: string, audience: unknown): Promise<SkillWriteResult>;
@@ -50,12 +56,35 @@ export interface DeliveredSkill extends SkillVersion {
   readonly files: readonly SkillFile[];
 }
 
-/** Where the owner adds a Skill from: a GitHub link, and for saving the commit the review showed. */
-export interface SkillOrigin {
+/** Where the owner adds a Skill from: a GitHub link or an upload, and for saving the version the review showed. */
+export type SkillOrigin = GitHubLinkOrigin | UploadOrigin;
+
+export interface GitHubLinkOrigin {
   readonly kind: "github";
   readonly link: string;
+  /** The commit the review showed. */
   readonly commit?: string;
 }
+
+/**
+ * A Skill the owner uploads: a folder's files by their paths in it, or a zip.
+ * Either holds exactly one `SKILL.md`, whose folder is the Skill.
+ */
+export type UploadOrigin = {
+  readonly kind: "upload";
+  /** The content hash the review showed. */
+  readonly hash?: string;
+} & ({ readonly files: readonly SkillFile[]; readonly zip?: undefined } | { readonly zip: Uint8Array; readonly files?: undefined });
+
+/** Where an uploaded Skill came from: the owner's upload, known by the hash of its content. */
+export interface UploadedSkillOrigin {
+  readonly kind: "upload";
+  /** The SHA-256 of the Skill's files, as `skillContentHash` works it out: its version. */
+  readonly hash: string;
+}
+
+/** Where a Skill in the library came from. */
+export type LibrarySkillSource = GitHubSkillOrigin | UploadedSkillOrigin;
 
 /** A factory Run, by the audiences it belongs to, or the Assistant. */
 export type SkillReader = { readonly audiences: readonly string[] } | "assistant";
@@ -77,13 +106,13 @@ export interface SkillFileInfo {
 export interface SkillReview {
   readonly name: string;
   readonly description: string;
-  /** The commit it was read at. */
+  /** The commit it was read at, or an upload's content hash. */
   readonly version: string;
-  readonly source: GitHubSkillOrigin;
+  readonly source: LibrarySkillSource;
   readonly files: readonly SkillFileInfo[];
   /** Whether any file would run code. */
   readonly runsCode: boolean;
-  /** Dot-files and dot-folders, which are not part of a Skill and are not saved. */
+  /** What is not saved: dot-files and dot-folders, and in an upload anything outside the Skill's folder. */
   readonly skipped: readonly string[];
 }
 
@@ -229,21 +258,28 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     }
   }
 
-  /** Fetches and checks a Skill, or says why not. */
-  async function fetchAndCheck(origin: SkillOrigin): Promise<{ ok: true; fetched: FetchedSkill; review: SkillReview } | SkillRefusal> {
+  /** Fetches or unpacks a Skill and checks it, or says why not. */
+  async function fetchAndCheck(origin: SkillOrigin): Promise<{ ok: true; files: readonly SkillFile[]; review: SkillReview } | SkillRefusal> {
+    if (origin?.kind === "upload") {
+      const uploaded = unpackUpload(origin);
+      if (!uploaded.ok) return uploaded;
+      const source: UploadedSkillOrigin = { kind: "upload", hash: skillContentHash(uploaded.files) };
+      const checked = await check(uploaded.files, source, source.hash, uploaded.outside);
+      return checked.ok ? { ok: true, files: uploaded.files, review: checked.review } : checked;
+    }
     if (origin?.kind !== "github" || typeof origin.link !== "string" || origin.link.trim() === "") {
       return { ok: false, error: "Paste a GitHub link to a repo or a folder with a SKILL.md." };
     }
     if (origin.commit !== undefined && typeof origin.commit !== "string") return { ok: false, error: "The commit must be text." };
     const fetched = await source.fetch(origin.link.trim(), origin.commit);
     if (!fetched.ok) return fetched;
-    const checked = await check(fetched.skill);
-    return checked.ok ? { ok: true, fetched: fetched.skill, review: checked.review } : checked;
+    const checked = await check(fetched.skill.files, fetched.skill.origin, fetched.skill.origin.commit, []);
+    return checked.ok ? { ok: true, files: fetched.skill.files, review: checked.review } : checked;
   }
 
-  async function check(skill: FetchedSkill): Promise<SkillReviewResult> {
-    const skipped = skill.files.filter((file) => isSkippedSkillPath(file.path)).map((file) => file.path);
-    const files = skill.files.filter((file) => !isSkippedSkillPath(file.path)).sort(skillFileOrder);
+  async function check(all: readonly SkillFile[], origin: LibrarySkillSource, version: string, outside: readonly string[]): Promise<SkillReviewResult> {
+    const skipped = [...outside, ...all.filter((file) => isSkippedSkillPath(file.path)).map((file) => file.path)];
+    const files = all.filter((file) => !isSkippedSkillPath(file.path)).sort(skillFileOrder);
     const size = skillSizeProblem(files.map((file) => ({ size: file.bytes.length })));
     if (size !== undefined) return { ok: false, error: size };
     const badPath = files.find((file) => !isBrainFilePath(`${BRAIN_PATHS.skills}/x/${file.path}`));
@@ -264,8 +300,8 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       review: {
         name: front.name,
         description: front.description,
-        version: skill.origin.commit,
-        source: skill.origin,
+        version,
+        source: origin,
         files: infos,
         runsCode: infos.some((file) => file.runsCode),
         skipped,
@@ -324,18 +360,27 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
     add(origin) {
       return serially(async () => {
-        if (typeof origin?.commit !== "string" || origin.commit.trim() === "") {
-          return { ok: false, error: "Review the Skill first: saving needs the commit you reviewed." };
+        const uploaded = origin?.kind === "upload";
+        const reviewed = uploaded ? origin.hash : origin?.commit;
+        if (typeof reviewed !== "string" || reviewed.trim() === "") {
+          return { ok: false, error: `Review the Skill first: saving needs the ${uploaded ? "content hash" : "commit"} you reviewed.` };
         }
         const checked = await fetchAndCheck(origin);
         if (!checked.ok) return checked;
-        const { fetched, review } = checked;
-        if (review.version !== origin.commit.trim()) {
-          return { ok: false, error: `GitHub gave commit ${review.version}, not the ${origin.commit} you reviewed. Review the Skill again.` };
+        const { review } = checked;
+        if (review.version !== reviewed.trim()) {
+          return uploaded
+            ? { ok: false, error: `The upload's content hash is ${review.version}, not the ${reviewed} you reviewed. Review it again.` }
+            : { ok: false, error: `GitHub gave commit ${review.version}, not the ${reviewed} you reviewed. Review the Skill again.` };
         }
         const { skipped: _, ...kept } = review;
-        const skill: LibrarySkill = { ...kept, audience: { factory: [], assistant: false }, enabled: false, changed: changed("Added from GitHub") };
-        const files: BrainFile[] = fetched.files
+        const skill: LibrarySkill = {
+          ...kept,
+          audience: { factory: [], assistant: false },
+          enabled: false,
+          changed: changed(uploaded ? "Uploaded" : "Added from GitHub"),
+        };
+        const files: BrainFile[] = checked.files
           .filter((file) => !isSkippedSkillPath(file.path))
           .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes }));
         await brain.commit({ message: `Add Skill ${describe(skill)}, disabled and for nobody`, pages: [], files: [...files, manifestFile(skill)] });
@@ -413,9 +458,14 @@ function manifestFile(skill: LibrarySkill): BrainFile {
   return { path: manifestPath(skill.name), bytes: new TextEncoder().encode(`${JSON.stringify(skill, null, 2)}\n`) };
 }
 
-/** A Skill as a commit message names it: "trip-planner (version 1a2b3c4, from github.com/…)". */
+/**
+ * A Skill as a commit message names it: "trip-planner (version 1a2b3c4, from
+ * github.com/…)", or for an upload "trip-planner (version 1a2b3c4, uploaded,
+ * content hash sha256:…)".
+ */
 function describe(skill: LibrarySkill): string {
-  return `${skill.name} (version ${skill.version.slice(0, 7)}, from ${skill.source.url.replace(/^https?:\/\//, "")})`;
+  const from = skill.source.kind === "upload" ? `uploaded, content hash sha256:${skill.source.hash}` : `from ${skill.source.url.replace(/^https?:\/\//, "")}`;
+  return `${skill.name} (version ${skill.version.slice(0, 7)}, ${from})`;
 }
 
 function audienceText(audience: SkillAudience): string {
@@ -443,9 +493,9 @@ function parseAudience(raw: unknown): { ok: true; audience: SkillAudience } | Sk
 /** A manifest from the Brain, checked field by field, so a hand edit can't widen who a Skill reaches. */
 function readManifest(name: string, raw: unknown): LibrarySkill {
   const value = raw as Partial<LibrarySkill> & Record<string, unknown>;
-  const source = value.source as Partial<GitHubSkillOrigin> | undefined;
   if (value.name !== name) throw new Error(`its name is ${JSON.stringify(value.name)}`);
-  if (typeof value.version !== "string" || source?.kind !== "github" || typeof source.url !== "string") throw new Error("it has no version or source");
+  if (typeof value.version !== "string") throw new Error("it has no version");
+  const source = manifestSource(value.source, value.version);
   const audience = parseAudience(value.audience);
   const files = Array.isArray(value.files) ? value.files : [];
   const infos = files.map((file) => ({ path: String(file.path), size: Number(file.size) || 0, runsCode: file.runsCode === true }));
@@ -453,7 +503,7 @@ function readManifest(name: string, raw: unknown): LibrarySkill {
     name,
     description: typeof value.description === "string" ? value.description : "",
     version: value.version,
-    source: { kind: "github", repo: String(source.repo ?? ""), path: String(source.path ?? ""), commit: String(source.commit ?? value.version), url: source.url },
+    source,
     files: infos,
     runsCode: value.runsCode === true || infos.some((file) => file.runsCode),
     audience: audience.ok ? audience.audience : { factory: [], assistant: false },
@@ -463,6 +513,67 @@ function readManifest(name: string, raw: unknown): LibrarySkill {
       why: typeof value.changed?.why === "string" ? value.changed.why : "",
     },
   };
+}
+
+function manifestSource(raw: unknown, version: string): LibrarySkillSource {
+  const source = (typeof raw === "object" && raw !== null ? raw : {}) as Record<keyof GitHubSkillOrigin | "hash", unknown>;
+  if (source.kind === "upload" && typeof source.hash === "string") return { kind: "upload", hash: source.hash };
+  if (source.kind !== "github" || typeof source.url !== "string") throw new Error("it has no source");
+  return { kind: "github", repo: String(source.repo ?? ""), path: String(source.path ?? ""), commit: String(source.commit ?? version), url: source.url };
+}
+
+/**
+ * An upload's files as the Skill's folder holds them: unpacked if a zip, with
+ * paths refused if they are absolute or have `..`, and cut down to the folder
+ * of its one `SKILL.md`. What lies outside that folder is listed, not kept.
+ */
+function unpackUpload(origin: UploadOrigin): { ok: true; files: SkillFile[]; outside: string[] } | SkillRefusal {
+  let files: readonly SkillFile[];
+  if (origin.zip instanceof Uint8Array) {
+    const unpacked = unpackZip(origin.zip);
+    if (!unpacked.ok) return unpacked;
+    files = unpacked.files;
+  } else if (Array.isArray(origin.files) && origin.files.every((file) => typeof file?.path === "string" && file.bytes instanceof Uint8Array)) {
+    const seen = new Set<string>();
+    const tidied: SkillFile[] = [];
+    for (const file of origin.files) {
+      const problem = uploadPathProblem(file.path);
+      if (problem !== undefined) return { ok: false, error: problem };
+      const path = uploadPath(file.path);
+      if (seen.has(path)) return { ok: false, error: `The upload has ${JSON.stringify(path)} twice.` };
+      seen.add(path);
+      tidied.push({ path, bytes: file.bytes, ...(file.executable === true && { executable: true }) });
+    }
+    files = tidied;
+  } else {
+    return { ok: false, error: "Upload a folder or a zip with a SKILL.md." };
+  }
+  const found = findSkillFolder(
+    files.map((file) => file.path),
+    "the upload",
+  );
+  if (!found.ok) return found;
+  const prefix = found.folder === "" ? "" : `${found.folder}/`;
+  return {
+    ok: true,
+    files: files.filter((file) => file.path.startsWith(prefix)).map((file) => ({ ...file, path: file.path.slice(prefix.length) })),
+    outside: files.filter((file) => !file.path.startsWith(prefix)).map((file) => file.path),
+  };
+}
+
+/**
+ * The content hash an uploaded Skill is known by: SHA-256 over each kept file's
+ * path, size and bytes, in path order, so the same files give the same hash
+ * however they were zipped. Dot-files, which the library doesn't keep, don't count.
+ */
+export function skillContentHash(files: readonly SkillFile[]): string {
+  const hash = createHash("sha256");
+  const kept = files.filter((file) => !isSkippedSkillPath(file.path)).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const file of kept) {
+    hash.update(`${file.path}\0${file.bytes.length}\0`);
+    hash.update(file.bytes);
+  }
+  return hash.digest("hex");
 }
 
 /**

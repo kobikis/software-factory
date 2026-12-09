@@ -2,7 +2,7 @@
 
 import type { BuiltInSkillView, LibrarySkill, SkillAudience, SkillLibraryView, SkillReview } from "@software-factory/foreman";
 import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES } from "@software-factory/foreman/client";
-import { ExternalLink, Lock, Plus, TriangleAlert } from "lucide-react";
+import { ExternalLink, Lock, Plus, TriangleAlert, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useState, type FormEvent } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { showToast } from "@/lib/show-toast";
 import { cn } from "@/lib/utils";
 import { connectionRequest } from "../connections/request";
@@ -31,7 +32,7 @@ export function SkillLibrary({ view }: { view: SkillLibraryView }) {
           <AddSkill />
         </div>
         {view.skills.length === 0 ? (
-          <p className="m-0 text-sm text-muted-foreground">No Skills yet. Add one from GitHub: it stays off until you choose who it&apos;s for and enable it.</p>
+          <p className="m-0 text-sm text-muted-foreground">No Skills yet. Add one from GitHub or upload one: it stays off until you choose who it&apos;s for and enable it.</p>
         ) : (
           <ul aria-label="Library skills" className="m-0 flex list-none flex-col gap-3 p-0">
             {view.skills.map((skill) => (
@@ -96,11 +97,15 @@ function SkillRow({ skill }: { skill: LibrarySkill }) {
                 Version <code title={skill.version}>{skill.version.slice(0, 7)}</code>
               </span>
               <span aria-hidden>·</span>
-              <a href={skill.source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
-                {skill.source.repo}
-                {skill.source.path ? `/${skill.source.path}` : ""}
-                <ExternalLink aria-hidden className="size-3" />
-              </a>
+              {skill.source.kind === "upload" ? (
+                <span title={`Content hash sha256:${skill.source.hash}`}>Uploaded</span>
+              ) : (
+                <a href={skill.source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
+                  {skill.source.repo}
+                  {skill.source.path ? `/${skill.source.path}` : ""}
+                  <ExternalLink aria-hidden className="size-3" />
+                </a>
+              )}
               <span aria-hidden>·</span>
               <span>{skill.files.length === 1 ? "1 file" : `${skill.files.length} files`}</span>
               {skill.runsCode && <Badge variant="secondary">has scripts</Badge>}
@@ -228,41 +233,76 @@ function TurnOnFor({ skill }: { skill: LibrarySkill }) {
   );
 }
 
-/** + Add skill → From GitHub: paste a link, review what it holds, save it disabled and for nobody. */
+type AddFrom = "github" | "upload";
+
+/** What an upload sends: a zip, or a folder's files by their paths, each as base64. */
+type UploadBody = { readonly zip: string } | { readonly files: readonly { readonly path: string; readonly content: string }[] };
+
+/**
+ * + Add skill: paste a GitHub link, or upload a folder or a zip; review what
+ * it holds; save it disabled and for nobody. The factory unpacks a zip on its
+ * own side, so the browser only sends bytes.
+ */
 function AddSkill() {
   const router = useRouter();
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState<AddFrom>("github");
   const [link, setLink] = useState("");
+  const [upload, setUpload] = useState<UploadBody | undefined>();
   const [review, setReview] = useState<SkillReview | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
 
+  function clear() {
+    setLink("");
+    setUpload(undefined);
+    setReview(undefined);
+    setError(undefined);
+  }
+
   function reset(next: boolean) {
     setOpen(next);
     if (!next) {
-      setLink("");
-      setReview(undefined);
-      setError(undefined);
+      setFrom("github");
+      clear();
     }
+  }
+
+  async function ask(body: object) {
+    setBusy(true);
+    setError(undefined);
+    setReview(undefined);
+    const answer = await connectionRequest<{ review: SkillReview }>("POST", "/api/skills/review", body);
+    setBusy(false);
+    if (!answer.ok) setError(answer.error);
+    else setReview(answer.review);
   }
 
   async function fetchReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
-    setError(undefined);
+    await ask({ link });
+  }
+
+  async function reviewUpload(files: FileList | null, kind: "zip" | "folder") {
+    if (files === null || files.length === 0) return;
+    setUpload(undefined);
     setReview(undefined);
-    const answer = await connectionRequest<{ review: SkillReview }>("POST", "/api/skills/review", { link });
-    setBusy(false);
-    if (!answer.ok) setError(answer.error);
-    else setReview(answer.review);
+    const body: UploadBody =
+      kind === "zip"
+        ? { zip: await base64Of(files[0]!) }
+        : { files: await Promise.all([...files].map(async (file) => ({ path: file.webkitRelativePath || file.name, content: await base64Of(file) }))) };
+    setUpload(body);
+    await ask({ upload: body });
   }
 
   async function save() {
     if (review === undefined) return;
     setBusy(true);
     setError(undefined);
-    const answer = await connectionRequest<{ skill: LibrarySkill }>("POST", "/api/skills", { link: review.source.url, commit: review.version });
+    const body =
+      review.source.kind === "upload" ? { upload, hash: review.version } : { link: review.source.url, commit: review.version };
+    const answer = await connectionRequest<{ skill: LibrarySkill }>("POST", "/api/skills", body);
     setBusy(false);
     if (!answer.ok) {
       setError(answer.error);
@@ -282,30 +322,56 @@ function AddSkill() {
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[640px]">
-        <DialogTitle>Add a skill from GitHub</DialogTitle>
+        <DialogTitle>Add a skill</DialogTitle>
         <DialogDescription>
-          A link to a repo, or a folder in one, with exactly one SKILL.md. The factory reads it with its own GitHub access, so private repos work.
-          You review every file before anything is saved.
+          From GitHub, or a folder or a zip you upload, with exactly one SKILL.md. You review every file before anything is saved.
         </DialogDescription>
-        <form onSubmit={fetchReview} aria-label="GitHub link" className="flex flex-col gap-2">
-          <Label>
-            GitHub link
-            <Input
-              value={link}
-              onChange={(e) => setLink(e.target.value)}
-              placeholder="https://github.com/owner/repo/tree/main/skills/name"
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={error !== undefined && review === undefined}
-              aria-describedby={error !== undefined ? `${id}-error` : undefined}
-            />
-          </Label>
-          <div>
-            <Button type="submit" size="sm" variant="outline" disabled={busy || link.trim() === ""}>
-              Review
-            </Button>
+        <SegmentedControl
+          label="Add from"
+          choices={[
+            { value: "github", label: "GitHub" },
+            { value: "upload", label: "Upload" },
+          ]}
+          value={from}
+          onChange={(next) => {
+            setFrom(next);
+            clear();
+          }}
+        />
+        {from === "github" ? (
+          <form onSubmit={fetchReview} aria-label="GitHub link" className="flex flex-col gap-2">
+            <p className="m-0 text-xs text-muted-foreground">
+              A link to a repo, or a folder in one. The factory reads it with its own GitHub access, so private repos work.
+            </p>
+            <Label>
+              GitHub link
+              <Input
+                value={link}
+                onChange={(e) => setLink(e.target.value)}
+                placeholder="https://github.com/owner/repo/tree/main/skills/name"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={error !== undefined && review === undefined}
+                aria-describedby={error !== undefined ? `${id}-error` : undefined}
+              />
+            </Label>
+            <div>
+              <Button type="submit" size="sm" variant="outline" disabled={busy || link.trim() === ""}>
+                Review
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div role="group" aria-label="Upload" className="flex flex-col gap-2">
+            <p className="m-0 text-xs text-muted-foreground">
+              The factory unpacks a zip on its own side, and refuses one with links, absolute paths or &quot;..&quot; paths. Choosing a file reviews it.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <UploadPicker label="Choose a zip" accept=".zip,application/zip" disabled={busy} onPick={(files) => reviewUpload(files, "zip")} />
+              <UploadPicker label="Choose a folder" folder disabled={busy} onPick={(files) => reviewUpload(files, "folder")} />
+            </div>
           </div>
-        </form>
+        )}
         {error !== undefined && (
           <p id={`${id}-error`} role="alert" className="m-0 text-sm text-destructive">
             {error}
@@ -327,7 +393,41 @@ function AddSkill() {
   );
 }
 
-/** What the owner reviews before saving: the Skill's name, description, source, commit and every file. */
+/** A file picker styled as a button, for a zip or, with `folder`, a whole folder. */
+function UploadPicker({ label, accept, folder, disabled, onPick }: { label: string; accept?: string; folder?: boolean; disabled: boolean; onPick: (files: FileList | null) => void }) {
+  return (
+    <label
+      className={cn(
+        "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-sm font-medium hover:bg-accent has-focus-visible:ring-[3px] has-focus-visible:ring-ring/50",
+        disabled && "pointer-events-none opacity-50",
+      )}
+    >
+      <Upload aria-hidden className="size-3.5" />
+      {label}
+      <input
+        type="file"
+        className="sr-only"
+        disabled={disabled}
+        {...(accept !== undefined && { accept })}
+        {...(folder && { webkitdirectory: "", directory: "" })}
+        onChange={(event) => {
+          onPick(event.target.files);
+          event.target.value = "";
+        }}
+      />
+    </label>
+  );
+}
+
+/** A file's bytes as base64, for the JSON the Skills routes take. */
+async function base64Of(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(binary);
+}
+
+/** What the owner reviews before saving: the Skill's name, description, source, commit or content hash, and every file. */
 function ReviewScreen({ review }: { review: SkillReview }) {
   return (
     <section aria-label="Review" className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4 text-sm">
@@ -337,13 +437,17 @@ function ReviewScreen({ review }: { review: SkillReview }) {
         <dt className="text-muted-foreground">Description</dt>
         <dd className="m-0">{review.description}</dd>
         <dt className="text-muted-foreground">Source</dt>
-        <dd className="m-0 break-all">
-          <a href={review.source.url} target="_blank" rel="noreferrer" className="text-link hover:underline">
-            {review.source.url}
-          </a>
-        </dd>
-        <dt className="text-muted-foreground">Commit</dt>
-        <dd className="m-0 font-mono text-xs">{review.version}</dd>
+        {review.source.kind === "upload" ? (
+          <dd className="m-0">Uploaded</dd>
+        ) : (
+          <dd className="m-0 break-all">
+            <a href={review.source.url} target="_blank" rel="noreferrer" className="text-link hover:underline">
+              {review.source.url}
+            </a>
+          </dd>
+        )}
+        <dt className="text-muted-foreground">{review.source.kind === "upload" ? "Content hash" : "Commit"}</dt>
+        <dd className="m-0 font-mono text-xs break-all">{review.version}</dd>
       </dl>
       {review.runsCode && (
         <p role="note" className="m-0 flex items-start gap-2 text-xs">
@@ -362,8 +466,14 @@ function ReviewScreen({ review }: { review: SkillReview }) {
           </li>
         ))}
       </ul>
-      {review.skipped.length > 0 && <p className="m-0 text-xs text-muted-foreground">Not saved (dot-files): {review.skipped.join(", ")}</p>}
-      <p className="m-0 text-xs text-muted-foreground">Saving keeps it at this commit, disabled and for nobody.</p>
+      {review.skipped.length > 0 && (
+        <p className="m-0 text-xs text-muted-foreground">
+          Not saved ({review.source.kind === "upload" ? "dot-files and files outside the SKILL.md's folder" : "dot-files"}): {review.skipped.join(", ")}
+        </p>
+      )}
+      <p className="m-0 text-xs text-muted-foreground">
+        Saving keeps it at this {review.source.kind === "upload" ? "content hash" : "commit"}, disabled and for nobody.
+      </p>
     </section>
   );
 }

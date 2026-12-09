@@ -1,4 +1,4 @@
-import type { SkillLibrary, SkillRefusal } from "@software-factory/foreman";
+import type { SkillLibrary, SkillOrigin, SkillRefusal } from "@software-factory/foreman";
 import { jsonBody } from "./json-request";
 
 /**
@@ -15,18 +15,26 @@ export function skillsApi(library: () => SkillLibrary) {
       return Response.json({ ok: true, ...(await library().list()) });
     },
 
-    /** POST /api/skills/review `{link}`: fetches a Skill from GitHub and checks it, saving nothing. */
+    /**
+     * POST /api/skills/review `{link}` or `{upload}`: fetches a Skill from
+     * GitHub, or unpacks an upload, and checks it, saving nothing.
+     */
     async review(request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
-      return answer(await library().review({ kind: "github", link: text(body.link) }));
+      const origin = originOf(body);
+      return answer("error" in origin ? { ok: false, error: origin.error } : await library().review(origin));
     },
 
-    /** POST /api/skills `{link, commit}`: saves the reviewed Skill at that commit, disabled and for nobody. */
+    /**
+     * POST /api/skills `{link, commit}` or `{upload, hash}`: saves the reviewed
+     * Skill at that commit or content hash, disabled and for nobody.
+     */
     async add(request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
-      return answer(await library().add({ kind: "github", link: text(body.link), ...(body.commit !== undefined && { commit: text(body.commit) }) }));
+      const origin = originOf(body);
+      return answer("error" in origin ? { ok: false, error: origin.error } : await library().add(origin));
     },
 
     /** PUT /api/skills/<name>/audience `{factory, assistant}`: who the Skill is for. */
@@ -43,6 +51,34 @@ export function skillsApi(library: () => SkillLibrary) {
       return answer(await library().setEnabled(name, body.enabled as boolean));
     },
   };
+}
+
+/**
+ * Where a Skill comes from, from the request: `{link, commit?}` for GitHub, or
+ * `{upload, hash?}` where `upload` is `{zip}` (base64) or a folder's
+ * `{files: [{path, content}]}` (each base64; browsers keep no executable bit).
+ */
+function originOf(body: Record<string, unknown>): SkillOrigin | { error: string } {
+  if (body.upload === undefined) return { kind: "github", link: text(body.link), ...(body.commit !== undefined && { commit: text(body.commit) }) };
+  const upload = (typeof body.upload === "object" && body.upload !== null ? body.upload : {}) as { zip?: unknown; files?: unknown };
+  const hash = body.hash !== undefined ? { hash: text(body.hash) } : {};
+  if (upload.zip !== undefined) {
+    const zip = fromBase64(upload.zip);
+    return zip === undefined ? { error: "The zip must be sent as base64." } : { kind: "upload", zip, ...hash };
+  }
+  if (!Array.isArray(upload.files)) return { error: "Upload a folder or a zip with a SKILL.md." };
+  const files = [];
+  for (const file of upload.files as { path?: unknown; content?: unknown }[]) {
+    const bytes = fromBase64(file?.content);
+    if (typeof file?.path !== "string" || bytes === undefined) return { error: "Each uploaded file needs a path and its content as base64." };
+    files.push({ path: file.path, bytes });
+  }
+  return { kind: "upload", files, ...hash };
+}
+
+function fromBase64(value: unknown): Uint8Array | undefined {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(value) || value.length % 4 !== 0) return undefined;
+  return new Uint8Array(Buffer.from(value, "base64"));
 }
 
 function text(value: unknown): string {
