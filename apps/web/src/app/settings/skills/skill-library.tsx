@@ -50,7 +50,9 @@ export function SkillLibrary({ view }: { view: SkillLibraryView }) {
             Built-in skills
           </h2>
           <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-            Matt Pocock&apos;s pack, which ships with the factory&apos;s sandbox image. They are locked: they change only with the image.
+            Matt Pocock&apos;s pack, which ships with the factory&apos;s sandbox image: they change only with the image. The process skills are always
+            on. Disabling a Role-pack skill takes it out of the Implementers&apos; Role packs only; it stays installed, so process skills that call on it
+            still work.
           </p>
         </div>
         <ul aria-label="Built-in skills" className="m-0 flex list-none flex-col gap-2 p-0">
@@ -82,6 +84,7 @@ function CrowdedAudiences({ skills }: { skills: readonly LibrarySkill[] }) {
   );
 }
 
+/** A Built-in skill: a process skill locked on, saying why; a Role-pack skill with its Enable switch. */
 function BuiltInRow({ skill }: { skill: BuiltInSkillView }) {
   const id = useId();
   return (
@@ -91,13 +94,17 @@ function BuiltInRow({ skill }: { skill: BuiltInSkillView }) {
           {skill.name}
         </span>
         <span id={`${id}-why`} className="text-xs text-muted-foreground">
-          {skill.why}
+          {skill.enabled ? skill.why : `Disabled: out of the Role packs of ${skill.roles.join(", ")} Implementers. Process skills that call on it still work.`}
         </span>
       </div>
-      <Badge variant="outline">
-        <Lock aria-hidden />
-        {skill.kind === "process" ? "Always on" : "On, locked"}
-      </Badge>
+      {skill.locked ? (
+        <Badge variant="outline">
+          <Lock aria-hidden />
+          Always on
+        </Badge>
+      ) : (
+        <EnableSwitch skill={skill} />
+      )}
     </li>
   );
 }
@@ -144,7 +151,8 @@ function SkillRow({ skill }: { skill: LibrarySkill }) {
   );
 }
 
-function EnableSwitch({ skill }: { skill: LibrarySkill }) {
+/** The Enable switch of a library Skill or a Role-pack Built-in skill. */
+function EnableSwitch({ skill }: { skill: { readonly name: string; readonly enabled: boolean } }) {
   const router = useRouter();
   const [sending, setSending] = useState(false);
   const id = useId();

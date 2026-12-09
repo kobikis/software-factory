@@ -2,7 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { acceptanceCriteria, checkEvidenceMap } from "./evidence-map.ts";
 import { attemptPasses, withRun, type OrderView, type TicketView } from "./orders.ts";
 import type { Repo, Ticket, Tracker } from "./ports/index.ts";
-import { implementerPrompt } from "./roles.ts";
+import type { ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
 
 export interface EvidenceChecksDeps extends Pick<ForemanContext, "order" | "save"> {
@@ -10,8 +10,8 @@ export interface EvidenceChecksDeps extends Pick<ForemanContext, "order" | "save
   readonly trackerOf: (order: OrderView) => Tracker;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may. */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
-  /** Starts another Implementer pass of the Ticket's current attempt with this prompt, Diff-checked like every pass. Returns its Run's id, or undefined if it couldn't start. */
-  readonly startPass: (order: OrderView, ticket: Ticket, prompt: string) => Promise<string | undefined>;
+  /** Starts another Implementer pass of the Ticket's current attempt for this reason (its prompt built by the Foreman), Diff-checked like every pass. Returns its Run's id, or undefined if it couldn't start. */
+  readonly startPass: (order: OrderView, ticket: Ticket, pass: ImplementerPass) => Promise<string | undefined>;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
   /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
   readonly failRun: (runId: string, reason: string) => Promise<void>;
@@ -42,7 +42,7 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
     const order = deps.order(orderId);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId);
     if (ticket?.state !== "Running" || ticket.runId !== runId) return;
-    const passId = await deps.startPass(order, tracked, implementerPrompt(tracked, ticket.roles, undefined, problems));
+    const passId = await deps.startPass(order, tracked, { evidenceProblems: problems });
     if (passId === undefined) {
       await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket #${ticketId} to fix its evidence map.`);
       return;

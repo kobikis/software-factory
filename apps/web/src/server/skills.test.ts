@@ -549,10 +549,78 @@ describe("who a Skill is for, and the Enable switch", () => {
     expect((await api.enable("trip-planner", put({ enabled: "yes" }))).status).toBe(400);
   });
 
-  it("can't disable or aim a Built-in skill here", async () => {
+  it("can't aim a Built-in skill", async () => {
     const { api } = await factory();
 
-    expect((await api.enable("tdd", put({ enabled: false }))).status).toBe(404);
+    expect((await api.aim("domain-modeling", put({ factory: ["everyone"], assistant: true }))).status).toBe(404);
+  });
+});
+
+describe("the Enable switch on a Built-in skill", () => {
+  const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const builtIn = async (api: ReturnType<typeof skillsApi>, name: string) =>
+    (await json(api.list())).body.builtIns.find((skill: { name: string }) => skill.name === name);
+
+  it("lists the Role-pack skills enabled with a switch, and the process skills locked", async () => {
+    const { api } = await factory();
+
+    expect(await builtIn(api, "domain-modeling")).toMatchObject({ kind: "role-pack", enabled: true, locked: false });
+    expect(await builtIn(api, "grill-with-docs")).toMatchObject({ kind: "process", enabled: true, locked: true });
+  });
+
+  it("disables and enables a Role-pack skill in one Brain commit each, saved in the Brain like any other Skill", async () => {
+    const { api, brain, log } = await factory();
+    await added(api);
+    const before = await log();
+
+    const disabled = await json(api.enable("domain-modeling", put({ enabled: false })));
+
+    expect(disabled.status).toBe(200);
+    expect(disabled.body.builtIn).toMatchObject({ name: "domain-modeling", enabled: false, locked: false });
+    expect(await builtIn(api, "domain-modeling")).toMatchObject({ enabled: false, changed: { why: "Disabled" } });
+    expect(await log()).toEqual([
+      "Disable Built-in skill domain-modeling (from the sandbox image's mattpocock-skills plugin): out of the backend and data Implementers' Role packs",
+      ...before,
+    ]);
+    expect(JSON.parse(new TextDecoder().decode(await brain.readFile("skills/domain-modeling.json")))).toMatchObject({ name: "domain-modeling", enabled: false });
+    // It is no library Skill: the library lists only what the owner added.
+    expect((await json(api.list())).body.skills.map((skill: { name: string }) => skill.name)).toEqual(["trip-planner"]);
+    expect(await brain.listFiles("skills/domain-modeling")).toEqual([]);
+
+    const enabled = await json(api.enable("domain-modeling", put({ enabled: true })));
+
+    expect(enabled.body.builtIn).toMatchObject({ name: "domain-modeling", enabled: true });
+    expect(await builtIn(api, "domain-modeling")).toMatchObject({ enabled: true });
+    expect((await log())[0]).toBe(
+      "Enable Built-in skill domain-modeling (from the sandbox image's mattpocock-skills plugin): back in the backend and data Implementers' Role packs",
+    );
+    expect(await log()).toHaveLength(before.length + 2);
+  });
+
+  it("refuses to disable a process skill, saying why, and changes nothing", async () => {
+    const { api, log } = await factory();
+    await added(api);
+    const before = await log();
+
+    const { status, body } = await json(api.enable("grill-with-docs", put({ enabled: false })));
+
+    expect(status).toBe(400);
+    expect(body.error).toBe(
+      "grill-with-docs is a process skill, so it can't be disabled. Always on: the Foreman starts Runs with it (/mattpocock-skills:grill-with-docs), so every Order needs it.",
+    );
+    expect(await builtIn(api, "grill-with-docs")).toMatchObject({ enabled: true, locked: true });
+    expect(await log()).toEqual(before);
+  });
+
+  it("can't remove a Built-in skill, disabled or not", async () => {
+    const { api, log } = await factory();
+    await api.enable("prototype", put({ enabled: false }));
+    const before = await log();
+    const remove = new Request("http://factory.test/api/skills/x", { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" });
+
+    expect((await api.remove("prototype", remove)).status).toBe(404);
+    expect(await log()).toEqual(before);
+    expect(await builtIn(api, "prototype")).toMatchObject({ enabled: false });
   });
 });
 

@@ -23,9 +23,14 @@ const TICKETS = [
 const PASS = "Looks right to me.\n\n<verdict>pass</verdict>";
 
 /** An Order building TICKETS: "Persist the choice" has its Implementer Run working. */
-async function building(options: { maxReviewRounds?: number; settings?: { orderCapUsd?: number } } = {}) {
+async function building(options: { maxReviewRounds?: number; settings?: { orderCapUsd?: number }; disabled?: readonly string[] } = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   const foreman = createForeman(ports, options);
+  // Built-in skills the owner disabled in Settings → Skills before the Order.
+  for (const name of options.disabled ?? []) {
+    const disabled = await foreman.skills.setEnabled(name, false);
+    if (!disabled.ok) throw new Error(disabled.error);
+  }
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
   const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: TARGET_REPO });
@@ -290,5 +295,69 @@ describe("the Implementer's skill packs", () => {
     expect(request.prompt).toContain("/mattpocock-skills:domain-modeling");
     expect(request.prompt).toContain("/mattpocock-skills:prototype");
     expect(request.prompt.match(/\/mattpocock-skills:codebase-design/g)).toHaveLength(1);
+  });
+
+  it("leave out a Role-pack Built-in skill the owner disabled", async () => {
+    const { ports, ticket } = await building({ disabled: ["domain-modeling"] });
+
+    const { request } = ports.agentRunner.runs.find((run) => run.runId === ticket("Persist the choice").runId)!;
+
+    expect(request.prompt).toMatch(/^\/mattpocock-skills:tdd Implement Ticket #/);
+    expect(request.prompt).toContain("/mattpocock-skills:codebase-design");
+    expect(request.prompt).toContain("/mattpocock-skills:prototype");
+    expect(request.prompt).not.toContain("domain-modeling");
+  });
+
+  it("leave nothing to load when every skill of the Ticket's Roles is disabled", async () => {
+    const { ports, ticket } = await building({ disabled: ["codebase-design", "domain-modeling", "prototype"] });
+
+    const { request } = ports.agentRunner.runs.find((run) => run.runId === ticket("Persist the choice").runId)!;
+
+    expect(request.prompt).toMatch(/^\/mattpocock-skills:tdd Implement Ticket #/);
+    expect(request.prompt).not.toContain("Load these skills");
+  });
+
+  it("get a Role-pack Built-in skill back once the owner enables it, from the next pass on", async () => {
+    const { foreman, ports, ticket, implement, reviewers } = await building({ disabled: ["domain-modeling"] });
+    await implement("Persist the choice", "Saved the theme.", { "src/store.ts": "save" });
+    const { backend, frontend } = reviewers();
+    await ports.agentRunner.finish(backend!.runId, PASS);
+
+    expect((await foreman.skills.setEnabled("domain-modeling", true)).ok).toBe(true);
+    await ports.agentRunner.finish(frontend!.runId, "1. Read it back.\n\n<verdict>changes</verdict>");
+
+    const { request } = ports.agentRunner.runs.find((run) => run.runId === ticket("Persist the choice").runId)!;
+    expect(request.prompt).toMatch(/^\/mattpocock-skills:tdd Address the review findings/);
+    expect(request.prompt).toContain("/mattpocock-skills:domain-modeling");
+  });
+
+  it("keep a disabled Role-pack skill out of a pass sent back with review findings too", async () => {
+    const { ports, ticket, implement, reviewers } = await building({ disabled: ["domain-modeling"] });
+    await implement("Persist the choice", "Saved the theme.", { "src/store.ts": "save" });
+    const { backend, frontend } = reviewers();
+    await ports.agentRunner.finish(backend!.runId, PASS);
+
+    await ports.agentRunner.finish(frontend!.runId, "1. Read it back.\n\n<verdict>changes</verdict>");
+
+    const { request } = ports.agentRunner.runs.find((run) => run.runId === ticket("Persist the choice").runId)!;
+    expect(request.prompt).toMatch(/^\/mattpocock-skills:tdd Address the review findings/);
+    expect(request.prompt).toContain("/mattpocock-skills:codebase-design");
+    expect(request.prompt).not.toContain("domain-modeling");
+  });
+
+  it("don't touch the process skills: grilling still starts with grill-with-docs, which calls on domain-modeling, when it is disabled", async () => {
+    const { ports } = await building({ disabled: ["domain-modeling"] });
+
+    expect(ports.agentRunner.runs[0]!.request.prompt).toMatch(/^\/mattpocock-skills:grill-with-docs /);
+  });
+
+  it("can't lose a process skill: disabling one is refused, saying why", async () => {
+    const ports = createFakePorts();
+    const foreman = createForeman(ports);
+
+    const refused = await foreman.skills.setEnabled("tdd", false);
+
+    expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/tdd is a process skill.*always on/i) });
+    expect((await foreman.skills.list()).builtIns.find((skill) => skill.name === "tdd")).toMatchObject({ enabled: true, locked: true });
   });
 });

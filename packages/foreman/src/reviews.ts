@@ -4,7 +4,7 @@ import { describeFinishCheck } from "./finish-checks.ts";
 import { isLens, reviewerName, type Lens } from "./lenses.ts";
 import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
-import { implementerPrompt, REVIEWER_SKILL, reviewFocusOf } from "./roles.ts";
+import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
 import { FINDING_MARKS, verdictContradiction } from "./verdict-consistency.ts";
 
@@ -84,8 +84,8 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
    * Returns the Run's id, or undefined if it couldn't start.
    */
   readonly startReviewer: (order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">, view: Partial<RunView>) => Promise<string | undefined>;
-  /** Starts another Implementer pass of the Ticket's current attempt with this prompt, Diff-checked like every pass. Returns its Run's id, or undefined. */
-  readonly startPass: (order: OrderView, ticket: Ticket, prompt: string) => Promise<string | undefined>;
+  /** Starts another Implementer pass of the Ticket's current attempt for this reason (its prompt built by the Foreman), Diff-checked like every pass. Returns its Run's id, or undefined. */
+  readonly startPass: (order: OrderView, ticket: Ticket, pass: ImplementerPass) => Promise<string | undefined>;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
   /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
   readonly failRun: (runId: string, reason: string) => Promise<void>;
@@ -304,7 +304,7 @@ export function createReviews(deps: ReviewsDeps) {
       .filter((run) => run.verdict === "ChangesRequested")
       .map((run) => `## The ${reviewerName(run.role)}'s findings\n\n${findingsOf.get(run.id) ?? ""}`)
       .join("\n\n");
-    const runId = await deps.startPass(order, tracked, implementerPrompt(tracked, ticket.roles, findings));
+    const runId = await deps.startPass(order, tracked, { findings });
     if (runId === undefined) {
       await failAttempt(order, ticketId, review.implementerRunId, `Couldn't start another Implementer pass on Ticket #${ticketId}.`);
       return;
