@@ -148,7 +148,7 @@ export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";
 export { acceptanceCriteria, checkEvidenceMap, describeEvidenceMap, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
 export type { AttemptWork, EvidenceCheck, EvidenceCriterion, EvidenceMap, EvidenceProof } from "./evidence-map.ts";
 export { BLOCKING_MARK, NON_BLOCKING_MARK, verdictContradiction } from "./verdict-consistency.ts";
-export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
+export { LIBRARY_PLUGIN, SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export {
   createSkillLibrary,
   findSkillFolder,
@@ -189,6 +189,8 @@ export type {
 } from "./skill-library.ts";
 export { BUILT_IN_SKILLS, isBuiltInSkill, PROCESS_SKILLS } from "./built-in-skills.ts";
 export type { BuiltInSkill } from "./built-in-skills.ts";
+export { crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
+export type { CrowdedSkillAudience } from "./skill-warnings.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
 export { DEFAULT_TICKET_RISK, orderLabel, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";

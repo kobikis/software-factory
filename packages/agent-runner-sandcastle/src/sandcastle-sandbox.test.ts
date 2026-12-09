@@ -158,6 +158,35 @@ describe("sandcastleSandbox", () => {
     expect(calls[1]!.agent.env ?? {}).toEqual({});
   });
 
+  it("mounts a Run's library plugin read-only and passes it to Claude Code as a plugin directory, and nothing for a Run without one", async () => {
+    const { run, calls } = fakeRun();
+    const dockers: DockerOptions[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      docker: (options) => {
+        dockers.push(options);
+        return docker();
+      },
+    });
+
+    await sandbox.invoke(invocation({ pluginDir: "/run-skills/run-1" }));
+    await sandbox.invoke(invocation());
+
+    expect(dockers[0]!.mounts).toEqual([{ hostPath: "/run-skills/run-1", sandboxPath: "/opt/library", readonly: true }]);
+    const command = (index: number) => calls[index]!.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true }).command;
+    expect(command(0)).toContain("'--plugin-dir' '/opt/library'");
+    expect(dockers[1]!.mounts).toBeUndefined();
+    expect(command(1)).not.toContain("--plugin-dir");
+  });
+
+  it("refuses to mount a library plugin folder in the owner's home folder itself", async () => {
+    const { run } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, home: "/Users/owner" });
+
+    await expect(sandbox.invoke(invocation({ pluginDir: "/Users/owner" }))).rejects.toThrow();
+  });
+
   it("hands the finish-check hook an Implementer's test command and time limit, and asks Claude Code for hook events", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });

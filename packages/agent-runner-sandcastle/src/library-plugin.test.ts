@@ -1,0 +1,181 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import type { RunEvent, RunRequest, DeliveredSkill } from "@software-factory/foreman";
+import { InMemoryStateStore } from "@software-factory/foreman/fakes";
+import { SandcastleAgentRunner } from "./index.ts";
+import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
+
+// A Run's library Skills reach its sandbox as a local Claude Code plugin named
+// `library`: a host folder of the Run's own, written once when the Run starts
+// and handed to every turn, which the sandbox mounts read-only.
+
+const roots: string[] = [];
+afterAll(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function skillsRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "sf-run-skills-test-"));
+  roots.push(root);
+  return root;
+}
+
+const text = (value: string) => new TextEncoder().encode(value);
+
+const TRIP: DeliveredSkill = {
+  name: "trip-planner",
+  version: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  files: [
+    { path: "SKILL.md", bytes: text("---\nname: trip-planner\ndescription: Plans a trip.\n---\n\n# Trip planner\n") },
+    { path: "reference/cities.md", bytes: text("# Cities\n") },
+    { path: "scripts/fetch.sh", bytes: text("#!/bin/sh\necho hi\n") },
+  ],
+};
+const REVIEW: DeliveredSkill = {
+  name: "review-checklist",
+  version: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  files: [{ path: "SKILL.md", bytes: text("---\nname: review-checklist\ndescription: What to check.\n---\n") }],
+};
+
+const REQUEST: RunRequest = {
+  role: "backend",
+  prompt: "/mattpocock-skills:tdd Implement Ticket #7: Persist the theme",
+  orderId: "0c9e4f7a-1111-2222-3333-444455556666",
+  ticketId: "7",
+  targetRepo: "kobikis/example-app",
+  skills: [REVIEW, TRIP],
+};
+
+function recorder() {
+  const events: RunEvent[] = [];
+  const onEvent = async (event: RunEvent) => {
+    events.push(event);
+  };
+  async function reported<T extends RunEvent["type"]>(type: T): Promise<Extract<RunEvent, { type: T }>> {
+    return vi.waitFor(() => {
+      const found = events.findLast((event) => event.type === type);
+      if (!found) throw new Error(`no ${type} yet`);
+      return found as Extract<RunEvent, { type: T }>;
+    });
+  }
+  return { events, onEvent, reported };
+}
+
+const DONE = "Done.\n<promise>COMPLETE</promise>";
+
+describe("a Run's library Skills in its sandbox", () => {
+  it("are written to a folder of the Run's own as the `library` plugin, which every turn gets", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const { onEvent, reported } = recorder();
+    const { runId } = await runner.startRun(REQUEST, onEvent);
+
+    const first = await sandbox.next();
+    const plugin = first.invocation.pluginDir!;
+    expect(plugin).toContain(runId);
+    expect(JSON.parse(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf8"))).toMatchObject({ name: "library" });
+    expect(readdirSync(join(plugin, "skills")).sort()).toEqual(["review-checklist", "trip-planner"]);
+    expect(readFileSync(join(plugin, "skills", "trip-planner", "SKILL.md"), "utf8")).toContain("# Trip planner");
+    expect(readFileSync(join(plugin, "skills", "trip-planner", "reference", "cities.md"), "utf8")).toBe("# Cities\n");
+    // Read-only: nothing in the sandbox can change a Skill, even before the mount's own read-only flag.
+    expect(statSync(join(plugin, "skills", "trip-planner", "SKILL.md")).mode & 0o222).toBe(0);
+    // A script keeps the executable bit its shebang asks for.
+    expect(statSync(join(plugin, "skills", "trip-planner", "scripts", "fetch.sh")).mode & 0o111).not.toBe(0);
+    // The prompt is the Run's own: nothing about its Skills is added.
+    expect(first.invocation.prompt).toBe(REQUEST.prompt);
+
+    first.stream(line.init("s1"), line.result({ text: "Follow the OS setting?", sessionId: "s1" })).exit();
+    await reported("RunAsked");
+    await runner.resumeRun(runId, "Yes.");
+    const second = await sandbox.next();
+    expect(second.invocation.pluginDir).toBe(plugin);
+    expect(readdirSync(join(plugin, "skills")).sort()).toEqual(["review-checklist", "trip-planner"]);
+  });
+
+  it("are none for a Run without Skills: no plugin folder at all", async () => {
+    const root = skillsRoot();
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: root });
+    const { skills: _, ...withoutSkills } = REQUEST;
+
+    await runner.startRun(withoutSkills, recorder().onEvent);
+
+    expect((await sandbox.next()).invocation.pluginDir).toBeUndefined();
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("are removed from the host once the Run is over, finished or stopped", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const finished = recorder();
+    await runner.startRun(REQUEST, finished.onEvent);
+    const turn = await sandbox.next();
+    turn.stream(line.init("s"), line.result({ text: DONE })).exit();
+    await finished.reported("RunFinished");
+    await vi.waitFor(() => expect(existsSync(turn.invocation.pluginDir!)).toBe(false));
+
+    const { runId } = await runner.startRun(REQUEST, recorder().onEvent);
+    const stopped = await sandbox.next();
+    await runner.stopRun(runId);
+    await vi.waitFor(() => expect(existsSync(stopped.invocation.pluginDir!)).toBe(false));
+  });
+
+  it("fails the Run when Claude Code in the sandbox didn't load the library plugin, rather than run without its Skills", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const { onEvent, reported } = recorder();
+    await runner.startRun(REQUEST, onEvent);
+
+    (await sandbox.next())
+      .stream({ ...line.init("s"), plugins: [{ name: "mattpocock-skills", path: "/home/agent/.claude/plugins/mattpocock-skills" }] }, line.result({ text: DONE }))
+      .exit();
+
+    expect((await reported("RunFailed")).reason).toMatch(/didn't load the library plugin/);
+  });
+
+  it("runs a Run whose sandbox loaded the library plugin", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const { onEvent, reported } = recorder();
+    await runner.startRun(REQUEST, onEvent);
+
+    (await sandbox.next())
+      .stream(
+        {
+          ...line.init("s"),
+          plugins: [
+            { name: "mattpocock-skills", path: "/home/agent/.claude/plugins/mattpocock-skills" },
+            { name: "library", path: "/opt/library" },
+          ],
+        },
+        line.result({ text: DONE }),
+      )
+      .exit();
+
+    await reported("RunFinished");
+  });
+
+  it("are kept for a waiting Run across a restart of the factory, without their files in the runner's saved state", async () => {
+    const store = new InMemoryStateStore();
+    const sandbox = new ScriptedSandbox();
+    const root = skillsRoot();
+    const before = recorder();
+    const { runId } = await new SandcastleAgentRunner({ sandbox, store, skillsDir: root }).startRun(REQUEST, before.onEvent);
+    const first = await sandbox.next();
+    first.stream(line.init("s7"), line.result({ text: "Follow the OS setting?", sessionId: "s7" })).exit();
+    await before.reported("RunAsked");
+    await vi.waitFor(() => expect(store.text).toContain("s7"));
+    expect(store.text).not.toContain("Trip planner");
+
+    const sandboxAfter = new ScriptedSandbox();
+    const restarted = new SandcastleAgentRunner({ sandbox: sandboxAfter, store, skillsDir: root });
+    expect(await restarted.reattach(runId, recorder().onEvent)).toBe("waiting");
+    await restarted.resumeRun(runId, "Yes.");
+
+    const turn = await sandboxAfter.next();
+    expect(turn.invocation.pluginDir).toBe(first.invocation.pluginDir);
+    expect(readFileSync(join(turn.invocation.pluginDir!, "skills", "trip-planner", "SKILL.md"), "utf8")).toContain("# Trip planner");
+  });
+});

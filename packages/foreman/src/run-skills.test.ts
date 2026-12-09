@@ -1,0 +1,188 @@
+import { describe, expect, it } from "vitest";
+import { createForeman, type Foreman, type RunRequest } from "./index.ts";
+import { createFakePorts, type FakeSkillSource } from "./fakes/index.ts";
+
+// Factory Runs get their Skills: when a Run starts, the enabled Skills from the
+// Skill Library aimed at its kind, Roles and Lens go with it, at the versions
+// they had then, for the runner to copy into its sandbox as the `library`
+// plugin. Nothing about them is added to the prompt.
+
+const TARGET_REPO = "kobikis/example-app";
+
+function skillMd(name: string): string {
+  return `---\nname: ${name}\ndescription: The ${name} Skill. Use when it fits.\n---\n\n# ${name}\n`;
+}
+
+/** Adds a Skill from (fake) GitHub, aims it and, unless `enabled` is false, turns it on. Returns its version. */
+async function librarySkill(foreman: Foreman, github: FakeSkillSource, name: string, factory: string[], enabled = true): Promise<string> {
+  const link = `https://github.com/acme/skills/tree/main/${name}`;
+  const commit = github.publish(link, { "SKILL.md": skillMd(name), "reference/notes.md": `# Notes for ${name}\n` });
+  const added = await foreman.skills.add({ kind: "github", link, commit });
+  if (!added.ok) throw new Error(added.error);
+  const aimed = await foreman.skills.aim(name, { factory, assistant: false });
+  if (!aimed.ok) throw new Error(aimed.error);
+  if (enabled) await foreman.skills.setEnabled(name, true);
+  return commit;
+}
+
+/** The Skill names a Run's request carries, sorted. */
+function skillNames(request: RunRequest): string[] {
+  return (request.skills ?? []).map((skill) => skill.name).sort();
+}
+
+/** A factory whose library holds a Skill for each kind of Run, one for everyone, and a disabled one. */
+async function factoryWithLibrary() {
+  const ports = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
+  const foreman = createForeman(ports);
+  const github = ports.skillSource;
+  const versions: Record<string, string> = {};
+  for (const [name, audience, enabled] of [
+    ["house-style", ["everyone"], true],
+    ["spec-conventions", ["pm"], true],
+    ["api-checklist", ["backend"], true],
+    ["build-habits", ["implementer"], true],
+    ["review-checklist", ["reviewer"], true],
+    ["threat-model", ["security"], true],
+    ["boot-check", ["verifier"], true],
+    ["ui-polish", ["frontend"], true],
+    ["switched-off", ["everyone"], false],
+  ] as const) {
+    versions[name] = await librarySkill(foreman, github, name, [...audience], enabled);
+  }
+  return { ports, foreman, github, versions };
+}
+
+/** Takes the factory's Order through the PM's Runs to one backend Ticket, rated as given, whose Implementer is at work. */
+async function building(context: Awaited<ReturnType<typeof factoryWithLibrary>>, rating: Record<string, unknown> = { risk: "low" }) {
+  const { ports, foreman } = context;
+  const started = await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+  if (!started.ok) throw new Error(started.error);
+  await ports.agentRunner.finish("run-1");
+  await ports.agentRunner.finish("run-2", "# Sign-in\n\nSign in with a password.");
+  await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+  const tickets = [{ key: "T1", title: "Sign-in form", body: "1. A form that signs the owner in.", roles: ["backend"], blockedBy: [], ...rating }];
+  await ports.agentRunner.finish("run-3", ["```json", JSON.stringify(tickets), "```"].join("\n"));
+  const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+  const request = (runId: string) => ports.agentRunner.runs.find((run) => run.runId === runId)!.request;
+  return { order, request };
+}
+
+describe("a factory Run gets the enabled Skills aimed at it", () => {
+  it("the PM's Runs get the PM's Skills and everyone's, with every file, and nothing else", async () => {
+    const context = await factoryWithLibrary();
+    const { request } = await building(context);
+
+    for (const runId of ["run-1", "run-2", "run-3"]) expect(skillNames(request(runId))).toEqual(["house-style", "spec-conventions"]);
+    const pmSkill = request("run-1").skills!.find((skill) => skill.name === "spec-conventions")!;
+    expect(pmSkill.version).toBe(context.versions["spec-conventions"]);
+    expect(pmSkill.files.map((file) => [file.path, new TextDecoder().decode(file.bytes)])).toEqual([
+      ["SKILL.md", skillMd("spec-conventions")],
+      ["reference/notes.md", "# Notes for spec-conventions\n"],
+    ]);
+  });
+
+  it("a backend Implementer gets the Implementers', backend's and everyone's Skills: not a Reviewer's, a Lens's, another Role's or a disabled one", async () => {
+    const context = await factoryWithLibrary();
+    const { order, request } = await building(context);
+
+    const implementer = order().tickets[0]!.runId!;
+    expect(skillNames(request(implementer))).toEqual(["api-checklist", "build-habits", "house-style"]);
+  });
+
+  it("a Reviewer gets the Reviewers' and its Role's Skills, and a Lens its own as well", async () => {
+    const context = await factoryWithLibrary();
+    const { ports } = context;
+    const { order } = await building(context, { risk: "high" });
+
+    await ports.agentRunner.finish(order().tickets[0]!.runId!, "Added the form.", { branch: "b", commits: ["abc"] });
+
+    const reviewers = Object.fromEntries(
+      ports.agentRunner.runs.filter((run) => run.request.readOnly === true).map((run) => [run.request.role, skillNames(run.request)]),
+    );
+    expect(reviewers.backend).toEqual(["api-checklist", "house-style", "review-checklist"]);
+    expect(reviewers.security).toEqual(["house-style", "review-checklist", "threat-model"]);
+    expect(reviewers.doubt).toEqual(["house-style", "review-checklist"]);
+  });
+
+  it("records each Skill's name and version on the Run, as every Surface sees it", async () => {
+    const context = await factoryWithLibrary();
+    const { order } = await building(context);
+
+    const implementer = order().runs.find((run) => run.id === order().tickets[0]!.runId)!;
+    expect(implementer.skills).toEqual([
+      { name: "api-checklist", version: context.versions["api-checklist"] },
+      { name: "build-habits", version: context.versions["build-habits"] },
+      { name: "house-style", version: context.versions["house-style"] },
+    ]);
+  });
+
+  it("a Run nothing is aimed at gets no Skills, and the Run records none", async () => {
+    const ports = createFakePorts();
+    const foreman = createForeman(ports);
+    await librarySkill(foreman, ports.skillSource, "ui-polish", ["frontend"]);
+
+    await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+
+    expect(ports.agentRunner.runs[0]!.request.skills).toBeUndefined();
+    expect(foreman.orders()[0]!.runs[0]!.skills).toBeUndefined();
+  });
+});
+
+describe("a Run's Skills are available, never forced", () => {
+  it("adds nothing to the prompt: no slash command for a library Skill, and the Built-in skill's prompt as it was", async () => {
+    const withLibrary = await factoryWithLibrary();
+    await withLibrary.foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+    const bare = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
+    await createForeman(bare).execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+
+    const prompt = withLibrary.ports.agentRunner.runs[0]!.request.prompt;
+    expect(prompt).toBe(bare.agentRunner.runs[0]!.request.prompt);
+    expect(prompt).toMatch(/^\/mattpocock-skills:grill-with-docs /);
+    expect(prompt).not.toContain("library:");
+  });
+});
+
+describe("a Run keeps the Skill versions it started with", () => {
+  it("an update or a removal mid-Run reaches only the Runs that start after it", async () => {
+    const context = await factoryWithLibrary();
+    const { ports, foreman, github, versions } = context;
+    const { order, request } = await building(context);
+    const implementer = order().tickets[0]!.runId!;
+    const link = "https://github.com/acme/skills/tree/main/api-checklist";
+    const newer = github.publish(link, { "SKILL.md": skillMd("api-checklist").replace("# api-checklist", "# api-checklist, revised") });
+
+    const updated = await foreman.skills.approveUpdate("api-checklist", { kind: "github", link, commit: newer });
+    expect(updated.ok).toBe(true);
+    expect((await foreman.skills.remove("build-habits")).ok).toBe(true);
+
+    const started = request(implementer).skills!;
+    expect(started.find((skill) => skill.name === "api-checklist")!.version).toBe(versions["api-checklist"]);
+    expect(new TextDecoder().decode(started.find((skill) => skill.name === "api-checklist")!.files[0]!.bytes)).not.toContain("revised");
+    expect(started.map((skill) => skill.name)).toContain("build-habits");
+    expect(order().runs.find((run) => run.id === implementer)!.skills).toContainEqual({ name: "api-checklist", version: versions["api-checklist"] });
+
+    await ports.agentRunner.finish(implementer, "Added the form.", { branch: "b", commits: ["abc"] });
+    const reviewer = ports.agentRunner.runs.find((run) => run.request.readOnly === true)!;
+    const checklist = reviewer.request.skills!.find((skill) => skill.name === "api-checklist")!;
+    expect(checklist.version).toBe(newer);
+    expect(checklist.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+    expect(new TextDecoder().decode(checklist.files[0]!.bytes)).toContain("# api-checklist, revised");
+  });
+
+  it("a change to the library mid-Run reaches only the Runs that start after it", async () => {
+    const context = await factoryWithLibrary();
+    const { ports, foreman } = context;
+    const { order, request } = await building(context);
+    const implementer = order().tickets[0]!.runId!;
+    const before = request(implementer).skills;
+
+    await foreman.skills.setEnabled("house-style", false);
+    await foreman.skills.aim("ui-polish", { factory: ["everyone"], assistant: false });
+
+    expect(request(implementer).skills).toBe(before);
+    expect(order().runs.find((run) => run.id === implementer)!.skills!.map((skill) => skill.name)).toContain("house-style");
+    await ports.agentRunner.finish(implementer, "Added the form.", { branch: "b", commits: ["abc"] });
+    const reviewer = ports.agentRunner.runs.find((run) => run.request.readOnly === true)!;
+    expect(skillNames(reviewer.request)).toEqual(["api-checklist", "review-checklist", "ui-polish"]);
+  });
+});

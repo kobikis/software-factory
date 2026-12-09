@@ -127,7 +127,7 @@ import { createSupervision, type Hidden, type SupervisorOptions } from "./superv
 import { telegramRefusal } from "./telegram-scope.ts";
 import { errorText } from "./text.ts";
 import { createUnknownSenders, type UnknownSender, type UnknownSenderReport } from "./unknown-senders.ts";
-import { createSkillLibrary, type SkillLibrary } from "./skill-library.ts";
+import { createSkillLibrary, type DeliveredSkill, type SkillLibrary } from "./skill-library.ts";
 
 export type Unsubscribe = () => void;
 
@@ -575,10 +575,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     let runId: string;
     // Every Run reads the Brain lessons aimed at it, and no others.
     const ticket = request.ticketId === undefined ? undefined : order.tickets.find((candidate) => candidate.id === request.ticketId);
-    const lessons = selectLessons(await readBrainLessons(ports.brainStore), lessonReader({ ...view, role: request.role }, ticket));
+    const reader = lessonReader({ ...view, role: request.role }, ticket);
+    const lessons = selectLessons(await readBrainLessons(ports.brainStore), reader);
+    // And the enabled Skills from the Skill Library aimed at it, the same way, at the versions they have now: available, never in its prompt.
+    const delivered = await deliveredSkills(reader.audiences);
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { ...request, prompt: withLessons(request.prompt, lessons), orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
+        {
+          ...request,
+          prompt: withLessons(request.prompt, lessons),
+          orderId: order.id,
+          targetRepo: order.targetRepo,
+          ...budget.runLimits(modelRole),
+          ...(delivered.length > 0 && { skills: delivered }),
+        },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -588,7 +598,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now() }] });
+    const versions = delivered.map(({ name, version }) => ({ name, version }));
+    return save({
+      ...current,
+      runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now(), ...(versions.length > 0 && { skills: versions }) }],
+    });
+  }
+
+  /** The library Skills a Run of these audiences gets, with their files. A library that can't be read gives none. */
+  async function deliveredSkills(audiences: readonly string[]): Promise<readonly DeliveredSkill[]> {
+    try {
+      return await skills.deliver({ audiences });
+    } catch (error) {
+      console.error("Foreman could not read the Skill Library; the Run starts without its Skills", error);
+      return [];
+    }
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */

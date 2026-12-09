@@ -118,6 +118,12 @@ export interface SandboxInvocation {
    * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.
    */
   readonly evidenceDir?: string;
+  /**
+   * The host folder holding the Run's Skills from the Skill Library as the
+   * local plugin `library`: mounted read-only into the sandbox and passed to
+   * Claude Code with `--plugin-dir`. None: the Run has no library Skills.
+   */
+  readonly pluginDir?: string;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
