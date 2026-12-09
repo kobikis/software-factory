@@ -222,7 +222,10 @@ export function createAssistant({
       let outcome: { result: string } | { failure: string };
       try {
         // Watched by the access log, and marking the Task as having read external content when it reads mail, the calendar, Drive or the web.
-        const lookups = readingExternal(watched({ source: "task", sourceId: task.taskId }), readExternal);
+        const lookups = {
+          ...readingExternal(watched({ source: "task", sourceId: task.taskId }), readExternal),
+          ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills }),
+        };
         const research = await runtime.research(task.text, reportCost, lookups);
         outcome = { result: outbox.propose(task.taskId, research) };
       } catch (error) {

@@ -59,6 +59,24 @@ export interface SkillLibrary {
    * Assistant, which never gets a Skill whose files would run code.
    */
   enabledFor(reader: SkillReader): Promise<readonly LibrarySkill[]>;
+  /**
+   * What a reader is handed when its Run or Task starts: the Skills
+   * `enabledFor` gives it, each with every file as saved, read between the
+   * owner's changes so each Skill's files are the version its manifest names.
+   * Later changes reach only later Runs and Tasks.
+   */
+  deliver(reader: SkillReader): Promise<readonly DeliveredSkill[]>;
+}
+
+/** A Skill by name at one version: what a Run or Task records it started with. */
+export interface SkillVersion {
+  readonly name: string;
+  readonly version: string;
+}
+
+/** A Skill as a Run or Task is handed it: its name, its version and every file, paths relative to its folder. */
+export interface DeliveredSkill extends SkillVersion {
+  readonly files: readonly SkillFile[];
 }
 
 /** Where the owner adds a Skill from: a GitHub link or an upload, and for saving the version the review showed. */
@@ -204,11 +222,23 @@ const SCRIPT_EXTENSIONS = new Set([
   "jar", "exe", "dll", "so", "dylib", "wasm", "bin", "app",
 ]);
 
-/** Whether a file would run code: a script extension, a shebang or an executable bit. */
+/**
+ * Whether a file would run code: a script extension, a shebang or an
+ * executable bit, or a SKILL.md that runs some as it loads: Claude Code runs
+ * its inline !`command`s and ```! blocks when the Skill loads, and the hooks
+ * its front matter declares while it is active.
+ */
 export function runsCode(file: SkillFile): boolean {
   const name = file.path.split("/").at(-1)!;
   const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
-  return file.executable === true || SCRIPT_EXTENSIONS.has(extension) || (file.bytes[0] === 0x23 && file.bytes[1] === 0x21);
+  if (file.executable === true || SCRIPT_EXTENSIONS.has(extension) || (file.bytes[0] === 0x23 && file.bytes[1] === 0x21)) return true;
+  return name === SKILL_ENTRY && skillRunsShell(new TextDecoder().decode(file.bytes));
+}
+
+/** Whether a SKILL.md's text runs shell commands as it loads (inline or a block), or declares hooks in its front matter. */
+function skillRunsShell(text: string): boolean {
+  const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1] ?? "";
+  return /!`[^`\n]+`/.test(text) || /^\s*(?:```|~~~)\s*!/m.test(text) || /^hooks\s*:/m.test(front);
 }
 
 /** Why a Skill with these files is too big, or undefined. Sources check it before downloading anything. */
@@ -372,6 +402,23 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
   const changed = (why: string) => ({ at: deps.now().toISOString(), why });
 
+  /** The enabled Skills aimed at a reader, by their manifests alone: for the Assistant, only those that say they run no code. */
+  async function aimedAt(reader: SkillReader): Promise<LibrarySkill[]> {
+    const enabled = (await skills()).filter((skill) => skill.enabled);
+    if (reader === "assistant") return enabled.filter((skill) => skill.audience.assistant && !skill.runsCode);
+    const audiences = new Set<string>([EVERYONE, ...reader.audiences]);
+    return enabled.filter((skill) => skill.audience.factory.some((audience) => audiences.has(audience)));
+  }
+
+  /** The enabled Skills a reader gets (SkillLibrary.enabledFor): for the Assistant, checked file by file too. */
+  async function enabledFor(reader: SkillReader): Promise<readonly LibrarySkill[]> {
+    const aimed = await aimedAt(reader);
+    if (reader !== "assistant") return aimed;
+    const forAssistant: LibrarySkill[] = [];
+    for (const skill of aimed) if (!(await savedFilesRunCode(skill.name))) forAssistant.push(skill);
+    return forAssistant;
+  }
+
   return {
     async list() {
       return { skills: await skills(), builtIns: BUILT_IN_SKILLS.map((skill) => ({ ...skill, enabled: true, locked: true })) };
@@ -527,17 +574,21 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       });
     },
 
-    async enabledFor(reader) {
-      const enabled = (await skills()).filter((skill) => skill.enabled);
-      if (reader === "assistant") {
-        const forAssistant: LibrarySkill[] = [];
-        for (const skill of enabled) {
-          if (skill.audience.assistant && !skill.runsCode && !(await savedFilesRunCode(skill.name))) forAssistant.push(skill);
+    enabledFor,
+
+    deliver(reader) {
+      // In the write queue, so no add, update or removal lands between reading a manifest and its files.
+      return serially(async () => {
+        const delivered: DeliveredSkill[] = [];
+        // Each Skill's files are read once, and checked here for the Assistant, as `enabledFor` would.
+        for (const skill of await aimedAt(reader)) {
+          const files: SkillFile[] = [...(await savedFiles(skill.name))].map(([path, bytes]) => ({ path, bytes }));
+          // The Assistant has no shell: whatever its manifest says, a Skill with a file that would run code never reaches it.
+          if (reader === "assistant" && files.some((file) => runsCode(file))) continue;
+          delivered.push({ name: skill.name, version: skill.version, files: files.sort(skillFileOrder) });
         }
-        return forAssistant;
-      }
-      const audiences = new Set<string>([EVERYONE, ...reader.audiences]);
-      return enabled.filter((skill) => skill.audience.factory.some((audience) => audiences.has(audience)));
+        return delivered;
+      });
     },
   };
 

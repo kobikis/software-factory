@@ -163,6 +163,7 @@ export {
 export { ZIP_LIMITS } from "./skill-zip.ts";
 export type {
   BuiltInSkillView,
+  DeliveredSkill,
   GitHubLinkOrigin,
   LibraryGitHubSource,
   LibrarySkill,
@@ -181,6 +182,7 @@ export type {
   SkillUpdate,
   SkillUpdateCheck,
   SkillUpdateResult,
+  SkillVersion,
   SkillWriteResult,
   UploadedSkillOrigin,
   UploadOrigin,
