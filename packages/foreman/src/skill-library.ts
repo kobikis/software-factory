@@ -308,6 +308,18 @@ export function findSkillFolder(paths: readonly string[], where: string): { ok: 
   return { ok: true, folder: entry === SKILL_ENTRY ? "" : entry.slice(0, -`/${SKILL_ENTRY}`.length) };
 }
 
+/**
+ * Splits a source's files at a folder ("" for the top): those inside it, with
+ * paths made relative to it, and those outside it, as they were.
+ */
+export function splitAtFolder<T extends { readonly path: string }>(files: readonly T[], folder: string): { inside: T[]; outside: T[] } {
+  const prefix = folder === "" ? "" : `${folder}/`;
+  return {
+    inside: files.filter((file) => file.path.startsWith(prefix)).map((file) => ({ ...file, path: file.path.slice(prefix.length) })),
+    outside: files.filter((file) => !file.path.startsWith(prefix)),
+  };
+}
+
 function listed(paths: readonly string[], most = 20): string {
   const shown = paths.slice(0, most).join(", ");
   return paths.length > most ? `${shown} and ${paths.length - most} more` : shown;
@@ -883,12 +895,8 @@ function unpackUpload(origin: UploadOrigin): { ok: true; files: SkillFile[]; out
     "the upload",
   );
   if (!found.ok) return found;
-  const prefix = found.folder === "" ? "" : `${found.folder}/`;
-  return {
-    ok: true,
-    files: files.filter((file) => file.path.startsWith(prefix)).map((file) => ({ ...file, path: file.path.slice(prefix.length) })),
-    outside: files.filter((file) => !file.path.startsWith(prefix)).map((file) => file.path),
-  };
+  const { inside, outside } = splitAtFolder(files, found.folder);
+  return { ok: true, files: inside, outside: outside.map((file) => file.path) };
 }
 
 /**

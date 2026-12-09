@@ -157,6 +157,7 @@ export {
   isSkippedSkillPath,
   runsCode,
   SKILL_NAME,
+  splitAtFolder,
   SKILL_ENTRY,
   SKILL_LIMITS,
   skillContentHash,

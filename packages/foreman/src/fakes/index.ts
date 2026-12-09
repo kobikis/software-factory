@@ -75,7 +75,7 @@ import type {
   SkillFile,
   SkillSource,
 } from "../ports/index.ts";
-import { findSkillFolder } from "../skill-library.ts";
+import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { DiffCheckResult } from "../diff-check.ts";
 import { checkDiff } from "../diff-check-patterns.ts";
@@ -1839,8 +1839,7 @@ export class FakeSkillSource implements SkillSource {
     const { at, version } = found;
     const folder = findSkillFolder(version.files.map((file) => file.path), link);
     if (!folder.ok) return folder;
-    const prefix = folder.folder === "" ? "" : `${folder.folder}/`;
-    const files = version.files.filter((file) => file.path.startsWith(prefix)).map((file) => ({ ...file, path: file.path.slice(prefix.length) }));
+    const files = splitAtFolder(version.files, folder.folder).inside;
     const { repo, path } = fakeGitHubLink(at);
     const skillPath = [path, folder.folder].filter(Boolean).join("/");
     const url = `https://github.com/${repo}/tree/${version.commit}${skillPath ? `/${skillPath}` : ""}`;
