@@ -13,6 +13,11 @@ import {
   type AssistantActionItem,
   type AssistantNotice,
   type AssistantTaskView,
+  skillListings,
+  skillsUsedText,
+  SKILL_LIBRARY_READ_ONLY,
+  type SkillLibraryView,
+  type SkillListing,
   type InboxDecision,
   type OrderSuggestionItem,
   type ScheduleChange,
@@ -40,7 +45,7 @@ export const TELEGRAM_WORDS = {
   /** The same words for a wrong, expired or used code, so a guess learns nothing. */
   pairRefused: `That pairing code didn't work. Make a new one on the factory's Telegram card (Settings → Connections) and send it within ${TELEGRAM_PAIRING_MINUTES} minutes.`,
   textOnly: "I read text messages only. Send your request as text.",
-  help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. The factory's Orders and Gates stay in its UI and Slack.",
+  help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. \"skills\" lists the Skill Library, which changes only in the factory UI. The factory's Orders and Gates stay in its UI and Slack.",
   /** A button pressed by someone other than the owner. */
   ownerOnlyButton: "Only this factory's owner can decide that.",
 } as const;
@@ -60,9 +65,35 @@ export function renderAssistantRefusal(error: string): string {
 
 /** The Assistant's answer to a Task asked on Telegram, or why it couldn't do it. */
 export function renderTaskEnded(task: AssistantTaskView): string {
-  if (task.status === "Failed") return `The Assistant couldn't do that: ${task.failure ?? ""}`;
+  const used = task.skillsUsed === undefined ? "" : `\n\nSkills used: ${skillsUsedText(task.skillsUsed)}`;
+  if (task.status === "Failed") return `The Assistant couldn't do that: ${task.failure ?? ""}${used}`;
   const answer = `Assistant: ${task.result ?? ""}`;
-  return task.cost ? `${answer}\n\nCost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}` : answer;
+  return `${task.cost ? `${answer}\n\nCost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}` : answer}${used}`;
+}
+
+/**
+ * `skills`: the Skill Library, read-only: each Skill's name, who it's for,
+ * whether it's enabled and its version, then the Built-in skills, marked.
+ */
+export function renderSkills(view: SkillLibraryView): string {
+  const { library, builtIns } = skillListings(view);
+  const line = (skill: SkillListing, builtIn = false) => `• ${skill.name}${builtIn ? " · Built-in" : ""} · ${skill.who} · ${skill.state}${builtIn ? "" : ` · ${skill.version}`}`;
+  return [
+    "Skill Library",
+    ...(library.length === 0 ? ["No Skills in the library yet."] : library.map((skill) => line(skill))),
+    "",
+    "Built-in skills (they come with the sandbox image)",
+    ...builtIns.map((skill) => line(skill, true)),
+    "",
+    "Add, change or remove Skills on the Skills page in the factory UI (Settings → Skills).",
+  ].join("\n");
+}
+
+/** Someone asked the bot to change the Skill Library, which only its page does. */
+export const SKILL_CHANGE_REFUSED = `${SKILL_LIBRARY_READ_ONLY} "skills" lists it here.`;
+
+export function renderSkillsRefusal(error: string): string {
+  return `Couldn't read the Skill Library: ${error}`;
 }
 
 /**

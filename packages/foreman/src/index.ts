@@ -161,6 +161,8 @@ export {
   skillSizeProblem,
 } from "./skill-library.ts";
 export { ZIP_LIMITS } from "./skill-zip.ts";
+export { shortSkillVersion, SKILL_LIBRARY_READ_ONLY, skillAudienceText, skillListings, skillsUsedText } from "./skill-words.ts";
+export type { SkillListing } from "./skill-words.ts";
 export type {
   BuiltInSkillView,
   DeliveredSkill,

@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { BRAIN_PATHS, isBrainFilePath } from "./brain.ts";
 import { BUILT_IN_SKILLS, isBuiltInSkill, type BuiltInSkill } from "./built-in-skills.ts";
-import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
+import { EVERYONE, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
 import { lineDiff, type DiffLine } from "./line-diff.ts";
 import { SKILLS_PLUGIN } from "./skills.ts";
 import type { BrainFile, BrainStore, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
 import { unpackZip, uploadPath, uploadPathProblem } from "./skill-zip.ts";
+import { skillAudienceText } from "./skill-words.ts";
 
 /**
  * The Skill Library (GLOSSARY): the Skills the owner has approved, each at a
@@ -533,7 +534,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
           return { ok: false, error: `${skill.name} has scripts, and the Assistant has no shell: it can't be on for the Assistant.` };
         }
         const next = { ...skill, audience: parsed.audience, changed: changed("Changed who it's for") };
-        return { skill: next, message: `Skill ${describe(next)} is now for ${audienceText(parsed.audience)}` };
+        return { skill: next, message: `Skill ${describe(next)} is now for ${skillAudienceText(parsed.audience)}` };
       });
     },
 
@@ -769,12 +770,6 @@ function manifestFile(skill: LibrarySkill): BrainFile {
 function describe(skill: LibrarySkill): string {
   const from = skill.source.kind === "upload" ? `uploaded, content hash sha256:${skill.source.hash}` : `from ${skill.source.url.replace(/^https?:\/\//, "")}`;
   return `${skill.name} (version ${skill.version.slice(0, 7)}, ${from})`;
-}
-
-function audienceText(audience: SkillAudience): string {
-  const names = [...audience.factory.map((value) => LESSON_AUDIENCE_LABELS[value]), ...(audience.assistant ? ["the Assistant"] : [])];
-  if (names.length === 0) return "nobody";
-  return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 /** Who a Skill is for, from untrusted values: known audiences in canonical order, `everyone` alone if named. */
