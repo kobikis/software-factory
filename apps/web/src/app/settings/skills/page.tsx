@@ -20,8 +20,9 @@ export default async function SkillsPage() {
     >
       <div className="flex max-w-[880px] flex-col gap-5">
         <p className="m-0 max-w-[640px] text-xs leading-relaxed text-muted-foreground">
-          The Skill Library: Skills you approved, each at a fixed version, and who each is for. Agents see an enabled Skill by its description and
-          load it when it fits; no agent can change the library. Every change here is one commit in the Brain.
+          The Skill Library: Skills you approved, each at a fixed version, in two libraries that share nothing. Factory skills reach factory Runs,
+          Assistant skills reach Assistant Tasks. Agents see an enabled Skill by its description and load it when it fits; no agent can change the
+          library. Every change here is one commit in the Brain.
         </p>
         <SkillLibrary view={view} />
       </div>

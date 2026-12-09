@@ -22,14 +22,18 @@ function setup() {
   };
   const slack = createFakeSlack({ foreman: recording, factoryChannel: "CFACTORY", ownerUserId: "UOWNER", uiUrl: "http://factory.test" });
 
-  /** Adds a Skill from the fake GitHub, aimed and enabled as asked. Returns its version. */
-  async function skill(name: string, audience: { factory: string[]; assistant: boolean }, enabled = true): Promise<string> {
+  /**
+   * Adds a Skill from the fake GitHub to Assistant skills, or with a list of
+   * factory agents to Factory skills, aimed so, and enables it as asked. Returns its version.
+   */
+  async function skill(name: string, factory?: string[], enabled = true): Promise<string> {
+    const library = factory === undefined ? "assistant" : "factory";
     const link = `https://github.com/acme/skills/tree/main/${name}`;
     const commit = ports.skillSource.publish(link, { "SKILL.md": skillMd(name) });
-    const added = await foreman.skills.add({ kind: "github", link, commit });
+    const added = await foreman.skills.add(library, { kind: "github", link, commit });
     if (!added.ok) throw new Error(added.error);
-    await foreman.skills.aim(name, audience);
-    if (enabled) await foreman.skills.setEnabled(name, true);
+    if (factory !== undefined) await foreman.skills.aim("factory", name, factory);
+    if (enabled) await foreman.skills.setEnabled(library, name, true);
     return commit;
   }
   return { foreman, commands, slack, ports, skill };
@@ -62,16 +66,19 @@ describe("the Skill Library in Slack", () => {
 });
 
 describe("`skills` in Slack", () => {
-  it("lists each Skill with who it's for, whether it's enabled and its version, then the Built-in skills, marked", async () => {
+  it("lists Factory skills and Assistant skills under their own headings, each Skill with whether it's enabled and its version, then the Built-in skills, marked", async () => {
     const { slack, skill } = setup();
-    const trip = await skill("trip-planner", { factory: [], assistant: true });
-    const review = await skill("review-checklist", { factory: ["reviewer", "security"], assistant: false }, false);
+    const trip = await skill("trip-planner");
+    const review = await skill("review-checklist", ["reviewer", "security"], false);
 
     await slack.receive(mention(slack.botUserId, "skills"));
 
     const reply = slack.messages().at(-1)!.text;
-    expect(reply).toContain(`\`review-checklist\` · for Reviewers and security Lens · disabled · version ${review.slice(0, 7)}`);
-    expect(reply).toContain(`\`trip-planner\` · for the Assistant · enabled · version ${trip.slice(0, 7)}`);
+    const [factorySkills, assistantSkills] = reply.split("*Assistant skills* (they reach Assistant Tasks)");
+    expect(factorySkills).toContain("*Factory skills* (they reach factory Runs)");
+    expect(factorySkills).toContain(`\`review-checklist\` · for Reviewers and security Lens · disabled · version ${review.slice(0, 7)}`);
+    expect(factorySkills).not.toContain("trip-planner");
+    expect(assistantSkills).toContain(`\`trip-planner\` · enabled · version ${trip.slice(0, 7)}`);
     expect(reply).toContain("*Built-in skills*");
     expect(reply).toContain("`tdd` · Built-in · for every Order: the Foreman starts Runs with it · always on");
     expect(reply).toContain("`codebase-design` · Built-in · for backend, frontend and data Implementers · enabled");
@@ -80,7 +87,7 @@ describe("`skills` in Slack", () => {
 
   it("shows a Role-pack Built-in skill the owner disabled as disabled", async () => {
     const { slack, foreman } = setup();
-    await foreman.skills.setEnabled("prototype", false);
+    await foreman.skills.setEnabled("factory", "prototype", false);
 
     await slack.receive(dm("skills"));
 
@@ -93,7 +100,7 @@ describe("`skills` in Slack", () => {
     await slack.receive(dm("Skills?"));
 
     expect(commands).toEqual([]);
-    expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DUOWNER", text: expect.stringContaining("No Skills in the library yet") })]);
+    expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DUOWNER", text: expect.stringContaining("*Factory skills* (they reach factory Runs)\nNone yet.") })]);
   });
 
   it("is read-only, like `settings`: anyone in the factory channel may ask, and elsewhere only the owner", async () => {
@@ -109,7 +116,7 @@ describe("`skills` in Slack", () => {
 
   it("has no command that changes the library: asking to is refused, changes nothing and starts nothing", async () => {
     const { slack, commands, foreman, ports, skill } = setup();
-    await skill("trip-planner", { factory: [], assistant: true });
+    await skill("trip-planner");
     const before = await foreman.skills.list();
     const commits = ports.brainStore.commits.length;
 
@@ -128,7 +135,7 @@ describe("`skills` in Slack", () => {
 describe("an Assistant Task's reply in Slack", () => {
   it("says which of its Skills it used, with their versions", async () => {
     const { slack, ports, skill } = setup();
-    const trip = await skill("trip-planner", { factory: [], assistant: true });
+    const trip = await skill("trip-planner");
     await slack.receive(mention(slack.botUserId, "ask use the trip-planner skill for Lisbon"));
     const { taskId } = ports.assistant.tasks[0]!;
 
@@ -139,7 +146,7 @@ describe("an Assistant Task's reply in Slack", () => {
 
   it("says so on a failed Task too, and nothing of Skills when it used none", async () => {
     const { slack, ports, skill } = setup();
-    const trip = await skill("trip-planner", { factory: [], assistant: true });
+    const trip = await skill("trip-planner");
     await slack.receive(mention(slack.botUserId, "ask use the trip-planner skill"));
     await slack.receive(mention(slack.botUserId, "ask anything new?"));
     const [first, second] = ports.assistant.tasks;

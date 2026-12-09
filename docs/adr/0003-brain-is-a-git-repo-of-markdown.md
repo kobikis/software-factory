@@ -15,6 +15,8 @@ Amendment (spec #84, aimed lessons): a lesson page carries its audience and area
 
 Amendment (spec #128, the Skill Library): the Brain is no longer markdown only. The Skill Library lives under `skills/`: each Skill's files at `skills/<name>/`, of any type (scripts and binary assets as well as markdown, each with its executable bit, which git keeps), and beside them a JSON manifest per Skill at `skills/<name>.json` saying its version, source, files, who it is for and whether it is enabled. Everywhere else the Brain stays markdown. Only the owner's actions in Settings → Skills write `skills/`, each one Brain commit made by the factory process. Agents can't: the Brain the Foreman commits agents' changes through refuses any path there, and there is no proposal kind for a Skill, so a Skill never waits in the Inbox like a lesson.
 
+Amendment (ticket #138, two libraries): `skills/` now holds the Skill Library's two libraries, each in its own folder: `skills/factory/<name>/` and `skills/factory/<name>.json` for Factory skills (with the Built-in skills' switches), `skills/assistant/<name>/` and `skills/assistant/<name>.json` for Assistant skills. A Brain saved in the earlier layout is moved into them in one commit the first time the library is read; git keeps the old paths' history.
+
 ## Considered Options
 
 - **A database (Postgres + vector search) as the system of record.** Rejected: agents need a tool layer to read it, there's no history or review without building it, and it is less friendly to humans.

@@ -67,7 +67,7 @@ export async function writeSkillsPlugin(skillsDir: string, skills: readonly Deli
   await mkdir(skillsDir, { recursive: true, mode: 0o700 });
   const writing = join(skillsDir, `${WRITING}${randomUUID()}`);
   try {
-    const manifest = { name: LIBRARY_PLUGIN, description: "The owner's Skill Library: Skills turned on for the Assistant." };
+    const manifest = { name: LIBRARY_PLUGIN, description: "The owner's Assistant skills, from the Skill Library." };
     await put(join(writing, ".claude-plugin", "plugin.json"), new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`));
     for (const skill of deliverable) {
       for (const file of skill.files) await put(join(writing, "skills", skill.name, ...file.path.split("/")), file.bytes);

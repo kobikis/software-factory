@@ -34,14 +34,18 @@ async function factory() {
   bots.push(bot);
   const toOwner = () => telegram.messages(OWNER.id).map((message) => message.text);
 
-  /** Adds a Skill from the fake GitHub, aimed and enabled as asked. Returns its version. */
-  async function skill(name: string, audience: { factory: string[]; assistant: boolean }, enabled = true): Promise<string> {
+  /**
+   * Adds a Skill from the fake GitHub to Assistant skills, or with a list of
+   * factory agents to Factory skills, aimed so, and enables it as asked. Returns its version.
+   */
+  async function skill(name: string, factory?: string[], enabled = true): Promise<string> {
+    const library = factory === undefined ? "assistant" : "factory";
     const link = `https://github.com/acme/skills/tree/main/${name}`;
     const commit = ports.skillSource.publish(link, { "SKILL.md": skillMd(name) });
-    const added = await foreman.skills.add({ kind: "github", link, commit });
+    const added = await foreman.skills.add(library, { kind: "github", link, commit });
     if (!added.ok) throw new Error(added.error);
-    await foreman.skills.aim(name, audience);
-    if (enabled) await foreman.skills.setEnabled(name, true);
+    if (factory !== undefined) await foreman.skills.aim("factory", name, factory);
+    if (enabled) await foreman.skills.setEnabled(library, name, true);
     return commit;
   }
   return { ports, foreman, telegram, toOwner, skill };
@@ -54,18 +58,23 @@ describe("the Skill Library on Telegram", () => {
 });
 
 describe("`skills` on Telegram", () => {
-  it("lists each Skill with who it's for, whether it's enabled and its version, then the Built-in skills, marked", async () => {
+  it("lists Factory skills and Assistant skills under their own headings, each Skill with whether it's enabled and its version, then the Built-in skills, marked", async () => {
     const { telegram, toOwner, skill, foreman, ports } = await factory();
-    const trip = await skill("trip-planner", { factory: [], assistant: true });
-    const review = await skill("review-checklist", { factory: ["implementer", "backend"], assistant: false }, false);
-    await foreman.skills.setEnabled("diagnosing-bugs", false);
+    const trip = await skill("trip-planner");
+    const review = await skill("review-checklist", ["implementer", "backend"], false);
+    const tripForAgents = await skill("trip-planner", ["pm"]);
+    await foreman.skills.setEnabled("factory", "diagnosing-bugs", false);
 
     telegram.message(OWNER, "skills");
 
     await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
     const reply = toOwner()[0]!;
-    expect(reply).toContain(`review-checklist · for Implementers and backend · disabled · version ${review.slice(0, 7)}`);
-    expect(reply).toContain(`trip-planner · for the Assistant · enabled · version ${trip.slice(0, 7)}`);
+    const [factorySkills, assistantSkills] = reply.split("Assistant skills (they reach Assistant Tasks)");
+    expect(factorySkills).toContain("Factory skills (they reach factory Runs)");
+    expect(factorySkills).toContain(`review-checklist · for Implementers and backend · disabled · version ${review.slice(0, 7)}`);
+    expect(factorySkills).toContain(`trip-planner · for PM · enabled · version ${tripForAgents.slice(0, 7)}`);
+    expect(assistantSkills).toContain(`trip-planner · enabled · version ${trip.slice(0, 7)}`);
+    expect(assistantSkills).not.toContain("review-checklist");
     expect(reply).toContain("Built-in skills");
     expect(reply).toContain("grill-with-docs · Built-in · for every Order: the Foreman starts Runs with it · always on");
     expect(reply).toContain("diagnosing-bugs · Built-in · for devops Implementers · disabled");
@@ -78,12 +87,13 @@ describe("`skills` on Telegram", () => {
     telegram.message(OWNER, "/skills@factory_bot");
 
     await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
-    expect(toOwner()[0]).toContain("No Skills in the library yet.");
+    expect(toOwner()[0]).toContain("Factory skills (they reach factory Runs)\nNone yet.");
+    expect(toOwner()[0]).toContain("Assistant skills (they reach Assistant Tasks)\nNone yet.");
   });
 
   it("has no command that changes the library: asking to is refused, changes nothing and asks the Assistant nothing", async () => {
     const { telegram, toOwner, skill, foreman, ports } = await factory();
-    await skill("trip-planner", { factory: [], assistant: true });
+    await skill("trip-planner");
     const before = await foreman.skills.list();
     const commits = ports.brainStore.commits.length;
     const attempts = ["skills disable trip-planner", "/skills remove trip-planner", "skill add https://github.com/acme/skills", "/skill enable prototype"];
@@ -120,7 +130,7 @@ describe("`skills` on Telegram", () => {
 describe("an Assistant Task's answer on Telegram", () => {
   it("says which of its Skills it used, with their versions, answered or failed", async () => {
     const { telegram, toOwner, skill, ports } = await factory();
-    const trip = await skill("trip-planner", { factory: [], assistant: true });
+    const trip = await skill("trip-planner");
     telegram.message(OWNER, "Use the trip-planner skill for Lisbon");
     telegram.message(OWNER, "Use it again");
     await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(2));

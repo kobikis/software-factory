@@ -2,12 +2,20 @@ import { plural } from "@software-factory/foreman/client";
 import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 
-/** Settings' Skills section: how many Skills the library has and how many are enabled, and the way to Settings → Skills. */
-export function SkillsOverview({ skills, enabled, builtIns }: { skills: number; enabled: number; builtIns: number }) {
+interface LibraryCount {
+  readonly count: number;
+  readonly enabled: number;
+}
+
+/** Settings' Skills section: how many Skills each library has and how many are enabled, and the way to Settings → Skills. */
+export function SkillsOverview({ factory, assistant, builtIns }: { factory: LibraryCount; assistant: LibraryCount; builtIns: number }) {
+  const counted = (library: LibraryCount, name: string) => (library.count === 0 ? `no ${name}s` : `${plural(library.count, name)}, ${library.enabled} enabled`);
+  const factoryText = counted(factory, "Factory skill");
   return (
     <>
       <p className="m-0 text-sm">
-        {skills === 0 ? "No Skills added yet" : `${plural(skills, "Skill")}, ${enabled} enabled`}, and {builtIns} Built-in skills.
+        {factoryText.charAt(0).toUpperCase()}
+        {factoryText.slice(1)} (and {builtIns} Built-in skills); {counted(assistant, "Assistant skill")}.
       </p>
       <Link href="/settings/skills" className="inline-flex w-fit items-center gap-1 text-sm font-medium text-link hover:underline">
         Manage skills

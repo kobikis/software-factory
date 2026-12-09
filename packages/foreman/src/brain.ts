@@ -15,9 +15,11 @@ export const BRAIN_PATHS = {
   holdout: "holdout",
   lessons: "lessons",
   /**
-   * The Skill Library: each Skill's files under `skills/<name>/`, and its
-   * manifest at `skills/<name>.json`. Only the owner writes it; both trust
-   * zones read it read-only (ADR-0004).
+   * The Skill Library, a folder for each of its two libraries: each Skill's
+   * files under `skills/<library>/<name>/`, and its manifest at
+   * `skills/<library>/<name>.json`, `<library>` being `factory` or
+   * `assistant`. Only the owner writes it; each trust zone reads its own
+   * library read-only (ADR-0004).
    */
   skills: "skills",
 } as const;

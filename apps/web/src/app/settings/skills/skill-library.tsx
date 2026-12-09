@@ -1,17 +1,29 @@
 "use client";
 
-import type { BuiltInSkillView, LibrarySkill, SkillAudience, SkillFileChange, SkillLibraryView, SkillReview, SkillUpdate } from "@software-factory/foreman";
+import type {
+  AssistantSkill,
+  BuiltInSkillView,
+  FactorySkill,
+  LibrarySkill,
+  SkillFileChange,
+  SkillLibraryName,
+  SkillLibraryView,
+  SkillReview,
+  SkillUpdate,
+} from "@software-factory/foreman";
 import {
+  crowdedAssistantSkills,
   crowdedSkillAudiences,
   EVERYONE,
   LESSON_AUDIENCE_LABELS,
   LESSON_AUDIENCES,
   shortSkillVersion,
+  SKILL_LIBRARY_LABELS,
   SKILLS_PER_AUDIENCE_WARNING,
 } from "@software-factory/foreman/client";
 import { Ellipsis, ExternalLink, Lock, Plus, TriangleAlert, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PageDiff } from "@/components/page-diff";
@@ -24,38 +36,52 @@ import { showToast } from "@/lib/show-toast";
 import { cn } from "@/lib/utils";
 import { connectionRequest } from "../connections/request";
 
-type Audience = SkillAudience["factory"][number];
+type Audience = FactorySkill["audience"][number];
 
 /** Everyone first, then each kind of Run, Role and Lens, as lessons are aimed. */
 const AUDIENCES: readonly Audience[] = [EVERYONE, ...LESSON_AUDIENCES.filter((audience) => audience !== EVERYONE)];
 
-/** Settings → Skills: the library's Skills with their switches, Add skill, and the Built-in skills. */
+/** Where a library Skill's routes are: `/api/skills/<library>/<name>`. */
+function skillPath(skill: { readonly library: SkillLibraryName; readonly name: string }): string {
+  return `/api/skills/${skill.library}/${encodeURIComponent(skill.name)}`;
+}
+
+/**
+ * Settings → Skills: Add skill, then the two libraries, which share nothing:
+ * Factory skills (with the Built-in skills) and Assistant skills, each Skill
+ * with its switch.
+ */
 export function SkillLibrary({ view }: { view: SkillLibraryView }) {
   return (
     <>
-      <section aria-labelledby="library-heading" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="library-heading" className="m-0 text-sm font-semibold">
-            Library
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="m-0 max-w-[560px] text-xs leading-relaxed text-muted-foreground">
+          A Skill is in one library and stays there. To use it on the other side, add it there too: each copy has its own version, switch and
+          updates.
+        </p>
+        <AddSkill />
+      </div>
+      <section aria-labelledby="factory-heading" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
+        <div className="flex flex-col gap-1">
+          <h2 id="factory-heading" className="m-0 text-sm font-semibold">
+            {SKILL_LIBRARY_LABELS.factory}
           </h2>
-          <AddSkill />
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">They reach factory Runs only: turn each on for the agents it helps.</p>
         </div>
-        <CrowdedAudiences skills={view.skills} />
-        {view.skills.length === 0 ? (
-          <p className="m-0 text-sm text-muted-foreground">No Skills yet. Add one from GitHub or upload one: it stays off until you choose who it&apos;s for and enable it.</p>
+        <CrowdedAudiences skills={view.factory} />
+        {view.factory.length === 0 ? (
+          <p className="m-0 text-sm text-muted-foreground">No Factory skills yet. One you add stays off until you choose who it&apos;s for and enable it.</p>
         ) : (
-          <ul aria-label="Library skills" className="m-0 flex list-none flex-col gap-3 p-0">
-            {view.skills.map((skill) => (
+          <ul aria-label={SKILL_LIBRARY_LABELS.factory} className="m-0 flex list-none flex-col gap-3 p-0">
+            {view.factory.map((skill) => (
               <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
             ))}
           </ul>
         )}
-      </section>
-      <section aria-labelledby="built-in-heading" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
-        <div className="flex flex-col gap-1">
-          <h2 id="built-in-heading" className="m-0 text-sm font-semibold">
+        <div className="flex flex-col gap-1 border-t border-border-subtle pt-3">
+          <h3 id="built-in-heading" className="m-0 text-sm font-semibold">
             Built-in skills
-          </h2>
+          </h3>
           <p className="m-0 text-xs leading-relaxed text-muted-foreground">
             Matt Pocock&apos;s pack, which ships with the factory&apos;s sandbox image: they change only with the image. The process skills are always
             on. Disabling a Role-pack skill takes it out of the Implementers&apos; Role packs only; it stays installed, so process skills that call on it
@@ -68,26 +94,65 @@ export function SkillLibrary({ view }: { view: SkillLibraryView }) {
           ))}
         </ul>
       </section>
+      <section aria-labelledby="assistant-heading" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
+        <div className="flex flex-col gap-1">
+          <h2 id="assistant-heading" className="m-0 text-sm font-semibold">
+            {SKILL_LIBRARY_LABELS.assistant}
+          </h2>
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+            They reach Assistant Tasks only, and the Enable switch alone decides whether the Assistant gets one. The Assistant has no shell, so a Skill
+            that runs code can&apos;t be one.
+          </p>
+        </div>
+        <CrowdedAssistant skills={view.assistant} />
+        {view.assistant.length === 0 ? (
+          <p className="m-0 text-sm text-muted-foreground">No Assistant skills yet. One you add stays off until you enable it.</p>
+        ) : (
+          <ul aria-label={SKILL_LIBRARY_LABELS.assistant} className="m-0 flex list-none flex-col gap-3 p-0">
+            {view.assistant.map((skill) => (
+              <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
+            ))}
+          </ul>
+        )}
+      </section>
     </>
   );
 }
 
-/** A warning for each audience with more than 20 Skills on: their descriptions are in every prompt for it. */
-function CrowdedAudiences({ skills }: { skills: readonly LibrarySkill[] }) {
+/** A warning for each factory audience with more than 20 Factory skills on: their descriptions are in every prompt for it. */
+function CrowdedAudiences({ skills }: { skills: readonly FactorySkill[] }) {
   const crowded = crowdedSkillAudiences(skills);
   if (crowded.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
       {crowded.map(({ audience, label, count }) => (
-        <p key={audience} role="status" className="m-0 flex items-start gap-2 rounded-lg border border-border-subtle p-3 text-xs">
-          <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-          <span>
-            More than {SKILLS_PER_AUDIENCE_WARNING} Skills are on for one audience: {label} ({count}). Each enabled Skill&apos;s description is in
-            every prompt for its audience, which costs tokens; disable the ones it doesn&apos;t need.
-          </span>
-        </p>
+        <TooMany key={audience}>
+          More than {SKILLS_PER_AUDIENCE_WARNING} Skills are on for one audience: {label} ({count}). Each enabled Skill&apos;s description is in every
+          prompt for its audience, which costs tokens; disable the ones it doesn&apos;t need.
+        </TooMany>
       ))}
     </div>
+  );
+}
+
+/** A warning when more than 20 Assistant skills are on: their descriptions are in every Task's prompt. */
+function CrowdedAssistant({ skills }: { skills: readonly AssistantSkill[] }) {
+  const count = crowdedAssistantSkills(skills);
+  if (count === undefined) return null;
+  return (
+    <TooMany>
+      More than {SKILLS_PER_AUDIENCE_WARNING} Assistant skills are on ({count}). Each enabled Skill&apos;s description is in every Task&apos;s prompt,
+      which costs tokens; disable the ones the Assistant doesn&apos;t need.
+    </TooMany>
+  );
+}
+
+function TooMany({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" className="m-0 flex items-start gap-2 rounded-lg border border-border-subtle p-3 text-xs">
+      <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span>{children}</span>
+    </p>
   );
 }
 
@@ -110,13 +175,13 @@ function BuiltInRow({ skill }: { skill: BuiltInSkillView }) {
           Always on
         </Badge>
       ) : (
-        <EnableSwitch skill={skill} />
+        <EnableSwitch skill={{ ...skill, library: "factory" }} />
       )}
     </li>
   );
 }
 
-/** One Skill in the library: what it is, its Enable switch, its menu and who it's for. */
+/** One Skill in a library: what it is, its Enable switch, its menu, and for a Factory skill who it's for. */
 function SkillRow({ skill }: { skill: LibrarySkill }) {
   const id = useId();
   return (
@@ -152,20 +217,20 @@ function SkillRow({ skill }: { skill: LibrarySkill }) {
             <SkillMenu skill={skill} />
           </div>
         </div>
-        <TurnOnFor skill={skill} />
+        {skill.library === "factory" && <TurnOnFor skill={skill} />}
       </article>
     </li>
   );
 }
 
-/** The Enable switch of a library Skill or a Role-pack Built-in skill. */
-function EnableSwitch({ skill }: { skill: { readonly name: string; readonly enabled: boolean } }) {
+/** The Enable switch of a library Skill or a Role-pack Built-in skill (a Factory skill). */
+function EnableSwitch({ skill }: { skill: { readonly library: SkillLibraryName; readonly name: string; readonly enabled: boolean } }) {
   const router = useRouter();
   const [sending, setSending] = useState(false);
   const id = useId();
   async function toggle() {
     setSending(true);
-    const answer = await connectionRequest("PUT", `/api/skills/${encodeURIComponent(skill.name)}/enabled`, { enabled: !skill.enabled });
+    const answer = await connectionRequest("PUT", `${skillPath(skill)}/enabled`, { enabled: !skill.enabled });
     setSending(false);
     if (!answer.ok) {
       showToast({ kind: "error", title: `${skill.name} wasn't changed`, description: answer.error });
@@ -198,16 +263,13 @@ function EnableSwitch({ skill }: { skill: { readonly name: string; readonly enab
   );
 }
 
-/** The "Turn on for" editor: factory audiences, and the Assistant unless the Skill has scripts. */
-function TurnOnFor({ skill }: { skill: LibrarySkill }) {
+/** The "Turn on for" editor of a Factory skill: which factory agents it reaches. */
+function TurnOnFor({ skill }: { skill: FactorySkill }) {
   const router = useRouter();
-  const id = useId();
-  const [factory, setFactory] = useState<readonly Audience[]>(skill.audience.factory);
-  const [assistant, setAssistant] = useState(skill.audience.assistant);
+  const [factory, setFactory] = useState<readonly Audience[]>(skill.audience);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const changed =
-    assistant !== skill.audience.assistant || factory.length !== skill.audience.factory.length || factory.some((value) => !skill.audience.factory.includes(value));
+  const changed = factory.length !== skill.audience.length || factory.some((value) => !skill.audience.includes(value));
 
   function toggle(audience: Audience, on: boolean) {
     setFactory((current) => (on ? [...current, audience] : current.filter((value) => value !== audience)));
@@ -217,7 +279,7 @@ function TurnOnFor({ skill }: { skill: LibrarySkill }) {
     event.preventDefault();
     setSending(true);
     setError(undefined);
-    const answer = await connectionRequest("PUT", `/api/skills/${encodeURIComponent(skill.name)}/audience`, { factory, assistant });
+    const answer = await connectionRequest("PUT", `${skillPath(skill)}/audience`, { audience: factory });
     setSending(false);
     if (!answer.ok) {
       setError(answer.error);
@@ -242,22 +304,6 @@ function TurnOnFor({ skill }: { skill: LibrarySkill }) {
             </label>
           ))}
         </div>
-        <label className={cn("flex w-fit items-center gap-2 text-sm", skill.runsCode ? "cursor-not-allowed text-muted-foreground" : "cursor-pointer")}>
-          <input
-            type="checkbox"
-            className="size-4 accent-primary"
-            checked={assistant && !skill.runsCode}
-            disabled={skill.runsCode}
-            aria-describedby={skill.runsCode ? `${id}-scripts` : undefined}
-            onChange={(e) => setAssistant(e.target.checked)}
-          />
-          Assistant
-          {skill.runsCode && (
-            <span id={`${id}-scripts`} className="text-xs">
-              (has scripts: the Assistant has no shell)
-            </span>
-          )}
-        </label>
       </fieldset>
       {error !== undefined && (
         <p role="alert" className="m-0 text-xs text-destructive">
@@ -279,14 +325,16 @@ type AddFrom = "github" | "upload";
 type UploadBody = { readonly zip: string } | { readonly files: readonly { readonly path: string; readonly content: string }[] };
 
 /**
- * + Add skill: paste a GitHub link, or upload a folder or a zip; review what
- * it holds; save it disabled and for nobody. The factory unpacks a zip on its
- * own side, so the browser only sends bytes.
+ * + Add skill: choose the library first, then paste a GitHub link or upload a
+ * folder or a zip; review what it holds; save it disabled (a Factory skill
+ * for nobody). The factory unpacks a zip on its own side, so the browser only
+ * sends bytes.
  */
 function AddSkill() {
   const router = useRouter();
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [library, setLibrary] = useState<SkillLibraryName | undefined>();
   const [from, setFrom] = useState<AddFrom>("github");
   const [link, setLink] = useState("");
   /** The link as the owner reviewed it, which the library keeps to check for updates on the same branch. */
@@ -306,6 +354,7 @@ function AddSkill() {
   function reset(next: boolean) {
     setOpen(next);
     if (!next) {
+      setLibrary(undefined);
       setFrom("github");
       clear();
     }
@@ -315,7 +364,7 @@ function AddSkill() {
     setBusy(true);
     setError(undefined);
     setReview(undefined);
-    const answer = await connectionRequest<{ review: SkillReview }>("POST", "/api/skills/review", body);
+    const answer = await connectionRequest<{ review: SkillReview }>("POST", "/api/skills/review", { library, ...body });
     setBusy(false);
     if (!answer.ok) setError(answer.error);
     else setReview(answer.review);
@@ -342,13 +391,17 @@ function AddSkill() {
     setError(undefined);
     const body =
       review.source.kind === "upload" ? { upload, hash: review.version } : { link: reviewedLink || review.source.url, commit: review.version };
-    const answer = await connectionRequest<{ skill: LibrarySkill }>("POST", "/api/skills", body);
+    const answer = await connectionRequest<{ skill: LibrarySkill }>("POST", "/api/skills", { library: review.library, ...body });
     setBusy(false);
     if (!answer.ok) {
       setError(answer.error);
       return;
     }
-    showToast({ kind: "success", title: `${review.name} added`, description: "It's disabled: choose who it's for, then enable it." });
+    showToast({
+      kind: "success",
+      title: `${review.name} added to ${SKILL_LIBRARY_LABELS[review.library]}`,
+      description: review.library === "factory" ? "It's disabled: choose who it's for, then enable it." : "It's disabled: enable it when the Assistant should have it.",
+    });
     reset(false);
     router.refresh();
   }
@@ -367,50 +420,70 @@ function AddSkill() {
           From GitHub, or a folder or a zip you upload, with exactly one SKILL.md. You review every file before anything is saved.
         </DialogDescription>
         <SegmentedControl
-          label="Add from"
+          label="Library"
           choices={[
-            { value: "github", label: "GitHub" },
-            { value: "upload", label: "Upload" },
+            { value: "factory", label: SKILL_LIBRARY_LABELS.factory, hint: "For factory Runs, by audience" },
+            { value: "assistant", label: SKILL_LIBRARY_LABELS.assistant, hint: "For Assistant Tasks; nothing that runs code" },
           ]}
-          value={from}
+          value={library}
           onChange={(next) => {
-            setFrom(next);
-            clear();
+            setLibrary(next);
+            setUpload(undefined);
+            setReview(undefined);
+            setError(undefined);
           }}
         />
-        {from === "github" ? (
-          <form onSubmit={fetchReview} aria-label="GitHub link" className="flex flex-col gap-2">
-            <p className="m-0 text-xs text-muted-foreground">
-              A link to a repo, or a folder in one. The factory reads it with its own GitHub access, so private repos work.
-            </p>
-            <Label>
-              GitHub link
-              <Input
-                value={link}
-                onChange={(e) => setLink(e.target.value)}
-                placeholder="https://github.com/owner/repo/tree/main/skills/name"
-                autoComplete="off"
-                spellCheck={false}
-                aria-invalid={error !== undefined && review === undefined}
-                aria-describedby={error !== undefined ? `${id}-error` : undefined}
-              />
-            </Label>
-            <div>
-              <Button type="submit" size="sm" variant="outline" disabled={busy || link.trim() === ""}>
-                Review
-              </Button>
-            </div>
-          </form>
+        {library === undefined ? (
+          <p className="m-0 text-xs text-muted-foreground">Choose the library it goes into first: a Skill stays in its library.</p>
         ) : (
-          <div role="group" aria-label="Upload" className="flex flex-col gap-2">
-            <p className="m-0 text-xs text-muted-foreground">
-              The factory unpacks a zip on its own side, and refuses one with links, absolute paths or &quot;..&quot; paths. Choosing a file reviews it.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <UploadPicker label="Choose a zip" accept=".zip,application/zip" disabled={busy} onPick={(files) => reviewUpload(files, "zip")} />
-              <UploadPicker label="Choose a folder" folder disabled={busy} onPick={(files) => reviewUpload(files, "folder")} />
-            </div>
-          </div>
+          <>
+            <SegmentedControl
+              label="Add from"
+              choices={[
+                { value: "github", label: "GitHub" },
+                { value: "upload", label: "Upload" },
+              ]}
+              value={from}
+              onChange={(next) => {
+                setFrom(next);
+                clear();
+              }}
+            />
+            {from === "github" ? (
+              <form onSubmit={fetchReview} aria-label="GitHub link" className="flex flex-col gap-2">
+                <p className="m-0 text-xs text-muted-foreground">
+                  A link to a repo, or a folder in one. The factory reads it with its own GitHub access, so private repos work.
+                </p>
+                <Label>
+                  GitHub link
+                  <Input
+                    value={link}
+                    onChange={(e) => setLink(e.target.value)}
+                    placeholder="https://github.com/owner/repo/tree/main/skills/name"
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-invalid={error !== undefined && review === undefined}
+                    aria-describedby={error !== undefined ? `${id}-error` : undefined}
+                  />
+                </Label>
+                <div>
+                  <Button type="submit" size="sm" variant="outline" disabled={busy || link.trim() === ""}>
+                    Review
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <div role="group" aria-label="Upload" className="flex flex-col gap-2">
+                <p className="m-0 text-xs text-muted-foreground">
+                  The factory unpacks a zip on its own side, and refuses one with links, absolute paths or &quot;..&quot; paths. Choosing a file reviews it.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <UploadPicker label="Choose a zip" accept=".zip,application/zip" disabled={busy} onPick={(files) => reviewUpload(files, "zip")} />
+                  <UploadPicker label="Choose a folder" folder disabled={busy} onPick={(files) => reviewUpload(files, "folder")} />
+                </div>
+              </div>
+            )}
+          </>
         )}
         {error !== undefined && (
           <p id={`${id}-error`} role="alert" className="m-0 text-sm text-destructive">
@@ -470,7 +543,7 @@ function SkillMenu({ skill }: { skill: LibrarySkill }) {
 function UpdateSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => void }) {
   const router = useRouter();
   const fromGitHub = skill.source.kind === "github";
-  const path = `/api/skills/${encodeURIComponent(skill.name)}/update`;
+  const path = `${skillPath(skill)}/update`;
   const [update, setUpdate] = useState<SkillUpdate | undefined>();
   const [upload, setUpload] = useState<UploadBody | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -513,7 +586,7 @@ function UpdateSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
     setBusy(true);
     setError(undefined);
     const body = fromGitHub ? { commit: update.review.version } : { upload, hash: update.review.version };
-    const answer = await connectionRequest<{ skill: LibrarySkill; note?: string }>("POST", `${path}/approve`, body);
+    const answer = await connectionRequest<{ skill: LibrarySkill }>("POST", `${path}/approve`, body);
     setBusy(false);
     if (!answer.ok) {
       setError(answer.error);
@@ -522,7 +595,7 @@ function UpdateSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
     showToast({
       kind: "success",
       title: `${skill.name} updated to version ${shortSkillVersion(update.review.version)}`,
-      description: answer.note ?? "It keeps whether it's enabled and who it's for.",
+      description: skill.library === "factory" ? "It keeps whether it's enabled and who it's for." : "It keeps whether it's enabled.",
     });
     onClose();
     router.refresh();
@@ -572,7 +645,7 @@ function UpdateSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
 
 const CHANGE_LABELS: Readonly<Record<SkillFileChange["change"], string>> = { added: "added", removed: "removed", changed: "changed" };
 
-/** What an update changes: the versions, any note about the Assistant, and each file that differs, line by line. */
+/** What an update changes: the versions, and each file that differs, line by line. */
 function UpdateComparison({ update }: { update: SkillUpdate }) {
   const { review } = update;
   const files = (count: number) => (count === 1 ? "1 file" : `${count} files`);
@@ -596,12 +669,6 @@ function UpdateComparison({ update }: { update: SkillUpdate }) {
       ) : (
         <p className="m-0 text-muted-foreground">
           {files(update.changes.length)} changed, {files(update.unchanged)} the same.
-        </p>
-      )}
-      {update.assistantOff !== undefined && (
-        <p role="note" className="m-0 flex items-start gap-2 text-xs">
-          <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-          {update.assistantOff}
         </p>
       )}
       {update.changes.length > 0 && (
@@ -645,13 +712,13 @@ function RemoveSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
   async function remove() {
     setSending(true);
     setError(undefined);
-    const answer = await connectionRequest("DELETE", `/api/skills/${encodeURIComponent(skill.name)}`, {});
+    const answer = await connectionRequest("DELETE", skillPath(skill), {});
     setSending(false);
     if (!answer.ok) {
       setError(answer.error);
       return;
     }
-    showToast({ kind: "success", title: `${skill.name} removed`, description: "Git keeps it in the Brain's history." });
+    showToast({ kind: "success", title: `${skill.name} removed from ${SKILL_LIBRARY_LABELS[skill.library]}`, description: "Git keeps it in the Brain's history." });
     onClose();
     router.refresh();
   }
@@ -661,8 +728,8 @@ function RemoveSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
       <DialogContent>
         <DialogTitle>Remove {skill.name}?</DialogTitle>
         <DialogDescription>
-          It leaves the library in one Brain commit, so git keeps its history. No Run or Task that starts after gets it; those already going keep the
-          version they started with.
+          It leaves {SKILL_LIBRARY_LABELS[skill.library]} in one Brain commit, so git keeps its history. No {skill.library === "factory" ? "Run" : "Task"}{" "}
+          that starts after gets it; those already going keep the version they started with.
         </DialogDescription>
         {error !== undefined && (
           <p role="alert" className="m-0 text-sm text-destructive">
@@ -730,6 +797,8 @@ function ReviewScreen({ review }: { review: SkillReview }) {
   return (
     <section aria-label="Review" className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4 text-sm">
       <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+        <dt className="text-muted-foreground">Library</dt>
+        <dd className="m-0">{SKILL_LIBRARY_LABELS[review.library]}</dd>
         <dt className="text-muted-foreground">Name</dt>
         <dd className="m-0 font-mono">{review.name}</dd>
         <dt className="text-muted-foreground">Description</dt>
@@ -750,7 +819,7 @@ function ReviewScreen({ review }: { review: SkillReview }) {
       {review.runsCode && (
         <p role="note" className="m-0 flex items-start gap-2 text-xs">
           <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-          Some files run code. Factory agents can run them in their sandboxes; the Assistant, which has no shell, can&apos;t have this Skill.
+          Some files run code. Factory agents can run them in their sandboxes.
         </p>
       )}
       <ul aria-label="Files" className="m-0 flex list-none flex-col gap-1 p-0">
@@ -770,7 +839,8 @@ function ReviewScreen({ review }: { review: SkillReview }) {
         </p>
       )}
       <p className="m-0 text-xs text-muted-foreground">
-        Saving keeps it at this {review.source.kind === "upload" ? "content hash" : "commit"}, disabled and for nobody.
+        Saving keeps it in {SKILL_LIBRARY_LABELS[review.library]} at this {review.source.kind === "upload" ? "content hash" : "commit"},{" "}
+        {review.library === "factory" ? "disabled and for nobody" : "disabled"}.
       </p>
     </section>
   );

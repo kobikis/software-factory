@@ -15,6 +15,7 @@ export interface SegmentedChoice<V extends string> {
  * the Assistant's runtime and model. Name it with `label`, or with
  * `labelledBy` when a visible label names it. In a disabled fieldset it
  * looks locked like a disabled button, still showing the choice made.
+ * With no `value`, nothing is chosen yet.
  */
 export function SegmentedControl<V extends string>({
   choices,
@@ -24,7 +25,7 @@ export function SegmentedControl<V extends string>({
   labelledBy,
 }: {
   choices: readonly SegmentedChoice<V>[];
-  value: V;
+  value: V | undefined;
   onChange: (value: V) => void;
   label?: string;
   labelledBy?: string;

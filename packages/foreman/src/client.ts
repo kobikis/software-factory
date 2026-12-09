@@ -28,10 +28,20 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORIGIN_NAMES } from "./orders.ts";
-export { crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
+export { crowdedAssistantSkills, crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
 export type { CrowdedSkillAudience } from "./skill-warnings.ts";
-export { shortSkillVersion, SKILL_CHANGE_VERBS, SKILL_LIBRARY_READ_ONLY, skillAudienceText, skillListings, skillsUsedText } from "./skill-words.ts";
-export type { SkillListing } from "./skill-words.ts";
+export {
+  isSkillLibraryName,
+  shortSkillVersion,
+  SKILL_CHANGE_VERBS,
+  SKILL_LIBRARIES,
+  SKILL_LIBRARY_LABELS,
+  SKILL_LIBRARY_READ_ONLY,
+  skillAudienceText,
+  skillListings,
+  skillsUsedText,
+} from "./skill-words.ts";
+export type { SkillLibraryName, SkillListing } from "./skill-words.ts";
 export {
   ALL_AREAS,
   EVERYONE,
