@@ -143,6 +143,32 @@ describe("a Run's Skills are available, never forced", () => {
 });
 
 describe("a Run keeps the Skill versions it started with", () => {
+  it("an update or a removal mid-Run reaches only the Runs that start after it", async () => {
+    const context = await factoryWithLibrary();
+    const { ports, foreman, github, versions } = context;
+    const { order, request } = await building(context);
+    const implementer = order().tickets[0]!.runId!;
+    const link = "https://github.com/acme/skills/tree/main/api-checklist";
+    const newer = github.publish(link, { "SKILL.md": skillMd("api-checklist").replace("# api-checklist", "# api-checklist, revised") });
+
+    const updated = await foreman.skills.approveUpdate("api-checklist", { kind: "github", link, commit: newer });
+    expect(updated.ok).toBe(true);
+    expect((await foreman.skills.remove("build-habits")).ok).toBe(true);
+
+    const started = request(implementer).skills!;
+    expect(started.find((skill) => skill.name === "api-checklist")!.version).toBe(versions["api-checklist"]);
+    expect(new TextDecoder().decode(started.find((skill) => skill.name === "api-checklist")!.files[0]!.bytes)).not.toContain("revised");
+    expect(started.map((skill) => skill.name)).toContain("build-habits");
+    expect(order().runs.find((run) => run.id === implementer)!.skills).toContainEqual({ name: "api-checklist", version: versions["api-checklist"] });
+
+    await ports.agentRunner.finish(implementer, "Added the form.", { branch: "b", commits: ["abc"] });
+    const reviewer = ports.agentRunner.runs.find((run) => run.request.readOnly === true)!;
+    const checklist = reviewer.request.skills!.find((skill) => skill.name === "api-checklist")!;
+    expect(checklist.version).toBe(newer);
+    expect(checklist.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+    expect(new TextDecoder().decode(checklist.files[0]!.bytes)).toContain("# api-checklist, revised");
+  });
+
   it("a change to the library mid-Run reaches only the Runs that start after it", async () => {
     const context = await factoryWithLibrary();
     const { ports, foreman } = context;

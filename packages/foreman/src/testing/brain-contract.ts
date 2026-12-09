@@ -160,6 +160,54 @@ export function brainContract(
       },
     );
 
+    it("deletes Skill Library files in a commit, writing others in the same one", { timeout }, async () => {
+      const brain = await makeStore();
+      const bytes = (text: string) => new TextEncoder().encode(text);
+      await brain.commit({
+        message: "Add Skill trip-planner",
+        pages: [],
+        files: [
+          { path: "skills/trip-planner/SKILL.md", bytes: bytes("v1\n") },
+          { path: "skills/trip-planner/reference/cities.md", bytes: bytes("# Cities\n") },
+          { path: "skills/trip-planner/scripts/run.sh", bytes: bytes("echo\n") },
+          { path: "skills/trip-planner.json", bytes: bytes("{}\n") },
+        ],
+      });
+
+      await brain.commit({
+        message: "Update Skill trip-planner",
+        pages: [],
+        files: [{ path: "skills/trip-planner/SKILL.md", bytes: bytes("v2\n") }],
+        remove: ["skills/trip-planner/reference/cities.md", "skills/trip-planner/scripts/run.sh"],
+      });
+
+      expect(await brain.listFiles("skills")).toEqual(["skills/trip-planner.json", "skills/trip-planner/SKILL.md"]);
+      expect(await brain.readFile("skills/trip-planner/reference/cities.md")).toBeUndefined();
+      expect(await brain.read("skills/trip-planner/reference/cities.md")).toBeUndefined();
+      expect(await brain.list("skills")).toEqual(["skills/trip-planner/SKILL.md"]);
+      expect(new TextDecoder().decode(await brain.readFile("skills/trip-planner/SKILL.md"))).toBe("v2\n");
+
+      await brain.commit({ message: "Remove Skill trip-planner", pages: [], remove: ["skills/trip-planner.json", "skills/trip-planner/SKILL.md"] });
+
+      expect(await brain.listFiles("skills")).toEqual([]);
+    });
+
+    it.each(["preferences.md", "skills", "skills/../outside.sh", "/skills/a.sh"])("refuses to delete %j: the Brain deletes only Skill Library files", { timeout }, async (path) => {
+      const brain = await makeStore();
+      const before = await brain.read("preferences.md");
+
+      await expect(brain.commit({ message: "Delete", pages: [], remove: [path] })).rejects.toThrow();
+      expect(await brain.read("preferences.md")).toBe(before);
+    });
+
+    it("refuses a change that both writes and deletes a path", { timeout }, async () => {
+      const brain = await makeStore();
+      const file = { path: "skills/a.json", bytes: new TextEncoder().encode("{}\n") };
+
+      await expect(brain.commit({ message: "Both", pages: [], files: [file], remove: [file.path] })).rejects.toThrow();
+      expect(await brain.listFiles("skills")).toEqual([]);
+    });
+
     it("refuses to list files outside skills/", { timeout }, async () => {
       const brain = await makeStore();
 

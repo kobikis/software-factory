@@ -203,6 +203,103 @@ test("the owner uploads a folder and reviews it the same way", async ({ page }) 
   }
 });
 
+async function openMenuItem(page: Page, name: string, item: string) {
+  await page.getByRole("article", { name }).getByRole("button", { name: `${name} menu` }).click();
+  await page.getByRole("menuitem", { name: item }).click();
+}
+
+test("Check for update shows what changed since the saved commit, and Approve update saves it, keeping it enabled and who it's for", async ({ page }) => {
+  const name = `evolving-${randomUUID().slice(0, 8)}`;
+  await page.goto("/settings/skills");
+  const add = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`);
+  await add.getByRole("button", { name: "Save skill" }).click();
+  await expect(add).toBeHidden();
+  const row = page.getByRole("article", { name });
+  await row.getByRole("checkbox", { name: "Reviewers" }).check();
+  await row.getByRole("button", { name: "Save who it's for" }).click();
+  await expect.poll(() => commitsAbout(name)[0]).toMatch(/is now for Reviewers$/);
+  await row.getByRole("switch", { name: `Enable ${name}` }).click();
+  await expect.poll(() => commitsAbout(name)[0]).toMatch(/^Enable Skill/);
+  const saved = /version ([0-9a-f]{7})/.exec(commitsAbout(name)[0]!)![1]!;
+  const before = commitsAbout(name);
+  const version = () => row.locator("code[title]").first().getAttribute("title");
+  const savedCommit = await version();
+
+  await openMenuItem(page, name, "Check for update");
+  const dialog = page.getByRole("dialog", { name: `Check ${name} for an update` });
+  const comparison = dialog.getByRole("region", { name: "Comparison" });
+  await expect(comparison).toContainText(`Version ${saved} →`);
+  const changed = comparison.getByRole("list", { name: "Changed files" });
+  await expect(changed.getByRole("listitem")).toHaveCount(3);
+  await expect(changed.getByRole("listitem", { name: "SKILL.md changed" }).locator('[data-diff="added"]').filter({ hasText: /This is version \d/ })).toHaveCount(1);
+  await expect(changed.getByRole("listitem", { name: "reference/checklist.md added" })).toBeVisible();
+  await expect(changed.getByRole("listitem", { name: "reference/notes.md removed" })).toContainText(`# Notes for ${name}`);
+  await expectAccessibleInBothThemes(page);
+  expect(commitsAbout(name)).toEqual(before);
+
+  await dialog.getByRole("button", { name: "Approve update" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => commitsAbout(name)[0]).toMatch(
+    new RegExp(`^Update Skill ${name} \\(version [0-9a-f]{7}, from github\\.com/e2e/skills/tree/[0-9a-f]{40}/${name}\\) from version ${saved}$`),
+  );
+  expect(commitsAbout(name)).toHaveLength(before.length + 1);
+  await expect.poll(version).not.toBe(savedCommit);
+  await expect(row.getByRole("switch", { name: `Enable ${name}` })).toHaveAttribute("aria-checked", "true");
+  await expect(row.getByRole("checkbox", { name: "Reviewers" })).toBeChecked();
+});
+
+test("Upload new version shows the same comparison before the owner approves it", async ({ page }) => {
+  const name = `reuploaded-${randomUUID().slice(0, 8)}`;
+  const zip = (notes: string) =>
+    Buffer.from(zipArchive([{ name: `${name}/SKILL.md`, content: skillMd(name) }, { name: `${name}/reference/notes.md`, content: notes }]));
+  await page.goto("/settings/skills");
+  const add = await openUpload(page);
+  await add.getByLabel("Choose a zip").setInputFiles({ name: `${name}.zip`, mimeType: "application/zip", buffer: zip("# Notes\n") });
+  await expect(add.getByRole("region", { name: "Review" })).toContainText(name);
+  await add.getByRole("button", { name: "Save skill" }).click();
+  await expect(add).toBeHidden();
+  const before = commitsAbout(name);
+
+  await openMenuItem(page, name, "Upload new version");
+  const dialog = page.getByRole("dialog", { name: `Upload a new version of ${name}` });
+  await expect(dialog.getByRole("button", { name: "Approve update" })).toBeDisabled();
+  await dialog.getByLabel("Choose a zip").setInputFiles({ name: `${name}.zip`, mimeType: "application/zip", buffer: zip("# Notes\n\nBook early.\n") });
+  const notes = dialog.getByRole("list", { name: "Changed files" }).getByRole("listitem", { name: "reference/notes.md changed" });
+  await expect(notes.locator('[data-diff="added"]').filter({ hasText: "Book early." })).toHaveCount(1);
+  await expect(dialog.getByRole("region", { name: "Comparison" })).toContainText("1 file changed, 1 file the same.");
+  expect(commitsAbout(name)).toEqual(before);
+
+  await dialog.getByRole("button", { name: "Approve update" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => commitsAbout(name)[0]).toMatch(new RegExp(`^Update Skill ${name} \\(version [0-9a-f]{7}, uploaded, content hash sha256:[0-9a-f]{64}\\) from version [0-9a-f]{7}$`));
+});
+
+test("Remove asks for confirmation, then removes the Skill in one Brain commit", async ({ page }) => {
+  const name = `removed-${randomUUID().slice(0, 8)}`;
+  await page.goto("/settings/skills");
+  const add = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`);
+  await add.getByRole("button", { name: "Save skill" }).click();
+  await expect(add).toBeHidden();
+
+  await openMenuItem(page, name, "Remove");
+  const confirm = page.getByRole("dialog", { name: `Remove ${name}?` });
+  await expect(confirm).toContainText("git keeps its history");
+  await expectAccessibleInBothThemes(page);
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(page.getByRole("article", { name })).toBeVisible();
+  expect(commitsAbout(name)).toHaveLength(1);
+
+  await openMenuItem(page, name, "Remove");
+  await page.getByRole("dialog", { name: `Remove ${name}?` }).getByRole("button", { name: "Remove skill" }).click();
+  await expect(page.getByRole("dialog", { name: `Remove ${name}?` })).toBeHidden();
+  await expect(page.getByRole("article", { name })).toHaveCount(0);
+  expect(commitsAbout(name)).toEqual([
+    expect.stringMatching(new RegExp(`^Remove Skill ${name} \\(version [0-9a-f]{7}, from github\\.com/e2e/skills/tree/[0-9a-f]{40}/${name}\\)$`)),
+    expect.stringMatching(/^Add Skill/),
+  ]);
+});
+
 test("without the owner's login, every Skills route is refused", async ({ baseURL }) => {
   const api = await playwrightRequest.newContext({ ...(baseURL !== undefined && { baseURL }), storageState: { cookies: [], origins: [] } });
   const before = brainLog().length;
@@ -215,6 +312,9 @@ test("without the owner's login, every Skills route is refused", async ({ baseUR
   expect((await api.post("/api/skills", { data: { upload: { zip: sneaky }, hash: "0".repeat(64) } })).status()).toBe(401);
   expect((await api.put("/api/skills/sneaky/audience", { data: { factory: ["everyone"], assistant: false } })).status()).toBe(401);
   expect((await api.put("/api/skills/sneaky/enabled", { data: { enabled: true } })).status()).toBe(401);
+  expect((await api.post("/api/skills/sneaky/update", { data: {} })).status()).toBe(401);
+  expect((await api.post("/api/skills/sneaky/update/approve", { data: { commit: "c".repeat(40) } })).status()).toBe(401);
+  expect((await api.delete("/api/skills/sneaky", { data: {} })).status()).toBe(401);
   expect(brainLog().filter((subject) => subject.includes("sneaky"))).toEqual([]);
   expect(brainLog().length).toBeGreaterThanOrEqual(before);
   await api.dispose();

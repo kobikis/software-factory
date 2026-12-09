@@ -67,6 +67,53 @@ describe("GitBrainStore", () => {
     expect(await git(path, "status", "--porcelain")).toBe("");
   });
 
+  it("deletes Skill Library files in one commit, so git keeps what they held", async () => {
+    const path = join(await tempDir(), "brain");
+    const brain = new GitBrainStore({ path });
+    const bytes = (text: string) => new TextEncoder().encode(text);
+    await brain.commit({
+      message: "Add Skill trip-planner",
+      pages: [],
+      files: [
+        { path: "skills/trip-planner/SKILL.md", bytes: bytes("v1\n") },
+        { path: "skills/trip-planner/reference/cities.md", bytes: bytes("# Cities\n") },
+        { path: "skills/trip-planner.json", bytes: bytes("{}\n") },
+      ],
+    });
+    const added = (await git(path, "rev-parse", "HEAD")).trim();
+
+    await brain.commit({
+      message: "Remove Skill trip-planner",
+      pages: [],
+      remove: ["skills/trip-planner.json", "skills/trip-planner/SKILL.md", "skills/trip-planner/reference/cities.md", "skills/never-there.json"],
+    });
+
+    expect(await git(path, "log", "--format=%s")).toBe("Remove Skill trip-planner\nAdd Skill trip-planner\nStart the Brain\n");
+    expect((await git(path, "show", "--name-status", "--format=", "HEAD")).split("\n").filter(Boolean)).toEqual([
+      "D\tskills/trip-planner.json",
+      "D\tskills/trip-planner/SKILL.md",
+      "D\tskills/trip-planner/reference/cities.md",
+    ]);
+    expect(await git(path, "show", `${added}:skills/trip-planner/reference/cities.md`)).toBe("# Cities\n");
+    expect(await git(path, "status", "--porcelain")).toBe("");
+    await expect(readFile(join(path, "skills/trip-planner/SKILL.md"))).rejects.toThrow();
+  });
+
+  it("deletes nothing when a change with a deletion fails", async () => {
+    const path = join(await tempDir(), "brain");
+    const brain = new GitBrainStore({ path });
+    const bytes = (text: string) => new TextEncoder().encode(text);
+    await brain.commit({ message: "Add", pages: [], files: [{ path: "skills/a/SKILL.md", bytes: bytes("a\n") }, { path: "skills/a.json", bytes: bytes("{}\n") }] });
+    // A hook that refuses every commit makes git fail after the deletion is staged.
+    await writeFile(join(path, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+    await expect(brain.commit({ message: "Remove", pages: [], remove: ["skills/a/SKILL.md", "skills/a.json"] })).rejects.toThrow();
+
+    expect(await brain.listFiles("skills")).toEqual(["skills/a.json", "skills/a/SKILL.md"]);
+    expect(await readFile(join(path, "skills/a/SKILL.md"), "utf8")).toBe("a\n");
+    expect(await git(path, "status", "--porcelain")).toBe("");
+  });
+
   it("makes no commit when a change writes what is already there", async () => {
     const path = join(await tempDir(), "brain");
     const brain = new GitBrainStore({ path });

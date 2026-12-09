@@ -18,7 +18,9 @@ const DEMO_FOLDER = /^https:\/\/github\.com\/e2e\/skills\/tree\/main\/([a-z0-9-]
 /**
  * The end-to-end tests' GitHub. `e2e/skills/tree/main/<name>` holds an
  * instructions-only Skill called <name> (with scripts when the name has
- * "scripted" in it), so each test can add a Skill of its own; a SKILL.md
+ * "scripted" in it), so each test can add a Skill of its own. One with
+ * "evolving" in its name gets a new commit each time its newest is asked for
+ * again, so Check for update finds one. A SKILL.md
  * naming `tdd` is at `…/my-tdd`, two Skills are at the repo's top, and
  * `e2e/notes` has none.
  */
@@ -31,17 +33,34 @@ class DemoSkillSource implements SkillSource {
     this.#fake.publish("https://github.com/e2e/notes", { "README.md": "# Notes\n", "docs/plan.md": "# Plan\n" });
   }
 
+  /** How many versions each evolving Skill has. */
+  readonly #versions = new Map<string, number>();
+
   fetch(link: string, commit?: string): Promise<SkillFetch> {
     const name = DEMO_FOLDER.exec(link.trim())?.[1];
-    if (name !== undefined && name !== "my-tdd" && this.#fake.latest(link) === undefined) {
-      this.#fake.publish(link, {
-        "SKILL.md": skill(name, `Made-up Skill ${name} for the end-to-end tests. Use when a test asks for ${name}.`),
-        "reference/notes.md": `# Notes for ${name}\n`,
-        ...(name.includes("scripted") && { "scripts/collect.sh": "#!/bin/sh\necho collected\n" }),
-      });
+    if (name !== undefined && name !== "my-tdd") {
+      const versions = this.#versions.get(name) ?? 0;
+      if (versions === 0 || (name.includes("evolving") && commit === undefined)) {
+        this.#versions.set(name, versions + 1);
+        this.#fake.publish(link, demoSkill(name, versions + 1));
+      }
     }
     return this.#fake.fetch(link, commit);
   }
+}
+
+/**
+ * A made-up Skill called `name`: instructions and a notes file, with a script
+ * when its name has "scripted". From its second version, an evolving one's
+ * SKILL.md says which version it is and a checklist takes the notes' place.
+ */
+function demoSkill(name: string, version: number): Record<string, string> {
+  const description = `Made-up Skill ${name} for the end-to-end tests. Use when a test asks for ${name}.`;
+  return {
+    "SKILL.md": version === 1 ? skill(name, description) : `${skill(name, description)}\nThis is version ${version}.\n`,
+    ...(version === 1 ? { "reference/notes.md": `# Notes for ${name}\n` } : { "reference/checklist.md": `# Checklist for ${name}\n` }),
+    ...(name.includes("scripted") && { "scripts/collect.sh": "#!/bin/sh\necho collected\n" }),
+  };
 }
 
 function skill(name: string, description: string): string {
