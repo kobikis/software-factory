@@ -516,7 +516,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const now = () => ports.clock.now().toISOString();
-  /** The Brain as the Foreman writes it: a closed Dossier never changes. */
+  /** The Brain as the Foreman writes it: a closed Dossier never changes, and the Skill Library is the owner's alone. */
   const brain = guardForemanWrites(ports.brainStore);
   const brainChanges = createBrainChanges({
     brain,
