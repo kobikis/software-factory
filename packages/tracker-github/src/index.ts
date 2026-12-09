@@ -6,3 +6,5 @@ export { GhError, runGh } from "./gh.ts";
 export type { GhExec, GhResult } from "./gh.ts";
 export { GitHubRepoDocs } from "./github-repo-docs.ts";
 export type { GitHubRepoDocsOptions } from "./github-repo-docs.ts";
+export { GitHubSkillSource } from "./github-skill-source.ts";
+export type { GitHubSkillSourceOptions } from "./github-skill-source.ts";

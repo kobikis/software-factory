@@ -1,0 +1,369 @@
+"use client";
+
+import type { BuiltInSkillView, LibrarySkill, SkillAudience, SkillLibraryView, SkillReview } from "@software-factory/foreman";
+import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES } from "@software-factory/foreman/client";
+import { ExternalLink, Lock, Plus, TriangleAlert } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useId, useState, type FormEvent } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { showToast } from "@/lib/show-toast";
+import { cn } from "@/lib/utils";
+import { connectionRequest } from "../connections/request";
+
+type Audience = SkillAudience["factory"][number];
+
+/** Everyone first, then each kind of Run, Role and Lens, as lessons are aimed. */
+const AUDIENCES: readonly Audience[] = [EVERYONE, ...LESSON_AUDIENCES.filter((audience) => audience !== EVERYONE)];
+
+/** Settings → Skills: the library's Skills with their switches, Add skill, and the Built-in skills. */
+export function SkillLibrary({ view }: { view: SkillLibraryView }) {
+  return (
+    <>
+      <section aria-labelledby="library-heading" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="library-heading" className="m-0 text-sm font-semibold">
+            Library
+          </h2>
+          <AddSkill />
+        </div>
+        {view.skills.length === 0 ? (
+          <p className="m-0 text-sm text-muted-foreground">No Skills yet. Add one from GitHub: it stays off until you choose who it&apos;s for and enable it.</p>
+        ) : (
+          <ul aria-label="Library skills" className="m-0 flex list-none flex-col gap-3 p-0">
+            {view.skills.map((skill) => (
+              <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
+            ))}
+          </ul>
+        )}
+      </section>
+      <section aria-labelledby="built-in-heading" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
+        <div className="flex flex-col gap-1">
+          <h2 id="built-in-heading" className="m-0 text-sm font-semibold">
+            Built-in skills
+          </h2>
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+            Matt Pocock&apos;s pack, which ships with the factory&apos;s sandbox image. They are locked: they change only with the image.
+          </p>
+        </div>
+        <ul aria-label="Built-in skills" className="m-0 flex list-none flex-col gap-2 p-0">
+          {view.builtIns.map((skill) => (
+            <BuiltInRow key={skill.name} skill={skill} />
+          ))}
+        </ul>
+      </section>
+    </>
+  );
+}
+
+function BuiltInRow({ skill }: { skill: BuiltInSkillView }) {
+  const id = useId();
+  return (
+    <li aria-labelledby={`${id}-name`} aria-describedby={`${id}-why`} className="flex flex-wrap items-start justify-between gap-2 text-sm">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span id={`${id}-name`} className="font-mono text-xs font-medium">
+          {skill.name}
+        </span>
+        <span id={`${id}-why`} className="text-xs text-muted-foreground">
+          {skill.why}
+        </span>
+      </div>
+      <Badge variant="outline">
+        <Lock aria-hidden />
+        {skill.kind === "process" ? "Always on" : "On, locked"}
+      </Badge>
+    </li>
+  );
+}
+
+/** One Skill in the library: what it is, its Enable switch and who it's for. */
+function SkillRow({ skill }: { skill: LibrarySkill }) {
+  const id = useId();
+  return (
+    <li>
+      <article aria-labelledby={`${id}-name`} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <h3 id={`${id}-name`} className="m-0 font-mono text-sm font-semibold">
+              {skill.name}
+            </h3>
+            <p className="m-0 text-xs leading-relaxed text-muted-foreground">{skill.description}</p>
+            <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span>
+                Version <code title={skill.version}>{skill.version.slice(0, 7)}</code>
+              </span>
+              <span aria-hidden>·</span>
+              <a href={skill.source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
+                {skill.source.repo}
+                {skill.source.path ? `/${skill.source.path}` : ""}
+                <ExternalLink aria-hidden className="size-3" />
+              </a>
+              <span aria-hidden>·</span>
+              <span>{skill.files.length === 1 ? "1 file" : `${skill.files.length} files`}</span>
+              {skill.runsCode && <Badge variant="secondary">has scripts</Badge>}
+            </p>
+          </div>
+          <EnableSwitch skill={skill} />
+        </div>
+        <TurnOnFor skill={skill} />
+      </article>
+    </li>
+  );
+}
+
+function EnableSwitch({ skill }: { skill: LibrarySkill }) {
+  const router = useRouter();
+  const [sending, setSending] = useState(false);
+  const id = useId();
+  async function toggle() {
+    setSending(true);
+    const answer = await connectionRequest("PUT", `/api/skills/${encodeURIComponent(skill.name)}/enabled`, { enabled: !skill.enabled });
+    setSending(false);
+    if (!answer.ok) {
+      showToast({ kind: "error", title: `${skill.name} wasn't changed`, description: answer.error });
+      return;
+    }
+    showToast({ kind: "success", title: `${skill.name} ${skill.enabled ? "disabled" : "enabled"}` });
+    router.refresh();
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <span id={`${id}-state`} className="text-xs text-muted-foreground">
+        {skill.enabled ? "Enabled" : "Disabled"}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={skill.enabled}
+        aria-label={`Enable ${skill.name}`}
+        aria-describedby={`${id}-state`}
+        disabled={sending}
+        onClick={toggle}
+        className={cn(
+          "relative inline-flex h-5 w-9 flex-none items-center rounded-full border border-border transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50",
+          skill.enabled ? "bg-primary" : "bg-muted",
+        )}
+      >
+        <span aria-hidden className={cn("block size-4 rounded-full bg-background shadow-sm transition-transform", skill.enabled ? "translate-x-4" : "translate-x-0.5")} />
+      </button>
+    </div>
+  );
+}
+
+/** The "Turn on for" editor: factory audiences, and the Assistant unless the Skill has scripts. */
+function TurnOnFor({ skill }: { skill: LibrarySkill }) {
+  const router = useRouter();
+  const id = useId();
+  const [factory, setFactory] = useState<readonly Audience[]>(skill.audience.factory);
+  const [assistant, setAssistant] = useState(skill.audience.assistant);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const changed =
+    assistant !== skill.audience.assistant || factory.length !== skill.audience.factory.length || factory.some((value) => !skill.audience.factory.includes(value));
+
+  function toggle(audience: Audience, on: boolean) {
+    setFactory((current) => (on ? [...current, audience] : current.filter((value) => value !== audience)));
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSending(true);
+    setError(undefined);
+    const answer = await connectionRequest("PUT", `/api/skills/${encodeURIComponent(skill.name)}/audience`, { factory, assistant });
+    setSending(false);
+    if (!answer.ok) {
+      setError(answer.error);
+      return;
+    }
+    showToast({ kind: "success", title: `Saved who ${skill.name} is for` });
+    router.refresh();
+  }
+
+  return (
+    <form onSubmit={save} aria-label={`Turn on ${skill.name} for`} className="flex flex-col gap-2 border-t border-border-subtle pt-3">
+      <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
+        <legend className="mb-1 text-xs font-semibold">Turn on for</legend>
+        <div role="group" aria-label="Factory agents" className="flex flex-wrap gap-1.5">
+          {AUDIENCES.map((audience) => (
+            <label
+              key={audience}
+              className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs text-muted-foreground select-none hover:text-foreground has-checked:border-primary has-checked:bg-primary/15 has-checked:font-medium has-checked:text-foreground has-focus-visible:ring-[3px] has-focus-visible:ring-ring/50"
+            >
+              <input type="checkbox" className="size-3.5 accent-primary" checked={factory.includes(audience)} onChange={(e) => toggle(audience, e.target.checked)} />
+              {LESSON_AUDIENCE_LABELS[audience]}
+            </label>
+          ))}
+        </div>
+        <label className={cn("flex w-fit items-center gap-2 text-sm", skill.runsCode ? "cursor-not-allowed text-muted-foreground" : "cursor-pointer")}>
+          <input
+            type="checkbox"
+            className="size-4 accent-primary"
+            checked={assistant && !skill.runsCode}
+            disabled={skill.runsCode}
+            aria-describedby={skill.runsCode ? `${id}-scripts` : undefined}
+            onChange={(e) => setAssistant(e.target.checked)}
+          />
+          Assistant
+          {skill.runsCode && (
+            <span id={`${id}-scripts`} className="text-xs">
+              (has scripts: the Assistant has no shell)
+            </span>
+          )}
+        </label>
+      </fieldset>
+      {error !== undefined && (
+        <p role="alert" className="m-0 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      <div>
+        <Button type="submit" size="sm" variant="outline" disabled={!changed || sending}>
+          Save who it&apos;s for
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** + Add skill → From GitHub: paste a link, review what it holds, save it disabled and for nobody. */
+function AddSkill() {
+  const router = useRouter();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [link, setLink] = useState("");
+  const [review, setReview] = useState<SkillReview | undefined>();
+  const [error, setError] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+
+  function reset(next: boolean) {
+    setOpen(next);
+    if (!next) {
+      setLink("");
+      setReview(undefined);
+      setError(undefined);
+    }
+  }
+
+  async function fetchReview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    setReview(undefined);
+    const answer = await connectionRequest<{ review: SkillReview }>("POST", "/api/skills/review", { link });
+    setBusy(false);
+    if (!answer.ok) setError(answer.error);
+    else setReview(answer.review);
+  }
+
+  async function save() {
+    if (review === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    const answer = await connectionRequest<{ skill: LibrarySkill }>("POST", "/api/skills", { link: review.source.url, commit: review.version });
+    setBusy(false);
+    if (!answer.ok) {
+      setError(answer.error);
+      return;
+    }
+    showToast({ kind: "success", title: `${review.name} added`, description: "It's disabled: choose who it's for, then enable it." });
+    reset(false);
+    router.refresh();
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={reset}>
+      <DialogTrigger asChild>
+        <Button size="sm">
+          <Plus aria-hidden className="size-3.5" />
+          Add skill
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[640px]">
+        <DialogTitle>Add a skill from GitHub</DialogTitle>
+        <DialogDescription>
+          A link to a repo, or a folder in one, with exactly one SKILL.md. The factory reads it with its own GitHub access, so private repos work.
+          You review every file before anything is saved.
+        </DialogDescription>
+        <form onSubmit={fetchReview} aria-label="GitHub link" className="flex flex-col gap-2">
+          <Label>
+            GitHub link
+            <Input
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              placeholder="https://github.com/owner/repo/tree/main/skills/name"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={error !== undefined && review === undefined}
+              aria-describedby={error !== undefined ? `${id}-error` : undefined}
+            />
+          </Label>
+          <div>
+            <Button type="submit" size="sm" variant="outline" disabled={busy || link.trim() === ""}>
+              Review
+            </Button>
+          </div>
+        </form>
+        {error !== undefined && (
+          <p id={`${id}-error`} role="alert" className="m-0 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        {review !== undefined && <ReviewScreen review={review} />}
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline" size="sm">
+              Cancel
+            </Button>
+          </DialogClose>
+          <Button size="sm" disabled={busy || review === undefined} onClick={save}>
+            Save skill
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** What the owner reviews before saving: the Skill's name, description, source, commit and every file. */
+function ReviewScreen({ review }: { review: SkillReview }) {
+  return (
+    <section aria-label="Review" className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4 text-sm">
+      <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+        <dt className="text-muted-foreground">Name</dt>
+        <dd className="m-0 font-mono">{review.name}</dd>
+        <dt className="text-muted-foreground">Description</dt>
+        <dd className="m-0">{review.description}</dd>
+        <dt className="text-muted-foreground">Source</dt>
+        <dd className="m-0 break-all">
+          <a href={review.source.url} target="_blank" rel="noreferrer" className="text-link hover:underline">
+            {review.source.url}
+          </a>
+        </dd>
+        <dt className="text-muted-foreground">Commit</dt>
+        <dd className="m-0 font-mono text-xs">{review.version}</dd>
+      </dl>
+      {review.runsCode && (
+        <p role="note" className="m-0 flex items-start gap-2 text-xs">
+          <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+          Some files run code. Factory agents can run them in their sandboxes; the Assistant, which has no shell, can&apos;t have this Skill.
+        </p>
+      )}
+      <ul aria-label="Files" className="m-0 flex list-none flex-col gap-1 p-0">
+        {review.files.map((file) => (
+          <li key={file.path} className="flex flex-wrap items-center justify-between gap-2">
+            <code className="text-xs">{file.path}</code>
+            <span className="flex items-center gap-2 text-xs text-muted-foreground">
+              {file.runsCode && <Badge variant="destructive">runs code</Badge>}
+              {file.size.toLocaleString()} bytes
+            </span>
+          </li>
+        ))}
+      </ul>
+      {review.skipped.length > 0 && <p className="m-0 text-xs text-muted-foreground">Not saved (dot-files): {review.skipped.join(", ")}</p>}
+      <p className="m-0 text-xs text-muted-foreground">Saving keeps it at this commit, disabled and for nobody.</p>
+    </section>
+  );
+}

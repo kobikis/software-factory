@@ -127,6 +127,7 @@ import { createSupervision, type Hidden, type SupervisorOptions } from "./superv
 import { telegramRefusal } from "./telegram-scope.ts";
 import { errorText } from "./text.ts";
 import { createUnknownSenders, type UnknownSender, type UnknownSenderReport } from "./unknown-senders.ts";
+import { createSkillLibrary, type SkillLibrary } from "./skill-library.ts";
 
 export type Unsubscribe = () => void;
 
@@ -332,6 +333,12 @@ export interface Foreman {
    * and where, never what they said: it is no command.
    */
   reportUnknownSender(sender: UnknownSender): Promise<UnknownSenderReport>;
+  /**
+   * The Skill Library in the Brain: what the owner has added, who each Skill
+   * is for and whether it is enabled, and which Skills reach a Run or the
+   * Assistant. Only the owner's Surfaces change it; no agent ever does.
+   */
+  readonly skills: SkillLibrary;
   /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
@@ -2374,6 +2381,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantActivity() {
       return assistantActivity.entries();
     },
+    skills: createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() }),
     ready() {
       return recovered;
     },

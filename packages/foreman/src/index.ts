@@ -149,6 +149,33 @@ export { acceptanceCriteria, checkEvidenceMap, describeEvidenceMap, EVIDENCE_MAP
 export type { AttemptWork, EvidenceCheck, EvidenceCriterion, EvidenceMap, EvidenceProof } from "./evidence-map.ts";
 export { BLOCKING_MARK, NON_BLOCKING_MARK, verdictContradiction } from "./verdict-consistency.ts";
 export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
+export {
+  createSkillLibrary,
+  findSkillFolder,
+  isSkippedSkillPath,
+  runsCode,
+  SKILL_ENTRY,
+  SKILL_LIMITS,
+  skillFrontMatter,
+  skillSizeProblem,
+} from "./skill-library.ts";
+export type {
+  BuiltInSkillView,
+  LibrarySkill,
+  SkillAudience,
+  SkillFileInfo,
+  SkillLibrary,
+  SkillLibraryDeps,
+  SkillLibraryView,
+  SkillOrigin,
+  SkillReader,
+  SkillRefusal,
+  SkillReview,
+  SkillReviewResult,
+  SkillWriteResult,
+} from "./skill-library.ts";
+export { BUILT_IN_SKILLS, isBuiltInSkill, PROCESS_SKILLS } from "./built-in-skills.ts";
+export type { BuiltInSkill } from "./built-in-skills.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
 export { DEFAULT_TICKET_RISK, orderLabel, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
@@ -171,10 +198,13 @@ export {
 } from "./ports/connection-secrets.ts";
 export {
   assertBrainChange,
+  assertBrainFilePath,
   assertBrainPagePath,
   BRAIN_PATHS,
   BRAIN_SKELETON,
+  brainFileFolder,
   brainFolder,
+  isBrainFilePath,
   isBrainFolder,
   isBrainPagePath,
   isHiddenFromAgents,

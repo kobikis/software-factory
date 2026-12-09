@@ -108,6 +108,8 @@ export default defineConfig({
       ASSISTANT_DATA_DIR,
       FACTORY_DATA_DIR: process.env.SF_E2E_DATA_DIR,
       FACTORY_FAKE_CLAUDE_CHECK: "1",
+      // Settings → Skills fetches from a made-up GitHub (apps/web/src/server/skill-source.ts): no test contacts GitHub.
+      FACTORY_FAKE_SKILL_SOURCE: "1",
       // Settings → Agents asks a fake Docker, which isn't running: no test runs the docker CLI.
       FACTORY_FAKE_DOCKER: "unreachable",
       // Made-up mail with one urgent message, and a heartbeat every 3 seconds, so urgent news shows up during the run.

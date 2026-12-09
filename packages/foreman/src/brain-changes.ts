@@ -39,13 +39,21 @@ function isDossierPage(path: string): boolean {
 
 /**
  * The Brain as the Foreman writes it: every commit that would change a closed
- * Dossier is refused, so no code path can edit one.
+ * Dossier is refused, so no code path can edit one; and so is every commit
+ * that would write the Skill Library, which only the owner changes, through
+ * the Skill Library itself (ADR-0004), never through an agent's change.
  */
 export function guardClosedDossiers(store: BrainStore): BrainStore {
   return {
     read: (path) => store.read(path),
     list: (dir) => store.list(dir),
+    readFile: (path) => store.readFile(path),
+    listFiles: (dir) => store.listFiles(dir),
     async commit(change: BrainChange) {
+      const library = [...change.pages, ...(change.files ?? [])].find((page) => page.path.startsWith(`${BRAIN_PATHS.skills}/`));
+      if (library !== undefined) {
+        throw new Error(`${library.path} is in the Skill Library, which only the owner changes, from Settings → Skills.`);
+      }
       for (const page of change.pages) {
         if (!isDossierPage(page.path)) continue;
         const existing = await store.read(page.path);

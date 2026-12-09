@@ -141,6 +141,7 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 - **Inbox**: everything waiting on you.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules, what it looked up, and what it remembers.
+- **Settings → Skills**: the Skill Library. Add a Skill from a GitHub link, review every file (scripts are flagged "runs code"), then choose who it's for (factory agents by audience, the Assistant, or both) and enable it. A new Skill stays off until you do. The Built-in skills are listed, locked. Each change is one commit in the Brain.
 - **Settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, connections, and more. Choices that exist for trying the factory and for tests (**Pretend agents**, and the Assistant's **Canned** runtime) wait in a closed **For testing** fold. It opens by itself, and says so, while one of them is in use.
 
 Press **⌘K** for the command menu and **?** for keyboard shortcuts.
