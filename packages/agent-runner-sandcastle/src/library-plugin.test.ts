@@ -179,3 +179,57 @@ describe("a Run's library Skills in its sandbox", () => {
     expect(readFileSync(join(turn.invocation.pluginDir!, "skills", "trip-planner", "SKILL.md"), "utf8")).toContain("# Trip planner");
   });
 });
+
+describe("the library Skills a Run loads", () => {
+  const LOADED = {
+    ...line.init("s"),
+    plugins: [
+      { name: "mattpocock-skills", path: "/home/agent/.claude/plugins/mattpocock-skills" },
+      { name: "library", path: "/opt/library" },
+    ],
+  };
+
+  it("each Skill-tool call for a library Skill is reported by the Skill's name, from the main agent or a subagent", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const { events, onEvent, reported } = recorder();
+    await runner.startRun(REQUEST, onEvent);
+
+    (await sandbox.next())
+      .stream(
+        LOADED,
+        line.toolUse("Skill", { skill: "mattpocock-skills:tdd" }),
+        line.toolUse("Skill", { skill: "library:trip-planner" }),
+        { ...line.toolUse("Skill", { skill: "library:review-checklist", args: "the diff" }), parent_tool_use_id: "toolu_0" },
+        line.result({ text: DONE }),
+      )
+      .exit();
+
+    await reported("RunFinished");
+    const loaded = events.flatMap((event) => (event.type === "RunProgressed" && event.activity.kind === "skillLoaded" ? [event.activity.name] : []));
+    expect(loaded).toEqual(["trip-planner", "review-checklist"]);
+  });
+
+  it("a Skill tool call for anything but a library Skill reports none", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const { events, onEvent, reported } = recorder();
+    await runner.startRun(REQUEST, onEvent);
+
+    (await sandbox.next())
+      .stream(
+        LOADED,
+        line.toolUse("Skill", { skill: "trip-planner" }),
+        line.toolUse("Skill", { skill: "library:" }),
+        line.toolUse("Skill", { skill: 7 }),
+        line.toolUse("Read", { file_path: "/opt/library/skills/trip-planner/SKILL.md", skill: "library:trip-planner" }),
+        line.result({ text: DONE }),
+      )
+      .exit();
+
+    await reported("RunFinished");
+    expect(events.some((event) => event.type === "RunProgressed" && event.activity.kind === "skillLoaded")).toBe(false);
+    // The Skill calls themselves are still in its activity, as every tool call is.
+    expect(events.filter((event) => event.type === "RunProgressed" && event.activity.kind === "toolCall" && event.activity.name === "Skill")).toHaveLength(3);
+  });
+});

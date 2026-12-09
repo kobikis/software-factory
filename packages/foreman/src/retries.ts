@@ -1,7 +1,7 @@
 import { READY_FOR_HUMAN } from "./labels.ts";
 import type { FailedTicketItem } from "./inbox.ts";
-import type { RunView, TicketView } from "./orders.ts";
-import type { Clock, RunActivity, Timer } from "./ports/index.ts";
+import type { RunView, StreamedActivity, TicketView } from "./orders.ts";
+import type { Clock, Timer } from "./ports/index.ts";
 
 /**
  * Retries and stalled Runs. A Ticket gets this many attempts (Implementer
@@ -68,7 +68,7 @@ export function gaveUpComment(attempts: FailedTicketItem["attempts"]): string {
 }
 
 /** The Run's view after it reported `activity`: its latest activities, newest last, and when it last did something. */
-export function withActivity(run: RunView, activity: RunActivity, at: string): Partial<RunView> {
+export function withActivity(run: RunView, activity: StreamedActivity, at: string): Partial<RunView> {
   return { lastActivityAt: at, activity: [...(run.activity ?? []), { ...activity, at }].slice(-ACTIVITY_KEPT) };
 }
 

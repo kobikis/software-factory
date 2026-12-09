@@ -1159,11 +1159,27 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await finishChecks.reported(current, run, event.activity.check);
           return;
         }
+        if (event.activity.kind === "skillLoaded") {
+          await skillLoaded(current, run, event.activity.name);
+          return;
+        }
         const progressed = save(withRun(current, run.id, withActivity(run, event.activity, now())));
         await emit({ type: "RunProgressed", at: now(), order: progressed, runId: run.id });
         return;
       }
     }
+  }
+
+  /**
+   * A Run's agent loaded a library Skill: the first time, it joins the Run's
+   * Skills used at the version the Run started with. A name the Run wasn't
+   * given (the runner only reads what the agent asked for) is no Skill of its.
+   */
+  async function skillLoaded(order: OrderView, run: RunView, name: string): Promise<void> {
+    const skill = run.skills?.find((given) => given.name === name);
+    if (skill === undefined || run.skillsUsed?.some((used) => used.name === name)) return;
+    const used = save(withRun(order, run.id, { skillsUsed: [...(run.skillsUsed ?? []), skill] }));
+    await emit({ type: "RunProgressed", at: now(), order: used, runId: run.id, skill });
   }
 
   /**

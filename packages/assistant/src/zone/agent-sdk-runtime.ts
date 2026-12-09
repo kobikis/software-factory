@@ -177,9 +177,29 @@ async function insideSkills(skills: TaskSkills | undefined, input: Record<string
 
 /** Whether a Skill tool call loads one of the Task's Skills (`library:<name>`, or its bare name). */
 function givenSkill(skills: TaskSkills | undefined, input: Record<string, unknown>): boolean {
+  return givenSkillName(skills, input) !== undefined;
+}
+
+/** The name of the Task's Skill a Skill tool call loads, or undefined when it loads none of them. */
+function givenSkillName(skills: TaskSkills | undefined, input: Record<string, unknown>): string | undefined {
   const named = typeof input.skill === "string" ? input.skill.trim() : "";
   const name = named.startsWith(`${SKILLS_PLUGIN_NAME}:`) ? named.slice(SKILLS_PLUGIN_NAME.length + 1) : named;
-  return skills?.skills.some((skill) => skill.name === name) ?? false;
+  return skills?.skills.find((skill) => skill.name === name)?.name;
+}
+
+/**
+ * Tells the Task each of its Skills the model loads, from the Skill tool
+ * calls in the stream; a call for any other Skill is refused, so it isn't one.
+ */
+function seeSkillLoads(message: SDKMessage, lookups: Lookups | undefined): void {
+  if (message.type !== "assistant" || lookups?.loadedSkill === undefined) return;
+  const content: unknown = message.message.content;
+  if (!Array.isArray(content)) return;
+  for (const block of content as { type?: unknown; name?: unknown; input?: unknown }[]) {
+    if (block.type !== "tool_use" || block.name !== "Skill") continue;
+    const name = givenSkillName(lookups.skills, (block.input ?? {}) as Record<string, unknown>);
+    if (name !== undefined) lookups.loadedSkill(name);
+  }
 }
 
 /** Why a Read or Skill call is refused, or undefined when it may go ahead. */
@@ -382,6 +402,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
       for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway, tools, skills) })) {
         if (message.type === "result") result = message;
         searches.see(message);
+        seeSkillLoads(message, lookups);
         // A tool call only reaches the tool once canUseTool allows it, and only allowed tools are counted.
         if (usesExternalTool(message)) lookups?.readExternal?.();
       }
