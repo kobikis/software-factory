@@ -1,8 +1,8 @@
 import { createForeman, type Foreman } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { FAKE_TELEGRAM_TOKENS, FakeTelegram } from "./fakes.ts";
-import { startTelegramBot, type TelegramBotHandle } from "./telegram-bot.ts";
+import { startTelegramBot, type TelegramBotHandle, type TelegramBotOptions } from "./telegram-bot.ts";
 
 // `skills` on Telegram lists the Skill Library, read-only (#135), and an
 // Assistant Task's answer says which of its Skills it used.
@@ -46,6 +46,12 @@ async function factory() {
   }
   return { ports, foreman, telegram, toOwner, skill };
 }
+
+describe("the Skill Library on Telegram", () => {
+  it("is handed to the bot list-only, so nothing on Telegram can change it", () => {
+    expectTypeOf<keyof TelegramBotOptions["foreman"]["skills"]>().toEqualTypeOf<"list">();
+  });
+});
 
 describe("`skills` on Telegram", () => {
   it("lists each Skill with who it's for, whether it's enabled and its version, then the Built-in skills, marked", async () => {

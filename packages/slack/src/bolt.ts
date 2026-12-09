@@ -1,5 +1,5 @@
 import { App, LogLevel, type BlockAction, type ButtonAction } from "@slack/bolt";
-import type { Foreman, StateStore } from "@software-factory/foreman";
+import type { StateStore, SurfaceForeman } from "@software-factory/foreman";
 import {
   ANSWER_ACTION,
   ANSWER_INPUT,
@@ -71,7 +71,7 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
 }
 
 export interface SocketModeOptions {
-  readonly foreman: Foreman;
+  readonly foreman: SurfaceForeman;
   /** `xoxb-…` bot token. */
   readonly botToken: string;
   /** `xapp-…` app-level token with `connections:write`. */

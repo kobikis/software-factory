@@ -346,6 +346,13 @@ export interface Foreman {
   ready(): Promise<void>;
 }
 
+/**
+ * The Foreman as a chat Surface (Slack, Telegram) gets it: the Skill Library
+ * list-only, since only the owner's Settings → Skills changes it. The types
+ * keep a Surface from adding, removing or switching a Skill.
+ */
+export type SurfaceForeman = Omit<Foreman, "skills"> & { readonly skills: Pick<SkillLibrary, "list"> };
+
 export interface ForemanOptions {
   /** How often the reconcile loop runs on its own, besides after events. Defaults to a minute; 0 turns it off. */
   readonly reconcileEveryMs?: number;

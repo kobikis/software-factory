@@ -4,7 +4,7 @@ import {
   isTelegramDecidable,
   scheduleWords,
   type AssistantActionItem,
-  type Foreman,
+  type SurfaceForeman,
   type ForemanEvent,
   type InboxItem,
   type OrderSuggestionItem,
@@ -36,7 +36,7 @@ import {
 } from "./render.ts";
 
 export interface TelegramBotOptions {
-  readonly foreman: Foreman;
+  readonly foreman: SurfaceForeman;
   readonly api: TelegramBotApi;
   /** The bot's token: handed to the Bot API transport and nothing else. */
   readonly token: string;

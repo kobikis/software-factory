@@ -1,7 +1,8 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { createFakeSlack } from "./fakes.ts";
+import type { SlackSurfaceOptions } from "./slack-surface.ts";
 
 // `skills` in Slack lists the Skill Library, read-only (#135), and an
 // Assistant Task's reply says which of its Skills it used.
@@ -53,6 +54,12 @@ function dm(text: string, user = "UOWNER") {
   const at = ts();
   return envelope({ type: "message", channel_type: "im", user, text, ts: at, event_ts: at, channel: `D${user}` });
 }
+
+describe("the Skill Library in Slack", () => {
+  it("is handed to the Surface list-only, so nothing in Slack can change it", () => {
+    expectTypeOf<keyof SlackSurfaceOptions["foreman"]["skills"]>().toEqualTypeOf<"list">();
+  });
+});
 
 describe("`skills` in Slack", () => {
   it("lists each Skill with who it's for, whether it's enabled and its version, then the Built-in skills, marked", async () => {

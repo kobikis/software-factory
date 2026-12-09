@@ -5,7 +5,7 @@ import {
   scheduleWords,
   type ScheduleChange,
   type ConversationMessage,
-  type Foreman,
+  type SurfaceForeman,
   type ForemanEvent,
   type InboxDecision,
   type InboxItem,
@@ -65,7 +65,7 @@ import {
 import type { SlackApi } from "./slack-api.ts";
 
 export interface SlackSurfaceOptions {
-  readonly foreman: Foreman;
+  readonly foreman: SurfaceForeman;
   readonly slack: SlackApi;
   /** Where Orders started on another Surface get their Slack thread. */
   readonly factoryChannel: string;

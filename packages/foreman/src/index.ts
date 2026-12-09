@@ -1,6 +1,6 @@
 export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS } from "./foreman.ts";
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
-export type { Foreman, ForemanOptions, Unsubscribe } from "./foreman.ts";
+export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
 export {
   ASSISTANT_LOOKUP_LABELS,
