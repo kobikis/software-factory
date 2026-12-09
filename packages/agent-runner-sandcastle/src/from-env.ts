@@ -64,6 +64,8 @@ export interface SandcastleConfig {
   readonly reposDir: string;
   /** Where Verifier Runs keep their evidence files, one folder per Run. */
   readonly evidenceDir: string;
+  /** Where each Run with Skills from the Skill Library gets a folder holding them as the `library` plugin, removed once it is over. */
+  readonly skillsDir: string;
   readonly imageName?: string;
   readonly models: Readonly<Record<string, string>>;
   readonly agentEnv?: Readonly<Record<string, string>>;
@@ -128,6 +130,7 @@ export function sandcastleConfigFromEnv(
   return {
     reposDir: env.FACTORY_REPOS_DIR || join(home, ".local", "share", "software-factory", "repos"),
     evidenceDir: env.FACTORY_EVIDENCE_DIR || join(home, ".local", "share", "software-factory", "evidence"),
+    skillsDir: env.FACTORY_RUN_SKILLS_DIR || join(home, ".local", "share", "software-factory", "run-skills"),
     ...(env.FACTORY_SANDBOX_IMAGE && { imageName: env.FACTORY_SANDBOX_IMAGE }),
     models,
     ...(agentEnv !== undefined && { agentEnv }),
@@ -239,6 +242,7 @@ export function sandcastleAgentRunnerFromEnv(
     models: config.models,
     claudeCredential,
     evidenceFolder: (runId) => evidence.folderFor(runId),
+    skillsDir: config.skillsDir,
     ...(store !== undefined && { store }),
     sandbox: sandcastleSandbox({
       repoDir: localClones(config.reposDir, realHost, localRepoClones),

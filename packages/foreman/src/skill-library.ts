@@ -1,7 +1,7 @@
 import { BRAIN_PATHS, isBrainFilePath } from "./brain.ts";
 import { BUILT_IN_SKILLS, isBuiltInSkill, type BuiltInSkill } from "./built-in-skills.ts";
 import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
-import type { BrainFile, BrainStore, FetchedSkill, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
+import type { BrainFile, BrainStore, FetchedSkill, GitHubSkillOrigin, SkillCopy, SkillFile, SkillSource } from "./ports/index.ts";
 
 /**
  * The Skill Library (GLOSSARY): the Skills the owner has approved, each at a
@@ -30,6 +30,12 @@ export interface SkillLibrary {
    * Assistant, which never gets a Skill whose files would run code.
    */
   enabledFor(reader: SkillReader): Promise<readonly LibrarySkill[]>;
+  /**
+   * The Skills `enabledFor(reader)` gives, each with its files as the library
+   * saved them, read together so every copy is one version of its Skill: what
+   * a factory Run takes into its sandbox when it starts. Sorted by name.
+   */
+  copiesFor(reader: SkillReader): Promise<readonly SkillCopy[]>;
 }
 
 /** Where the owner adds a Skill from: a GitHub link, and for saving the commit the review showed. */
@@ -268,7 +274,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
   const changed = (why: string) => ({ at: deps.now().toISOString(), why });
 
-  return {
+  const library: SkillLibrary = {
     async list() {
       return { skills: await skills(), builtIns: BUILT_IN_SKILLS.map((skill) => ({ ...skill, enabled: true, locked: true })) };
     },
@@ -331,7 +337,25 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       const audiences = new Set<string>([EVERYONE, ...reader.audiences]);
       return enabled.filter((skill) => skill.audience.factory.some((audience) => audiences.has(audience)));
     },
+
+    copiesFor(reader) {
+      // No owner's change lands while the copies are read, so each is the version its manifest names.
+      return serially(async () => {
+        const copies: SkillCopy[] = [];
+        for (const skill of await library.enabledFor(reader)) {
+          const folder = skillFolder(skill.name);
+          const files: SkillFile[] = [];
+          for (const path of await brain.listFiles(folder)) {
+            const bytes = await brain.readFile(path);
+            if (bytes !== undefined) files.push({ path: path.slice(folder.length + 1), bytes });
+          }
+          copies.push({ name: skill.name, version: skill.version, files: files.sort(skillFileOrder) });
+        }
+        return copies;
+      });
+    },
   };
+  return library;
 
   /** Whether any file saved for the Skill would run code, from the files themselves rather than its manifest. */
   async function savedFilesRunCode(name: string): Promise<boolean> {

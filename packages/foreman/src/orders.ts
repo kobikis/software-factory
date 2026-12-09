@@ -345,6 +345,19 @@ export interface RunView {
   readonly diffCheckProblem?: string;
   /** What was wrong with a finished Implementer pass's evidence map, which sent its work back or failed its attempt. */
   readonly evidenceProblems?: readonly string[];
+  /**
+   * The Skill Library's Skills the Run was given, by name, at the versions it
+   * started with (it keeps them for all its turns), sorted by name. None: it
+   * was given no library Skills.
+   */
+  readonly skills?: readonly SkillVersion[];
+}
+
+/** A library Skill at one version: what a Run was given. */
+export interface SkillVersion {
+  readonly name: string;
+  /** The commit the Skill was saved at. */
+  readonly version: string;
 }
 
 /**

@@ -1,7 +1,7 @@
 "use client";
 
 import type { BuiltInSkillView, LibrarySkill, SkillAudience, SkillLibraryView, SkillReview } from "@software-factory/foreman";
-import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES } from "@software-factory/foreman/client";
+import { crowdedSkillAudiences, EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, SKILLS_PER_AUDIENCE_WARNING } from "@software-factory/foreman/client";
 import { ExternalLink, Lock, Plus, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useState, type FormEvent } from "react";
@@ -30,6 +30,7 @@ export function SkillLibrary({ view }: { view: SkillLibraryView }) {
           </h2>
           <AddSkill />
         </div>
+        <CrowdedAudiences skills={view.skills} />
         {view.skills.length === 0 ? (
           <p className="m-0 text-sm text-muted-foreground">No Skills yet. Add one from GitHub: it stays off until you choose who it&apos;s for and enable it.</p>
         ) : (
@@ -56,6 +57,25 @@ export function SkillLibrary({ view }: { view: SkillLibraryView }) {
         </ul>
       </section>
     </>
+  );
+}
+
+/** A warning for each audience with more than 20 Skills on: their descriptions are in every prompt for it. */
+function CrowdedAudiences({ skills }: { skills: readonly LibrarySkill[] }) {
+  const crowded = crowdedSkillAudiences(skills);
+  if (crowded.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      {crowded.map(({ audience, label, count }) => (
+        <p key={audience} role="status" className="m-0 flex items-start gap-2 rounded-lg border border-border-subtle p-3 text-xs">
+          <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+          <span>
+            More than {SKILLS_PER_AUDIENCE_WARNING} Skills are on for one audience: {label} ({count}). Each enabled Skill&apos;s description is in
+            every prompt for its audience, which costs tokens; disable the ones it doesn&apos;t need.
+          </span>
+        </p>
+      ))}
+    </div>
   );
 }
 

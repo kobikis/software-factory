@@ -39,3 +39,17 @@ export interface SkillFile {
   /** Its executable bit, where the source keeps one. */
   readonly executable?: boolean;
 }
+
+/**
+ * A library Skill as a reader gets it: its name, the version it had when the
+ * reader took it, and its files as the library saved them. A factory Run gets
+ * its Skills this way when it starts and keeps them for all its turns, so a
+ * later change to the library reaches only Runs that start after it.
+ */
+export interface SkillCopy {
+  readonly name: string;
+  /** The Skill's version: the commit it was saved at. */
+  readonly version: string;
+  /** Every file of the Skill, `SKILL.md` among them at its top. */
+  readonly files: readonly SkillFile[];
+}

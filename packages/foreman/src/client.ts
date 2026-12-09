@@ -28,6 +28,8 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORIGIN_NAMES } from "./orders.ts";
+export { crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
+export type { CrowdedSkillAudience } from "./skill-warnings.ts";
 export {
   ALL_AREAS,
   EVERYONE,

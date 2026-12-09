@@ -124,3 +124,28 @@ test("without the owner's login, every Skills route is refused", async ({ baseUR
   expect(brainLog().length).toBeGreaterThanOrEqual(before);
   await api.dispose();
 });
+
+test("the page warns when more than 20 Skills are on for one audience", async ({ page }) => {
+  // The doubt Lens, which no other test aims a Skill at: 21 enabled Skills for it.
+  const batch = randomUUID().slice(0, 8);
+  await page.goto("/settings/skills");
+  const warnings = page.getByRole("region", { name: "Library" }).getByRole("status");
+  await expect(warnings.filter({ hasText: "doubt Lens" })).toHaveCount(0);
+
+  for (let index = 1; index <= 21; index++) {
+    const name = `doubt-${batch}-${index}`;
+    const link = `https://github.com/e2e/skills/tree/main/${name}`;
+    const review = await page.request.post("/api/skills/review", { data: { link } });
+    expect(review.ok()).toBe(true);
+    const commit = ((await review.json()) as { review: { version: string } }).review.version;
+    expect((await page.request.post("/api/skills", { data: { link, commit } })).ok()).toBe(true);
+    expect((await page.request.put(`/api/skills/${name}/audience`, { data: { factory: ["doubt"], assistant: false } })).ok()).toBe(true);
+    expect((await page.request.put(`/api/skills/${name}/enabled`, { data: { enabled: true } })).ok()).toBe(true);
+  }
+
+  await page.reload();
+  const warning = warnings.filter({ hasText: "doubt Lens" });
+  await expect(warning).toContainText(/More than 20 Skills are on for one audience: doubt Lens \(\d+\)\./);
+  await expect(warning).toContainText("Each enabled Skill's description is in every prompt for its audience");
+  await expectAccessibleInBothThemes(page);
+});
