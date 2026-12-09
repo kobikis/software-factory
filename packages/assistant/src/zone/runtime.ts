@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { TaskCost } from "../protocol.ts";
+import type { TaskCost, TaskSkills } from "../protocol.ts";
 import type { Connectors } from "./connectors.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
@@ -34,6 +34,12 @@ export interface Lookups {
    * failed. The access log records it like the other lookups.
    */
   readonly searchedWeb?: ((search: WebSearchDone) => void) | undefined;
+  /**
+   * The Skills the owner gave it for this Task, as a read-only plugin: it
+   * loads one when it fits, and may read files there and nowhere else.
+   * Without them, no Skills and no files at all.
+   */
+  readonly skills?: TaskSkills | undefined;
 }
 
 /** A web search the runtime ran: its query, and how many hits came back, or that it failed. */

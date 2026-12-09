@@ -69,7 +69,11 @@ describe("the Assistant in its Docker container", () => {
     expect(containers.specs).toHaveLength(1);
     const [spec] = containers.specs;
     expect(spec).toMatchObject({ image: ASSISTANT_IMAGE, network: ASSISTANT_NETWORK, readOnlyRootfs: true, publishedPorts: [] });
-    expect(spec!.mounts).toEqual([{ type: "bind", source: dataDir, target: dataDir, readOnly: false }]);
+    // Its one writable mount, its data folder, and its Skills folder read-only.
+    expect(spec!.mounts).toEqual([
+      { type: "bind", source: dataDir, target: dataDir, readOnly: false },
+      { type: "bind", source: `${dataDir}-skills`, target: `${dataDir}-skills`, readOnly: true },
+    ]);
     expect(spec!.env).toEqual({
       ASSISTANT_DATA_DIR: dataDir,
       ASSISTANT_CHANNEL: "stdio",

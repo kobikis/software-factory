@@ -1,4 +1,6 @@
-import type { TaskCost } from "../protocol.ts";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { TaskCost, TaskSkills } from "../protocol.ts";
 import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
@@ -57,6 +59,9 @@ function fileText(found: GitHubFile | GitHubFolder): string {
   if (found.kind === "file") return `${where}\n${found.text}`;
   return [where, ...found.entries.map((entry) => `• ${entry.type} ${entry.name}`)].join("\n");
 }
+
+/** "use the <name> skill", anywhere in the request, makes the canned Assistant load that Skill, if the Task was given it. */
+const USE_SKILL = /\buse the ([a-z0-9]+(?:-[a-z0-9]+)*) skill\b/i;
 
 /** "look up github notifications" makes the canned Assistant list them. */
 const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
@@ -150,6 +155,14 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /** A Skill the Task was given, loaded from its read-only plugin as the real one would: its SKILL.md. */
+  async #useSkill(skills: TaskSkills | undefined, name: string): Promise<string> {
+    const skill = skills?.skills.find((given) => given.name === name);
+    if (skills === undefined || skill === undefined) return `No Skill called ${name} was given for this Task.`;
+    const text = await readFile(join(skills.plugin, "skills", name, "SKILL.md"), "utf8");
+    return `Loaded the ${name} Skill (version ${skill.version.slice(0, 7)}):\n${text}`;
+  }
+
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
@@ -181,6 +194,8 @@ export class CannedResearchRuntime implements AssistantRuntime {
       const action = { kind: "send", target: target!.trim(), summary: `Send a message to ${target!.trim()}`, body: body!.trim() };
       return `Drafted it; it waits for your approval in the Inbox.\n<outbound-action>${JSON.stringify(action)}</outbound-action>`;
     }
+    const useSkill = USE_SKILL.exec(text);
+    if (useSkill) return this.#useSkill(lookups?.skills, useSkill[1]!.toLowerCase());
     return `Canned research on "${text}": the canned Assistant looks nothing up. Set ASSISTANT_RUNTIME=agent-sdk for real research.`;
   }
 }
