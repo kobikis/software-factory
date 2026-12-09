@@ -113,7 +113,7 @@ import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
-import { implementerPassRequest, implementerPrompt } from "./roles.ts";
+import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
@@ -736,16 +736,31 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * Starts another Implementer pass of `tracked`'s current attempt with this
-   * prompt, on the implementer model, put together like the first
-   * (`implementerPassRequest`), with the dev secrets, the finish check and the
-   * Diff check: every Implementer pass is Diff-checked (ADR-0014), so the
-   * Ticket isn't optional. Returns its Run's id, or undefined.
+   * Starts another Implementer pass of `tracked`'s current attempt for this
+   * reason, on the implementer model, put together like the first
+   * (`implementerPassRequest`, `implementerPassPrompt`), with the dev secrets,
+   * the finish check and the Diff check: every Implementer pass is
+   * Diff-checked (ADR-0014), so the Ticket isn't optional. Returns its Run's id, or undefined.
    */
-  function startImplementerPass(order: OrderView, tracked: Ticket, prompt: string): Promise<string | undefined> {
+  async function startImplementerPass(order: OrderView, tracked: Ticket, pass: ImplementerPass): Promise<string | undefined> {
     const { roles } = order.tickets.find((candidate) => candidate.id === tracked.id)!;
-    const request = implementerPassRequest(roles, tracked.id, prompt, order.integrationBranch);
+    const request = implementerPassRequest(roles, tracked.id, await implementerPassPrompt(tracked, roles, pass), order.integrationBranch);
     return startTicketPass(order, request, { role: request.role, ticketId: tracked.id }, tracked);
+  }
+
+  /**
+   * Every Implementer pass's prompt, first or later: its Roles' skill packs
+   * less the Role-pack Built-in skills the owner disabled now. A library that
+   * can't be read disables none.
+   */
+  async function implementerPassPrompt(ticket: Ticket, roles: readonly string[], pass: ImplementerPass = {}): Promise<string> {
+    let disabled: ReadonlySet<string> = new Set();
+    try {
+      disabled = await skills.disabledBuiltIns();
+    } catch (error) {
+      console.error("Foreman could not read which Built-in skills are disabled; the Implementer gets its full Role packs", error);
+    }
+    return implementerPrompt(ticket, roles, pass, disabled);
   }
 
   /** A later Run of a Ticket's current attempt: an Implementer pass of `implementing`, or a read-only Reviewer when none. */
@@ -1590,7 +1605,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const started = await launchRun(
       orders.get(order.id)!,
       {
-        ...implementerPassRequest(ticket.roles, ticket.id, implementerPrompt(published, ticket.roles), baseBranch),
+        ...implementerPassRequest(ticket.roles, ticket.id, await implementerPassPrompt(published, ticket.roles), baseBranch),
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
         diffCheck: diffCheck.rules,

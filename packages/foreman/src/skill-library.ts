@@ -3,6 +3,7 @@ import { BRAIN_PATHS, isBrainFilePath } from "./brain.ts";
 import { BUILT_IN_SKILLS, isBuiltInSkill, type BuiltInSkill } from "./built-in-skills.ts";
 import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
 import { lineDiff, type DiffLine } from "./line-diff.ts";
+import { SKILLS_PLUGIN } from "./skills.ts";
 import type { BrainFile, BrainStore, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
 import { unpackZip, uploadPath, uploadPathProblem } from "./skill-zip.ts";
 
@@ -10,8 +11,8 @@ import { unpackZip, uploadPath, uploadPathProblem } from "./skill-zip.ts";
  * The Skill Library (GLOSSARY): the Skills the owner has approved, each at a
  * fixed version, with who it is for and whether it is enabled. It lives in the
  * Brain: each Skill's files under `skills/<name>/` and its manifest at
- * `skills/<name>.json` (a Built-in skill's disabled state would be a manifest
- * there too, under its own name, since names are unique across both). Only the
+ * `skills/<name>.json` (a Role-pack Built-in skill's Enable switch is a
+ * manifest there too, under its own name, since names are unique across both). Only the
  * owner changes it, each action one Brain commit; both trust zones read it
  * read-only (ADR-0004). A new Skill comes from a SkillSource by link (GitHub)
  * or as an upload (a folder or a zip, unpacked here on the factory's side);
@@ -29,8 +30,19 @@ export interface SkillLibrary {
   add(origin: SkillOrigin): Promise<SkillWriteResult>;
   /** Changes who a Skill is for, keeping whether it is enabled: one Brain commit. */
   aim(name: string, audience: unknown): Promise<SkillWriteResult>;
-  /** The Enable switch: turns a Skill on or off everywhere, keeping its version and who it is for. One Brain commit. */
-  setEnabled(name: string, enabled: boolean): Promise<SkillWriteResult>;
+  /**
+   * The Enable switch: turns a Skill on or off everywhere, keeping its version
+   * and who it is for. One Brain commit. It works on a Role-pack Built-in
+   * skill too, taking it out of (or putting it back in) the Implementers'
+   * Role packs only; a process skill's switch is locked, and the refusal says why.
+   */
+  setEnabled(name: string, enabled: boolean): Promise<SkillSwitchResult>;
+  /**
+   * The Role-pack Built-in skills the owner disabled, by name: what
+   * Implementers' Role packs leave out. The plugin stays installed, so a
+   * process skill that calls on one still works.
+   */
+  disabledBuiltIns(): Promise<ReadonlySet<string>>;
   /**
    * Deletes a Skill's files and manifest in one Brain commit, so git keeps
    * them, and frees its name. It reaches no Run or Task that starts after.
@@ -152,9 +164,15 @@ export interface LibrarySkill extends Omit<SkillReview, "skipped"> {
   readonly changed: { readonly at: string; readonly why: string };
 }
 
+/**
+ * A Built-in skill as the owner sees it: a process skill is always enabled
+ * and locked; a Role-pack skill has an Enable switch, and `changed` once the
+ * owner has used it.
+ */
 export interface BuiltInSkillView extends BuiltInSkill {
-  readonly enabled: true;
-  readonly locked: true;
+  readonly enabled: boolean;
+  readonly locked: boolean;
+  readonly changed?: { readonly at: string; readonly why: string };
 }
 
 export interface SkillLibraryView {
@@ -201,6 +219,8 @@ export interface SkillUpdate {
 export type SkillUpdateCheck = { readonly ok: true; readonly update: SkillUpdate } | SkillRefusal;
 export type SkillUpdateResult = { readonly ok: true; readonly skill: LibrarySkill; readonly note?: string } | SkillRefusal;
 export type SkillWriteResult = { readonly ok: true; readonly skill: LibrarySkill } | SkillRefusal;
+/** What the Enable switch answers: the library Skill, or the Role-pack Built-in skill, as it now is. */
+export type SkillSwitchResult = SkillWriteResult | { readonly ok: true; readonly builtIn: BuiltInSkillView };
 
 /** How big a Skill may be, so the library stays small and reviewable. */
 export const SKILL_LIMITS = { files: 200, bytes: 1024 * 1024 } as const;
@@ -402,6 +422,51 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
   const changed = (why: string) => ({ at: deps.now().toISOString(), why });
 
+  /** Every Built-in skill as it is now: a Role-pack skill enabled unless its manifest says the owner disabled it. */
+  async function builtIns(): Promise<BuiltInSkillView[]> {
+    const views: BuiltInSkillView[] = [];
+    for (const skill of BUILT_IN_SKILLS) views.push(skill.kind === "process" ? { ...skill, enabled: true, locked: true } : await rolePackView(skill));
+    return views;
+  }
+
+  /** A Role-pack skill's view from its manifest. One that is missing or can't be read leaves the skill enabled, as it ships. */
+  async function rolePackView(skill: BuiltInSkill): Promise<BuiltInSkillView> {
+    const shipped: BuiltInSkillView = { ...skill, enabled: true, locked: false };
+    const bytes = await brain.readFile(manifestPath(skill.name));
+    if (bytes === undefined) return shipped;
+    try {
+      const raw = JSON.parse(new TextDecoder().decode(bytes)) as { name?: unknown; enabled?: unknown; changed?: { at?: unknown; why?: unknown } };
+      if (raw.name !== skill.name) throw new Error(`its name is ${JSON.stringify(raw.name)}`);
+      return {
+        ...shipped,
+        enabled: raw.enabled !== false,
+        changed: { at: typeof raw.changed?.at === "string" ? raw.changed.at : "", why: typeof raw.changed?.why === "string" ? raw.changed.why : "" },
+      };
+    } catch (error) {
+      console.error(`The Skill Library's manifest for the Built-in skill ${skill.name} can't be read; leaving it enabled.`, error);
+      return shipped;
+    }
+  }
+
+  /** The Enable switch on a Built-in skill: a Role-pack skill's manifest in one Brain commit, a process skill refused. */
+  function switchBuiltIn(skill: BuiltInSkill, enabled: unknown): Promise<SkillSwitchResult> {
+    return serially(async () => {
+      if (skill.kind === "process") {
+        return { ok: false, error: `${skill.name} is a process skill, so it can't be disabled. ${skill.why}` };
+      }
+      if (typeof enabled !== "boolean") return { ok: false, error: "Enabled must be true or false." };
+      const view: BuiltInSkillView = { ...skill, enabled, locked: false, changed: changed(enabled ? "Enabled" : "Disabled") };
+      const manifest = { name: skill.name, builtIn: true, enabled, changed: view.changed };
+      const packs = `the ${skill.roles.join(" and ")} Implementers' Role packs`;
+      await brain.commit({
+        message: `${enabled ? "Enable" : "Disable"} Built-in skill ${skill.name} (from the sandbox image's ${SKILLS_PLUGIN} plugin): ${enabled ? `back in ${packs}` : `out of ${packs}`}`,
+        pages: [],
+        files: [{ path: manifestPath(skill.name), bytes: new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`) }],
+      });
+      return { ok: true, builtIn: view };
+    });
+  }
+
   /** The enabled Skills aimed at a reader, by their manifests alone: for the Assistant, only those that say they run no code. */
   async function aimedAt(reader: SkillReader): Promise<LibrarySkill[]> {
     const enabled = (await skills()).filter((skill) => skill.enabled);
@@ -421,7 +486,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
   return {
     async list() {
-      return { skills: await skills(), builtIns: BUILT_IN_SKILLS.map((skill) => ({ ...skill, enabled: true, locked: true })) };
+      return { skills: await skills(), builtIns: await builtIns() };
     },
 
     async review(origin) {
@@ -473,6 +538,8 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     },
 
     setEnabled(name, enabled) {
+      const builtIn = BUILT_IN_SKILLS.find((skill) => skill.name === name);
+      if (builtIn !== undefined) return switchBuiltIn(builtIn, enabled);
       return change(name, (skill) => {
         if (typeof enabled !== "boolean") return { ok: false, error: "Enabled must be true or false." };
         const next = { ...skill, enabled, changed: changed(enabled ? "Enabled" : "Disabled") };
@@ -575,6 +642,10 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     },
 
     enabledFor,
+
+    async disabledBuiltIns() {
+      return new Set((await builtIns()).filter((skill) => !skill.enabled).map((skill) => skill.name));
+    },
 
     deliver(reader) {
       // In the write queue, so no add, update or removal lands between reading a manifest and its files.

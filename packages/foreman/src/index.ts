@@ -183,6 +183,7 @@ export type {
   SkillUpdateCheck,
   SkillUpdateResult,
   SkillVersion,
+  SkillSwitchResult,
   SkillWriteResult,
   UploadedSkillOrigin,
   UploadOrigin,
@@ -295,7 +296,7 @@ export {
   ROLE_PERMISSIONS,
   skillPackOf,
 } from "./roles.ts";
-export type { LensPack, PermissionProfile, RolePack } from "./roles.ts";
+export type { ImplementerPass, LensPack, PermissionProfile, RolePack } from "./roles.ts";
 export { ACTED_CHECKS, CHECK_QUESTIONS, DEFAULT_SUPERVISOR_SETTINGS, parseScores, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export type * from "./supervisor-policy.ts";
 export {

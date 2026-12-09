@@ -354,3 +354,64 @@ test.describe("on a factory of its own", () => {
     await expectAccessibleInBothThemes(page);
   });
 });
+
+test.describe("on a factory of its own with a git Brain", () => {
+  // Disabling a Built-in skill changes every later Implementer's Role pack, so it isn't done on the shared server.
+  let factory: OwnFactory | undefined;
+  let brain: string;
+  test.beforeAll(async () => {
+    brain = await mkdtemp(join(tmpdir(), "sf-e2e-skills-brain-"));
+    factory = await startOwnFactory({ FACTORY_FAKE_SKILL_SOURCE: "1", FACTORY_BRAIN_PATH: brain });
+  });
+  test.afterAll(async () => {
+    factory?.stop();
+    await rm(brain, { recursive: true, force: true });
+  });
+  const ownLog = () => execFileSync("git", ["log", "--format=%s"], { cwd: brain, encoding: "utf8" }).trim().split("\n");
+
+  test("the owner disables a Role-pack Built-in skill and enables it again, one Brain commit each; the process skills stay locked, saying why", async ({ page }) => {
+    const url = factory!.url;
+    await page.goto(`${url}/settings/skills`);
+    const builtIns = page.getByRole("list", { name: "Built-in skills" });
+
+    // A process skill has no switch: it is always on, and the page says why.
+    const grill = builtIns.getByRole("listitem", { name: "grill-with-docs" });
+    await expect(grill).toContainText("Always on");
+    await expect(grill).toContainText("the Foreman starts Runs with it");
+    await expect(grill.getByRole("switch")).toHaveCount(0);
+    await expect(builtIns.getByRole("listitem", { name: "tdd" }).getByRole("switch")).toHaveCount(0);
+
+    const modeling = builtIns.getByRole("listitem", { name: "domain-modeling" });
+    const enable = modeling.getByRole("switch", { name: "Enable domain-modeling" });
+    await expect(enable).toHaveAttribute("aria-checked", "true");
+    await expect(modeling).toContainText("Role packs of backend, data");
+
+    await enable.click();
+    await expect(enable).toHaveAttribute("aria-checked", "false");
+    await expect(modeling).toContainText("Disabled: out of the Role packs of backend, data Implementers. Process skills that call on it still work.");
+    await expect
+      .poll(() => ownLog()[0])
+      .toBe("Disable Built-in skill domain-modeling (from the sandbox image's mattpocock-skills plugin): out of the backend and data Implementers' Role packs");
+    await expectAccessibleInBothThemes(page);
+
+    // Reloaded, the page shows what the Brain holds, and the library itself is still empty.
+    await page.reload();
+    await expect(enable).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByRole("list", { name: "Library skills" })).toHaveCount(0);
+
+    // Nor can the API disable a process skill.
+    const commits = ownLog().length;
+    const refused = await page.request.put(`${url}/api/skills/grill-with-docs/enabled`, { data: { enabled: false } });
+    expect(refused.status()).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toMatch(/^grill-with-docs is a process skill, so it can't be disabled\./);
+    expect(ownLog()).toHaveLength(commits);
+
+    await enable.click();
+    await expect(enable).toHaveAttribute("aria-checked", "true");
+    await expect(modeling).toContainText("Role packs of backend, data");
+    await expect
+      .poll(() => ownLog()[0])
+      .toBe("Enable Built-in skill domain-modeling (from the sandbox image's mattpocock-skills plugin): back in the backend and data Implementers' Role packs");
+    expect(ownLog()).toHaveLength(commits + 1);
+  });
+});
