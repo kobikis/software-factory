@@ -219,10 +219,15 @@ export function createAssistant({
       const readExternal = () => {
         external = true;
       };
+      // The Task's Skills the model loaded, each once, in the order it first did.
+      const skillsUsed = new Set<string>();
       let outcome: { result: string } | { failure: string };
       try {
         // Watched by the access log, and marking the Task as having read external content when it reads mail, the calendar, Drive or the web.
-        const lookups = readingExternal(watched({ source: "task", sourceId: task.taskId }), readExternal);
+        const lookups = {
+          ...readingExternal(watched({ source: "task", sourceId: task.taskId }), readExternal),
+          ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
+        };
         const research = await runtime.research(task.text, reportCost, lookups);
         outcome = { result: outbox.propose(task.taskId, research) };
       } catch (error) {
@@ -237,10 +242,11 @@ export function createAssistant({
         // The owner still gets the answer.
         console.error("The Assistant could not write its memory", error);
       }
+      const used = skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {};
       send(
         "result" in outcome
-          ? { type: "Answered", taskId: task.taskId, result: outcome.result }
-          : { type: "Failed", taskId: task.taskId, reason: outcome.failure },
+          ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used }
+          : { type: "Failed", taskId: task.taskId, reason: outcome.failure, ...used },
       );
     },
   };

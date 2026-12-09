@@ -193,6 +193,9 @@ export const SANDBOX_SECRETS_DIR = "/run/factory-env";
 /** Where a Run's evidence folder is mounted inside the sandbox, which EVIDENCE_DIR names for the agent. */
 export const SANDBOX_EVIDENCE_DIR = "/home/agent/evidence";
 
+/** Where a Run's Skills from the Skill Library are mounted read-only in its sandbox, as the `library` plugin. */
+export const SANDBOX_LIBRARY_DIR = "/opt/library";
+
 /**
  * What no agent may do: push anywhere (so no Run can push to main) or merge a
  * pull request. A Run's commits stay on its branch in the host clone, and the
@@ -353,6 +356,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     const mounts = [
       ...(invocation.evidenceDir !== undefined ? [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }] : []),
       ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
+      ...(invocation.pluginDir !== undefined ? [{ hostPath: invocation.pluginDir, sandboxPath: SANDBOX_LIBRARY_DIR, readonly: true }] : []),
     ];
     const sandbox = await hardenedDocker(mounts);
     const claude = claudeCode(invocation.model, {
@@ -370,6 +374,8 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         // The finish-check hook's reports reach the runner as `hook_response` lines in the stream.
         "--include-hook-events",
         ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl, options.brainMcpToken)]),
+        // The Run's Skills from the Skill Library: available by description, never forced into the prompt.
+        ...(invocation.pluginDir === undefined ? [] : ["--plugin-dir", SANDBOX_LIBRARY_DIR]),
         ...(options.extraArgs ?? []),
       ],
     });

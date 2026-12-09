@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createAssistantActivity } from "./assistant-activity.ts";
 import { watchAssistantConnectors, watchAssistantGitHub } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
-import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
+import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
@@ -26,7 +26,7 @@ import type {
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
-import { createBrainChanges, guardClosedDossiers, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
+import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
@@ -113,7 +113,7 @@ import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
-import { implementerPassRequest, implementerPrompt } from "./roles.ts";
+import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
@@ -127,6 +127,7 @@ import { createSupervision, type Hidden, type SupervisorOptions } from "./superv
 import { telegramRefusal } from "./telegram-scope.ts";
 import { errorText } from "./text.ts";
 import { createUnknownSenders, type UnknownSender, type UnknownSenderReport } from "./unknown-senders.ts";
+import { createSkillLibrary, type DeliveredSkill, type SkillLibrary } from "./skill-library.ts";
 
 export type Unsubscribe = () => void;
 
@@ -333,11 +334,24 @@ export interface Foreman {
    */
   reportUnknownSender(sender: UnknownSender): Promise<UnknownSenderReport>;
   /**
+   * The Skill Library in the Brain: what the owner has added, who each Skill
+   * is for and whether it is enabled, and which Skills reach a Run or the
+   * Assistant. Only the owner's Surfaces change it; no agent ever does.
+   */
+  readonly skills: SkillLibrary;
+  /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
    */
   ready(): Promise<void>;
 }
+
+/**
+ * The Foreman as a chat Surface (Slack, Telegram) gets it: the Skill Library
+ * list-only, since only the owner's Settings → Skills changes it. The types
+ * keep a Surface from adding, removing or switching a Skill.
+ */
+export type SurfaceForeman = Omit<Foreman, "skills"> & { readonly skills: Pick<SkillLibrary, "list"> };
 
 export interface ForemanOptions {
   /** How often the reconcile loop runs on its own, besides after events. Defaults to a minute; 0 turns it off. */
@@ -502,8 +516,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const now = () => ports.clock.now().toISOString();
-  /** The Brain as the Foreman writes it: a closed Dossier never changes. */
-  const brain = guardClosedDossiers(ports.brainStore);
+  /** The Brain as the Foreman writes it: a closed Dossier never changes, and the Skill Library is the owner's alone. */
+  const brain = guardForemanWrites(ports.brainStore);
   const brainChanges = createBrainChanges({
     brain,
     now,
@@ -568,10 +582,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     let runId: string;
     // Every Run reads the Brain lessons aimed at it, and no others.
     const ticket = request.ticketId === undefined ? undefined : order.tickets.find((candidate) => candidate.id === request.ticketId);
-    const lessons = selectLessons(await readBrainLessons(ports.brainStore), lessonReader({ ...view, role: request.role }, ticket));
+    const reader = lessonReader({ ...view, role: request.role }, ticket);
+    const lessons = selectLessons(await readBrainLessons(ports.brainStore), reader);
+    // And the enabled Skills from the Skill Library aimed at it, the same way, at the versions they have now: available, never in its prompt.
+    const delivered = await deliveredSkills(reader.audiences);
+    if (delivered instanceof Error) return unreadableLibrary(order, request.role, view, delivered);
     try {
       ({ runId } = await ports.agentRunner.startRun(
-        { ...request, prompt: withLessons(request.prompt, lessons), orderId: order.id, targetRepo: order.targetRepo, ...budget.runLimits(modelRole) },
+        {
+          ...request,
+          prompt: withLessons(request.prompt, lessons),
+          orderId: order.id,
+          targetRepo: order.targetRepo,
+          ...budget.runLimits(modelRole),
+          ...(delivered.length > 0 && { skills: delivered }),
+        },
         (event) => serially(() => onRunEvent(event)),
       ));
     } catch (error) {
@@ -581,7 +606,35 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now() }] });
+    const versions = delivered.map(({ name, version }) => ({ name, version }));
+    return save({
+      ...current,
+      runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now(), ...(versions.length > 0 && { skills: versions }) }],
+    });
+  }
+
+  /** The library Skills a Run of these audiences gets, with their files, or why the Skill Library couldn't be read. Never throws. */
+  async function deliveredSkills(audiences: readonly string[]): Promise<readonly DeliveredSkill[] | Error> {
+    try {
+      return await skills.deliver({ audiences });
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
+  /**
+   * A Run never starts without its Skills: when the Skill Library can't be
+   * read, the Run is recorded as started and then fails, saying why, just as
+   * the runner fails a Run whose sandbox didn't load them. Its failure is a
+   * Run event of its own, so whatever started the Run finishes first.
+   */
+  function unreadableLibrary(order: OrderView, role: string, view: Partial<RunView>, error: Error): OrderView {
+    const runId = randomUUID();
+    runOrders.set(runId, order.id);
+    const current = orders.get(order.id)!;
+    const reason = `Couldn't read the Skill Library: ${errorText(error)}`;
+    void serially(() => onRunEvent({ type: "RunFailed", runId, reason })).catch((failure: unknown) => console.error(`Foreman could not fail the ${role} Run ${runId}`, failure));
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role, status: "Running", startedAt: now() }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -660,8 +713,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemUpdated", at: now(), item, ...(order && { order }) });
   }
 
+  const skills = createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() });
+
   const assistantTasks = createAssistantTasks({
     assistant: ports.assistant,
+    skills: () => skills.deliver("assistant"),
     now,
     emit,
     serially,
@@ -702,16 +758,31 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * Starts another Implementer pass of `tracked`'s current attempt with this
-   * prompt, on the implementer model, put together like the first
-   * (`implementerPassRequest`), with the dev secrets, the finish check and the
-   * Diff check: every Implementer pass is Diff-checked (ADR-0014), so the
-   * Ticket isn't optional. Returns its Run's id, or undefined.
+   * Starts another Implementer pass of `tracked`'s current attempt for this
+   * reason, on the implementer model, put together like the first
+   * (`implementerPassRequest`, `implementerPassPrompt`), with the dev secrets,
+   * the finish check and the Diff check: every Implementer pass is
+   * Diff-checked (ADR-0014), so the Ticket isn't optional. Returns its Run's id, or undefined.
    */
-  function startImplementerPass(order: OrderView, tracked: Ticket, prompt: string): Promise<string | undefined> {
+  async function startImplementerPass(order: OrderView, tracked: Ticket, pass: ImplementerPass): Promise<string | undefined> {
     const { roles } = order.tickets.find((candidate) => candidate.id === tracked.id)!;
-    const request = implementerPassRequest(roles, tracked.id, prompt, order.integrationBranch);
+    const request = implementerPassRequest(roles, tracked.id, await implementerPassPrompt(tracked, roles, pass), order.integrationBranch);
     return startTicketPass(order, request, { role: request.role, ticketId: tracked.id }, tracked);
+  }
+
+  /**
+   * Every Implementer pass's prompt, first or later: its Roles' skill packs
+   * less the Role-pack Built-in skills the owner disabled now. A library that
+   * can't be read disables none.
+   */
+  async function implementerPassPrompt(ticket: Ticket, roles: readonly string[], pass: ImplementerPass = {}): Promise<string> {
+    let disabled: ReadonlySet<string> = new Set();
+    try {
+      disabled = await skills.disabledBuiltIns();
+    } catch (error) {
+      console.error("Foreman could not read which Built-in skills are disabled; the Implementer gets its full Role packs", error);
+    }
+    return implementerPrompt(ticket, roles, pass, disabled);
   }
 
   /** A later Run of a Ticket's current attempt: an Implementer pass of `implementing`, or a read-only Reviewer when none. */
@@ -1110,11 +1181,27 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await finishChecks.reported(current, run, event.activity.check);
           return;
         }
+        if (event.activity.kind === "skillLoaded") {
+          await skillLoaded(current, run, event.activity.name);
+          return;
+        }
         const progressed = save(withRun(current, run.id, withActivity(run, event.activity, now())));
         await emit({ type: "RunProgressed", at: now(), order: progressed, runId: run.id });
         return;
       }
     }
+  }
+
+  /**
+   * A Run's agent loaded a library Skill: the first time, it joins the Run's
+   * Skills used at the version the Run started with. A name the Run wasn't
+   * given (the runner only reads what the agent asked for) is no Skill of its.
+   */
+  async function skillLoaded(order: OrderView, run: RunView, name: string): Promise<void> {
+    const skill = run.skills?.find((given) => given.name === name);
+    if (skill === undefined || run.skillsUsed?.some((used) => used.name === name)) return;
+    const used = save(withRun(order, run.id, { skillsUsed: [...(run.skillsUsed ?? []), skill] }));
+    await emit({ type: "RunProgressed", at: now(), order: used, runId: run.id, skill });
   }
 
   /**
@@ -1556,7 +1643,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const started = await launchRun(
       orders.get(order.id)!,
       {
-        ...implementerPassRequest(ticket.roles, ticket.id, implementerPrompt(published, ticket.roles), baseBranch),
+        ...implementerPassRequest(ticket.roles, ticket.id, await implementerPassPrompt(published, ticket.roles), baseBranch),
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
         diffCheck: diffCheck.rules,
@@ -2254,53 +2341,59 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
       // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
       if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
-      return serially(async (): Promise<CommandResult> => {
-        const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
-        if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
-        switch (typeof command === "object" && command !== null ? command.type : undefined) {
-          case "StartOrder":
-            return startOrder(command as StartOrder);
-          case "LinkSlackThread":
-            return linkSlackThread(command as LinkSlackThread);
-          case "Answer":
-            return answer(command as Answer);
-          case "AbandonOrder":
-            return abandonOrder(command as AbandonOrder);
-          case "DeleteOrder":
-            return orderDeletion.delete(command as DeleteOrder);
-          case "ResolveInboxItem":
-            return resolveInboxItem(command as ResolveInboxItem);
-          case "AnswerQuestion":
-            return answerQuestion(command as AnswerQuestion);
-          case "SetOrderCap":
-            if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
-            return budget.setOrderCap(command as SetOrderCap);
-          case "UpdateSettings":
-            if (!isSurface((command as UpdateSettings).from)) {
-              return { ok: false, error: "Settings must say which Surface they came from." };
-            }
-            return budget.updateSettings(command as UpdateSettings).then(async (result) => {
-              // A higher open-Order limit lets waiting Orders start.
-              if (result.ok) await repoQueue.releaseAll();
-              return result;
-            });
-          case "StartAssistantTask":
-            return assistantTasks.start(command as StartAssistantTask);
-          case "CreateSchedule":
-            return schedules.create(command as CreateSchedule);
-          case "ScheduleFromChat":
-            return schedules.fromChat(command as ScheduleFromChat);
-          case "ChangeSchedule":
-            return schedules.change(command as ChangeSchedule);
-          case "ClearAssistantActivity":
-            if (!isSurface((command as ClearAssistantActivity).from)) {
-              return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
-            }
-            return assistantActivity.clear(command as ClearAssistantActivity);
-          default:
-            return { ok: false, error: "Unknown command." };
-        }
-      }) as Promise<CommandResult<C>>;
+      // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
+      if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
+      return queued() as Promise<CommandResult<C>>;
+
+      function queued(skills?: TaskSkillsRead): Promise<CommandResult> {
+        return serially(async (): Promise<CommandResult> => {
+          const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
+          if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
+          switch (typeof command === "object" && command !== null ? command.type : undefined) {
+            case "StartOrder":
+              return startOrder(command as StartOrder);
+            case "LinkSlackThread":
+              return linkSlackThread(command as LinkSlackThread);
+            case "Answer":
+              return answer(command as Answer);
+            case "AbandonOrder":
+              return abandonOrder(command as AbandonOrder);
+            case "DeleteOrder":
+              return orderDeletion.delete(command as DeleteOrder);
+            case "ResolveInboxItem":
+              return resolveInboxItem(command as ResolveInboxItem);
+            case "AnswerQuestion":
+              return answerQuestion(command as AnswerQuestion);
+            case "SetOrderCap":
+              if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
+              return budget.setOrderCap(command as SetOrderCap);
+            case "UpdateSettings":
+              if (!isSurface((command as UpdateSettings).from)) {
+                return { ok: false, error: "Settings must say which Surface they came from." };
+              }
+              return budget.updateSettings(command as UpdateSettings).then(async (result) => {
+                // A higher open-Order limit lets waiting Orders start.
+                if (result.ok) await repoQueue.releaseAll();
+                return result;
+              });
+            case "StartAssistantTask":
+              return assistantTasks.start(command as StartAssistantTask, skills);
+            case "CreateSchedule":
+              return schedules.create(command as CreateSchedule);
+            case "ScheduleFromChat":
+              return schedules.fromChat(command as ScheduleFromChat);
+            case "ChangeSchedule":
+              return schedules.change(command as ChangeSchedule);
+            case "ClearAssistantActivity":
+              if (!isSurface((command as ClearAssistantActivity).from)) {
+                return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
+              }
+              return assistantActivity.clear(command as ClearAssistantActivity);
+            default:
+              return { ok: false, error: "Unknown command." };
+          }
+        });
+      }
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -2374,8 +2467,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantActivity() {
       return assistantActivity.entries();
     },
+    skills,
     ready() {
       return recovered;
     },
   };
+}
+
+function isStartAssistantTask(command: unknown): command is StartAssistantTask {
+  return typeof command === "object" && command !== null && (command as { type?: unknown }).type === "StartAssistantTask";
 }

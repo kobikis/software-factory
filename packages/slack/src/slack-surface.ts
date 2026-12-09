@@ -3,9 +3,9 @@ import {
   isSettledApproval,
   rejectionComment,
   scheduleWords,
+  SKILL_CHANGE_VERBS,
   type ScheduleChange,
   type ConversationMessage,
-  type Foreman,
   type ForemanEvent,
   type InboxDecision,
   type InboxItem,
@@ -13,6 +13,7 @@ import {
   type OrderView,
   type RunningAgentMode,
   type StateStore,
+  type SurfaceForeman,
 } from "@software-factory/foreman";
 import {
   ABANDON_OUTSIDE_THREAD,
@@ -21,6 +22,9 @@ import {
   renderCapRefusal,
   renderCapSet,
   renderSettings,
+  renderSkillChangeRefusal,
+  renderSkills,
+  renderSkillsRefusal,
   ASSISTANT_WORKING,
   renderAssistantMemory,
   renderAssistantMemoryRefusal,
@@ -62,7 +66,7 @@ import {
 import type { SlackApi } from "./slack-api.ts";
 
 export interface SlackSurfaceOptions {
-  readonly foreman: Foreman;
+  readonly foreman: SurfaceForeman;
   readonly slack: SlackApi;
   /** Where Orders started on another Surface get their Slack thread. */
   readonly factoryChannel: string;
@@ -204,6 +208,10 @@ const ASSISTANT_MEMORY = /^\s*(?:ask\s+)?assistant\s+memory\s*\??\s*$/i;
 const SLACK_MEMORY_ENTRIES = 10;
 /** `schedule pause 3` (or resume, delete) changes one, by its number. */
 const SCHEDULE_CHANGE = /^\s*schedule\s+(pause|resume|delete)\s+#?(\d+)\s*$/i;
+/** `skills` lists the Skill Library. */
+const SKILLS = /^\s*skills\??\s*$/i;
+/** `skills disable trip-planner` and the like: Slack can't change the library, and says where to. */
+const SKILL_CHANGE = new RegExp(String.raw`^\s*skills?\s+(?:${SKILL_CHANGE_VERBS})\b`, "i");
 /** `claim 482913`: the one-time code the Slack card shows, to claim the factory. */
 const CLAIM = /^\s*claim\s+#?(\d{4,12})\s*$/i;
 
@@ -487,6 +495,27 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     await answerPrivately(userId!, direct, where, text);
   }
 
+  /**
+   * `skills`, which lists the Skill Library, or an attempt to change it,
+   * which only its page in the UI can: read-only either way, like
+   * `settings`. False when the text is neither.
+   */
+  async function onSkillsCommand(text: string, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
+    const listing = SKILLS.test(text);
+    if (!listing && !SKILL_CHANGE.test(text)) return false;
+    if (!(await mayRead(userId, where))) return true;
+    let reply = renderSkillChangeRefusal(uiUrl);
+    if (listing) {
+      try {
+        reply = renderSkills(await foreman.skills.list(), uiUrl);
+      } catch (error) {
+        reply = renderSkillsRefusal(error instanceof Error ? error.message : String(error));
+      }
+    }
+    await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text: reply });
+    return true;
+  }
+
   function orderInThread(channel: string, threadTs: string | undefined): OrderView | undefined {
     if (threadTs === undefined) return undefined;
     return foreman
@@ -559,6 +588,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       if (await onMemoryCommand(text, false, where, event.user)) return;
+      if (await onSkillsCommand(text, where, event.user)) return;
       if (ACTIVITY.test(text)) {
         await activity(event.user, false, where);
         return;
@@ -618,8 +648,9 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         await onClaim(event.user, claim[1]!, direct, { channel: event.channel, threadTs: direct ? event.thread_ts : (event.thread_ts ?? event.ts) });
         return;
       }
-      // In a DM the owner reviews memory and schedules without mentioning the factory.
+      // In a DM the owner reviews memory, schedules and the Skill Library without mentioning the factory.
       if (direct && (await onMemoryCommand(unescapeMrkdwn(event.text), true, { channel: event.channel }, event.user))) return;
+      if (direct && (await onSkillsCommand(unescapeMrkdwn(event.text), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) return;
       if (direct && (await onScheduleCommand(unescapeMrkdwn(event.text), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
       }

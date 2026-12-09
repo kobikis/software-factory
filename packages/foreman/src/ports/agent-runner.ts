@@ -1,5 +1,6 @@
 import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
 import type { LessonArea, LessonAudience } from "../lesson-tags.ts";
+import type { DeliveredSkill } from "../skill-library.ts";
 
 /**
  * Starts Runs: one agent working one Ticket (or one Order phase) in its own
@@ -172,6 +173,15 @@ export interface RunRequest {
    * the Run's id.
    */
   readonly collectsEvidence?: boolean;
+  /**
+   * The enabled Skills from the Skill Library aimed at this Run (its kind,
+   * Roles and Lens), at the versions they had when it started. The runner
+   * copies them read-only into the sandbox as a local Claude Code plugin named
+   * `library` (`LIBRARY_PLUGIN`), for every turn of the Run, so the agent
+   * sees them by description and loads one when it fits; nothing is added to
+   * the prompt. None: the Run gets no library Skills.
+   */
+  readonly skills?: readonly DeliveredSkill[];
 }
 
 /** What a resumed turn gets besides the owner's reply. */
@@ -206,7 +216,14 @@ export interface Cost {
 export type RunActivity =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "toolCall"; readonly name: string; readonly args: string }
-  | { readonly kind: "finishCheck"; readonly check: FinishCheck };
+  | { readonly kind: "finishCheck"; readonly check: FinishCheck }
+  /**
+   * It loaded one of its Skills from the Skill Library (the `library`
+   * plugin) with the Skill tool, by its name there. The Foreman adds it, with
+   * the version the Run started with, to the Run's Skills used; it isn't an
+   * entry in the activity stream, which has the Skill tool call already.
+   */
+  | { readonly kind: "skillLoaded"; readonly name: string };
 
 /**
  * One finish check of an Implementer's turn: the Target Repo's tests, run in

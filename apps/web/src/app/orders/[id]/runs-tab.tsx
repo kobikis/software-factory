@@ -18,6 +18,7 @@ import {
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
+import { SkillsUsed } from "@/components/skills-used";
 import { LOG_TONES, RUN_STATUS_TONES, TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { Card, useNow } from "./parts";
@@ -114,6 +115,9 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
         </span>
         {run.commits && run.commits.length > 0 && <span>{plural(run.commits.length, "commit")}</span>}
       </p>
+      {run.skills && run.skills.length > 0 && (
+        <SkillsUsed skills={run.skillsUsed ?? []} none={`none yet, of ${plural(run.skills.length, "Skill")} it was given`} className="px-4 pt-1.5" />
+      )}
       {log.length === 0 ? (
         <p className="m-0 px-4 py-3 text-muted-foreground">No activity reported yet.</p>
       ) : (

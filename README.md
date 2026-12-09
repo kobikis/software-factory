@@ -141,6 +141,7 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 - **Inbox**: everything waiting on you.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules, what it looked up, and what it remembers.
+- **Settings → Skills**: the Skill Library. Add a Skill from a GitHub link or upload a folder or a zip, review every file (scripts are flagged "runs code"), then choose who it's for (factory agents by audience, the Assistant, or both) and enable it. A new Skill stays off until you do. Updates are by hand: Check for update (GitHub) or Upload new version shows what changed, file by file, and only Approve update saves it. Remove asks first. The Built-in skills are listed, locked. Each change is one commit in the Brain. Each Run's page and each Assistant Task show the Skills it used, with their versions.
 - **Settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, connections, and more. Choices that exist for trying the factory and for tests (**Pretend agents**, and the Assistant's **Canned** runtime) wait in a closed **For testing** fold. It opens by itself, and says so, while one of them is in use.
 
 Press **⌘K** for the command menu and **?** for keyboard shortcuts.
@@ -156,7 +157,7 @@ Connect it under **Settings → Connections → Slack**: the page walks you thro
 
 ### Telegram
 
-Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **Settings → Connections → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours.
+Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **Settings → Connections → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
 
 Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 
@@ -168,6 +169,7 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.
+- **Skills:** turn a Skill on for the Assistant in **Settings → Skills** and ask for it in plain words, such as "use the trip-planner skill". Each Task gets the Skills that were on when it started, read-only, and may read their files but nothing else on disk. Skills with scripts never reach it, since it has no shell. They are written next to its data folder (`<data folder>-skills`), and its container mounts that folder read-only.
 - **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs an Anthropic API key of its own, from the Claude Console, set on **Settings → Connections → The Assistant's model** (or as `ASSISTANT_ANTHROPIC_API_KEY` in the env file). The card checks it with Claude before you save it.
 
 It's kept apart from the coding agents and the factory's tokens. Its own tokens are held by a small **Assistant gateway** on your Mac, which makes every Google, GitHub, Claude and web request for it, so the Assistant never sees them.
@@ -176,7 +178,7 @@ It's kept apart from the coding agents and the factory's tokens. Its own tokens 
 
 | Choice | What it means |
 | --- | --- |
-| **Docker container** (recommended) | It can't read your files (only its own data folder) and can reach nothing on the network but its gateway. Build its image once with `make assistant-image`. If Docker isn't running or the image is missing, the card says **Needs attention** and Tasks fail with that reason; it never quietly runs on your Mac instead. |
+| **Docker container** (recommended) | It can't read your files (only its own data folder, and its Skills read-only) and can reach nothing on the network but its gateway. Build its image once with `make assistant-image`. If Docker isn't running or the image is missing, the card says **Needs attention** and Tasks fail with that reason; it never quietly runs on your Mac instead. |
 | **A process on this Mac** (the default) | A separate process with only its own settings. Needs no Docker. |
 
 `ASSISTANT_ISOLATION=docker` (or `process`) in the settings file wins over the card.

@@ -1,6 +1,6 @@
 export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS } from "./foreman.ts";
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
-export type { Foreman, ForemanOptions, Unsubscribe } from "./foreman.ts";
+export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
 export {
   ASSISTANT_LOOKUP_LABELS,
@@ -148,7 +148,56 @@ export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";
 export { acceptanceCriteria, checkEvidenceMap, describeEvidenceMap, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
 export type { AttemptWork, EvidenceCheck, EvidenceCriterion, EvidenceMap, EvidenceProof } from "./evidence-map.ts";
 export { BLOCKING_MARK, NON_BLOCKING_MARK, verdictContradiction } from "./verdict-consistency.ts";
-export { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
+export { LIBRARY_PLUGIN, SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
+export {
+  createSkillLibrary,
+  findSkillFolder,
+  hasShebang,
+  isSkillName,
+  isSkippedSkillPath,
+  runsCode,
+  SKILL_NAME,
+  splitAtFolder,
+  SKILL_ENTRY,
+  SKILL_LIMITS,
+  skillContentHash,
+  skillFrontMatter,
+  skillSizeProblem,
+} from "./skill-library.ts";
+export { ZIP_LIMITS } from "./skill-zip.ts";
+export { shortSkillVersion, SKILL_CHANGE_VERBS, SKILL_LIBRARY_READ_ONLY, skillAudienceText, skillListings, skillsUsedText } from "./skill-words.ts";
+export type { SkillListing } from "./skill-words.ts";
+export type {
+  BuiltInSkillView,
+  DeliveredSkill,
+  GitHubLinkOrigin,
+  LibraryGitHubSource,
+  LibrarySkill,
+  LibrarySkillSource,
+  SkillAudience,
+  SkillFileChange,
+  SkillFileInfo,
+  SkillLibrary,
+  SkillLibraryDeps,
+  SkillLibraryView,
+  SkillOrigin,
+  SkillReader,
+  SkillRefusal,
+  SkillReview,
+  SkillReviewResult,
+  SkillUpdate,
+  SkillUpdateCheck,
+  SkillUpdateResult,
+  SkillVersion,
+  SkillSwitchResult,
+  SkillWriteResult,
+  UploadedSkillOrigin,
+  UploadOrigin,
+} from "./skill-library.ts";
+export { BUILT_IN_SKILLS, isBuiltInSkill, PROCESS_SKILLS } from "./built-in-skills.ts";
+export type { BuiltInSkill } from "./built-in-skills.ts";
+export { crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
+export type { CrowdedSkillAudience } from "./skill-warnings.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";
 export { DEFAULT_TICKET_RISK, orderLabel, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
@@ -171,13 +220,17 @@ export {
 } from "./ports/connection-secrets.ts";
 export {
   assertBrainChange,
+  assertBrainFilePath,
   assertBrainPagePath,
   BRAIN_PATHS,
   BRAIN_SKELETON,
+  brainFileFolder,
   brainFolder,
+  isBrainFilePath,
   isBrainFolder,
   isBrainPagePath,
   isHiddenFromAgents,
+  isSkillFilePath,
   isInBrainFolder,
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";
@@ -250,7 +303,7 @@ export {
   ROLE_PERMISSIONS,
   skillPackOf,
 } from "./roles.ts";
-export type { LensPack, PermissionProfile, RolePack } from "./roles.ts";
+export type { ImplementerPass, LensPack, PermissionProfile, RolePack } from "./roles.ts";
 export { ACTED_CHECKS, CHECK_QUESTIONS, DEFAULT_SUPERVISOR_SETTINGS, parseScores, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export type * from "./supervisor-policy.ts";
 export {

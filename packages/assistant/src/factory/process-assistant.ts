@@ -36,6 +36,7 @@ import {
 import { GATEWAY_CONTAINER_URL, GITHUB_NOT_CONNECTED, isGitHubLink, type FromGateway, type GitHubWriteResult } from "../gateway-protocol.ts";
 import { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, type AssistantContainers } from "./assistant-container.ts";
 import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, gatewayHoldsFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess, type GatewayHolds } from "./process-gateway.ts";
+import { defaultSkillsDir, pruneSkillsPlugins, writeSkillsPlugin } from "./skills-plugin.ts";
 import { containerZone, forkedZone, type AssistantZone } from "./zone-channel.ts";
 
 /**
@@ -154,9 +155,30 @@ export function checkAssistantDataDir(dataDir: string, forbiddenDirs: readonly s
   return undefined;
 }
 
+/**
+ * Why the factory can't write the Assistant's Skills in `skillsDir`, if it
+ * can't: the folder must not overlap the Assistant's data folder, which it
+ * writes, or any folder the factory uses, either way round.
+ */
+export function checkAssistantSkillsDir(skillsDir: string, forbiddenDirs: readonly string[]): string | undefined {
+  const skills = resolve(skillsDir);
+  for (const dir of forbiddenDirs.map((forbidden) => resolve(forbidden))) {
+    if (within(skills, dir) || within(dir, skills)) {
+      return `The Assistant's Skills folder ${skills} overlaps ${dir}. It must stay apart from the Assistant's own data and from the folders the factory uses.`;
+    }
+  }
+  return undefined;
+}
+
 export interface ProcessAssistantOptions {
   /** The Assistant's private folder: its workspace, its memory and its Claude config. */
   readonly dataDir: string;
+  /**
+   * Where the factory writes each Task's Skills for the Assistant to read,
+   * read-only (in its container, a read-only mount): `<dataDir>-skills` by
+   * default. Never inside the data folder or a folder the factory uses.
+   */
+  readonly skillsDir?: string;
   /** Folders the factory uses (the Brain, the Target Repo clones) that the data folder must stay out of. */
   readonly forbiddenDirs: readonly string[];
   /**
@@ -296,15 +318,43 @@ export class ProcessAssistant implements AssistantPort {
   #isolation: { mode: AssistantIsolation; problem?: string } | undefined;
   readonly #isolationListeners: ((isolation: { readonly mode: AssistantIsolation; readonly problem?: string }) => void)[] = [];
   #containers: AssistantContainers | undefined;
+  /** The Skills folder each Task in flight was given, by Task: what pruning keeps. */
+  readonly #taskSkills = new Map<string, string>();
+  /** Skills are written and pruned one Task at a time. */
+  #skillsQueue: Promise<unknown> = Promise.resolve();
 
   constructor(options: ProcessAssistantOptions) {
     this.#options = options;
   }
 
+  /** Where each Task's Skills are written. */
+  get #skillsDir(): string {
+    return resolve(this.#options.skillsDir ?? defaultSkillsDir(resolve(this.#options.dataDir)));
+  }
+
   async startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void> {
     const running = await this.#ensureRunning();
+    const skills = await this.#writeSkills(running, request);
     running.reporters.set(request.taskId, onReport);
-    running.child!.send({ type: "StartTask", taskId: request.taskId, text: request.text });
+    running.child!.send({ type: "StartTask", taskId: request.taskId, text: request.text, ...(skills !== undefined && { skills }) });
+  }
+
+  /**
+   * Writes the Task's Skills read-only for the Assistant (skills-plugin.ts),
+   * and removes those no Task in flight was given any more.
+   */
+  #writeSkills(running: Running, request: AssistantTaskRequest) {
+    const work = this.#skillsQueue.then(async () => {
+      const written = await writeSkillsPlugin(this.#skillsDir, request.skills ?? []);
+      if (written !== undefined) this.#taskSkills.set(request.taskId, written.folder);
+      for (const taskId of [...this.#taskSkills.keys()]) {
+        if (taskId !== request.taskId && !running.reporters.has(taskId)) this.#taskSkills.delete(taskId);
+      }
+      await pruneSkillsPlugins(this.#skillsDir, new Set(this.#taskSkills.values()));
+      return written?.given;
+    });
+    this.#skillsQueue = work.catch(() => {});
+    return work;
   }
 
   async heartbeat(request: AssistantHeartbeatRequest, onReport: (report: AssistantHeartbeatReport) => Promise<void>): Promise<void> {
@@ -574,7 +624,7 @@ export class ProcessAssistant implements AssistantPort {
     }
     if (current) return current.ready.then(() => current);
     const { dataDir, forbiddenDirs } = this.#options;
-    const refusal = checkAssistantDataDir(dataDir, forbiddenDirs);
+    const refusal = checkAssistantDataDir(dataDir, forbiddenDirs) ?? checkAssistantSkillsDir(this.#skillsDir, [dataDir, ...forbiddenDirs]);
     if (refusal) throw new Error(refusal);
     const running = this.#launch();
     return running.ready.then(() => running);
@@ -653,7 +703,10 @@ export class ProcessAssistant implements AssistantPort {
     await containers.prepare({ ...(gatewayPort !== undefined && { gatewayPort }), image });
     if (this.#running !== running) throw new Error("The Assistant was stopped before it started.");
     const dataDir = resolve(this.#options.dataDir);
-    const spec = assistantContainerSpec({ dataDir, env: assistantContainerEnv(env, dataDir, access), user: containers.user, image, names: containers.names });
+    // Mounted read-only, so it must be there first; each Task's Skills appear in it as they are written.
+    const skillsDir = this.#skillsDir;
+    mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
+    const spec = assistantContainerSpec({ dataDir, skillsDir, env: assistantContainerEnv(env, dataDir, access), user: containers.user, image, names: containers.names });
     return containerZone(containers.run(spec), access?.url === undefined ? undefined : access.key);
   }
 

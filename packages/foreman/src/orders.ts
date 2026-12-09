@@ -8,6 +8,7 @@ import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import type { Lens, RoutedLens } from "./lenses.ts";
+import type { SkillVersion } from "./skill-library.ts";
 import type { TicketArea, TicketRisk } from "./tickets.ts";
 
 /**
@@ -345,6 +346,18 @@ export interface RunView {
   readonly diffCheckProblem?: string;
   /** What was wrong with a finished Implementer pass's evidence map, which sent its work back or failed its attempt. */
   readonly evidenceProblems?: readonly string[];
+  /**
+   * The Skill Library's Skills the Run was given, by name, at the versions it
+   * started with (it keeps them for all its turns), sorted by name. None: it
+   * was given no library Skills.
+   */
+  readonly skills?: readonly SkillVersion[];
+  /**
+   * The Skills of `skills` its agent loaded with the Skill tool, at the
+   * versions the Run started with, in the order it first loaded them. None:
+   * it loaded no library Skill.
+   */
+  readonly skillsUsed?: readonly SkillVersion[];
 }
 
 /**
@@ -396,8 +409,11 @@ export interface SupervisorIntervention {
   readonly reason: string;
 }
 
+/** What a Run's activity stream keeps: a Skill it loaded is among its Skills used instead. */
+export type StreamedActivity = Exclude<RunActivity, { readonly kind: "skillLoaded" }>;
+
 /** Something a Run's agent did, and when. */
-export type RunActivityEntry = RunActivity & {
+export type RunActivityEntry = StreamedActivity & {
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
 };

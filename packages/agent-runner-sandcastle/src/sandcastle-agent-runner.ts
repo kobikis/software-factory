@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   checkDiff,
   CREDENTIALS_ROLE,
@@ -8,6 +11,7 @@ import {
   plural,
   pathMatchesAny,
   usd,
+  LIBRARY_PLUGIN,
   SKILLS_PLUGIN,
   type AgentRunner,
   type BrainProposal,
@@ -27,6 +31,7 @@ import {
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
 import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
 
@@ -63,6 +68,12 @@ export interface SandcastleAgentRunnerOptions {
    * option the sandbox holds the credential itself (tests).
    */
   readonly claudeCredential?: () => ClaudeCredential | undefined;
+  /**
+   * Where each Run with Skills from the Skill Library gets a folder of its own
+   * (named by its id) holding them as the `library` plugin, for its sandbox to
+   * mount read-only. Removed once the Run is over. Default: the OS temp folder.
+   */
+  readonly skillsDir?: string;
 }
 
 /** Why a Run isn't started without a Claude credential: what to do, naming the card and the env variable. */
@@ -70,16 +81,20 @@ export const NO_CLAUDE_CREDENTIAL =
   "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
   "or set ANTHROPIC_API_KEY in the env file, then retry.";
 
+/** A Run's id, as `startRun` makes it: a random UUID. */
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /** A Run waiting on the owner, as the runner keeps it across a restart. */
 interface SavedRun {
   readonly id: string;
-  readonly request: Omit<RunRequest, "secrets"> & { readonly targetRepo: string };
+  readonly request: Omit<RunRequest, "secrets" | "skills"> & { readonly targetRepo: string };
   readonly branch: string;
   readonly model: string;
   readonly sessionId?: string;
   readonly cost: Cost;
   readonly commits: readonly string[];
   readonly evidenceDir?: string;
+  readonly pluginDir?: string;
 }
 
 interface SavedRuns {
@@ -92,7 +107,8 @@ type RunState = "Running" | "WaitingOnOwner" | "Finished" | "Failed" | "Stopped"
 
 interface Run {
   readonly id: string;
-  request: RunRequest & { readonly targetRepo: string };
+  /** Its request, without its Skills' files: those are in `pluginDir`. */
+  request: Omit<RunRequest, "skills"> & { readonly targetRepo: string };
   readonly branch: string;
   readonly model: string;
   onEvent: (event: RunEvent) => Promise<void>;
@@ -102,6 +118,8 @@ interface Run {
   commits: string[];
   /** The host folder its evidence files go in, for a Run that collects evidence. */
   evidenceDir?: string;
+  /** The host folder holding its Skills from the Skill Library as the `library` plugin, for a Run that has any. */
+  pluginDir?: string;
   controller?: AbortController;
   /** Events reach the Foreman one at a time, in order. */
   reports: Promise<void>;
@@ -128,6 +146,7 @@ export class SandcastleAgentRunner implements AgentRunner {
   readonly #defaultModel: string;
   readonly #evidenceFolder: ((runId: string) => Promise<string>) | undefined;
   readonly #claudeCredential: (() => ClaudeCredential | undefined) | undefined;
+  readonly #skillsDir: string;
   readonly #runs = new Map<string, Run>();
   /** Each Claude Code session's totals at the end of its last turn, so a resumed turn's Cost is a difference. */
   readonly #sessions = new Map<string, SessionTotals>();
@@ -145,6 +164,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#evidenceFolder = options.evidenceFolder;
     this.#claudeCredential = options.claudeCredential;
     this.#store = options.store;
+    this.#skillsDir = options.skillsDir ?? join(tmpdir(), "software-factory-run-skills");
     this.#loaded = this.#load().catch((error: unknown) => console.error("The agent runner could not read its saved Runs", error));
   }
 
@@ -166,17 +186,41 @@ export class SandcastleAgentRunner implements AgentRunner {
 
   async #load(): Promise<void> {
     const saved = (await this.#store?.load()) as SavedRuns | undefined;
-    if (saved?.version !== 1) return;
-    for (const [key, totals] of saved.sessions) this.#sessions.set(key, totals);
-    for (const kept of saved.runs) {
-      this.#runs.set(kept.id, {
-        ...kept,
-        commits: [...kept.commits],
-        state: "WaitingOnOwner",
-        // Until the Foreman re-attaches it, nobody listens.
-        onEvent: async () => {},
-        reports: Promise.resolve(),
-      });
+    if (saved?.version === 1) {
+      for (const [key, totals] of saved.sessions) this.#sessions.set(key, totals);
+      for (const kept of saved.runs) {
+        this.#runs.set(kept.id, {
+          ...kept,
+          commits: [...kept.commits],
+          state: "WaitingOnOwner",
+          // Until the Foreman re-attaches it, nobody listens.
+          onEvent: async () => {},
+          reports: Promise.resolve(),
+        });
+      }
+    }
+    await this.#sweepLibraryPlugins();
+  }
+
+  /**
+   * Removes the Skills folders no Run this runner has uses: a Run that was
+   * working when the factory went down died with it, and left its folder.
+   * Only folders named as a Run's are touched. Runs with Skills start only
+   * after this, so a new Run's folder is never swept.
+   */
+  async #sweepLibraryPlugins(): Promise<void> {
+    const kept = new Set([...this.#runs.values()].flatMap((run) => (run.pluginDir === undefined ? [] : [run.pluginDir])));
+    let entries: string[];
+    try {
+      entries = await readdir(this.#skillsDir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const folder = join(this.#skillsDir, entry);
+      if (RUN_ID.test(entry) && !kept.has(folder)) {
+        await removeLibraryPlugin(folder).catch((error: unknown) => console.error(`The agent runner could not remove the left-over Skills in ${folder}`, error));
+      }
     }
   }
 
@@ -200,6 +244,7 @@ export class SandcastleAgentRunner implements AgentRunner {
               cost: run.cost,
               commits: run.commits,
               ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
+              ...(run.pluginDir !== undefined && { pluginDir: run.pluginDir }),
             };
           });
         const saved: SavedRuns = { version: 1, runs, sessions: [...this.#sessions] };
@@ -209,15 +254,20 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
-    const { targetRepo } = request;
+    const { skills = [], ...rest } = request;
+    const { targetRepo } = rest;
     if (!targetRepo) throw new Error("A real Run needs the Order's Target Repo.");
     const id = randomUUID();
     // The folder exists before the sandbox starts, so it can be mounted; a Run that can't keep evidence doesn't start.
     const evidenceDir =
       request.collectsEvidence === true && this.#evidenceFolder !== undefined ? await this.#evidenceFolder(id) : undefined;
+    // Its Skills are copied once, as they were when it started: every turn sees these versions, whatever the library does meanwhile.
+    // Not before the left-over folders are swept, which would take this one too.
+    if (skills.length > 0) await this.#loaded;
+    const pluginDir = skills.length > 0 ? await this.#libraryPlugin(id, skills) : undefined;
     const run: Run = {
       id,
-      request: { ...request, targetRepo },
+      request: { ...rest, targetRepo },
       branch: runBranch(request, id),
       model: request.model ?? this.#models[request.role] ?? this.#defaultModel,
       onEvent,
@@ -225,12 +275,33 @@ export class SandcastleAgentRunner implements AgentRunner {
       cost: NO_COST,
       commits: [],
       ...(evidenceDir !== undefined && { evidenceDir }),
+      ...(pluginDir !== undefined && { pluginDir }),
       reports: Promise.resolve(),
     };
     this.#runs.set(id, run);
     this.#takeClaudeCredential(run);
     this.#turn(run, request.prompt);
     return { runId: id };
+  }
+
+  /** Writes the Run's Skills into a folder of its own as the `library` plugin; a Run whose Skills can't be written doesn't start. */
+  async #libraryPlugin(runId: string, skills: NonNullable<RunRequest["skills"]>): Promise<string> {
+    const folder = join(this.#skillsDir, runId);
+    try {
+      await writeLibraryPlugin(folder, skills);
+    } catch (error) {
+      await removeLibraryPlugin(folder).catch(() => {});
+      throw error;
+    }
+    return folder;
+  }
+
+  /** A Run that is over needs its Skills no more. */
+  #removeLibraryPlugin(run: Run): void {
+    const folder = run.pluginDir;
+    if (folder === undefined) return;
+    delete run.pluginDir;
+    removeLibraryPlugin(folder).catch((error: unknown) => console.error(`The agent runner could not remove Run ${run.id}'s Skills`, error));
   }
 
   async resumeRun(runId: string, reply: string, turn: ResumedTurn = {}): Promise<void> {
@@ -261,6 +332,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     const waiting = run.state === "WaitingOnOwner";
     run.state = "Stopped";
     run.controller?.abort(new Error(`Run ${runId} was stopped`));
+    this.#removeLibraryPlugin(run);
     if (waiting) this.#save();
   }
 
@@ -382,6 +454,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(env !== undefined && { env }),
         ...(run.claude !== undefined && { claude: run.claude }),
         ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
+        ...(run.pluginDir !== undefined && { pluginDir: run.pluginDir }),
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
         signal: controller.signal,
@@ -416,11 +489,19 @@ export class SandcastleAgentRunner implements AgentRunner {
       return;
     }
 
-    if (prompt.startsWith(`/${SKILLS_PLUGIN}:`) && transcript.plugins && !transcript.plugins.some(isSkillsPlugin)) {
+    if (prompt.startsWith(`/${SKILLS_PLUGIN}:`) && transcript.plugins && !transcript.plugins.some((name) => isPlugin(name, SKILLS_PLUGIN))) {
       this.#end(run, "Failed", {
         type: "RunFailed",
         runId: run.id,
         reason: `Claude Code in the sandbox didn't load the ${SKILLS_PLUGIN} plugin, so the Run's skill prompt can't run. Rebuild the sandbox image from a Dockerfile that installs it (see the factory's sandbox/Dockerfile).`,
+      });
+      return;
+    }
+    if (run.pluginDir !== undefined && transcript.plugins && !transcript.plugins.some((name) => isPlugin(name, LIBRARY_PLUGIN))) {
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        reason: `Claude Code in the sandbox didn't load the ${LIBRARY_PLUGIN} plugin, so the Run would have worked without its Skills from the Skill Library.`,
       });
       return;
     }
@@ -574,10 +655,14 @@ export class SandcastleAgentRunner implements AgentRunner {
   #onStreamEvent(run: Run, transcript: Transcript, event: AgentStreamEvent): void {
     if (event.type === "raw") {
       const checked = transcript.finishChecks.length;
+      const loaded = transcript.skillsLoaded.length;
       transcript.read(event.line);
       (run.work ??= new WorkLog()).read(event.line);
       for (const check of transcript.finishChecks.slice(checked)) {
         this.#report(run, { type: "RunProgressed", runId: run.id, activity: { kind: "finishCheck", check } });
+      }
+      for (const name of transcript.skillsLoaded.slice(loaded)) {
+        this.#report(run, { type: "RunProgressed", runId: run.id, activity: { kind: "skillLoaded", name } });
       }
       return;
     }
@@ -607,6 +692,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#report(run, event);
     run.state = state;
     delete run.controller;
+    if (state !== "WaitingOnOwner") this.#removeLibraryPlugin(run);
     this.#save();
   }
 
@@ -630,9 +716,9 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 }
 
-/** The plugin's name as Claude Code lists it, with or without its marketplace. */
-function isSkillsPlugin(name: string): boolean {
-  return name === SKILLS_PLUGIN || name.startsWith(`${SKILLS_PLUGIN}@`);
+/** Whether Claude Code lists `name` as the plugin `plugin`, with or without its marketplace. */
+function isPlugin(name: string, plugin: string): boolean {
+  return name === plugin || name.startsWith(`${plugin}@`);
 }
 
 /** Why an Implementer's attempt fails when its turn ends with the finish check still failing. */

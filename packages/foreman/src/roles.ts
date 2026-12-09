@@ -181,9 +181,12 @@ function packOf(role: string): RolePack | undefined {
   return Object.hasOwn(ROLE_PACKS, role) ? ROLE_PACKS[role as TicketRole] : undefined;
 }
 
-/** The skills an Implementer of a Ticket with these Roles loads: every Role's pack, each skill once, plugin-qualified. */
-export function skillPackOf(roles: readonly string[]): readonly string[] {
-  const skills = roles.flatMap((role) => packOf(role)?.implementerSkills ?? []);
+/**
+ * The skills an Implementer of a Ticket with these Roles loads: every Role's
+ * pack, each skill once, plugin-qualified, less any the owner disabled.
+ */
+export function skillPackOf(roles: readonly string[], disabled: ReadonlySet<string> = new Set()): readonly string[] {
+  const skills = roles.flatMap((role) => packOf(role)?.implementerSkills ?? []).filter((skill) => !disabled.has(skill));
   return [...new Set(skills)].map((skill) => `/${SKILLS_PLUGIN}:${skill}`);
 }
 
@@ -215,17 +218,26 @@ export function evidenceMapInstructions(ticket: Ticket): readonly string[] {
 }
 
 /**
+ * Why an Implementer pass runs: the first (nothing set), or a later one with
+ * the Reviewers' findings to address, what was wrong with the last pass's
+ * evidence map, or the Diff check's findings (`from: "diffCheck"`).
+ */
+export interface ImplementerPass {
+  readonly findings?: string;
+  readonly evidenceProblems?: readonly string[];
+  readonly from?: "review" | "diffCheck";
+}
+
+/**
  * The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds
- * it, the skill packs of its Roles, and, on a later pass, the Reviewers'
- * findings to address, what was wrong with the last pass's evidence map,
- * or the Diff check's findings (`from: "diffCheck"`).
+ * it, the skill packs of its Roles less the Role-pack skills the owner
+ * disabled (`disabled`), and what the pass is for.
  */
 export function implementerPrompt(
   ticket: Ticket,
   roles: readonly string[],
-  findings?: string,
-  evidenceProblems?: readonly string[],
-  from: "review" | "diffCheck" = "review",
+  { findings, evidenceProblems, from = "review" }: ImplementerPass = {},
+  disabled: ReadonlySet<string> = new Set(),
 ): string {
   const task =
     evidenceProblems !== undefined
@@ -235,7 +247,7 @@ export function implementerPrompt(
         : from === "review"
           ? "Address the review findings on"
           : "Fix the Diff check findings on";
-  const skills = skillPackOf(roles);
+  const skills = skillPackOf(roles, disabled);
   const { editablePaths } = implementerPermissions(roles);
   return [
     skillPrompt(IMPLEMENTER_SKILL, `${task} Ticket #${ticket.id}: ${ticket.title}`),

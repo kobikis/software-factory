@@ -104,3 +104,83 @@ describe("the Assistant's request interface", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe("a Task's Skills, as the factory hands them over", () => {
+  /** A runtime that notes the Skills each Task's lookups carry. */
+  function skillsSeen() {
+    const seen: unknown[] = [];
+    const runtime: AssistantRuntime = {
+      async research(_text, reportCost, lookups) {
+        seen.push(lookups.skills);
+        reportCost(COST);
+        return "ok";
+      },
+    };
+    return { seen, runtime };
+  }
+  const SKILLS = { plugin: "/data/assistant-skills/0f1e2d3c", skills: [{ name: "trip-planner", version: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }] };
+
+  it("reach the runtime with the Task", async () => {
+    const { seen, runtime } = skillsSeen();
+    const { zone } = assistant(runtime);
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "Use the trip-planner skill", skills: SKILLS });
+    await zone.handle({ type: "StartTask", taskId: "t2", text: "No Skills here" });
+
+    expect(seen).toEqual([SKILLS, undefined]);
+  });
+
+  it.each([
+    ["a relative plugin path", { ...SKILLS, plugin: "assistant-skills/0f1e2d3c" }],
+    ["a plugin path with ..", { ...SKILLS, plugin: "/data/assistant-skills/../assistant" }],
+    ["a Skill name that isn't one", { ...SKILLS, skills: [{ name: "../trip", version: "1" }] }],
+    ["no version", { ...SKILLS, skills: [{ name: "trip-planner" }] }],
+  ])("refuse a Task whose Skills come with %s", async (_, skills) => {
+    const { seen, runtime } = skillsSeen();
+    const { zone, sent } = assistant(runtime);
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "Use the trip-planner skill", skills });
+
+    expect(seen).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("a Task's Skills used", () => {
+  const SKILLS = {
+    plugin: "/data/assistant-skills/0f1e2d3c",
+    skills: [
+      { name: "trip-planner", version: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      { name: "packing-list", version: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+    ],
+  };
+
+  /** A runtime whose model loads these Skills, then answers, or fails when `failure` is given. */
+  function loading(names: readonly string[], failure?: string): AssistantRuntime {
+    return {
+      async research(_text, _reportCost, lookups) {
+        for (const name of names) lookups.loadedSkill?.(name);
+        if (failure !== undefined) throw new Error(failure);
+        return "Four days in Lisbon.";
+      },
+    };
+  }
+
+  it("go back with the answer, each once, in the order they were first loaded", async () => {
+    const { zone, sent } = assistant(loading(["packing-list", "trip-planner", "packing-list"]));
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "Plan Lisbon", skills: SKILLS });
+
+    expect(sent).toEqual([{ type: "Answered", taskId: "t1", result: "Four days in Lisbon.", skillsUsed: ["packing-list", "trip-planner"] }]);
+  });
+
+  it("go back with a failure too, and a Task that loaded none says nothing of them", async () => {
+    const { zone, sent } = assistant(loading(["trip-planner"], "The Assistant stopped (error_max_turns)."));
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "Plan Lisbon", skills: SKILLS });
+    const quiet = assistant(loading([]));
+    await quiet.zone.handle({ type: "StartTask", taskId: "t2", text: "Plan Lisbon", skills: SKILLS });
+
+    expect(sent).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant stopped (error_max_turns).", skillsUsed: ["trip-planner"] }]);
+    expect(quiet.sent).toEqual([{ type: "Answered", taskId: "t2", result: "Four days in Lisbon." }]);
+  });
+});

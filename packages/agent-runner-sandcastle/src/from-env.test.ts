@@ -77,6 +77,7 @@ describe("sandcastleConfigFromEnv", () => {
     expect(sandcastleConfigFromEnv({}, "/home/owner")).toEqual({
       reposDir: "/home/owner/.local/share/software-factory/repos",
       evidenceDir: "/home/owner/.local/share/software-factory/evidence",
+      skillsDir: "/home/owner/.local/share/software-factory/run-skills",
       models: {},
       brainMcpUrl: "http://host.docker.internal:3000/api/mcp",
     });
@@ -91,12 +92,13 @@ describe("sandcastleConfigFromEnv", () => {
     );
   });
 
-  it("reads the repos directory, evidence directory, image, model per Role and the subscription token", () => {
+  it("reads the repos directory, evidence directory, Runs' Skills directory, image, model per Role and the subscription token", () => {
     expect(
       sandcastleConfigFromEnv(
         {
           FACTORY_REPOS_DIR: "/srv/repos",
           FACTORY_EVIDENCE_DIR: "/srv/evidence",
+          FACTORY_RUN_SKILLS_DIR: "/srv/run-skills",
           FACTORY_SANDBOX_IMAGE: "sandcastle:factory",
           FACTORY_MODEL_PM: "claude-opus-5-5",
           FACTORY_MODEL_BACKEND: "claude-sonnet-5-5",
@@ -108,6 +110,7 @@ describe("sandcastleConfigFromEnv", () => {
     ).toEqual({
       reposDir: "/srv/repos",
       evidenceDir: "/srv/evidence",
+      skillsDir: "/srv/run-skills",
       imageName: "sandcastle:factory",
       models: { pm: "claude-opus-5-5", backend: "claude-sonnet-5-5" },
       agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-test" },

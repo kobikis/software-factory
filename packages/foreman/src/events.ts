@@ -7,6 +7,7 @@ import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 import type { AssistantConnectorState, AssistantGitHubState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
+import type { SkillVersion } from "./skill-library.ts";
 
 /**
  * The Foreman's single event stream. Surfaces render these; they never derive
@@ -277,10 +278,15 @@ export interface RunFailed extends OrderEvent {
   readonly reason: string;
 }
 
-/** A working Run did something; its view's `activity` ends with it. */
+/**
+ * A working Run did something; its view's `activity` ends with it. Or, with
+ * `skill`, it loaded that Skill from the Skill Library for the first time,
+ * and its view's `skillsUsed` ends with it.
+ */
 export interface RunProgressed extends OrderEvent {
   readonly type: "RunProgressed";
   readonly runId: string;
+  readonly skill?: SkillVersion;
 }
 
 /**

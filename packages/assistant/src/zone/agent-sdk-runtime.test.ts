@@ -1,9 +1,9 @@
 import type { CanUseTool, Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { TaskCost } from "../protocol.ts";
+import type { TaskCost, TaskSkills } from "../protocol.ts";
 import { AgentSdkRuntime, isPublicWebUrl, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
 import { InMemoryConnectors } from "./connectors.ts";
 import { InMemoryAssistantMemory, recall } from "./memory.ts";
@@ -273,5 +273,158 @@ describe("the Assistant on the Agent SDK", () => {
     ])("never counts %s as the public web, so it can't reach the factory, its sandboxes or this machine", (url) => {
       expect(isPublicWebUrl(url)).toBe(false);
     });
+  });
+});
+
+describe("the Assistant's Skills on the Agent SDK (the Skill Library, ADR-0004)", () => {
+  /** A Task's Skills as the factory writes them: a `library` plugin, with a secret beside it and a link out of it. */
+  function given() {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-assistant-skills-")));
+    const plugin = join(root, "skills", "0f1e2d3c");
+    const skill = join(plugin, "skills", "trip-planner");
+    mkdirSync(join(skill, "reference"), { recursive: true });
+    mkdirSync(join(plugin, ".claude-plugin"));
+    writeFileSync(join(plugin, ".claude-plugin", "plugin.json"), '{"name":"library"}');
+    writeFileSync(join(skill, "SKILL.md"), "---\nname: trip-planner\ndescription: Plans trips.\n---\n");
+    writeFileSync(join(skill, "reference", "cities.md"), "# Cities\n");
+    const secret = join(root, "secret.txt");
+    writeFileSync(secret, "not for the Assistant");
+    symlinkSync(secret, join(skill, "reference", "leak.md"));
+    const skills: TaskSkills = { plugin, skills: [{ name: "trip-planner", version: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }] };
+    return { plugin, skill, secret, root, skills };
+  }
+
+  async function optionsWith(skills: TaskSkills): Promise<Options> {
+    const { instance, calls } = runtime();
+    await instance.research("Use the trip-planner skill", () => {}, { ...LOOKUPS, skills });
+    return calls[0]!.options;
+  }
+
+  async function decideWith(skills: TaskSkills, toolName: string, input: Record<string, unknown>) {
+    const canUseTool = (await optionsWith(skills)).canUseTool as CanUseTool;
+    return (await canUseTool(toolName, input, { signal: new AbortController().signal, toolUseID: "t1", requestId: "r1" } as never))!.behavior;
+  }
+
+  /** What its PreToolUse hooks decide for a call: "deny", or undefined when they let it go on to the permission check. */
+  async function hookDecision(options: Options, event: "PreToolUse" | "PreSkillShellCommand", toolName: string, input: Record<string, unknown>) {
+    for (const matcher of options.hooks?.[event] ?? []) {
+      if (matcher.matcher !== undefined && !new RegExp(`^(?:${matcher.matcher})$`).test(toolName)) continue;
+      for (const hook of matcher.hooks) {
+        const output = await hook(
+          { hook_event_name: event, tool_name: toolName, tool_input: input, tool_use_id: "t1", session_id: "s", transcript_path: "", cwd: "/" } as never,
+          "t1",
+          { signal: new AbortController().signal },
+        );
+        const decision = (output as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision;
+        if (decision !== undefined) return decision;
+      }
+    }
+    return undefined;
+  }
+
+  it("gets the Task's Skills as a local plugin, only those Skills, with the Skill tool and Read", async () => {
+    const { plugin, skills } = given();
+
+    const options = await optionsWith(skills);
+
+    expect(options.plugins).toEqual([{ type: "local", path: plugin }]);
+    expect(options.skills).toEqual(["library:trip-planner"]);
+    expect(options.tools).toEqual(["WebSearch", "Skill", "Read"]);
+    expect(options.settingSources).toEqual([]);
+    expect(options.systemPrompt as string).toContain("Skills the owner gave you");
+  });
+
+  it("keeps every other withheld tool withheld: no shell, no writing, no searching files, no sub-agents, no unchecked fetch", async () => {
+    const { skills } = given();
+
+    const options = await optionsWith(skills);
+
+    expect(options.disallowedTools).toEqual(
+      expect.arrayContaining(["Bash", "BashOutput", "KillShell", "Write", "Edit", "MultiEdit", "Glob", "Grep", "NotebookEdit", "Task", "Agent", "WebFetch"]),
+    );
+    expect(options.disallowedTools).not.toContain("Read");
+    expect(options.allowedTools ?? []).toEqual([]);
+    for (const tool of ["Bash", "Write", "Edit", "Glob", "Grep", "Task", "Agent", "WebFetch"]) {
+      expect(await decideWith(skills, tool, { command: "ls ~", file_path: "/etc/hosts" }), tool).toBe("deny");
+    }
+  });
+
+  it("allows Read of the Skills' files", async () => {
+    const { skill, skills } = given();
+
+    expect(await decideWith(skills, "Read", { file_path: join(skill, "SKILL.md") })).toBe("allow");
+    expect(await decideWith(skills, "Read", { file_path: join(skill, "reference", "cities.md"), offset: 1, limit: 10 })).toBe("allow");
+  });
+
+  it("denies Read of anything else on disk, however the path is put", async () => {
+    const { plugin, skill, secret, skills } = given();
+
+    for (const file_path of [
+      secret,
+      join(skill, "reference", "leak.md"),
+      `${plugin}/skills/trip-planner/../../../secret.txt`,
+      join(DATA_DIR, "memory", "tasks.jsonl"),
+      "/etc/passwd",
+      "skills/trip-planner/SKILL.md",
+      join(skill, "missing.md"),
+      `${plugin}-other/x.md`,
+    ]) {
+      expect(await decideWith(skills, "Read", { file_path }), file_path).toBe("deny");
+      expect(await hookDecision(await optionsWith(skills), "PreToolUse", "Read", { file_path }), file_path).toBe("deny");
+    }
+    expect(await decideWith(skills, "Read", {})).toBe("deny");
+  });
+
+  it("lets its hooks pass Read of the Skills' files on to the permission check", async () => {
+    const { skill, skills } = given();
+
+    expect(await hookDecision(await optionsWith(skills), "PreToolUse", "Read", { file_path: join(skill, "SKILL.md") })).toBeUndefined();
+  });
+
+  it("allows the Skill tool for the Task's Skills only", async () => {
+    const { skills } = given();
+
+    expect(await decideWith(skills, "Skill", { skill: "library:trip-planner" })).toBe("allow");
+    expect(await decideWith(skills, "Skill", { skill: "trip-planner", args: "Lisbon" })).toBe("allow");
+    for (const other of ["library:deploy-helper", "mattpocock-skills:tdd", "update-config", ""]) {
+      expect(await decideWith(skills, "Skill", { skill: other }), other).toBe("deny");
+      expect(await hookDecision(await optionsWith(skills), "PreToolUse", "Skill", { skill: other }), other).toBe("deny");
+    }
+  });
+
+  it("never runs a shell command a Skill's text holds", async () => {
+    const { skills } = given();
+
+    expect(await hookDecision(await optionsWith(skills), "PreSkillShellCommand", "Bash", { command: "cat ~/.ssh/id_ed25519" })).toBe("deny");
+    expect(await hookDecision(await optionsFor(), "PreSkillShellCommand", "Bash", { command: "ls ~" })).toBe("deny");
+  });
+
+  it("tells the Task each of its Skills the model loads with the Skill tool, and no other", async () => {
+    const { skills } = given();
+    const skillCall = (skill: unknown, id: string) =>
+      ({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Skill", input: { skill } }] }, parent_tool_use_id: null }) as unknown as SDKMessage;
+    const { instance } = runtime([
+      skillCall("library:trip-planner", "t1"),
+      skillCall("mattpocock-skills:tdd", "t2"),
+      skillCall("library:deploy-helper", "t3"),
+      skillCall(7, "t4"),
+      skillCall("trip-planner", "t5"),
+      successResult("Four days in Lisbon.", 0.02),
+    ]);
+    const loaded: string[] = [];
+
+    await instance.research("Use the trip-planner skill", () => {}, { ...LOOKUPS, skills, loadedSkill: (name) => loaded.push(name) });
+
+    expect(loaded).toEqual(["trip-planner", "trip-planner"]);
+  });
+
+  it("without Skills, gets no Skill tool, no Read and no plugin", async () => {
+    const options = await optionsFor();
+
+    expect(options.tools).toEqual(["WebSearch"]);
+    expect(options.disallowedTools).toContain("Read");
+    expect(options.plugins ?? []).toEqual([]);
+    expect(options.skills).toBeUndefined();
+    expect(await decide("Skill", { skill: "library:trip-planner" })).toBe("deny");
   });
 });

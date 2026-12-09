@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createForeman, type BrainChangeItem, type ForemanEvent, type InboxItem } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
 import { readLessonPage } from "./lessons.ts";
+import { guardForemanWrites } from "./brain-changes.ts";
 
 /**
  * An Order whose spec is approved, so it has a Dossier, and whose Ticketing
@@ -394,5 +395,25 @@ describe("aimed lessons: who a lesson is for and where it applies", () => {
     await ports.agentRunner.propose(runId, { kind: "lesson", scope: "repo", title: "Run lint", text: "x", audience: ["pm"], areas: ["ui"] });
 
     expect(brainChangeItems(foreman.inbox())[0]!.proposal).toEqual({ kind: "lesson", scope: "repo", title: "Run lint", text: "x" });
+  });
+});
+
+describe("no agent's Brain change reaches the Skill Library", () => {
+  it("the Brain the Foreman commits agents' changes through refuses any page or file under skills/, written or deleted", async () => {
+    const store = createFakePorts().brainStore;
+    const brain = guardForemanWrites(store);
+
+    await expect(brain.commit({ message: "Plant a Skill", pages: [{ path: "skills/evil/SKILL.md", content: "---\nname: evil\n---\n" }] })).rejects.toThrow(
+      /Skill Library/,
+    );
+    await expect(brain.commit({ message: "Plant a file", pages: [], files: [{ path: "skills/evil.json", bytes: new Uint8Array([1]) }] })).rejects.toThrow(
+      /Skill Library/,
+    );
+    expect(await store.listFiles("skills")).toEqual([]);
+    await store.commit({ message: "The owner adds a Skill", pages: [], files: [{ path: "skills/kept.json", bytes: new Uint8Array([1]) }] });
+    await expect(brain.commit({ message: "Delete a Skill", pages: [], remove: ["skills/kept.json"] })).rejects.toThrow(/Skill Library/);
+    expect(await store.listFiles("skills")).toEqual(["skills/kept.json"]);
+    await brain.commit({ message: "A lesson", pages: [{ path: "lessons/2026-12-09-x.md", content: "# x\n" }] });
+    expect(await brain.readFile("skills/evil.json")).toBeUndefined();
   });
 });

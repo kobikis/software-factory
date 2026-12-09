@@ -1,6 +1,8 @@
 /**
  * The only messages that cross between the factory and the Assistant's
- * process (ADR-0004). The factory hands over a Task: the owner's words. The
+ * process (ADR-0004). The factory hands over a Task: the owner's words, and
+ * where to read the Skills the owner turned on for it (never their content
+ * over the channel: the factory writes them read-only on disk). The
  * Assistant answers with its result, a failure or the Task's Cost. The
  * factory's clock also sends heartbeats, which the Assistant answers with the
  * digest or urgent news it read through its own connectors. Anything it
@@ -32,7 +34,41 @@ export interface StartTaskMessage {
   readonly taskId: string;
   /** The owner's request, in their words. */
   readonly text: string;
+  /** The Skills it may load for this Task, when the owner turned any on for it. */
+  readonly skills?: TaskSkills;
 }
+
+/**
+ * The Skills a Task may load (the Skill Library, ADR-0004): a local plugin
+ * named `library` the factory wrote read-only at `plugin`, an absolute path
+ * the Assistant can read wherever it runs, holding these Skills at these
+ * versions and nothing that would run. It may read files there and nowhere
+ * else on disk.
+ */
+export interface TaskSkills {
+  readonly plugin: string;
+  readonly skills: readonly { readonly name: string; readonly version: string }[];
+}
+
+/** A Skill's version as the owner reads it: a mirror of the Foreman's `shortSkillVersion`, since this module imports nothing; a test holds the two the same. */
+export function shortSkillVersion(version: string): string {
+  return version.slice(0, 7);
+}
+
+/**
+ * The plugin a Task's Skills come in: its Skills are `library:<name>` to
+ * Claude Code. The same plugin name a Run's Skills come in, the Foreman's
+ * `LIBRARY_PLUGIN`; this module imports nothing, so it keeps a copy, which a
+ * test holds the same.
+ */
+export const LIBRARY_PLUGIN = "library";
+
+/**
+ * A Skill's name as the library allows it, so it can name a folder. A copy of
+ * the Foreman's `SKILL_NAME`, since this module imports nothing; a test holds
+ * the two the same.
+ */
+export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * From the factory's clock: time for the Assistant to check the owner's
@@ -300,8 +336,9 @@ export type FromAssistant =
   | { readonly type: "GitHubReported"; readonly github: AssistantConnectorState; readonly notifications: AssistantConnectorState }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
-  | { readonly type: "Answered"; readonly taskId: string; readonly result: string }
-  | { readonly type: "Failed"; readonly taskId: string; readonly reason: string }
+  /** The Task's answer, or why it failed; `skillsUsed` names the Task's Skills it loaded, if any, in the order it first did. */
+  | { readonly type: "Answered"; readonly taskId: string; readonly result: string; readonly skillsUsed?: readonly string[] }
+  | { readonly type: "Failed"; readonly taskId: string; readonly reason: string; readonly skillsUsed?: readonly string[] }
   /** The heartbeat's outcome: the digest, if one was asked for, and anything urgent, which may be nothing. */
   | { readonly type: "HeartbeatReported"; readonly heartbeatId: string; readonly digest?: string; readonly urgent: readonly string[] }
   | { readonly type: "HeartbeatFailed"; readonly heartbeatId: string; readonly reason: string }
@@ -343,7 +380,23 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
-  return { type, taskId, text };
+  const { skills } = message as Record<string, unknown>;
+  if (skills === undefined) return { type, taskId, text };
+  const parsed = parseTaskSkills(skills);
+  return parsed === undefined ? undefined : { type, taskId, text, skills: parsed };
+}
+
+function parseTaskSkills(value: unknown): TaskSkills | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { plugin, skills } = value as Record<string, unknown>;
+  if (typeof plugin !== "string" || !plugin.startsWith("/") || plugin.split("/").includes("..") || !Array.isArray(skills)) return undefined;
+  const given: { name: string; version: string }[] = [];
+  for (const skill of skills as unknown[]) {
+    const { name, version } = (typeof skill === "object" && skill !== null ? skill : {}) as Record<string, unknown>;
+    if (typeof name !== "string" || !SKILL_NAME.test(name) || typeof version !== "string" || version === "") return undefined;
+    given.push({ name, version });
+  }
+  return { plugin, skills: given };
 }
 
 function parseMemoryRequest({ type, requestId, search, limit, entryId, paused }: Record<string, unknown>): MemoryRequestMessage | undefined {

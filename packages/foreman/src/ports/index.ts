@@ -9,6 +9,7 @@ import type { RepoDocs } from "./repo-docs.ts";
 import type { Repo } from "./repo.ts";
 import type { RepoHost } from "./repo-host.ts";
 import type { SecretStore } from "./secret-store.ts";
+import type { SkillSource } from "./skill-source.ts";
 import type { StateStore } from "./state-store.ts";
 import type { SupervisorModel } from "./supervisor.ts";
 import type { Tracker } from "./tracker.ts";
@@ -24,6 +25,7 @@ export type * from "./repo-docs.ts";
 export type * from "./repo.ts";
 export type * from "./repo-host.ts";
 export type * from "./secret-store.ts";
+export type * from "./skill-source.ts";
 export type * from "./connection-secrets.ts";
 export type * from "./state-store.ts";
 export type * from "./supervisor.ts";
@@ -58,4 +60,6 @@ export interface ForemanPorts {
   readonly stateStore: StateStore;
   /** The Supervisor's decision model, which scores working Ticket and Verifier Runs. */
   readonly supervisor: SupervisorModel;
+  /** Where the owner's Skills are fetched from by link (GitHub), for the Skill Library. */
+  readonly skillSource: SkillSource;
 }

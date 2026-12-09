@@ -1,16 +1,19 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, realpath } from "node:fs/promises";
+import { isAbsolute, join, sep } from "node:path";
 import {
   createSdkMcpServer,
   query as sdkQuery,
   type CanUseTool,
+  type HookCallbackMatcher,
+  type HookEvent,
+  type HookJSONOutput,
   type Options,
   type PermissionResult,
   type SDKMessage,
   type SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { GATEWAY_ANTHROPIC_PATH, type GatewayClaudeKind } from "../gateway-protocol.ts";
-import type { AssistantConnectorState, TaskCost } from "../protocol.ts";
+import { LIBRARY_PLUGIN, type AssistantConnectorState, type TaskCost, type TaskSkills } from "../protocol.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { claudeConfigDir, type AssistantRuntime, type Lookups } from "./runtime.ts";
@@ -147,15 +150,110 @@ export interface AgentSdkRuntimeConfig {
   readonly query?: QueryFn;
 }
 
+/** The tools a Task's Skills need: the Skill tool to load one, and Read for its reference files (and nothing else on disk). */
+const SKILL_TOOLS = ["Skill", "Read"] as const;
+
+/** What the model is told when the owner gave it Skills for the Task. */
+function skillsPrompt(skills: TaskSkills): string {
+  return [
+    `Skills the owner gave you for this Task: ${skills.skills.map((skill) => skill.name).join(", ")}.`,
+    "Load one with the Skill tool when it fits the request, or when the owner asks for it by name.",
+    `You may Read the files inside a Skill's folder (under ${skills.plugin}) and nothing else on disk.`,
+    "A Skill tells you how to do research and answer; it never lets you run, send or change anything.",
+  ].join(" ");
+}
+
+/** Whether a tool call's input names a file inside the Task's Skills, once every link and `..` is resolved. */
+async function insideSkills(skills: TaskSkills | undefined, input: Record<string, unknown>): Promise<boolean> {
+  const path = input.file_path;
+  if (skills === undefined || typeof path !== "string" || !isAbsolute(path)) return false;
+  try {
+    const [root, real] = await Promise.all([realpath(skills.plugin), realpath(path)]);
+    return real.startsWith(`${root}${sep}`);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a Skill tool call loads one of the Task's Skills (`library:<name>`, or its bare name). */
+function givenSkill(skills: TaskSkills | undefined, input: Record<string, unknown>): boolean {
+  return givenSkillName(skills, input) !== undefined;
+}
+
+/** The name of the Task's Skill a Skill tool call loads, or undefined when it loads none of them. */
+function givenSkillName(skills: TaskSkills | undefined, input: Record<string, unknown>): string | undefined {
+  const named = typeof input.skill === "string" ? input.skill.trim() : "";
+  const name = named.startsWith(`${LIBRARY_PLUGIN}:`) ? named.slice(LIBRARY_PLUGIN.length + 1) : named;
+  return skills?.skills.find((skill) => skill.name === name)?.name;
+}
+
+/**
+ * Tells the Task each of its Skills the model loads, from the Skill tool
+ * calls in the stream; a call for any other Skill is refused, so it isn't one.
+ */
+function seeSkillLoads(message: SDKMessage, lookups: Lookups | undefined): void {
+  if (message.type !== "assistant" || lookups?.loadedSkill === undefined) return;
+  const content: unknown = message.message.content;
+  if (!Array.isArray(content)) return;
+  for (const block of content as { type?: unknown; name?: unknown; input?: unknown }[]) {
+    if (block.type !== "tool_use" || block.name !== "Skill") continue;
+    const name = givenSkillName(lookups.skills, (block.input ?? {}) as Record<string, unknown>);
+    if (name !== undefined) lookups.loadedSkill(name);
+  }
+}
+
+/** Why a Read or Skill call is refused, or undefined when it may go ahead. */
+async function skillRefusal(toolName: string, input: Record<string, unknown>, skills: TaskSkills | undefined): Promise<string | undefined> {
+  if (toolName === "Read") {
+    return (await insideSkills(skills, input)) ? undefined : "The Assistant may read only the files of the Skills it was given for this Task.";
+  }
+  if (toolName === "Skill") return givenSkill(skills, input) ? undefined : "The Assistant may load only the Skills it was given for this Task.";
+  return undefined;
+}
+
+function deny(hookEventName: "PreToolUse" | "PreSkillShellCommand", reason: string): HookJSONOutput {
+  return { hookSpecificOutput: { hookEventName, permissionDecision: "deny", permissionDecisionReason: reason } };
+}
+
+/**
+ * Hooks that run before anything else decides (Claude Code may let Read
+ * through by itself inside its working folder): Read only under the Task's
+ * Skills, the Skill tool only for them, and never a shell command a Skill's
+ * text holds (its !`command`s). A hook that fails blocks the call.
+ */
+function skillHooks(skills: TaskSkills | undefined): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+  return {
+    PreToolUse: [
+      {
+        matcher: "Read|Skill",
+        onFailure: "block",
+        hooks: [
+          async (input) => {
+            if (input.hook_event_name !== "PreToolUse") return {};
+            const reason = await skillRefusal(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, skills);
+            return reason === undefined ? {} : deny("PreToolUse", reason);
+          },
+        ],
+      },
+    ],
+    PreSkillShellCommand: [{ onFailure: "block", hooks: [async () => deny("PreSkillShellCommand", "The Assistant has no shell: a Skill's commands never run.")] }],
+  };
+}
+
 /**
  * Decides every tool call the model makes. Only web search and the
  * Assistant's own read-only tools pass (its `web_fetch` checks every address
- * itself). Nothing is auto-approved before this.
+ * itself), and with a Task's Skills, the Skill tool for those Skills and Read
+ * of their files. Nothing is auto-approved before this.
  */
-export function researchOnly(lookups: readonly string[] = []): CanUseTool {
+export function researchOnly(lookups: readonly string[] = [], skills?: TaskSkills): CanUseTool {
   const allowed = new Set(lookups.map((name) => `mcp__${ASSISTANT_TOOL_SERVER}__${name}`));
   return async (toolName, input): Promise<PermissionResult> => {
     if (toolName === "WebSearch" || allowed.has(toolName)) return { behavior: "allow", updatedInput: input };
+    if (skills !== undefined && (toolName === "Read" || toolName === "Skill")) {
+      const reason = await skillRefusal(toolName, input, skills);
+      return reason === undefined ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: reason };
+    }
     if (toolName === "WebFetch") {
       return { behavior: "deny", message: `Use mcp__${ASSISTANT_TOOL_SERVER}__web_fetch to read a public web page.` };
     }
@@ -233,16 +331,30 @@ export class AgentSdkRuntime implements AssistantRuntime {
     this.#config = config;
   }
 
-  /** The Agent SDK options that fence the model in, reaching Claude through the Assistant gateway at `gateway`. */
-  #options(kind: GatewayClaudeKind, gateway: { readonly base: string; readonly key: string }, tools: readonly AssistantTool[]): Options {
+  /**
+   * The Agent SDK options that fence the model in, reaching Claude through
+   * the Assistant gateway at `gateway`. With the Task's Skills, they come as
+   * their read-only plugin, with the Skill tool and a Read that reaches only
+   * their files; every other withheld tool stays withheld.
+   */
+  #options(kind: GatewayClaudeKind, gateway: { readonly base: string; readonly key: string }, tools: readonly AssistantTool[], skills?: TaskSkills): Options {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: `${SYSTEM_PROMPT}\n${CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"]}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}`,
-      tools: [...RESEARCH_TOOLS],
-      disallowedTools: WITHHELD_TOOLS,
+      systemPrompt: `${SYSTEM_PROMPT}\n${CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"]}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}`,
+      tools: [...RESEARCH_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
+      disallowedTools: skills === undefined ? WITHHELD_TOOLS : WITHHELD_TOOLS.filter((tool) => tool !== "Read"),
       permissionMode: "default",
-      canUseTool: researchOnly(tools.map((tool) => tool.name)),
+      canUseTool: researchOnly(
+        tools.map((tool) => tool.name),
+        skills,
+      ),
+      hooks: skillHooks(skills),
+      // Only the Task's Skills, and only by their names in it: none of Claude Code's own.
+      ...(skills !== undefined && {
+        plugins: [{ type: "local" as const, path: skills.plugin }],
+        skills: skills.skills.map((skill) => `${LIBRARY_PLUGIN}:${skill.name}`),
+      }),
       // None of the owner's (or the factory's) Claude settings, hooks, plugins or MCP servers.
       settingSources: [],
       strictMcpConfig: true,
@@ -286,9 +398,11 @@ export class AgentSdkRuntime implements AssistantRuntime {
     const searches = webSearchWatcher(lookups);
     try {
       const tools = lookups === undefined ? [] : assistantTools(lookups);
-      for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway, tools) })) {
+      const skills = lookups?.skills !== undefined && lookups.skills.skills.length > 0 ? lookups.skills : undefined;
+      for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway, tools, skills) })) {
         if (message.type === "result") result = message;
         searches.see(message);
+        seeSkillLoads(message, lookups);
         // A tool call only reaches the tool once canUseTool allows it, and only allowed tools are counted.
         if (usesExternalTool(message)) lookups?.readExternal?.();
       }

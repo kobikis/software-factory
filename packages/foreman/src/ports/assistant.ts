@@ -1,4 +1,5 @@
 import type { Cost } from "./agent-runner.ts";
+import type { DeliveredSkill } from "../skill-library.ts";
 
 /**
  * The Assistant, as the factory reaches it: a separate process in its own
@@ -198,6 +199,13 @@ export interface AssistantTaskRequest {
   readonly taskId: string;
   /** The owner's request, in their words. */
   readonly text: string;
+  /**
+   * The Skills the Assistant gets for this Task: the enabled Skills turned on
+   * for it, instructions only (never one with a file that would run code), at
+   * the versions the Task started with. Read-only to it (ADR-0004). Missing
+   * when none are on.
+   */
+  readonly skills?: readonly DeliveredSkill[];
 }
 
 export type AssistantReport =
@@ -219,12 +227,16 @@ export interface AssistantAnswer {
   readonly type: "Answered";
   readonly taskId: string;
   readonly result: string;
+  /** The names of the Task's Skills it loaded, as the Assistant says: the Foreman keeps only the Task's own. */
+  readonly skillsUsed?: readonly string[];
 }
 
 export interface AssistantFailure {
   readonly type: "Failed";
   readonly taskId: string;
   readonly reason: string;
+  /** As on an answer: a Task may fail after loading Skills. */
+  readonly skillsUsed?: readonly string[];
 }
 
 /** Something the Assistant would send, create or change outside itself. */

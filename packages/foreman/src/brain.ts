@@ -14,6 +14,12 @@ export const BRAIN_PATHS = {
   /** Holdout Scenarios, which only the Verifier reads (ADR-0006). */
   holdout: "holdout",
   lessons: "lessons",
+  /**
+   * The Skill Library: each Skill's files under `skills/<name>/`, and its
+   * manifest at `skills/<name>.json`. Only the owner writes it; both trust
+   * zones read it read-only (ADR-0004).
+   */
+  skills: "skills",
 } as const;
 
 /** The pages a new Brain starts with. */
@@ -107,16 +113,61 @@ export function brainFolder(dir: unknown): string {
   return dir.endsWith("/") ? dir.slice(0, -1) : dir;
 }
 
-/** Throws unless the change has a message and only acceptable pages. Every store calls it before writing. */
+/**
+ * One folder or file name inside the Skill Library: like a page's, but it may
+ * start with `_` (a Skill's `__init__.py`). Never a dot-file or `..`.
+ */
+const FILE_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._+@-]*$/;
+
+/** A Skill Library file path the Brain accepts: inside `skills/`, relative, `/`-separated, no dot-files or `..`. Any extension. */
+export function isBrainFilePath(path: unknown): boolean {
+  if (typeof path !== "string" || !path.startsWith(`${BRAIN_PATHS.skills}/`)) return false;
+  return isSkillFilePath(path.slice(BRAIN_PATHS.skills.length + 1));
+}
+
+/**
+ * A path inside a Skill's folder (or the library's) that the Brain keeps:
+ * relative, `/`-separated, no dot-files or `..`. The one rule for it, so
+ * whatever writes a saved Skill to disk (a Run's sandbox, the Assistant)
+ * accepts every file the library saved.
+ */
+export function isSkillFilePath(path: unknown): boolean {
+  return typeof path === "string" && path.split("/").every((segment) => FILE_SEGMENT.test(segment));
+}
+
+/** Throws unless the path is a Skill Library file path the Brain accepts. Every store calls it. */
+export function assertBrainFilePath(path: unknown): asserts path is string {
+  if (!isBrainFilePath(path)) throw new Error(`Not a Skill Library file path: ${JSON.stringify(path)}`);
+}
+
+/** Throws unless the folder is `skills` or inside it. Returns it without a trailing slash. */
+export function brainFileFolder(dir: unknown): string {
+  const folder = typeof dir === "string" && dir.endsWith("/") ? dir.slice(0, -1) : dir;
+  if (folder !== BRAIN_PATHS.skills && !isBrainFilePath(folder)) throw new Error(`Not a Skill Library folder: ${JSON.stringify(dir)}`);
+  return folder as string;
+}
+
+/** Throws unless the change has a message and only acceptable pages and files. Every store calls it before writing. */
 export function assertBrainChange(change: BrainChange): void {
   if (typeof change.message !== "string" || change.message.trim() === "") {
     throw new Error("A Brain change needs a message.");
   }
-  if (!Array.isArray(change.pages) || change.pages.length === 0) throw new Error("A Brain change needs pages.");
+  const files = change.files ?? [];
+  const removed = change.remove ?? [];
+  if (!Array.isArray(change.pages) || !Array.isArray(files) || !Array.isArray(removed) || change.pages.length + files.length + removed.length === 0) {
+    throw new Error("A Brain change needs pages, files or deletions.");
+  }
   for (const page of change.pages) {
     assertBrainPagePath(page.path);
     if (typeof page.content !== "string") throw new Error(`Page ${page.path} has no content.`);
   }
+  for (const file of files) {
+    assertBrainFilePath(file.path);
+    if (!(file.bytes instanceof Uint8Array)) throw new Error(`File ${file.path} has no bytes.`);
+  }
+  for (const path of removed) assertBrainFilePath(path);
+  const paths = [...change.pages.map((page) => page.path), ...files.map((file) => file.path), ...removed];
+  if (new Set(paths).size !== paths.length) throw new Error("A Brain change writes or deletes each path once.");
 }
 
 /**
