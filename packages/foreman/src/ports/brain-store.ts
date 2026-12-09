@@ -9,13 +9,30 @@ export interface BrainStore {
   read(path: string): Promise<string | undefined>;
   /** The paths of every page under the folder `dir` ("" for the whole Brain), nested ones too, sorted. */
   list(dir: string): Promise<readonly string[]>;
-  /** Writes every page as one change with one message, or writes nothing if any page is refused. */
+  /** Writes every page and file as one change with one message, or writes nothing if any of them is refused. */
   commit(change: BrainChange): Promise<void>;
+  /**
+   * The bytes of the Skill Library's file at `path`, or undefined if there is
+   * none. The Skill Library (`skills/`) is the one folder that holds files
+   * other than pages: a Skill's scripts and assets, and its manifest. Rejects
+   * a path outside `skills/` (see `isBrainFilePath`).
+   */
+  readFile(path: string): Promise<Uint8Array | undefined>;
+  /** The paths of every file under the folder `dir`, which must be `skills` or inside it, nested ones too, sorted. */
+  listFiles(dir: string): Promise<readonly string[]>;
 }
 
 export interface BrainChange {
   readonly message: string;
   readonly pages: readonly BrainPage[];
+  /** Files of the Skill Library, written in the same commit. A change needs at least one page or file. */
+  readonly files?: readonly BrainFile[];
+}
+
+/** A file of the Skill Library, under `skills/`: any kind of file, kept as its bytes. */
+export interface BrainFile {
+  readonly path: string;
+  readonly bytes: Uint8Array;
 }
 
 export interface BrainPage {

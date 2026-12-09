@@ -115,6 +115,57 @@ export function brainContract(
 
       await expect(brain.commit({ message: " ", pages: [{ path: "preferences.md", content: "x" }] })).rejects.toThrow();
       await expect(brain.commit({ message: "Nothing", pages: [] })).rejects.toThrow();
+      await expect(brain.commit({ message: "Nothing", pages: [], files: [] })).rejects.toThrow();
+    });
+
+    it("keeps the Skill Library's files as bytes under skills/, any kind of file, with pages in the same commit", { timeout }, async () => {
+      const brain = await makeStore();
+      const script = new TextEncoder().encode("#!/bin/sh\necho hi\n");
+      const image = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+
+      await brain.commit({
+        message: "Add Skill trip-planner",
+        pages: [],
+        files: [
+          { path: "skills/trip-planner/SKILL.md", bytes: new TextEncoder().encode("---\nname: trip-planner\n---\n") },
+          { path: "skills/trip-planner/scripts/run.sh", bytes: script },
+          { path: "skills/trip-planner/assets/__logo.png", bytes: image },
+          { path: "skills/trip-planner.json", bytes: new TextEncoder().encode("{}\n") },
+        ],
+      });
+
+      expect(await brain.listFiles("skills")).toEqual([
+        "skills/trip-planner.json",
+        "skills/trip-planner/SKILL.md",
+        "skills/trip-planner/assets/__logo.png",
+        "skills/trip-planner/scripts/run.sh",
+      ]);
+      expect(await brain.listFiles("skills/trip-planner/scripts")).toEqual(["skills/trip-planner/scripts/run.sh"]);
+      expect(await brain.listFiles("skills/nothing-here")).toEqual([]);
+      expect(await brain.readFile("skills/trip-planner/scripts/run.sh")).toEqual(script);
+      expect(await brain.readFile("skills/trip-planner/assets/__logo.png")).toEqual(image);
+      expect(await brain.readFile("skills/missing.json")).toBeUndefined();
+      // A markdown file in the library is a page too, which the Brain browser shows.
+      expect(await brain.read("skills/trip-planner/SKILL.md")).toBe("---\nname: trip-planner\n---\n");
+    });
+
+    it.each(["preferences.md", "notes.txt", "skills", "skills/../outside.sh", "skills/.git/config", "skills/a//b.sh", "/skills/a.sh", "skills/.hidden"])(
+      "refuses the file path %j: the Brain keeps files only inside skills/",
+      { timeout },
+      async (path) => {
+        const brain = await makeStore();
+
+        await expect(brain.commit({ message: "Escape", pages: [], files: [{ path, bytes: new Uint8Array([1]) }] })).rejects.toThrow();
+        await expect(brain.readFile(path)).rejects.toThrow();
+      },
+    );
+
+    it("refuses to list files outside skills/", { timeout }, async () => {
+      const brain = await makeStore();
+
+      await expect(brain.listFiles("")).rejects.toThrow();
+      await expect(brain.listFiles("repos")).rejects.toThrow();
+      await expect(brain.listFiles("skills/..")).rejects.toThrow();
     });
   });
 }

@@ -152,6 +152,18 @@ _Avoid_: Memory, knowledge base, wiki, context store
 The fixed record of one closed Order: its grilling transcript, spec, Tickets, decisions, Run outcomes, cost and retro.
 _Avoid_: Order log, history, report
 
+**Skill**:
+A folder of instructions (a `SKILL.md`, with any reference files and scripts) that an agent loads when its description fits the work at hand. A Skill is read, never run as a service, and comes at a fixed version.
+_Avoid_: Plugin, tool, prompt, recipe
+
+**Skill Library**:
+The Skills the owner has approved, each at a fixed version, with who it is for (factory agents by audience, the Assistant, or both) and whether it is enabled. A disabled Skill keeps its version and who it is for, and reaches no agent until it is enabled again. Only the owner adds, updates, disables or removes one; no agent writes to it.
+_Avoid_: Skill store, marketplace, catalog
+
+**Built-in skills**:
+The Skills that ship with the factory (Matt Pocock's pack), shown in the Skill Library but never removed and changed only with the sandbox image. Its process skills (grill-with-docs, to-spec, to-tickets, tdd, code-review, retro, setup-matt-pocock-skills), which the Foreman starts Runs with, are always enabled; disabling one of its Role-pack skills (codebase-design, domain-modeling, prototype, diagnosing-bugs) takes it out of the Implementers' Role packs only, since process skills still call on them.
+_Avoid_: Default skills, core skills, system skills
+
 ## Interaction
 
 **Surface**:

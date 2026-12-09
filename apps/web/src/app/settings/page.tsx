@@ -9,6 +9,7 @@ import { DiffCheckSettings } from "./diff-check-settings";
 import { SandboxNetwork } from "./sandbox-network";
 import { SettingsForm } from "./settings-form";
 import { SettingsSection } from "./settings-section";
+import { SkillsOverview } from "./skills-overview";
 
 // How agents run is what the server settled at its start (README "Agents"), and the sandbox network is the running server's env file's choice (FACTORY_SANDBOX_EGRESS), not the build's,
 // and each Target Repo's Diff check settings are read from its Run Recipe when the page loads.
@@ -18,6 +19,7 @@ export default async function SettingsPage() {
   const foreman = getForeman();
   await foreman.ready();
   const diffChecks = await foreman.diffCheckSettings();
+  const skills = await foreman.skills.list();
   return (
     <Page title="Settings" summary="Saved for the whole factory, except Appearance" className="redesigned">
       <div className="flex max-w-[880px] flex-col gap-5">
@@ -29,6 +31,13 @@ export default async function SettingsPage() {
           description="Slack, Google for the Assistant, and the Assistant's model: what is connected, and where its values come from."
         >
           <ConnectionsOverview />
+        </SettingsSection>
+        <SettingsSection
+          id="skills"
+          title="Skills"
+          description="The Skill Library: Skills you added for factory agents and the Assistant, and the Built-in skills. Each change is one Brain commit."
+        >
+          <SkillsOverview skills={skills.skills.length} enabled={skills.skills.filter((skill) => skill.enabled).length} builtIns={skills.builtIns.length} />
         </SettingsSection>
         <SettingsSection
           id="sandboxes"

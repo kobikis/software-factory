@@ -3,8 +3,10 @@ import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:f
 import { dirname, join, resolve, sep } from "node:path";
 import {
   assertBrainChange,
+  assertBrainFilePath,
   assertBrainPagePath,
   BRAIN_SKELETON,
+  brainFileFolder,
   brainFolder,
   isBrainPagePath,
   type BrainChange,
@@ -37,12 +39,32 @@ export class GitBrainStore implements BrainStore {
 
   async read(path: string): Promise<string | undefined> {
     assertBrainPagePath(path);
+    const bytes = await this.#readBytes(path);
+    return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
+  }
+
+  async readFile(path: string): Promise<Uint8Array | undefined> {
+    assertBrainFilePath(path);
+    return this.#readBytes(path);
+  }
+
+  async listFiles(dir: string): Promise<readonly string[]> {
+    const folder = brainFileFolder(dir);
+    const root = await this.#root();
+    const output = await git(root, ["ls-files", "-z", "--", folder]);
+    return output
+      .split("\0")
+      .filter((path) => path !== "")
+      .sort();
+  }
+
+  async #readBytes(path: string): Promise<Uint8Array | undefined> {
     const root = await this.#root();
     const file = join(root, path);
     try {
-      // A page must be a file inside the Brain, never a link out of it.
+      // A page or file must be inside the Brain, never a link out of it.
       if (!(await realpath(file)).startsWith(root + sep)) throw new Error(`Brain page ${path} points outside the Brain`);
-      return await readFile(file, "utf8");
+      return new Uint8Array(await readFile(file));
     } catch (error) {
       if (isMissing(error)) return undefined;
       throw error;
@@ -68,12 +90,16 @@ export class GitBrainStore implements BrainStore {
   async #commit(change: BrainChange): Promise<void> {
     assertBrainChange(change);
     const root = await this.#root();
-    const paths = change.pages.map((page) => page.path);
-    const previous = await Promise.all(paths.map((path) => this.read(path)));
+    const writes: { readonly path: string; readonly content: string | Uint8Array }[] = [
+      ...change.pages.map((page) => ({ path: page.path, content: page.content })),
+      ...(change.files ?? []).map((file) => ({ path: file.path, content: file.bytes })),
+    ];
+    const paths = writes.map((write) => write.path);
+    const previous = await Promise.all(paths.map((path) => this.#readBytes(path)));
     try {
-      for (const page of change.pages) {
-        await mkdir(dirname(join(root, page.path)), { recursive: true });
-        await writeFile(join(root, page.path), page.content);
+      for (const write of writes) {
+        await mkdir(dirname(join(root, write.path)), { recursive: true });
+        await writeFile(join(root, write.path), write.content);
       }
       await git(root, ["add", "--", ...paths]);
       if (await nothingStaged(root, paths)) return;

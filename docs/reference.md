@@ -642,6 +642,17 @@ SF_SANDBOX_NETWORK_CONTRACT=1 FACTORY_SANDBOX_IMAGE=software-factory-sandbox ANT
 
 Slack's `settings` reply lists each connection's state too (ADR-0005); connecting and disconnecting are UI-only. The connection secrets' contract runs against a throwaway keychain with `SF_KEYCHAIN_CONTRACT=1 npx vitest run packages/secret-store-keychain/src/keychain-connection-secrets.contract.test.ts`.
 
+### Skills
+
+**Settings → Skills** (`/settings/skills`) is the Skill Library (GLOSSARY: Skill, Skill Library, Built-in skills; ADR-0004's Skill Library amendment).
+
+- **Add skill → From GitHub** takes a link to a repo, a folder in one (`…/tree/<branch or commit>/<folder>`) or a `SKILL.md` (`…/blob/…/SKILL.md`). The factory process reads it with its own `gh` (so private repos work with the access it already has), never from a sandbox or the Assistant. The link must hold exactly one `SKILL.md`, whatever folder it is in; none, or several, is refused and the error lists what was found. Dot-files and dot-folders aren't part of a Skill and aren't saved; a symlink or submodule in it is refused, and so is a tree GitHub cuts short.
+- **Review** shows the name and description from the `SKILL.md` front matter, the source pinned to its commit, and every file with its size. A file that would run code (a script extension, a shebang or an executable bit) is flagged **runs code**. Nothing is saved until **Save skill**, which saves exactly the reviewed commit.
+- **Refused**, with the reason: more than 200 files or 1 MB, no name or description, a name agents can't call (lowercase letters, digits and hyphens, at most 64), or a name a Built-in skill or the library already has.
+- **Saved** Skills land in the Brain: their files under `skills/<name>/` and a manifest at `skills/<name>.json` (source and commit, every file and whether it runs code, who it's for, whether it's enabled, and when and why it last changed). A new Skill is **disabled and for nobody**. Each add, change of who it's for (**Turn on for**: everyone, PM, Implementers, Reviewers, Verifier, a Role or a Lens, and the **Assistant**) and **Enable** switch is one Brain commit naming the Skill, its version and its source. The Assistant choice is unavailable for a Skill with scripts: the Assistant has no shell. Only these routes write `skills/`; the Brain the Foreman commits agents' changes through refuses it.
+- **Built-in skills** (Matt Pocock's pack) are listed from a fixed table, locked: the process skills (grill-with-docs, to-spec, to-tickets, tdd, code-review, retro, setup-matt-pocock-skills) are always on, and the Role-pack skills show which Roles' packs they are in.
+- **Routes**, all behind the owner's login and JSON only: `GET /api/skills`, `POST /api/skills/review` (`{link}`), `POST /api/skills` (`{link, commit}`), `PUT /api/skills/<name>/audience` (`{factory, assistant}`), `PUT /api/skills/<name>/enabled` (`{enabled}`). The end-to-end tests run with `FACTORY_FAKE_SKILL_SOURCE=1`, a made-up GitHub (`apps/web/src/server/skill-source.ts`); no test contacts GitHub.
+
 ### Slack
 
 The UI server connects to Slack over Socket Mode (no public URL) with a bot token, an app token and a factory channel. Connect it from **Settings → Connections**, live, with no restart:

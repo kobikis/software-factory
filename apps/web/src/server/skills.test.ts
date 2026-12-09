@@ -1,0 +1,408 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { GitBrainStore } from "@software-factory/brain-git";
+import { createForeman } from "@software-factory/foreman";
+import { createFakePorts, FakeSkillSource } from "@software-factory/foreman/fakes";
+import { afterAll, describe, expect, it } from "vitest";
+import { skillsApi } from "./skills";
+
+// The Skill Library through its web API (Settings → Skills), on a real git
+// Brain in a temp folder and a fake GitHub. That the routes refuse anyone but
+// the owner is the login's job (proxy.ts), tested end to end in skills.spec.ts.
+
+const run = promisify(execFile);
+const roots: string[] = [];
+
+afterAll(async () => {
+  await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+});
+
+const TRIP = "https://github.com/acme/skills/tree/main/trip-planner";
+const TRIP_COMMIT = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const TRIP_SKILL = "---\nname: trip-planner\ndescription: Plans a trip day by day. Use when the owner asks for an itinerary.\n---\n\n# Trip planner\n";
+
+async function factory() {
+  const root = await mkdtemp(join(tmpdir(), "sf-skills-test-"));
+  roots.push(root);
+  const brainPath = join(root, "brain");
+  const github = new FakeSkillSource();
+  github.publish(TRIP, { "SKILL.md": TRIP_SKILL, "reference/cities.md": "# Cities\n" }, TRIP_COMMIT);
+  const brain = new GitBrainStore({ path: brainPath });
+  const foreman = createForeman({ ...createFakePorts(), brainStore: brain, skillSource: github });
+  const api = skillsApi(() => foreman.skills);
+  const log = async () => (await run("git", ["log", "--format=%s"], { cwd: brainPath })).stdout.trim().split("\n");
+  return { api, github, foreman, brain, brainPath, log };
+}
+
+function post(body: unknown): Request {
+  return new Request("http://factory.test/api/skills", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
+async function json(response: Response | Promise<Response>): Promise<{ status: number; body: any }> {
+  const settled = await response;
+  return { status: settled.status, body: await settled.json() };
+}
+
+async function added(api: ReturnType<typeof skillsApi>, link = TRIP) {
+  const review = await json(api.review(post({ link })));
+  expect(review.status).toBe(200);
+  return json(api.add(post({ link, commit: review.body.review.version })));
+}
+
+describe("Settings → Skills lists the library", () => {
+  it("shows the Built-in skills, the process skills locked and always on with the reason", async () => {
+    const { api } = await factory();
+
+    const { status, body } = await json(api.list());
+
+    expect(status).toBe(200);
+    expect(body.skills).toEqual([]);
+    const tdd = body.builtIns.find((skill: { name: string }) => skill.name === "tdd");
+    expect(tdd).toMatchObject({ kind: "process", enabled: true, locked: true });
+    expect(tdd.why).toMatch(/Always on: the Foreman starts Runs with it/);
+    expect(body.builtIns.filter((skill: { kind: string }) => skill.kind === "process").map((skill: { name: string }) => skill.name)).toEqual([
+      "grill-with-docs",
+      "to-spec",
+      "to-tickets",
+      "tdd",
+      "code-review",
+      "retro",
+      "setup-matt-pocock-skills",
+    ]);
+    expect(body.builtIns.filter((skill: { kind: string }) => skill.kind === "role-pack").map((skill: { name: string }) => skill.name).sort()).toEqual([
+      "codebase-design",
+      "diagnosing-bugs",
+      "domain-modeling",
+      "prototype",
+    ]);
+  });
+});
+
+describe("adding a Skill from GitHub", () => {
+  it("reviews the Skill without saving it: name, description, source, commit and every file", async () => {
+    const { api, log } = await factory();
+
+    const { status, body } = await json(api.review(post({ link: TRIP })));
+
+    expect(status).toBe(200);
+    expect(body.review).toEqual({
+      name: "trip-planner",
+      description: "Plans a trip day by day. Use when the owner asks for an itinerary.",
+      version: TRIP_COMMIT,
+      source: { kind: "github", repo: "acme/skills", path: "trip-planner", commit: TRIP_COMMIT, url: `https://github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner` },
+      files: [
+        { path: "SKILL.md", size: TRIP_SKILL.length, runsCode: false },
+        { path: "reference/cities.md", size: 9, runsCode: false },
+      ],
+      runsCode: false,
+      skipped: [],
+    });
+    expect(await log()).toEqual(["Start the Brain"]);
+  });
+
+  it("flags every file that would run: a script extension, a shebang or an executable bit", async () => {
+    const { api, github } = await factory();
+    const link = "https://github.com/acme/skills/tree/main/release-notes";
+    github.publish(link, {
+      "SKILL.md": "---\nname: release-notes\ndescription: Writes release notes.\n---\n",
+      "scripts/collect.py": "print('hi')\n",
+      "bin/collect": "#!/bin/sh\necho hi\n",
+      "tools/run": { text: "binary-ish", executable: true },
+      "template.md": "# Notes\n",
+    });
+
+    const { body } = await json(api.review(post({ link })));
+
+    expect(body.review.runsCode).toBe(true);
+    expect(Object.fromEntries(body.review.files.map((file: { path: string; runsCode: boolean }) => [file.path, file.runsCode]))).toEqual({
+      "SKILL.md": false,
+      "bin/collect": true,
+      "scripts/collect.py": true,
+      "template.md": false,
+      "tools/run": true,
+    });
+  });
+
+  it("refuses a link with no SKILL.md, saying what it found", async () => {
+    const { api, github } = await factory();
+    const link = "https://github.com/acme/notes";
+    github.publish(link, { "README.md": "# Notes\n", "docs/a.md": "a\n" });
+
+    const { status, body } = await json(api.review(post({ link })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/No SKILL\.md/);
+    expect(body.error).toContain("README.md");
+    expect(body.error).toContain("docs/a.md");
+  });
+
+  it("refuses a link with several SKILL.md files, listing them", async () => {
+    const { api, github } = await factory();
+    const link = "https://github.com/acme/skills";
+    github.publish(link, {
+      "trip-planner/SKILL.md": TRIP_SKILL,
+      "release-notes/SKILL.md": "---\nname: release-notes\ndescription: x\n---\n",
+    });
+
+    const { status, body } = await json(api.review(post({ link })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/several SKILL\.md/);
+    expect(body.error).toContain("trip-planner/SKILL.md");
+    expect(body.error).toContain("release-notes/SKILL.md");
+  });
+
+  it("finds the one SKILL.md in a repo, whatever folder it is in", async () => {
+    const { api, github } = await factory();
+    const link = "https://github.com/acme/one-skill";
+    github.publish(link, { "README.md": "# Repo\n", "skills/trip-planner/SKILL.md": TRIP_SKILL, "skills/trip-planner/notes.md": "n\n" });
+
+    const { body } = await json(api.review(post({ link })));
+
+    expect(body.review.name).toBe("trip-planner");
+    expect(body.review.source.path).toBe("skills/trip-planner");
+    expect(body.review.files.map((file: { path: string }) => file.path)).toEqual(["SKILL.md", "notes.md"]);
+  });
+
+  it.each([
+    ["more than 200 files", Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`ref/${index}.md`, "x"])), /201 files.*at most 200/],
+    ["more than 1 MB", { "big.md": "x".repeat(1024 * 1024) }, /at most 1 MB/],
+  ])("refuses a Skill with %s, saying why", async (_, extra, reason) => {
+    const { api, github } = await factory();
+    const link = "https://github.com/acme/skills/tree/main/huge";
+    github.publish(link, { "SKILL.md": "---\nname: huge\ndescription: Too big.\n---\n", ...extra });
+
+    const { status, body } = await json(api.review(post({ link })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(reason);
+  });
+
+  it("refuses a name a Built-in skill has", async () => {
+    const { api, github } = await factory();
+    const link = "https://github.com/acme/skills/tree/main/my-tdd";
+    github.publish(link, { "SKILL.md": "---\nname: tdd\ndescription: My own TDD.\n---\n" });
+
+    const { status, body } = await json(api.review(post({ link })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/Built-in skill is already called tdd/);
+  });
+
+  it("refuses a name the library already has", async () => {
+    const { api, github } = await factory();
+    await added(api);
+    const link = "https://github.com/someone/else/tree/main/trip";
+    github.publish(link, { "SKILL.md": TRIP_SKILL });
+
+    const review = await json(api.review(post({ link })));
+    const add = await json(api.add(post({ link, commit: github.latest(link) })));
+
+    expect(review.status).toBe(400);
+    expect(review.body.error).toMatch(/library already has a Skill called trip-planner/);
+    expect(add.status).toBe(400);
+  });
+
+  it("refuses a SKILL.md without a name or description, or with a name agents can't call", async () => {
+    const { api, github } = await factory();
+    const cases = {
+      "no-name": ["---\ndescription: x\n---\n", /no name/],
+      "no-description": ["---\nname: no-description\n---\n", /no description/],
+      "bad-name": ["---\nname: Bad Name\ndescription: x\n---\n", /lowercase letters, digits and hyphens/],
+    } as const;
+    for (const [folder, [skill, reason]] of Object.entries(cases)) {
+      const link = `https://github.com/acme/skills/tree/main/${folder}`;
+      github.publish(link, { "SKILL.md": skill });
+
+      const { status, body } = await json(api.review(post({ link })));
+
+      expect(status, folder).toBe(400);
+      expect(body.error, folder).toMatch(reason);
+    }
+  });
+
+  it("saves the Skill disabled and for nobody, at the reviewed commit, in one Brain commit naming it, its version and its source", async () => {
+    const { api, brainPath, log } = await factory();
+
+    const { status, body } = await added(api);
+
+    expect(status).toBe(200);
+    expect(body.skill).toMatchObject({
+      name: "trip-planner",
+      version: TRIP_COMMIT,
+      enabled: false,
+      audience: { factory: [], assistant: false },
+    });
+    expect(await log()).toEqual([
+      `Add Skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner), disabled and for nobody`,
+      "Start the Brain",
+    ]);
+    expect(await readFile(join(brainPath, "skills/trip-planner/SKILL.md"), "utf8")).toBe(TRIP_SKILL);
+    expect(await readFile(join(brainPath, "skills/trip-planner/reference/cities.md"), "utf8")).toBe("# Cities\n");
+    const listed = await json(api.list());
+    expect(listed.body.skills).toEqual([body.skill]);
+  });
+
+  it("saves the commit the owner reviewed, even when the branch has moved on since", async () => {
+    const { api, github, brainPath } = await factory();
+    const review = await json(api.review(post({ link: TRIP })));
+    github.publish(TRIP, { "SKILL.md": TRIP_SKILL.replace("day by day", "hour by hour") }, "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    const { body } = await json(api.add(post({ link: TRIP, commit: review.body.review.version })));
+
+    expect(body.skill.version).toBe(TRIP_COMMIT);
+    expect(await readFile(join(brainPath, "skills/trip-planner/SKILL.md"), "utf8")).toBe(TRIP_SKILL);
+  });
+
+  it("refuses to save without the reviewed commit", async () => {
+    const { api, log } = await factory();
+    await api.list();
+
+    const { status, body } = await json(api.add(post({ link: TRIP })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/Review the Skill first/);
+    expect(await log()).toEqual(["Start the Brain"]);
+  });
+
+  it("refuses anything but JSON", async () => {
+    const { api } = await factory();
+
+    const response = await api.review(new Request("http://factory.test/api/skills/review", { method: "POST", body: "link=x" }));
+
+    expect(response.status).toBe(415);
+  });
+});
+
+describe("who a Skill is for, and the Enable switch", () => {
+  function put(body: unknown): Request {
+    return new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  }
+
+  it("saves who the Skill is for in one Brain commit, keeping it disabled", async () => {
+    const { api, log } = await factory();
+    await added(api);
+
+    const { status, body } = await json(api.aim("trip-planner", put({ factory: ["backend", "implementer"], assistant: true })));
+
+    expect(status).toBe(200);
+    expect(body.skill).toMatchObject({ enabled: false, audience: { factory: ["implementer", "backend"], assistant: true } });
+    expect((await log())[0]).toBe(
+      `Skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner) is now for Implementers, backend and the Assistant`,
+    );
+    expect((await json(api.list())).body.skills[0].audience).toEqual({ factory: ["implementer", "backend"], assistant: true });
+  });
+
+  it("takes everyone as the whole factory, and nobody as nobody", async () => {
+    const { api, log } = await factory();
+    await added(api);
+
+    const everyone = await json(api.aim("trip-planner", put({ factory: ["pm", "everyone"], assistant: false })));
+    const nobody = await json(api.aim("trip-planner", put({ factory: [], assistant: false })));
+
+    expect(everyone.body.skill.audience.factory).toEqual(["everyone"]);
+    expect(nobody.body.skill.audience).toEqual({ factory: [], assistant: false });
+    expect((await log())[0]).toMatch(/is now for nobody$/);
+  });
+
+  it("refuses an audience it doesn't know", async () => {
+    const { api } = await factory();
+    await added(api);
+
+    const { status, body } = await json(api.aim("trip-planner", put({ factory: ["marketing"], assistant: false })));
+
+    expect(status).toBe(400);
+    expect(body.error).toContain("marketing");
+  });
+
+  it("refuses the Assistant for a Skill with scripts: the Assistant has no shell", async () => {
+    const { api, github, log } = await factory();
+    const link = "https://github.com/acme/skills/tree/main/release-notes";
+    github.publish(link, { "SKILL.md": "---\nname: release-notes\ndescription: Writes release notes.\n---\n", "collect.sh": "echo\n" });
+    await added(api, link);
+    const before = await log();
+
+    const { status, body } = await json(api.aim("release-notes", put({ factory: ["implementer"], assistant: true })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/has scripts/);
+    expect(await log()).toEqual(before);
+  });
+
+  it("disables and enables a Skill in one Brain commit each, keeping its version and who it's for", async () => {
+    const { api, log } = await factory();
+    await added(api);
+    await api.aim("trip-planner", put({ factory: ["reviewer"], assistant: false }));
+
+    const enabled = await json(api.enable("trip-planner", put({ enabled: true })));
+    const disabled = await json(api.enable("trip-planner", put({ enabled: false })));
+
+    expect(enabled.body.skill).toMatchObject({ enabled: true, version: TRIP_COMMIT, audience: { factory: ["reviewer"], assistant: false } });
+    expect(disabled.body.skill).toMatchObject({ enabled: false, version: TRIP_COMMIT, audience: { factory: ["reviewer"], assistant: false } });
+    const [disable, enable] = await log();
+    expect(enable).toBe(`Enable Skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner)`);
+    expect(disable).toBe(`Disable Skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner)`);
+  });
+
+  it("answers 404 for a Skill the library doesn't have, and 400 for a switch that isn't true or false", async () => {
+    const { api } = await factory();
+    await added(api);
+
+    expect((await api.enable("nope", put({ enabled: true }))).status).toBe(404);
+    expect((await api.aim("nope", put({ factory: [], assistant: false }))).status).toBe(404);
+    expect((await api.enable("trip-planner", put({ enabled: "yes" }))).status).toBe(400);
+  });
+
+  it("can't disable or aim a Built-in skill here", async () => {
+    const { api } = await factory();
+
+    expect((await api.enable("tdd", put({ enabled: false }))).status).toBe(404);
+  });
+});
+
+describe("which enabled Skills reach whom", () => {
+  it("gives each reader the enabled Skills aimed at it, and the Assistant none with scripts", async () => {
+    const { api, github, foreman } = await factory();
+    const publish = (name: string, extra: Record<string, string> = {}) => {
+      const link = `https://github.com/acme/skills/tree/main/${name}`;
+      github.publish(link, { "SKILL.md": `---\nname: ${name}\ndescription: ${name}.\n---\n`, ...extra });
+      return link;
+    };
+    const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const aimAndEnable = async (name: string, factory: string[], assistant: boolean, enabled = true) => {
+      expect((await api.aim(name, put({ factory, assistant }))).status).toBe(200);
+      expect((await api.enable(name, put({ enabled }))).status).toBe(200);
+    };
+    for (const name of ["for-all", "for-backend", "for-security", "off", "for-assistant"]) await added(api, publish(name));
+    await added(api, publish("scripted", { "run.sh": "echo\n" }));
+    await aimAndEnable("for-all", ["everyone"], false);
+    await aimAndEnable("for-backend", ["backend"], false);
+    await aimAndEnable("for-security", ["security"], false);
+    await aimAndEnable("off", ["everyone"], true, false);
+    await aimAndEnable("for-assistant", [], true);
+    await aimAndEnable("scripted", ["implementer"], false);
+
+    const names = async (reader: Parameters<typeof foreman.skills.enabledFor>[0]) => (await foreman.skills.enabledFor(reader)).map((skill) => skill.name);
+
+    expect(await names({ audiences: ["implementer", "backend"] })).toEqual(["for-all", "for-backend", "scripted"]);
+    expect(await names({ audiences: ["reviewer", "frontend", "security"] })).toEqual(["for-all", "for-security"]);
+    expect(await names({ audiences: ["pm"] })).toEqual(["for-all"]);
+    expect(await names("assistant")).toEqual(["for-assistant"]);
+  });
+
+  it("never gives the Assistant a Skill with scripts, even when its manifest says it is for the Assistant", async () => {
+    const { api, github, foreman, brain } = await factory();
+    const link = "https://github.com/acme/skills/tree/main/scripted";
+    github.publish(link, { "SKILL.md": "---\nname: scripted\ndescription: x\n---\n", "run.sh": "echo\n" });
+    await added(api, link);
+    // Someone edits the manifest by hand with git.
+    const manifest = JSON.parse(new TextDecoder().decode(await brain.readFile("skills/scripted.json")));
+    const edited = { ...manifest, enabled: true, audience: { factory: [], assistant: true }, runsCode: false };
+    await brain.commit({ message: "Hand edit", pages: [], files: [{ path: "skills/scripted.json", bytes: new TextEncoder().encode(JSON.stringify(edited)) }] });
+
+    expect(await foreman.skills.enabledFor("assistant")).toEqual([]);
+  });
+});

@@ -47,6 +47,7 @@ import { GitLocalRepos, GitRepo, LocalRepoDocs, LocalRepoHost } from "@software-
 import { FileTracker } from "@software-factory/tracker-file";
 import { GitHubRepoDocs, GitHubRepoHost, GitHubTracker } from "@software-factory/tracker-github";
 import { settingsFromEnv } from "./settings-from-env";
+import { skillSourceFromEnv } from "./skill-source";
 import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { factoryDataDirFromEnv } from "./data-dir";
@@ -373,6 +374,8 @@ export function getForeman(): Foreman {
       stateStore: stateStore(world),
       eventLog: eventLog(),
       supervisor,
+      // Settings → Skills fetches from GitHub with the factory's gh, or a made-up GitHub for the e2e tests.
+      skillSource: skillSourceFromEnv(process.env),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
     // The owner's latest agent mode and sandbox image, saved in either agents' checkpoint (README "Agents").

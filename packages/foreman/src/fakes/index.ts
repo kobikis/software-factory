@@ -71,7 +71,11 @@ import type {
   AssessmentRequest,
   SupervisorModel,
   WorkInProgress,
+  SkillFetch,
+  SkillFile,
+  SkillSource,
 } from "../ports/index.ts";
+import { findSkillFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { DiffCheckResult } from "../diff-check.ts";
 import { checkDiff } from "../diff-check-patterns.ts";
@@ -83,7 +87,16 @@ import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
 import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
-import { assertBrainChange, assertBrainPagePath, BRAIN_SKELETON, brainFolder, isInBrainFolder } from "../brain.ts";
+import {
+  assertBrainChange,
+  assertBrainFilePath,
+  assertBrainPagePath,
+  BRAIN_SKELETON,
+  brainFileFolder,
+  brainFolder,
+  isBrainPagePath,
+  isInBrainFolder,
+} from "../brain.ts";
 
 /**
  * A clock that only moves when told to. Its timers run as `advance` moves
@@ -479,27 +492,45 @@ export class InMemoryRepo implements Repo {
 /** A Brain in memory. It starts with the skeleton and keeps every commit it was given. */
 export class InMemoryBrainStore implements BrainStore {
   readonly #pages = new Map<string, string>(BRAIN_SKELETON.map((page) => [page.path, page.content]));
+  /** The Skill Library's files; its markdown files are pages too, as in a git Brain. */
+  readonly #files = new Map<string, Uint8Array>();
   readonly commits: BrainChange[] = [];
   async read(path: string): Promise<string | undefined> {
     assertBrainPagePath(path);
-    return this.#pages.get(path);
+    const file = this.#files.get(path);
+    return file === undefined ? this.#pages.get(path) : new TextDecoder().decode(file);
   }
   async list(dir: string): Promise<readonly string[]> {
     const folder = brainFolder(dir);
-    return [...this.#pages.keys()].filter((path) => isInBrainFolder(path, folder)).sort();
+    const files = [...this.#files.keys()].filter((path) => isBrainPagePath(path));
+    return [...this.#pages.keys(), ...files].filter((path) => isInBrainFolder(path, folder)).sort();
+  }
+  async readFile(path: string): Promise<Uint8Array | undefined> {
+    assertBrainFilePath(path);
+    const file = this.#files.get(path);
+    return file === undefined ? undefined : new Uint8Array(file);
+  }
+  async listFiles(dir: string): Promise<readonly string[]> {
+    const folder = brainFileFolder(dir);
+    return [...this.#files.keys()].filter((path) => isInBrainFolder(path, folder)).sort();
   }
   async commit(change: BrainChange): Promise<void> {
     assertBrainChange(change);
     for (const page of change.pages) this.#pages.set(page.path, page.content);
+    for (const file of change.files ?? []) this.#files.set(file.path, new Uint8Array(file.bytes));
     this.commits.push(change);
   }
-  /** Its pages as plain JSON, so a fake world can outlive a restart of the UI server. */
+  /** Its pages and files as plain JSON, so a fake world can outlive a restart of the UI server. */
   snapshot(): unknown {
-    return [...this.#pages];
+    return { pages: [...this.#pages], files: [...this.#files].map(([path, bytes]) => [path, Buffer.from(bytes).toString("base64")]) };
   }
   restore(saved: unknown): void {
     this.#pages.clear();
-    for (const [path, content] of saved as [string, string][]) this.#pages.set(path, content);
+    this.#files.clear();
+    // Before the Skill Library, a snapshot was the pages alone.
+    const { pages, files = [] } = (Array.isArray(saved) ? { pages: saved } : saved) as { pages: [string, string][]; files?: [string, string][] };
+    for (const [path, content] of pages) this.#pages.set(path, content);
+    for (const [path, base64] of files) this.#files.set(path, new Uint8Array(Buffer.from(base64, "base64")));
   }
 }
 
@@ -1731,6 +1762,85 @@ export class CannedSupervisor implements SupervisorModel {
   }
 }
 
+/** A file as a test publishes it on the fake GitHub: its text, or its text and executable bit. */
+export type FakeSkillFile = string | { readonly text: string; readonly executable?: boolean };
+
+/**
+ * A fake GitHub for the Skill Library: each link (a repo, or a folder in one)
+ * holds files at one or more commits, newest last. It resolves a link to its
+ * one SKILL.md the way the real source does, and fetches the commit it is
+ * asked for, by the link or by the pinned folder URL a fetch returned.
+ */
+export class FakeSkillSource implements SkillSource {
+  readonly #links = new Map<string, { readonly commit: string; readonly files: readonly SkillFile[] }[]>();
+  #commits = 0;
+  /** Every fetch, in order: the link and the commit asked for. */
+  readonly fetches: { readonly link: string; readonly commit?: string }[] = [];
+
+  /** Puts files at the link as a new commit (made up if not given). Returns the commit. */
+  publish(link: string, files: Readonly<Record<string, FakeSkillFile>>, commit?: string): string {
+    const sha = commit ?? (++this.#commits).toString(16).padStart(40, "c");
+    const versions = this.#links.get(trimLink(link)) ?? [];
+    const made = Object.entries(files).map(([path, file]): SkillFile => {
+      const text = typeof file === "string" ? file : file.text;
+      return { path, bytes: new TextEncoder().encode(text), ...(typeof file !== "string" && file.executable && { executable: true }) };
+    });
+    this.#links.set(trimLink(link), [...versions, { commit: sha, files: made }]);
+    return sha;
+  }
+
+  /** The newest commit at the link. */
+  latest(link: string): string | undefined {
+    return this.#links.get(trimLink(link))?.at(-1)?.commit;
+  }
+
+  async fetch(link: string, commit?: string): Promise<SkillFetch> {
+    this.fetches.push({ link, ...(commit !== undefined && { commit }) });
+    const found = this.#find(trimLink(link), commit);
+    if (found === undefined) return { ok: false, error: `GitHub has nothing at ${link}${commit === undefined ? "" : ` at commit ${commit}`}.` };
+    const { at, version } = found;
+    const folder = findSkillFolder(version.files.map((file) => file.path), link);
+    if (!folder.ok) return folder;
+    const prefix = folder.folder === "" ? "" : `${folder.folder}/`;
+    const files = version.files.filter((file) => file.path.startsWith(prefix)).map((file) => ({ ...file, path: file.path.slice(prefix.length) }));
+    const { repo, path } = fakeGitHubLink(at);
+    const skillPath = [path, folder.folder].filter(Boolean).join("/");
+    const url = `https://github.com/${repo}/tree/${version.commit}${skillPath ? `/${skillPath}` : ""}`;
+    return { ok: true, skill: { origin: { kind: "github", repo, path: skillPath, commit: version.commit, url }, files } };
+  }
+
+  #find(link: string, commit: string | undefined) {
+    const pick = (at: string) => {
+      const versions = this.#links.get(at) ?? [];
+      const version = commit === undefined ? versions.at(-1) : versions.find((candidate) => candidate.commit === commit);
+      return version === undefined ? undefined : { at, version };
+    };
+    if (this.#links.has(link)) return pick(link);
+    // A pinned folder URL, as a fetch returned it: github.com/owner/name/tree/<commit>/<path>.
+    for (const at of this.#links.keys()) {
+      const { repo, path } = fakeGitHubLink(at);
+      const pinned = new RegExp(`^https://github\\.com/${repo.replace(/[.]/g, "\\.")}/tree/([0-9a-f]{40})(/.*)?$`).exec(link);
+      if (pinned && (commit === undefined || commit === pinned[1])) {
+        const found = (this.#links.get(at) ?? []).find((candidate) => candidate.commit === pinned[1]);
+        const folder = found && findSkillFolder(found.files.map((file) => file.path), at);
+        const skillPath = folder?.ok ? [path, folder.folder].filter(Boolean).join("/") : undefined;
+        if (found && `/${skillPath}` === (pinned[2] ?? "/")) return { at, version: found };
+      }
+    }
+    return undefined;
+  }
+}
+
+function trimLink(link: string): string {
+  return link.trim().replace(/\/+$/, "");
+}
+
+/** The repo and folder of a fake GitHub link: https://github.com/owner/name[/tree/<ref>/<path>]. */
+function fakeGitHubLink(link: string): { repo: string; path: string } {
+  const [owner = "", name = "", , , ...path] = link.replace(/^https:\/\/github\.com\//, "").split("/");
+  return { repo: `${owner}/${name}`, path: path.join("/") };
+}
+
 export interface FakePorts extends ForemanPorts {
   readonly agentRunner: ScriptedAgentRunner;
   readonly tracker: InMemoryTracker;
@@ -1746,6 +1856,7 @@ export interface FakePorts extends ForemanPorts {
   readonly stateStore: InMemoryStateStore;
   readonly evidenceStore: InMemoryEvidenceStore;
   readonly supervisor: ScriptedSupervisor;
+  readonly skillSource: FakeSkillSource;
 }
 
 /**
@@ -2023,5 +2134,6 @@ export function createFakePorts(
     evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),
     stateStore: new InMemoryStateStore(),
     supervisor: options.supervisor ?? new ScriptedSupervisor(),
+    skillSource: new FakeSkillSource(),
   };
 }
