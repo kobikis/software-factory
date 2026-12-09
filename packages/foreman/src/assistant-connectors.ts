@@ -82,7 +82,7 @@ export function watchAssistantGitHub(host: { assistant: AssistantPort; now(): st
 }
 
 /** Where the owner connects Google for the Assistant, in words. */
-const CONNECTIONS_PAGE = "the Connections page (Settings → Connections)";
+const CONNECTIONS_PAGE = "the Assistant settings page";
 
 /** The Assistant page's line about Gmail, Calendar and Drive, and a hint when there's more to say. */
 export function assistantConnectorsSummary(state: AssistantConnectorState | undefined): { status: string; hint?: string } {

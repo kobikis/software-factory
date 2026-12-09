@@ -74,7 +74,7 @@ const GOOGLE_NOT_CONNECTED = [
   "• Calendar: not connected.",
   "• Mail: not connected.",
   "• Drive: not connected.",
-  "Connect Google for the Assistant on the Connections page (Settings → Connections) to see them here.",
+  "Connect Google for the Assistant on the Assistant settings page to see them here.",
 ];
 
 describe("the heartbeat, with GitHub notifications", () => {
@@ -150,7 +150,7 @@ describe("the heartbeat, with GitHub notifications", () => {
     expect((report as { digest: string }).digest.split("\n")).toEqual([
       "Good morning. Your digest for Saturday 5 December:",
       ...GOOGLE_NOT_CONNECTED,
-      "• GitHub notifications: not connected. Add a notifications token on the GitHub card (Settings → Connections) to see review requests and mentions here.",
+      "• GitHub notifications: not connected. Add a notifications token on the GitHub card (Assistant settings) to see review requests and mentions here.",
     ]);
   });
 

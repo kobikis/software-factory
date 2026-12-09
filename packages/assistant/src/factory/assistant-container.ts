@@ -254,7 +254,7 @@ function relayRunArgs(gatewayPort: number, image: string, user: ContainerUser, n
 export class ContainerUnavailable extends Error {}
 
 /** What the owner can do instead of fixing Docker, said after every reason. */
-const OR_PROCESS = "Or choose “A process on this Mac” under Run the Assistant in, on the Assistant's model card (Settings → Connections).";
+const OR_PROCESS = "Or choose “A process on this Mac” under Run the Assistant in, on the Assistant's model card (Assistant settings).";
 
 /** The owner's words when Docker isn't running. */
 export const DOCKER_NOT_RUNNING = `Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop. ${OR_PROCESS}`;

@@ -1,0 +1,54 @@
+import { SETTINGS_PAGES } from "@software-factory/foreman/client";
+import { Page } from "@/components/shell/page";
+import { agentModeView } from "@/server/agent-mode-connection";
+import { getForeman } from "@/server/foreman";
+import { sandboxNetworkView } from "@/server/sandbox-network";
+import { AgentsSection } from "../agents-section";
+import { Connections } from "../connections/connections";
+import { SecretsNote } from "../connections/secrets-note";
+import { DiffCheckSettings } from "../diff-check-settings";
+import { SandboxNetwork } from "../sandbox-network";
+import { SettingsForm } from "../settings-form";
+import { SettingsSection } from "../settings-section";
+import { FactorySkills } from "../skills/skill-library";
+
+// How agents run is what the server settled at its start (README "Agents"), and the sandbox network is the running server's env file's choice (FACTORY_SANDBOX_EGRESS), not the build's;
+// each Target Repo's Diff check settings are read from its Run Recipe, and the Factory skills from the Brain, when the page loads.
+export const dynamic = "force-dynamic";
+
+/**
+ * Factory settings: the factory's own. Agents, the Limits, Models, Coding
+ * Hours, Supervisor and Lessons, Claude for the factory, Sandboxes, Diff
+ * check, and the Factory skills with the Built-in skills.
+ */
+export default async function FactorySettingsPage() {
+  const foreman = getForeman();
+  await foreman.ready();
+  const diffChecks = await foreman.diffCheckSettings();
+  const skills = await foreman.skills.list();
+  return (
+    <Page title={SETTINGS_PAGES.factory.title} summary="Saved for the whole factory" className="redesigned">
+      <div className="flex max-w-[880px] flex-col gap-5">
+        <AgentsSection {...agentModeView()} />
+        <SettingsForm />
+        <SecretsNote />
+        <Connections on="factory" />
+        <SettingsSection
+          id="sandboxes"
+          title="Sandboxes"
+          description="Where agents in their sandboxes may connect. Set in the env file (README, “Sandbox network”)."
+        >
+          <SandboxNetwork view={sandboxNetworkView()} />
+        </SettingsSection>
+        <SettingsSection
+          id="diff-check"
+          title="Diff check"
+          description="What code checks in each Implementer pass before any Reviewer, per Target Repo. Set in the Run Recipe's Diff check section on the default branch (README, “Diff check settings”)."
+        >
+          <DiffCheckSettings repos={diffChecks} />
+        </SettingsSection>
+        <FactorySkills view={skills} />
+      </div>
+    </Page>
+  );
+}

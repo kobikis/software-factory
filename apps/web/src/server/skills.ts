@@ -17,7 +17,7 @@ function jsonBody(request: Request): Promise<Record<string, unknown> | Response>
 }
 
 /**
- * Settings → Skills' routes (`/api/skills/*`): the Skill Library through the
+ * The Skill Library's routes (`/api/skills/*`): the Skill Library through the
  * Foreman, its two libraries (`factory` and `assistant`) named in each
  * request. JSON only, so another site's plain form can't post to them; the
  * owner's login in front of every `/api/*` route (proxy.ts) refuses anyone

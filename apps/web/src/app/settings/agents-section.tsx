@@ -54,7 +54,7 @@ const NEEDS: readonly { readonly id: Prerequisite["id"] | "gh"; readonly need: s
 ];
 
 /**
- * Settings → Agents (README "Agents"): pretend or real agents, and the
+ * Factory settings → Agents (README "Agents"): pretend or real agents, and the
  * sandbox image real agents run in, saved like the other Settings and used
  * from the next start. The env file wins: a value it sets is read-only here.
  * Switching to real agents asks first, checking Docker, the image and a

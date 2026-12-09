@@ -95,7 +95,7 @@ describe("the Assistant's GitHub connector, through its gateway", () => {
     expect(failure).toBeInstanceOf(GitHubRefusedError);
     expect(failure).toBeInstanceOf(NotConnectedError);
     expect((failure as Error).message).toBe(
-      "GitHub refused the Assistant's token: it was revoked, has expired or was deleted. The owner can connect GitHub for the Assistant again on the factory's Connections page (Settings → Connections).",
+      "GitHub refused the Assistant's token: it was revoked, has expired or was deleted. The owner can connect GitHub for the Assistant again on the factory's Assistant settings page.",
     );
     expect(events).toEqual(["refused"]);
   });
@@ -127,7 +127,7 @@ describe("the Assistant's GitHub connector, through its gateway", () => {
 
   it("without a GitHub token, says GitHub isn't connected rather than finding nothing", async () => {
     await expect(NO_GITHUB.search({ text: "crash" })).rejects.toThrow(
-      "GitHub isn't connected, so I can't search issues and pull requests. The owner can connect GitHub for the Assistant on the factory's Connections page (Settings → Connections).",
+      "GitHub isn't connected, so I can't search issues and pull requests. The owner can connect GitHub for the Assistant on the factory's Assistant settings page.",
     );
     await expect(NO_GITHUB.read({ repo: "octo-org/widgets", number: 12 })).rejects.toThrow("GitHub isn't connected, so I can't read issues and pull requests.");
     await expect(NO_GITHUB.file({ repo: "octo-org/widgets" })).rejects.toThrow("GitHub isn't connected, so I can't read files.");

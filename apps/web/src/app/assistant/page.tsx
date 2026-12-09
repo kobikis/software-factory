@@ -1,10 +1,11 @@
+import { SETTINGS_PAGES } from "@software-factory/foreman/client";
+import { redirect } from "next/navigation";
 import { SidePanel } from "@/components/resizable-panel";
 import { Page } from "@/components/shell/page";
 import { PANELS } from "@/lib/panels";
 import { SHORTCUTS } from "@/lib/shortcuts";
 import { AssistantActivity } from "./assistant-activity";
 import { AssistantChat } from "./assistant-chat";
-import { AssistantMemory } from "./assistant-memory";
 import { AssistantNotices } from "./assistant-notices";
 import { AssistantReach } from "./assistant-reach";
 import { AssistantSchedules } from "./assistant-schedules";
@@ -13,6 +14,8 @@ import { AssistantTabs } from "./assistant-tabs";
 
 export default async function AssistantPage({ searchParams }: PageProps<"/assistant">) {
   const { tab, task } = await searchParams;
+  // Memory moved to Assistant settings.
+  if (tab === "memory") redirect(`${SETTINGS_PAGES.assistant.path}#memory`);
   return (
     <Page title="Assistant" summary="Read-only research, in its own trust zone" className="redesigned pb-0">
       <AssistantTabs
@@ -34,7 +37,6 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
               </SidePanel>
             </div>
           ),
-          memory: <AssistantMemory />,
           activity: <AssistantActivity taskId={typeof task === "string" ? task : undefined} />,
         }}
       />

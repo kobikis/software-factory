@@ -82,7 +82,8 @@ describe("`skills` in Slack", () => {
     expect(reply).toContain("*Built-in skills*");
     expect(reply).toContain("`tdd` · Built-in · for every Order: the Foreman starts Runs with it · always on");
     expect(reply).toContain("`codebase-design` · Built-in · for backend, frontend and data Implementers · enabled");
-    expect(reply).toContain("<http://factory.test/settings/skills|");
+    // Each library changes on its own side's settings page.
+    expect(reply).toContain("Add, change or remove Factory skills on <http://factory.test/settings/factory|Factory settings> and Assistant skills on <http://factory.test/settings/assistant|Assistant settings> in the factory UI.");
   });
 
   it("shows a Role-pack Built-in skill the owner disabled as disabled", async () => {
@@ -128,7 +129,9 @@ describe("`skills` in Slack", () => {
     expect(commands).toEqual([]);
     expect(await foreman.skills.list()).toEqual(before);
     expect(ports.brainStore.commits).toHaveLength(commits);
-    for (const message of slack.messages()) expect(message.text).toContain("The Skill Library changes only on the Skills page in the factory UI");
+    for (const message of slack.messages()) expect(message.text).toContain(
+      "The Skill Library changes only in the factory UI, where you can review a Skill's files first: Factory skills on Factory settings, Assistant skills on Assistant settings.",
+    );
   });
 });
 

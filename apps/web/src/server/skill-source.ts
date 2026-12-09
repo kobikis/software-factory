@@ -4,7 +4,7 @@ import { GitHubSkillSource } from "@software-factory/tracker-github";
 import { fakeSkillSourceOn } from "./fake-skill-source-flag";
 
 /**
- * Where Settings → Skills fetches a Skill from by its GitHub link: GitHub
+ * Where Add skill (Factory settings, Assistant settings) fetches a Skill from by its GitHub link: GitHub
  * through the factory's own gh (its existing access, so private repos work),
  * or with FACTORY_FAKE_SKILL_SOURCE=1 a made-up GitHub for the end-to-end
  * tests, which nothing contacts GitHub through.

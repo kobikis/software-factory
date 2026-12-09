@@ -40,18 +40,18 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	umask 077; \
 	printf '%s\n' \
 	  '# Software Factory settings (KEY=value). Keep this file private (mode 600).' \
-	  '# Pretend or real agents, and the sandbox image: choose them on Settings → Agents.' \
+	  '# Pretend or real agents, and the sandbox image: choose them on Factory settings → Agents.' \
 	  '# Set here, they win and Settings shows them read-only. make real always runs real agents.' \
 	  '# FACTORY_AGENT_RUNNER=sandcastle' \
 	  '# FACTORY_SANDBOX_IMAGE=$(SANDBOX_IMAGE)' \
 	  '# Claude for the coding agents and the Supervisor: an Anthropic API key.' \
 	  '# Make one in the Claude Console: https://platform.claude.com/settings/keys' \
-	  '# Leave it empty to paste it on Settings → Connections → Claude for the factory instead; set here, it wins.' \
+	  '# Leave it empty to paste it on Factory settings → Claude for the factory instead; set here, it wins.' \
 	  'ANTHROPIC_API_KEY=' \
 	  'FACTORY_BRAIN_PATH=$(HOME)/factory-brain' \
 	  '# Local repos (optional): the one folder a Target Repo typed as a path may be in, e.g. ~/PycharmProjects' \
 	  '# FACTORY_LOCAL_REPOS_ROOT=$(HOME)/PycharmProjects' \
-	  '# Slack (optional). Values set here win over Settings → Connections, which then cannot change them.' \
+	  '# Slack (optional). Values set here win over the Slack card in General settings, which then cannot change them.' \
 	  'SLACK_BOT_TOKEN=' \
 	  'SLACK_APP_TOKEN=' \
 	  'SLACK_FACTORY_CHANNEL=' \
@@ -78,7 +78,7 @@ image: ## Build the sandbox Docker image for real agent Runs
 	  --build-arg AGENT_UID=$$(id -u) --build-arg AGENT_GID=$$(id -g) \
 	  -f $(SANDBOX_DOCKERFILE) $(dir $(SANDBOX_DOCKERFILE))
 
-# The Assistant's locked-down container (Settings → Connections → the Assistant's model → Run the Assistant in).
+# The Assistant's locked-down container (Assistant settings → the Assistant's model → Run the Assistant in).
 # Built from the repo root, which it needs for the lockfile; packages/assistant/Dockerfile.dockerignore keeps the
 # rest of the repo out. The factory runs it under this name only.
 ASSISTANT_IMAGE := software-factory-assistant
@@ -90,7 +90,7 @@ assistant-image: ## Build the Assistant's container image, for Run the Assistant
 ##@ Run
 
 .PHONY: dev
-dev: deps ## Run the UI with canned agents at http://127.0.0.1:3000 (no tokens, no GitHub), whatever Settings → Agents says
+dev: deps ## Run the UI with canned agents at http://127.0.0.1:3000 (no tokens, no GitHub), whatever Factory settings → Agents says
 	npm run dev
 
 .PHONY: demo
@@ -105,7 +105,7 @@ real: deps ## Run the UI with real agents, using ~/.config/software-factory/env 
 	@test -f "$(ENV_FILE)" || { echo "Missing $(ENV_FILE): run 'make env-file' and fill it in"; exit 1; }
 	@set -a; . "$(ENV_FILE)"; set +a; \
 	[ -n "$$ANTHROPIC_API_KEY$$CLAUDE_CODE_OAUTH_TOKEN" ] || \
-	  echo "No ANTHROPIC_API_KEY in $(ENV_FILE): paste an API key on Settings → Connections → Claude for the factory before starting real Runs (README \"Quick start\")"; \
+	  echo "No ANTHROPIC_API_KEY in $(ENV_FILE): paste an API key on Factory settings → Claude for the factory before starting real Runs (README \"Quick start\")"; \
 	export FACTORY_AGENT_RUNNER=sandcastle; \
 	export FACTORY_SANDBOX_IMAGE="$${FACTORY_SANDBOX_IMAGE:-$(SANDBOX_IMAGE)}"; \
 	docker image inspect "$$FACTORY_SANDBOX_IMAGE" >/dev/null 2>&1 || \

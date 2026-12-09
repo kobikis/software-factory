@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AgentsForm } from "./agents-section";
 
-// Settings → Agents' For testing fold (README "Agents"). The e2e servers always run pretend agents
+// Factory settings → Agents' For testing fold (README "Agents"). The e2e servers always run pretend agents
 // (real ones would need Docker and GitHub), so the closed fold, with real agents saved and running,
 // is checked here; agents.spec.ts checks the open one in the browser.
 
@@ -23,7 +23,7 @@ function fold(html: string): { tag: string; inside: string } {
   return { tag: match![1]!, inside: match![2]! };
 }
 
-describe("Settings → Agents' For testing fold", () => {
+describe("Factory settings → Agents' For testing fold", () => {
   it("with real agents saved and running, shows real agents in a plain line and keeps the Pretend choice in a closed fold", () => {
     const html = render(REAL, "real");
     const { tag, inside } = fold(html);

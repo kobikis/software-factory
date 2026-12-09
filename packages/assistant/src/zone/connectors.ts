@@ -147,7 +147,7 @@ export class InMemoryConnectors implements Connectors {
 }
 
 /** Where the owner can connect Google for the Assistant. */
-export const CONNECT_GOOGLE_HINT = "The owner can connect Google for the Assistant on the factory's Connections page (Settings → Connections).";
+export const CONNECT_GOOGLE_HINT = "The owner can connect Google for the Assistant on the factory's Assistant settings page.";
 
 /**
  * A lookup the Assistant can't make because it has no Google access. Its

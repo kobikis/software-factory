@@ -63,7 +63,7 @@ export function notificationLine(notification: GitHubNotification): string {
 
 /** Where the owner can connect notifications. */
 export const CONNECT_GITHUB_NOTIFICATIONS_HINT =
-  "The owner can add a notifications token on the GitHub for the Assistant card, on the factory's Connections page (Settings → Connections).";
+  "The owner can add a notifications token on the GitHub for the Assistant card, on the factory's Assistant settings page.";
 
 const NOT_CONNECTED = "GitHub notifications aren't connected, so I can't list your review requests and mentions.";
 
@@ -79,7 +79,7 @@ export class GitHubNotificationsRefusedError extends NotConnectedError {
   constructor() {
     super(
       "GitHub refused the Assistant's notifications token: it was revoked, has expired or was deleted.",
-      "The owner can add a new notifications token on the GitHub for the Assistant card (Settings → Connections).",
+      "The owner can add a new notifications token on the GitHub for the Assistant card (Assistant settings).",
     );
     this.name = "GitHubNotificationsRefusedError";
   }

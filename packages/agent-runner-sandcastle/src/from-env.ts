@@ -99,7 +99,7 @@ export function claudeCredentialNotice(env: Readonly<Record<string, string | und
   const credential = claudeCredentialFromEnv(env);
   if (credential === undefined) {
     return (
-      "Claude: the coding agents and the Supervisor have no Claude credential yet, so real Runs are refused. Paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
+      "Claude: the coding agents and the Supervisor have no Claude credential yet, so real Runs are refused. Paste an Anthropic API key on Factory settings → Claude for the factory, " +
       "or set ANTHROPIC_API_KEY in the env file; Runs started after that use it, without a restart."
     );
   }

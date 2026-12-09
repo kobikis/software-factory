@@ -14,7 +14,7 @@ const CLAIMER = "UNEWOWNER";
 const CODE = "482913";
 const CLAIMED = "You're now this factory's owner.";
 const REFUSED =
-  "That claim didn't work. To claim this factory, start a claim on the Slack card under Settings → Connections, then DM me the one-time code it shows.";
+  "That claim didn't work. To claim this factory, start a claim on the Slack card in General settings, then DM me the one-time code it shows.";
 
 function setup(options: { owner?: string | undefined; claims?: "claimed" | "refused" | "none" } = {}) {
   let owner = "owner" in options ? options.owner : OWNER;

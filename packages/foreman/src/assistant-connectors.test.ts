@@ -84,14 +84,14 @@ describe("the Assistant's connectors, as the Assistant page says them", () => {
   it("says when Google isn't connected, and how to connect it", () => {
     expect(assistantConnectorsSummary("not-connected")).toEqual({
       status: "Gmail, Calendar, Drive: not connected",
-      hint: "Connect Google for the Assistant on the Connections page (Settings → Connections) to use them.",
+      hint: "Connect Google for the Assistant on the Assistant settings page to use them.",
     });
   });
 
   it("says when Google refused the Assistant's token, and where to reconnect", () => {
     expect(assistantConnectorsSummary("refused")).toEqual({
       status: "Gmail, Calendar, Drive: Google refused access",
-      hint: "Google refused the Assistant's token: the grant was revoked or has expired. Reconnect it on the Connections page (Settings → Connections).",
+      hint: "Google refused the Assistant's token: the grant was revoked or has expired. Reconnect it on the Assistant settings page.",
     });
   });
 

@@ -78,7 +78,7 @@ export interface SandcastleAgentRunnerOptions {
 
 /** Why a Run isn't started without a Claude credential: what to do, naming the card and the env variable. */
 export const NO_CLAUDE_CREDENTIAL =
-  "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
+  "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Factory settings → Claude for the factory, " +
   "or set ANTHROPIC_API_KEY in the env file, then retry.";
 
 /** A Run's id, as `startRun` makes it: a random UUID. */

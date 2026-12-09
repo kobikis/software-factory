@@ -176,7 +176,7 @@ describe("the Assistant's heartbeat", () => {
           "• Calendar: not connected.",
           "• Mail: not connected.",
           "• Drive: not connected.",
-          "Connect Google for the Assistant on the Connections page (Settings → Connections) to see them here.",
+          "Connect Google for the Assistant on the Assistant settings page to see them here.",
         ].join("\n"),
       });
     });

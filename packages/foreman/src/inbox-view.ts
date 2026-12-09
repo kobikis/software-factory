@@ -1,5 +1,5 @@
 import { BRAIN_PATHS } from "./brain.ts";
-import { INBOX_OUTCOME_WORDS, isDeliveredItem, type ApprovableBrainProposal, type InboxItem, type MergeGateItem } from "./inbox.ts";
+import { INBOX_OUTCOME_WORDS, isDeliveredItem, type ApprovableBrainProposal, type InboxItem, type InboxItemKind, type MergeGateItem } from "./inbox.ts";
 import { surfacePlace, type OrderView, type VerifyingRound } from "./orders.ts";
 import type { ChangeSize, Check } from "./ports/index.ts";
 
@@ -18,6 +18,53 @@ import { SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 /** The items, newest first, as the Inbox lists them. */
 export function newestFirst<Item extends InboxItem>(items: readonly Item[]): Item[] {
   return [...items].sort((a, b) => b.openedAt.localeCompare(a.openedAt));
+}
+
+/**
+ * Whose side of the factory an Inbox item kind belongs to: the factory's
+ * (Orders, Gates, the Brain, Cost), the Assistant's, or both (a stranger on
+ * a chat Surface the two share). The one table the Inbox filter reads.
+ */
+export type InboxSide = "factory" | "assistant" | "shared";
+
+export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
+  SpecGate: "factory",
+  Question: "factory",
+  SeamCheck: "factory",
+  VerifyingEscalation: "factory",
+  VerifierFailed: "factory",
+  MergeGate: "factory",
+  FailedTicket: "factory",
+  Onboarding: "factory",
+  CredentialRequest: "factory",
+  BrainChange: "factory",
+  OrderCap: "factory",
+  MonthlyCeiling: "factory",
+  PlanLimit: "factory",
+  CreateRepo: "factory",
+  DeliveryRefused: "factory",
+  SandboxGatewayDown: "factory",
+  AssistantAction: "assistant",
+  OrderSuggestion: "assistant",
+  Schedule: "assistant",
+  UnknownSender: "shared",
+};
+
+/** The Inbox filter's choices: every item, or one side's (with the shared ones). */
+export const INBOX_FILTERS = ["all", "factory", "assistant"] as const;
+export type InboxFilter = (typeof INBOX_FILTERS)[number];
+
+export const INBOX_FILTER_LABELS: Readonly<Record<InboxFilter, string>> = { all: "All", factory: "Factory", assistant: "Assistant" };
+
+export function isInboxFilter(value: unknown): value is InboxFilter {
+  return (INBOX_FILTERS as readonly unknown[]).includes(value);
+}
+
+/** Whether the Inbox shows `item` under `filter`: a shared item shows under both sides. */
+export function inboxFilterShows(filter: InboxFilter, item: Pick<InboxItem, "kind">): boolean {
+  if (filter === "all") return true;
+  const side = INBOX_SIDES[item.kind];
+  return side === "shared" || side === filter;
 }
 
 /** What an item is about, in a few words: its Order's request, or who it concerns when it has no one Order. */

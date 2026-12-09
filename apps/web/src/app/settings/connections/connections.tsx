@@ -1,6 +1,7 @@
 "use client";
 
-import type { ConnectionView } from "@software-factory/foreman";
+import type { ConnectionView, SettingsPageName } from "@software-factory/foreman";
+import { CONNECTION_SETTINGS_PAGES } from "@software-factory/foreman/client";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { AssistantModelControls } from "./assistant-model-controls";
@@ -11,13 +12,14 @@ import { GoogleCard } from "./google-card";
 import { SlackCard } from "./slack-card";
 import { TelegramCard } from "./telegram-card";
 
-/** The connections' cards, live from the Foreman's event stream. */
-export function Connections() {
+/** The cards of the connections on one Settings page (CONNECTION_SETTINGS_PAGES), live from the Foreman's event stream. */
+export function Connections({ on }: { on: SettingsPageName }) {
   const { connections } = useForemanOrders();
   if (connections.length === 0) {
+    const expected = Object.values(CONNECTION_SETTINGS_PAGES).filter((page) => page === on).length;
     return (
       <div aria-busy="true" aria-label="Loading connections" className="flex flex-col gap-4">
-        {[0, 1, 2, 3].map((index) => (
+        {Array.from({ length: expected }, (_, index) => (
           <Skeleton key={index} className="h-32 rounded-xl" />
         ))}
       </div>
@@ -25,7 +27,7 @@ export function Connections() {
   }
   return (
     <div className="flex flex-col gap-4">
-      {connections.map((connection) => (
+      {connections.filter((connection) => CONNECTION_SETTINGS_PAGES[connection.name] === on).map((connection) => (
         <ConnectionFor key={connection.name} connection={connection} />
       ))}
     </div>

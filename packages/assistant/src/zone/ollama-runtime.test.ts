@@ -179,7 +179,7 @@ describe("the Assistant on a local model", () => {
 
     await expect(runtime({ gateway: undefined, fetch: undefined }).research("hi", () => {})).rejects.toThrow("The Assistant gateway isn't running, so it can't reach the local model.");
     await expect(runtime({ model: "llama9:70b" }).research("hi", () => {})).rejects.toThrow(
-      "Ollama doesn't have the model llama9:70b. Pull it with `ollama pull llama9:70b`, or pick another on the Connections page.",
+      "Ollama doesn't have the model llama9:70b. Pull it with `ollama pull llama9:70b`, or pick another on Assistant settings.",
     );
   });
 

@@ -1,4 +1,5 @@
 import type { CostReport, CostSource } from "@software-factory/foreman";
+import { SETTINGS_PAGES } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { tokenBreakdown, tokens, usd } from "./cost-format";
 import { Eyebrow } from "@/components/eyebrow";
@@ -29,8 +30,8 @@ export function CostTotals({ report }: { report: CostReport | undefined }) {
             Inbox
           </Link>
           , or raise the ceiling in{" "}
-          <Link href="/settings" className="text-link underline underline-offset-2">
-            Settings
+          <Link href={`${SETTINGS_PAGES.factory.path}#limits`} className="text-link underline underline-offset-2">
+            {SETTINGS_PAGES.factory.title}
           </Link>
           .
         </p>

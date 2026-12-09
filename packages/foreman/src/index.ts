@@ -176,6 +176,8 @@ export {
   skillListings,
   skillsUsedText,
 } from "./skill-words.ts";
+export { CONNECTION_SETTINGS_PAGES, SETTINGS_PAGES } from "./settings-pages.ts";
+export type { SettingsPageName } from "./settings-pages.ts";
 export type { SkillLibraryName, SkillListing } from "./skill-words.ts";
 export { SKILL_LIBRARY_SPLIT } from "./skill-library-split.ts";
 export type {
@@ -335,6 +337,11 @@ export {
   changeSizeText,
   checksSummary,
   holdoutSummary,
+  INBOX_FILTER_LABELS,
+  INBOX_FILTERS,
+  INBOX_SIDES,
+  inboxFilterShows,
+  isInboxFilter,
   mergeGateChangeSize,
   inboxItemSubject,
   isAimedLesson,
@@ -344,6 +351,7 @@ export {
   resolutionSummary,
   verifyingRoundSummary,
 } from "./inbox-view.ts";
+export type { InboxFilter, InboxSide } from "./inbox-view.ts";
 export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.ts";
 export { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";

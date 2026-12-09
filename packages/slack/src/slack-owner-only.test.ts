@@ -14,7 +14,7 @@ const ASSISTANT_REFUSAL = "Only this factory's owner can ask the Assistant.";
 const CHANGE_REFUSAL = "Only this factory's owner can change the factory from Slack.";
 const HERE_REFUSAL = "Only this factory's owner can ask that here. The factory channel shows it to anyone in it.";
 const NO_OWNER =
-  "Slack can't ask the Assistant or change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card under Settings → Connections, or SLACK_OWNER_USER_ID in the env file.";
+  "Slack can't ask the Assistant or change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card in General settings, or SLACK_OWNER_USER_ID in the env file.";
 
 function setup(options: { owner?: string | undefined | (() => string | undefined); uiUrl?: string } = {}) {
   const owner = "owner" in options ? options.owner : OWNER;
@@ -363,12 +363,12 @@ describe("with no owner id set", () => {
     expect(lastText(slack)).toBe(NO_OWNER);
   });
 
-  it("links the hint to the Connections page when the UI's address is known", async () => {
+  it("links the hint to General settings, where the Slack card is, when the UI's address is known", async () => {
     const { slack } = setup({ owner: undefined, uiUrl: "http://127.0.0.1:3000" });
 
     await slack.receive(mention("ask something"));
 
-    expect(lastText(slack)).toBe(`${NO_OWNER}\n<http://127.0.0.1:3000/settings/connections|Open Connections>`);
+    expect(lastText(slack)).toBe(`${NO_OWNER}\n<http://127.0.0.1:3000/settings|Open General settings>`);
   });
 
   it("still answers status in the factory channel", async () => {

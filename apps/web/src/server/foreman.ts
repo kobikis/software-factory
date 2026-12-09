@@ -374,7 +374,7 @@ export function getForeman(): Foreman {
       stateStore: stateStore(world),
       eventLog: eventLog(),
       supervisor,
-      // Settings → Skills fetches from GitHub with the factory's gh, or a made-up GitHub for the e2e tests.
+      // Add skill (Factory settings, Assistant settings) fetches from GitHub with the factory's gh, or a made-up GitHub for the e2e tests.
       skillSource: skillSourceFromEnv(process.env),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.

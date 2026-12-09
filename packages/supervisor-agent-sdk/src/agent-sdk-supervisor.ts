@@ -32,7 +32,7 @@ export interface AgentSdkSupervisorConfig {
 
 /** Why an assessment can't run without a credential: what to do, naming the card and the env variable. */
 export const NO_SUPERVISOR_CREDENTIAL =
-  "The Supervisor has no Claude credential, so it can't assess Runs: paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
+  "The Supervisor has no Claude credential, so it can't assess Runs: paste an Anthropic API key on Factory settings → Claude for the factory, " +
   "or set ANTHROPIC_API_KEY in the env file. It uses it from the next assessment, without a restart.";
 
 /** Built-in tools kept out of the model's context. It is given none, and any call is denied as well. */

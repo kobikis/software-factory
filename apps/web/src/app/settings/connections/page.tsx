@@ -1,42 +1,21 @@
-import { CircleAlert } from "lucide-react";
-import Link from "next/link";
-import { Page } from "@/components/shell/page";
-import { TONE_CLASSES } from "@/lib/tones";
-import { cn } from "@/lib/utils";
-import { connectionSecretsKept } from "@/server/connection-secrets";
-import { Connections } from "./connections";
+import { SETTINGS_PAGES } from "@software-factory/foreman/client";
+import { redirect } from "next/navigation";
 
-// Where secrets are kept is the running server's choice (FACTORY_CONNECTION_SECRETS), not the build's.
-export const dynamic = "force-dynamic";
+/**
+ * The old Connections page. Its cards are on each side's Settings page now
+ * (CONNECTION_SETTINGS_PAGES); most are the Assistant's, so an old link (or a
+ * bookmark) lands on Assistant settings, with its query (Google's `?google=`
+ * outcome) kept.
+ */
+export default async function ConnectionsPage({ searchParams }: PageProps<"/settings/connections">) {
+  redirect(`${SETTINGS_PAGES.assistant.path}${queryOf(await searchParams)}`);
+}
 
-export default function ConnectionsPage() {
-  const inMemory = connectionSecretsKept() === "memory";
-  return (
-    <Page
-      title="Connections"
-      summary={
-        <Link href="/settings" className="text-link hover:underline">
-          Back to all settings
-        </Link>
-      }
-      className="redesigned"
-    >
-      <div className="flex max-w-[880px] flex-col gap-5">
-        <p className="m-0 max-w-[640px] text-xs leading-relaxed text-muted-foreground">
-          What the factory and the Assistant are connected to. Secrets you save here go into the macOS Keychain and are never shown
-          again; values in the env file win over them.
-        </p>
-        {inMemory && (
-          <p role="note" aria-label="Where secrets are kept" className={cn("m-0 flex max-w-[640px] items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
-            <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-            <span>
-              This factory keeps the values you save here in memory only (<code className="font-mono">FACTORY_CONNECTION_SECRETS=memory</code>, or
-              not macOS), so they won&apos;t survive a restart. Put them in the env file to keep them.
-            </span>
-          </p>
-        )}
-        <Connections />
-      </div>
-    </Page>
-  );
+function queryOf(params: Record<string, string | string[] | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(params)) {
+    for (const each of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(name, each);
+  }
+  const text = query.toString();
+  return text === "" ? "" : `?${text}`;
 }

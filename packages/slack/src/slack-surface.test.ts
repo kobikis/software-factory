@@ -436,7 +436,8 @@ describe("the Order's conversation in its Slack thread", () => {
     expect(reply.text).toContain(`Monthly ceiling: $${settings.monthlyCeilingUsd.toFixed(2)}`);
     expect(reply.text).toContain(`Run limit: ${settings.maxConcurrentRuns}`);
     expect(reply.text).toContain(settings.models.pm);
-    expect(reply.text).toContain("/settings");
+    // They are all the factory's own.
+    expect(reply.text).toContain("Change them in `/settings/factory` in the factory UI.");
   });
 
   it("shows the agent mode and sandbox image in the settings reply, read-only, with a restart still needed", async () => {
@@ -474,7 +475,10 @@ describe("the Order's conversation in its Slack thread", () => {
     expect(reply).toContain("Slack: Connected as @factory in Acme, posting in #factory");
     expect(reply).toContain("Google for the Assistant: Not connected");
     expect(reply).toContain("The Assistant's model: Set in the env file, canned answers (no model)");
-    expect(reply).toContain("/settings/connections");
+    // Each connection on its own side's settings page.
+    expect(reply).toContain(
+      "Connect or disconnect them in the factory UI: Claude for the factory on `/settings/factory`; Google for the Assistant, GitHub for the Assistant and the Assistant's model on `/settings/assistant`; Slack and Telegram on `/settings`.",
+    );
   });
 
   it("refuses to abandon outside an Order's thread", async () => {

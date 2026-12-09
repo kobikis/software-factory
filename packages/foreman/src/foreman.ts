@@ -348,7 +348,7 @@ export interface Foreman {
 
 /**
  * The Foreman as a chat Surface (Slack, Telegram) gets it: the Skill Library
- * list-only, since only the owner's Settings → Skills changes it. The types
+ * list-only, since only the owner changes it, on Factory settings and Assistant settings. The types
  * keep a Surface from adding, removing or switching a Skill.
  */
 export type SurfaceForeman = Omit<Foreman, "skills"> & { readonly skills: Pick<SkillLibrary, "list"> };
