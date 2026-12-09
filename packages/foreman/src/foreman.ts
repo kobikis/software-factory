@@ -26,7 +26,7 @@ import type {
   StartOrder,
   UpdateSettings,
 } from "./commands.ts";
-import { createBrainChanges, guardClosedDossiers, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
+import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
@@ -517,7 +517,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const now = () => ports.clock.now().toISOString();
   /** The Brain as the Foreman writes it: a closed Dossier never changes. */
-  const brain = guardClosedDossiers(ports.brainStore);
+  const brain = guardForemanWrites(ports.brainStore);
   const brainChanges = createBrainChanges({
     brain,
     now,

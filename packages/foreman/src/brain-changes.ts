@@ -43,7 +43,7 @@ function isDossierPage(path: string): boolean {
  * that would write the Skill Library, which only the owner changes, through
  * the Skill Library itself (ADR-0004), never through an agent's change.
  */
-export function guardClosedDossiers(store: BrainStore): BrainStore {
+export function guardForemanWrites(store: BrainStore): BrainStore {
   return {
     read: (path) => store.read(path),
     list: (dir) => store.list(dir),
