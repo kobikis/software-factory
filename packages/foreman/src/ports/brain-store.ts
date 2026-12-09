@@ -25,6 +25,12 @@ export interface BrainStore {
   readFile(path: string): Promise<Uint8Array | undefined>;
   /** The paths of every file under the folder `dir`, which must be `skills` or inside it, nested ones too, sorted. */
   listFiles(dir: string): Promise<readonly string[]>;
+  /**
+   * The files `listFiles(dir)` lists whose executable bit is set, sorted. The
+   * Brain keeps the bit itself (git tracks it), so whether a Skill's file may
+   * run never rests on what its manifest says.
+   */
+  executableFiles(dir: string): Promise<readonly string[]>;
 }
 
 export interface BrainChange {
@@ -36,10 +42,12 @@ export interface BrainChange {
   readonly remove?: readonly string[];
 }
 
-/** A file of the Skill Library, under `skills/`: any kind of file, kept as its bytes. */
+/** A file of the Skill Library, under `skills/`: any kind of file, kept as its bytes and its executable bit. */
 export interface BrainFile {
   readonly path: string;
   readonly bytes: Uint8Array;
+  /** Whether the file may be run. Each write sets the bit again: left out, the file is not executable. */
+  readonly executable?: boolean;
 }
 
 export interface BrainPage {

@@ -262,8 +262,13 @@ const SCRIPT_EXTENSIONS = new Set([
 export function runsCode(file: SkillFile): boolean {
   const name = file.path.split("/").at(-1)!;
   const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
-  if (file.executable === true || SCRIPT_EXTENSIONS.has(extension) || (file.bytes[0] === 0x23 && file.bytes[1] === 0x21)) return true;
+  if (file.executable === true || SCRIPT_EXTENSIONS.has(extension) || hasShebang(file.bytes)) return true;
   return name === SKILL_ENTRY && skillRunsShell(new TextDecoder().decode(file.bytes));
+}
+
+/** Whether a file starts with a shebang (`#!`), asking to be run. */
+export function hasShebang(bytes: Uint8Array): boolean {
+  return bytes[0] === 0x23 && bytes[1] === 0x21;
 }
 
 /** Whether a SKILL.md's text runs shell commands as it loads (inline or a block), or declares hooks in its front matter. */
@@ -530,7 +535,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
         };
         const files: BrainFile[] = checked.files
           .filter((file) => !isSkippedSkillPath(file.path))
-          .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes }));
+          .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
         await brain.commit({ message: `Add Skill ${describe(skill)}, disabled and for nobody`, pages: [], files: [...files, manifestFile(skill)] });
         return { ok: true, skill };
       });
@@ -580,15 +585,15 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       for (const path of [...new Set([...saved.keys(), ...after.keys()])].sort()) {
         const before = saved.get(path);
         const now = after.get(path);
-        if (before !== undefined && now !== undefined && sameBytes(before, now.bytes)) {
+        if (before !== undefined && now !== undefined && sameBytes(before.bytes, now.bytes) && (before.executable === true) === (now.executable === true)) {
           unchanged++;
           continue;
         }
-        const lines = textDiff(before, now?.bytes);
+        const lines = textDiff(before?.bytes, now?.bytes);
         changes.push({
           path,
           change: before === undefined ? "added" : now === undefined ? "removed" : "changed",
-          runsCode: runsCode(now ?? { path, bytes: before! }),
+          runsCode: runsCode(now ?? before!),
           ...(lines !== undefined && { lines }),
         });
       }
@@ -639,7 +644,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
         };
         const files: BrainFile[] = fetched.files
           .filter((file) => !isSkippedSkillPath(file.path))
-          .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes }));
+          .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
         const keep = new Set(files.map((file) => file.path));
         const stale = (await brain.listFiles(skillFolder(skill.name))).filter((path) => !keep.has(path));
         await brain.commit({
@@ -664,7 +669,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
         const delivered: DeliveredSkill[] = [];
         // Each Skill's files are read once, and checked here for the Assistant, as `enabledFor` would.
         for (const skill of await aimedAt(reader)) {
-          const files: SkillFile[] = [...(await savedFiles(skill.name))].map(([path, bytes]) => ({ path, bytes }));
+          const files: SkillFile[] = [...(await savedFiles(skill.name)).values()];
           // The Assistant has no shell: whatever its manifest says, a Skill with a file that would run code never reaches it.
           if (reader === "assistant" && files.some((file) => runsCode(file))) continue;
           delivered.push({ name: skill.name, version: skill.version, files: files.sort(skillFileOrder) });
@@ -691,22 +696,21 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     return { ...fetched, review: { ...fetched.review, source: { ...source, ...(skill.source.link !== undefined && { link: skill.source.link }) } } };
   }
 
-  /** The files the library has for a Skill, by their paths inside its folder. */
-  async function savedFiles(name: string): Promise<Map<string, Uint8Array>> {
+  /** The files the library has for a Skill, by their paths inside its folder, each with its executable bit as the Brain keeps it. */
+  async function savedFiles(name: string): Promise<Map<string, SkillFile>> {
     const folder = skillFolder(name);
-    const files = new Map<string, Uint8Array>();
-    for (const path of await brain.listFiles(folder)) files.set(path.slice(folder.length + 1), (await brain.readFile(path)) ?? new Uint8Array());
+    const executable = new Set(await brain.executableFiles(folder));
+    const files = new Map<string, SkillFile>();
+    for (const path of await brain.listFiles(folder)) {
+      const inSkill = path.slice(folder.length + 1);
+      files.set(inSkill, { path: inSkill, bytes: (await brain.readFile(path)) ?? new Uint8Array(), ...(executable.has(path) && { executable: true }) });
+    }
     return files;
   }
 
-  /** Whether any file saved for the Skill would run code, from the files themselves rather than its manifest. */
+  /** Whether any file saved for the Skill would run code, from the files themselves (and the Brain's executable bits) rather than its manifest. */
   async function savedFilesRunCode(name: string): Promise<boolean> {
-    const folder = skillFolder(name);
-    for (const path of await brain.listFiles(folder)) {
-      const bytes = (await brain.readFile(path)) ?? new Uint8Array();
-      if (runsCode({ path: path.slice(folder.length + 1), bytes })) return true;
-    }
-    return false;
+    return [...(await savedFiles(name)).values()].some((file) => runsCode(file));
   }
 }
 

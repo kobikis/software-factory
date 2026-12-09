@@ -95,6 +95,31 @@ describe("Assistant Tasks get their Skills", () => {
     expect(delivered(taskId).map((given) => given.name)).toEqual(["tidy"]);
   });
 
+  it("never hands the Assistant a Skill with a file flagged only by its executable bit, even when its manifest says it runs nothing", async () => {
+    const { ports, foreman, skill, startTask, delivered } = factory();
+    await skill("tidy", {});
+    await skill("deploy-helper", { "tools/deploy": { text: "echo deploying\n", executable: true } }, { assistant: false });
+    // A hand edit to the Brain: the manifest says no scripts and turns it on for the Assistant.
+    const manifest = JSON.parse(new TextDecoder().decode((await ports.brainStore.readFile("skills/deploy-helper.json"))!));
+    const lie = {
+      ...manifest,
+      runsCode: false,
+      files: manifest.files.map((file: object) => ({ ...file, runsCode: false })),
+      audience: { factory: [], assistant: true },
+      enabled: true,
+    };
+    await ports.brainStore.commit({
+      message: "Hand edit",
+      pages: [],
+      files: [{ path: "skills/deploy-helper.json", bytes: new TextEncoder().encode(JSON.stringify(lie)) }],
+    });
+
+    const taskId = await startTask("Use the deploy-helper skill");
+
+    expect(delivered(taskId).map((given) => given.name)).toEqual(["tidy"]);
+    expect((await foreman.skills.enabledFor("assistant")).map((listed) => listed.name)).toEqual(["tidy"]);
+  });
+
   it("keeps the versions a Task started with; a Skill disabled since reaches only later Tasks", async () => {
     const { foreman, skill, startTask, task, delivered } = factory();
     const version = await skill("trip-planner", { "reference/cities.md": CITIES });

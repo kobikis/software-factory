@@ -104,6 +104,22 @@ describe("a factory Run gets the enabled Skills aimed at it", () => {
     expect(reviewers.doubt).toEqual(["house-style", "review-checklist"]);
   });
 
+  it("hands a Run each file's executable bit as the Brain keeps it", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
+    const foreman = createForeman(ports);
+    const link = "https://github.com/acme/skills/tree/main/fetcher";
+    const commit = ports.skillSource.publish(link, { "SKILL.md": skillMd("fetcher"), "tools/fetch": { text: "curl example.com\n", executable: true } });
+    expect((await foreman.skills.add({ kind: "github", link, commit })).ok).toBe(true);
+    await foreman.skills.aim("fetcher", { factory: ["pm"], assistant: false });
+    await foreman.skills.setEnabled("fetcher", true);
+
+    await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+
+    const files = ports.agentRunner.runs[0]!.request.skills![0]!.files;
+    expect(files.find((file) => file.path === "tools/fetch")).toMatchObject({ executable: true });
+    expect(files.find((file) => file.path === "SKILL.md")!.executable).not.toBe(true);
+  });
+
   it("records each Skill's name and version on the Run, as every Surface sees it", async () => {
     const context = await factoryWithLibrary();
     const { order } = await building(context);

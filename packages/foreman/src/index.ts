@@ -152,6 +152,7 @@ export { LIBRARY_PLUGIN, SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export {
   createSkillLibrary,
   findSkillFolder,
+  hasShebang,
   isSkillName,
   isSkippedSkillPath,
   runsCode,

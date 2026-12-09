@@ -116,6 +116,26 @@ describe("a Run's library Skills in its sandbox", () => {
     expect(events.some((event) => event.type === "RunFailed")).toBe(false);
   });
 
+  it("keep a file's executable bit, which the library's Brain keeps, shebang or not", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const tool: DeliveredSkill = {
+      name: "fetcher",
+      version: "4444444ddddddddddddddddddddddddddddddddd",
+      files: [
+        { path: "SKILL.md", bytes: text("---\nname: fetcher\ndescription: Fetches.\n---\n") },
+        { path: "tools/fetch", bytes: text("curl example.com\n"), executable: true },
+        { path: "tools/notes", bytes: text("curl example.com\n") },
+      ],
+    };
+
+    await runner.startRun({ ...REQUEST, skills: [tool] }, recorder().onEvent);
+
+    const plugin = (await sandbox.next()).invocation.pluginDir!;
+    expect(statSync(join(plugin, "skills", "fetcher", "tools", "fetch")).mode & 0o777).toBe(0o555);
+    expect(statSync(join(plugin, "skills", "fetcher", "tools", "notes")).mode & 0o777).toBe(0o444);
+  });
+
   it("are none for a Run without Skills: no plugin folder at all", async () => {
     const root = skillsRoot();
     const sandbox = new ScriptedSandbox();

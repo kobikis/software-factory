@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import {
   assertBrainChange,
@@ -58,6 +58,20 @@ export class GitBrainStore implements BrainStore {
       .sort();
   }
 
+  async executableFiles(dir: string): Promise<readonly string[]> {
+    const folder = brainFileFolder(dir);
+    const root = await this.#root();
+    // `ls-files -s` gives each file's mode as git tracks it: 100755 for an executable file.
+    const output = await git(root, ["ls-files", "-s", "-z", "--", folder]);
+    return output
+      .split("\0")
+      .flatMap((entry) => {
+        const match = /^(\d+) [0-9a-f]+ \d+\t(.+)$/.exec(entry);
+        return match !== null && match[1] === "100755" ? [match[2]!] : [];
+      })
+      .sort();
+  }
+
   async #readBytes(path: string): Promise<Uint8Array | undefined> {
     const root = await this.#root();
     const file = join(root, path);
@@ -90,23 +104,31 @@ export class GitBrainStore implements BrainStore {
   async #commit(change: BrainChange): Promise<void> {
     assertBrainChange(change);
     const root = await this.#root();
-    const writes: { readonly path: string; readonly content: string | Uint8Array }[] = [
+    const writes: { readonly path: string; readonly content: string | Uint8Array; readonly executable?: boolean }[] = [
       ...change.pages.map((page) => ({ path: page.path, content: page.content })),
-      ...(change.files ?? []).map((file) => ({ path: file.path, content: file.bytes })),
+      ...(change.files ?? []).map((file) => ({ path: file.path, content: file.bytes, executable: file.executable === true })),
     ];
     // Only what git tracks can be deleted; a path that isn't there is passed over.
     const removals = change.remove === undefined || change.remove.length === 0 ? [] : await tracked(root, change.remove);
     const paths = [...removals, ...writes.map((write) => write.path)];
     if (paths.length === 0) return;
     const previous = await Promise.all(paths.map((path) => this.#readBytes(path)));
+    const previousModes = await Promise.all(paths.map((path) => lstat(join(root, path)).then((stat) => stat.mode & 0o777, () => undefined)));
     try {
       // Deletions first, so a file can make way for a folder of the same name.
       if (removals.length > 0) await git(root, ["rm", "-q", "-f", "--", ...removals]);
       for (const write of writes) {
         await mkdir(dirname(join(root, write.path)), { recursive: true });
         await writeFile(join(root, write.path), write.content);
+        if (write.executable !== undefined) await chmod(join(root, write.path), write.executable ? 0o755 : 0o644);
       }
-      if (writes.length > 0) await git(root, ["add", "--", ...writes.map((write) => write.path)]);
+      // Git keeps a file's executable bit; it is set from the change, never from the folder's file system.
+      const pages = writes.filter((write) => write.executable === undefined).map((write) => write.path);
+      const executable = writes.filter((write) => write.executable === true).map((write) => write.path);
+      const plain = writes.filter((write) => write.executable === false).map((write) => write.path);
+      if (pages.length > 0) await git(root, ["add", "--", ...pages]);
+      if (executable.length > 0) await git(root, ["add", "--chmod=+x", "--", ...executable]);
+      if (plain.length > 0) await git(root, ["add", "--chmod=-x", "--", ...plain]);
       if (await nothingStaged(root, paths)) return;
       await git(root, [...AUTHOR, "-c", "commit.gpgsign=false", "commit", "-q", "-m", change.message, "--", ...paths]);
     } catch (error) {
@@ -118,6 +140,8 @@ export class GitBrainStore implements BrainStore {
         else {
           await mkdir(dirname(join(root, path)), { recursive: true });
           await writeFile(join(root, path), before);
+          const mode = previousModes[index];
+          if (mode !== undefined) await chmod(join(root, path), mode);
         }
       }
       throw error;

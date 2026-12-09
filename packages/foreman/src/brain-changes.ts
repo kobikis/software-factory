@@ -49,6 +49,7 @@ export function guardClosedDossiers(store: BrainStore): BrainStore {
     list: (dir) => store.list(dir),
     readFile: (path) => store.readFile(path),
     listFiles: (dir) => store.listFiles(dir),
+    executableFiles: (dir) => store.executableFiles(dir),
     async commit(change: BrainChange) {
       const library = [...change.pages, ...(change.files ?? []), ...(change.remove ?? []).map((path) => ({ path }))].find((page) =>
         page.path.startsWith(`${BRAIN_PATHS.skills}/`),
