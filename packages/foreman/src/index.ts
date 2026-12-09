@@ -152,8 +152,10 @@ export { LIBRARY_PLUGIN, SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
 export {
   createSkillLibrary,
   findSkillFolder,
+  isSkillName,
   isSkippedSkillPath,
   runsCode,
+  SKILL_NAME,
   SKILL_ENTRY,
   SKILL_LIMITS,
   skillContentHash,
@@ -226,6 +228,7 @@ export {
   isBrainFolder,
   isBrainPagePath,
   isHiddenFromAgents,
+  isSkillFilePath,
   isInBrainFolder,
 } from "./brain.ts";
 export { dossierPath, repoPagePath } from "./dossier.ts";

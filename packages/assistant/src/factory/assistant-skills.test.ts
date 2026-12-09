@@ -1,8 +1,9 @@
-import type { AssistantReport, AssistantTaskSkill } from "@software-factory/foreman";
+import { SKILL_NAME, type AssistantReport, type AssistantTaskSkill } from "@software-factory/foreman";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SKILL_NAME as PROTOCOL_SKILL_NAME } from "../protocol.ts";
 import { FakeAssistantContainers } from "./fake-containers.ts";
 import { ProcessAssistant } from "./process-assistant.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
@@ -81,6 +82,17 @@ describe.each(MODES)("a Task's Skills, with the Assistant run as a %s", (mode) =
       "skills/trip-planner/reference/cities.md": 0o444,
     });
     expect(JSON.parse(readFileSync(join(skillsDir, snapshot!, ".claude-plugin", "plugin.json"), "utf8"))).toMatchObject({ name: "library" });
+  });
+
+  it("include every file name the library keeps, such as one starting with an underscore", async () => {
+    const { instance, skillsDir } = assistant(mode);
+    const notes = skill("trip-planner", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", { "SKILL.md": TRIP_MD, "reference/_index.md": "# Index\n", "reference/c++@v2.md": "# Notes\n" });
+
+    const result = await answer(instance, "t1", "Use the trip-planner skill", [notes]);
+
+    expect(result).toContain("Loaded the trip-planner Skill");
+    const [snapshot] = readdirSync(skillsDir);
+    expect(readdirSync(join(skillsDir, snapshot!, "skills", "trip-planner", "reference")).sort()).toEqual(["_index.md", "c++@v2.md"]);
   });
 
   it("never include a Skill with a file that would run code, whatever the factory was handed", async () => {
@@ -164,5 +176,12 @@ describe("where the Assistant's Skills are written", () => {
 
       await expect(instance.startTask({ taskId: "t1", text: "hi", skills: [TRIP] }, async () => {})).rejects.toThrow(/Skills folder .* overlaps/);
     }
+  });
+});
+
+describe("a Skill's name in the Assistant's protocol", () => {
+  it("follows the library's rule: the protocol imports nothing, so it keeps a copy", () => {
+    expect(PROTOCOL_SKILL_NAME.source).toBe(SKILL_NAME.source);
+    expect(PROTOCOL_SKILL_NAME.flags).toBe(SKILL_NAME.flags);
   });
 });

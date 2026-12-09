@@ -53,8 +53,12 @@ export interface TaskSkills {
 /** The plugin a Task's Skills come in: its Skills are `library:<name>` to Claude Code. */
 export const SKILLS_PLUGIN_NAME = "library";
 
-/** A Skill's name as the library allows it, so it can name a folder. */
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/**
+ * A Skill's name as the library allows it, so it can name a folder. A copy of
+ * the Foreman's `SKILL_NAME`, since this module imports nothing; a test holds
+ * the two the same.
+ */
+export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * From the factory's clock: time for the Assistant to check the owner's

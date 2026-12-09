@@ -1,11 +1,6 @@
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { LIBRARY_PLUGIN, type DeliveredSkill } from "@software-factory/foreman";
-
-/** A Skill's name as the library allows it, and so as a folder name. */
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-/** One segment of a path inside a Skill: no dot-files, no `..`, nothing absolute. */
-const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+import { isSkillFilePath, isSkillName, LIBRARY_PLUGIN, type DeliveredSkill } from "@software-factory/foreman";
 
 /**
  * Writes a Run's Skills from the Skill Library into `folder` as the local
@@ -17,8 +12,8 @@ const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  */
 export async function writeLibraryPlugin(folder: string, skills: readonly DeliveredSkill[]): Promise<void> {
   for (const skill of skills) {
-    if (!SKILL_NAME.test(skill.name)) throw new Error(`The Skill name ${JSON.stringify(skill.name)} can't be a folder of the library plugin.`);
-    const bad = skill.files.find((file) => !file.path.split("/").every((segment) => PATH_SEGMENT.test(segment)));
+    if (!isSkillName(skill.name)) throw new Error(`The Skill name ${JSON.stringify(skill.name)} can't be a folder of the library plugin.`);
+    const bad = skill.files.find((file) => !isSkillFilePath(file.path));
     if (bad !== undefined) throw new Error(`The file ${JSON.stringify(bad.path)} of the Skill ${skill.name} can't be copied into a sandbox.`);
   }
   await mkdir(join(folder, ".claude-plugin"), { recursive: true });

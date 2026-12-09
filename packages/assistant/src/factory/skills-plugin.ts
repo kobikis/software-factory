@@ -1,4 +1,4 @@
-import { runsCode, type AssistantTaskSkill } from "@software-factory/foreman";
+import { isSkillFilePath, isSkillName, runsCode, type AssistantTaskSkill } from "@software-factory/foreman";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -19,10 +19,6 @@ export function defaultSkillsDir(dataDir: string): string {
   return `${dataDir}-skills`;
 }
 
-/** A Skill's name, as the library allows it. */
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-/** A segment of a path inside a Skill, as the Brain keeps it: no dot-files, no `..`. */
-const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** Folders being written are named this way, so a half-written one is never taken for a set of Skills. */
 const WRITING = ".writing-";
 
@@ -34,9 +30,9 @@ const WRITING = ".writing-";
 export function deliverableSkills(skills: readonly AssistantTaskSkill[]): AssistantTaskSkill[] {
   const names = new Set<string>();
   return skills.filter((skill) => {
-    if (!SKILL_NAME.test(skill.name) || names.has(skill.name) || typeof skill.version !== "string" || skill.version === "") return false;
+    if (!isSkillName(skill.name) || names.has(skill.name) || typeof skill.version !== "string" || skill.version === "") return false;
     if (!skill.files.some((file) => file.path === "SKILL.md")) return false;
-    if (skill.files.some((file) => !file.path.split("/").every((segment) => SEGMENT.test(segment)) || runsCode(file))) return false;
+    if (skill.files.some((file) => !isSkillFilePath(file.path) || runsCode(file))) return false;
     names.add(skill.name);
     return true;
   });

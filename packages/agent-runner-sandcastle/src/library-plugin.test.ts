@@ -94,6 +94,28 @@ describe("a Run's library Skills in its sandbox", () => {
     expect(readdirSync(join(plugin, "skills")).sort()).toEqual(["review-checklist", "trip-planner"]);
   });
 
+  it("include every file name the library keeps, such as a Python package's __init__.py", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const pkg: DeliveredSkill = {
+      name: "py-helper",
+      version: "3333333ccccccccccccccccccccccccccccccccc",
+      files: [
+        { path: "SKILL.md", bytes: text("---\nname: py-helper\ndescription: Helps.\n---\n") },
+        { path: "helper/__init__.py", bytes: text("") },
+        { path: "notes/c++@v2.md", bytes: text("# Notes\n") },
+      ],
+    };
+    const { onEvent, events } = recorder();
+
+    await runner.startRun({ ...REQUEST, skills: [pkg] }, onEvent);
+
+    const plugin = (await sandbox.next()).invocation.pluginDir!;
+    expect(readdirSync(join(plugin, "skills", "py-helper", "helper"))).toEqual(["__init__.py"]);
+    expect(readFileSync(join(plugin, "skills", "py-helper", "notes", "c++@v2.md"), "utf8")).toBe("# Notes\n");
+    expect(events.some((event) => event.type === "RunFailed")).toBe(false);
+  });
+
   it("are none for a Run without Skills: no plugin folder at all", async () => {
     const root = skillsRoot();
     const sandbox = new ScriptedSandbox();

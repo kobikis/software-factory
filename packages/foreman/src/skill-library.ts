@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { BRAIN_PATHS, isBrainFilePath } from "./brain.ts";
+import { BRAIN_PATHS, isSkillFilePath } from "./brain.ts";
 import { BUILT_IN_SKILLS, isBuiltInSkill, type BuiltInSkill } from "./built-in-skills.ts";
 import { EVERYONE, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
 import { lineDiff, type DiffLine } from "./line-diff.ts";
@@ -231,7 +231,17 @@ export const SKILL_ENTRY = "SKILL.md";
 
 /** The longest name a Skill may have. */
 const MAX_NAME = 64;
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/**
+ * A Skill's name: lowercase words joined by hyphens, which agents can call and
+ * which names its folder. The Assistant's protocol, which imports nothing,
+ * keeps a copy that a test holds to this one.
+ */
+export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** Whether `name` is one a Skill in the library may have. */
+export function isSkillName(name: unknown): name is string {
+  return typeof name === "string" && SKILL_NAME.test(name) && name.length <= MAX_NAME;
+}
 
 /** Extensions of files a Skill would run. */
 const SCRIPT_EXTENSIONS = new Set([
@@ -326,7 +336,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
   }
 
   async function manifest(name: string): Promise<LibrarySkill | undefined> {
-    if (!SKILL_NAME.test(name) || isBuiltInSkill(name)) return undefined;
+    if (!isSkillName(name) || isBuiltInSkill(name)) return undefined;
     const bytes = await brain.readFile(manifestPath(name));
     if (bytes === undefined) return undefined;
     try {
@@ -368,14 +378,14 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     const files = all.filter((file) => !isSkippedSkillPath(file.path)).sort(skillFileOrder);
     const size = skillSizeProblem(files.map((file) => ({ size: file.bytes.length })));
     if (size !== undefined) return { ok: false, error: size };
-    const badPath = files.find((file) => !isBrainFilePath(`${BRAIN_PATHS.skills}/x/${file.path}`));
+    const badPath = files.find((file) => !isSkillFilePath(file.path));
     if (badPath !== undefined) return { ok: false, error: `The file ${JSON.stringify(badPath.path)} has a name the library can't keep.` };
     const entry = files.find((file) => file.path === SKILL_ENTRY);
     if (entry === undefined) return { ok: false, error: `The Skill has no ${SKILL_ENTRY} at its top.` };
     const front = skillFrontMatter(new TextDecoder().decode(entry.bytes));
     if (!front.name) return { ok: false, error: `Its ${SKILL_ENTRY} has no name in its front matter.` };
     if (!front.description) return { ok: false, error: `Its ${SKILL_ENTRY} has no description in its front matter.` };
-    if (!SKILL_NAME.test(front.name) || front.name.length > MAX_NAME) {
+    if (!isSkillName(front.name)) {
       return { ok: false, error: `The name ${JSON.stringify(front.name)} isn't one agents can call: use lowercase letters, digits and hyphens, at most ${MAX_NAME}.` };
     }
     if (updating !== undefined && front.name !== updating) {
