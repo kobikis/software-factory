@@ -9,7 +9,12 @@ export interface BrainStore {
   read(path: string): Promise<string | undefined>;
   /** The paths of every page under the folder `dir` ("" for the whole Brain), nested ones too, sorted. */
   list(dir: string): Promise<readonly string[]>;
-  /** Writes every page and file as one change with one message, or writes nothing if any of them is refused. */
+  /**
+   * Writes every page and file, and deletes the Skill Library files it names,
+   * as one change with one message, or changes nothing if any of them is
+   * refused. A deletion is a change like any other, so the history keeps what
+   * was deleted.
+   */
   commit(change: BrainChange): Promise<void>;
   /**
    * The bytes of the Skill Library's file at `path`, or undefined if there is
@@ -25,8 +30,10 @@ export interface BrainStore {
 export interface BrainChange {
   readonly message: string;
   readonly pages: readonly BrainPage[];
-  /** Files of the Skill Library, written in the same commit. A change needs at least one page or file. */
+  /** Files of the Skill Library, written in the same commit. A change needs at least one page, file or deletion. */
   readonly files?: readonly BrainFile[];
+  /** Paths of Skill Library files to delete in the same commit; one that isn't there is passed over. */
+  readonly remove?: readonly string[];
 }
 
 /** A file of the Skill Library, under `skills/`: any kind of file, kept as its bytes. */

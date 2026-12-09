@@ -517,6 +517,7 @@ export class InMemoryBrainStore implements BrainStore {
   async commit(change: BrainChange): Promise<void> {
     assertBrainChange(change);
     for (const page of change.pages) this.#pages.set(page.path, page.content);
+    for (const path of change.remove ?? []) this.#files.delete(path);
     for (const file of change.files ?? []) this.#files.set(file.path, new Uint8Array(file.bytes));
     this.commits.push(change);
   }
