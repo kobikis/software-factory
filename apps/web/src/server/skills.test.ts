@@ -7,12 +7,16 @@ import { GitBrainStore } from "@software-factory/brain-git";
 import { createForeman } from "@software-factory/foreman";
 import { createFakePorts, FakeSkillSource } from "@software-factory/foreman/fakes";
 import { zipArchive, type ZipEntry } from "@software-factory/foreman/testing";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { skillsApi } from "./skills";
 
 // The Skill Library through its web API (Settings → Skills), on a real git
 // Brain in a temp folder and a fake GitHub. That the routes refuse anyone but
 // the owner is the login's job (proxy.ts), tested end to end in skills.spec.ts.
+
+// Every test commits to a real git Brain, some of them a dozen times, which
+// is slow when the whole suite runs at once.
+vi.setConfig({ testTimeout: 30_000 });
 
 const run = promisify(execFile);
 const roots: string[] = [];
