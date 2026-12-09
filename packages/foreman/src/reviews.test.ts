@@ -26,7 +26,7 @@ const PASS = "Looks right to me.\n\n<verdict>pass</verdict>";
 async function building(options: { maxReviewRounds?: number; settings?: { orderCapUsd?: number }; disabled?: readonly string[] } = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   const foreman = createForeman(ports, options);
-  // Built-in skills the owner disabled in Settings → Skills before the Order.
+  // Built-in skills the owner disabled on Factory settings before the Order.
   for (const name of options.disabled ?? []) {
     const disabled = await foreman.skills.setEnabled("factory", name, false);
     if (!disabled.ok) throw new Error(disabled.error);

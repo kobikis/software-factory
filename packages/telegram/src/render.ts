@@ -16,6 +16,7 @@ import {
   skillListings,
   skillsUsedText,
   SKILL_LIBRARY_READ_ONLY,
+  SETTINGS_PAGES,
   type SkillLibraryView,
   type SkillListing,
   type InboxDecision,
@@ -40,10 +41,10 @@ export const TELEGRAM_WORDS = {
   /** To any group: groups are refused outright. */
   groups: "This bot works only in a private chat with its owner.",
   notPaired:
-    "This bot isn't paired with its owner yet. The owner makes a pairing code on the factory's Telegram card (Settings → Connections) and sends /pair and the code here.",
+    "This bot isn't paired with its owner yet. The owner makes a pairing code on the factory's Telegram card (General settings) and sends /pair and the code here.",
   paired: "Paired: you're this factory's owner on Telegram. Send me a message to ask the Assistant.",
   /** The same words for a wrong, expired or used code, so a guess learns nothing. */
-  pairRefused: `That pairing code didn't work. Make a new one on the factory's Telegram card (Settings → Connections) and send it within ${TELEGRAM_PAIRING_MINUTES} minutes.`,
+  pairRefused: `That pairing code didn't work. Make a new one on the factory's Telegram card (General settings) and send it within ${TELEGRAM_PAIRING_MINUTES} minutes.`,
   textOnly: "I read text messages only. Send your request as text.",
   help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. \"skills\" lists the Skill Library, which changes only in the factory UI. The factory's Orders and Gates stay in its UI and Slack.",
   /** A button pressed by someone other than the owner. */
@@ -93,11 +94,11 @@ export function renderSkills(view: SkillLibraryView): string {
     "Built-in skills (Factory skills that come with the sandbox image)",
     ...builtIns.map((skill) => line(skill, true)),
     "",
-    "Add, change or remove Skills on the Skills page in the factory UI (Settings → Skills).",
+    `Add, change or remove Factory skills on ${SETTINGS_PAGES.factory.title} and Assistant skills on ${SETTINGS_PAGES.assistant.title} in the factory UI.`,
   ].join("\n");
 }
 
-/** Someone asked the bot to change the Skill Library, which only its page does. */
+/** Someone asked the bot to change the Skill Library, which only its settings pages do. */
 export const SKILL_CHANGE_REFUSED = `${SKILL_LIBRARY_READ_ONLY} "skills" lists it here.`;
 
 export function renderSkillsRefusal(error: string): string {

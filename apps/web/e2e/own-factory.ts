@@ -68,7 +68,7 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
       SLACK_OWNER_USER_ID: "",
       // Never real Telegram, whatever the test's own env says.
       TELEGRAM_BOT_TOKEN: "",
-      // Settings → Agents asks a fake Docker unless the test says otherwise: never the docker CLI.
+      // Factory settings → Agents asks a fake Docker unless the test says otherwise: never the docker CLI.
       FACTORY_FAKE_DOCKER: "unreachable",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
       ...(typeof env === "function" ? env(url) : env),

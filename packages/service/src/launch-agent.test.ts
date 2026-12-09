@@ -43,7 +43,7 @@ describe.skipIf(process.platform !== "darwin")("renderLaunchAgent", () => {
     expect(Object.keys(plist.EnvironmentVariables as object).sort()).toEqual(["FACTORY_SERVICE_LABEL", "NODE_ENV", "PATH"]);
   });
 
-  it("tells the server it runs as the service, so Settings → Agents can offer Restart now", () => {
+  it("tells the server it runs as the service, so Factory settings → Agents can offer Restart now", () => {
     const plist = parsePlist(renderLaunchAgent(options));
     expect(plist.EnvironmentVariables).toMatchObject({ FACTORY_SERVICE_LABEL: "local.software-factory" });
   });

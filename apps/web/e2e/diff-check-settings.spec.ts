@@ -15,7 +15,7 @@ test("Settings shows each Target Repo's Diff check settings, and why a malformed
     expect(started.ok()).toBe(true);
   }
 
-  await page.goto("/settings");
+  await page.goto("/settings/factory");
   const section = page.getByRole("region", { name: "Diff check", exact: true });
   await expect(section).toBeVisible();
 

@@ -47,7 +47,7 @@ export class GoogleRefusedError extends NotConnectedError {
   constructor() {
     super(
       "Google refused the Assistant's access to Gmail, Calendar and Drive: the grant was revoked or has expired.",
-      "The owner can reconnect Google for the Assistant on the factory's Connections page (Settings → Connections).",
+      "The owner can reconnect Google for the Assistant on the factory's Assistant settings page.",
     );
     this.name = "GoogleRefusedError";
   }

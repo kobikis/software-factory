@@ -1,62 +1,36 @@
+import { SETTINGS_PAGES } from "@software-factory/foreman/client";
+import Link from "next/link";
 import { Page } from "@/components/shell/page";
 import { ThemeChooser } from "@/components/shell/theme-chooser";
-import { getForeman } from "@/server/foreman";
-import { sandboxNetworkView } from "@/server/sandbox-network";
-import { agentModeView } from "@/server/agent-mode-connection";
-import { AgentsSection } from "./agents-section";
-import { ConnectionsOverview } from "./connections-overview";
-import { DiffCheckSettings } from "./diff-check-settings";
-import { SandboxNetwork } from "./sandbox-network";
-import { SettingsForm } from "./settings-form";
+import { Connections } from "./connections/connections";
+import { SecretsNote } from "./connections/secrets-note";
 import { SettingsSection } from "./settings-section";
-import { SkillsOverview } from "./skills-overview";
 
-// How agents run is what the server settled at its start (README "Agents"), and the sandbox network is the running server's env file's choice (FACTORY_SANDBOX_EGRESS), not the build's,
-// and each Target Repo's Diff check settings are read from its Run Recipe when the page loads.
+// Where connection secrets are kept is the running server's choice (FACTORY_CONNECTION_SECRETS), not the build's.
 export const dynamic = "force-dynamic";
 
-export default async function SettingsPage() {
-  const foreman = getForeman();
-  await foreman.ready();
-  const diffChecks = await foreman.diffCheckSettings();
-  const skills = await foreman.skills.list();
+/**
+ * General settings: what the factory and the Assistant both use. Slack and
+ * Telegram (the chat Surfaces) and Appearance. Each side's own settings are on
+ * Factory settings and Assistant settings.
+ */
+export default function GeneralSettingsPage() {
   return (
-    <Page title="Settings" summary="Saved for the whole factory, except Appearance" className="redesigned">
+    <Page title={SETTINGS_PAGES.general.title} summary="What the factory and the Assistant share" className="redesigned">
       <div className="flex max-w-[880px] flex-col gap-5">
-        <AgentsSection {...agentModeView()} />
-        <SettingsForm />
-        <SettingsSection
-          id="connections"
-          title="Connections"
-          description="Slack, Google for the Assistant, and the Assistant's model: what is connected, and where its values come from."
-        >
-          <ConnectionsOverview />
-        </SettingsSection>
-        <SettingsSection
-          id="skills"
-          title="Skills"
-          description="The Skill Library: Factory skills, with the Built-in skills, and Assistant skills, kept apart. Each change is one Brain commit."
-        >
-          <SkillsOverview
-            factory={{ count: skills.factory.length, enabled: skills.factory.filter((skill) => skill.enabled).length }}
-            assistant={{ count: skills.assistant.length, enabled: skills.assistant.filter((skill) => skill.enabled).length }}
-            builtIns={skills.builtIns.length}
-          />
-        </SettingsSection>
-        <SettingsSection
-          id="sandboxes"
-          title="Sandboxes"
-          description="Where agents in their sandboxes may connect. Set in the env file (README, “Sandbox network”)."
-        >
-          <SandboxNetwork view={sandboxNetworkView()} />
-        </SettingsSection>
-        <SettingsSection
-          id="diff-check"
-          title="Diff check"
-          description="What code checks in each Implementer pass before any Reviewer, per Target Repo. Set in the Run Recipe's Diff check section on the default branch (README, “Diff check settings”)."
-        >
-          <DiffCheckSettings repos={diffChecks} />
-        </SettingsSection>
+        <p className="m-0 max-w-[640px] text-xs leading-relaxed text-muted-foreground">
+          Slack and Telegram reach both the factory and the Assistant. Each side&apos;s own settings are on{" "}
+          <Link href={SETTINGS_PAGES.factory.path} className="text-link underline underline-offset-2">
+            {SETTINGS_PAGES.factory.title}
+          </Link>{" "}
+          and{" "}
+          <Link href={SETTINGS_PAGES.assistant.path} className="text-link underline underline-offset-2">
+            {SETTINGS_PAGES.assistant.title}
+          </Link>
+          .
+        </p>
+        <SecretsNote />
+        <Connections on="general" />
         <SettingsSection
           id="appearance"
           title="Appearance"

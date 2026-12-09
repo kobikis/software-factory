@@ -9,7 +9,7 @@ import { getForeman } from "./foreman";
 const holder = globalThis as typeof globalThis & { __softwareFactoryAgentModeChanges?: AgentModeChanges };
 
 /**
- * Settings → Agents' server side, on the docker CLI (or FACTORY_FAKE_DOCKER)
+ * Factory settings → Agents' server side, on the docker CLI (or FACTORY_FAKE_DOCKER)
  * and the always-on service (or FACTORY_FAKE_SERVICE=1). A Claude credential
  * counts from the connection env: the env file's, else the Claude for the
  * factory card's.

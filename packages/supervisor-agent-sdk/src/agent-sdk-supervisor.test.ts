@@ -87,7 +87,7 @@ describe("the Agent SDK Supervisor", () => {
     });
 
     await expect(model.assess(REQUEST)).rejects.toThrow(
-      "The Supervisor has no Claude credential, so it can't assess Runs: paste an Anthropic API key on Settings → Connections → Claude for the factory, or set ANTHROPIC_API_KEY in the env file. It uses it from the next assessment, without a restart.",
+      "The Supervisor has no Claude credential, so it can't assess Runs: paste an Anthropic API key on Factory settings → Claude for the factory, or set ANTHROPIC_API_KEY in the env file. It uses it from the next assessment, without a restart.",
     );
     expect(calls).toEqual([]);
   });

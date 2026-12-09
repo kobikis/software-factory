@@ -19,6 +19,12 @@ describe("rendering a Brain page's Markdown", () => {
     expect(html).toMatch(/<ol start="3"/);
   });
 
+  it("names a task list's boxes, so a screen reader says whether each item is done", () => {
+    const html = render("- [ ] Write the tests\n- [x] Agree the seams");
+    expect(html).toMatch(/<input type="checkbox" disabled="" aria-label="Not done"[^>]*\/>\s*Write the tests/);
+    expect(html).toMatch(/<input type="checkbox" disabled="" aria-label="Done"[^>]*checked=""[^>]*\/>\s*Agree the seams/);
+  });
+
   it("renders GitHub tables with their alignment, strikethrough and code", () => {
     const html = render("| Role | Cost |\n| :-- | --: |\n| PM | $1.03 |\n\n~~old~~ and `npm test`\n\n```\nnpm run check\n```");
     expect(html).toMatch(/<th scope="col"[^>]*style="text-align:left"[^>]*>Role<\/th>/);

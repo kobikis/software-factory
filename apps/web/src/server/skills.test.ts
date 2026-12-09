@@ -10,7 +10,7 @@ import { zipArchive, type ZipEntry } from "@software-factory/foreman/testing";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { skillsApi } from "./skills";
 
-// The Skill Library through its web API (Settings → Skills), on a real git
+// The Skill Library through its web API (on Factory settings and Assistant settings), on a real git
 // Brain in a temp folder and a fake GitHub. That the routes refuse anyone but
 // the owner is the login's job (proxy.ts), tested end to end in skills.spec.ts.
 
@@ -62,7 +62,7 @@ async function added(api: ReturnType<typeof skillsApi>, link = TRIP, library: "f
   return json(api.add(post({ library, link, commit: review.body.review.version })));
 }
 
-describe("Settings → Skills lists the library", () => {
+describe("the Skill Library API lists the library", () => {
   it("shows the Built-in skills, the process skills locked and always on with the reason", async () => {
     const { api } = await factory();
 

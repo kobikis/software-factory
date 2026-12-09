@@ -112,6 +112,11 @@ test.describe("the sidebar", () => {
     await expect(connection(page)).toBeVisible();
     await expect(page.getByTestId("cost-card")).toBeHidden();
     await expect(page.getByText("Target Repos")).toBeHidden();
+    // The groups stay, named for screen readers, each side's settings in its own.
+    await expect(nav.getByRole("group", { name: "Factory" }).getByRole("link", { name: "Factory settings" })).toBeVisible();
+    await expect(nav.getByRole("group", { name: "Assistant" }).getByRole("link", { name: "Assistant settings" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "General settings" })).toBeVisible();
+    await expectAccessibleInBothThemes(page);
 
     // The rail's icons say where they go.
     await nav.getByRole("link", { name: "Brain" }).hover();

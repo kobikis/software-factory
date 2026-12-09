@@ -20,8 +20,8 @@ async function fakeSlack(api: APIRequestContext): Promise<{ botUserId: string; m
 test("the owner gives the Assistant a Task in the UI chat and reads its answer and Cost", async ({ page }) => {
   const request = `Which TOML parsers does Node have? ${randomUUID()}`;
   await page.goto("/");
-  await page.getByRole("link", { name: "Assistant" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
+  await page.getByRole("link", { name: "Assistant", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Assistant", exact: true })).toBeVisible();
 
   await page.getByLabel("Ask the Assistant").fill(request);
   await page.getByRole("button", { name: "Ask" }).click();

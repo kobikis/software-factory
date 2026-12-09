@@ -64,12 +64,12 @@ export const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
   "not-connected": [
     "Not connected: Gmail, Calendar and Drive.",
     "Don't call gmail_search, calendar_events, drive_search or drive_read. When a request needs mail, the calendar or Drive,",
-    "say right away that they aren't connected and that the owner can connect Google for the Assistant on the factory's Connections page (Settings → Connections).",
+    "say right away that they aren't connected and that the owner can connect Google for the Assistant on the factory's Assistant settings page.",
   ].join(" "),
   refused: [
     "Google refused your access to the owner's Gmail, Calendar and Drive: the grant was revoked or has expired.",
     "Don't call gmail_search, calendar_events, drive_search or drive_read. When a request needs mail, the calendar or Drive, say so right away",
-    "and that the owner can reconnect Google for the Assistant on the factory's Connections page (Settings → Connections).",
+    "and that the owner can reconnect Google for the Assistant on the factory's Assistant settings page.",
   ].join(" "),
 };
 
@@ -87,11 +87,11 @@ export const GITHUB_PROMPTS: Record<AssistantConnectorState, string> = {
   ].join(" "),
   "not-connected": [
     "Not connected: GitHub. Don't call github_search, github_read, github_file or github_ci. When a request needs GitHub, say right away that GitHub isn't connected",
-    "and that the owner can connect GitHub for the Assistant on the factory's Connections page (Settings → Connections).",
+    "and that the owner can connect GitHub for the Assistant on the factory's Assistant settings page.",
   ].join(" "),
   refused: [
     "GitHub refused your token for the owner's GitHub: it was revoked, has expired or was deleted. Don't call github_search, github_read, github_file or github_ci.",
-    "When a request needs GitHub, say so right away and that the owner can connect GitHub for the Assistant again on the factory's Connections page (Settings → Connections).",
+    "When a request needs GitHub, say so right away and that the owner can connect GitHub for the Assistant again on the factory's Assistant settings page.",
   ].join(" "),
 };
 
@@ -102,11 +102,11 @@ export const GITHUB_NOTIFICATIONS_PROMPTS: Record<AssistantConnectorState, strin
   demo: "Connected, read-only, to made-up demo notifications rather than the owner's. You may list them with github_notifications, but say that what you found is demo data.",
   "not-connected": [
     "Not connected: GitHub notifications. Don't call github_notifications. When a request needs the owner's notifications, review requests or mentions,",
-    "say right away that GitHub notifications aren't connected and that the owner can add a notifications token on the GitHub for the Assistant card (Settings → Connections).",
+    "say right away that GitHub notifications aren't connected and that the owner can add a notifications token on the GitHub for the Assistant card (Assistant settings).",
   ].join(" "),
   refused: [
     "GitHub refused your notifications token: it was revoked, has expired or was deleted. Don't call github_notifications.",
-    "When a request needs the owner's notifications, say so right away and that the owner can add a new notifications token on the GitHub for the Assistant card (Settings → Connections).",
+    "When a request needs the owner's notifications, say so right away and that the owner can add a new notifications token on the GitHub for the Assistant card (Assistant settings).",
   ].join(" "),
 };
 

@@ -2,7 +2,7 @@ import { agentModeNotice, AGENT_MODES, sandboxImageProblem, type AgentMode, type
 import { execFile } from "node:child_process";
 
 /**
- * Settings → Agents' server side (README "Agents"): the agent mode and the
+ * Factory settings → Agents' server side (README "Agents"): the agent mode and the
  * sandbox image are saved as Settings (UpdateSettings, SettingsChanged, the
  * checkpoint) and take effect at the next start. Switching to real agents
  * first checks what it can (Docker, the sandbox image, a Claude credential)
@@ -81,7 +81,7 @@ export function createAgentModeChanges(options: AgentModeChangesOptions) {
         ok: credential,
         message: credential
           ? "There is a Claude credential."
-          : "There's no Claude credential. Paste an API key on Settings → Connections → Claude for the factory, or set ANTHROPIC_API_KEY in the env file.",
+          : "There's no Claude credential. Paste an API key on Factory settings → Claude for the factory, or set ANTHROPIC_API_KEY in the env file.",
       },
     ];
   }
@@ -248,7 +248,7 @@ export class LaunchdServiceController implements ServiceController {
 
   restart(): void {
     if (!this.underService) return;
-    console.log("software-factory: restarting at the owner's request (Settings → Agents); launchd starts it again.");
+    console.log("software-factory: restarting at the owner's request (Factory settings → Agents); launchd starts it again.");
     setTimeout(() => process.kill(process.pid, "SIGTERM"), 500).unref();
   }
 }

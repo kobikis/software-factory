@@ -1,3 +1,4 @@
+import { SETTINGS_PAGES } from "@software-factory/foreman/client";
 import { NextResponse } from "next/server";
 import { GOOGLE_ASSISTANT_ATTEMPT_COOKIE, GOOGLE_ASSISTANT_ATTEMPT_COOKIE_PATH, GOOGLE_ASSISTANT_ATTEMPT_MS } from "./google-assistant";
 import { getGoogleAssistantConnection } from "./google-assistant-connection";
@@ -54,7 +55,7 @@ export async function finishGoogleAssistant(request: Request): Promise<Response>
   });
   const back = new URLSearchParams({ google: result.outcome });
   if (result.extra !== undefined && result.extra.length > 0) back.set("extra", result.extra.join(" "));
-  const response = continueTo(`/settings/connections?${back}`);
+  const response = continueTo(`${SETTINGS_PAGES.assistant.path}?${back}`);
   response.cookies.set(GOOGLE_ASSISTANT_ATTEMPT_COOKIE, "", {
     httpOnly: true,
     sameSite: "lax",
@@ -69,7 +70,7 @@ export async function finishGoogleAssistant(request: Request): Promise<Response>
 }
 
 /**
- * A page that moves on to the Connections page by itself. Not a redirect:
+ * A page that moves on to Assistant settings (the Google card) by itself. Not a redirect:
  * that would carry on Google's cross-site navigation, and the browser would
  * hold back the owner's SameSite=Strict session cookie.
  */
@@ -81,10 +82,10 @@ function continueTo(path: string): NextResponse {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="0;url=${href}">
-<title>Back to Connections · Software Factory</title>
+<title>Back to Assistant settings · Software Factory</title>
 </head>
 <body>
-<main><p><a href="${href}">Back to Connections</a></p></main>
+<main><p><a href="${href}">Back to Assistant settings</a></p></main>
 </body>
 </html>
 `;

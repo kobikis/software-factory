@@ -218,7 +218,7 @@ export const GITHUB_FILE_BYTES_MAX = 1_000_000;
 export const GITHUB_FOLDER_MAX = 300;
 
 /** Where the owner can connect GitHub for the Assistant. */
-export const CONNECT_GITHUB_HINT = "The owner can connect GitHub for the Assistant on the factory's Connections page (Settings → Connections).";
+export const CONNECT_GITHUB_HINT = "The owner can connect GitHub for the Assistant on the factory's Assistant settings page.";
 
 const notConnected = (what: string) => async (): Promise<never> => {
   throw new NotConnectedError(`GitHub isn't connected, so I can't ${what}.`, CONNECT_GITHUB_HINT);

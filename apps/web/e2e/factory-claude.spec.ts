@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
-// Claude for the factory (Settings → Connections): the factory's own
+// Claude for the factory (on Factory settings): the factory's own
 // Anthropic API key, for its coding agents and the Supervisor. These tests run
 // factories of their own with nothing of Claude's in their env file, and the
 // card's check asks the fake Claude (FACTORY_FAKE_CLAUDE_CHECK=1), which
@@ -63,7 +63,7 @@ test.describe("connecting Claude for the factory", () => {
   test.afterAll(() => factory?.stop());
 
   async function openConnections(page: Page) {
-    await page.goto(`${factory.url}/settings/connections`);
+    await page.goto(`${factory.url}/settings/factory`);
     await expect(factoryCard(page)).toBeVisible();
   }
 
@@ -73,11 +73,12 @@ test.describe("connecting Claude for the factory", () => {
     await card.getByRole("button", { name: "Check key" }).click();
   }
 
-  test("comes first, not connected, and walks the owner through an API key: where to make it, what it's for and what it costs", async ({ page }) => {
+  test("comes right after Agents, not connected, and walks the owner through an API key: where to make it, what it's for and what it costs", async ({ page }) => {
     await openConnections(page);
     const card = factoryCard(page);
 
-    await expect(page.getByRole("main").getByRole("region").first()).toHaveAccessibleName("Claude for the factory");
+    // Right after Agents: how the factory's agents run, then what they run on.
+    await expect.poll(async () => (await page.getByRole("main").getByRole("heading", { level: 2 }).allTextContents()).slice(0, 2)).toEqual(["Agents", "Claude for the factory"]);
     await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
     await expect(card).toContainText("coding agents and its Supervisor run on");
     await expect(card.getByRole("link", { name: /Open API keys in the Claude Console/ })).toHaveAttribute("href", "https://platform.claude.com/settings/keys");
@@ -171,7 +172,7 @@ test.describe("the env file's API key wins", () => {
   test.afterAll(() => factory?.stop());
 
   test("the card is read-only, names ANTHROPIC_API_KEY and never shows the key, and the route refuses changes", async ({ page }) => {
-    await page.goto(`${factory.url}/settings/connections`);
+    await page.goto(`${factory.url}/settings/factory`);
     const card = factoryCard(page);
 
     await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();
@@ -202,7 +203,7 @@ test.describe("the env file's subscription token wins", () => {
   test.afterAll(() => factory?.stop());
 
   test("the card says the factory runs on a subscription token from the env file, and offers nothing to change", async ({ page }) => {
-    await page.goto(`${factory.url}/settings/connections`);
+    await page.goto(`${factory.url}/settings/factory`);
     const card = factoryCard(page);
 
     await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();

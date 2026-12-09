@@ -492,7 +492,7 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
 
     await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
     expect((reports.at(-1) as { result: string }).result).toBe(
-      "GitHub refused the Assistant's token: it was revoked, has expired or was deleted. The owner can connect GitHub for the Assistant again on the factory's Connections page (Settings → Connections).",
+      "GitHub refused the Assistant's token: it was revoked, has expired or was deleted. The owner can connect GitHub for the Assistant again on the factory's Assistant settings page.",
     );
   }, 30_000);
 

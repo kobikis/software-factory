@@ -13,6 +13,11 @@ import {
   skillListings,
   skillsUsedText,
   SKILL_LIBRARY_READ_ONLY,
+  SETTINGS_PAGES,
+  CONNECTION_SETTINGS_PAGES,
+  CONNECTION_TITLES,
+  listed,
+  type SettingsPageName,
   type SkillLibraryView,
   type SkillListing,
   choiceText,
@@ -132,7 +137,7 @@ export const OWNERSHIP_CLAIMED = "You're now this factory's owner.";
  * so they say nothing about the claim.
  */
 export const OWNERSHIP_CLAIM_REFUSED =
-  "That claim didn't work. To claim this factory, start a claim on the Slack card under Settings → Connections, then DM me the one-time code it shows.";
+  "That claim didn't work. To claim this factory, start a claim on the Slack card in General settings, then DM me the one-time code it shows.";
 
 /**
  * What the Slack Surface says to someone other than the owner, by what they
@@ -147,8 +152,8 @@ export const OWNER_ONLY_REPLIES = {
 /** Why Slack refuses everything that would change something while no owner is set, and where to set one. */
 export function renderNoOwner(uiUrl?: string): string {
   const hint =
-    "Slack can't ask the Assistant or change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card under Settings → Connections, or SLACK_OWNER_USER_ID in the env file.";
-  return uiUrl === undefined ? hint : `${hint}\n<${uiUrl.replace(/\/$/, "")}/settings/connections|Open Connections>`;
+    "Slack can't ask the Assistant or change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card in General settings, or SLACK_OWNER_USER_ID in the env file.";
+  return uiUrl === undefined ? hint : `${hint}\n<${uiUrl.replace(/\/$/, "")}${SETTINGS_PAGES.general.path}|Open ${SETTINGS_PAGES.general.title}>`;
 }
 
 export function renderAssistantRefusal(error: string): string {
@@ -189,16 +194,18 @@ export function renderAssistantTaskEnded(task: AssistantTaskView): string {
   return [answer, ...(task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []), ...used].join("\n");
 }
 
-/** Where the Skill Library is changed: its page in the factory UI, linked when the UI's address is known. */
-function skillsPage(uiUrl: string | undefined): string {
-  return uiUrl === undefined ? "the Skills page (`/settings/skills`) in the factory UI" : `<${uiUrl.replace(/\/$/, "")}/settings/skills|the Skills page in the factory UI>`;
+/** A Settings page: linked by its title when the UI's address is known, else its path. */
+function settingsPageLink(page: SettingsPageName, uiUrl: string | undefined): string {
+  const { path, title } = SETTINGS_PAGES[page];
+  return uiUrl === undefined ? `\`${path}\`` : `<${uiUrl.replace(/\/$/, "")}${path}|${title}>`;
 }
 
 /**
  * `skills`: the Skill Library, read-only, under a heading for each library:
  * each Factory skill's name, which factory agents it's for, whether it's
  * enabled and its version; each Assistant skill's name, whether it's enabled
- * and its version; then the Built-in skills, marked. Only the Skills page changes it.
+ * and its version; then the Built-in skills, marked. Only each library's
+ * settings page (Factory settings, Assistant settings) changes it.
  */
 export function renderSkills(view: SkillLibraryView, uiUrl?: string): string {
   const { factory, assistant, builtIns } = skillListings(view);
@@ -215,13 +222,13 @@ export function renderSkills(view: SkillLibraryView, uiUrl?: string): string {
     "",
     "*Built-in skills* (Factory skills that come with the sandbox image)",
     ...builtIns.map((skill) => line(skill, true)),
-    `Add, change or remove Skills on ${skillsPage(uiUrl)}.`,
+    `Add, change or remove Factory skills on ${settingsPageLink("factory", uiUrl)} and Assistant skills on ${settingsPageLink("assistant", uiUrl)} in the factory UI.`,
   ].join("\n");
 }
 
-/** Someone asked Slack to change the Skill Library, which only its page does. */
+/** Someone asked Slack to change the Skill Library, which only its settings pages do. */
 export function renderSkillChangeRefusal(uiUrl?: string): string {
-  const link = uiUrl === undefined ? [] : [`<${uiUrl.replace(/\/$/, "")}/settings/skills|Open Skills>`];
+  const link = uiUrl === undefined ? [] : [`Open ${settingsPageLink("factory", uiUrl)} or ${settingsPageLink("assistant", uiUrl)}`];
   return [`${SKILL_LIBRARY_READ_ONLY} \`skills\` lists it here.`, ...link].join("\n");
 }
 
@@ -319,7 +326,7 @@ export function renderSettings(settings: Settings, uiUrl?: string, connections: 
   const hours = settings.codingHours;
   const link = (path: string, label: string) =>
     uiUrl === undefined ? `\`${path}\` in the factory UI` : `<${uiUrl.replace(/\/$/, "")}${path}|${label} in the factory UI>`;
-  const where = link("/settings", "Settings");
+  const where = link(SETTINGS_PAGES.factory.path, SETTINGS_PAGES.factory.title);
   return [
     "*Settings*",
     `Run budget: ${usd(settings.runBudgetUsd)}`,
@@ -340,9 +347,18 @@ export function renderSettings(settings: Settings, uiUrl?: string, connections: 
           "",
           "*Connections*",
           ...connections.map((connection) => escapeMrkdwn(connectionSummary(connection))),
-          `Connect or disconnect them in ${link("/settings/connections", "Connections")}.`,
+          `Connect or disconnect them in the factory UI: ${connectionPages(connections, uiUrl)}.`,
         ]),
   ].join("\n");
+}
+
+/** "Claude for the factory on Factory settings; Slack and Telegram on General settings": where each connection's card is. */
+function connectionPages(connections: readonly ConnectionView[], uiUrl: string | undefined): string {
+  return (Object.keys(SETTINGS_PAGES) as SettingsPageName[])
+    .map((page) => [page, connections.filter((connection) => CONNECTION_SETTINGS_PAGES[connection.name] === page)] as const)
+    .filter(([, on]) => on.length > 0)
+    .map(([page, on]) => `${listed(on.map((connection) => CONNECTION_TITLES[connection.name].replace(/^The /, "the ")))} on ${settingsPageLink(page, uiUrl)}`)
+    .join("; ");
 }
 
 /** One conversation message as it reads in the Order's thread. */

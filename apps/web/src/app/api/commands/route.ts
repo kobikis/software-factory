@@ -16,9 +16,9 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     return Response.json({ ok: false, error: "Commands must be JSON." }, { status: 400 });
   }
-  // The agent mode and sandbox image change only through Settings → Agents, which checks real agents' needs first.
+  // The agent mode and sandbox image change only through Factory settings → Agents, which checks real agents' needs first.
   if (changesAgentMode(command)) {
-    return Response.json({ ok: false, error: "Change the agent mode and sandbox image on Settings → Agents." }, { status: 403 });
+    return Response.json({ ok: false, error: "Change the agent mode and sandbox image on Factory settings → Agents." }, { status: 403 });
   }
   const result = await getForeman().execute(command as ForemanCommand);
   return Response.json(result, { status: result.ok ? 200 : 422 });

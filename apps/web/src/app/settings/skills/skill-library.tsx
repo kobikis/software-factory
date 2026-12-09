@@ -46,76 +46,88 @@ function skillPath(skill: { readonly library: SkillLibraryName; readonly name: s
   return `/api/skills/${skill.library}/${encodeURIComponent(skill.name)}`;
 }
 
+/** What a Skill is to the other library: it stays where it was added. */
+const ONE_LIBRARY = "A Skill is in one library and stays there. To use it on the other side, add it there too: each copy has its own version, switch and updates.";
+
 /**
- * Settings → Skills: Add skill, then the two libraries, which share nothing:
- * Factory skills (with the Built-in skills) and Assistant skills, each Skill
- * with its switch.
+ * Factory settings' Factory skills: Add skill, each Factory skill with its
+ * switch and who it's for, and the Built-in skills. Assistant skills are on
+ * Assistant settings; the two libraries share nothing.
  */
-export function SkillLibrary({ view }: { view: SkillLibraryView }) {
+export function FactorySkills({ view }: { view: Pick<SkillLibraryView, "factory" | "builtIns"> }) {
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="m-0 max-w-[560px] text-xs leading-relaxed text-muted-foreground">
-          A Skill is in one library and stays there. To use it on the other side, add it there too: each copy has its own version, switch and
-          updates.
-        </p>
-        <AddSkill />
-      </div>
-      <section aria-labelledby="factory-heading" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
-        <div className="flex flex-col gap-1">
-          <h2 id="factory-heading" className="m-0 text-sm font-semibold">
-            {SKILL_LIBRARY_LABELS.factory}
-          </h2>
-          <p className="m-0 text-xs leading-relaxed text-muted-foreground">They reach factory Runs only: turn each on for the agents it helps.</p>
-        </div>
-        <CrowdedAudiences skills={view.factory} />
-        {view.factory.length === 0 ? (
-          <p className="m-0 text-sm text-muted-foreground">No Factory skills yet. One you add stays off until you choose who it&apos;s for and enable it.</p>
-        ) : (
-          <ul aria-label={SKILL_LIBRARY_LABELS.factory} className="m-0 flex list-none flex-col gap-3 p-0">
-            {view.factory.map((skill) => (
-              <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
-            ))}
-          </ul>
-        )}
-        <div className="flex flex-col gap-1 border-t border-border-subtle pt-3">
-          <h3 id="built-in-heading" className="m-0 text-sm font-semibold">
-            Built-in skills
-          </h3>
-          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-            Matt Pocock&apos;s pack, which ships with the factory&apos;s sandbox image: they change only with the image. The process skills are always
-            on. Disabling a Role-pack skill takes it out of the Implementers&apos; Role packs only; it stays installed, so process skills that call on it
-            still work.
-          </p>
-        </div>
-        <ul aria-label="Built-in skills" className="m-0 flex list-none flex-col gap-2 p-0">
-          {view.builtIns.map((skill) => (
-            <BuiltInRow key={skill.name} skill={skill} />
+    <LibrarySection library="factory" description={<>They reach factory Runs only: turn each on for the agents it helps. {ONE_LIBRARY}</>}>
+      <CrowdedAudiences skills={view.factory} />
+      {view.factory.length === 0 ? (
+        <p className="m-0 text-sm text-muted-foreground">No Factory skills yet. One you add stays off until you choose who it&apos;s for and enable it.</p>
+      ) : (
+        <ul aria-label={SKILL_LIBRARY_LABELS.factory} className="m-0 flex list-none flex-col gap-3 p-0">
+          {view.factory.map((skill) => (
+            <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
           ))}
         </ul>
-      </section>
-      <section aria-labelledby="assistant-heading" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
-        <div className="flex flex-col gap-1">
-          <h2 id="assistant-heading" className="m-0 text-sm font-semibold">
-            {SKILL_LIBRARY_LABELS.assistant}
+      )}
+      <div className="flex flex-col gap-1 border-t border-border-subtle pt-3">
+        <h3 id="built-in-heading" className="m-0 text-sm font-semibold">
+          Built-in skills
+        </h3>
+        <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+          Matt Pocock&apos;s pack, which ships with the factory&apos;s sandbox image: they change only with the image. The process skills are always
+          on. Disabling a Role-pack skill takes it out of the Implementers&apos; Role packs only; it stays installed, so process skills that call on it
+          still work.
+        </p>
+      </div>
+      <ul aria-label="Built-in skills" className="m-0 flex list-none flex-col gap-2 p-0">
+        {view.builtIns.map((skill) => (
+          <BuiltInRow key={skill.name} skill={skill} />
+        ))}
+      </ul>
+    </LibrarySection>
+  );
+}
+
+/** Assistant settings' Assistant skills: Add skill, and each Assistant skill with its switch. */
+export function AssistantSkills({ view }: { view: Pick<SkillLibraryView, "assistant"> }) {
+  return (
+    <LibrarySection
+      library="assistant"
+      description={
+        <>
+          They reach Assistant Tasks only, and the Enable switch alone decides whether the Assistant gets one. The Assistant has no shell, so a Skill
+          that runs code can&apos;t be one. {ONE_LIBRARY}
+        </>
+      }
+    >
+      <CrowdedAssistant skills={view.assistant} />
+      {view.assistant.length === 0 ? (
+        <p className="m-0 text-sm text-muted-foreground">No Assistant skills yet. One you add stays off until you enable it.</p>
+      ) : (
+        <ul aria-label={SKILL_LIBRARY_LABELS.assistant} className="m-0 flex list-none flex-col gap-3 p-0">
+          {view.assistant.map((skill) => (
+            <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
+          ))}
+        </ul>
+      )}
+    </LibrarySection>
+  );
+}
+
+/** One library's card: its name, what it reaches, Add skill, then its Skills. Every change is one Brain commit. */
+function LibrarySection({ library, description, children }: { library: SkillLibraryName; description: ReactNode; children: ReactNode }) {
+  const id = `${library}-skills`;
+  return (
+    <section id={id} aria-labelledby={`${id}-heading`} className="flex scroll-mt-4 flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex max-w-[600px] min-w-0 flex-col gap-1">
+          <h2 id={`${id}-heading`} className="m-0 text-sm font-semibold">
+            {SKILL_LIBRARY_LABELS[library]}
           </h2>
-          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-            They reach Assistant Tasks only, and the Enable switch alone decides whether the Assistant gets one. The Assistant has no shell, so a Skill
-            that runs code can&apos;t be one.
-          </p>
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">{description}</p>
         </div>
-        <CrowdedAssistant skills={view.assistant} />
-        {view.assistant.length === 0 ? (
-          <p className="m-0 text-sm text-muted-foreground">No Assistant skills yet. One you add stays off until you enable it.</p>
-        ) : (
-          <ul aria-label={SKILL_LIBRARY_LABELS.assistant} className="m-0 flex list-none flex-col gap-3 p-0">
-            {view.assistant.map((skill) => (
-              <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
-            ))}
-          </ul>
-        )}
-      </section>
-    </>
+        <AddSkill library={library} />
+      </div>
+      {children}
+    </section>
   );
 }
 
@@ -325,16 +337,15 @@ type AddFrom = "github" | "upload";
 type UploadBody = { readonly zip: string } | { readonly files: readonly { readonly path: string; readonly content: string }[] };
 
 /**
- * + Add skill: choose the library first, then paste a GitHub link or upload a
- * folder or a zip; review what it holds; save it disabled (a Factory skill
+ * + Add skill, into the library whose card it's on: paste a GitHub link or
+ * upload a folder or a zip; review what it holds; save it disabled (a Factory skill
  * for nobody). The factory unpacks a zip on its own side, so the browser only
  * sends bytes.
  */
-function AddSkill() {
+function AddSkill({ library }: { library: SkillLibraryName }) {
   const router = useRouter();
   const id = useId();
   const [open, setOpen] = useState(false);
-  const [library, setLibrary] = useState<SkillLibraryName | undefined>();
   const [from, setFrom] = useState<AddFrom>("github");
   const [link, setLink] = useState("");
   /** The link as the owner reviewed it, which the library keeps to check for updates on the same branch. */
@@ -354,7 +365,6 @@ function AddSkill() {
   function reset(next: boolean) {
     setOpen(next);
     if (!next) {
-      setLibrary(undefined);
       setFrom("github");
       clear();
     }
@@ -415,75 +425,56 @@ function AddSkill() {
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[640px]">
-        <DialogTitle>Add a skill</DialogTitle>
+        <DialogTitle>Add a skill to {SKILL_LIBRARY_LABELS[library]}</DialogTitle>
         <DialogDescription>
-          From GitHub, or a folder or a zip you upload, with exactly one SKILL.md. You review every file before anything is saved.
+          From GitHub, or a folder or a zip you upload, with exactly one SKILL.md. You review every file before anything is saved.{" "}
+          {library === "factory" ? "Factory skills reach factory Runs, by audience." : "Assistant skills reach Assistant Tasks; nothing that runs code."}
         </DialogDescription>
         <SegmentedControl
-          label="Library"
+          label="Add from"
           choices={[
-            { value: "factory", label: SKILL_LIBRARY_LABELS.factory, hint: "For factory Runs, by audience" },
-            { value: "assistant", label: SKILL_LIBRARY_LABELS.assistant, hint: "For Assistant Tasks; nothing that runs code" },
+            { value: "github", label: "GitHub" },
+            { value: "upload", label: "Upload" },
           ]}
-          value={library}
+          value={from}
           onChange={(next) => {
-            setLibrary(next);
-            setUpload(undefined);
-            setReview(undefined);
-            setError(undefined);
+            setFrom(next);
+            clear();
           }}
         />
-        {library === undefined ? (
-          <p className="m-0 text-xs text-muted-foreground">Choose the library it goes into first: a Skill stays in its library.</p>
+        {from === "github" ? (
+          <form onSubmit={fetchReview} aria-label="GitHub link" className="flex flex-col gap-2">
+            <p className="m-0 text-xs text-muted-foreground">
+              A link to a repo, or a folder in one. The factory reads it with its own GitHub access, so private repos work.
+            </p>
+            <Label>
+              GitHub link
+              <Input
+                value={link}
+                onChange={(e) => setLink(e.target.value)}
+                placeholder="https://github.com/owner/repo/tree/main/skills/name"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={error !== undefined && review === undefined}
+                aria-describedby={error !== undefined ? `${id}-error` : undefined}
+              />
+            </Label>
+            <div>
+              <Button type="submit" size="sm" variant="outline" disabled={busy || link.trim() === ""}>
+                Review
+              </Button>
+            </div>
+          </form>
         ) : (
-          <>
-            <SegmentedControl
-              label="Add from"
-              choices={[
-                { value: "github", label: "GitHub" },
-                { value: "upload", label: "Upload" },
-              ]}
-              value={from}
-              onChange={(next) => {
-                setFrom(next);
-                clear();
-              }}
-            />
-            {from === "github" ? (
-              <form onSubmit={fetchReview} aria-label="GitHub link" className="flex flex-col gap-2">
-                <p className="m-0 text-xs text-muted-foreground">
-                  A link to a repo, or a folder in one. The factory reads it with its own GitHub access, so private repos work.
-                </p>
-                <Label>
-                  GitHub link
-                  <Input
-                    value={link}
-                    onChange={(e) => setLink(e.target.value)}
-                    placeholder="https://github.com/owner/repo/tree/main/skills/name"
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-invalid={error !== undefined && review === undefined}
-                    aria-describedby={error !== undefined ? `${id}-error` : undefined}
-                  />
-                </Label>
-                <div>
-                  <Button type="submit" size="sm" variant="outline" disabled={busy || link.trim() === ""}>
-                    Review
-                  </Button>
-                </div>
-              </form>
-            ) : (
-              <div role="group" aria-label="Upload" className="flex flex-col gap-2">
-                <p className="m-0 text-xs text-muted-foreground">
-                  The factory unpacks a zip on its own side, and refuses one with links, absolute paths or &quot;..&quot; paths. Choosing a file reviews it.
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <UploadPicker label="Choose a zip" accept=".zip,application/zip" disabled={busy} onPick={(files) => reviewUpload(files, "zip")} />
-                  <UploadPicker label="Choose a folder" folder disabled={busy} onPick={(files) => reviewUpload(files, "folder")} />
-                </div>
-              </div>
-            )}
-          </>
+          <div role="group" aria-label="Upload" className="flex flex-col gap-2">
+            <p className="m-0 text-xs text-muted-foreground">
+              The factory unpacks a zip on its own side, and refuses one with links, absolute paths or &quot;..&quot; paths. Choosing a file reviews it.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <UploadPicker label="Choose a zip" accept=".zip,application/zip" disabled={busy} onPick={(files) => reviewUpload(files, "zip")} />
+              <UploadPicker label="Choose a folder" folder disabled={busy} onPick={(files) => reviewUpload(files, "folder")} />
+            </div>
+          </div>
         )}
         {error !== undefined && (
           <p id={`${id}-error`} role="alert" className="m-0 text-sm text-destructive">

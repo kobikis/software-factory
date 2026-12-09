@@ -8,7 +8,7 @@ import { zipArchive } from "../../../packages/foreman/src/testing/zip.ts";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
-// Settings → Skills on the e2e server's made-up GitHub (FACTORY_FAKE_SKILL_SOURCE=1,
+// The Skill Library (Factory settings, Assistant settings) on the e2e server's made-up GitHub (FACTORY_FAKE_SKILL_SOURCE=1,
 // apps/web/src/server/skill-source.ts): github.com/e2e/skills/tree/main/<name>
 // holds a Skill called <name>, with a script when the name has "scripted" in it,
 // and a new version each time it is reviewed again when the name has "evolving".
@@ -26,17 +26,22 @@ function commitsAbout(name: string, log = brainLog()): string[] {
 
 type Library = "Factory skills" | "Assistant skills";
 
-/** One of the page's two libraries. */
+/** Each library's own side's Settings page. */
+const LIBRARY_PAGES: Readonly<Record<Library, string>> = { "Factory skills": "/settings/factory", "Assistant skills": "/settings/assistant" };
+
+/** One of the two libraries, on its own Settings page. */
 function library(page: Page, name: Library) {
-  return page.getByRole("region", { name });
+  return page.getByRole("region", { name, exact: true });
 }
 
-/** Opens Add skill and chooses the library, which it asks for first. */
+/** Opens Add skill on the library's own card, going to its Settings page first when another page is open. */
 async function openAdd(page: Page, into: Library) {
-  await page.getByRole("button", { name: "Add skill" }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a skill" });
-  await expect(dialog.getByRole("radio", { name: "GitHub" })).toHaveCount(0);
-  await dialog.getByRole("radio", { name: new RegExp(`^${into}`) }).click();
+  const { origin, pathname } = new URL(page.url());
+  if (pathname !== LIBRARY_PAGES[into]) await page.goto(`${origin}${LIBRARY_PAGES[into]}`);
+  await library(page, into).getByRole("button", { name: "Add skill" }).click();
+  const dialog = page.getByRole("dialog", { name: `Add a skill to ${into}` });
+  // The library is the card's: the dialog doesn't ask for it.
+  await expect(dialog.getByRole("radiogroup", { name: "Library" })).toHaveCount(0);
   return dialog;
 }
 
@@ -50,9 +55,10 @@ async function addFromGitHub(page: Page, link: string, into: Library = "Factory 
 
 test("the owner adds a Skill from GitHub, reviews it, saves it disabled, chooses who it's for and enables it", async ({ page }) => {
   const name = `trip-${randomUUID().slice(0, 8)}`;
-  await page.goto("/settings");
-  await page.getByRole("region", { name: "Skills" }).getByRole("link", { name: "Manage skills" }).click();
-  await expect(page).toHaveURL(/\/settings\/skills$/);
+  await page.goto("/settings/factory");
+  // Factory settings holds only the Factory skills; the Assistant skills are on Assistant settings.
+  await expect(library(page, "Factory skills")).toBeVisible();
+  await expect(library(page, "Assistant skills")).toHaveCount(0);
 
   // The Built-in skills, the process ones locked and always on with the reason.
   const builtIns = page.getByRole("list", { name: "Built-in skills" });
@@ -104,28 +110,29 @@ test("the owner adds a Skill from GitHub, reviews it, saves it disabled, chooses
 
 test("a Skill with scripts is flagged on review in Factory skills, and refused for Assistant skills, saying why", async ({ page }) => {
   const name = `scripted-${randomUUID().slice(0, 8)}`;
-  await page.goto("/settings/skills");
+  await page.goto("/settings/assistant");
 
   const toAssistant = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`, "Assistant skills");
   await expect(toAssistant.getByRole("alert")).toHaveText(
     `${name} can't be an Assistant skill, because this file runs code: scripts/collect.sh. The Assistant has no shell. Add it to Factory skills instead.`,
   );
   await expect(toAssistant.getByRole("button", { name: "Save skill" })).toBeDisabled();
-  await toAssistant.getByRole("radio", { name: /^Factory skills/ }).click();
-  await toAssistant.getByRole("button", { name: "Review" }).click();
-  const files = toAssistant.getByRole("region", { name: "Review" }).getByRole("list", { name: "Files" });
+  await toAssistant.getByRole("button", { name: "Cancel" }).click();
+  await expect(library(page, "Assistant skills").getByRole("article", { name })).toHaveCount(0);
+
+  const toFactory = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`, "Factory skills");
+  const files = toFactory.getByRole("region", { name: "Review" }).getByRole("list", { name: "Files" });
   await expect(files.getByRole("listitem").filter({ hasText: "scripts/collect.sh" })).toContainText("runs code");
   await expect(files.getByRole("listitem").filter({ hasText: "SKILL.md" })).not.toContainText("runs code");
-  await toAssistant.getByRole("button", { name: "Save skill" }).click();
-  await expect(toAssistant).toBeHidden();
+  await toFactory.getByRole("button", { name: "Save skill" }).click();
+  await expect(toFactory).toBeHidden();
 
   await expect(library(page, "Factory skills").getByRole("article", { name })).toContainText("has scripts");
-  await expect(library(page, "Assistant skills").getByRole("article", { name })).toHaveCount(0);
   expect(commitsAbout(name)).toEqual([expect.stringMatching(new RegExp(`^Add Factory skill ${name} `))]);
 });
 
 test("a link with no SKILL.md, with several, or with a Built-in skill's name is refused, saying why", async ({ page }) => {
-  await page.goto("/settings/skills");
+  await page.goto("/settings/factory");
 
   const dialog = await addFromGitHub(page, "https://github.com/e2e/notes");
   await expect(dialog.getByRole("alert")).toHaveText(/No SKILL\.md in https:\/\/github\.com\/e2e\/notes\. Found README\.md, docs\/plan\.md\./);
@@ -158,7 +165,7 @@ test("the owner uploads a zip, reviews every file with scripts flagged, and save
     { name: `${name}/reference/notes.md`, content: `# Notes for ${name}\n` },
     { name: `${name}/scripts/collect`, content: "collect\n", mode: 0o100755 },
   ]);
-  await page.goto("/settings/skills");
+  await page.goto("/settings/factory");
 
   const dialog = await openUpload(page);
   await dialog.getByLabel("Choose a zip").setInputFiles({ name: `${name}.zip`, mimeType: "application/zip", buffer: Buffer.from(zip) });
@@ -184,7 +191,7 @@ test("the owner uploads a zip, reviews every file with scripts flagged, and save
 
 test("a zip with a .. path or a link is refused, saying why, and nothing is saved", async ({ page }) => {
   const name = `escaping-${randomUUID().slice(0, 8)}`;
-  await page.goto("/settings/skills");
+  await page.goto("/settings/factory");
   const dialog = await openUpload(page);
 
   const climbing = zipArchive([{ name: `${name}/SKILL.md`, content: skillMd(name) }, { name: `${name}/../../outside.md`, content: "x" }]);
@@ -208,7 +215,7 @@ test("the owner uploads a folder and reviews it the same way", async ({ page }) 
       await mkdir(dirname(join(folder, path)), { recursive: true });
       await writeFile(join(folder, path), content);
     }
-    await page.goto("/settings/skills");
+    await page.goto("/settings/factory");
 
     const dialog = await openUpload(page);
     await dialog.getByLabel("Choose a folder").setInputFiles(folder);
@@ -231,7 +238,7 @@ async function openMenuItem(page: Page, name: string, item: string, from: Librar
 
 test("Check for update shows what changed since the saved commit, and Approve update saves it, keeping it enabled and who it's for", async ({ page }) => {
   const name = `evolving-${randomUUID().slice(0, 8)}`;
-  await page.goto("/settings/skills");
+  await page.goto("/settings/factory");
   const add = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`);
   await add.getByRole("button", { name: "Save skill" }).click();
   await expect(add).toBeHidden();
@@ -273,7 +280,7 @@ test("Upload new version shows the same comparison before the owner approves it"
   const name = `reuploaded-${randomUUID().slice(0, 8)}`;
   const zip = (notes: string) =>
     Buffer.from(zipArchive([{ name: `${name}/SKILL.md`, content: skillMd(name) }, { name: `${name}/reference/notes.md`, content: notes }]));
-  await page.goto("/settings/skills");
+  await page.goto("/settings/factory");
   const add = await openUpload(page);
   await add.getByLabel("Choose a zip").setInputFiles({ name: `${name}.zip`, mimeType: "application/zip", buffer: zip("# Notes\n") });
   await expect(add.getByRole("region", { name: "Review" })).toContainText(name);
@@ -297,7 +304,7 @@ test("Upload new version shows the same comparison before the owner approves it"
 
 test("Remove asks for confirmation, then removes the Skill in one Brain commit", async ({ page }) => {
   const name = `removed-${randomUUID().slice(0, 8)}`;
-  await page.goto("/settings/skills");
+  await page.goto("/settings/factory");
   const add = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`);
   await add.getByRole("button", { name: "Save skill" }).click();
   await expect(add).toBeHidden();
@@ -355,7 +362,7 @@ test.describe("on a factory of its own", () => {
   test("the page warns when more than 20 Skills are on for one audience", async ({ page }) => {
     test.slow();
     const url = factory!.url;
-    await page.goto(`${url}/settings/skills`);
+    await page.goto(`${url}/settings/factory`);
     const warnings = library(page, "Factory skills").getByRole("status");
     await expect(warnings).toHaveCount(0);
 
@@ -424,7 +431,7 @@ test.describe("on a factory of its own with a git Brain", () => {
 
   test("the owner disables a Role-pack Built-in skill and enables it again, one Brain commit each; the process skills stay locked, saying why", async ({ page }) => {
     const url = factory!.url;
-    await page.goto(`${url}/settings/skills`);
+    await page.goto(`${url}/settings/factory`);
     const builtIns = page.getByRole("list", { name: "Built-in skills" });
 
     // A process skill has no switch: it is always on, and the page says why.
@@ -490,7 +497,7 @@ test.describe("the same Skill in both libraries, on a factory of its own with a 
     // "evolving": the made-up GitHub has a newer version each time it is reviewed again, so the two copies differ.
     const name = `evolving-both-${randomUUID().slice(0, 8)}`;
     const link = `https://github.com/e2e/skills/tree/main/${name}`;
-    await page.goto(`${url}/settings/skills`);
+    await page.goto(`${url}/settings/factory`);
 
     // Into Assistant skills: the review shows the library; the row has only the Enable switch.
     const toAssistant = await addFromGitHub(page, link, "Assistant skills");

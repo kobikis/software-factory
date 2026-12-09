@@ -1,11 +1,13 @@
 "use client";
 
-import { newestFirst } from "@software-factory/foreman/client";
+import type { InboxFilter } from "@software-factory/foreman";
+import { INBOX_FILTER_LABELS, INBOX_FILTERS, inboxFilterShows, isInboxFilter, newestFirst } from "@software-factory/foreman/client";
 import { ArrowLeft, History, Inbox as InboxIcon } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { useShortcut } from "@/hooks/use-shortcuts";
@@ -25,11 +27,16 @@ type Control = "approve" | "reject" | "answer";
 /** How often the list's ages ("12m") move on. */
 const AGE_TICK_MS = 30_000;
 
+/** Where this browser remembers the Inbox filter. */
+const FILTER_KEY = "sf.inbox.filter";
+
 /**
  * The Inbox: everything waiting on the owner in a list on the left, newest
  * first, and the selected item (`?item=`, the first item when none is named)
  * with its controls on the right. A toggle lists the recently resolved items
- * instead, read-only. At phone width the panes stack: the list, or the item
+ * instead, read-only. The All / Factory / Assistant filter (remembered in
+ * this browser) narrows either list to one side's items (INBOX_SIDES), with
+ * the shared ones under both; the sidebar's count stays the whole Inbox. At phone width the panes stack: the list, or the item
  * with a Back button. J/K/Enter/A/R/E work from the keyboard (SHORTCUTS in
  * lib/shortcuts), and `focus=decision` focuses the selected item's decision.
  *
@@ -44,12 +51,14 @@ export function Inbox() {
   const param = searchParams.get("item") ?? undefined;
   const focusDecision = searchParams.get("focus") === "decision";
   const [showResolved, setShowResolved] = useState(false);
+  const [filter, setFilter] = useRememberedFilter();
   const now = useNow();
   const controls = useRef<ItemControlsHandle>(null);
   const detail = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
-  const items = newestFirst(showResolved ? resolvedInbox : inbox);
+  const items = newestFirst(showResolved ? resolvedInbox : inbox).filter((item) => inboxFilterShows(filter, item));
+  const waiting = inbox.filter((item) => inboxFilterShows(filter, item)).length;
   const ids = items.map((item) => item.id);
   const selectedId = param ?? ids[0];
   const selected = selectedId === undefined ? undefined : [...items, ...inbox, ...resolvedInbox].find((item) => item.id === selectedId);
@@ -149,7 +158,7 @@ export function Inbox() {
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-5 py-[18px]">
           <div className="flex items-baseline gap-2.5">
             <h1 className="m-0 text-xl font-semibold">Inbox</h1>
-            {!loading && <span className="text-xs text-muted-foreground">{inbox.length === 0 ? "nothing waiting" : `${inbox.length} waiting`}</span>}
+            {!loading && <span className="text-xs text-muted-foreground">{waitingText(waiting, inbox.length)}</span>}
           </div>
           <div className="flex items-center gap-3">
             <span className="hidden text-xs text-muted-foreground md:inline">
@@ -162,11 +171,14 @@ export function Inbox() {
             </Button>
           </div>
         </header>
+        <div className="border-b border-border-subtle px-5 py-2.5">
+          <SegmentedControl label="Show" choices={INBOX_FILTERS.map((value) => ({ value, label: INBOX_FILTER_LABELS[value] }))} value={filter} onChange={setFilter} />
+        </div>
         <div ref={list}>
           {loading ? (
             <ListSkeleton />
           ) : items.length === 0 ? (
-            <EmptyList resolved={showResolved} />
+            <EmptyList resolved={showResolved} filter={filter} />
           ) : (
             <InboxList
               label={showResolved ? "Recently resolved items" : "Inbox items"}
@@ -211,6 +223,36 @@ export function Inbox() {
   );
 }
 
+/** "3 waiting", or with a filter on, "2 of 5 waiting". */
+function waitingText(shown: number, total: number): string {
+  if (total === 0) return "nothing waiting";
+  return shown === total ? `${total} waiting` : `${shown} of ${total} waiting`;
+}
+
+/** The Inbox filter, remembered in this browser; All until it says otherwise. */
+function useRememberedFilter(): [InboxFilter, (filter: InboxFilter) => void] {
+  const [filter, setFilter] = useState<InboxFilter>("all");
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(FILTER_KEY);
+      if (isInboxFilter(saved)) setFilter(saved);
+    } catch {
+      // No storage: All it is.
+    }
+  }, []);
+  return [
+    filter,
+    (choice) => {
+      setFilter(choice);
+      try {
+        localStorage.setItem(FILTER_KEY, choice);
+      } catch {
+        // Not remembered, but still applied.
+      }
+    },
+  ];
+}
+
 /** Now, moving on every so often so ages stay true. */
 function useNow(): Date {
   const [now, setNow] = useState(() => new Date());
@@ -238,12 +280,17 @@ function ListSkeleton() {
   );
 }
 
-function EmptyList({ resolved }: { resolved: boolean }) {
+/** What a filter narrows the list to, in "Nothing … is waiting on you." */
+const FILTERED_WORDS: Readonly<Record<Exclude<InboxFilter, "all">, string>> = { factory: "from the factory", assistant: "from the Assistant" };
+
+function EmptyList({ resolved, filter }: { resolved: boolean; filter: InboxFilter }) {
   return (
     <div className="flex flex-col items-start gap-2 px-5 py-8 text-sm text-muted-foreground">
       <InboxIcon aria-hidden className="size-5" />
       {resolved ? (
-        <p className="m-0">Nothing resolved yet. Items you or Slack decide show up here.</p>
+        <p className="m-0">Nothing resolved yet{filter === "all" ? "" : ` ${FILTERED_WORDS[filter]}`}. Items you or Slack decide show up here.</p>
+      ) : filter !== "all" ? (
+        <p className="m-0">Nothing {FILTERED_WORDS[filter]} is waiting on you.</p>
       ) : (
         <>
           <p className="m-0">Nothing is waiting on you.</p>

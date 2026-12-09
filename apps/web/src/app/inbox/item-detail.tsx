@@ -17,6 +17,7 @@ import {
   resolutionSummary,
   scheduleWhen,
   usd,
+  SETTINGS_PAGES,
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
@@ -237,8 +238,8 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
         <Para>
           Cost <strong>{usd(item.costUsd)}</strong> this month ({item.month}) of the {usd(item.ceilingUsd)} ceiling. Running Runs finish; no new Run starts
           until you continue, the month ends, or the ceiling is raised in{" "}
-          <Link href="/settings" className="text-link">
-            Settings
+          <Link href={`${SETTINGS_PAGES.factory.path}#limits`} className="text-link">
+            {SETTINGS_PAGES.factory.title}
           </Link>
           .
         </Para>

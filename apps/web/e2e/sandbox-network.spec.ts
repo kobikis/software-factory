@@ -4,7 +4,7 @@ import { startOwnFactory } from "./own-factory";
 // The Settings page says how agent sandboxes reach the network (README "Sandbox network").
 
 test("Settings shows the sandbox network locked to the gateway, with the hosts agents may reach", async ({ page }) => {
-  await page.goto("/settings");
+  await page.goto("/settings/factory");
 
   const section = page.getByRole("region", { name: "Sandboxes", exact: true });
   await expect(section.getByText("Sandbox network: locked")).toBeVisible();
@@ -15,7 +15,7 @@ test('Settings says "Sandbox network: open" when the env file sets FACTORY_SANDB
   test.slow();
   const factory = await startOwnFactory({ FACTORY_SANDBOX_EGRESS: "open" });
   try {
-    await page.goto(`${factory.url}/settings`);
+    await page.goto(`${factory.url}/settings/factory`);
 
     const section = page.getByRole("region", { name: "Sandboxes", exact: true });
     await expect(section.getByText("Sandbox network: open")).toBeVisible();

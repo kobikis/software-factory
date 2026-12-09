@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory } from "./own-factory";
 
-// The Assistant page's Memory tab, with the canned Assistant (its connectors
+// The Assistant's Memory, on Assistant settings, with the canned Assistant (its connectors
 // are demo data on the main server). Other tests share the main server and
 // its Assistant's memory, so the tests there find and forget only their own
 // entries; pausing and Forget everything run on a factory of their own.
@@ -25,9 +25,11 @@ function summary(page: Page) {
   return page.getByRole("main").getByRole("status", { name: "Memory summary" });
 }
 
-async function openMemoryTab(page: Page) {
-  await page.getByRole("tablist", { name: "Assistant sections" }).getByRole("tab", { name: "Memory" }).click();
-  await expect(page).toHaveURL(/\?tab=memory$/);
+/** Memory, from the sidebar's Assistant settings. */
+async function openMemory(page: Page) {
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Assistant settings" }).click();
+  await expect(page).toHaveURL(/\/settings\/assistant$/);
+  await expect(page.getByRole("region", { name: "Memory", exact: true })).toBeVisible();
   await expect(summary(page)).toBeVisible();
 }
 
@@ -52,7 +54,7 @@ test("the owner finds what the Assistant remembers of a Task, sees where it came
   await page.getByRole("button", { name: "Ask" }).click();
   await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: fromMail })).toContainText("Mail matching");
 
-  await openMemoryTab(page);
+  await openMemory(page);
   await page.getByRole("searchbox", { name: "Search memory" }).fill(word);
 
   await expect(summary(page)).toHaveText(`2 memories match “${word}”.`);
@@ -73,7 +75,7 @@ test("the owner finds what the Assistant remembers of a Task, sees where it came
   await expect(summary(page)).toHaveText(`1 memory matches “${word}”.`);
   await expect(memories(page).filter({ hasText: plain })).toHaveCount(0);
   // It stays forgotten on the next visit.
-  await page.goto("/assistant?tab=memory");
+  await page.goto("/settings/assistant");
   await page.getByRole("searchbox", { name: "Search memory" }).fill(word);
   await expect(summary(page)).toHaveText(`1 memory matches “${word}”.`);
 });
@@ -88,7 +90,7 @@ test("the owner pauses memory and makes the Assistant forget everything; the fac
       join(factory.assistantDataDir, "memory", "tasks.jsonl"),
       `${JSON.stringify({ taskId: "before", text: "What did my bank write?", at: "2026-11-01T10:00:00.000Z", result: `It said ${planted}.`, external: true })}\n`,
     );
-    await page.goto(`${factory.url}/assistant?tab=memory`);
+    await page.goto(`${factory.url}/settings/assistant`);
     await expect(memories(page)).toHaveCount(1);
     await expect(memories(page).first()).toContainText(planted);
     await expect(memories(page).first()).toContainText("From Task before");
@@ -101,10 +103,10 @@ test("the owner pauses memory and makes the Assistant forget everything; the fac
     await expect(summary(page)).toHaveText("1 memory. Memory is paused: nothing new is remembered.");
 
     // A Task asked while paused is answered, and not remembered.
-    await page.getByRole("tab", { name: "Chat" }).click();
+    await page.goto(`${factory.url}/assistant`);
     const whilePaused = `Testing the Assistant ${randomUUID()}`;
     await askInChat(page, whilePaused);
-    await page.getByRole("tab", { name: "Memory" }).click();
+    await openMemory(page);
     await expect(summary(page)).toHaveText("1 memory. Memory is paused: nothing new is remembered.");
     await expect(memories(page).filter({ hasText: whilePaused })).toHaveCount(0);
 

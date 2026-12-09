@@ -59,7 +59,7 @@ export class GitHubRefusedError extends NotConnectedError {
   constructor() {
     super(
       "GitHub refused the Assistant's token: it was revoked, has expired or was deleted.",
-      "The owner can connect GitHub for the Assistant again on the factory's Connections page (Settings → Connections).",
+      "The owner can connect GitHub for the Assistant again on the factory's Assistant settings page.",
     );
     this.name = "GitHubRefusedError";
   }

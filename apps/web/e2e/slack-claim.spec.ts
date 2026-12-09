@@ -13,7 +13,7 @@ import { startOwnFactory, type OwnFactory } from "./own-factory";
 
 const CLAIMED = "You're now this factory's owner.";
 const REFUSED =
-  "That claim didn't work. To claim this factory, start a claim on the Slack card under Settings → Connections, then DM me the one-time code it shows.";
+  "That claim didn't work. To claim this factory, start a claim on the Slack card in General settings, then DM me the one-time code it shows.";
 
 test.describe.configure({ mode: "serial" });
 
@@ -96,7 +96,7 @@ function wrong(code: string): string {
 test("the owner claims the factory from Slack with the card's code while the env file sets Slack's tokens, and the card shows them live", async ({ page }) => {
   test.setTimeout(120_000);
   const api = page.request;
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   const card = slackCard(page);
   const owner = ownerSection(page);
   await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();
@@ -136,7 +136,7 @@ test("the owner claims the factory from Slack with the card's code while the env
 test("replacing an owner asks first; a code said in a channel is refused and stops working", async ({ page }) => {
   test.setTimeout(120_000);
   const api = page.request;
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   const card = slackCard(page);
   const owner = ownerSection(page);
   await expect(card.getByRole("definition").last()).toHaveText("Olive Owner (UOWNER)");
@@ -184,7 +184,7 @@ test("replacing an owner asks first; a code said in a channel is refused and sto
 test("the owner is typed and cleared on the card while the env file sets Slack's tokens; a code left unused expires", async ({ page }) => {
   test.setTimeout(90_000);
   await page.clock.install();
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   const card = slackCard(page);
   const owner = ownerSection(page);
   await expect(card.getByRole("definition").last()).toHaveText("nadia (UNEWOWNER)");

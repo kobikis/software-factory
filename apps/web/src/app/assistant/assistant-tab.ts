@@ -1,7 +1,6 @@
-/** The Assistant page's tabs, as `?tab=` names them, with their labels. */
+/** The Assistant page's tabs, as `?tab=` names them, with their labels. Memory is on Assistant settings. */
 export const ASSISTANT_TABS = [
   { id: "chat", label: "Chat" },
-  { id: "memory", label: "Memory" },
   { id: "activity", label: "Activity" },
 ] as const;
 

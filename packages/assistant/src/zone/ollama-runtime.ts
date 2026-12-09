@@ -121,7 +121,7 @@ export class OllamaRuntime implements AssistantRuntime {
     const { address, model, gateway } = this.#config;
     const addressProblem = ollamaAddressProblem(address);
     if (addressProblem !== undefined) throw new Error(addressProblem);
-    if (model === undefined || model.trim() === "") throw new Error("No local model is picked: choose one on the factory's Connections page.");
+    if (model === undefined || model.trim() === "") throw new Error("No local model is picked: choose one on the factory's Assistant settings page.");
     const modelProblem = ollamaModelProblem(model);
     if (modelProblem !== undefined) throw new Error(modelProblem);
     if (gateway === undefined || this.#config.fetch === undefined) throw new Error(GATEWAY_DOWN);
@@ -225,10 +225,10 @@ export class OllamaRuntime implements AssistantRuntime {
         throw new Error(GATEWAY_DOWN);
       }
       if (response.status === 404 && response.headers.get("x-sf-gateway") === null) {
-        throw new Error(`Ollama doesn't have the model ${model}. Pull it with \`ollama pull ${model}\`, or pick another on the Connections page.`);
+        throw new Error(`Ollama doesn't have the model ${model}. Pull it with \`ollama pull ${model}\`, or pick another on Assistant settings.`);
       }
       if (response.headers.get("x-sf-gateway") === "upstream-failed") {
-        throw new Error("Ollama isn't answering on this machine. Start it (`ollama serve`), or check its address on the Connections page.");
+        throw new Error("Ollama isn't answering on this machine. Start it (`ollama serve`), or check its address on Assistant settings.");
       }
       if (!response.ok) throw new Error(`The local model refused the request (${response.status}).`);
       return response.json();

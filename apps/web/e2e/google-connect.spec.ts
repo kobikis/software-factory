@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
-// Connecting Google for the Assistant from the Connections page. The main
+// Connecting Google for the Assistant from its card (on Assistant settings). The main
 // e2e server gives the Assistant demo connectors in its env, so its Google
 // card is read-only; these tests run a factory of their own on the fake
 // Google (FACTORY_FAKE_GOOGLE_ASSISTANT=1): its consent page is on the other
@@ -42,7 +42,7 @@ function googleCard(page: Page) {
 }
 
 async function openConnections(page: Page) {
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings/assistant`);
   await expect(googleCard(page)).toBeVisible();
 }
 
@@ -61,7 +61,7 @@ async function consent(page: Page, button: "Connect Google" | "Reconnect", { ext
   await page.getByRole("textbox", { name: "Email" }).fill("owner@example.com");
   if (extra !== undefined) await page.getByLabel("Also granted before").selectOption(extra);
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page).toHaveURL(`${factory.url}/settings/connections`);
+  await expect(page).toHaveURL(`${factory.url}/settings/assistant`);
 }
 
 /** The event stream's snapshot, as the browser gets it. */
@@ -259,7 +259,7 @@ test("a callback that isn't the browser's own attempt keeps nothing", async ({ p
   // Someone sends the owner a callback link with a code and state of their own.
   await page.goto(`${factory.url}/api/connections/google/callback?code=someone-elses-code&state=someone-elses-state`);
 
-  await expect(page).toHaveURL(`${factory.url}/settings/connections`);
+  await expect(page).toHaveURL(`${factory.url}/settings/assistant`);
   await expect(googleCard(page).getByRole("alert", { name: "Connect Google" })).toHaveText(
     "That sign-in with Google had expired or was used already. Press Connect Google again.",
   );

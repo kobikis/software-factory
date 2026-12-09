@@ -133,7 +133,7 @@ test("the menu goes to the next Inbox item", async ({ page }) => {
   await search(page).fill("next inbox");
   await page.keyboard.press("Enter");
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).not.toBeNull();
-  await expect(selectedItem(page).getByRole("heading", { level: 2 })).toBeVisible();
+  await expect(selectedItem(page).getByRole("heading", { level: 2 }).first()).toBeVisible();
 });
 
 test("pausing new Runs asks first, and sends the pause through UpdateSettings only once confirmed, leaving Coding Hours alone", async ({ page }) => {
@@ -183,7 +183,9 @@ test("G then a letter goes to each place", async ({ page, baseURL }) => {
     ["i", "/inbox", "Inbox"],
     ["a", "/assistant", "Assistant"],
     ["b", "/brain", "Brain"],
-    ["s", "/settings", "Settings"],
+    ["f", "/settings/factory", "Factory settings"],
+    ["t", "/settings/assistant", "Assistant settings"],
+    ["s", "/settings", "General settings"],
     ["o", "/", "Orders"],
   ] as const) {
     await page.keyboard.press("g");
@@ -206,9 +208,11 @@ test("? lists every shortcut, grouped by where it works, from any page", async (
     "Go to Orders",
     "Go to Assistant",
     "Go to Brain",
-    "Go to Settings",
+    "Go to Factory settings",
+    "Go to Assistant settings",
+    "Go to General settings",
   ]) {
-    await expect(everywhere.getByRole("listitem").filter({ hasText: label })).toHaveCount(1);
+    await expect(everywhere.getByRole("listitem").filter({ has: page.getByText(label, { exact: true }) })).toHaveCount(1);
   }
   await expect(everywhere.getByRole("listitem").filter({ hasText: "Go to Brain" })).toContainText("GB");
   const inbox = overlay.getByRole("region", { name: "Inbox" });

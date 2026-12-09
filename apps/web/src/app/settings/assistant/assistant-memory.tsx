@@ -11,15 +11,14 @@ import {
 } from "@software-factory/foreman/client";
 import { Brain, Globe, Newspaper } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Eyebrow } from "@/components/eyebrow";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { cn } from "@/lib/utils";
-import { sendCommand } from "../send-command";
-import { askAssistant } from "./assistant-request";
+import { askAssistant } from "../../assistant/assistant-request";
+import { sendCommand } from "../../send-command";
 
 /** What the owner types to confirm Forget everything. */
 const FORGET_EVERYTHING_WORD = "forget";
@@ -33,7 +32,7 @@ type Loaded = { readonly page: AssistantMemoryPage; readonly search: string } | 
 const readMemory = (search: string, limit: number) => askAssistant<AssistantMemoryPage>("/api/assistant/memory", { search, limit });
 
 /**
- * The Memory tab: what the Assistant remembers (past Tasks it can recall, and
+ * Assistant settings' Memory: what the Assistant remembers (past Tasks it can recall, and
  * its digests), newest first, with search; Forget one, Forget everything, and
  * the switch that pauses new memories. Each page is read from the Assistant
  * when shown and lives only in this page.
@@ -80,14 +79,7 @@ export function AssistantMemory() {
   const page = loaded && "page" in loaded ? loaded.page : undefined;
 
   return (
-    <section aria-labelledby="assistant-memory-heading" className="flex max-w-3xl min-w-0 flex-col gap-4 pb-10">
-      <div className="flex flex-col gap-1">
-        <Eyebrow id="assistant-memory-heading">What the Assistant remembers</Eyebrow>
-        <p className="m-0 text-sm text-muted-foreground">
-          It recalls these in later Tasks. A Task that read mail, the calendar, Drive or the web could have been steered by what it read, so its
-          memory is marked {MEMORY_EXTERNAL_LABEL}. Forget anything that looks wrong.
-        </p>
-      </div>
+    <div className="flex min-w-0 flex-col gap-4">
       <PauseSwitch paused={page?.paused} onChange={(paused) => change({ type: "PauseAssistantMemory", paused, from: "ui" })} />
       <form role="search" aria-label="Search memory" className="flex items-end gap-2" onSubmit={(event: FormEvent) => (event.preventDefault(), setSearch(typed.trim()))}>
         <Label className="flex-1">
@@ -123,7 +115,7 @@ export function AssistantMemory() {
           )}
         </>
       )}
-    </section>
+    </div>
   );
 }
 

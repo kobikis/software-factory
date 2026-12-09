@@ -78,6 +78,7 @@ describe("`skills` on Telegram", () => {
     expect(reply).toContain("Built-in skills");
     expect(reply).toContain("grill-with-docs · Built-in · for every Order: the Foreman starts Runs with it · always on");
     expect(reply).toContain("diagnosing-bugs · Built-in · for devops Implementers · disabled");
+    expect(reply).toContain("Add, change or remove Factory skills on Factory settings and Assistant skills on Assistant settings in the factory UI.");
     expect(ports.assistant.tasks).toEqual([]);
   });
 
@@ -101,7 +102,9 @@ describe("`skills` on Telegram", () => {
     for (const text of attempts) telegram.message(OWNER, text);
 
     await vi.waitFor(() => expect(toOwner()).toHaveLength(attempts.length));
-    for (const reply of toOwner()) expect(reply).toContain("The Skill Library changes only on the Skills page in the factory UI");
+    for (const reply of toOwner()) expect(reply).toContain(
+      "The Skill Library changes only in the factory UI, where you can review a Skill's files first: Factory skills on Factory settings, Assistant skills on Assistant settings.",
+    );
     expect(await foreman.skills.list()).toEqual(before);
     expect(ports.brainStore.commits).toHaveLength(commits);
     expect(ports.assistant.tasks).toEqual([]);

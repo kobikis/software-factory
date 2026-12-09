@@ -41,6 +41,8 @@ export {
   skillListings,
   skillsUsedText,
 } from "./skill-words.ts";
+export { CONNECTION_SETTINGS_PAGES, SETTINGS_PAGES } from "./settings-pages.ts";
+export type { SettingsPageName } from "./settings-pages.ts";
 export type { SkillLibraryName, SkillListing } from "./skill-words.ts";
 export {
   ALL_AREAS,
@@ -164,6 +166,11 @@ export {
   changeSizeText,
   checksSummary,
   holdoutSummary,
+  INBOX_FILTER_LABELS,
+  INBOX_FILTERS,
+  INBOX_SIDES,
+  inboxFilterShows,
+  isInboxFilter,
   mergeGateChangeSize,
   inboxItemSubject,
   isAimedLesson,
@@ -173,6 +180,7 @@ export {
   resolutionSummary,
   verifyingRoundSummary,
 } from "./inbox-view.ts";
+export type { InboxFilter, InboxSide } from "./inbox-view.ts";
 export {
   boardColumns,
   groupOrders,

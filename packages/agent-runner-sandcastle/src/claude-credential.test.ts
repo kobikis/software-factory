@@ -69,7 +69,7 @@ describe("the factory's Claude credential, per Run", () => {
       type: "RunFailed",
       runId,
       reason:
-        "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Settings → Connections → Claude for the factory, " +
+        "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Factory settings → Claude for the factory, " +
         "or set ANTHROPIC_API_KEY in the env file, then retry.",
       retry: false,
     });

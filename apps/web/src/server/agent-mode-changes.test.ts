@@ -3,7 +3,7 @@ import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it } from "vitest";
 import { createAgentModeChanges, FakeDocker, FakeServiceController, isUnderService, LaunchdServiceController } from "./agent-mode-changes";
 
-// Settings → Agents' server side: switching to real agents checks what it can first (Docker,
+// Factory settings → Agents' server side: switching to real agents checks what it can first (Docker,
 // the sandbox image, a Claude credential) behind fakes, saves only when they pass or the owner
 // saves anyway, refuses values the env file sets, and restarts only under the service.
 
@@ -51,7 +51,7 @@ describe("checking what real agents need", () => {
         {
           id: "claude",
           ok: false,
-          message: "There's no Claude credential. Paste an API key on Settings → Connections → Claude for the factory, or set ANTHROPIC_API_KEY in the env file.",
+          message: "There's no Claude credential. Paste an API key on Factory settings → Claude for the factory, or set ANTHROPIC_API_KEY in the env file.",
         },
       ],
     });

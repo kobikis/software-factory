@@ -18,7 +18,7 @@ export interface AgentModeNotice {
   readonly restartNow: boolean;
 }
 
-/** Each agent mode's name, as Settings → Agents and Slack show it. */
+/** Each agent mode's name, as Factory settings → Agents and Slack show it. */
 export const AGENT_MODE_LABELS: Record<AgentMode, string> = { pretend: "Pretend agents", real: "Real agents" };
 
 /** What each agent mode means for the owner. */
@@ -53,13 +53,13 @@ export function agentModeLines(saved: Pick<Settings, "agentMode" | "sandboxImage
   ];
 }
 
-/** Each agent mode as Settings → Agents says it in one plain line; pretend's is also what its For testing fold says it is. */
+/** Each agent mode as Factory settings → Agents says it in one plain line; pretend's is also what its For testing fold says it is. */
 export const AGENT_MODE_LINES: Record<AgentMode, string> = {
   real: "Real agents: Claude Code in Docker, spends real money",
   pretend: "Pretend agents: free, made-up work, for trying the factory and for tests",
 };
 
-/** Settings → Agents' Agent mode, at a glance: its line, whether the For testing fold starts open, and why. */
+/** Factory settings → Agents' Agent mode, at a glance: its line, whether the For testing fold starts open, and why. */
 export interface AgentModeSummary {
   /** The mode the factory uses from its next start (the env file's, else the saved one). */
   readonly line: string;

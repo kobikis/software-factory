@@ -47,7 +47,7 @@ describe("the canned Assistant, asked to look something up", () => {
 
   it("passes on why it can't look, rather than saying nothing was found", async () => {
     expect(await ask("look up calendar", NO_CONNECTORS)).toBe(
-      "Google Calendar isn't connected, so I can't see the calendar. The owner can connect Google for the Assistant on the factory's Connections page (Settings → Connections).",
+      "Google Calendar isn't connected, so I can't see the calendar. The owner can connect Google for the Assistant on the factory's Assistant settings page.",
     );
   });
 

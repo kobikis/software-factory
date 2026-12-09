@@ -82,7 +82,7 @@ export function watchAssistantGitHub(host: { assistant: AssistantPort; now(): st
 }
 
 /** Where the owner connects Google for the Assistant, in words. */
-const CONNECTIONS_PAGE = "the Connections page (Settings → Connections)";
+const ASSISTANT_SETTINGS = "the Assistant settings page";
 
 /** The Assistant page's line about Gmail, Calendar and Drive, and a hint when there's more to say. */
 export function assistantConnectorsSummary(state: AssistantConnectorState | undefined): { status: string; hint?: string } {
@@ -94,12 +94,12 @@ export function assistantConnectorsSummary(state: AssistantConnectorState | unde
     case "not-connected":
       return {
         status: "Gmail, Calendar, Drive: not connected",
-        hint: `Connect Google for the Assistant on ${CONNECTIONS_PAGE} to use them.`,
+        hint: `Connect Google for the Assistant on ${ASSISTANT_SETTINGS} to use them.`,
       };
     case "refused":
       return {
         status: "Gmail, Calendar, Drive: Google refused access",
-        hint: `Google refused the Assistant's token: the grant was revoked or has expired. Reconnect it on ${CONNECTIONS_PAGE}.`,
+        hint: `Google refused the Assistant's token: the grant was revoked or has expired. Reconnect it on ${ASSISTANT_SETTINGS}.`,
       };
     case undefined:
       return { status: "Gmail, Calendar, Drive: not known yet", hint: "The Assistant says once its process is up." };

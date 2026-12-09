@@ -114,10 +114,10 @@ async function githubLines(githubNotifications: GitHubNotificationsConnector | u
     unread = await githubNotifications.unread();
   } catch (error) {
     if (error instanceof GitHubNotificationsRefusedError) {
-      return ["• GitHub notifications: GitHub refused the notifications token. Add a new one on the GitHub card (Settings → Connections)."];
+      return ["• GitHub notifications: GitHub refused the notifications token. Add a new one on the GitHub card (Assistant settings)."];
     }
     if (error instanceof NotConnectedError) {
-      return ["• GitHub notifications: not connected. Add a notifications token on the GitHub card (Settings → Connections) to see review requests and mentions here."];
+      return ["• GitHub notifications: not connected. Add a notifications token on the GitHub card (Assistant settings) to see review requests and mentions here."];
     }
     return [`• GitHub notifications couldn't be read: ${error instanceof Error ? error.message : String(error)}`];
   }
@@ -167,7 +167,7 @@ async function digestFor(
     calendarLine,
     unreadLine,
     driveLine,
-    ...(!events || !unread || !files ? ["Connect Google for the Assistant on the Connections page (Settings → Connections) to see them here."] : []),
+    ...(!events || !unread || !files ? ["Connect Google for the Assistant on the Assistant settings page to see them here."] : []),
     ...github,
   ].join("\n");
 }

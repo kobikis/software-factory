@@ -86,7 +86,7 @@ Then, in the browser:
 4. One agent will ask you a question; answer it in the Inbox.
 5. When testing is done, approve the merge in the Inbox. The Order finishes.
 
-Look around **Settings**, the **Brain** and the **Assistant** too. The pretend agents give made-up answers and cost nothing. **Settings → Agents** says "Pretend agents are on" and shows the choice in its open **For testing** fold.
+Look around the three Settings pages (**Factory settings**, **Assistant settings**, **General settings**), the **Brain** and the **Assistant** too. The pretend agents give made-up answers and cost nothing. **Factory settings → Agents** says "Pretend agents are on" and shows the choice in its open **For testing** fold.
 
 ### Part 2: run real agents
 
@@ -106,8 +106,8 @@ You need Docker Desktop running, the GitHub CLI signed in (`gh auth login`), and
    make service-install   # starts at login, restarts if it crashes
    ```
 3. On the page (http://127.0.0.1:3000):
-   - **Settings → Connections → Claude for the factory:** paste the API key. It's checked with Claude, kept in the macOS Keychain, and used from the next Run on, with no restart.
-   - **Settings → Agents:** open **For testing** (open already while pretend agents are on) and choose **Real agents**. It checks that Docker is running, the image is built and the key is set, then offers **Restart now**.
+   - **Factory settings → Claude for the factory:** paste the API key. It's checked with Claude, kept in the macOS Keychain, and used from the next Run on, with no restart.
+   - **Factory settings → Agents:** open **For testing** (open already while pretend agents are on) and choose **Real agents**. It checks that Docker is running, the image is built and the key is set, then offers **Restart now**.
 4. Start an Order on `<you>/sf-playground`. The first Order on a repo sets it up first (**Onboarding**): it adds a few files the agents need, as a PR for you to approve.
 
 Prefer the terminal? `make real` starts the factory with real agents in the foreground instead, and anything the page sets can go in the settings file (`ANTHROPIC_API_KEY`, `FACTORY_AGENT_RUNNER`, `FACTORY_SANDBOX_IMAGE`; see [docs/reference.md](docs/reference.md)). The settings file wins over the page, and the page shows **Set in the env file** for anything set there.
@@ -135,20 +135,22 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 
 ### The web page
 
+The sidebar keeps the factory and the Assistant apart: the **Inbox** at the top, then a **Factory** group (Orders, Brain, Factory settings, your Target Repos and the month's Cost), an **Assistant** group (Assistant, Assistant settings), and **General settings** at the bottom.
+
 - **Orders**: every Order, with its step and cost. Press **N** for a new one.
 - **An Order's page**: the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost. **Abandon Order** stops an open one.
 - **Deleting an Order**: a finished or abandoned Order has a **Delete Order** button on its page and its row in the Orders list. It disappears from the factory, and its leftovers on your Mac (agent sandboxes, the factory's local branches for it, test evidence) are removed. Its PRs, issues and branches on GitHub stay, its cost still counts in your totals, and the factory's log keeps a note that it existed. Abandon an open Order first. Only the web page can delete, not Slack or Telegram.
-- **Inbox**: everything waiting on you.
+- **Inbox**: everything waiting on you, from both sides. **All / Factory / Assistant** narrows it to one side; your browser remembers the choice.
 - **Brain**: what the factory remembers. Read-only.
-- **Assistant**: chat with your Assistant, see its digests, its schedules, what it looked up, and what it remembers.
-- **Settings → Skills**: the Skill Library, in two libraries that share nothing: **Factory skills** reach factory Runs and **Assistant skills** reach Assistant Tasks. Add a Skill from a GitHub link or upload a folder or a zip into one of them, review every file (scripts are flagged "runs code"; a Skill that runs code can't be an Assistant skill), then enable it, and for a Factory skill choose which agents it's for. A new Skill stays off until you do. To use a Skill on both sides, add it to both: each copy has its own version, switch and updates. Updates are by hand: Check for update (GitHub) or Upload new version shows what changed, file by file, and only Approve update saves it. Remove asks first. The Built-in skills are listed, locked. Each change is one commit in the Brain. Each Run's page and each Assistant Task show the Skills it used, with their versions.
-- **Settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, connections, and more. Choices that exist for trying the factory and for tests (**Pretend agents**, and the Assistant's **Canned** runtime) wait in a closed **For testing** fold. It opens by itself, and says so, while one of them is in use.
+- **Assistant**: chat with your Assistant, see its digests, its schedules and what it looked up. What it remembers is in **Memory**, on **Assistant settings**.
+- **Factory skills** (on **Factory settings**) and **Assistant skills** (on **Assistant settings**): the Skill Library, in two libraries that share nothing: **Factory skills** reach factory Runs and **Assistant skills** reach Assistant Tasks. Add a Skill from a GitHub link or upload a folder or a zip into one of them, review every file (scripts are flagged "runs code"; a Skill that runs code can't be an Assistant skill), then enable it, and for a Factory skill choose which agents it's for. A new Skill stays off until you do. To use a Skill on both sides, add it to both: each copy has its own version, switch and updates. Updates are by hand: Check for update (GitHub) or Upload new version shows what changed, file by file, and only Approve update saves it. Remove asks first. The Built-in skills are listed, locked. Each change is one commit in the Brain. Each Run's page and each Assistant Task show the Skills it used, with their versions.
+- **Factory settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, Claude for the factory, sandboxes, Diff check and the Factory skills. **Assistant settings**: the Assistant's model, Google, GitHub, the Assistant skills and its Memory. **General settings**: Slack, Telegram and Appearance, which both use. Choices that exist for trying the factory and for tests (**Pretend agents**, and the Assistant's **Canned** runtime) wait in a closed **For testing** fold. It opens by itself, and says so, while one of them is in use.
 
 Press **⌘K** for the command menu and **?** for keyboard shortcuts.
 
 ### Slack
 
-Connect it under **Settings → Connections → Slack**: the page walks you through making the Slack app and pasting its tokens. Then:
+Connect it under **General settings → Slack**: the page walks you through making the Slack app and pasting its tokens. Then:
 
 - **Mention the bot** with a request and `repo:owner/name` to start an Order. Each Order gets its own thread.
 - **Answer and approve** in the thread, with buttons.
@@ -157,24 +159,24 @@ Connect it under **Settings → Connections → Slack**: the page walks you thro
 
 ### Telegram
 
-Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **Settings → Connections → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
+Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **General settings → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
 
 Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 
 ### The Assistant
 
-Ask it things on the Assistant page, in Slack, or in Telegram. It can search the web and, once connected (**Settings → Connections → Google for the Assistant**), read your Gmail, Calendar and Drive. Connect **GitHub for the Assistant** there too, with a fine-grained token you make for it, and it searches and reads your issues and pull requests (comments, reviews, checks), reads files in your repos, and tells you which CI checks failed. Add an optional second token there (a classic one with only the `notifications` scope, since GitHub's notifications API takes no other kind) and it lists your GitHub notifications, puts review requests and mentions in the morning digest, and tells you once when a review is waiting on you. It **only reads**: if it wants to send something, comment on GitHub, open an issue or start an Order, that waits in your Inbox. A GitHub comment or issue you approve is posted exactly as shown, once, by the factory rather than the Assistant, and the Task links to it.
+Ask it things on the Assistant page, in Slack, or in Telegram. It can search the web and, once connected (**Assistant settings → Google for the Assistant**), read your Gmail, Calendar and Drive. Connect **GitHub for the Assistant** there too, with a fine-grained token you make for it, and it searches and reads your issues and pull requests (comments, reviews, checks), reads files in your repos, and tells you which CI checks failed. Add an optional second token there (a classic one with only the `notifications` scope, since GitHub's notifications API takes no other kind) and it lists your GitHub notifications, puts review requests and mentions in the morning digest, and tells you once when a review is waiting on you. It **only reads**: if it wants to send something, comment on GitHub, open an issue or start an Order, that waits in your Inbox. A GitHub comment or issue you approve is posted exactly as shown, once, by the factory rather than the Assistant, and the Task links to it.
 
 - **Digest:** every weekday at 08:00 it sends a summary of your day; every 30 minutes it checks for anything urgent.
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.
-- **Skills:** add a Skill to **Assistant skills** in **Settings → Skills**, enable it, and ask for it in plain words, such as "use the trip-planner skill". Each Task gets the Skills that were on when it started, read-only, and may read their files but nothing else on disk. Skills with scripts never reach it, since it has no shell. They are written next to its data folder (`<data folder>-skills`), and its container mounts that folder read-only.
-- **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs an Anthropic API key of its own, from the Claude Console, set on **Settings → Connections → The Assistant's model** (or as `ASSISTANT_ANTHROPIC_API_KEY` in the env file). The card checks it with Claude before you save it.
+- **Skills:** add a Skill to **Assistant skills** on **Assistant settings**, enable it, and ask for it in plain words, such as "use the trip-planner skill". Each Task gets the Skills that were on when it started, read-only, and may read their files but nothing else on disk. Skills with scripts never reach it, since it has no shell. They are written next to its data folder (`<data folder>-skills`), and its container mounts that folder read-only.
+- **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs an Anthropic API key of its own, from the Claude Console, set on **Assistant settings → The Assistant's model** (or as `ASSISTANT_ANTHROPIC_API_KEY` in the env file). The card checks it with Claude before you save it.
 
 It's kept apart from the coding agents and the factory's tokens. Its own tokens are held by a small **Assistant gateway** on your Mac, which makes every Google, GitHub, Claude and web request for it, so the Assistant never sees them.
 
-**Where it runs.** Choose on **Settings → Connections → The Assistant's model**, under **Run the Assistant in**:
+**Where it runs.** Choose on **Assistant settings → The Assistant's model**, under **Run the Assistant in**:
 
 | Choice | What it means |
 | --- | --- |
@@ -207,10 +209,10 @@ Every Run reports what it cost, and you see totals per Order, per day and per mo
 - **Per Run:** a Run that reaches **$5** is stopped.
 - **Per Order:** an Order that reaches **$20** pauses and asks whether to continue.
 - **Per month:** at **$300** no new work starts until you say so.
-- **Working hours:** by default, no new Runs start on weekdays 09:00–19:00, so agents don't compete with you. Change or turn this off in Settings.
+- **Working hours:** by default, no new Runs start on weekdays 09:00–19:00, so agents don't compete with you. Change or turn this off in Factory settings.
 - **Your pause:** **Pause new Runs** in the command menu stops new work until you resume.
 
-All of these are in **Settings**.
+All of these are in **Factory settings**.
 
 ---
 
@@ -237,8 +239,8 @@ All of these are in **Settings**.
 | `The Telegram bot couldn't send …, after trying twice` | Telegram didn't answer, twice. | The Assistant page still has every answer. |
 | `sandbox gateway refused this request` | An agent tried to reach somewhere it isn't allowed. | Usually fine. If your build needs that site, see "Sandbox network". |
 | An Order is on hold | It reached its cost cap, or Claude's usage limit. | Answer the item in the Inbox. |
-| A Run fails with "The factory has no Claude credential" | No API key on the Claude for the factory card or in the settings file. | Paste one on **Settings → Connections → Claude for the factory**, then retry. |
-| The factory came back with pretend agents | Nothing chose real agents: no saved choice on **Settings → Agents** and nothing in the settings file. | Choose **Real agents** there, then **Restart now**. Your real Orders come back. |
+| A Run fails with "The factory has no Claude credential" | No API key on the Claude for the factory card or in the settings file. | Paste one on **Factory settings → Claude for the factory**, then retry. |
+| The factory came back with pretend agents | Nothing chose real agents: no saved choice on **Factory settings → Agents** and nothing in the settings file. | Choose **Real agents** there, then **Restart now**. Your real Orders come back. |
 | The Assistant's card says **Needs attention** about Docker | It's set to run in its container, but Docker isn't running or the image isn't built. | Start Docker Desktop, or run `make assistant-image`. Or choose **A process on this Mac**. |
 | A Ticket failed 3 times | The agents couldn't get it right. | The Inbox offers **Retry** or **Take over**. |
 | `make real` says Docker isn't running | | Start Docker Desktop. |
