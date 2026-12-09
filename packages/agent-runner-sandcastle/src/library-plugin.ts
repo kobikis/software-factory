@@ -1,6 +1,6 @@
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { LIBRARY_PLUGIN, type SkillCopy } from "@software-factory/foreman";
+import { LIBRARY_PLUGIN, type DeliveredSkill } from "@software-factory/foreman";
 
 /** A Skill's name as the library allows it, and so as a folder name. */
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -15,7 +15,7 @@ const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * expects. A name or path the library would never have saved is refused, so
  * nothing is written outside `folder`.
  */
-export async function writeLibraryPlugin(folder: string, skills: readonly SkillCopy[]): Promise<void> {
+export async function writeLibraryPlugin(folder: string, skills: readonly DeliveredSkill[]): Promise<void> {
   for (const skill of skills) {
     if (!SKILL_NAME.test(skill.name)) throw new Error(`The Skill name ${JSON.stringify(skill.name)} can't be a folder of the library plugin.`);
     const bad = skill.files.find((file) => !file.path.split("/").every((segment) => PATH_SEGMENT.test(segment)));

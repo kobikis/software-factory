@@ -8,6 +8,7 @@ import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import type { Lens, RoutedLens } from "./lenses.ts";
+import type { SkillVersion } from "./skill-library.ts";
 import type { TicketArea, TicketRisk } from "./tickets.ts";
 
 /**
@@ -351,13 +352,6 @@ export interface RunView {
    * was given no library Skills.
    */
   readonly skills?: readonly SkillVersion[];
-}
-
-/** A library Skill at one version: what a Run was given. */
-export interface SkillVersion {
-  readonly name: string;
-  /** The commit the Skill was saved at, or an upload's content hash. */
-  readonly version: string;
 }
 
 /**

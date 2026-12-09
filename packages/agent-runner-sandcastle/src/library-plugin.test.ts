@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import type { RunEvent, RunRequest, SkillCopy } from "@software-factory/foreman";
+import type { RunEvent, RunRequest, DeliveredSkill } from "@software-factory/foreman";
 import { InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { SandcastleAgentRunner } from "./index.ts";
 import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
@@ -24,7 +24,7 @@ function skillsRoot(): string {
 
 const text = (value: string) => new TextEncoder().encode(value);
 
-const TRIP: SkillCopy = {
+const TRIP: DeliveredSkill = {
   name: "trip-planner",
   version: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   files: [
@@ -33,7 +33,7 @@ const TRIP: SkillCopy = {
     { path: "scripts/fetch.sh", bytes: text("#!/bin/sh\necho hi\n") },
   ],
 };
-const REVIEW: SkillCopy = {
+const REVIEW: DeliveredSkill = {
   name: "review-checklist",
   version: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   files: [{ path: "SKILL.md", bytes: text("---\nname: review-checklist\ndescription: What to check.\n---\n") }],

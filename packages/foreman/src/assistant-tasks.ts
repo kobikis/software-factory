@@ -3,7 +3,8 @@ import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantAp
 import type { CommandResult, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
-import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
+import type { AssistantPort, AssistantReport, AssistantTaskSkill, Cost } from "./ports/index.ts";
+import type { SkillVersion } from "./skill-library.ts";
 import { errorText } from "./text.ts";
 
 export type AssistantTaskStatus = "Working" | "Done" | "Failed";
@@ -33,7 +34,16 @@ export interface AssistantTaskView {
   readonly scheduleId?: string;
   /** Set when the schedule's run was missed while the factory was off, so it ran at start. */
   readonly late?: true;
+  /**
+   * The Skills the Assistant was given for the Task, at the versions it
+   * started with: later changes to the Skill Library reach only later Tasks.
+   * Missing when it was given none.
+   */
+  readonly skills?: readonly SkillVersion[];
 }
+
+/** A Task's Skills as read from the Skill Library, or why they couldn't be. */
+export type TaskSkillsRead = readonly AssistantTaskSkill[] | Error;
 
 /** A schedule's run: its text, asked on the Surface and in the thread the schedule was made in. */
 export interface ScheduledTaskRequest {
@@ -47,6 +57,8 @@ export interface ScheduledTaskRequest {
 /** What Assistant Tasks need from the Foreman that hosts them. */
 export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "startOrder"> {
   readonly assistant: AssistantPort;
+  /** The Skills a Task starting now gets (SkillLibrary.deliver for the Assistant). */
+  skills(): Promise<readonly AssistantTaskSkill[]>;
   now(): string;
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
@@ -107,20 +119,43 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     }
   }
 
-  /** Hands the Assistant a checked Task and tells every Surface. Returns the Task's id. */
-  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "scheduleId" | "late">): Promise<string> {
-    const task = save({ id: randomUUID(), ...fields, status: "Working", startedAt: host.now() });
+  /**
+   * Hands the Assistant a checked Task, with its Skills (read already, or read
+   * now), and tells every Surface. Returns the Task's id.
+   */
+  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "scheduleId" | "late">, read?: TaskSkillsRead): Promise<string> {
+    const skills = read ?? (await readSkills());
+    const given = skills instanceof Error || skills.length === 0 ? undefined : skills.map(({ name, version }) => ({ name, version }));
+    const task = save({ id: randomUUID(), ...fields, status: "Working", startedAt: host.now(), ...(given && { skills: given }) });
     await host.emit({ type: "AssistantTaskStarted", at: task.startedAt, task });
+    if (skills instanceof Error) {
+      await end(task, { status: "Failed", failure: `Couldn't read the Skill Library: ${errorText(skills)}` });
+      return task.id;
+    }
     try {
-      await host.assistant.startTask({ taskId: task.id, text: task.text }, (report) => host.serially(() => onReport(report)));
+      await host.assistant.startTask(
+        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }) },
+        (report) => host.serially(() => onReport(report)),
+      );
     } catch (error) {
       await end(task, { status: "Failed", failure: `Couldn't reach the Assistant: ${errorText(error)}` });
     }
     return task.id;
   }
 
+  /** The Skills a Task starting now gets, or why the Skill Library couldn't be read. Never throws. */
+  async function readSkills(): Promise<TaskSkillsRead> {
+    try {
+      return await host.skills();
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
   return {
-    async start(command: StartAssistantTask): Promise<CommandResult<StartAssistantTask>> {
+    readSkills,
+    /** Starts the owner's Task; `skills`, when given, were read before it joined the Foreman's queue (`readSkills`). */
+    async start(command: StartAssistantTask, skills?: TaskSkillsRead): Promise<CommandResult<StartAssistantTask>> {
       if (command.from !== "ui" && command.from !== "slack" && command.from !== "telegram") {
         return { ok: false, error: "An Assistant Task must say which Surface it came from." };
       }
@@ -129,13 +164,16 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       if (command.slackThread !== undefined && !isSlackThread(command.slackThread)) {
         return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
       }
-      const taskId = await begin({
-        text,
-        from: command.from,
-        ...(command.slackThread && {
-          slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
-        }),
-      });
+      const taskId = await begin(
+        {
+          text,
+          from: command.from,
+          ...(command.slackThread && {
+            slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
+          }),
+        },
+        skills,
+      );
       return { ok: true, taskId };
     },
     /**

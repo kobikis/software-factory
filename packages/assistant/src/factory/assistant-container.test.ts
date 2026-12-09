@@ -49,6 +49,25 @@ describe("the Assistant's container, as one function builds it (ADR-0004, amendm
     expect(spec().mounts).toEqual([{ type: "bind", source: DATA_DIR, target: DATA_DIR, readOnly: false }]);
   });
 
+  it("mounts its Skills folder read-only at the same path, when given one, and says so to docker run", () => {
+    const skillsDir = `${DATA_DIR}-skills`;
+    const built = assistantContainerSpec({ dataDir: DATA_DIR, skillsDir, env: {}, user: USER });
+
+    expect(built.mounts).toEqual([
+      { type: "bind", source: DATA_DIR, target: DATA_DIR, readOnly: false },
+      { type: "bind", source: skillsDir, target: skillsDir, readOnly: true },
+    ]);
+    expect(valuesOf(dockerRunArgs(built), "--mount")).toEqual([
+      `type=bind,source=${DATA_DIR},target=${DATA_DIR}`,
+      `type=bind,source=${skillsDir},target=${skillsDir},readonly`,
+    ]);
+  });
+
+  it("refuses a Skills folder it couldn't mount safely", () => {
+    expect(() => assistantContainerSpec({ dataDir: DATA_DIR, skillsDir: "skills", env: {}, user: USER })).toThrow("Skills folder must be an absolute path");
+    expect(() => assistantContainerSpec({ dataDir: DATA_DIR, skillsDir: "/a,readonly=false", env: {}, user: USER })).toThrow("without commas");
+  });
+
   it("has no network but the internal one that reaches only the gateway, and publishes no port", () => {
     const built = spec();
     expect(built.network).toBe(ASSISTANT_NETWORK);

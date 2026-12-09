@@ -1,6 +1,6 @@
 import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
 import type { LessonArea, LessonAudience } from "../lesson-tags.ts";
-import type { SkillCopy } from "./skill-source.ts";
+import type { DeliveredSkill } from "../skill-library.ts";
 
 /**
  * Starts Runs: one agent working one Ticket (or one Order phase) in its own
@@ -181,7 +181,7 @@ export interface RunRequest {
    * sees them by description and loads one when it fits; nothing is added to
    * the prompt. None: the Run gets no library Skills.
    */
-  readonly skills?: readonly SkillCopy[];
+  readonly skills?: readonly DeliveredSkill[];
 }
 
 /** What a resumed turn gets besides the owner's reply. */

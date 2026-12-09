@@ -169,6 +169,7 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.
+- **Skills:** turn a Skill on for the Assistant in **Settings → Skills** and ask for it in plain words, such as "use the trip-planner skill". Each Task gets the Skills that were on when it started, read-only, and may read their files but nothing else on disk. Skills with scripts never reach it, since it has no shell. They are written next to its data folder (`<data folder>-skills`), and its container mounts that folder read-only.
 - **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs an Anthropic API key of its own, from the Claude Console, set on **Settings → Connections → The Assistant's model** (or as `ASSISTANT_ANTHROPIC_API_KEY` in the env file). The card checks it with Claude before you save it.
 
 It's kept apart from the coding agents and the factory's tokens. Its own tokens are held by a small **Assistant gateway** on your Mac, which makes every Google, GitHub, Claude and web request for it, so the Assistant never sees them.
@@ -177,7 +178,7 @@ It's kept apart from the coding agents and the factory's tokens. Its own tokens 
 
 | Choice | What it means |
 | --- | --- |
-| **Docker container** (recommended) | It can't read your files (only its own data folder) and can reach nothing on the network but its gateway. Build its image once with `make assistant-image`. If Docker isn't running or the image is missing, the card says **Needs attention** and Tasks fail with that reason; it never quietly runs on your Mac instead. |
+| **Docker container** (recommended) | It can't read your files (only its own data folder, and its Skills read-only) and can reach nothing on the network but its gateway. Build its image once with `make assistant-image`. If Docker isn't running or the image is missing, the card says **Needs attention** and Tasks fail with that reason; it never quietly runs on your Mac instead. |
 | **A process on this Mac** (the default) | A separate process with only its own settings. Needs no Docker. |
 
 `ASSISTANT_ISOLATION=docker` (or `process`) in the settings file wins over the card.

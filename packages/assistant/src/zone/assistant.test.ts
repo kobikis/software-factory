@@ -104,3 +104,44 @@ describe("the Assistant's request interface", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe("a Task's Skills, as the factory hands them over", () => {
+  /** A runtime that notes the Skills each Task's lookups carry. */
+  function skillsSeen() {
+    const seen: unknown[] = [];
+    const runtime: AssistantRuntime = {
+      async research(_text, reportCost, lookups) {
+        seen.push(lookups.skills);
+        reportCost(COST);
+        return "ok";
+      },
+    };
+    return { seen, runtime };
+  }
+  const SKILLS = { plugin: "/data/assistant-skills/0f1e2d3c", skills: [{ name: "trip-planner", version: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }] };
+
+  it("reach the runtime with the Task", async () => {
+    const { seen, runtime } = skillsSeen();
+    const { zone } = assistant(runtime);
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "Use the trip-planner skill", skills: SKILLS });
+    await zone.handle({ type: "StartTask", taskId: "t2", text: "No Skills here" });
+
+    expect(seen).toEqual([SKILLS, undefined]);
+  });
+
+  it.each([
+    ["a relative plugin path", { ...SKILLS, plugin: "assistant-skills/0f1e2d3c" }],
+    ["a plugin path with ..", { ...SKILLS, plugin: "/data/assistant-skills/../assistant" }],
+    ["a Skill name that isn't one", { ...SKILLS, skills: [{ name: "../trip", version: "1" }] }],
+    ["no version", { ...SKILLS, skills: [{ name: "trip-planner" }] }],
+  ])("refuse a Task whose Skills come with %s", async (_, skills) => {
+    const { seen, runtime } = skillsSeen();
+    const { zone, sent } = assistant(runtime);
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "Use the trip-planner skill", skills });
+
+    expect(seen).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+});

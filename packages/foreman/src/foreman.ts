@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createAssistantActivity } from "./assistant-activity.ts";
 import { watchAssistantConnectors, watchAssistantGitHub } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
-import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
+import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
@@ -90,7 +90,6 @@ import type {
   ReattachedRun,
   RunEvent,
   RunRequest,
-  SkillCopy,
   Ticket,
   Tracker,
 } from "./ports/index.ts";
@@ -128,7 +127,7 @@ import { createSupervision, type Hidden, type SupervisorOptions } from "./superv
 import { telegramRefusal } from "./telegram-scope.ts";
 import { errorText } from "./text.ts";
 import { createUnknownSenders, type UnknownSender, type UnknownSenderReport } from "./unknown-senders.ts";
-import { createSkillLibrary, type SkillLibrary } from "./skill-library.ts";
+import { createSkillLibrary, type DeliveredSkill, type SkillLibrary } from "./skill-library.ts";
 
 export type Unsubscribe = () => void;
 
@@ -519,7 +518,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     post: (order, message) => post(order, message),
     openInboxItem: (fields) => openInboxItem(fields),
   });
-  const skillLibrary = createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() });
   const search = createKnowledgeSearch({
     brain,
     repoDocs: ports.repoDocs,
@@ -580,7 +578,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const reader = lessonReader({ ...view, role: request.role }, ticket);
     const lessons = selectLessons(await readBrainLessons(ports.brainStore), reader);
     // And the enabled Skills from the Skill Library aimed at it, the same way, at the versions they have now: available, never in its prompt.
-    const skills = await runSkills(reader.audiences);
+    const delivered = await deliveredSkills(reader.audiences);
     try {
       ({ runId } = await ports.agentRunner.startRun(
         {
@@ -589,7 +587,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           orderId: order.id,
           targetRepo: order.targetRepo,
           ...budget.runLimits(modelRole),
-          ...(skills.length > 0 && { skills }),
+          ...(delivered.length > 0 && { skills: delivered }),
         },
         (event) => serially(() => onRunEvent(event)),
       ));
@@ -600,7 +598,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    const versions = skills.map(({ name, version }) => ({ name, version }));
+    const versions = delivered.map(({ name, version }) => ({ name, version }));
     return save({
       ...current,
       runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now(), ...(versions.length > 0 && { skills: versions }) }],
@@ -608,9 +606,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /** The library Skills a Run of these audiences gets, with their files. A library that can't be read gives none. */
-  async function runSkills(audiences: readonly string[]): Promise<readonly SkillCopy[]> {
+  async function deliveredSkills(audiences: readonly string[]): Promise<readonly DeliveredSkill[]> {
     try {
-      return await skillLibrary.copiesFor({ audiences });
+      return await skills.deliver({ audiences });
     } catch (error) {
       console.error("Foreman could not read the Skill Library; the Run starts without its Skills", error);
       return [];
@@ -693,8 +691,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "InboxItemUpdated", at: now(), item, ...(order && { order }) });
   }
 
+  const skills = createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() });
+
   const assistantTasks = createAssistantTasks({
     assistant: ports.assistant,
+    skills: () => skills.deliver("assistant"),
     now,
     emit,
     serially,
@@ -2287,53 +2288,59 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
       // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
       if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
-      return serially(async (): Promise<CommandResult> => {
-        const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
-        if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
-        switch (typeof command === "object" && command !== null ? command.type : undefined) {
-          case "StartOrder":
-            return startOrder(command as StartOrder);
-          case "LinkSlackThread":
-            return linkSlackThread(command as LinkSlackThread);
-          case "Answer":
-            return answer(command as Answer);
-          case "AbandonOrder":
-            return abandonOrder(command as AbandonOrder);
-          case "DeleteOrder":
-            return orderDeletion.delete(command as DeleteOrder);
-          case "ResolveInboxItem":
-            return resolveInboxItem(command as ResolveInboxItem);
-          case "AnswerQuestion":
-            return answerQuestion(command as AnswerQuestion);
-          case "SetOrderCap":
-            if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
-            return budget.setOrderCap(command as SetOrderCap);
-          case "UpdateSettings":
-            if (!isSurface((command as UpdateSettings).from)) {
-              return { ok: false, error: "Settings must say which Surface they came from." };
-            }
-            return budget.updateSettings(command as UpdateSettings).then(async (result) => {
-              // A higher open-Order limit lets waiting Orders start.
-              if (result.ok) await repoQueue.releaseAll();
-              return result;
-            });
-          case "StartAssistantTask":
-            return assistantTasks.start(command as StartAssistantTask);
-          case "CreateSchedule":
-            return schedules.create(command as CreateSchedule);
-          case "ScheduleFromChat":
-            return schedules.fromChat(command as ScheduleFromChat);
-          case "ChangeSchedule":
-            return schedules.change(command as ChangeSchedule);
-          case "ClearAssistantActivity":
-            if (!isSurface((command as ClearAssistantActivity).from)) {
-              return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
-            }
-            return assistantActivity.clear(command as ClearAssistantActivity);
-          default:
-            return { ok: false, error: "Unknown command." };
-        }
-      }) as Promise<CommandResult<C>>;
+      // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
+      if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
+      return queued() as Promise<CommandResult<C>>;
+
+      function queued(skills?: TaskSkillsRead): Promise<CommandResult> {
+        return serially(async (): Promise<CommandResult> => {
+          const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
+          if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
+          switch (typeof command === "object" && command !== null ? command.type : undefined) {
+            case "StartOrder":
+              return startOrder(command as StartOrder);
+            case "LinkSlackThread":
+              return linkSlackThread(command as LinkSlackThread);
+            case "Answer":
+              return answer(command as Answer);
+            case "AbandonOrder":
+              return abandonOrder(command as AbandonOrder);
+            case "DeleteOrder":
+              return orderDeletion.delete(command as DeleteOrder);
+            case "ResolveInboxItem":
+              return resolveInboxItem(command as ResolveInboxItem);
+            case "AnswerQuestion":
+              return answerQuestion(command as AnswerQuestion);
+            case "SetOrderCap":
+              if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
+              return budget.setOrderCap(command as SetOrderCap);
+            case "UpdateSettings":
+              if (!isSurface((command as UpdateSettings).from)) {
+                return { ok: false, error: "Settings must say which Surface they came from." };
+              }
+              return budget.updateSettings(command as UpdateSettings).then(async (result) => {
+                // A higher open-Order limit lets waiting Orders start.
+                if (result.ok) await repoQueue.releaseAll();
+                return result;
+              });
+            case "StartAssistantTask":
+              return assistantTasks.start(command as StartAssistantTask, skills);
+            case "CreateSchedule":
+              return schedules.create(command as CreateSchedule);
+            case "ScheduleFromChat":
+              return schedules.fromChat(command as ScheduleFromChat);
+            case "ChangeSchedule":
+              return schedules.change(command as ChangeSchedule);
+            case "ClearAssistantActivity":
+              if (!isSurface((command as ClearAssistantActivity).from)) {
+                return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
+              }
+              return assistantActivity.clear(command as ClearAssistantActivity);
+            default:
+              return { ok: false, error: "Unknown command." };
+          }
+        });
+      }
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -2407,9 +2414,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantActivity() {
       return assistantActivity.entries();
     },
-    skills: skillLibrary,
+    skills,
     ready() {
       return recovered;
     },
   };
+}
+
+function isStartAssistantTask(command: unknown): command is StartAssistantTask {
+  return typeof command === "object" && command !== null && (command as { type?: unknown }).type === "StartAssistantTask";
 }

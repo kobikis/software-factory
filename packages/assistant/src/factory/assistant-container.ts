@@ -12,7 +12,7 @@ import { GATEWAY_CONTAINER_HOST, GATEWAY_CONTAINER_PORT } from "../gateway-proto
  *
  * - `assistantContainerSpec` is the one place the container is described:
  *   its user, read-only root, capabilities, privileges, limits, tmpfs, its
- *   single mount and its network. `dockerRunArgs` says the same to `docker run -i`.
+ *   two mounts (its private store, and its Skills read-only) and its network. `dockerRunArgs` says the same to `docker run -i`.
  * - The container joins `sf-assistant`, made `--internal`, so it has no route
  *   out. Docker Desktop can't route from an internal network to the Mac, so a
  *   relay container (`sf-assistant-relay`, as `sf-assistant-gateway` on that
@@ -76,7 +76,7 @@ export interface ContainerUser {
   readonly gid: number;
 }
 
-/** A bind mount: the only kind the Assistant gets, and only one. */
+/** A bind mount: the only kind the Assistant gets. Only its data folder is writable. */
 export interface ContainerMount {
   readonly type: "bind";
   readonly source: string;
@@ -111,8 +111,10 @@ export interface AssistantContainerSpec {
 }
 
 export interface AssistantContainerOptions {
-  /** The Assistant's private store (its memory and access log): mounted at the same path, and nothing else of the Mac's. */
+  /** The Assistant's private store (its memory and access log): mounted at the same path, its one writable mount. */
   readonly dataDir: string;
+  /** Where the factory writes each Task's Skills: mounted read-only at the same path. Nothing else of the Mac's is mounted. */
+  readonly skillsDir?: string;
   /** Its env: its own `ASSISTANT_*` settings, never a credential or the gateway's key. */
   readonly env: Readonly<Record<string, string>>;
   readonly user: ContainerUser;
@@ -125,7 +127,8 @@ export interface AssistantContainerOptions {
  * The Assistant's container: the owner's uid:gid (never root), a read-only
  * root filesystem, no capabilities, no new privileges, memory, CPU and
  * process limits, a tmpfs `/tmp`, one writable mount (its private store, at
- * the same path) and the internal network alone, with no published port.
+ * the same path), a read-only one for its Skills if given, and the internal
+ * network alone, with no published port.
  */
 export function assistantContainerSpec(options: AssistantContainerOptions): AssistantContainerSpec {
   const { dataDir, env, user } = options;
@@ -134,6 +137,10 @@ export function assistantContainerSpec(options: AssistantContainerOptions): Assi
   if (user.uid === 0) throw new Error("The Assistant's container never runs as root: start the factory as your own user.");
   if (!isAbsolute(dataDir) || /[,\n\r\0]/.test(dataDir)) {
     throw new Error(`The Assistant's data folder must be an absolute path without commas or line breaks to mount in its container (${JSON.stringify(dataDir)}).`);
+  }
+  const { skillsDir } = options;
+  if (skillsDir !== undefined && (!isAbsolute(skillsDir) || /[,\n\r\0]/.test(skillsDir))) {
+    throw new Error(`The Assistant's Skills folder must be an absolute path without commas or line breaks to mount in its container (${JSON.stringify(skillsDir)}).`);
   }
   return {
     name: names.container,
@@ -152,7 +159,10 @@ export function assistantContainerSpec(options: AssistantContainerOptions): Assi
     cpus: "1",
     pidsLimit: 256,
     tmpfs: { "/tmp": "rw,noexec,nosuid,nodev,size=64m" },
-    mounts: [{ type: "bind", source: dataDir, target: dataDir, readOnly: false }],
+    mounts: [
+      { type: "bind", source: dataDir, target: dataDir, readOnly: false },
+      ...(skillsDir === undefined ? [] : [{ type: "bind" as const, source: skillsDir, target: skillsDir, readOnly: true }]),
+    ],
     network: names.network,
     publishedPorts: [],
   };

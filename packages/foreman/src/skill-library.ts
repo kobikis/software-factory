@@ -3,7 +3,7 @@ import { BRAIN_PATHS, isBrainFilePath } from "./brain.ts";
 import { BUILT_IN_SKILLS, isBuiltInSkill, type BuiltInSkill } from "./built-in-skills.ts";
 import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
 import { lineDiff, type DiffLine } from "./line-diff.ts";
-import type { BrainFile, BrainStore, GitHubSkillOrigin, SkillCopy, SkillFile, SkillSource } from "./ports/index.ts";
+import type { BrainFile, BrainStore, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
 import { unpackZip, uploadPath, uploadPathProblem } from "./skill-zip.ts";
 
 /**
@@ -60,11 +60,23 @@ export interface SkillLibrary {
    */
   enabledFor(reader: SkillReader): Promise<readonly LibrarySkill[]>;
   /**
-   * The Skills `enabledFor(reader)` gives, each with its files as the library
-   * saved them, read together so every copy is one version of its Skill: what
-   * a factory Run takes into its sandbox when it starts. Sorted by name.
+   * What a reader is handed when its Run or Task starts: the Skills
+   * `enabledFor` gives it, each with every file as saved, read between the
+   * owner's changes so each Skill's files are the version its manifest names.
+   * Later changes reach only later Runs and Tasks.
    */
-  copiesFor(reader: SkillReader): Promise<readonly SkillCopy[]>;
+  deliver(reader: SkillReader): Promise<readonly DeliveredSkill[]>;
+}
+
+/** A Skill by name at one version: what a Run or Task records it started with. */
+export interface SkillVersion {
+  readonly name: string;
+  readonly version: string;
+}
+
+/** A Skill as a Run or Task is handed it: its name, its version and every file, paths relative to its folder. */
+export interface DeliveredSkill extends SkillVersion {
+  readonly files: readonly SkillFile[];
 }
 
 /** Where the owner adds a Skill from: a GitHub link or an upload, and for saving the version the review showed. */
@@ -210,11 +222,23 @@ const SCRIPT_EXTENSIONS = new Set([
   "jar", "exe", "dll", "so", "dylib", "wasm", "bin", "app",
 ]);
 
-/** Whether a file would run code: a script extension, a shebang or an executable bit. */
+/**
+ * Whether a file would run code: a script extension, a shebang or an
+ * executable bit, or a SKILL.md that runs some as it loads: Claude Code runs
+ * its inline !`command`s and ```! blocks when the Skill loads, and the hooks
+ * its front matter declares while it is active.
+ */
 export function runsCode(file: SkillFile): boolean {
   const name = file.path.split("/").at(-1)!;
   const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
-  return file.executable === true || SCRIPT_EXTENSIONS.has(extension) || (file.bytes[0] === 0x23 && file.bytes[1] === 0x21);
+  if (file.executable === true || SCRIPT_EXTENSIONS.has(extension) || (file.bytes[0] === 0x23 && file.bytes[1] === 0x21)) return true;
+  return name === SKILL_ENTRY && skillRunsShell(new TextDecoder().decode(file.bytes));
+}
+
+/** Whether a SKILL.md's text runs shell commands as it loads (inline or a block), or declares hooks in its front matter. */
+function skillRunsShell(text: string): boolean {
+  const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1] ?? "";
+  return /!`[^`\n]+`/.test(text) || /^\s*(?:```|~~~)\s*!/m.test(text) || /^hooks\s*:/m.test(front);
 }
 
 /** Why a Skill with these files is too big, or undefined. Sources check it before downloading anything. */
@@ -378,7 +402,24 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
   const changed = (why: string) => ({ at: deps.now().toISOString(), why });
 
-  const library: SkillLibrary = {
+  /** The enabled Skills aimed at a reader, by their manifests alone: for the Assistant, only those that say they run no code. */
+  async function aimedAt(reader: SkillReader): Promise<LibrarySkill[]> {
+    const enabled = (await skills()).filter((skill) => skill.enabled);
+    if (reader === "assistant") return enabled.filter((skill) => skill.audience.assistant && !skill.runsCode);
+    const audiences = new Set<string>([EVERYONE, ...reader.audiences]);
+    return enabled.filter((skill) => skill.audience.factory.some((audience) => audiences.has(audience)));
+  }
+
+  /** The enabled Skills a reader gets (SkillLibrary.enabledFor): for the Assistant, checked file by file too. */
+  async function enabledFor(reader: SkillReader): Promise<readonly LibrarySkill[]> {
+    const aimed = await aimedAt(reader);
+    if (reader !== "assistant") return aimed;
+    const forAssistant: LibrarySkill[] = [];
+    for (const skill of aimed) if (!(await savedFilesRunCode(skill.name))) forAssistant.push(skill);
+    return forAssistant;
+  }
+
+  return {
     async list() {
       return { skills: await skills(), builtIns: BUILT_IN_SKILLS.map((skill) => ({ ...skill, enabled: true, locked: true })) };
     },
@@ -533,52 +574,23 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       });
     },
 
-    async enabledFor(reader) {
-      const enabled = (await skills()).filter((skill) => skill.enabled);
-      if (reader === "assistant") {
-        const forAssistant: LibrarySkill[] = [];
-        for (const skill of enabled) {
-          if (skill.audience.assistant && !skill.runsCode && !(await savedFilesRunCode(skill.name))) forAssistant.push(skill);
-        }
-        return forAssistant;
-      }
-      const audiences = new Set<string>([EVERYONE, ...reader.audiences]);
-      return enabled.filter((skill) => skill.audience.factory.some((audience) => audiences.has(audience)));
-    },
+    enabledFor,
 
-    async copiesFor(reader) {
-      // Read without waiting on the owner's changes, since a Run starts inside the Foreman's queue. A read a
-      // change landed in is read again; past a few, it waits for the changes queued and reads once more.
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        const read = await readCopies(reader);
-        if (read !== undefined) return read;
-      }
-      return serially(async () => (await readCopies(reader)) ?? []);
+    deliver(reader) {
+      // In the write queue, so no add, update or removal lands between reading a manifest and its files.
+      return serially(async () => {
+        const delivered: DeliveredSkill[] = [];
+        // Each Skill's files are read once, and checked here for the Assistant, as `enabledFor` would.
+        for (const skill of await aimedAt(reader)) {
+          const files: SkillFile[] = [...(await savedFiles(skill.name))].map(([path, bytes]) => ({ path, bytes }));
+          // The Assistant has no shell: whatever its manifest says, a Skill with a file that would run code never reaches it.
+          if (reader === "assistant" && files.some((file) => runsCode(file))) continue;
+          delivered.push({ name: skill.name, version: skill.version, files: files.sort(skillFileOrder) });
+        }
+        return delivered;
+      });
     },
   };
-  return library;
-
-  /**
-   * The Skills a reader gets with their saved files, or undefined when a
-   * manifest changed while they were read, so a copy might mix two versions.
-   */
-  async function readCopies(reader: SkillReader): Promise<SkillCopy[] | undefined> {
-    const aimed = await library.enabledFor(reader);
-    // One listing of the library for all of them.
-    const saved = aimed.length === 0 ? [] : await brain.listFiles(BRAIN_PATHS.skills);
-    const copies: SkillCopy[] = [];
-    for (const skill of aimed) {
-      const folder = skillFolder(skill.name);
-      const files: SkillFile[] = [];
-      for (const path of saved.filter((candidate) => candidate.startsWith(`${folder}/`))) {
-        const bytes = await brain.readFile(path);
-        if (bytes !== undefined) files.push({ path: path.slice(folder.length + 1), bytes });
-      }
-      copies.push({ name: skill.name, version: skill.version, files: files.sort(skillFileOrder) });
-    }
-    for (const skill of aimed) if ((await manifest(skill.name))?.version !== skill.version) return undefined;
-    return copies;
-  }
 
   /**
    * A new version of a Skill, fetched and checked: a GitHub Skill's from the
