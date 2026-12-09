@@ -1,7 +1,7 @@
 "use client";
 
 import type { AssistantApprovalView, AssistantTaskView } from "@software-factory/foreman";
-import { isGitHubLink, ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
+import { isGitHubLink, ORIGIN_NAMES, scheduleWords, shortSkillVersion } from "@software-factory/foreman/client";
 import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -160,6 +160,18 @@ function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; sche
             <CircleAlert aria-hidden className="size-4 shrink-0" />
             Couldn&apos;t do that: {task.failure}
           </p>
+        )}
+        {task.skillsUsed && task.skillsUsed.length > 0 && (
+          <section aria-label="Skills used" className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span>Skills used:</span>
+            <ul className="m-0 flex list-none flex-wrap gap-x-3 p-0">
+              {task.skillsUsed.map((skill) => (
+                <li key={skill.name}>
+                  <span className="font-mono text-foreground/85">{skill.name}</span> version <code title={skill.version}>{shortSkillVersion(skill.version)}</code>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">
