@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -219,6 +219,31 @@ describe("a Run's library Skills in its sandbox", () => {
     const turn = await sandboxAfter.next();
     expect(turn.invocation.pluginDir).toBe(first.invocation.pluginDir);
     expect(readFileSync(join(turn.invocation.pluginDir!, "skills", "trip-planner", "SKILL.md"), "utf8")).toContain("# Trip planner");
+  });
+});
+
+describe("Run Skill folders left behind", () => {
+  it("are swept when the runner starts: only a waiting Run's folder is kept", async () => {
+    const store = new InMemoryStateStore();
+    const root = skillsRoot();
+    const sandbox = new ScriptedSandbox();
+    const before = recorder();
+    const { runId } = await new SandcastleAgentRunner({ sandbox, store, skillsDir: root }).startRun(REQUEST, before.onEvent);
+    (await sandbox.next()).stream(line.init("s8"), line.result({ text: "Follow the OS setting?", sessionId: "s8" })).exit();
+    await before.reported("RunAsked");
+    await vi.waitFor(() => expect(store.text).toContain("s8"));
+    // A Run that was working when the factory went down left its folder behind, read-only files and all.
+    const lost = join(root, "0d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6");
+    mkdirSync(join(lost, "skills", "trip-planner"), { recursive: true });
+    writeFileSync(join(lost, "skills", "trip-planner", "SKILL.md"), "# Trip planner\n");
+    chmodSync(join(lost, "skills", "trip-planner", "SKILL.md"), 0o444);
+    // Whatever else is in the folder isn't a Run's, so it stays.
+    writeFileSync(join(root, "README"), "Not a Run's.\n");
+
+    const restarted = new SandcastleAgentRunner({ sandbox: new ScriptedSandbox(), store, skillsDir: root });
+    expect(await restarted.reattach(runId, recorder().onEvent)).toBe("waiting");
+
+    expect(readdirSync(root).sort()).toEqual(["README", runId].sort());
   });
 });
 
