@@ -440,7 +440,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
   ): Promise<SkillWriteResult> {
     return serially(async () => {
       const skill = typeof name === "string" ? await manifest(name) : undefined;
-      if (skill === undefined) return { ok: false, error: `The library has no Skill called ${JSON.stringify(name)}.`, missing: true };
+      if (skill === undefined) return missing(name);
       const next = update(skill);
       if ("ok" in next) return next;
       await brain.commit({ message: next.message, pages: [], files: [manifestFile(next.skill)] });
@@ -524,19 +524,16 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
     async add(origin) {
       const uploaded = origin?.kind === "upload";
-      const reviewed = uploaded ? origin.hash : origin?.commit;
-      if (typeof reviewed !== "string" || reviewed.trim() === "") {
+      const reviewed = reviewedVersion(origin);
+      if (reviewed === undefined) {
         return { ok: false, error: `Review the Skill first: saving needs the ${uploaded ? "content hash" : "commit"} you reviewed.` };
       }
       // Fetched before the write queue, so waiting on GitHub holds up no Run or Task reading the library.
       const checked = await fetchAndCheck(origin);
       if (!checked.ok) return checked;
       const { review } = checked;
-      if (review.version !== reviewed.trim()) {
-        return uploaded
-          ? { ok: false, error: `The upload's content hash is ${review.version}, not the ${reviewed} you reviewed. Review it again.` }
-          : { ok: false, error: `GitHub gave commit ${review.version}, not the ${reviewed} you reviewed. Review the Skill again.` };
-      }
+      const other = notReviewed(review.version, reviewed, uploaded, uploaded ? "Review it again." : "Review the Skill again.");
+      if (other !== undefined) return other;
       const { skipped: _, ...kept } = review;
       const skill: LibrarySkill = {
         ...kept,
@@ -582,7 +579,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     remove(name) {
       return serially(async () => {
         const skill = typeof name === "string" ? await manifest(name) : undefined;
-        if (skill === undefined) return { ok: false, error: `The library has no Skill called ${JSON.stringify(name)}.`, missing: true };
+        if (skill === undefined) return missing(name);
         const files = await brain.listFiles(skillFolder(skill.name));
         await brain.commit({ message: `Remove Skill ${describe(skill)}`, pages: [], remove: [manifestPath(skill.name), ...files] });
         return { ok: true, skill };
@@ -633,23 +630,20 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       const skill = typeof name === "string" ? await manifest(name) : undefined;
       if (skill === undefined) return missing(name);
       const uploaded = skill.source.kind === "upload";
-      const reviewed = origin?.kind === "upload" ? origin.hash : origin?.commit;
-      if (typeof reviewed !== "string" || reviewed.trim() === "") {
+      const reviewed = reviewedVersion(origin);
+      if (reviewed === undefined) {
         return {
           ok: false,
           error: `${uploaded ? "Upload the new version" : "Check for update"} first: approving needs the ${uploaded ? "content hash" : "commit"} you reviewed.`,
         };
       }
-      if (reviewed.trim() === skill.version) return { ok: false, error: `${skill.name} is already at version ${skill.version.slice(0, 7)}.` };
+      if (reviewed === skill.version) return { ok: false, error: `${skill.name} is already at version ${skill.version.slice(0, 7)}.` };
       // Fetched before the write queue, so waiting on GitHub holds up no Run or Task reading the library.
       const fetched = await fetchUpdate(skill, origin);
       if (!fetched.ok) return fetched;
       const { review } = fetched;
-      if (review.version !== reviewed.trim()) {
-        return uploaded
-          ? { ok: false, error: `The upload's content hash is ${review.version}, not the ${reviewed} you reviewed. Upload it again.` }
-          : { ok: false, error: `GitHub gave commit ${review.version}, not the ${reviewed} you reviewed. Check for update again.` };
-      }
+      const other = notReviewed(review.version, reviewed, uploaded, uploaded ? "Upload it again." : "Check for update again.");
+      if (other !== undefined) return other;
       const files: BrainFile[] = fetched.files
         .filter((file) => !isSkippedSkillPath(file.path))
         .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
@@ -735,6 +729,19 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
   async function savedFilesRunCode(name: string): Promise<boolean> {
     return [...(await savedFiles(name)).values()].some((file) => runsCode(file));
   }
+}
+
+/** The version the owner reviewed, as `origin` carries it: an upload's content hash or a GitHub commit. Undefined if it carries none. */
+function reviewedVersion(origin: SkillOrigin | undefined): string | undefined {
+  const reviewed = origin?.kind === "upload" ? origin.hash : origin?.commit;
+  return typeof reviewed === "string" && reviewed.trim() !== "" ? reviewed.trim() : undefined;
+}
+
+/** Refuses a version other than the one the owner reviewed, saying what came instead; `again` says what to do. */
+function notReviewed(version: string, reviewed: string, uploaded: boolean, again: string): SkillRefusal | undefined {
+  if (version === reviewed) return undefined;
+  const came = uploaded ? `The upload's content hash is ${version}` : `GitHub gave commit ${version}`;
+  return { ok: false, error: `${came}, not the ${reviewed} you reviewed. ${again}` };
 }
 
 function missing(name: unknown): SkillRefusal {
