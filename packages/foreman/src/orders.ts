@@ -356,7 +356,7 @@ export interface RunView {
 /** A library Skill at one version: what a Run was given. */
 export interface SkillVersion {
   readonly name: string;
-  /** The commit the Skill was saved at. */
+  /** The commit the Skill was saved at, or an upload's content hash. */
   readonly version: string;
 }
 

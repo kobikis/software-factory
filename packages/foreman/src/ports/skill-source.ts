@@ -48,7 +48,7 @@ export interface SkillFile {
  */
 export interface SkillCopy {
   readonly name: string;
-  /** The Skill's version: the commit it was saved at. */
+  /** The Skill's version: the commit it was saved at, or an upload's content hash. */
   readonly version: string;
   /** Every file of the Skill, `SKILL.md` among them at its top. */
   readonly files: readonly SkillFile[];
