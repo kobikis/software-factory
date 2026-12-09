@@ -387,10 +387,13 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       // No owner's change lands while the copies are read, so each is the version its manifest names.
       return serially(async () => {
         const copies: SkillCopy[] = [];
-        for (const skill of await library.enabledFor(reader)) {
+        const aimed = await library.enabledFor(reader);
+        // One listing of the library for all of them: a Run starts inside the Foreman's queue.
+        const saved = aimed.length === 0 ? [] : await brain.listFiles(BRAIN_PATHS.skills);
+        for (const skill of aimed) {
           const folder = skillFolder(skill.name);
           const files: SkillFile[] = [];
-          for (const path of await brain.listFiles(folder)) {
+          for (const path of saved.filter((candidate) => candidate.startsWith(`${folder}/`))) {
             const bytes = await brain.readFile(path);
             if (bytes !== undefined) files.push({ path: path.slice(folder.length + 1), bytes });
           }
