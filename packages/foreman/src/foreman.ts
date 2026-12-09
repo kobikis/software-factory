@@ -579,6 +579,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const lessons = selectLessons(await readBrainLessons(ports.brainStore), reader);
     // And the enabled Skills from the Skill Library aimed at it, the same way, at the versions they have now: available, never in its prompt.
     const delivered = await deliveredSkills(reader.audiences);
+    if (delivered instanceof Error) return unreadableLibrary(order, request.role, view, delivered);
     try {
       ({ runId } = await ports.agentRunner.startRun(
         {
@@ -605,14 +606,28 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     });
   }
 
-  /** The library Skills a Run of these audiences gets, with their files. A library that can't be read gives none. */
-  async function deliveredSkills(audiences: readonly string[]): Promise<readonly DeliveredSkill[]> {
+  /** The library Skills a Run of these audiences gets, with their files, or why the Skill Library couldn't be read. Never throws. */
+  async function deliveredSkills(audiences: readonly string[]): Promise<readonly DeliveredSkill[] | Error> {
     try {
       return await skills.deliver({ audiences });
     } catch (error) {
-      console.error("Foreman could not read the Skill Library; the Run starts without its Skills", error);
-      return [];
+      return error instanceof Error ? error : new Error(String(error));
     }
+  }
+
+  /**
+   * A Run never starts without its Skills: when the Skill Library can't be
+   * read, the Run is recorded as started and then fails, saying why, just as
+   * the runner fails a Run whose sandbox didn't load them. Its failure is a
+   * Run event of its own, so whatever started the Run finishes first.
+   */
+  function unreadableLibrary(order: OrderView, role: string, view: Partial<RunView>, error: Error): OrderView {
+    const runId = randomUUID();
+    runOrders.set(runId, order.id);
+    const current = orders.get(order.id)!;
+    const reason = `Couldn't read the Skill Library: ${errorText(error)}`;
+    void serially(() => onRunEvent({ type: "RunFailed", runId, reason })).catch((failure: unknown) => console.error(`Foreman could not fail the ${role} Run ${runId}`, failure));
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role, status: "Running", startedAt: now() }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForeman, type Foreman, type RunRequest } from "./index.ts";
 import { createFakePorts, type FakeSkillSource } from "./fakes/index.ts";
 
@@ -247,5 +247,28 @@ describe("a Run's Skills used", () => {
 
     expect(order().runs.find((run) => run.id === implementer)!.skillsUsed).toBeUndefined();
     expect(order().runs.find((run) => run.id === "run-1")!.skillsUsed).toBeUndefined();
+  });
+});
+
+describe("a factory Run when the Skill Library can't be read", () => {
+  it("fails, saying why, rather than start without its Skills", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
+    const foreman = createForeman(ports);
+    ports.brainStore.listFiles = async () => {
+      throw new Error("The Brain is not a git repository.");
+    };
+    const heard: string[] = [];
+    foreman.subscribe((event) => {
+      if (event.type === "RunFailed") heard.push(event.reason);
+    });
+
+    const started = await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+    if (!started.ok) throw new Error(started.error);
+
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+    await vi.waitFor(() => expect(order().runs[0]?.status).toBe("Failed"));
+    expect(ports.agentRunner.runs).toEqual([]);
+    expect(order().runs[0]!.failure).toBe("Couldn't read the Skill Library: The Brain is not a git repository.");
+    expect(heard).toEqual(["Couldn't read the Skill Library: The Brain is not a git repository."]);
   });
 });
