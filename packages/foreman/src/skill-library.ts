@@ -6,7 +6,7 @@ import { lineDiff, type DiffLine } from "./line-diff.ts";
 import { SKILLS_PLUGIN } from "./skills.ts";
 import type { BrainFile, BrainStore, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
 import { unpackZip, uploadPath, uploadPathProblem } from "./skill-zip.ts";
-import { skillAudienceText } from "./skill-words.ts";
+import { shortSkillVersion, skillAudienceText } from "./skill-words.ts";
 
 /**
  * The Skill Library (GLOSSARY): the Skills the owner has approved, each at a
@@ -298,11 +298,11 @@ export function findSkillFolder(paths: readonly string[], where: string): { ok: 
   const kept = paths.filter((path) => !isSkippedSkillPath(path));
   const entries = kept.filter((path) => path === SKILL_ENTRY || path.endsWith(`/${SKILL_ENTRY}`));
   if (entries.length === 0) {
-    const found = kept.length === 0 ? "nothing" : listed(kept);
+    const found = kept.length === 0 ? "nothing" : pathList(kept);
     return { ok: false, error: `No ${SKILL_ENTRY} in ${where}. Found ${found}.` };
   }
   if (entries.length > 1) {
-    return { ok: false, error: `Found several ${SKILL_ENTRY} files in ${where}: ${listed(entries)}. Link to the folder of one of them.` };
+    return { ok: false, error: `Found several ${SKILL_ENTRY} files in ${where}: ${pathList(entries)}. Link to the folder of one of them.` };
   }
   const entry = entries[0]!;
   return { ok: true, folder: entry === SKILL_ENTRY ? "" : entry.slice(0, -`/${SKILL_ENTRY}`.length) };
@@ -320,7 +320,8 @@ export function splitAtFolder<T extends { readonly path: string }>(files: readon
   };
 }
 
-function listed(paths: readonly string[], most = 20): string {
+/** Paths as one line, the first `most` of them and how many more. */
+function pathList(paths: readonly string[], most = 20): string {
   const shown = paths.slice(0, most).join(", ");
   return paths.length > most ? `${shown} and ${paths.length - most} more` : shown;
 }
@@ -637,7 +638,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
           error: `${uploaded ? "Upload the new version" : "Check for update"} first: approving needs the ${uploaded ? "content hash" : "commit"} you reviewed.`,
         };
       }
-      if (reviewed === skill.version) return { ok: false, error: `${skill.name} is already at version ${skill.version.slice(0, 7)}.` };
+      if (reviewed === skill.version) return { ok: false, error: `${skill.name} is already at version ${shortSkillVersion(skill.version)}.` };
       // Fetched before the write queue, so waiting on GitHub holds up no Run or Task reading the library.
       const fetched = await fetchUpdate(skill, origin);
       if (!fetched.ok) return fetched;
@@ -652,7 +653,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
         const current = await manifest(skill.name);
         if (current === undefined) return missing(name);
         if (current.version !== skill.version) {
-          return { ok: false, error: `${skill.name} changed to version ${current.version.slice(0, 7)} meanwhile. Check for update again.` };
+          return { ok: false, error: `${skill.name} changed to version ${shortSkillVersion(current.version)} meanwhile. Check for update again.` };
         }
         const takenOff = current.audience.assistant && review.runsCode;
         const { skipped: _, ...kept } = review;
@@ -660,12 +661,12 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
           ...kept,
           audience: takenOff ? { ...current.audience, assistant: false } : current.audience,
           enabled: current.enabled,
-          changed: changed(`Updated from version ${current.version.slice(0, 7)}${takenOff ? ", and taken off for the Assistant: it has scripts now" : ""}`),
+          changed: changed(`Updated from version ${shortSkillVersion(current.version)}${takenOff ? ", and taken off for the Assistant: it has scripts now" : ""}`),
         };
         const keep = new Set(files.map((file) => file.path));
         const stale = (await brain.listFiles(skillFolder(current.name))).filter((path) => !keep.has(path));
         await brain.commit({
-          message: `Update Skill ${describe(next)} from version ${current.version.slice(0, 7)}${takenOff ? ", and take it off for the Assistant: it has scripts now" : ""}`,
+          message: `Update Skill ${describe(next)} from version ${shortSkillVersion(current.version)}${takenOff ? ", and take it off for the Assistant: it has scripts now" : ""}`,
           pages: [],
           files: [...files, manifestFile(next)],
           remove: stale,
@@ -813,7 +814,7 @@ function manifestFile(skill: LibrarySkill): BrainFile {
  */
 function describe(skill: LibrarySkill): string {
   const from = skill.source.kind === "upload" ? `uploaded, content hash sha256:${skill.source.hash}` : `from ${skill.source.url.replace(/^https?:\/\//, "")}`;
-  return `${skill.name} (version ${skill.version.slice(0, 7)}, ${from})`;
+  return `${skill.name} (version ${shortSkillVersion(skill.version)}, ${from})`;
 }
 
 /** Who a Skill is for, from untrusted values: known audiences in canonical order, `everyone` alone if named. */

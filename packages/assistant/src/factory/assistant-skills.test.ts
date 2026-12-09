@@ -1,9 +1,9 @@
-import { SKILL_NAME, type AssistantReport, type AssistantTaskSkill } from "@software-factory/foreman";
+import { shortSkillVersion, SKILL_NAME, type AssistantReport, type AssistantTaskSkill } from "@software-factory/foreman";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SKILL_NAME as PROTOCOL_SKILL_NAME } from "../protocol.ts";
+import { SKILL_NAME as PROTOCOL_SKILL_NAME, shortSkillVersion as protocolShortSkillVersion } from "../protocol.ts";
 import { FakeAssistantContainers } from "./fake-containers.ts";
 import { ProcessAssistant } from "./process-assistant.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
@@ -179,9 +179,15 @@ describe("where the Assistant's Skills are written", () => {
   });
 });
 
-describe("a Skill's name in the Assistant's protocol", () => {
-  it("follows the library's rule: the protocol imports nothing, so it keeps a copy", () => {
+describe("a Skill in the Assistant's protocol", () => {
+  it("follows the library's name rule: the protocol imports nothing, so it keeps a copy", () => {
     expect(PROTOCOL_SKILL_NAME.source).toBe(SKILL_NAME.source);
     expect(PROTOCOL_SKILL_NAME.flags).toBe(SKILL_NAME.flags);
+  });
+
+  it("shows a version as the factory does", () => {
+    for (const version of ["1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "abc", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]) {
+      expect(protocolShortSkillVersion(version)).toBe(shortSkillVersion(version));
+    }
   });
 });

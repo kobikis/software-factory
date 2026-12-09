@@ -50,6 +50,11 @@ export interface TaskSkills {
   readonly skills: readonly { readonly name: string; readonly version: string }[];
 }
 
+/** A Skill's version as the owner reads it: a mirror of the Foreman's `shortSkillVersion`, since this module imports nothing; a test holds the two the same. */
+export function shortSkillVersion(version: string): string {
+  return version.slice(0, 7);
+}
+
 /** The plugin a Task's Skills come in: its Skills are `library:<name>` to Claude Code. */
 export const SKILLS_PLUGIN_NAME = "library";
 
