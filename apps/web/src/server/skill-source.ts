@@ -1,6 +1,7 @@
 import type { SkillFetch, SkillSource } from "@software-factory/foreman";
 import { FakeSkillSource } from "@software-factory/foreman/fakes";
 import { GitHubSkillSource } from "@software-factory/tracker-github";
+import { fakeSkillSourceOn } from "./fake-skill-source-flag";
 
 /**
  * Where Settings → Skills fetches a Skill from by its GitHub link: GitHub
@@ -9,7 +10,7 @@ import { GitHubSkillSource } from "@software-factory/tracker-github";
  * tests, which nothing contacts GitHub through.
  */
 export function skillSourceFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): SkillSource {
-  return env.FACTORY_FAKE_SKILL_SOURCE === "1" ? new DemoSkillSource() : new GitHubSkillSource();
+  return fakeSkillSourceOn(env) ? new DemoSkillSource() : new GitHubSkillSource();
 }
 
 /** The made-up GitHub's folder links that hold a Skill of their own name: …/tree/main/<name>. */

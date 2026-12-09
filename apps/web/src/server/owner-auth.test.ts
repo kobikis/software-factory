@@ -54,6 +54,16 @@ describe("ownerAuthPolicy: who may use the UI and its API", () => {
     });
     expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
   });
+
+  it("refuses the Skill Library's test-only fake GitHub with real agents or beyond loopback, where a made-up Skill could reach real Runs", () => {
+    const fake = { FACTORY_OWNER_TOKEN: TOKEN, FACTORY_FAKE_SKILL_SOURCE: "1" };
+    expect(ownerAuthPolicy(fake)).toEqual({ mode: "token", token: TOKEN });
+    expect(ownerAuthPolicy({ ...fake, FACTORY_AGENT_RUNNER: "sandcastle" })).toEqual({
+      mode: "refuse",
+      reason: "FACTORY_FAKE_SKILL_SOURCE is a test-only fake GitHub for Skills: never use it with real agents or beyond loopback.",
+    });
+    expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
+  });
 });
 
 describe("the owner's session cookie", () => {

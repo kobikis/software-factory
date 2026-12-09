@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { fakeGitHubAssistantOn } from "./fake-github-flag";
 import { fakeGoogleAssistantOn } from "./fake-google-flag";
+import { fakeSkillSourceOn } from "./fake-skill-source-flag";
 import { isLoopbackHost } from "./loopback";
 
 /** The cookie that proves the owner logged in on this browser. */
@@ -35,6 +36,10 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
   if (fakeGitHubAssistantOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
     // Its API answers without a login: it is for the end-to-end tests only.
     return { mode: "refuse", reason: "FACTORY_FAKE_GITHUB_ASSISTANT is a test-only fake GitHub: never use it with real agents or beyond loopback." };
+  }
+  if (fakeSkillSourceOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
+    // Its made-up Skills, scripts among them, could reach real Runs: it is for the end-to-end tests only.
+    return { mode: "refuse", reason: "FACTORY_FAKE_SKILL_SOURCE is a test-only fake GitHub for Skills: never use it with real agents or beyond loopback." };
   }
   const token = env.FACTORY_OWNER_TOKEN?.trim() ?? "";
   if (token !== "") {
