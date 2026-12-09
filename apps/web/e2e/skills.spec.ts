@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { expect, request as playwrightRequest, test, type Page } from "@playwright/test";
 import { zipArchive } from "../../../packages/foreman/src/testing/zip.ts";
 import { expectAccessibleInBothThemes } from "./axe";
+import { startOwnFactory, type OwnFactory } from "./own-factory";
 
 // Settings → Skills on the e2e server's made-up GitHub (FACTORY_FAKE_SKILL_SOURCE=1,
 // apps/web/src/server/skill-source.ts): github.com/e2e/skills/tree/main/<name>
@@ -219,27 +220,37 @@ test("without the owner's login, every Skills route is refused", async ({ baseUR
   await api.dispose();
 });
 
-test("the page warns when more than 20 Skills are on for one audience", async ({ page }) => {
-  // The doubt Lens, which no other test aims a Skill at: 21 enabled Skills for it.
-  const batch = randomUUID().slice(0, 8);
-  await page.goto("/settings/skills");
-  const warnings = page.getByRole("region", { name: "Library" }).getByRole("status");
-  await expect(warnings.filter({ hasText: "doubt Lens" })).toHaveCount(0);
+test.describe("on a factory of its own", () => {
+  // Its Brain is in memory, so the many commits this needs don't queue behind (or ahead of) the main server's.
+  let factory: OwnFactory | undefined;
+  test.beforeAll(async () => {
+    factory = await startOwnFactory({ FACTORY_FAKE_SKILL_SOURCE: "1" });
+  });
+  test.afterAll(() => factory?.stop());
 
-  for (let index = 1; index <= 21; index++) {
-    const name = `doubt-${batch}-${index}`;
-    const link = `https://github.com/e2e/skills/tree/main/${name}`;
-    const review = await page.request.post("/api/skills/review", { data: { link } });
-    expect(review.ok()).toBe(true);
-    const commit = ((await review.json()) as { review: { version: string } }).review.version;
-    expect((await page.request.post("/api/skills", { data: { link, commit } })).ok()).toBe(true);
-    expect((await page.request.put(`/api/skills/${name}/audience`, { data: { factory: ["doubt"], assistant: false } })).ok()).toBe(true);
-    expect((await page.request.put(`/api/skills/${name}/enabled`, { data: { enabled: true } })).ok()).toBe(true);
-  }
+  test("the page warns when more than 20 Skills are on for one audience", async ({ page }) => {
+    test.slow();
+    const url = factory!.url;
+    await page.goto(`${url}/settings/skills`);
+    const warnings = page.getByRole("region", { name: "Library" }).getByRole("status");
+    await expect(warnings).toHaveCount(0);
 
-  await page.reload();
-  const warning = warnings.filter({ hasText: "doubt Lens" });
-  await expect(warning).toContainText(/More than 20 Skills are on for one audience: doubt Lens \(\d+\)\./);
-  await expect(warning).toContainText("Each enabled Skill's description is in every prompt for its audience");
-  await expectAccessibleInBothThemes(page);
+    // 21 enabled Skills for the doubt Lens.
+    for (let index = 1; index <= 21; index++) {
+      const name = `doubt-${index}`;
+      const link = `https://github.com/e2e/skills/tree/main/${name}`;
+      const review = await page.request.post(`${url}/api/skills/review`, { data: { link } });
+      expect(review.ok()).toBe(true);
+      const commit = ((await review.json()) as { review: { version: string } }).review.version;
+      expect((await page.request.post(`${url}/api/skills`, { data: { link, commit } })).ok()).toBe(true);
+      expect((await page.request.put(`${url}/api/skills/${name}/audience`, { data: { factory: ["doubt"], assistant: false } })).ok()).toBe(true);
+      expect((await page.request.put(`${url}/api/skills/${name}/enabled`, { data: { enabled: true } })).ok()).toBe(true);
+    }
+
+    await page.reload();
+    await expect(warnings).toHaveCount(1);
+    await expect(warnings).toContainText("More than 20 Skills are on for one audience: doubt Lens (21).");
+    await expect(warnings).toContainText("Each enabled Skill's description is in every prompt for its audience");
+    await expectAccessibleInBothThemes(page);
+  });
 });

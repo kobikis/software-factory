@@ -383,27 +383,39 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       return enabled.filter((skill) => skill.audience.factory.some((audience) => audiences.has(audience)));
     },
 
-    copiesFor(reader) {
-      // No owner's change lands while the copies are read, so each is the version its manifest names.
-      return serially(async () => {
-        const copies: SkillCopy[] = [];
-        const aimed = await library.enabledFor(reader);
-        // One listing of the library for all of them: a Run starts inside the Foreman's queue.
-        const saved = aimed.length === 0 ? [] : await brain.listFiles(BRAIN_PATHS.skills);
-        for (const skill of aimed) {
-          const folder = skillFolder(skill.name);
-          const files: SkillFile[] = [];
-          for (const path of saved.filter((candidate) => candidate.startsWith(`${folder}/`))) {
-            const bytes = await brain.readFile(path);
-            if (bytes !== undefined) files.push({ path: path.slice(folder.length + 1), bytes });
-          }
-          copies.push({ name: skill.name, version: skill.version, files: files.sort(skillFileOrder) });
-        }
-        return copies;
-      });
+    async copiesFor(reader) {
+      // Read without waiting on the owner's changes, since a Run starts inside the Foreman's queue. A read a
+      // change landed in is read again; past a few, it waits for the changes queued and reads once more.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const read = await readCopies(reader);
+        if (read !== undefined) return read;
+      }
+      return serially(async () => (await readCopies(reader)) ?? []);
     },
   };
   return library;
+
+  /**
+   * The Skills a reader gets with their saved files, or undefined when a
+   * manifest changed while they were read, so a copy might mix two versions.
+   */
+  async function readCopies(reader: SkillReader): Promise<SkillCopy[] | undefined> {
+    const aimed = await library.enabledFor(reader);
+    // One listing of the library for all of them.
+    const saved = aimed.length === 0 ? [] : await brain.listFiles(BRAIN_PATHS.skills);
+    const copies: SkillCopy[] = [];
+    for (const skill of aimed) {
+      const folder = skillFolder(skill.name);
+      const files: SkillFile[] = [];
+      for (const path of saved.filter((candidate) => candidate.startsWith(`${folder}/`))) {
+        const bytes = await brain.readFile(path);
+        if (bytes !== undefined) files.push({ path: path.slice(folder.length + 1), bytes });
+      }
+      copies.push({ name: skill.name, version: skill.version, files: files.sort(skillFileOrder) });
+    }
+    for (const skill of aimed) if ((await manifest(skill.name))?.version !== skill.version) return undefined;
+    return copies;
+  }
 
   /** Whether any file saved for the Skill would run code, from the files themselves rather than its manifest. */
   async function savedFilesRunCode(name: string): Promise<boolean> {
