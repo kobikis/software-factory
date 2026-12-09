@@ -1,11 +1,12 @@
 "use client";
 
 import type { AssistantApprovalView, AssistantTaskView } from "@software-factory/foreman";
-import { isGitHubLink, ORIGIN_NAMES, scheduleWords, shortSkillVersion } from "@software-factory/foreman/client";
+import { isGitHubLink, ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
 import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eyebrow } from "@/components/eyebrow";
+import { SkillsUsed } from "@/components/skills-used";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
@@ -161,18 +162,7 @@ function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; sche
             Couldn&apos;t do that: {task.failure}
           </p>
         )}
-        {task.skillsUsed && task.skillsUsed.length > 0 && (
-          <section aria-label="Skills used" className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            <span>Skills used:</span>
-            <ul className="m-0 flex list-none flex-wrap gap-x-3 p-0">
-              {task.skillsUsed.map((skill) => (
-                <li key={skill.name}>
-                  <span className="font-mono text-foreground/85">{skill.name}</span> version <code title={skill.version}>{shortSkillVersion(skill.version)}</code>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {task.approvals.map((approval) => (

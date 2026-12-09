@@ -1,6 +1,6 @@
 "use client";
 
-import type { DiffCheckResult, FinishCheck, OrderView, RunSummary, RunSupervision, RunView } from "@software-factory/foreman";
+import type { DiffCheckResult, FinishCheck, OrderView, RunSummary, RunSupervision } from "@software-factory/foreman";
 import {
   clockTime,
   diffCheckFailed,
@@ -11,7 +11,6 @@ import {
   orderRuns,
   plural,
   runLog,
-  shortSkillVersion,
   SUPERVISOR_CHECKS,
   tokenBreakdown,
   tokenCount,
@@ -19,6 +18,7 @@ import {
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
+import { SkillsUsed } from "@/components/skills-used";
 import { LOG_TONES, RUN_STATUS_TONES, TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { Card, useNow } from "./parts";
@@ -115,7 +115,9 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
         </span>
         {run.commits && run.commits.length > 0 && <span>{plural(run.commits.length, "commit")}</span>}
       </p>
-      {run.skills && run.skills.length > 0 && <SkillsUsed run={run} />}
+      {run.skills && run.skills.length > 0 && (
+        <SkillsUsed skills={run.skillsUsed ?? []} none={`none yet, of ${plural(run.skills.length, "Skill")} it was given`} className="px-4 pt-1.5" />
+      )}
       {log.length === 0 ? (
         <p className="m-0 px-4 py-3 text-muted-foreground">No activity reported yet.</p>
       ) : (
@@ -138,27 +140,6 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
       {run.finishCheck && <FinishCheckResult check={run.finishCheck} />}
       {run.diffCheck && <DiffCheck result={run.diffCheck} settingsProblem={run.diffCheckProblem} />}
       {run.supervision && <SupervisorScores supervision={run.supervision} />}
-    </section>
-  );
-}
-
-/** The Skill Library's Skills the Run's agent loaded, at the versions the Run started with, or that it loaded none of those it was given. */
-function SkillsUsed({ run }: { run: RunView }) {
-  const used = run.skillsUsed ?? [];
-  return (
-    <section aria-label="Skills used" className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-4 pt-1.5 text-xs text-muted-foreground">
-      <span>Skills used:</span>
-      {used.length === 0 ? (
-        <span>none yet, of {plural(run.skills!.length, "Skill")} it was given</span>
-      ) : (
-        <ul className="m-0 flex list-none flex-wrap gap-x-3 p-0">
-          {used.map((skill) => (
-            <li key={skill.name}>
-              <span className="font-mono text-foreground/85">{skill.name}</span> version <code title={skill.version}>{shortSkillVersion(skill.version)}</code>
-            </li>
-          ))}
-        </ul>
-      )}
     </section>
   );
 }
