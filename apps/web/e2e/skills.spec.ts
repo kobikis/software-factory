@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { expect, request as playwrightRequest, test, type Page } from "@playwright/test";
+import { zipArchive } from "../../../packages/foreman/src/testing/zip.ts";
 import { expectAccessibleInBothThemes } from "./axe";
 
 // Settings → Skills on the e2e server's made-up GitHub (FACTORY_FAKE_SKILL_SOURCE=1,
@@ -19,7 +23,8 @@ function commitsAbout(name: string): string[] {
 
 async function addFromGitHub(page: Page, link: string) {
   await page.getByRole("button", { name: "Add skill" }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a skill from GitHub" });
+  const dialog = page.getByRole("dialog", { name: "Add a skill" });
+  await expect(dialog.getByRole("radio", { name: "GitHub" })).toBeChecked();
   await dialog.getByRole("textbox", { name: "GitHub link" }).fill(link);
   await dialog.getByRole("button", { name: "Review" }).click();
   return dialog;
@@ -111,6 +116,92 @@ test("a link with no SKILL.md, with several, or with a Built-in skill's name is 
   await expect(dialog.getByRole("alert")).toHaveText(/A Built-in skill is already called tdd/);
 });
 
+function skillMd(name: string): string {
+  return `---\nname: ${name}\ndescription: Uploaded Skill ${name} for the end-to-end tests.\n---\n\n# ${name}\n`;
+}
+
+async function openUpload(page: Page) {
+  await page.getByRole("button", { name: "Add skill" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a skill" });
+  await dialog.getByRole("radio", { name: "Upload" }).click();
+  return dialog;
+}
+
+test("the owner uploads a zip, reviews every file with scripts flagged, and saves it disabled, recorded as uploaded with its content hash", async ({ page }) => {
+  const name = `zipped-${randomUUID().slice(0, 8)}`;
+  const zip = zipArchive([
+    { name: `${name}/` },
+    { name: `${name}/SKILL.md`, content: skillMd(name) },
+    { name: `${name}/reference/notes.md`, content: `# Notes for ${name}\n` },
+    { name: `${name}/scripts/collect`, content: "collect\n", mode: 0o100755 },
+  ]);
+  await page.goto("/settings/skills");
+
+  const dialog = await openUpload(page);
+  await dialog.getByLabel("Choose a zip").setInputFiles({ name: `${name}.zip`, mimeType: "application/zip", buffer: Buffer.from(zip) });
+  const review = dialog.getByRole("region", { name: "Review" });
+  await expect(review).toContainText(name);
+  await expect(review).toContainText(`Uploaded Skill ${name}`);
+  await expect(review).toContainText("Uploaded");
+  const hash = (await review.getByText(/^[0-9a-f]{64}$/).textContent())!;
+  const files = review.getByRole("list", { name: "Files" });
+  await expect(files.getByRole("listitem")).toHaveCount(3);
+  await expect(files.getByRole("listitem").filter({ hasText: "scripts/collect" })).toContainText("runs code");
+  await expect(files.getByRole("listitem").filter({ hasText: "reference/notes.md" })).not.toContainText("runs code");
+  await expectAccessibleInBothThemes(page);
+  await dialog.getByRole("button", { name: "Save skill" }).click();
+  await expect(dialog).toBeHidden();
+
+  const row = page.getByRole("article", { name });
+  await expect(row).toContainText("Uploaded");
+  await expect(row).toContainText(`Version ${hash.slice(0, 7)}`);
+  await expect(row.getByRole("switch", { name: `Enable ${name}` })).toHaveAttribute("aria-checked", "false");
+  await expect(row.getByRole("checkbox", { name: /^Assistant/ })).toBeDisabled();
+  expect(commitsAbout(name)).toEqual([`Add Skill ${name} (version ${hash.slice(0, 7)}, uploaded, content hash sha256:${hash}), disabled and for nobody`]);
+});
+
+test("a zip with a .. path or a link is refused, saying why, and nothing is saved", async ({ page }) => {
+  const name = `escaping-${randomUUID().slice(0, 8)}`;
+  await page.goto("/settings/skills");
+  const dialog = await openUpload(page);
+
+  const climbing = zipArchive([{ name: `${name}/SKILL.md`, content: skillMd(name) }, { name: `${name}/../../outside.md`, content: "x" }]);
+  await dialog.getByLabel("Choose a zip").setInputFiles({ name: "climbing.zip", mimeType: "application/zip", buffer: Buffer.from(climbing) });
+  await expect(dialog.getByRole("alert")).toHaveText(/The zip has a path with "\.\."/);
+  await expect(dialog.getByRole("button", { name: "Save skill" })).toBeDisabled();
+
+  const linked = zipArchive([{ name: `${name}/SKILL.md`, content: skillMd(name) }, { name: `${name}/secrets.md`, content: "/etc/passwd", mode: 0o120777 }]);
+  await dialog.getByLabel("Choose a zip").setInputFiles({ name: "linked.zip", mimeType: "application/zip", buffer: Buffer.from(linked) });
+  await expect(dialog.getByRole("alert")).toHaveText(/The zip has a link/);
+  await expect(dialog.getByRole("button", { name: "Save skill" })).toBeDisabled();
+  expect(commitsAbout(name)).toEqual([]);
+});
+
+test("the owner uploads a folder and reviews it the same way", async ({ page }) => {
+  const name = `folder-${randomUUID().slice(0, 8)}`;
+  const root = await mkdtemp(join(tmpdir(), "sf-skill-upload-"));
+  try {
+    const folder = join(root, name);
+    for (const [path, content] of Object.entries({ "SKILL.md": skillMd(name), "reference/notes.md": "# Notes\n" })) {
+      await mkdir(dirname(join(folder, path)), { recursive: true });
+      await writeFile(join(folder, path), content);
+    }
+    await page.goto("/settings/skills");
+
+    const dialog = await openUpload(page);
+    await dialog.getByLabel("Choose a folder").setInputFiles(folder);
+    const files = dialog.getByRole("region", { name: "Review" }).getByRole("list", { name: "Files" });
+    await expect(files.getByRole("listitem")).toHaveCount(2);
+    await expect(files).toContainText("reference/notes.md");
+    await dialog.getByRole("button", { name: "Save skill" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("article", { name })).toContainText("Uploaded");
+    expect(commitsAbout(name)).toEqual([expect.stringMatching(new RegExp(`^Add Skill ${name} \\(version [0-9a-f]{7}, uploaded, content hash sha256:[0-9a-f]{64}\\), disabled and for nobody$`))]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("without the owner's login, every Skills route is refused", async ({ baseURL }) => {
   const api = await playwrightRequest.newContext({ ...(baseURL !== undefined && { baseURL }), storageState: { cookies: [], origins: [] } });
   const before = brainLog().length;
@@ -118,6 +209,9 @@ test("without the owner's login, every Skills route is refused", async ({ baseUR
   expect((await api.get("/api/skills")).status()).toBe(401);
   expect((await api.post("/api/skills/review", { data: { link: "https://github.com/e2e/skills/tree/main/sneaky" } })).status()).toBe(401);
   expect((await api.post("/api/skills", { data: { link: "https://github.com/e2e/skills/tree/main/sneaky", commit: "c".repeat(40) } })).status()).toBe(401);
+  const sneaky = Buffer.from(zipArchive([{ name: "SKILL.md", content: skillMd("sneaky") }])).toString("base64");
+  expect((await api.post("/api/skills/review", { data: { upload: { zip: sneaky } } })).status()).toBe(401);
+  expect((await api.post("/api/skills", { data: { upload: { zip: sneaky }, hash: "0".repeat(64) } })).status()).toBe(401);
   expect((await api.put("/api/skills/sneaky/audience", { data: { factory: ["everyone"], assistant: false } })).status()).toBe(401);
   expect((await api.put("/api/skills/sneaky/enabled", { data: { enabled: true } })).status()).toBe(401);
   expect(brainLog().filter((subject) => subject.includes("sneaky"))).toEqual([]);

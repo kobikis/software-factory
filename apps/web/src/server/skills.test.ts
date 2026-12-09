@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { GitBrainStore } from "@software-factory/brain-git";
 import { createForeman } from "@software-factory/foreman";
 import { createFakePorts, FakeSkillSource } from "@software-factory/foreman/fakes";
+import { zipArchive, type ZipEntry } from "@software-factory/foreman/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { skillsApi } from "./skills";
 
@@ -274,6 +275,194 @@ describe("adding a Skill from GitHub", () => {
     const response = await api.review(new Request("http://factory.test/api/skills/review", { method: "POST", body: "link=x" }));
 
     expect(response.status).toBe(415);
+  });
+});
+
+describe("adding a Skill by upload", () => {
+  const base64 = (bytes: Uint8Array | string) => Buffer.from(bytes).toString("base64");
+  const zip = (entries: ZipEntry[]) => ({ zip: base64(zipArchive(entries)) });
+  const folder = (files: Record<string, string>) => ({ files: Object.entries(files).map(([path, content]) => ({ path, content: base64(content) })) });
+
+  it("unpacks a zip on the factory's side and reviews it: every file shown, scripts flagged, identified by its content hash", async () => {
+    const { api, log } = await factory();
+    const upload = zip([
+      { name: "trip-planner/" },
+      { name: "trip-planner/SKILL.md", content: TRIP_SKILL },
+      { name: "trip-planner/reference/cities.md", content: "# Cities\n", method: "store" },
+      { name: "trip-planner/scripts/fares", content: "fares\n", mode: 0o100755 },
+    ]);
+
+    const { status, body } = await json(api.review(post({ upload })));
+
+    expect(status).toBe(200);
+    expect(body.review).toMatchObject({
+      name: "trip-planner",
+      description: "Plans a trip day by day. Use when the owner asks for an itinerary.",
+      source: { kind: "upload", hash: body.review.version },
+      files: [
+        { path: "SKILL.md", size: TRIP_SKILL.length, runsCode: false },
+        { path: "reference/cities.md", size: 9, runsCode: false },
+        { path: "scripts/fares", size: 6, runsCode: true },
+      ],
+      runsCode: true,
+      skipped: [],
+    });
+    expect(body.review.version).toMatch(/^[0-9a-f]{64}$/);
+    expect(await log()).toEqual(["Start the Brain"]);
+  });
+
+  it.each([
+    ["a link", { name: "trip-planner/notes.md", content: "/etc/passwd", mode: 0o120777 }, /link, "trip-planner\/notes\.md"/],
+    ["an absolute path", { name: "/trip-planner/notes.md", content: "x" }, /absolute path, "\/trip-planner\/notes\.md"/],
+    ["a Windows absolute path", { name: "C:\\skills\\notes.md", content: "x" }, /absolute path/],
+    ["a .. path", { name: "trip-planner/../../notes.md", content: "x" }, /path with "\.\.", "trip-planner\/\.\.\/\.\.\/notes\.md"/],
+    ["a .. path with backslashes", { name: "trip-planner\\..\\notes.md", content: "x" }, /"\.\."/],
+  ])("refuses a zip with %s, saying why, and saves nothing", async (_, bad, reason) => {
+    const { api, log } = await factory();
+    await api.list();
+    const upload = zip([{ name: "trip-planner/SKILL.md", content: TRIP_SKILL }, bad]);
+
+    const review = await json(api.review(post({ upload })));
+    const add = await json(api.add(post({ upload, hash: "0".repeat(64) })));
+
+    expect(review.status).toBe(400);
+    expect(review.body.error).toMatch(reason);
+    expect(add.status).toBe(400);
+    expect(add.body.error).toMatch(reason);
+    expect(await log()).toEqual(["Start the Brain"]);
+  });
+
+  it("refuses an upload that isn't a zip, or a damaged one", async () => {
+    const { api } = await factory();
+    const damaged = zipArchive([{ name: "SKILL.md", content: TRIP_SKILL }]);
+    damaged[40] = damaged[40]! ^ 0xff;
+
+    const notZip = await json(api.review(post({ upload: { zip: base64("just text") } })));
+    const broken = await json(api.review(post({ upload: { zip: base64(damaged) } })));
+
+    expect(notZip.status).toBe(400);
+    expect(notZip.body.error).toMatch(/isn't a zip/);
+    expect(broken.status).toBe(400);
+    expect(broken.body.error).toMatch(/SKILL\.md/);
+  });
+
+  it("reviews an uploaded folder the same way, keeping only the folder of its one SKILL.md", async () => {
+    const { api } = await factory();
+
+    const { status, body } = await json(
+      api.review(post({ upload: folder({ "trip-planner/SKILL.md": TRIP_SKILL, "trip-planner/reference/cities.md": "# Cities\n", "trip-planner/.DS_Store": "x" }) })),
+    );
+
+    expect(status).toBe(200);
+    expect(body.review.files.map((file: { path: string }) => file.path)).toEqual(["SKILL.md", "reference/cities.md"]);
+    expect(body.review.skipped).toEqual([".DS_Store"]);
+    expect(body.review.runsCode).toBe(false);
+  });
+
+  it("knows the same files by the same content hash, however they were uploaded", async () => {
+    const { api } = await factory();
+
+    const fromZip = await json(api.review(post({ upload: zip([{ name: "trip-planner/SKILL.md", content: TRIP_SKILL }, { name: "trip-planner/reference/cities.md", content: "# Cities\n" }]) })));
+    const fromFolder = await json(api.review(post({ upload: folder({ "reference/cities.md": "# Cities\n", "SKILL.md": TRIP_SKILL }) })));
+    const changed = await json(api.review(post({ upload: folder({ "reference/cities.md": "# Towns\n", "SKILL.md": TRIP_SKILL }) })));
+
+    expect(fromZip.body.review.version).toBe(fromFolder.body.review.version);
+    expect(changed.body.review.version).not.toBe(fromZip.body.review.version);
+  });
+
+  it("refuses an upload with no SKILL.md, or with several, saying what it found", async () => {
+    const { api } = await factory();
+
+    const none = await json(api.review(post({ upload: folder({ "notes/README.md": "# Notes\n" }) })));
+    const several = await json(api.review(post({ upload: zip([{ name: "a/SKILL.md", content: TRIP_SKILL }, { name: "b/SKILL.md", content: TRIP_SKILL }]) })));
+
+    expect(none.status).toBe(400);
+    expect(none.body.error).toMatch(/No SKILL\.md in the upload\. Found notes\/README\.md/);
+    expect(several.status).toBe(400);
+    expect(several.body.error).toMatch(/several SKILL\.md files in the upload: a\/SKILL\.md, b\/SKILL\.md/);
+  });
+
+  it.each([
+    ["more than 200 files", Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`ref/${index}.md`, "x"])), /201 files.*at most 200/],
+    ["more than 1 MB", { "big.md": "x".repeat(1024 * 1024) }, /at most 1 MB/],
+    ["a Built-in skill's name", {}, /Built-in skill is already called tdd/, "tdd"],
+    ["a name agents can't call", {}, /lowercase letters, digits and hyphens/, "Trip Planner"],
+  ])("refuses a zip with %s, as for a GitHub Skill", async (_, extra, reason, name = "huge") => {
+    const { api } = await factory();
+    const entries: ZipEntry[] = Object.entries({ "SKILL.md": `---\nname: ${name}\ndescription: Too much.\n---\n`, ...extra }).map(([path, content]) => ({ name: path, content }));
+
+    const { status, body } = await json(api.review(post({ upload: zip(entries) })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(reason);
+  });
+
+  it("refuses a name the library already has, whichever way it came", async () => {
+    const { api } = await factory();
+    await added(api);
+
+    const { status, body } = await json(api.review(post({ upload: folder({ "SKILL.md": TRIP_SKILL }) })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/library already has a Skill called trip-planner/);
+  });
+
+  it("saves an upload disabled and for nobody, in one Brain commit recording it as uploaded with its content hash", async () => {
+    const { api, brainPath, log } = await factory();
+    const upload = zip([
+      { name: "trip-planner/SKILL.md", content: TRIP_SKILL },
+      { name: "trip-planner/reference/cities.md", content: "# Cities\n" },
+      { name: "__MACOSX/trip-planner/._SKILL.md", content: "junk" },
+    ]);
+    const review = await json(api.review(post({ upload })));
+    const hash = review.body.review.version;
+
+    const { status, body } = await json(api.add(post({ upload, hash })));
+
+    expect(status).toBe(200);
+    expect(body.skill).toMatchObject({
+      name: "trip-planner",
+      version: hash,
+      source: { kind: "upload", hash },
+      enabled: false,
+      audience: { factory: [], assistant: false },
+      changed: { why: "Uploaded" },
+    });
+    expect(await log()).toEqual([
+      `Add Skill trip-planner (version ${hash.slice(0, 7)}, uploaded, content hash sha256:${hash}), disabled and for nobody`,
+      "Start the Brain",
+    ]);
+    expect(await readFile(join(brainPath, "skills/trip-planner/SKILL.md"), "utf8")).toBe(TRIP_SKILL);
+    expect(await readFile(join(brainPath, "skills/trip-planner/reference/cities.md"), "utf8")).toBe("# Cities\n");
+    expect((await json(api.list())).body.skills).toEqual([body.skill]);
+  });
+
+  it("keeps an uploaded Skill's source through later changes, each commit naming it as uploaded", async () => {
+    const { api, log } = await factory();
+    const upload = folder({ "SKILL.md": TRIP_SKILL });
+    const hash = (await json(api.review(post({ upload })))).body.review.version;
+    await api.add(post({ upload, hash }));
+    const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+    await api.aim("trip-planner", put({ factory: ["pm"], assistant: true }));
+    const { body } = await json(api.enable("trip-planner", put({ enabled: true })));
+
+    expect(body.skill).toMatchObject({ enabled: true, source: { kind: "upload", hash }, audience: { factory: ["pm"], assistant: true } });
+    expect((await log())[0]).toBe(`Enable Skill trip-planner (version ${hash.slice(0, 7)}, uploaded, content hash sha256:${hash})`);
+  });
+
+  it("refuses to save an upload without the content hash the owner reviewed, or with another one", async () => {
+    const { api, log } = await factory();
+    const upload = folder({ "SKILL.md": TRIP_SKILL });
+
+    const missing = await json(api.add(post({ upload })));
+    const other = await json(api.add(post({ upload, hash: "f".repeat(64) })));
+
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toMatch(/Review the Skill first: saving needs the content hash you reviewed/);
+    expect(other.status).toBe(400);
+    expect(other.body.error).toMatch(/not the f{64} you reviewed/);
+    expect(await log()).toEqual(["Start the Brain"]);
   });
 });
 
