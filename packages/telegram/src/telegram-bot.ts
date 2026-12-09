@@ -3,13 +3,14 @@ import {
   isSettledApproval,
   isTelegramDecidable,
   scheduleWords,
+  SKILL_CHANGE_VERBS,
   type AssistantActionItem,
-  type SurfaceForeman,
   type ForemanEvent,
   type InboxItem,
   type OrderSuggestionItem,
   type ScheduleChange,
   type ScheduleItem,
+  type SurfaceForeman,
 } from "@software-factory/foreman";
 import { TelegramBot, TelegramUnreachable, withoutTokens, type TelegramBotApi, type TelegramCallbackQuery, type TelegramMessage, type TelegramUpdate } from "./bot-api.ts";
 import { startTelegramPolling } from "./polling.ts";
@@ -85,7 +86,7 @@ const COMMAND = /^\/\w+/;
 /** `skills` or `/skills` lists the Skill Library. */
 const SKILLS = /^\s*\/?skills(?:@\w+)?\s*\??\s*$/i;
 /** `skills disable trip-planner` and the like: the bot can't change the library, and says where to. */
-const SKILL_CHANGE = /^\s*\/?skills?(?:@\w+)?\s+(?:add|install|upload|update|upgrade|enable|disable|turn|aim|change|set|remove|delete|uninstall)\b/i;
+const SKILL_CHANGE = new RegExp(String.raw`^\s*\/?skills?(?:@\w+)?\s+(?:${SKILL_CHANGE_VERBS})\b`, "i");
 
 /**
  * The factory's Telegram bot (README "Telegram"): an Assistant-only Surface

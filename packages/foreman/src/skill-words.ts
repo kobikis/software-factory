@@ -55,5 +55,12 @@ function builtInWho(skill: BuiltInSkillView): string {
   return `for ${listed(skill.roles)} Implementers`;
 }
 
+/**
+ * The words that ask a chat Surface to change the library (`skills disable
+ * trip-planner` and the like), as a regex alternation: each Surface refuses
+ * them, saying where the library changes.
+ */
+export const SKILL_CHANGE_VERBS = "add|install|upload|update|upgrade|enable|disable|turn|aim|change|set|remove|delete|uninstall";
+
 /** What a chat Surface says when asked to change the library: it can't. */
 export const SKILL_LIBRARY_READ_ONLY = "The Skill Library changes only on the Skills page in the factory UI, where you can review a Skill's files first.";
