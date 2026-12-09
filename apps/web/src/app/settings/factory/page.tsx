@@ -17,9 +17,10 @@ import { FactorySkills } from "../skills/skill-library";
 export const dynamic = "force-dynamic";
 
 /**
- * Factory settings: the factory's own. Agents, the Limits, Models, Coding
- * Hours, Supervisor and Lessons, Claude for the factory, Sandboxes, Diff
- * check, and the Factory skills with the Built-in skills.
+ * Factory settings: the factory's own. Agents and Claude for the factory
+ * (how its agents run, and on what), the Limits, Models, Coding Hours,
+ * Supervisor and Lessons, Sandboxes, Diff check, and the Factory skills with
+ * the Built-in skills.
  */
 export default async function FactorySettingsPage() {
   const foreman = getForeman();
@@ -30,9 +31,9 @@ export default async function FactorySettingsPage() {
     <Page title={SETTINGS_PAGES.factory.title} summary="Saved for the whole factory" className="redesigned">
       <div className="flex max-w-[880px] flex-col gap-5">
         <AgentsSection {...agentModeView()} />
-        <SettingsForm />
         <SecretsNote />
         <Connections on="factory" />
+        <SettingsForm />
         <SettingsSection
           id="sandboxes"
           title="Sandboxes"

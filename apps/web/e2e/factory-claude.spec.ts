@@ -73,11 +73,12 @@ test.describe("connecting Claude for the factory", () => {
     await card.getByRole("button", { name: "Check key" }).click();
   }
 
-  test("comes first, not connected, and walks the owner through an API key: where to make it, what it's for and what it costs", async ({ page }) => {
+  test("comes right after Agents, not connected, and walks the owner through an API key: where to make it, what it's for and what it costs", async ({ page }) => {
     await openConnections(page);
     const card = factoryCard(page);
 
-    await expect(page.getByRole("main").getByRole("region").first()).toHaveAccessibleName("Claude for the factory");
+    // Right after Agents: how the factory's agents run, then what they run on.
+    await expect.poll(async () => (await page.getByRole("main").getByRole("heading", { level: 2 }).allTextContents()).slice(0, 2)).toEqual(["Agents", "Claude for the factory"]);
     await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
     await expect(card).toContainText("coding agents and its Supervisor run on");
     await expect(card.getByRole("link", { name: /Open API keys in the Claude Console/ })).toHaveAttribute("href", "https://platform.claude.com/settings/keys");

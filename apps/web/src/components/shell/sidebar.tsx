@@ -4,7 +4,7 @@ import { monthCost, newRunsStatus, plural, targetRepoSummaries, usd, workingRunC
 import { PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
 import { PanelToggle } from "@/components/resizable-panel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -141,7 +141,8 @@ function Places() {
 
 /** A side's places under its name (a rule between groups on the icon rail), and what else belongs to that side. */
 function PlaceGroup({ group, children }: { group: NavGroup; children?: ReactNode }) {
-  const id = `sidebar-group-${group.id}`;
+  // The sidebar is drawn twice at phone width (the hidden wide one, and the sheet's), so its ids are per drawing.
+  const id = `${useId()}-${group.id}`;
   return (
     <div role="group" aria-labelledby={id} className="flex flex-col gap-2.5 sidebar-collapsed:border-t sidebar-collapsed:border-border sidebar-collapsed:pt-3">
       <Eyebrow id={id} className="px-2.5 sidebar-collapsed:sr-only">
