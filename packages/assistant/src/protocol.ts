@@ -55,8 +55,13 @@ export function shortSkillVersion(version: string): string {
   return version.slice(0, 7);
 }
 
-/** The plugin a Task's Skills come in: its Skills are `library:<name>` to Claude Code. */
-export const SKILLS_PLUGIN_NAME = "library";
+/**
+ * The plugin a Task's Skills come in: its Skills are `library:<name>` to
+ * Claude Code. The same plugin name a Run's Skills come in, the Foreman's
+ * `LIBRARY_PLUGIN`; this module imports nothing, so it keeps a copy, which a
+ * test holds the same.
+ */
+export const LIBRARY_PLUGIN = "library";
 
 /**
  * A Skill's name as the library allows it, so it can name a folder. A copy of

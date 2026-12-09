@@ -1,8 +1,8 @@
-import { isSkillFilePath, isSkillName, runsCode, type AssistantTaskSkill } from "@software-factory/foreman";
+import { isSkillFilePath, isSkillName, LIBRARY_PLUGIN, runsCode, type AssistantTaskSkill } from "@software-factory/foreman";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { SKILLS_PLUGIN_NAME, type TaskSkills } from "../protocol.ts";
+import type { TaskSkills } from "../protocol.ts";
 
 /**
  * A Task's Skills on disk, for the Assistant (ADR-0004, Skill Library
@@ -67,7 +67,7 @@ export async function writeSkillsPlugin(skillsDir: string, skills: readonly Assi
   await mkdir(skillsDir, { recursive: true, mode: 0o700 });
   const writing = join(skillsDir, `${WRITING}${randomUUID()}`);
   try {
-    const manifest = { name: SKILLS_PLUGIN_NAME, description: "The owner's Skill Library: Skills turned on for the Assistant." };
+    const manifest = { name: LIBRARY_PLUGIN, description: "The owner's Skill Library: Skills turned on for the Assistant." };
     await put(join(writing, ".claude-plugin", "plugin.json"), new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`));
     for (const skill of deliverable) {
       for (const file of skill.files) await put(join(writing, "skills", skill.name, ...file.path.split("/")), file.bytes);

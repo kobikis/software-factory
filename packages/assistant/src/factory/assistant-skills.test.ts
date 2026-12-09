@@ -1,9 +1,9 @@
-import { shortSkillVersion, SKILL_NAME, type AssistantReport, type AssistantTaskSkill } from "@software-factory/foreman";
+import { LIBRARY_PLUGIN, shortSkillVersion, SKILL_NAME, type AssistantReport, type AssistantTaskSkill } from "@software-factory/foreman";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SKILL_NAME as PROTOCOL_SKILL_NAME, shortSkillVersion as protocolShortSkillVersion } from "../protocol.ts";
+import { LIBRARY_PLUGIN as PROTOCOL_LIBRARY_PLUGIN, SKILL_NAME as PROTOCOL_SKILL_NAME, shortSkillVersion as protocolShortSkillVersion } from "../protocol.ts";
 import { FakeAssistantContainers } from "./fake-containers.ts";
 import { ProcessAssistant } from "./process-assistant.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
@@ -183,6 +183,10 @@ describe("a Skill in the Assistant's protocol", () => {
   it("follows the library's name rule: the protocol imports nothing, so it keeps a copy", () => {
     expect(PROTOCOL_SKILL_NAME.source).toBe(SKILL_NAME.source);
     expect(PROTOCOL_SKILL_NAME.flags).toBe(SKILL_NAME.flags);
+  });
+
+  it("comes in the plugin a Run's Skills come in", () => {
+    expect(PROTOCOL_LIBRARY_PLUGIN).toBe(LIBRARY_PLUGIN);
   });
 
   it("shows a version as the factory does", () => {
