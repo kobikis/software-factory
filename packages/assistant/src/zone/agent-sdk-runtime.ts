@@ -414,10 +414,13 @@ export class AgentSdkRuntime implements AssistantRuntime {
     }
     if (!result) throw new Error("The Assistant stopped without an answer.");
     reportCost(costOf(result));
-    if (result.subtype !== "success" || result.is_error) {
-      const errors = "errors" in result ? result.errors.join(" ") : "";
+    if (result.subtype !== "success") {
+      const errors = result.errors.join(" ");
       throw new Error(`The Assistant stopped (${result.subtype})${errors ? `: ${errors}` : "."}`);
     }
+    // Claude Code ends a turn whose API call failed (a refused or expired credential, an outage) as a "success"
+    // that is an error, with its reason as the result: say that reason rather than "stopped (success)".
+    if (result.is_error) throw new Error(`The Assistant stopped: ${result.result.trim() || "Claude Code gave no reason."}`);
     return result.result;
   }
 }
