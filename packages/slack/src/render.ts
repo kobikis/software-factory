@@ -195,19 +195,25 @@ function skillsPage(uiUrl: string | undefined): string {
 }
 
 /**
- * `skills`: the Skill Library, read-only: each Skill's name, who it's for,
- * whether it's enabled and its version, then the Built-in skills, marked.
- * Only the Skills page changes it.
+ * `skills`: the Skill Library, read-only, under a heading for each library:
+ * each Factory skill's name, which factory agents it's for, whether it's
+ * enabled and its version; each Assistant skill's name, whether it's enabled
+ * and its version; then the Built-in skills, marked. Only the Skills page changes it.
  */
 export function renderSkills(view: SkillLibraryView, uiUrl?: string): string {
-  const { library, builtIns } = skillListings(view);
+  const { factory, assistant, builtIns } = skillListings(view);
   const line = (skill: SkillListing, builtIn = false) =>
-    `• \`${skill.name}\`${builtIn ? " · Built-in" : ""} · ${escapeMrkdwn(skill.who)} · ${skill.state}${builtIn ? "" : ` · ${skill.version}`}`;
+    `• \`${skill.name}\`${builtIn ? " · Built-in" : ""}${skill.who === undefined ? "" : ` · ${escapeMrkdwn(skill.who)}`} · ${skill.state}${builtIn ? "" : ` · ${skill.version}`}`;
   return [
     "*Skill Library*",
-    ...(library.length === 0 ? ["No Skills in the library yet."] : library.map((skill) => line(skill))),
     "",
-    "*Built-in skills* (they come with the sandbox image)",
+    "*Factory skills* (they reach factory Runs)",
+    ...(factory.length === 0 ? ["None yet."] : factory.map((skill) => line(skill))),
+    "",
+    "*Assistant skills* (they reach Assistant Tasks)",
+    ...(assistant.length === 0 ? ["None yet."] : assistant.map((skill) => line(skill))),
+    "",
+    "*Built-in skills* (Factory skills that come with the sandbox image)",
     ...builtIns.map((skill) => line(skill, true)),
     `Add, change or remove Skills on ${skillsPage(uiUrl)}.`,
   ].join("\n");

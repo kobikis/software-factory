@@ -157,11 +157,19 @@ A folder of instructions (a `SKILL.md`, with any reference files and scripts) th
 _Avoid_: Plugin, tool, prompt, recipe
 
 **Skill Library**:
-The Skills the owner has approved, each at a fixed version, with who it is for (factory agents by audience, the Assistant, or both) and whether it is enabled. A disabled Skill keeps its version and who it is for, and reaches no agent until it is enabled again. Only the owner adds, updates, disables or removes one; no agent writes to it.
+The Skills the owner has approved, each at a fixed version and enabled or not, in two libraries that share nothing: **Factory skills** and **Assistant skills**. A Skill is in exactly one of them and stays there; the same Skill can be added to both, and each copy then has its own version, switch and updates. A name is unique within its library. A disabled Skill keeps its version (and a Factory skill who it is for), and reaches nothing until it is enabled again. Only the owner adds, updates, disables or removes one; no agent writes to it.
 _Avoid_: Skill store, marketplace, catalog
 
+**Factory skills**:
+The library of Skills for factory Runs. Each is turned on for factory agents by audience (everyone, PM, Implementers, Reviewers, Verifier, a Role or a Lens), and reaches only the Runs it is aimed at. The Built-in skills are listed here, and no Factory skill may take a Built-in skill's name.
+_Avoid_: Agent skills, Run skills
+
+**Assistant skills**:
+The library of Skills for the Assistant. They have no audience: the Enable switch alone decides whether Assistant Tasks get one. A Skill that runs code can't be one, because the Assistant has no shell.
+_Avoid_: Assistant plugins
+
 **Built-in skills**:
-The Skills that ship with the factory (Matt Pocock's pack), shown in the Skill Library but never removed and changed only with the sandbox image. Its process skills (grill-with-docs, to-spec, to-tickets, tdd, code-review, retro, setup-matt-pocock-skills), which the Foreman starts Runs with, are always enabled; disabling one of its Role-pack skills (codebase-design, domain-modeling, prototype, diagnosing-bugs) takes it out of the Implementers' Role packs only, since process skills still call on them.
+The Skills that ship with the factory (Matt Pocock's pack), shown among the Factory skills but never removed and changed only with the sandbox image. Its process skills (grill-with-docs, to-spec, to-tickets, tdd, code-review, retro, setup-matt-pocock-skills), which the Foreman starts Runs with, are always enabled; disabling one of its Role-pack skills (codebase-design, domain-modeling, prototype, diagnosing-bugs) takes it out of the Implementers' Role packs only, since process skills still call on them.
 _Avoid_: Default skills, core skills, system skills
 
 ## Interaction

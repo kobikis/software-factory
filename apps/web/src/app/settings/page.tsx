@@ -35,9 +35,13 @@ export default async function SettingsPage() {
         <SettingsSection
           id="skills"
           title="Skills"
-          description="The Skill Library: Skills you added for factory agents and the Assistant, and the Built-in skills. Each change is one Brain commit."
+          description="The Skill Library: Factory skills, with the Built-in skills, and Assistant skills, kept apart. Each change is one Brain commit."
         >
-          <SkillsOverview skills={skills.skills.length} enabled={skills.skills.filter((skill) => skill.enabled).length} builtIns={skills.builtIns.length} />
+          <SkillsOverview
+            factory={{ count: skills.factory.length, enabled: skills.factory.filter((skill) => skill.enabled).length }}
+            assistant={{ count: skills.assistant.length, enabled: skills.assistant.filter((skill) => skill.enabled).length }}
+            builtIns={skills.builtIns.length}
+          />
         </SettingsSection>
         <SettingsSection
           id="sandboxes"
