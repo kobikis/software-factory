@@ -108,7 +108,7 @@ function filesUnder(dir: string): string {
 }
 
 test("the card says plainly what Telegram sees, and refuses a token Telegram doesn't know, storing nothing", async ({ page, request: api }) => {
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   const card = telegramCard(page);
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(card.getByRole("note", { name: "Telegram privacy" })).toHaveText(
@@ -125,7 +125,7 @@ test("the card says plainly what Telegram sees, and refuses a token Telegram doe
 });
 
 test("Check, Connect, and pairing: a wrong code and a used code are refused, the right code pairs the owner", async ({ page, request: api }) => {
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   const card = telegramCard(page);
   await card.getByLabel("Bot token").fill(TOKEN);
   await card.getByRole("button", { name: "Check token" }).click();
@@ -225,7 +225,7 @@ test("urgent news from the Assistant's heartbeat comes to the owner's chat", asy
 });
 
 test("the token is nowhere: not in the page, the event stream, the checkpoint, the event log or the server's log", async ({ page }) => {
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   const html = await page.content();
   const snapshot = await eventSnapshot(page);
   const files = filesUnder(factory.dataDir) + filesUnder(factory.assistantDataDir);
@@ -243,7 +243,7 @@ test("the token is nowhere: not in the page, the event stream, the checkpoint, t
 });
 
 test("Disconnect stops polling, deletes the token and forgets the owner", async ({ page, request: api }) => {
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   const card = telegramCard(page);
   await card.getByRole("button", { name: "Disconnect" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Disconnect Telegram" }).click();

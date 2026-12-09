@@ -20,11 +20,11 @@ export default function GeneralSettingsPage() {
       <div className="flex max-w-[880px] flex-col gap-5">
         <p className="m-0 max-w-[640px] text-xs leading-relaxed text-muted-foreground">
           Slack and Telegram reach both the factory and the Assistant. Each side&apos;s own settings are on{" "}
-          <Link href={SETTINGS_PAGES.factory.path} className="text-link hover:underline">
+          <Link href={SETTINGS_PAGES.factory.path} className="text-link underline underline-offset-2">
             {SETTINGS_PAGES.factory.title}
           </Link>{" "}
           and{" "}
-          <Link href={SETTINGS_PAGES.assistant.path} className="text-link hover:underline">
+          <Link href={SETTINGS_PAGES.assistant.path} className="text-link underline underline-offset-2">
             {SETTINGS_PAGES.assistant.title}
           </Link>
           .

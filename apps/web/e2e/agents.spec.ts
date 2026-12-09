@@ -5,7 +5,7 @@ import { expectAccessibleInBothThemes } from "./axe";
 import { forTestingFold, openForTesting } from "./for-testing";
 import { startOwnFactory } from "./own-factory";
 
-// Settings → Agents (README "Agents"): pretend or real agents and the sandbox image, saved as
+// Factory settings → Agents (README "Agents"): pretend or real agents and the sandbox image, saved as
 // Settings and used from the next start. Docker is always a fake here (FACTORY_FAKE_DOCKER), and
 // the always-on service too (FACTORY_FAKE_SERVICE): no test runs docker or restarts anything.
 
@@ -14,7 +14,7 @@ const agents = (page: Page) => page.getByRole("region", { name: "Agents", exact:
 // The e2e servers always run pretend agents, so the For testing fold starts open here; with real agents saved and
 // running it starts closed, which agents-section.test.ts checks (real agents would need Docker and GitHub).
 test("with pretend agents on, the For testing fold starts open and says so; it works by keyboard, and real agents picked in it get today's checks", async ({ page }) => {
-  await page.goto("/settings");
+  await page.goto("/settings/factory");
   const section = agents(page);
   const fold = forTestingFold(section);
   await expect(section.getByText("Pretend agents: free, made-up work, for trying the factory and for tests", { exact: true })).toBeVisible();
@@ -50,7 +50,7 @@ test("with pretend agents on, the For testing fold starts open and says so; it w
 });
 
 test("switching to real agents is refused while what they need is missing", async ({ page }) => {
-  await page.goto("/settings");
+  await page.goto("/settings/factory");
   const section = agents(page);
   await openForTesting(section);
   await expect(section.getByRole("radio", { name: /Pretend agents/ })).toBeChecked();
@@ -83,7 +83,7 @@ test("values the env file sets are read-only", async ({ page }) => {
   test.slow();
   const factory = await startOwnFactory({ FACTORY_AGENT_RUNNER: "canned", FACTORY_SANDBOX_IMAGE: "env-image:1" });
   try {
-    await page.goto(`${factory.url}/settings`);
+    await page.goto(`${factory.url}/settings/factory`);
     const section = agents(page);
     // Pretend agents from the env file: the fold is open, saying so, with the choice off.
     await expect(forTestingFold(section)).toHaveAttribute("open", "");
@@ -104,7 +104,7 @@ test("saving real agents anyway asks for a restart, which only the always-on ser
   test.slow();
   const factory = await startOwnFactory({ FACTORY_FAKE_DOCKER: "no-image", ANTHROPIC_API_KEY: "", CLAUDE_CODE_OAUTH_TOKEN: "" });
   try {
-    await page.goto(`${factory.url}/settings`);
+    await page.goto(`${factory.url}/settings/factory`);
     const section = agents(page);
     await openForTesting(section);
     await section.getByRole("radio", { name: /Real agents/ }).check();
@@ -141,7 +141,7 @@ test("under the always-on service, Restart now restarts the factory once the che
   test.slow();
   const factory = await startOwnFactory({ FACTORY_FAKE_DOCKER: "ready", FACTORY_FAKE_SERVICE: "1", ANTHROPIC_API_KEY: "sk-ant-api03-e2e-not-a-real-key" });
   try {
-    await page.goto(`${factory.url}/settings`);
+    await page.goto(`${factory.url}/settings/factory`);
     const section = agents(page);
     await openForTesting(section);
     await section.getByRole("radio", { name: /Real agents/ }).check();

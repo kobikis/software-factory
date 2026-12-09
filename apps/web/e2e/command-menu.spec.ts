@@ -183,7 +183,9 @@ test("G then a letter goes to each place", async ({ page, baseURL }) => {
     ["i", "/inbox", "Inbox"],
     ["a", "/assistant", "Assistant"],
     ["b", "/brain", "Brain"],
-    ["s", "/settings", "Settings"],
+    ["f", "/settings/factory", "Factory settings"],
+    ["t", "/settings/assistant", "Assistant settings"],
+    ["s", "/settings", "General settings"],
     ["o", "/", "Orders"],
   ] as const) {
     await page.keyboard.press("g");
@@ -206,9 +208,11 @@ test("? lists every shortcut, grouped by where it works, from any page", async (
     "Go to Orders",
     "Go to Assistant",
     "Go to Brain",
-    "Go to Settings",
+    "Go to Factory settings",
+    "Go to Assistant settings",
+    "Go to General settings",
   ]) {
-    await expect(everywhere.getByRole("listitem").filter({ hasText: label })).toHaveCount(1);
+    await expect(everywhere.getByRole("listitem").filter({ has: page.getByText(label, { exact: true }) })).toHaveCount(1);
   }
   await expect(everywhere.getByRole("listitem").filter({ hasText: "Go to Brain" })).toContainText("GB");
   const inbox = overlay.getByRole("region", { name: "Inbox" });

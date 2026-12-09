@@ -65,8 +65,8 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
 });
 
 test("Settings edits the caps, the Run limit and the model per Role", async ({ page }) => {
-  await page.goto("/settings");
-  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await page.goto("/settings/factory");
+  await expect(page.getByRole("heading", { level: 1, name: "Factory settings" })).toBeVisible();
   await expect(page.getByLabel("PM model")).toHaveValue("claude-opus-5-5");
   await expect(page.getByLabel("Verifier model")).toHaveValue("claude-opus-5-5");
   await expect(page.getByLabel("Implementer model")).toHaveValue("claude-sonnet-5-5");

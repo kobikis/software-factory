@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
-// Claude for the factory (Settings → Connections): the factory's own
+// Claude for the factory (on Factory settings): the factory's own
 // Anthropic API key, for its coding agents and the Supervisor. These tests run
 // factories of their own with nothing of Claude's in their env file, and the
 // card's check asks the fake Claude (FACTORY_FAKE_CLAUDE_CHECK=1), which
@@ -63,7 +63,7 @@ test.describe("connecting Claude for the factory", () => {
   test.afterAll(() => factory?.stop());
 
   async function openConnections(page: Page) {
-    await page.goto(`${factory.url}/settings/connections`);
+    await page.goto(`${factory.url}/settings/factory`);
     await expect(factoryCard(page)).toBeVisible();
   }
 
@@ -171,7 +171,7 @@ test.describe("the env file's API key wins", () => {
   test.afterAll(() => factory?.stop());
 
   test("the card is read-only, names ANTHROPIC_API_KEY and never shows the key, and the route refuses changes", async ({ page }) => {
-    await page.goto(`${factory.url}/settings/connections`);
+    await page.goto(`${factory.url}/settings/factory`);
     const card = factoryCard(page);
 
     await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();
@@ -202,7 +202,7 @@ test.describe("the env file's subscription token wins", () => {
   test.afterAll(() => factory?.stop());
 
   test("the card says the factory runs on a subscription token from the env file, and offers nothing to change", async ({ page }) => {
-    await page.goto(`${factory.url}/settings/connections`);
+    await page.goto(`${factory.url}/settings/factory`);
     const card = factoryCard(page);
 
     await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();

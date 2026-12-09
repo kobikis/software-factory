@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 // so this one changes only the hours and time zone, never the days, and Coding
 // Hours stay off.
 test("Settings edits Coding Hours", async ({ page }) => {
-  await page.goto("/settings");
+  await page.goto("/settings/factory");
   const days = page.getByRole("group", { name: "Coding Hours days" });
   for (const day of ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) {
     await expect(days.getByLabel(day)).not.toBeChecked();

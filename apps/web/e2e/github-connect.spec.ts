@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
-// Connecting GitHub for the Assistant from the Connections page. The main
+// Connecting GitHub for the Assistant from its card (on Assistant settings). The main
 // e2e server gives the Assistant demo connectors, so its GitHub card is
 // read-only; these tests run a factory of their own on the fake GitHub
 // (FACTORY_FAKE_GITHUB_ASSISTANT=1): the card's check asks it in-process,
@@ -38,7 +38,7 @@ function githubCard(page: Page) {
 }
 
 async function openConnections(page: Page) {
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings/assistant`);
   await expect(githubCard(page)).toBeVisible();
 }
 

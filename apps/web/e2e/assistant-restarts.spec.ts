@@ -32,7 +32,7 @@ async function expectToast(page: Page, text: string) {
 }
 
 test("the owner checks a subscription token, switches the Assistant to Claude with it and back to canned, and the Assistant restarts each time", async ({ page }) => {
-  await page.goto("/settings/connections");
+  await page.goto("/settings/assistant");
   const card = modelCard(page);
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
   await expect(details(page)).toHaveText(["Canned answers (no model)", "A process on this Mac", "None (canned answers need none)"]);
@@ -121,7 +121,7 @@ test("the owner checks a subscription token, switches the Assistant to Claude wi
   await expect(task).toContainText(`Canned research on "${request}"`);
 
   // Removing the token takes the Assistant back to where it started.
-  await page.goto("/settings/connections");
+  await page.goto("/settings/assistant");
   await modelCard(page).getByRole("button", { name: "Remove token" }).click();
   await expectToast(page, "Removed the Assistant's credential. It restarted with canned answers.");
   await expect(modelCard(page).getByText("Not connected", { exact: true })).toBeVisible();
@@ -129,7 +129,7 @@ test("the owner checks a subscription token, switches the Assistant to Claude wi
 });
 
 test("on Claude with a Console API key, the owner picks the model and the Task budget; the Assistant restarts and runs with them, and only a change restarts it", async ({ page }) => {
-  await page.goto("/settings/connections");
+  await page.goto("/settings/assistant");
   const card = modelCard(page);
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
   // Canned answers use no model: the picker and the budget show only with Claude.
@@ -203,7 +203,7 @@ test("on Claude with a Console API key, the owner picks the model and the Task b
 });
 
 test("Claude without a token is refused, and nothing restarts", async ({ page }) => {
-  await page.goto("/settings/connections");
+  await page.goto("/settings/assistant");
   const card = modelCard(page);
   await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
 
@@ -220,7 +220,7 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
   // A fake Ollama in the test's own process, on loopback: no real model, and nothing reaches a real Ollama.
   const ollama = await startFakeOllama();
   try {
-    await page.goto("/settings/connections");
+    await page.goto("/settings/assistant");
     const card = modelCard(page);
     await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
 
@@ -279,7 +279,7 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
     expect(ollama.requests.filter(({ path }) => path === "/api/chat").at(-1)!.body).toContain(request);
 
     // Back to canned answers: the Assistant restarts again and answers canned.
-    await page.goto("/settings/connections");
+    await page.goto("/settings/assistant");
     await openForTesting(modelCard(page));
     await modelCard(page).getByRole("radio", { name: /Canned/ }).click();
     await modelCard(page).getByRole("button", { name: "Save and restart the Assistant" }).click();
@@ -299,7 +299,7 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
 test("the owner runs the Assistant in its Docker container; with Docker not running it needs attention and answers nothing, until switched back", async ({ page }) => {
   // The server's Docker is a fake that isn't running (FACTORY_FAKE_DOCKER=unreachable): no test runs the docker CLI.
   const dockerDown = "Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop.";
-  await page.goto("/settings/connections");
+  await page.goto("/settings/assistant");
   const card = modelCard(page);
   const runIn = card.getByRole("radiogroup", { name: "Run the Assistant in" });
   await expect(runIn.getByRole("radio", { name: /A process on this Mac/ })).toHaveAttribute("aria-checked", "true");
@@ -323,7 +323,7 @@ test("the owner runs the Assistant in its Docker container; with Docker not runn
   await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request })).toContainText(dockerDown);
 
   // Back to a process on this Mac: the Assistant restarts and answers again.
-  await page.goto("/settings/connections");
+  await page.goto("/settings/assistant");
   await modelCard(page).getByRole("radiogroup", { name: "Run the Assistant in" }).getByRole("radio", { name: /A process on this Mac/ }).click();
   await modelCard(page).getByRole("button", { name: "Save and restart the Assistant" }).click();
   await expectToast(page, "Saved. The Assistant restarted with canned answers, as a process on this Mac.");

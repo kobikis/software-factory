@@ -5,7 +5,7 @@ import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
 // GitHub for the Assistant's optional notifications token, from the
-// Connections page, on a factory of its own running the fake GitHub
+// Assistant settings page, on a factory of its own running the fake GitHub
 // (FACTORY_FAKE_GITHUB_ASSISTANT=1): the card checks the token in-process,
 // and the Assistant gateway, which holds both tokens, reads the fake's
 // notifications on loopback. No test contacts GitHub.
@@ -37,7 +37,7 @@ function githubCard(page: Page) {
 }
 
 async function openConnections(page: Page) {
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings/assistant`);
   await expect(githubCard(page)).toBeVisible();
 }
 

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { expectAccessibleInBothThemes } from "./axe";
 import { openInboxItem } from "./inbox";
 import { fillNewOrder, startOrderFromDialog } from "./new-order";
 
@@ -20,21 +21,46 @@ function connection(page: Page) {
 const PLACES = [
   { link: "Inbox", path: "/inbox", heading: "Inbox" },
   { link: "Assistant", path: "/assistant", heading: "Assistant" },
+  { link: "Assistant settings", path: "/settings/assistant", heading: "Assistant settings" },
   { link: "Brain", path: "/brain", heading: "Brain" },
-  { link: "Settings", path: "/settings", heading: "Settings" },
+  { link: "Factory settings", path: "/settings/factory", heading: "Factory settings" },
+  { link: "General settings", path: "/settings", heading: "General settings" },
   { link: "Orders", path: "/", heading: "Orders" },
 ];
 
 test("every page sits in the shell, whose links all work and mark the page you're on", async ({ page, baseURL }) => {
   await page.goto("/");
   for (const place of PLACES) {
-    await sidebarNav(page).getByRole("link", { name: place.link }).click();
+    // The Inbox's link reads its count after its name.
+    const link = sidebarNav(page).getByRole("link", place.link === "Inbox" ? { name: /^Inbox/ } : { name: place.link, exact: true });
+    await link.click();
     await expect(page).toHaveURL(`${baseURL}${place.path}`);
-    await expect(page.getByRole("heading", { level: 1, name: place.heading })).toBeVisible();
-    await expect(sidebarNav(page).getByRole("link", { name: place.link })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", { level: 1, name: place.heading, exact: true })).toBeVisible();
+    await expect(link).toHaveAttribute("aria-current", "page");
     await expect(sidebarNav(page).locator("[aria-current=page]")).toHaveCount(1);
   }
   await expect(page.getByRole("button", { name: /Search or jump to/ })).toBeVisible();
+});
+
+test("the sidebar keeps the factory and the Assistant apart: Inbox, the Factory group, the Assistant group, then General settings", async ({ page }) => {
+  await page.goto("/");
+  await expect(connection(page)).toHaveText("Live");
+  const nav = sidebarNav(page);
+  // In this order, top to bottom.
+  const names = await nav.getByRole("link").evaluateAll((links) => links.map((link) => link.querySelector("span span")?.textContent));
+  expect(names).toEqual(["Inbox", "Orders", "Brain", "Factory settings", "Assistant", "Assistant settings", "General settings"]);
+
+  const factory = nav.getByRole("group", { name: "Factory" });
+  await expect(factory.getByRole("link")).toHaveText(["Orders", "Brain", "Factory settings"]);
+  // The factory-only parts are the Factory group's: the Target Repos and the monthly ceiling's meter.
+  await expect(factory.getByTestId("cost-card").getByRole("meter", { name: "Share of the monthly ceiling spent" })).toBeVisible();
+  const assistant = nav.getByRole("group", { name: "Assistant" });
+  await expect(assistant.getByRole("link")).toHaveText(["Assistant", "Assistant settings"]);
+  await expect(assistant.getByTestId("cost-card")).toHaveCount(0);
+  // Inbox and General settings belong to neither side.
+  await expect(factory.getByRole("link", { name: /Inbox|General settings/ })).toHaveCount(0);
+  await expect(assistant.getByRole("link", { name: /Inbox|General settings/ })).toHaveCount(0);
+  await expectAccessibleInBothThemes(page);
 });
 
 test("an Order's page is in the shell, under Orders", async ({ page }) => {

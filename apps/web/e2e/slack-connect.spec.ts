@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
-// Connecting Slack from the Connections page. The main e2e server sets the
+// Connecting Slack from its card (on General settings). The main e2e server sets the
 // fake Slack in its env, so its Slack card is read-only; these tests run a
 // factory of their own on the fake Slack workspace
 // (FACTORY_FAKE_SLACK_WORKSPACE=1): its Web API answers like Slack for the
@@ -33,7 +33,7 @@ function slackCard(page: Page) {
 }
 
 async function openConnections(page: Page) {
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   await expect(slackCard(page).getByText("Not connected", { exact: true })).toBeVisible();
 }
 
@@ -220,7 +220,7 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
   await expect(row).toContainText("Unknown sender");
   await expect(row).not.toContainText("calendar");
 
-  await page.goto(`${factory.url}/settings/connections`);
+  await page.goto(`${factory.url}/settings`);
   await owner.getByRole("button", { name: "Clear owner" }).click();
   await expect(owner.getByRole("note")).toContainText("No owner is set");
   await expect(card.getByRole("definition")).toHaveText(["Acme", "@factory", "#factory"]);
@@ -245,7 +245,7 @@ test("when Slack refuses the stored tokens, the card needs attention and offers 
       ? route.fulfill({ status: 200, contentType: "text/event-stream", body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` })
       : route.abort();
   });
-  await page.goto("/settings/connections");
+  await page.goto("/settings");
   const card = slackCard(page);
 
   await expect(card.getByText("Needs attention", { exact: true })).toBeVisible();
@@ -257,7 +257,7 @@ test("when Slack refuses the stored tokens, the card needs attention and offers 
 
 test("when the env file sets Slack, the card is read-only and the server refuses to change it", async ({ page }) => {
   // The main e2e server: FACTORY_FAKE_SLACK=1 is in its env.
-  await page.goto("/settings/connections");
+  await page.goto("/settings");
   const card = slackCard(page);
   await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(card.getByLabel("Bot token")).toHaveCount(0);
@@ -293,7 +293,7 @@ test("an app installed before the factory asked for channels:read and groups:rea
     SLACK_FACTORY_CHANNEL: "CFACTORY",
   });
   try {
-    await page.goto(`${old.url}/settings/connections`);
+    await page.goto(`${old.url}/settings`);
     const card = slackCard(page);
 
     await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();

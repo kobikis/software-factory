@@ -2,23 +2,41 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectAccessibleInBothThemes } from "./axe";
 import { forTestingFold, openForTesting } from "./for-testing";
 
-// The Connections page (Settings → Connections). The e2e server runs on the
-// fake Slack, the Assistant's demo connectors and its canned runtime, all set
-// in its env, so every card shows "Set in the env file" with its controls off.
+// The connection cards, each on its own side's Settings page: Claude for the
+// factory on Factory settings; Google, GitHub and the Assistant's model on
+// Assistant settings; Slack and Telegram on General settings. The e2e server
+// runs on the fake Slack, the Assistant's demo connectors and its canned
+// runtime, all set in its env, so those cards show "Set in the env file" with
+// their controls off.
 
 function card(page: Page, title: string) {
   return page.getByRole("main").getByRole("region", { name: title, exact: true });
 }
 
-test("Settings links to Connections, which shows each connection as the server found it, env values first", async ({ page }) => {
+/** The Settings page each card is on. */
+const CARD_PAGES: Readonly<Record<string, string>> = {
+  "Claude for the factory": "/settings/factory",
+  "Google for the Assistant": "/settings/assistant",
+  "GitHub for the Assistant": "/settings/assistant",
+  "The Assistant's model": "/settings/assistant",
+  Slack: "/settings",
+  Telegram: "/settings",
+};
+
+test("each connection's card is on its own side's Settings page, as the server found it, env values first", async ({ page }) => {
+  for (const [title, path] of Object.entries(CARD_PAGES)) {
+    await page.goto(path);
+    await expect(card(page, title)).toBeVisible();
+    // And on no other Settings page.
+    for (const other of new Set(Object.values(CARD_PAGES))) {
+      if (other === path) continue;
+      await page.goto(other);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await expect(card(page, title)).toHaveCount(0);
+    }
+  }
+
   await page.goto("/settings");
-  const section = page.getByRole("region", { name: "Connections", exact: true });
-  await expect(section.getByRole("list", { name: "Connection states" })).toContainText("Set in the env file");
-  await section.getByRole("link", { name: "Manage connections" }).click();
-
-  await expect(page).toHaveURL(/\/settings\/connections$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Connections" })).toBeVisible();
-
   const slack = card(page, "Slack");
   await expect(slack.getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(slack.getByRole("definition")).toHaveText(["The fake Slack the end-to-end tests use", "CFACTORY", "Olive Owner (UOWNER, SLACK_OWNER_USER_ID in the env file)"]);
@@ -26,6 +44,16 @@ test("Settings links to Connections, which shows each connection as the server f
   // Nothing to disconnect from the page: the card says to change the env file.
   await expect(slack.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
 
+  // Telegram isn't set up: the card says what Telegram sees before anything else, then how to connect.
+  const telegram = card(page, "Telegram");
+  await expect(telegram.getByText("Not connected", { exact: true })).toBeVisible();
+  await expect(telegram.getByRole("note", { name: "Telegram privacy" })).toContainText("not end-to-end encrypted");
+  await expect(telegram.getByRole("link", { name: "Open @BotFather" })).toHaveAttribute("href", "https://t.me/BotFather");
+  await expect(telegram.getByRole("button", { name: "Check token" })).toBeDisabled();
+  // The e2e servers keep connection secrets in memory, and each page with cards says what that means.
+  await expect(page.getByRole("note", { name: "Where secrets are kept" })).toContainText("won't survive a restart");
+
+  await page.goto("/settings/assistant");
   const google = card(page, "Google for the Assistant");
   await expect(google.getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(google).toContainText("Made-up mail, calendar and Drive (demo)");
@@ -47,15 +75,6 @@ test("Settings links to Connections, which shows each connection as the server f
   await expect(model.getByRole("note", { name: "Canned answers" })).toBeVisible();
   await expect(model.getByRole("radio", { name: /Canned/ })).toHaveAttribute("aria-checked", "true");
   await expect(model.getByRole("button", { name: "Check API key" })).toBeEnabled();
-
-  // Telegram isn't set up: the card says what Telegram sees before anything else, then how to connect.
-  const telegram = card(page, "Telegram");
-  await expect(telegram.getByText("Not connected", { exact: true })).toBeVisible();
-  await expect(telegram.getByRole("note", { name: "Telegram privacy" })).toContainText("not end-to-end encrypted");
-  await expect(telegram.getByRole("link", { name: "Open @BotFather" })).toHaveAttribute("href", "https://t.me/BotFather");
-  await expect(telegram.getByRole("button", { name: "Check token" })).toBeDisabled();
-
-  // The e2e servers keep connection secrets in memory, and the page says what that means.
   await expect(page.getByRole("note", { name: "Where secrets are kept" })).toContainText("won't survive a restart");
 });
 
@@ -94,8 +113,7 @@ test("a card set in the env file is read-only and looks it, on every card, the A
   const fromEnv: Record<string, unknown>[] = STATES.map((connection) => ({ ...connection, state: "from-env", envVariables: ["SOME_VARIABLE"] }));
   // On Claude, so its model and budget show too.
   fromEnv[2] = { ...fromEnv[2], details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2 } };
-  await stubEvents(page, snapshot(fromEnv));
-  await page.goto("/settings/connections");
+  await openStubbed(page, "/settings/assistant", snapshot(fromEnv));
 
   const model = card(page, "The Assistant's model");
   await expect(model.getByText("Set in the env file", { exact: true })).toBeVisible();
@@ -124,8 +142,10 @@ test("a card set in the env file is read-only and looks it, on every card, the A
       return primary;
     }),
   );
+  await expectAccessibleInBothThemes(page);
   // Slack's and Google's cards offer nothing to change from the env file: whatever they show is locked too.
-  for (const title of ["Slack", "Google for the Assistant", "GitHub for the Assistant", "Claude for the factory"]) {
+  for (const title of ["Google for the Assistant", "GitHub for the Assistant", "Claude for the factory", "Slack"]) {
+    if (page.url() !== new URL(CARD_PAGES[title]!, page.url()).href) await openStubbed(page, CARD_PAGES[title]!, snapshot(fromEnv));
     await expect(card(page, title).getByText("Set in the env file", { exact: true })).toBeVisible();
     await expectLocked(card(page, title), { except: "section[aria-label='Slack owner']" });
   }
@@ -141,8 +161,7 @@ test("a model or budget the env file sets is read-only on its own and names its 
     state: "connected",
     details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 1, settingsFromEnv: ["ASSISTANT_MODEL"] },
   };
-  await stubEvents(page, snapshot(states));
-  await page.goto("/settings/connections");
+  await openStubbed(page, "/settings/assistant", snapshot(states));
 
   const model = card(page, "The Assistant's model");
   await expect(model.getByRole("definition").nth(1)).toHaveText("Haiku 5.5 · up to $1 a Task");
@@ -163,8 +182,7 @@ test("a model or budget the env file sets is read-only on its own and names its 
 test("on Claude, the Assistant's model card keeps Canned in a closed For testing fold, which opens and picks Canned by keyboard", async ({ page }) => {
   const states: unknown[] = [...STATES];
   states[2] = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } };
-  await stubEvents(page, snapshot(states));
-  await page.goto("/settings/connections");
+  await openStubbed(page, "/settings/assistant", snapshot(states));
 
   const model = card(page, "The Assistant's model");
   const fold = forTestingFold(model);
@@ -188,8 +206,7 @@ test("on Claude, the Assistant's model card keeps Canned in a closed For testing
 });
 
 test("on Canned, the Assistant's model card opens its For testing fold and says Canned answers are on", async ({ page }) => {
-  await stubEvents(page, snapshot(STATES));
-  await page.goto("/settings/connections");
+  await openStubbed(page, "/settings/assistant", snapshot(STATES));
 
   const model = card(page, "The Assistant's model");
   await expect(model.getByRole("note", { name: "Canned answers" })).toHaveText("Canned answers are on: the Assistant makes up its answers and looks nothing up.");
@@ -200,7 +217,7 @@ test("on Canned, the Assistant's model card opens its For testing fold and says 
 });
 
 test("Google for the Assistant set in the env file can't be connected, changed or disconnected from the page", async ({ page }) => {
-  await page.goto("/settings/connections");
+  await page.goto("/settings/assistant");
   const google = card(page, "Google for the Assistant");
   await expect(google.getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(google.getByRole("button", { name: "Connect Google" })).toHaveCount(0);
@@ -236,7 +253,7 @@ test("a browser can't set a connection's state: it is no command, only the serve
 
   expect(response.status()).toBe(422);
   expect(await response.json()).toEqual({ ok: false, error: "Unknown command." });
-  await page.goto("/settings/connections");
+  await page.goto("/settings");
   await expect(card(page, "Slack").getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(card(page, "Slack")).not.toContainText("Forged");
 });
@@ -260,6 +277,15 @@ const STATES = [
   { name: "factory-claude", state: "connected", details: { credential: "api-key", keyCheckedAt: "2026-12-04T09:00:00.000Z", keyWorks: true } },
 ];
 
+/** Opens `path` with `body` as its event stream (stubEvents), dropping any stream stubbed for a page before. */
+async function openStubbed(page: Page, path: string, body: string) {
+  // Off the page first, so its own reconnects can't take the new stream.
+  await page.goto("about:blank");
+  await page.unroute("**/api/events");
+  await stubEvents(page, body);
+  await page.goto(path);
+}
+
 /** Serves `body` as the event stream once; a reconnect fails, so what the page shows is what that one stream said. */
 async function stubEvents(page: Page, body: string) {
   let calls = 0;
@@ -275,22 +301,26 @@ function snapshot(connections: unknown[]): string {
 }
 
 test("each card says its state in words, with its details and what's wrong, and axe is clean in both themes", async ({ page }) => {
-  await stubEvents(page, snapshot(STATES));
-  await page.goto("/settings/connections");
-
+  await openStubbed(page, "/settings", snapshot(STATES));
   await expect(card(page, "Slack").getByText("Connected", { exact: true })).toBeVisible();
   await expect(card(page, "Slack").getByRole("definition")).toHaveText(["Acme", "@factory", "#factory"]);
+  const telegram = card(page, "Telegram");
+  await expect(telegram.getByRole("definition")).toHaveText(["@acme_factory_bot", "Telegram user 4242"]);
+  await expect(telegram.getByRole("button", { name: "Pair another account" })).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+
+  await openStubbed(page, "/settings/assistant", snapshot(STATES));
   const google = card(page, "Google for the Assistant");
   await expect(google.getByText("Needs attention", { exact: true })).toBeVisible();
   await expect(google).toContainText("Google refused the stored grant.");
   await expect(google).toContainText("In Testing: Google ends the grant after 7 days");
   await expect(card(page, "The Assistant's model").getByText("Not connected", { exact: true })).toBeVisible();
-  const telegram = card(page, "Telegram");
-  await expect(telegram.getByRole("definition")).toHaveText(["@acme_factory_bot", "Telegram user 4242"]);
-  await expect(telegram.getByRole("button", { name: "Pair another account" })).toBeVisible();
   const github = card(page, "GitHub for the Assistant");
   await expect(github.getByRole("definition")).toHaveText(["@octo-owner", "octo-org/widgets", "Read Metadata, Issues, Pull requests and Contents", "Actions"]);
   await expect(github.getByRole("button", { name: "Disconnect" })).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+
+  await openStubbed(page, "/settings/factory", snapshot(STATES));
   const claude = card(page, "Claude for the factory");
   await expect(claude.getByText("Connected", { exact: true })).toBeVisible();
   await expect(claude.getByRole("definition").first()).toHaveText("An Anthropic API key, kept in the Keychain");
@@ -302,10 +332,9 @@ test("a card follows its connection live", async ({ page }) => {
   const notConnected = STATES.map((connection) => ({ name: connection.name, state: "not-connected", details: {} }));
   const changed = { type: "ConnectionChanged", at: new Date().toISOString(), reason: "connected", connection: STATES[0] };
   // The snapshot says Slack isn't connected; the event that follows says it is.
-  await stubEvents(page, `${snapshot(notConnected)}data: ${JSON.stringify(changed)}\n\n`);
-  await page.goto("/settings/connections");
+  await openStubbed(page, "/settings", `${snapshot(notConnected)}data: ${JSON.stringify(changed)}\n\n`);
 
   await expect(card(page, "Slack").getByText("Connected", { exact: true })).toBeVisible();
   await expect(card(page, "Slack")).toContainText("Acme");
-  await expect(card(page, "Google for the Assistant").getByText("Not connected", { exact: true })).toBeVisible();
+  await expect(card(page, "Telegram").getByText("Not connected", { exact: true })).toBeVisible();
 });
