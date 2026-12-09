@@ -101,7 +101,20 @@ describe("rendering agent and Assistant text, which may carry what it read in ma
 
   it("has a compact variant for chat bubbles, log lines and Inbox rows: headings no bigger than the text, and tight spacing", () => {
     const compact = renderToStaticMarkup(createElement(Markdown, { source: "# Answer\n\nOne line.", renderLink: webLink, compact: true }));
-    expect(compact).toMatch(/<h1[^>]*>Answer<\/h1>/);
+    expect(compact).toMatch(/<p class="[^"]*font-semibold[^"]*">Answer<\/p>/);
     expect(compact).not.toMatch(/\btext-(base|lg|xl)\b|\bmt-[45]\b|\bgap-3\b/);
+  });
+
+  it("adds no headings to the page's outline in the compact variant: a heading an agent wrote is a bold line", () => {
+    const compact = renderToStaticMarkup(createElement(Markdown, { source: "# Trip\n\n## Day 1\n\n###### Notes", renderLink: webLink, compact: true }));
+    expect(compact).not.toMatch(/<h[1-6]/);
+    expect(compact).toContain("Trip");
+    expect(compact).toContain("Day 1");
+  });
+
+  it("keeps the angle brackets of an address written as <dana@example.com>, as mail shows it", () => {
+    const html = render("Urgent mail from Dana <dana@example.com>: invoice <https://example.com/i>", webLink);
+    expect(html).toMatch(/Dana &lt;<a href="mailto:dana@example.com"[^>]*>dana@example.com<\/a>&gt;: invoice &lt;<a href="https:\/\/example.com\/i"[^>]*>https:\/\/example.com\/i<\/a>&gt;/);
+    expect(render("[Dana](mailto:dana@example.com) and https://example.com/bare", webLink)).not.toContain("&lt;");
   });
 });

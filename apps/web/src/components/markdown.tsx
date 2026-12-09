@@ -57,19 +57,27 @@ export function Markdown({
 }) {
   return (
     <div data-testid={testId} className={cn(compact ? "min-w-0 break-words [&>*+*]:mt-1.5" : "flex flex-col gap-3 text-base leading-[1.65] text-foreground", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={compact ? compactComponents(renderLink) : components(renderLink)} urlTransform={(url) => url}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={compact ? compactComponents(renderLink, source) : components(renderLink, source)} urlTransform={(url) => url}>
         {source}
       </ReactMarkdown>
     </div>
   );
 }
 
-/** What both variants draw the same way: links, images, text styles and task boxes. */
-function shared(renderLink: LinkRenderer): Components {
+/**
+ * What both variants draw the same way: links, images, text styles and task
+ * boxes. An address written in angle brackets (`Dana <dana@example.com>`, as
+ * mail writes it) keeps its brackets.
+ */
+function shared(renderLink: LinkRenderer, source: string): Components {
   return {
     code: ({ children }) => <code className="rounded-sm bg-muted px-1 py-px font-mono text-[0.85em]">{children}</code>,
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-    a: ({ href, children }) => <>{(href !== undefined && renderLink(href, children)) ?? children}</>,
+    a: ({ href, children, node }) => {
+      const link = (href !== undefined && renderLink(href, children)) ?? children;
+      const start = node?.position?.start.offset;
+      return start !== undefined && source[start] === "<" ? <>&lt;{link}&gt;</> : <>{link}</>;
+    },
     img: ({ alt }) => <>{alt ?? ""}</>,
     // A task list's box (`- [ ]`, `- [x]`): read-only, and named, since it has no label of its own.
     input: ({ type, checked }) =>
@@ -77,17 +85,22 @@ function shared(renderLink: LinkRenderer): Components {
   };
 }
 
-/** The compact variant: block flow (so a line clamp around it works), every heading the text's size, small margins. */
-function compactComponents(renderLink: LinkRenderer): Components {
-  const heading = "m-0 text-[1em] leading-snug font-semibold";
+/**
+ * The compact variant: block flow (so a line clamp around it works) and small
+ * margins. A heading is a bold line the text's size, not a heading element, so
+ * what an agent writes in a chat bubble or a log line never adds to the page's
+ * outline of headings.
+ */
+function compactComponents(renderLink: LinkRenderer, source: string): Components {
+  const heading = ({ children }: { children?: ReactNode }) => <p className="m-0 leading-snug font-semibold">{children}</p>;
   return {
-    ...shared(renderLink),
-    h1: ({ children }) => <h1 className={heading}>{children}</h1>,
-    h2: ({ children }) => <h2 className={heading}>{children}</h2>,
-    h3: ({ children }) => <h3 className={heading}>{children}</h3>,
-    h4: ({ children }) => <h4 className={heading}>{children}</h4>,
-    h5: ({ children }) => <h5 className={cn(heading, "text-muted-foreground")}>{children}</h5>,
-    h6: ({ children }) => <h6 className={cn(heading, "text-muted-foreground")}>{children}</h6>,
+    ...shared(renderLink, source),
+    h1: heading,
+    h2: heading,
+    h3: heading,
+    h4: heading,
+    h5: heading,
+    h6: heading,
     p: ({ children }) => <p className="m-0">{children}</p>,
     ul: ({ children }) => <ul className="m-0 list-disc pl-5 marker:text-muted-foreground [&>li+li]:mt-0.5">{children}</ul>,
     ol: ({ children, start }) => (
@@ -123,9 +136,9 @@ function compactComponents(renderLink: LinkRenderer): Components {
   };
 }
 
-function components(renderLink: LinkRenderer): Components {
+function components(renderLink: LinkRenderer, source: string): Components {
   return {
-    ...shared(renderLink),
+    ...shared(renderLink, source),
     h1: ({ children }) => <h1 className="m-0 mt-4 text-xl leading-snug font-semibold">{children}</h1>,
     h2: ({ children }) => <h2 className="m-0 mt-5 border-b border-border-subtle pb-1.5 text-lg leading-snug font-semibold first:mt-0">{children}</h2>,
     h3: ({ children }) => <h3 className="m-0 mt-3 text-base leading-snug font-semibold">{children}</h3>,
