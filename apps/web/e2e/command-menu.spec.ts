@@ -133,7 +133,7 @@ test("the menu goes to the next Inbox item", async ({ page }) => {
   await search(page).fill("next inbox");
   await page.keyboard.press("Enter");
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).not.toBeNull();
-  await expect(selectedItem(page).getByRole("heading", { level: 2 })).toBeVisible();
+  await expect(selectedItem(page).getByRole("heading", { level: 2 }).first()).toBeVisible();
 });
 
 test("pausing new Runs asks first, and sends the pause through UpdateSettings only once confirmed, leaving Coding Hours alone", async ({ page }) => {
