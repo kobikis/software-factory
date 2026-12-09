@@ -557,8 +557,7 @@ describe("who a Skill is for, and the Enable switch", () => {
 });
 
 describe("which enabled Skills reach whom", () => {
-  // Eighteen commits to a real git Brain: about 4s alone, more beside the rest of the suite.
-  it("gives each reader the enabled Skills aimed at it, and the Assistant none with scripts", { timeout: 30_000 }, async () => {
+  it("gives each reader the enabled Skills aimed at it, and the Assistant none with scripts", async () => {
     const { api, github, foreman } = await factory();
     const publish = (name: string, extra: Record<string, string> = {}) => {
       const link = `https://github.com/acme/skills/tree/main/${name}`;
