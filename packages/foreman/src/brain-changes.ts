@@ -50,7 +50,9 @@ export function guardClosedDossiers(store: BrainStore): BrainStore {
     readFile: (path) => store.readFile(path),
     listFiles: (dir) => store.listFiles(dir),
     async commit(change: BrainChange) {
-      const library = [...change.pages, ...(change.files ?? [])].find((page) => page.path.startsWith(`${BRAIN_PATHS.skills}/`));
+      const library = [...change.pages, ...(change.files ?? []), ...(change.remove ?? []).map((path) => ({ path }))].find((page) =>
+        page.path.startsWith(`${BRAIN_PATHS.skills}/`),
+      );
       if (library !== undefined) {
         throw new Error(`${library.path} is in the Skill Library, which only the owner changes, from Settings → Skills.`);
       }

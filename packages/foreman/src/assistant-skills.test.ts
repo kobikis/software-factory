@@ -109,6 +109,26 @@ describe("Assistant Tasks get their Skills", () => {
     expect(delivered(second)).toEqual([]);
   });
 
+  it("keeps the versions a Task started with when the Skill is updated or removed since; later Tasks get the change", async () => {
+    const { ports, foreman, skill, startTask, task, delivered } = factory();
+    const link = "https://github.com/acme/skills/tree/main/trip-planner";
+    const first = await skill("trip-planner", { "reference/cities.md": CITIES });
+    const before = await startTask();
+
+    const second = ports.skillSource.publish(link, { "SKILL.md": skillMd("trip-planner"), "reference/cities.md": "# Cities\nPorto only.\n" });
+    const updated = await foreman.skills.approveUpdate("trip-planner", { kind: "github", link: "", commit: second });
+    expect(updated.ok).toBe(true);
+    const afterUpdate = await startTask();
+    expect((await foreman.skills.remove("trip-planner")).ok).toBe(true);
+    const afterRemoval = await startTask();
+
+    expect(task(before).skills).toEqual([{ name: "trip-planner", version: first }]);
+    expect(delivered(before)[0]!.files["reference/cities.md"]).toBe(CITIES);
+    expect(task(afterUpdate).skills).toEqual([{ name: "trip-planner", version: second }]);
+    expect(delivered(afterUpdate)[0]!.files["reference/cities.md"]).toBe("# Cities\nPorto only.\n");
+    expect(task(afterRemoval).skills).toBeUndefined();
+  });
+
   it("fails the Task, saying why, when the Skill Library can't be read", async () => {
     const { ports, startTask, task } = factory();
     ports.brainStore.listFiles = async () => {

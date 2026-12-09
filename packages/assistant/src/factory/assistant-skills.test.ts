@@ -37,7 +37,7 @@ const TRIP = skill("trip-planner", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {
 async function answer(instance: ProcessAssistant, taskId: string, text: string, skills?: readonly AssistantTaskSkill[]): Promise<string> {
   const reports: AssistantReport[] = [];
   await instance.startTask({ taskId, text, ...(skills && { skills }) }, async (report) => void reports.push(report));
-  await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ taskId, type: expect.stringMatching(/Answered|Failed/) }));
+  await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ taskId, type: expect.stringMatching(/Answered|Failed/) }), { timeout: 10_000 });
   const last = reports.at(-1) as { type: string; result?: string; reason?: string };
   if (last.type !== "Answered") throw new Error(last.reason);
   return last.result!;
@@ -109,6 +109,26 @@ describe.each(MODES)("a Task's Skills, with the Assistant run as a %s", (mode) =
     expect(second).toContain("version 3333333");
     expect(second).toContain("the river");
   });
+
+  it("stay on disk for a Task in flight while a later Task's newer ones are written and old ones are removed", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-assistant-skills-")));
+    const options = inMode(mode, { dataDir: join(root, "assistant"), forbiddenDirs: [], env: { PATH: process.env.PATH ?? "", ASSISTANT_CANNED_DELAY_MS: "1500" } });
+    const instance = new ProcessAssistant(options);
+    started.push(instance);
+    const newer = skill("trip-planner", "3333333ccccccccccccccccccccccccccccccccc", { "SKILL.md": TRIP_MD.replace("the old town", "the river") });
+
+    // The first Task reads its Skill only after its delay, once the second Task's Skills are written.
+    const slow = answer(instance, "t1", "Use the trip-planner skill", [TRIP]);
+    await vi.waitFor(() => expect(readdirSync(join(root, "assistant-skills"))).toHaveLength(1));
+    const later = await answer(instance, "t2", "Use the trip-planner skill", [newer]);
+    const first = await slow;
+    await answer(instance, "t3", "Use the trip-planner skill", [newer]);
+
+    expect(first).toContain("the old town");
+    expect(later).toContain("the river");
+    // Once no Task in flight was given the first Skills, they go.
+    expect(readdirSync(join(root, "assistant-skills"))).toHaveLength(1);
+  }, 20_000);
 
   it("are none when the Task has none", async () => {
     const { instance, skillsDir } = assistant(mode);
