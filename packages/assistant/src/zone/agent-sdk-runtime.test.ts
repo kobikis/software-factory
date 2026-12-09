@@ -108,6 +108,23 @@ describe("the Assistant on the Agent SDK", () => {
     expect(costs.at(-1)?.estimatedUsd).toBe(1.02);
   });
 
+  it("fails with Claude Code's own words when a 'success' result is an error, such as a refused credential", async () => {
+    // Claude Code ends a turn whose API call failed (a 401, an expired token, an outage) with subtype "success",
+    // is_error true and the reason in `result`, and no `errors`.
+    const { instance } = runtime([
+      {
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        result: "Invalid API key · Please run /login",
+        total_cost_usd: 0,
+        modelUsage: {},
+      } as unknown as SDKMessage,
+    ]);
+
+    await expect(instance.research("hi", () => {})).rejects.toThrow("The Assistant stopped: Invalid API key · Please run /login");
+  });
+
   it("refuses to run without the Assistant's own credentials, rather than borrow the owner's login", async () => {
     const { instance, calls } = runtime(undefined, { claude: undefined });
 
