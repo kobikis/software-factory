@@ -1,4 +1,4 @@
-import { LIBRARY_PLUGIN, shortSkillVersion, SKILL_NAME, type AssistantReport, type AssistantTaskSkill } from "@software-factory/foreman";
+import { LIBRARY_PLUGIN, shortSkillVersion, SKILL_NAME, type AssistantReport, type DeliveredSkill } from "@software-factory/foreman";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,14 +28,14 @@ function assistant(mode: Mode, containers?: FakeAssistantContainers) {
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
-function skill(name: string, version: string, files: Record<string, string>): AssistantTaskSkill {
+function skill(name: string, version: string, files: Record<string, string>): DeliveredSkill {
   return { name, version, files: Object.entries(files).map(([path, text]) => ({ path, bytes: bytes(text) })) };
 }
 
 const TRIP_MD = "---\nname: trip-planner\ndescription: Plans a trip day by day.\n---\n\n# Trip planner\nDay one: the old town.\n";
 const TRIP = skill("trip-planner", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", { "SKILL.md": TRIP_MD, "reference/cities.md": "# Cities\nLisbon.\n" });
 
-async function answer(instance: ProcessAssistant, taskId: string, text: string, skills?: readonly AssistantTaskSkill[]): Promise<string> {
+async function answer(instance: ProcessAssistant, taskId: string, text: string, skills?: readonly DeliveredSkill[]): Promise<string> {
   const reports: AssistantReport[] = [];
   await instance.startTask({ taskId, text, ...(skills && { skills }) }, async (report) => void reports.push(report));
   await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ taskId, type: expect.stringMatching(/Answered|Failed/) }), { timeout: 10_000 });

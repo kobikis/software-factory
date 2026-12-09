@@ -1,4 +1,4 @@
-import { isSkillFilePath, isSkillName, LIBRARY_PLUGIN, runsCode, type AssistantTaskSkill } from "@software-factory/foreman";
+import { isSkillFilePath, isSkillName, LIBRARY_PLUGIN, runsCode, type DeliveredSkill } from "@software-factory/foreman";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -27,7 +27,7 @@ const WRITING = ".writing-";
  * a SKILL.md at its top, and no file that would run code. The Foreman checks
  * all this already; this is the last check before anything is written.
  */
-export function deliverableSkills(skills: readonly AssistantTaskSkill[]): AssistantTaskSkill[] {
+export function deliverableSkills(skills: readonly DeliveredSkill[]): DeliveredSkill[] {
   const names = new Set<string>();
   return skills.filter((skill) => {
     if (!isSkillName(skill.name) || names.has(skill.name) || typeof skill.version !== "string" || skill.version === "") return false;
@@ -39,7 +39,7 @@ export function deliverableSkills(skills: readonly AssistantTaskSkill[]): Assist
 }
 
 /** The folder name for a set of Skills: a hash of every name, version, path and byte, so the same set reuses its folder. */
-function snapshotName(skills: readonly AssistantTaskSkill[]): string {
+function snapshotName(skills: readonly DeliveredSkill[]): string {
   const hash = createHash("sha256");
   for (const skill of [...skills].sort((a, b) => a.name.localeCompare(b.name))) {
     hash.update(`skill\0${skill.name}\0${skill.version}\0`);
@@ -57,7 +57,7 @@ function snapshotName(skills: readonly AssistantTaskSkill[]): string {
  * exactly them. Returns what the Task is told, and the folder's name, or
  * undefined when none may be given.
  */
-export async function writeSkillsPlugin(skillsDir: string, skills: readonly AssistantTaskSkill[]): Promise<{ readonly folder: string; readonly given: TaskSkills } | undefined> {
+export async function writeSkillsPlugin(skillsDir: string, skills: readonly DeliveredSkill[]): Promise<{ readonly folder: string; readonly given: TaskSkills } | undefined> {
   const deliverable = deliverableSkills(skills);
   if (deliverable.length === 0) return undefined;
   const folder = snapshotName(deliverable);

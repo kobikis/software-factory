@@ -1,4 +1,4 @@
-import type { AssistantReport, AssistantTaskSkill } from "@software-factory/foreman";
+import type { AssistantReport, DeliveredSkill } from "@software-factory/foreman";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync } from "node:fs";
@@ -71,7 +71,7 @@ function contractTests(): void {
       containers,
     });
     const text = (value: string) => new TextEncoder().encode(value);
-    const skill: AssistantTaskSkill = {
+    const skill: DeliveredSkill = {
       name: "contract-word",
       version: "c0ffee0000000000000000000000000000000000",
       files: [
