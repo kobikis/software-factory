@@ -1,5 +1,20 @@
-import type { SkillLibrary, SkillOrigin, SkillRefusal } from "@software-factory/foreman";
-import { jsonBody } from "./json-request";
+import { ZIP_LIMITS, type SkillLibrary, type SkillOrigin, type SkillRefusal } from "@software-factory/foreman";
+import { jsonBody as anyJsonBody } from "./json-request";
+
+/**
+ * The most a Skills request may carry: a zip at its limit, in base64 (4 MB is
+ * about 5.6 MB), with room for the JSON around it, or a folder of the same
+ * size. Bigger is refused before it is read, so an upload can't fill the
+ * factory's memory before the Skill's own limits are checked.
+ */
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+function jsonBody(request: Request): Promise<Record<string, unknown> | Response> {
+  return anyJsonBody(request, {
+    maxBytes: MAX_BODY_BYTES,
+    tooBig: `The upload is too big: a zip may be at most ${ZIP_LIMITS.archiveBytes / (1024 * 1024)} MB, and a Skill at most 1 MB.`,
+  });
+}
 
 /**
  * Settings → Skills' routes (`/api/skills/*`): the Skill Library through the
