@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createAssistantActivity } from "./assistant-activity.ts";
 import { watchAssistantConnectors, watchAssistantGitHub } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
-import { createAssistantTasks, type AssistantTaskView } from "./assistant-tasks.ts";
+import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
@@ -2264,53 +2264,59 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
       // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
       if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
-      return serially(async (): Promise<CommandResult> => {
-        const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
-        if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
-        switch (typeof command === "object" && command !== null ? command.type : undefined) {
-          case "StartOrder":
-            return startOrder(command as StartOrder);
-          case "LinkSlackThread":
-            return linkSlackThread(command as LinkSlackThread);
-          case "Answer":
-            return answer(command as Answer);
-          case "AbandonOrder":
-            return abandonOrder(command as AbandonOrder);
-          case "DeleteOrder":
-            return orderDeletion.delete(command as DeleteOrder);
-          case "ResolveInboxItem":
-            return resolveInboxItem(command as ResolveInboxItem);
-          case "AnswerQuestion":
-            return answerQuestion(command as AnswerQuestion);
-          case "SetOrderCap":
-            if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
-            return budget.setOrderCap(command as SetOrderCap);
-          case "UpdateSettings":
-            if (!isSurface((command as UpdateSettings).from)) {
-              return { ok: false, error: "Settings must say which Surface they came from." };
-            }
-            return budget.updateSettings(command as UpdateSettings).then(async (result) => {
-              // A higher open-Order limit lets waiting Orders start.
-              if (result.ok) await repoQueue.releaseAll();
-              return result;
-            });
-          case "StartAssistantTask":
-            return assistantTasks.start(command as StartAssistantTask);
-          case "CreateSchedule":
-            return schedules.create(command as CreateSchedule);
-          case "ScheduleFromChat":
-            return schedules.fromChat(command as ScheduleFromChat);
-          case "ChangeSchedule":
-            return schedules.change(command as ChangeSchedule);
-          case "ClearAssistantActivity":
-            if (!isSurface((command as ClearAssistantActivity).from)) {
-              return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
-            }
-            return assistantActivity.clear(command as ClearAssistantActivity);
-          default:
-            return { ok: false, error: "Unknown command." };
-        }
-      }) as Promise<CommandResult<C>>;
+      // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
+      if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
+      return queued() as Promise<CommandResult<C>>;
+
+      function queued(skills?: TaskSkillsRead): Promise<CommandResult> {
+        return serially(async (): Promise<CommandResult> => {
+          const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
+          if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
+          switch (typeof command === "object" && command !== null ? command.type : undefined) {
+            case "StartOrder":
+              return startOrder(command as StartOrder);
+            case "LinkSlackThread":
+              return linkSlackThread(command as LinkSlackThread);
+            case "Answer":
+              return answer(command as Answer);
+            case "AbandonOrder":
+              return abandonOrder(command as AbandonOrder);
+            case "DeleteOrder":
+              return orderDeletion.delete(command as DeleteOrder);
+            case "ResolveInboxItem":
+              return resolveInboxItem(command as ResolveInboxItem);
+            case "AnswerQuestion":
+              return answerQuestion(command as AnswerQuestion);
+            case "SetOrderCap":
+              if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
+              return budget.setOrderCap(command as SetOrderCap);
+            case "UpdateSettings":
+              if (!isSurface((command as UpdateSettings).from)) {
+                return { ok: false, error: "Settings must say which Surface they came from." };
+              }
+              return budget.updateSettings(command as UpdateSettings).then(async (result) => {
+                // A higher open-Order limit lets waiting Orders start.
+                if (result.ok) await repoQueue.releaseAll();
+                return result;
+              });
+            case "StartAssistantTask":
+              return assistantTasks.start(command as StartAssistantTask, skills);
+            case "CreateSchedule":
+              return schedules.create(command as CreateSchedule);
+            case "ScheduleFromChat":
+              return schedules.fromChat(command as ScheduleFromChat);
+            case "ChangeSchedule":
+              return schedules.change(command as ChangeSchedule);
+            case "ClearAssistantActivity":
+              if (!isSurface((command as ClearAssistantActivity).from)) {
+                return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
+              }
+              return assistantActivity.clear(command as ClearAssistantActivity);
+            default:
+              return { ok: false, error: "Unknown command." };
+          }
+        });
+      }
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -2389,4 +2395,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return recovered;
     },
   };
+}
+
+function isStartAssistantTask(command: unknown): command is StartAssistantTask {
+  return typeof command === "object" && command !== null && (command as { type?: unknown }).type === "StartAssistantTask";
 }

@@ -334,18 +334,21 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
   const changed = (why: string) => ({ at: deps.now().toISOString(), why });
 
-  /** The enabled Skills a reader gets (SkillLibrary.enabledFor). */
-  async function enabledFor(reader: SkillReader): Promise<readonly LibrarySkill[]> {
+  /** The enabled Skills aimed at a reader, by their manifests alone: for the Assistant, only those that say they run no code. */
+  async function aimedAt(reader: SkillReader): Promise<LibrarySkill[]> {
     const enabled = (await skills()).filter((skill) => skill.enabled);
-    if (reader === "assistant") {
-      const forAssistant: LibrarySkill[] = [];
-      for (const skill of enabled) {
-        if (skill.audience.assistant && !skill.runsCode && !(await savedFilesRunCode(skill.name))) forAssistant.push(skill);
-      }
-      return forAssistant;
-    }
+    if (reader === "assistant") return enabled.filter((skill) => skill.audience.assistant && !skill.runsCode);
     const audiences = new Set<string>([EVERYONE, ...reader.audiences]);
     return enabled.filter((skill) => skill.audience.factory.some((audience) => audiences.has(audience)));
+  }
+
+  /** The enabled Skills a reader gets (SkillLibrary.enabledFor): for the Assistant, checked file by file too. */
+  async function enabledFor(reader: SkillReader): Promise<readonly LibrarySkill[]> {
+    const aimed = await aimedAt(reader);
+    if (reader !== "assistant") return aimed;
+    const forAssistant: LibrarySkill[] = [];
+    for (const skill of aimed) if (!(await savedFilesRunCode(skill.name))) forAssistant.push(skill);
+    return forAssistant;
   }
 
   return {
@@ -414,7 +417,8 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       // In the write queue, so no add, update or removal lands between reading a manifest and its files.
       return serially(async () => {
         const delivered: DeliveredSkill[] = [];
-        for (const skill of await enabledFor(reader)) {
+        // Each Skill's files are read once, and checked here for the Assistant, as `enabledFor` would.
+        for (const skill of await aimedAt(reader)) {
           const folder = skillFolder(skill.name);
           const files: SkillFile[] = [];
           for (const path of await brain.listFiles(folder)) {
