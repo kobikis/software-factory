@@ -1817,6 +1817,9 @@ export class FakeSkillSource implements SkillSource {
       return version === undefined ? undefined : { at, version };
     };
     if (this.#links.has(link)) return pick(link);
+    // The default branch, which in the fake is main.
+    const head = link.replace(/^(https:\/\/github\.com\/[^/]+\/[^/]+\/tree)\/HEAD(?=\/|$)/, "$1/main");
+    if (head !== link && this.#links.has(head)) return pick(head);
     // A pinned folder URL, as a fetch returned it: github.com/owner/name/tree/<commit>/<path>.
     for (const at of this.#links.keys()) {
       const { repo, path } = fakeGitHubLink(at);

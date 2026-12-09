@@ -595,3 +595,345 @@ describe("which enabled Skills reach whom", () => {
     expect(await foreman.skills.enabledFor("assistant")).toEqual([]);
   });
 });
+
+describe("removing a Skill", () => {
+  const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const remove = () => new Request("http://factory.test/api/skills/x", { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" });
+
+  it("deletes the Skill and its manifest in one Brain commit naming it, its version and its source", async () => {
+    const { api, brain, brainPath, log } = await factory();
+    await added(api);
+
+    const { status, body } = await json(api.remove("trip-planner", remove()));
+
+    expect(status).toBe(200);
+    expect(body.skill).toMatchObject({ name: "trip-planner", version: TRIP_COMMIT });
+    expect((await log())[0]).toBe(`Remove Skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner)`);
+    expect(await brain.listFiles("skills")).toEqual([]);
+    expect((await json(api.list())).body.skills).toEqual([]);
+    const { stdout } = await run("git", ["show", "HEAD~1:skills/trip-planner/reference/cities.md"], { cwd: brainPath });
+    expect(stdout).toBe("# Cities\n");
+  });
+
+  it("reaches no new Run or Task once removed, and frees its name", async () => {
+    const { api, foreman } = await factory();
+    await added(api);
+    await api.aim("trip-planner", put({ factory: ["everyone"], assistant: true }));
+    await api.enable("trip-planner", put({ enabled: true }));
+    expect((await foreman.skills.enabledFor("assistant")).map((skill) => skill.name)).toEqual(["trip-planner"]);
+
+    await api.remove("trip-planner", remove());
+
+    expect(await foreman.skills.enabledFor("assistant")).toEqual([]);
+    expect(await foreman.skills.enabledFor({ audiences: ["pm"] })).toEqual([]);
+    expect((await added(api)).body.skill).toMatchObject({ name: "trip-planner", enabled: false });
+  });
+
+  it("answers 404 for a Skill the library doesn't have, a Built-in skill among them, and changes nothing", async () => {
+    const { api, log } = await factory();
+    await added(api);
+    const before = await log();
+
+    expect((await api.remove("nope", remove())).status).toBe(404);
+    expect((await api.remove("tdd", remove())).status).toBe(404);
+    expect(await log()).toEqual(before);
+  });
+});
+
+describe("updating a Skill from GitHub", () => {
+  const NEW_COMMIT = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const NEW_SKILL = TRIP_SKILL.replace("# Trip planner\n", "# Trip planner\n\nAsk for the dates first.\n");
+  const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  it("Check for update shows which files changed and how between the saved commit and the latest, and changes nothing", async () => {
+    const { api, github, log } = await factory();
+    await added(api);
+    github.publish(TRIP, { "SKILL.md": NEW_SKILL, "reference/fares.md": "# Fares\n" }, NEW_COMMIT);
+    const before = await log();
+
+    const { status, body } = await json(api.checkUpdate("trip-planner", post({})));
+
+    expect(status).toBe(200);
+    expect(body.update).toMatchObject({ name: "trip-planner", from: TRIP_COMMIT, upToDate: false, unchanged: 0 });
+    expect(body.update.review).toMatchObject({ name: "trip-planner", version: NEW_COMMIT, runsCode: false });
+    expect(body.update.changes).toEqual([
+      {
+        path: "SKILL.md",
+        change: "changed",
+        runsCode: false,
+        lines: [
+          { kind: "same", text: "---" },
+          { kind: "same", text: "name: trip-planner" },
+          { kind: "same", text: "description: Plans a trip day by day. Use when the owner asks for an itinerary." },
+          { kind: "same", text: "---" },
+          { kind: "same", text: "" },
+          { kind: "same", text: "# Trip planner" },
+          { kind: "added", text: "" },
+          { kind: "added", text: "Ask for the dates first." },
+        ],
+      },
+      { path: "reference/cities.md", change: "removed", runsCode: false, lines: [{ kind: "removed", text: "# Cities" }] },
+      { path: "reference/fares.md", change: "added", runsCode: false, lines: [{ kind: "added", text: "# Fares" }] },
+    ]);
+    expect(await log()).toEqual(before);
+    expect((await json(api.list())).body.skills[0].version).toBe(TRIP_COMMIT);
+  });
+
+  it("says when the Skill is up to date", async () => {
+    const { api } = await factory();
+    await added(api);
+
+    const { body } = await json(api.checkUpdate("trip-planner", post({})));
+
+    expect(body.update).toMatchObject({ from: TRIP_COMMIT, upToDate: true, changes: [], unchanged: 2 });
+  });
+
+  it("follows the branch of the link the Skill was added from", async () => {
+    const { api, github } = await factory();
+    const devLink = "https://github.com/acme/skills/tree/dev/trip-planner";
+    github.publish(devLink, { "SKILL.md": TRIP_SKILL }, "3333333ccccccccccccccccccccccccccccccccc");
+    await added(api, devLink);
+    github.publish(TRIP, { "SKILL.md": NEW_SKILL }, NEW_COMMIT);
+    github.publish(devLink, { "SKILL.md": TRIP_SKILL.replace("# Trip planner", "# Trip planner (dev)") }, "4444444ddddddddddddddddddddddddddddddddd");
+
+    const { body } = await json(api.checkUpdate("trip-planner", post({})));
+
+    expect(body.update.review.version).toBe("4444444ddddddddddddddddddddddddddddddddd");
+  });
+
+  it("looks on the default branch when the Skill was added from a link pinned to a commit", async () => {
+    const { api, github } = await factory();
+    const pinned = `https://github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner`;
+    expect((await json(api.add(post({ link: pinned, commit: TRIP_COMMIT })))).status).toBe(200);
+    github.publish(TRIP, { "SKILL.md": NEW_SKILL }, NEW_COMMIT);
+
+    const { body } = await json(api.checkUpdate("trip-planner", post({})));
+
+    expect(body.update.review.version).toBe(NEW_COMMIT);
+  });
+
+  it("Approve update saves the reviewed commit in one Brain commit, keeping whether it is enabled and who it's for", async () => {
+    const { api, github, brain, brainPath, log } = await factory();
+    await added(api);
+    await api.aim("trip-planner", put({ factory: ["pm"], assistant: true }));
+    await api.enable("trip-planner", put({ enabled: true }));
+    github.publish(TRIP, { "SKILL.md": NEW_SKILL, "reference/fares.md": "# Fares\n" }, NEW_COMMIT);
+    const checked = await json(api.checkUpdate("trip-planner", post({})));
+
+    const { status, body } = await json(api.approveUpdate("trip-planner", post({ commit: checked.body.update.review.version })));
+
+    expect(status).toBe(200);
+    expect(body.note).toBeUndefined();
+    expect(body.skill).toMatchObject({
+      name: "trip-planner",
+      version: NEW_COMMIT,
+      source: { kind: "github", commit: NEW_COMMIT },
+      enabled: true,
+      audience: { factory: ["pm"], assistant: true },
+      files: [
+        { path: "SKILL.md", size: NEW_SKILL.length, runsCode: false },
+        { path: "reference/fares.md", size: 8, runsCode: false },
+      ],
+      changed: { why: "Updated from version 1111111" },
+    });
+    expect((await log()).slice(0, 2)).toEqual([
+      `Update Skill trip-planner (version 2222222, from github.com/acme/skills/tree/${NEW_COMMIT}/trip-planner) from version 1111111`,
+      `Enable Skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner)`,
+    ]);
+    expect(await brain.listFiles("skills")).toEqual(["skills/trip-planner.json", "skills/trip-planner/SKILL.md", "skills/trip-planner/reference/fares.md"]);
+    expect(await readFile(join(brainPath, "skills/trip-planner/SKILL.md"), "utf8")).toBe(NEW_SKILL);
+    // The old version stays in git, for whatever started with it.
+    expect((await run("git", ["show", "HEAD~1:skills/trip-planner/reference/cities.md"], { cwd: brainPath })).stdout).toBe("# Cities\n");
+    expect((await json(api.list())).body.skills).toEqual([body.skill]);
+  });
+
+  it("saves the commit the owner reviewed, even when the branch has moved on since", async () => {
+    const { api, github, brainPath } = await factory();
+    await added(api);
+    github.publish(TRIP, { "SKILL.md": NEW_SKILL }, NEW_COMMIT);
+    await api.checkUpdate("trip-planner", post({}));
+    github.publish(TRIP, { "SKILL.md": "---\nname: trip-planner\ndescription: Newer still.\n---\n" }, "5555555eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+
+    const { body } = await json(api.approveUpdate("trip-planner", post({ commit: NEW_COMMIT })));
+
+    expect(body.skill.version).toBe(NEW_COMMIT);
+    expect(await readFile(join(brainPath, "skills/trip-planner/SKILL.md"), "utf8")).toBe(NEW_SKILL);
+  });
+
+  it("takes the Skill off for the Assistant when the new version adds scripts, and says so", async () => {
+    const { api, github, foreman, log } = await factory();
+    await added(api);
+    await api.aim("trip-planner", put({ factory: ["implementer"], assistant: true }));
+    await api.enable("trip-planner", put({ enabled: true }));
+    github.publish(TRIP, { "SKILL.md": TRIP_SKILL, "scripts/fares.py": "print('fares')\n" }, NEW_COMMIT);
+
+    const checked = await json(api.checkUpdate("trip-planner", post({})));
+    expect(checked.body.update.review.runsCode).toBe(true);
+    expect(checked.body.update.changes).toEqual([
+      { path: "reference/cities.md", change: "removed", runsCode: false, lines: [{ kind: "removed", text: "# Cities" }] },
+      { path: "scripts/fares.py", change: "added", runsCode: true, lines: [{ kind: "added", text: "print('fares')" }] },
+    ]);
+    expect(checked.body.update.assistantOff).toMatch(/has scripts.*off for the Assistant/);
+
+    const { body } = await json(api.approveUpdate("trip-planner", post({ commit: NEW_COMMIT })));
+
+    expect(body.skill).toMatchObject({ enabled: true, runsCode: true, audience: { factory: ["implementer"], assistant: false } });
+    expect(body.note).toMatch(/has scripts.*off for the Assistant/);
+    expect((await log())[0]).toMatch(/^Update Skill trip-planner .* from version 1111111, and take it off for the Assistant: it has scripts now$/);
+    expect(await foreman.skills.enabledFor("assistant")).toEqual([]);
+    expect((await foreman.skills.enabledFor({ audiences: ["implementer"] })).map((skill) => skill.version)).toEqual([NEW_COMMIT]);
+  });
+
+  it("checks the new version against the same limits, and refuses one that renames the Skill", async () => {
+    const { api, github, log } = await factory();
+    await added(api);
+    const before = await log();
+    github.publish(TRIP, Object.fromEntries(Array.from({ length: 201 }, (_, i) => [i === 0 ? "SKILL.md" : `f${i}.md`, i === 0 ? TRIP_SKILL : "x\n"])), NEW_COMMIT);
+
+    const tooMany = await json(api.checkUpdate("trip-planner", post({})));
+    const tooManyApproved = await json(api.approveUpdate("trip-planner", post({ commit: NEW_COMMIT })));
+    github.publish(TRIP, { "SKILL.md": TRIP_SKILL.replace("name: trip-planner", "name: journey-planner") }, "6666666fffffffffffffffffffffffffffffffff");
+    const renamed = await json(api.checkUpdate("trip-planner", post({})));
+
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.body.error).toMatch(/201 files; a Skill may have at most 200/);
+    expect(tooManyApproved.status).toBe(400);
+    expect(renamed.status).toBe(400);
+    expect(renamed.body.error).toMatch(/journey-planner.*keeps its name/);
+    expect(await log()).toEqual(before);
+  });
+
+  it("refuses to approve without the reviewed commit, or the version it already has", async () => {
+    const { api, log } = await factory();
+    await added(api);
+    const before = await log();
+
+    const missing = await json(api.approveUpdate("trip-planner", post({})));
+    const same = await json(api.approveUpdate("trip-planner", post({ commit: TRIP_COMMIT })));
+    const unknown = await json(api.approveUpdate("nope", post({ commit: TRIP_COMMIT })));
+
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toMatch(/Check for update first/);
+    expect(same.status).toBe(400);
+    expect(same.body.error).toMatch(/already at version 1111111/);
+    expect(unknown.status).toBe(404);
+    expect(await log()).toEqual(before);
+  });
+
+  it("can't update a GitHub Skill from an upload", async () => {
+    const { api } = await factory();
+    await added(api);
+    const upload = { files: [{ path: "SKILL.md", content: Buffer.from(TRIP_SKILL).toString("base64") }] };
+
+    const { status, body } = await json(api.checkUpdate("trip-planner", post({ upload })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/from GitHub.*Check for update/);
+  });
+});
+
+describe("updating an uploaded Skill", () => {
+  const base64 = (bytes: Uint8Array | string) => Buffer.from(bytes).toString("base64");
+  const folder = (files: Record<string, string>) => ({ files: Object.entries(files).map(([path, content]) => ({ path, content: base64(content) })) });
+  const NEW_SKILL = TRIP_SKILL.replace("day by day", "hour by hour");
+  const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  async function uploaded(api: ReturnType<typeof skillsApi>) {
+    const upload = folder({ "trip-planner/SKILL.md": TRIP_SKILL, "trip-planner/reference/cities.md": "# Cities\n" });
+    const hash = (await json(api.review(post({ upload })))).body.review.version;
+    return (await json(api.add(post({ upload, hash })))).body.skill;
+  }
+
+  it("Upload new version shows the same comparison, and Approve update saves it, keeping whether it is enabled and who it's for", async () => {
+    const { api, brainPath, log } = await factory();
+    const old = await uploaded(api);
+    await api.aim("trip-planner", put({ factory: ["reviewer"], assistant: false }));
+    await api.enable("trip-planner", put({ enabled: true }));
+    const upload = { zip: base64(zipArchive([{ name: "trip-planner/SKILL.md", content: NEW_SKILL }, { name: "trip-planner/reference/cities.md", content: "# Cities\n" }])) };
+    const before = await log();
+
+    const checked = await json(api.checkUpdate("trip-planner", post({ upload })));
+
+    expect(checked.status).toBe(200);
+    expect(checked.body.update).toMatchObject({ from: old.version, upToDate: false, unchanged: 1, review: { source: { kind: "upload" } } });
+    expect(checked.body.update.changes).toEqual([
+      {
+        path: "SKILL.md",
+        change: "changed",
+        runsCode: false,
+        lines: [
+          { kind: "same", text: "---" },
+          { kind: "same", text: "name: trip-planner" },
+          { kind: "removed", text: "description: Plans a trip day by day. Use when the owner asks for an itinerary." },
+          { kind: "added", text: "description: Plans a trip hour by hour. Use when the owner asks for an itinerary." },
+          { kind: "same", text: "---" },
+          { kind: "same", text: "" },
+          { kind: "same", text: "# Trip planner" },
+        ],
+      },
+    ]);
+    expect(await log()).toEqual(before);
+
+    const hash = checked.body.update.review.version;
+    const { status, body } = await json(api.approveUpdate("trip-planner", post({ upload, hash })));
+
+    expect(status).toBe(200);
+    expect(body.skill).toMatchObject({
+      version: hash,
+      source: { kind: "upload", hash },
+      description: "Plans a trip hour by hour. Use when the owner asks for an itinerary.",
+      enabled: true,
+      audience: { factory: ["reviewer"], assistant: false },
+    });
+    expect((await log())[0]).toBe(
+      `Update Skill trip-planner (version ${hash.slice(0, 7)}, uploaded, content hash sha256:${hash}) from version ${old.version.slice(0, 7)}`,
+    );
+    expect(await readFile(join(brainPath, "skills/trip-planner/SKILL.md"), "utf8")).toBe(NEW_SKILL);
+  });
+
+  it("says when the upload is the version the library has", async () => {
+    const { api } = await factory();
+    await uploaded(api);
+
+    const { body } = await json(api.checkUpdate("trip-planner", post({ upload: folder({ "SKILL.md": TRIP_SKILL, "reference/cities.md": "# Cities\n" }) })));
+
+    expect(body.update).toMatchObject({ upToDate: true, changes: [], unchanged: 2 });
+  });
+
+  it("refuses to approve an upload with another content hash than the one checked, or none", async () => {
+    const { api, log } = await factory();
+    await uploaded(api);
+    const before = await log();
+    const upload = folder({ "SKILL.md": NEW_SKILL });
+
+    const other = await json(api.approveUpdate("trip-planner", post({ upload, hash: "f".repeat(64) })));
+    const none = await json(api.approveUpdate("trip-planner", post({ upload })));
+
+    expect(other.status).toBe(400);
+    expect(other.body.error).toMatch(/not the f{64} you reviewed/);
+    expect(none.status).toBe(400);
+    expect(none.body.error).toMatch(/Upload the new version first/);
+    expect(await log()).toEqual(before);
+  });
+
+  it("refuses an upload with a link or a .. path, as adding does", async () => {
+    const { api } = await factory();
+    await uploaded(api);
+    const upload = { zip: base64(zipArchive([{ name: "SKILL.md", content: NEW_SKILL }, { name: "../evil.md", content: "x" }])) };
+
+    const { status, body } = await json(api.checkUpdate("trip-planner", post({ upload })));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/"\.\."/);
+  });
+
+  it("can't Check for update on an uploaded Skill", async () => {
+    const { api } = await factory();
+    await uploaded(api);
+
+    const { status, body } = await json(api.checkUpdate("trip-planner", post({})));
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/was uploaded: upload its new version/);
+  });
+});
