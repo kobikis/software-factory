@@ -510,32 +510,36 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       return checked.ok ? { ok: true, review: checked.review } : checked;
     },
 
-    add(origin) {
+    async add(origin) {
+      const uploaded = origin?.kind === "upload";
+      const reviewed = uploaded ? origin.hash : origin?.commit;
+      if (typeof reviewed !== "string" || reviewed.trim() === "") {
+        return { ok: false, error: `Review the Skill first: saving needs the ${uploaded ? "content hash" : "commit"} you reviewed.` };
+      }
+      // Fetched before the write queue, so waiting on GitHub holds up no Run or Task reading the library.
+      const checked = await fetchAndCheck(origin);
+      if (!checked.ok) return checked;
+      const { review } = checked;
+      if (review.version !== reviewed.trim()) {
+        return uploaded
+          ? { ok: false, error: `The upload's content hash is ${review.version}, not the ${reviewed} you reviewed. Review it again.` }
+          : { ok: false, error: `GitHub gave commit ${review.version}, not the ${reviewed} you reviewed. Review the Skill again.` };
+      }
+      const { skipped: _, ...kept } = review;
+      const skill: LibrarySkill = {
+        ...kept,
+        ...(kept.source.kind === "github" && origin.kind === "github" && { source: { ...kept.source, link: origin.link.trim() } }),
+        audience: { factory: [], assistant: false },
+        enabled: false,
+        changed: changed(uploaded ? "Uploaded" : "Added from GitHub"),
+      };
+      const files: BrainFile[] = checked.files
+        .filter((file) => !isSkippedSkillPath(file.path))
+        .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
       return serially(async () => {
-        const uploaded = origin?.kind === "upload";
-        const reviewed = uploaded ? origin.hash : origin?.commit;
-        if (typeof reviewed !== "string" || reviewed.trim() === "") {
-          return { ok: false, error: `Review the Skill first: saving needs the ${uploaded ? "content hash" : "commit"} you reviewed.` };
-        }
-        const checked = await fetchAndCheck(origin);
-        if (!checked.ok) return checked;
-        const { review } = checked;
-        if (review.version !== reviewed.trim()) {
-          return uploaded
-            ? { ok: false, error: `The upload's content hash is ${review.version}, not the ${reviewed} you reviewed. Review it again.` }
-            : { ok: false, error: `GitHub gave commit ${review.version}, not the ${reviewed} you reviewed. Review the Skill again.` };
-        }
-        const { skipped: _, ...kept } = review;
-        const skill: LibrarySkill = {
-          ...kept,
-          ...(kept.source.kind === "github" && origin.kind === "github" && { source: { ...kept.source, link: origin.link.trim() } }),
-          audience: { factory: [], assistant: false },
-          enabled: false,
-          changed: changed(uploaded ? "Uploaded" : "Added from GitHub"),
-        };
-        const files: BrainFile[] = checked.files
-          .filter((file) => !isSkippedSkillPath(file.path))
-          .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
+        // Another Skill may have taken the name while this one was fetched.
+        const taken = await nameTaken(skill.name);
+        if (taken !== undefined) return { ok: false, error: taken };
         await brain.commit({ message: `Add Skill ${describe(skill)}, disabled and for nobody`, pages: [], files: [...files, manifestFile(skill)] });
         return { ok: true, skill };
       });
@@ -613,47 +617,54 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       };
     },
 
-    approveUpdate(name, origin) {
+    async approveUpdate(name, origin): Promise<SkillUpdateResult> {
+      const skill = typeof name === "string" ? await manifest(name) : undefined;
+      if (skill === undefined) return missing(name);
+      const uploaded = skill.source.kind === "upload";
+      const reviewed = origin?.kind === "upload" ? origin.hash : origin?.commit;
+      if (typeof reviewed !== "string" || reviewed.trim() === "") {
+        return {
+          ok: false,
+          error: `${uploaded ? "Upload the new version" : "Check for update"} first: approving needs the ${uploaded ? "content hash" : "commit"} you reviewed.`,
+        };
+      }
+      if (reviewed.trim() === skill.version) return { ok: false, error: `${skill.name} is already at version ${skill.version.slice(0, 7)}.` };
+      // Fetched before the write queue, so waiting on GitHub holds up no Run or Task reading the library.
+      const fetched = await fetchUpdate(skill, origin);
+      if (!fetched.ok) return fetched;
+      const { review } = fetched;
+      if (review.version !== reviewed.trim()) {
+        return uploaded
+          ? { ok: false, error: `The upload's content hash is ${review.version}, not the ${reviewed} you reviewed. Upload it again.` }
+          : { ok: false, error: `GitHub gave commit ${review.version}, not the ${reviewed} you reviewed. Check for update again.` };
+      }
+      const files: BrainFile[] = fetched.files
+        .filter((file) => !isSkippedSkillPath(file.path))
+        .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
       return serially(async (): Promise<SkillUpdateResult> => {
-        const skill = typeof name === "string" ? await manifest(name) : undefined;
-        if (skill === undefined) return missing(name);
-        const uploaded = skill.source.kind === "upload";
-        const reviewed = origin?.kind === "upload" ? origin.hash : origin?.commit;
-        if (typeof reviewed !== "string" || reviewed.trim() === "") {
-          return {
-            ok: false,
-            error: `${uploaded ? "Upload the new version" : "Check for update"} first: approving needs the ${uploaded ? "content hash" : "commit"} you reviewed.`,
-          };
+        // The Skill as it is now: it may have been aimed, switched, updated or removed while the new version was fetched.
+        const current = await manifest(skill.name);
+        if (current === undefined) return missing(name);
+        if (current.version !== skill.version) {
+          return { ok: false, error: `${skill.name} changed to version ${current.version.slice(0, 7)} meanwhile. Check for update again.` };
         }
-        if (reviewed.trim() === skill.version) return { ok: false, error: `${skill.name} is already at version ${skill.version.slice(0, 7)}.` };
-        const fetched = await fetchUpdate(skill, origin);
-        if (!fetched.ok) return fetched;
-        const { review } = fetched;
-        if (review.version !== reviewed.trim()) {
-          return uploaded
-            ? { ok: false, error: `The upload's content hash is ${review.version}, not the ${reviewed} you reviewed. Upload it again.` }
-            : { ok: false, error: `GitHub gave commit ${review.version}, not the ${reviewed} you reviewed. Check for update again.` };
-        }
-        const takenOff = skill.audience.assistant && review.runsCode;
+        const takenOff = current.audience.assistant && review.runsCode;
         const { skipped: _, ...kept } = review;
         const next: LibrarySkill = {
           ...kept,
-          audience: takenOff ? { ...skill.audience, assistant: false } : skill.audience,
-          enabled: skill.enabled,
-          changed: changed(`Updated from version ${skill.version.slice(0, 7)}${takenOff ? ", and taken off for the Assistant: it has scripts now" : ""}`),
+          audience: takenOff ? { ...current.audience, assistant: false } : current.audience,
+          enabled: current.enabled,
+          changed: changed(`Updated from version ${current.version.slice(0, 7)}${takenOff ? ", and taken off for the Assistant: it has scripts now" : ""}`),
         };
-        const files: BrainFile[] = fetched.files
-          .filter((file) => !isSkippedSkillPath(file.path))
-          .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
         const keep = new Set(files.map((file) => file.path));
-        const stale = (await brain.listFiles(skillFolder(skill.name))).filter((path) => !keep.has(path));
+        const stale = (await brain.listFiles(skillFolder(current.name))).filter((path) => !keep.has(path));
         await brain.commit({
-          message: `Update Skill ${describe(next)} from version ${skill.version.slice(0, 7)}${takenOff ? ", and take it off for the Assistant: it has scripts now" : ""}`,
+          message: `Update Skill ${describe(next)} from version ${current.version.slice(0, 7)}${takenOff ? ", and take it off for the Assistant: it has scripts now" : ""}`,
           pages: [],
           files: [...files, manifestFile(next)],
           remove: stale,
         });
-        return { ok: true, skill: next, ...(takenOff && { note: assistantOffNote(skill.name) }) };
+        return { ok: true, skill: next, ...(takenOff && { note: assistantOffNote(current.name) }) };
       });
     },
 

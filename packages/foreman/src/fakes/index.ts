@@ -1801,6 +1801,18 @@ export class FakeSkillSource implements SkillSource {
   #commits = 0;
   /** Every fetch, in order: the link and the commit asked for. */
   readonly fetches: { readonly link: string; readonly commit?: string }[] = [];
+  /** While set, every fetch waits for it: a GitHub that hasn't answered yet. */
+  #held: Promise<void> | undefined;
+
+  /** Holds every fetch until the returned function is called. */
+  hold(): () => void {
+    let release!: () => void;
+    this.#held = new Promise((resolve) => (release = resolve));
+    return () => {
+      this.#held = undefined;
+      release();
+    };
+  }
 
   /** Puts files at the link as a new commit (made up if not given). Returns the commit. */
   publish(link: string, files: Readonly<Record<string, FakeSkillFile>>, commit?: string): string {
@@ -1821,6 +1833,7 @@ export class FakeSkillSource implements SkillSource {
 
   async fetch(link: string, commit?: string): Promise<SkillFetch> {
     this.fetches.push({ link, ...(commit !== undefined && { commit }) });
+    await this.#held;
     const found = this.#find(trimLink(link), commit);
     if (found === undefined) return { ok: false, error: `GitHub has nothing at ${link}${commit === undefined ? "" : ` at commit ${commit}`}.` };
     const { at, version } = found;

@@ -272,3 +272,45 @@ describe("a factory Run when the Skill Library can't be read", () => {
     expect(heard).toEqual(["Couldn't read the Skill Library: The Brain is not a git repository."]);
   });
 });
+
+describe("a factory Run while the owner changes the Skill Library", () => {
+  it("starts without waiting for a Skill being added or updated from a GitHub that hasn't answered yet", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
+    const foreman = createForeman(ports);
+    const github = ports.skillSource;
+    await librarySkill(foreman, github, "house-style", ["everyone"]);
+    const link = "https://github.com/acme/skills/tree/main/api-checklist";
+    const commit = github.publish(link, { "SKILL.md": skillMd("api-checklist") });
+    const newer = github.publish("https://github.com/acme/skills/tree/main/house-style", { "SKILL.md": `${skillMd("house-style")}\nNewer.\n` });
+
+    const release = github.hold();
+    const adding = foreman.skills.add({ kind: "github", link, commit });
+    const updating = foreman.skills.approveUpdate("house-style", { kind: "github", link: "", commit: newer });
+    const started = await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
+    if (!started.ok) throw new Error(started.error);
+
+    expect(ports.agentRunner.runs).toHaveLength(1);
+    expect(skillNames(ports.agentRunner.runs[0]!.request)).toEqual(["house-style"]);
+    release();
+    expect((await adding).ok).toBe(true);
+    expect((await updating).ok).toBe(true);
+  });
+
+  it("refuses the second of two Skills with the same name added at once", async () => {
+    const ports = createFakePorts();
+    const foreman = createForeman(ports);
+    const first = "https://github.com/acme/skills/tree/main/house-style";
+    const second = "https://github.com/other/skills/tree/main/house-style";
+    const firstCommit = ports.skillSource.publish(first, { "SKILL.md": skillMd("house-style") });
+    const secondCommit = ports.skillSource.publish(second, { "SKILL.md": skillMd("house-style") });
+
+    const release = ports.skillSource.hold();
+    const both = Promise.all([foreman.skills.add({ kind: "github", link: first, commit: firstCommit }), foreman.skills.add({ kind: "github", link: second, commit: secondCommit })]);
+    release();
+    const [a, b] = await both;
+
+    expect(a.ok).toBe(true);
+    expect(b).toMatchObject({ ok: false, error: expect.stringMatching(/already has a Skill called house-style/) });
+    expect((await foreman.skills.list()).skills.map((skill) => skill.source)).toMatchObject([{ repo: "acme/skills" }]);
+  });
+});
