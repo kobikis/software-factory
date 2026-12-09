@@ -26,7 +26,10 @@ import {
   renderScheduledTaskStarted,
   renderScheduleRefusal,
   renderSchedules,
+  renderSkills,
+  renderSkillsRefusal,
   renderTaskEnded,
+  SKILL_CHANGE_REFUSED,
   telegramGroupLabel,
   telegramSenderLabel,
   TELEGRAM_WORDS,
@@ -79,6 +82,10 @@ const SCHEDULE_COMMAND = /^\/schedule(?:@\w+)?\b/i;
 /** `/pair <code>`, or `/pair@bot_name <code>` as Telegram sends a command picked from the menu. */
 const PAIR = /^\/pair(?:@\w+)?(?:\s+(.*))?$/is;
 const COMMAND = /^\/\w+/;
+/** `skills` or `/skills` lists the Skill Library. */
+const SKILLS = /^\s*\/?skills(?:@\w+)?\s*\??\s*$/i;
+/** `skills disable trip-planner` and the like: the bot can't change the library, and says where to. */
+const SKILL_CHANGE = /^\s*\/?skills?(?:@\w+)?\s+(?:add|install|upload|update|upgrade|enable|disable|turn|aim|change|set|remove|delete|uninstall)\b/i;
 
 /**
  * The factory's Telegram bot (README "Telegram"): an Assistant-only Surface
@@ -170,6 +177,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       return;
     }
     if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), message.chat.id)) return;
+    if (await onSkillsCommand(text, message.chat.id)) return;
     if (COMMAND.test(text)) {
       await send(message.chat.id, TELEGRAM_WORDS.help, "the help reply");
       return;
@@ -203,6 +211,23 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     if (words === undefined) return false;
     const result = await foreman.execute({ type: "ScheduleFromChat", words, from: "telegram" });
     if (!result.ok) await send(chatId, renderScheduleRefusal(result.error), "why a schedule couldn't be made");
+    return true;
+  }
+
+  /** The owner's `skills`, or an attempt to change the library, which only its page does. False when the text is neither. */
+  async function onSkillsCommand(text: string, chatId: number): Promise<boolean> {
+    if (SKILL_CHANGE.test(text)) {
+      await send(chatId, SKILL_CHANGE_REFUSED, "why the Skill Library can't change here");
+      return true;
+    }
+    if (!SKILLS.test(text)) return false;
+    let reply: string;
+    try {
+      reply = renderSkills(await foreman.skills.list());
+    } catch (error) {
+      reply = renderSkillsRefusal(error instanceof Error ? error.message : String(error));
+    }
+    await send(chatId, reply, "the Skill Library");
     return true;
   }
 

@@ -40,6 +40,26 @@ export interface AssistantTaskView {
    * Missing when it was given none.
    */
   readonly skills?: readonly SkillVersion[];
+  /**
+   * The Skills of `skills` the Assistant loaded, at the versions the Task
+   * started with, in the order it first loaded them. Missing when it loaded none.
+   */
+  readonly skillsUsed?: readonly SkillVersion[];
+}
+
+/**
+ * The Task's Skills the Assistant says it loaded. What it says crosses from
+ * another trust zone (ADR-0004), so only names of the Task's own Skills
+ * count, each once, at the versions the Task started with.
+ */
+function skillsUsedOf(task: AssistantTaskView, named: unknown): Pick<AssistantTaskView, "skillsUsed"> {
+  if (!Array.isArray(named)) return {};
+  const used: SkillVersion[] = [];
+  for (const name of named) {
+    const skill = task.skills?.find((given) => given.name === name);
+    if (skill !== undefined && !used.includes(skill)) used.push(skill);
+  }
+  return used.length > 0 ? { skillsUsed: used } : {};
 }
 
 /** A Task's Skills as read from the Skill Library, or why they couldn't be. */
@@ -89,7 +109,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     return task;
   }
 
-  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure">) {
+  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed">) {
     const ended = save({ ...task, ...change, endedAt: host.now() });
     await host.emit({
       type: ended.status === "Done" ? "AssistantTaskFinished" : "AssistantTaskFailed",
@@ -107,10 +127,10 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         await host.onCost(save({ ...task, cost: report.cost }), task.cost);
         return;
       case "Answered":
-        if (task.status === "Working") await end(task, { status: "Done", result: report.result });
+        if (task.status === "Working") await end(task, { status: "Done", result: report.result, ...skillsUsedOf(task, report.skillsUsed) });
         return;
       case "Failed":
-        if (task.status === "Working") await end(task, { status: "Failed", failure: report.reason });
+        if (task.status === "Working") await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed) });
         return;
       case "ActionProposed":
       case "OrderSuggested":

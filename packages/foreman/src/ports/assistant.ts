@@ -233,12 +233,16 @@ export interface AssistantAnswer {
   readonly type: "Answered";
   readonly taskId: string;
   readonly result: string;
+  /** The names of the Task's Skills it loaded, as the Assistant says: the Foreman keeps only the Task's own. */
+  readonly skillsUsed?: readonly string[];
 }
 
 export interface AssistantFailure {
   readonly type: "Failed";
   readonly taskId: string;
   readonly reason: string;
+  /** As on an answer: a Task may fail after loading Skills. */
+  readonly skillsUsed?: readonly string[];
 }
 
 /** Something the Assistant would send, create or change outside itself. */

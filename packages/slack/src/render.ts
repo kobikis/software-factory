@@ -10,6 +10,11 @@ import {
   type AssistantApprovalView,
   type AssistantGitHubWrite,
   type AssistantTaskView,
+  skillListings,
+  skillsUsedText,
+  SKILL_LIBRARY_READ_ONLY,
+  type SkillLibraryView,
+  type SkillListing,
   choiceText,
   createRepoText,
   githubActionText,
@@ -178,9 +183,44 @@ export function renderAssistantMemoryRefusal(error: string): string {
 
 /** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
 export function renderAssistantTaskEnded(task: AssistantTaskView): string {
-  if (task.status === "Failed") return `The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`;
+  const used = task.skillsUsed === undefined ? [] : [`_Skills used: ${escapeMrkdwn(skillsUsedText(task.skillsUsed))}_`];
+  if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...used].join("\n");
   const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
-  return task.cost ? `${answer}\n_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_` : answer;
+  return [answer, ...(task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []), ...used].join("\n");
+}
+
+/** Where the Skill Library is changed: its page in the factory UI, linked when the UI's address is known. */
+function skillsPage(uiUrl: string | undefined): string {
+  return uiUrl === undefined ? "the Skills page (`/settings/skills`) in the factory UI" : `<${uiUrl.replace(/\/$/, "")}/settings/skills|the Skills page in the factory UI>`;
+}
+
+/**
+ * `skills`: the Skill Library, read-only: each Skill's name, who it's for,
+ * whether it's enabled and its version, then the Built-in skills, marked.
+ * Only the Skills page changes it.
+ */
+export function renderSkills(view: SkillLibraryView, uiUrl?: string): string {
+  const { library, builtIns } = skillListings(view);
+  const line = (skill: SkillListing, builtIn = false) =>
+    `• \`${skill.name}\`${builtIn ? " · Built-in" : ""} · ${escapeMrkdwn(skill.who)} · ${skill.state}${builtIn ? "" : ` · ${skill.version}`}`;
+  return [
+    "*Skill Library*",
+    ...(library.length === 0 ? ["No Skills in the library yet."] : library.map((skill) => line(skill))),
+    "",
+    "*Built-in skills* (they come with the sandbox image)",
+    ...builtIns.map((skill) => line(skill, true)),
+    `Add, change or remove Skills on ${skillsPage(uiUrl)}.`,
+  ].join("\n");
+}
+
+/** Someone asked Slack to change the Skill Library, which only its page does. */
+export function renderSkillChangeRefusal(uiUrl?: string): string {
+  const link = uiUrl === undefined ? [] : [`<${uiUrl.replace(/\/$/, "")}/settings/skills|Open Skills>`];
+  return [`${SKILL_LIBRARY_READ_ONLY} \`skills\` lists it here.`, ...link].join("\n");
+}
+
+export function renderSkillsRefusal(error: string): string {
+  return `Couldn't read the Skill Library: ${escapeMrkdwn(error)}`;
 }
 
 /** The Assistant's digest or urgent news, as it reads in the factory channel. */

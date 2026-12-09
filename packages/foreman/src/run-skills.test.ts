@@ -186,3 +186,50 @@ describe("a Run keeps the Skill versions it started with", () => {
     expect(skillNames(reviewer.request)).toEqual(["api-checklist", "review-checklist", "ui-polish"]);
   });
 });
+
+describe("a Run's Skills used", () => {
+  it("each library Skill the Run loads is added once, with the version it started with, and every Surface and the event log hear of it", async () => {
+    const context = await factoryWithLibrary();
+    const { ports, foreman, github, versions } = context;
+    const { order } = await building(context);
+    const implementer = order().tickets[0]!.runId!;
+    const heard: string[] = [];
+    foreman.subscribe((event) => {
+      if (event.type === "RunProgressed" && event.skill) heard.push(`${event.runId} ${event.skill.name}@${event.skill.version}`);
+    });
+    // An update mid-Run reaches only later Runs: what it used is the version it started with.
+    const link = "https://github.com/acme/skills/tree/main/api-checklist";
+    await foreman.skills.approveUpdate("api-checklist", { kind: "github", link, commit: github.publish(link, { "SKILL.md": skillMd("api-checklist") }) });
+
+    await ports.agentRunner.progress(implementer, { kind: "skillLoaded", name: "api-checklist" });
+    await ports.agentRunner.progress(implementer, { kind: "skillLoaded", name: "house-style" });
+    await ports.agentRunner.progress(implementer, { kind: "skillLoaded", name: "api-checklist" });
+
+    const run = () => order().runs.find((candidate) => candidate.id === implementer)!;
+    expect(run().skillsUsed).toEqual([
+      { name: "api-checklist", version: versions["api-checklist"] },
+      { name: "house-style", version: versions["house-style"] },
+    ]);
+    expect(heard).toEqual([`${implementer} api-checklist@${versions["api-checklist"]}`, `${implementer} house-style@${versions["house-style"]}`]);
+    const logged = (await ports.eventLog.read()).filter((record) => record.type === "RunProgressed" && record.payload.skill !== undefined);
+    expect(logged.map((record) => [record.runId, record.payload.skill])).toEqual([
+      [implementer, { name: "api-checklist", version: versions["api-checklist"] }],
+      [implementer, { name: "house-style", version: versions["house-style"] }],
+    ]);
+    // Loading a Skill is no entry of its own in the activity stream: the Skill tool call is.
+    expect(run().activity ?? []).toEqual([]);
+  });
+
+  it("a Skill the Run wasn't given is never recorded, and a Run that loads none has no Skills used", async () => {
+    const context = await factoryWithLibrary();
+    const { ports } = context;
+    const { order } = await building(context);
+    const implementer = order().tickets[0]!.runId!;
+
+    await ports.agentRunner.progress(implementer, { kind: "skillLoaded", name: "review-checklist" });
+    await ports.agentRunner.progress(implementer, { kind: "skillLoaded", name: "made-up" });
+
+    expect(order().runs.find((run) => run.id === implementer)!.skillsUsed).toBeUndefined();
+    expect(order().runs.find((run) => run.id === "run-1")!.skillsUsed).toBeUndefined();
+  });
+});

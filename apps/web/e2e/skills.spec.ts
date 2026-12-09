@@ -355,6 +355,35 @@ test.describe("on a factory of its own", () => {
   });
 });
 
+test.describe("a Run's Skills used, on a factory of its own", () => {
+  // A Skill on for the PM reaches every Order's PM Runs, so it isn't turned on on the shared server.
+  let factory: OwnFactory | undefined;
+  test.beforeAll(async () => {
+    factory = await startOwnFactory({ FACTORY_FAKE_SKILL_SOURCE: "1" });
+  });
+  test.afterAll(() => factory?.stop());
+
+  test("the Run's page shows the library Skills its agent loaded, with their versions", async ({ page }) => {
+    const url = factory!.url;
+    const name = "spec-conventions";
+    const link = `https://github.com/e2e/skills/tree/main/${name}`;
+    const review = await page.request.post(`${url}/api/skills/review`, { data: { link } });
+    const version = ((await review.json()) as { review: { version: string } }).review.version;
+    expect((await page.request.post(`${url}/api/skills`, { data: { link, commit: version } })).ok()).toBe(true);
+    expect((await page.request.put(`${url}/api/skills/${name}/audience`, { data: { factory: ["pm"], assistant: false } })).ok()).toBe(true);
+    expect((await page.request.put(`${url}/api/skills/${name}/enabled`, { data: { enabled: true } })).ok()).toBe(true);
+
+    // The canned agent loads every library Skill its Run was given.
+    const started = await page.request.post(`${url}/api/commands`, { data: { type: "StartOrder", request: "Add a print stylesheet", targetRepo: "kobikis/example-app" } });
+    const { orderId } = (await started.json()) as { orderId: string };
+    await page.goto(`${url}/orders/${orderId}?tab=runs`);
+
+    const used = page.getByRole("region", { name: "Run log" }).getByRole("region", { name: "Skills used" });
+    await expect(used).toContainText(`${name} version ${version.slice(0, 7)}`);
+    await expectAccessibleInBothThemes(page);
+  });
+});
+
 test.describe("on a factory of its own with a git Brain", () => {
   // Disabling a Built-in skill changes every later Implementer's Role pack, so it isn't done on the shared server.
   let factory: OwnFactory | undefined;

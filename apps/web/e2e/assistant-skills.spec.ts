@@ -32,6 +32,7 @@ test("the owner asks the Assistant, in plain words, to use a Skill turned on for
 
   await expect(task).toContainText(`Loaded the ${name} Skill (version ${version.slice(0, 7)})`);
   await expect(task).toContainText(`Made-up Skill ${name} for the end-to-end tests.`);
+  await expect(task.getByRole("region", { name: "Skills used" })).toContainText(`${name} version ${version.slice(0, 7)}`);
 });
 
 test("a Skill turned on only for factory agents, or disabled, never reaches the Assistant", async ({ page }) => {
@@ -42,6 +43,8 @@ test("a Skill turned on only for factory agents, or disabled, never reaches the 
   expect((await page.request.put(`/api/skills/${disabled}/enabled`, { data: { enabled: false } })).ok()).toBe(true);
   await page.goto("/assistant");
 
-  await expect(await ask(page, `Use the ${forAgents} skill now`)).toContainText(`No Skill called ${forAgents} was given for this Task.`);
+  const asked = await ask(page, `Use the ${forAgents} skill now`);
+  await expect(asked).toContainText(`No Skill called ${forAgents} was given for this Task.`);
+  await expect(asked.getByRole("region", { name: "Skills used" })).toHaveCount(0);
   await expect(await ask(page, `Use the ${disabled} skill now`)).toContainText(`No Skill called ${disabled} was given for this Task.`);
 });

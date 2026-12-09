@@ -352,6 +352,12 @@ export interface RunView {
    * was given no library Skills.
    */
   readonly skills?: readonly SkillVersion[];
+  /**
+   * The Skills of `skills` its agent loaded with the Skill tool, at the
+   * versions the Run started with, in the order it first loaded them. None:
+   * it loaded no library Skill.
+   */
+  readonly skillsUsed?: readonly SkillVersion[];
 }
 
 /**
@@ -403,8 +409,11 @@ export interface SupervisorIntervention {
   readonly reason: string;
 }
 
+/** What a Run's activity stream keeps: a Skill it loaded is among its Skills used instead. */
+export type StreamedActivity = Exclude<RunActivity, { readonly kind: "skillLoaded" }>;
+
 /** Something a Run's agent did, and when. */
-export type RunActivityEntry = RunActivity & {
+export type RunActivityEntry = StreamedActivity & {
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
 };

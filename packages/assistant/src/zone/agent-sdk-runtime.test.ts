@@ -399,6 +399,25 @@ describe("the Assistant's Skills on the Agent SDK (the Skill Library, ADR-0004)"
     expect(await hookDecision(await optionsFor(), "PreSkillShellCommand", "Bash", { command: "ls ~" })).toBe("deny");
   });
 
+  it("tells the Task each of its Skills the model loads with the Skill tool, and no other", async () => {
+    const { skills } = given();
+    const skillCall = (skill: unknown, id: string) =>
+      ({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Skill", input: { skill } }] }, parent_tool_use_id: null }) as unknown as SDKMessage;
+    const { instance } = runtime([
+      skillCall("library:trip-planner", "t1"),
+      skillCall("mattpocock-skills:tdd", "t2"),
+      skillCall("library:deploy-helper", "t3"),
+      skillCall(7, "t4"),
+      skillCall("trip-planner", "t5"),
+      successResult("Four days in Lisbon.", 0.02),
+    ]);
+    const loaded: string[] = [];
+
+    await instance.research("Use the trip-planner skill", () => {}, { ...LOOKUPS, skills, loadedSkill: (name) => loaded.push(name) });
+
+    expect(loaded).toEqual(["trip-planner", "trip-planner"]);
+  });
+
   it("without Skills, gets no Skill tool, no Read and no plugin", async () => {
     const options = await optionsFor();
 

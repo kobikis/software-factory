@@ -1,4 +1,4 @@
-import { parseFinishCheckReport, type Cost, type FinishCheck, type PlanLimit } from "@software-factory/foreman";
+import { LIBRARY_PLUGIN, parseFinishCheckReport, type Cost, type FinishCheck, type PlanLimit } from "@software-factory/foreman";
 
 /** A session's cumulative totals as Claude Code's `result` line reports them. */
 export type SessionTotals = Cost;
@@ -35,6 +35,11 @@ export class Transcript {
   #rateLimitRejected: { resetsAt?: string } | undefined;
   /** Every finish check the sandbox's Stop hook reported, oldest first. */
   readonly finishChecks: FinishCheck[] = [];
+  /**
+   * Every Skill from the Skill Library the agent (or a subagent) loaded with
+   * the Skill tool, by its name in the `library` plugin, oldest first.
+   */
+  readonly skillsLoaded: string[] = [];
   #text: string[] = [];
 
   /** Reads one stdout line; anything that isn't a stream-json message is ignored. */
@@ -90,10 +95,15 @@ export class Transcript {
   }
 
   #readAssistant(message: Record<string, unknown>): void {
-    // Subagent and forked-skill messages carry a parent; only the main agent speaks to the owner.
-    if (message.parent_tool_use_id) return;
     const content = (message.message as { content?: unknown } | undefined)?.content;
     if (!Array.isArray(content)) return;
+    // A Skill a subagent loads is one the Run used too.
+    for (const part of content as Record<string, unknown>[]) {
+      const name = part.type === "tool_use" && part.name === "Skill" ? librarySkill(part.input) : undefined;
+      if (name !== undefined) this.skillsLoaded.push(name);
+    }
+    // Subagent and forked-skill messages carry a parent; only the main agent speaks to the owner.
+    if (message.parent_tool_use_id) return;
     for (const part of content as Record<string, unknown>[]) {
       if (part.type === "text" && typeof part.text === "string") this.#text.push(part.text);
     }
@@ -106,6 +116,14 @@ export class Transcript {
     const resetsAt = typeof info.resetsAt === "number" ? new Date(info.resetsAt * 1000).toISOString() : undefined;
     this.#rateLimitRejected = resetsAt ? { resetsAt } : {};
   }
+}
+
+/** The library Skill a Skill tool call's input loads (`{ skill: "library:<name>" }`), by its name; undefined for any other Skill. */
+function librarySkill(input: unknown): string | undefined {
+  const skill = (input as { skill?: unknown } | null | undefined)?.skill;
+  if (typeof skill !== "string" || !skill.startsWith(`${LIBRARY_PLUGIN}:`)) return undefined;
+  const name = skill.slice(LIBRARY_PLUGIN.length + 1).trim();
+  return name === "" ? undefined : name;
 }
 
 /**

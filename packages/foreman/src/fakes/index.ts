@@ -1569,6 +1569,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
+    // The canned agent loads every library Skill it was given, first thing, so a Run's Skills used can be seen end to end.
+    for (const skill of request.skills ?? []) this.#later(runId, () => this.progress(runId, { kind: "skillLoaded", name: skill.name }));
     if (request.prompt.startsWith("/mattpocock-skills:retro")) {
       this.#later(runId, () => this.reportCost(runId, cannedCost(CANNED_PM_TURN_USD)));
       const { repeats, rules } = cannedLessonFollowUps(request.prompt, request.targetRepo ?? "");

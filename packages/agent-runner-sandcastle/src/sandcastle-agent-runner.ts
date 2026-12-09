@@ -625,10 +625,14 @@ export class SandcastleAgentRunner implements AgentRunner {
   #onStreamEvent(run: Run, transcript: Transcript, event: AgentStreamEvent): void {
     if (event.type === "raw") {
       const checked = transcript.finishChecks.length;
+      const loaded = transcript.skillsLoaded.length;
       transcript.read(event.line);
       (run.work ??= new WorkLog()).read(event.line);
       for (const check of transcript.finishChecks.slice(checked)) {
         this.#report(run, { type: "RunProgressed", runId: run.id, activity: { kind: "finishCheck", check } });
+      }
+      for (const name of transcript.skillsLoaded.slice(loaded)) {
+        this.#report(run, { type: "RunProgressed", runId: run.id, activity: { kind: "skillLoaded", name } });
       }
       return;
     }

@@ -141,7 +141,7 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 - **Inbox**: everything waiting on you.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules, what it looked up, and what it remembers.
-- **Settings → Skills**: the Skill Library. Add a Skill from a GitHub link or upload a folder or a zip, review every file (scripts are flagged "runs code"), then choose who it's for (factory agents by audience, the Assistant, or both) and enable it. A new Skill stays off until you do. Updates are by hand: Check for update (GitHub) or Upload new version shows what changed, file by file, and only Approve update saves it. Remove asks first. The Built-in skills are listed, locked. Each change is one commit in the Brain.
+- **Settings → Skills**: the Skill Library. Add a Skill from a GitHub link or upload a folder or a zip, review every file (scripts are flagged "runs code"), then choose who it's for (factory agents by audience, the Assistant, or both) and enable it. A new Skill stays off until you do. Updates are by hand: Check for update (GitHub) or Upload new version shows what changed, file by file, and only Approve update saves it. Remove asks first. The Built-in skills are listed, locked. Each change is one commit in the Brain. Each Run's page and each Assistant Task show the Skills it used, with their versions.
 - **Settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, connections, and more. Choices that exist for trying the factory and for tests (**Pretend agents**, and the Assistant's **Canned** runtime) wait in a closed **For testing** fold. It opens by itself, and says so, while one of them is in use.
 
 Press **⌘K** for the command menu and **?** for keyboard shortcuts.
@@ -157,7 +157,7 @@ Connect it under **Settings → Connections → Slack**: the page walks you thro
 
 ### Telegram
 
-Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **Settings → Connections → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours.
+Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **Settings → Connections → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
 
 Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 

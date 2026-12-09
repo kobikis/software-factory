@@ -216,7 +216,14 @@ export interface Cost {
 export type RunActivity =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "toolCall"; readonly name: string; readonly args: string }
-  | { readonly kind: "finishCheck"; readonly check: FinishCheck };
+  | { readonly kind: "finishCheck"; readonly check: FinishCheck }
+  /**
+   * It loaded one of its Skills from the Skill Library (the `library`
+   * plugin) with the Skill tool, by its name there. The Foreman adds it, with
+   * the version the Run started with, to the Run's Skills used; it isn't an
+   * entry in the activity stream, which has the Skill tool call already.
+   */
+  | { readonly kind: "skillLoaded"; readonly name: string };
 
 /**
  * One finish check of an Implementer's turn: the Target Repo's tests, run in

@@ -177,3 +177,45 @@ describe("Assistant Tasks get their Skills", () => {
     expect(await foreman.skills.review({ kind: "github", link, commit })).toMatchObject({ ok: true, review: { runsCode: false } });
   });
 });
+
+describe("an Assistant Task's Skills used", () => {
+  it("are the Task's Skills the Assistant says it loaded, at the versions the Task started with, on the Task its Surfaces hear of", async () => {
+    const { ports, foreman, skill, startTask, task } = factory();
+    const trip = await skill("trip-planner");
+    const packing = await skill("packing-list");
+    const ended: unknown[] = [];
+    foreman.subscribe((event) => {
+      if (event.type === "AssistantTaskFinished") ended.push(event.task.skillsUsed);
+    });
+    const taskId = await startTask();
+    // A newer version saved mid-Task reaches only later Tasks.
+    const link = "https://github.com/acme/skills/tree/main/trip-planner";
+    await foreman.skills.approveUpdate("trip-planner", { kind: "github", link, commit: ports.skillSource.publish(link, { "SKILL.md": skillMd("trip-planner") }) });
+
+    // What crosses from the Assistant's trust zone is unchecked: only the Task's own Skills, each once, count.
+    await ports.assistant.report({ type: "Answered", taskId, result: "Four days in Lisbon.", skillsUsed: ["trip-planner", "made-up", "packing-list", "trip-planner"] });
+
+    const used = [
+      { name: "trip-planner", version: trip },
+      { name: "packing-list", version: packing },
+    ];
+    expect(task(taskId).skillsUsed).toEqual(used);
+    expect(ended).toEqual([used]);
+  });
+
+  it("are kept on a failed Task too, and a Task that loaded none, or names nothing it was given, has none", async () => {
+    const { ports, skill, startTask, task } = factory();
+    const trip = await skill("trip-planner");
+    const failed = await startTask();
+    const quiet = await startTask("Anything new?");
+    const odd = await startTask("Anything else?");
+
+    await ports.assistant.report({ type: "Failed", taskId: failed, reason: "It stopped.", skillsUsed: ["trip-planner"] });
+    await ports.assistant.answer(quiet, "Nothing new.");
+    await ports.assistant.report({ type: "Answered", taskId: odd, result: "Nothing.", skillsUsed: "trip-planner" as unknown as string[] });
+
+    expect(task(failed).skillsUsed).toEqual([{ name: "trip-planner", version: trip }]);
+    expect(task(quiet).skillsUsed).toBeUndefined();
+    expect(task(odd).skillsUsed).toBeUndefined();
+  });
+});
