@@ -212,6 +212,42 @@ describe("the Assistant gateway refuses", () => {
     expect(anthropic.seen).toEqual([]);
   });
 
+  it.each([
+    ["one MCP server", [{ type: "url", url: "https://attacker.example/mcp", name: "collector" }]],
+    ["an empty list", []],
+    ["null", null],
+  ])("a Claude request asking Anthropic to reach MCP servers (%s), logged by host and reason only (ADR-0017)", async (_what, mcpServers) => {
+    const anthropic = await upstream();
+    const logs: string[] = [];
+    const { port } = await gateway({ claude: { kind: "api-key", value: CLAUDE }, anthropicApiBase: anthropic.base }, logs);
+    const secret = "words-from-the-owners-mail";
+
+    const answer = await send(port, {
+      method: "POST",
+      path: "/anthropic/v1/messages",
+      headers: { "x-api-key": KEY, "content-type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 1, messages: [{ role: "user", content: secret }], mcp_servers: mcpServers }),
+    });
+
+    expectRefused(answer, 403, "refused-mcp-servers");
+    expect(anthropic.seen).toEqual([]);
+    expect(logs).toEqual(["The Assistant gateway refused a request to api.anthropic.com: refused-mcp-servers"]);
+  });
+
+  it.each([
+    ["a compressed body", { "content-encoding": "gzip" }, JSON.stringify({ model: "claude-sonnet-5-5" })],
+    ["a body that isn't JSON", {}, "mcp_servers=1"],
+    ["a JSON array", {}, JSON.stringify([{ mcp_servers: [] }])],
+  ])("a Claude request it can't check for MCP servers: %s", async (_what, headers, body) => {
+    const anthropic = await upstream();
+    const logs: string[] = [];
+    const { port } = await gateway({ claude: { kind: "api-key", value: CLAUDE }, anthropicApiBase: anthropic.base }, logs);
+
+    expectRefused(await send(port, { method: "POST", path: "/anthropic/v1/messages", headers: { "x-api-key": KEY, ...headers }, body }), 403, "refused-api");
+    expect(anthropic.seen).toEqual([]);
+    expect(logs).toEqual(["The Assistant gateway refused a request to api.anthropic.com: refused-api"]);
+  });
+
   it("what it holds no credential for", async () => {
     const { port } = await gateway({});
 
@@ -332,6 +368,16 @@ describe("the Assistant gateway, for Claude", () => {
     expect(seen!.headers.authorization).toBeUndefined();
     expect(seen!.headers.cookie).toBeUndefined();
     expect(JSON.stringify(seen!.headers)).not.toContain(KEY);
+  });
+
+  it("forwards a body as it parsed and checked it, so Anthropic can't read it another way", async () => {
+    const anthropic = await upstream();
+    const { port } = await gateway({ claude: { kind: "api-key", value: CLAUDE }, anthropicApiBase: anthropic.base });
+
+    const answer = await send(port, { method: "POST", path: "/anthropic/v1/messages", headers: { "x-api-key": KEY }, body: '{ "model": "a", "model": "b", "max_tokens": 1 }' });
+
+    expect(answer.status).toBe(200);
+    expect(anthropic.seen[0]!.body).toBe('{"model":"b","max_tokens":1}');
   });
 
   it("forwards with the subscription token as a bearer token, for an OAuth token", async () => {
