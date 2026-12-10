@@ -13,6 +13,7 @@ import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
+import { MCP_GATEWAY_DOWN, type McpCaller } from "./mcp-gateway.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 import type { WebPage } from "../web-fetch.ts";
@@ -35,6 +36,12 @@ export interface AssistantOptions {
   readonly githubNotifications?: GitHubNotificationsConnector;
   /** Reads one public web page. Without it, the model has no `web_fetch`. */
   readonly web?: (url: string) => Promise<WebPage>;
+  /**
+   * Calls an MCP connection's tool through the Assistant gateway (ADR-0017),
+   * for the tools the factory sends with a Task. By default every call says
+   * the gateway is down: nothing reaches a server any other way.
+   */
+  readonly mcp?: McpCaller;
   /** Where every lookup is recorded, shape only (access-log.ts). By default, in memory. */
   readonly accessLog?: AccessLog;
   readonly now: () => Date;
@@ -46,7 +53,7 @@ export interface AssistantOptions {
 
 /**
  * A Task's lookups that call `readExternal` whenever the Task reads untrusted
- * content: the owner's mail, calendar, Drive or GitHub, or a web page (and, through
+ * content: the owner's mail, calendar, Drive or GitHub, a web page or an MCP tool's answer (and, through
  * `readExternal`, anything a runtime reads otherwise, such as web search).
  * Its own memory is external only where what it recalls was: a recalled Task
  * marked "from external content" carries the mark to this one. Each call
@@ -54,7 +61,7 @@ export interface AssistantOptions {
  */
 function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
   const { mail, calendar, drive } = lookups.connectors;
-  const { web, recall, searchedWeb, github, githubNotifications } = lookups;
+  const { web, recall, searchedWeb, github, githubNotifications, callMcp } = lookups;
   const reading =
     <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> => {
@@ -79,6 +86,8 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
           },
     githubNotifications: githubNotifications === undefined ? undefined : { unread: reading((limit?: number) => githubNotifications.unread(limit)) },
     web: web === undefined ? undefined : reading((url: string) => web(url)),
+    // What an MCP server answers was written by a third party.
+    callMcp: callMcp === undefined ? undefined : reading((connection: string, tool: string, args: { readonly [key: string]: unknown }) => callMcp(connection, tool, args)),
     searchedWeb(search) {
       readExternal();
       searchedWeb?.(search);
@@ -110,13 +119,14 @@ export function createAssistant({
   github = NO_GITHUB,
   githubNotifications,
   web,
+  mcp = MCP_GATEWAY_DOWN,
   accessLog = new InMemoryAccessLog(),
   now,
   send,
   performer = noConnectorPerformer,
 }: AssistantOptions) {
   const outbox = createOutbox(send, performer);
-  const lookups: Lookups = { connectors, github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web };
+  const lookups: Lookups = { connectors, github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web, callMcp: mcp };
   const watched = (context: AccessContext) => watchLookups(lookups, accessLog, context, now);
 
   // One heartbeat at a time: each reads what earlier ones reported before it remembers its own, so overlapping
@@ -227,6 +237,8 @@ export function createAssistant({
         const lookups = {
           ...readingExternal(watched({ source: "task", sourceId: task.taskId }), readExternal),
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
+          // The pinned On tools of the owner's MCP connections, as the factory sent them with this Task.
+          ...(task.mcp !== undefined && { mcpTools: task.mcp }),
         };
         const research = await runtime.research(task.text, reportCost, lookups);
         outcome = { result: outbox.propose(task.taskId, research) };

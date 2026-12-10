@@ -1,4 +1,4 @@
-import type { AssistantMcpConnection } from "@software-factory/foreman";
+import type { AssistantMcpConnection, AssistantReport } from "@software-factory/foreman";
 import type { ChildProcess, ForkOptions } from "node:child_process";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,9 +79,11 @@ describe.each(MODES)("MCP connections and the Assistant gateway, with the Assist
     const listed = await instance.listMcpTools("notes");
 
     expect(listed).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
-    // The gateway reached the server, at the connection's own host and path, offering no capabilities.
-    expect(fake.server.seen.map((seen) => seen.rpc)).toEqual(["initialize", "notifications/initialized", "tools/list", undefined]);
-    expect(fake.server.initializeParams).toEqual([expect.objectContaining({ capabilities: {} })]);
+    // The gateway reached the server, at the connection's own host and path, offering no capabilities: when it
+    // started, and again when the factory asked, each listing a session of its own.
+    expect(fake.server.seen.map((seen) => seen.rpc)).toEqual(expect.arrayContaining(["initialize", "notifications/initialized", "tools/list", undefined]));
+    expect(fake.server.initializeParams.length).toBeGreaterThanOrEqual(1);
+    for (const params of fake.server.initializeParams) expect(params).toEqual(expect.objectContaining({ capabilities: {} }));
     const [gateway] = gatewayLaunch();
     expect(JSON.parse(gateway!.stdin.join("")).mcp).toEqual([NOTES]);
     expect(gateway!.told).toEqual([{ type: "McpListTools", requestId: expect.any(String), name: "notes" }]);
@@ -91,6 +93,26 @@ describe.each(MODES)("MCP connections and the Assistant gateway, with the Assist
       expect(record.args.join(" ")).not.toContain(KEY_IN_URL);
     }
     for (const record of assistantLaunch()) expect(JSON.stringify(record.told)).not.toContain(KEY_IN_URL);
+  }, 30_000);
+
+  it("a Task's On tool reaches the MCP server through the gateway, and the Assistant is handed the pin, never the URL", async () => {
+    const { fake, instance } = await setUp(mode);
+    instance.setMcpConnections([NOTES]);
+    const reports: AssistantReport[] = [];
+
+    await instance.startTask(
+      { taskId: "t1", text: 'call mcp notes search_notes: {"query":"plans"}', mcp: [{ name: "notes", tools: [{ ...FAKE_MCP_TOOLS[0]!, switch: "on" }] }] },
+      async (report) => void reports.push(report),
+    );
+
+    await vi.waitFor(() => expect(reports.find((report) => report.type === "Answered")).toBeDefined(), { timeout: 20_000 });
+    expect(reports.find((report) => report.type === "Answered")).toMatchObject({ result: 'notes · search_notes answered:\nsearch_notes answered {"query":"plans"}' });
+    expect(fake.server.calls).toEqual([{ name: "search_notes", arguments: { query: "plans" } }]);
+    // Over IPC to a process (a container hears it on stdin): the pinned tools, never the connection's URL.
+    const told = JSON.stringify(assistantLaunch().flatMap((record) => record.told));
+    if (mode === "process") expect(told).toContain('"mcp":[{"name":"notes"');
+    expect(told).not.toContain(KEY_IN_URL);
+    expect(told).not.toContain("mcp.notes.example");
   }, 30_000);
 });
 

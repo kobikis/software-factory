@@ -220,6 +220,43 @@ describe("the gateway signs in to an OAuth MCP connection (ADR-0017)", () => {
   });
 });
 
+describe("the gateway calls an On tool of an OAuth MCP connection (ADR-0017)", () => {
+  const SEARCH = FAKE_MCP_TOOLS[0]!;
+
+  async function call(running: RunningGateway) {
+    const response = await fetch(`http://127.0.0.1:${running.port}/mcp/notes`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ tool: SEARCH.name, arguments: { query: "plans" } }),
+    });
+    return { status: response.status, refusal: response.headers.get("x-sf-gateway"), body: (await response.json()) as Record<string, unknown> };
+  }
+
+  it("signs in to the server's tools/call with an access token it refreshed itself", async () => {
+    const { fake, oauth, base } = await server();
+    const credential = signIn(oauth);
+    const running = await gateway([connection(credential, { tools: [{ name: SEARCH.name, switch: "on", pinned: SEARCH }] })], base);
+
+    expect(await call(running)).toMatchObject({ status: 200, refusal: null, body: { isError: false } });
+
+    expect(fake.calls).toEqual([{ name: SEARCH.name, arguments: { query: "plans" } }]);
+    const mcpRequests = fake.seen.filter((request) => request.rpc !== undefined);
+    expect(mcpRequests.map((request) => request.rpc)).toContain("tools/call");
+    expect(mcpRequests.every((request) => oauth.accepts(request.authorization))).toBe(true);
+    // The listing the call is checked against and the call itself share one access token.
+    expect(oauth.tokenRequests).toHaveLength(1);
+  });
+
+  it("refuses the call as sign-in-expired once the authorization server no longer takes the refresh token", async () => {
+    const { fake, oauth, base } = await server();
+    const running = await gateway([connection(signIn(oauth), { tools: [{ name: SEARCH.name, switch: "on", pinned: SEARCH }] })], base);
+    oauth.expire();
+
+    expect(await call(running)).toMatchObject({ status: 502, refusal: "sign-in-expired" });
+    expect(fake.calls).toEqual([]);
+  });
+});
+
 describe("the gateway takes an OAuth credential only as the factory could have sent it (ADR-0017)", () => {
   it("drops one with a token on two lines, a token endpoint that isn't HTTPS, a secret without a way to send it, or on a connection that doesn't sign in with OAuth", () => {
     const good: GatewayMcpOAuthCredential = {

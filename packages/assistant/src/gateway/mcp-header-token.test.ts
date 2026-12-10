@@ -135,3 +135,33 @@ describe("the gateway takes a connection's credential only as the factory could 
     ]);
   });
 });
+
+describe("the Assistant's call to an On tool signs in like the listing (ADR-0017)", () => {
+  it("carries the connection's token on the call, and the token is in no log line or answer", async () => {
+    const token = planted();
+    const fake = new FakeMcpServer();
+    fake.requireHeader = { name: "authorization", value: `Bearer ${token}` };
+    const { url, server: seen } = await server(fake);
+    const logs: string[] = [];
+    const searchNotes = FAKE_MCP_TOOLS[0]!;
+    const running = await gateway(
+      [connection({ credential: { kind: "header-token", token }, tools: [{ name: searchNotes.name, switch: "on", pinned: searchNotes }] })],
+      url,
+      logs,
+    );
+
+    const response = await fetch(`http://127.0.0.1:${running.port}/mcp/notes`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ tool: "search_notes", arguments: { query: "plans" } }),
+    });
+    const answer = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(answer)).toEqual({ isError: false, content: [{ type: "text", text: 'search_notes answered {"query":"plans"}' }] });
+    expect(seen.calls).toEqual([{ name: "search_notes", arguments: { query: "plans" } }]);
+    expect(seen.seen.every((request) => request.authorized)).toBe(true);
+    expect(logs.join("\n")).not.toContain(token);
+    expect(answer).not.toContain(token);
+  });
+});

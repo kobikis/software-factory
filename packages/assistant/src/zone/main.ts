@@ -4,7 +4,7 @@
  * (`docker run -i`) over JSON lines on stdin and stdout, using the messages
  * in protocol.ts either way (channel.ts). Its environment holds the
  * Assistant's own settings and nothing of the factory's. It reaches nothing
- * itself: every request, web pages included, goes to its Assistant gateway.
+ * itself: every request, web pages and MCP tool calls included, goes to its Assistant gateway.
  *
  * Environment:
  * - ASSISTANT_DATA_DIR: its private folder (required);
@@ -57,6 +57,7 @@ import { claudeTranscripts, type AssistantRuntime } from "./runtime.ts";
 import type { WebPage } from "../web-fetch.ts";
 import { openChannel } from "./channel.ts";
 import { gatewayWeb, type WebFetchFn } from "./web-gateway.ts";
+import { gatewayMcp, MCP_GATEWAY_DOWN, type McpCaller, type McpFetchFn } from "./mcp-gateway.ts";
 
 const env = process.env;
 const dataDir = env.ASSISTANT_DATA_DIR;
@@ -237,6 +238,22 @@ function ownerWeb(): ((url: string) => Promise<WebPage>) | undefined {
 }
 const web = ownerWeb();
 
+/**
+ * Its calls to the owner's MCP connections' On tools (ADR-0017): only
+ * through the gateway's `/mcp/<name>` route, which holds each connection's
+ * URL and credential and checks every call. Without a gateway, every call
+ * says the gateway is down: nothing in this process reaches an MCP server.
+ */
+function ownerMcp(): McpCaller {
+  if (gateway === undefined) return MCP_GATEWAY_DOWN;
+  try {
+    return gatewayMcp(globalThis.fetch as McpFetchFn, gateway.url, gateway.key);
+  } catch (error) {
+    console.error(`The Assistant calls no MCP tools: ${error instanceof Error ? error.message : String(error)}`);
+    return MCP_GATEWAY_DOWN;
+  }
+}
+
 await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
 const assistant = createAssistant({
   runtime: await runtime(),
@@ -245,6 +262,7 @@ const assistant = createAssistant({
   github: ownedGitHub.github,
   ...(ownedGitHub.notifications !== undefined && { githubNotifications: ownedGitHub.notifications }),
   ...(web !== undefined && { web }),
+  mcp: ownerMcp(),
   // What it looked up, never what it read: the factory reads it only by asking (README "What the Assistant read").
   accessLog: new FileAccessLog(join(dataDir, "access-log.jsonl")),
   now: () => new Date(),

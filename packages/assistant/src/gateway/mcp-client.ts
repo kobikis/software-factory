@@ -3,7 +3,7 @@
  * the Brain's MCP server has none (ADR-0016's stance on dependencies in the
  * Assistant's zone). It speaks MCP's Streamable HTTP transport to one
  * connection's server: `initialize`, the `notifications/initialized`
- * notification and `tools/list` (following its cursor), reading each answer
+ * notification, `tools/list` (following its cursor) and `tools/call`, reading each answer
  * as JSON or as an SSE stream, carrying the session id the server hands out
  * and the protocol version agreed. It offers no client capabilities (no
  * roots, sampling or elicitation), so a server has nothing to call back
@@ -17,7 +17,17 @@
  * It signs in with the connection's credential, if it has one, on every
  * request (`mcpCredentialHeaders`), and never says it in an error.
  */
-import { checkMcpToolDefinition, mcpCredentialHeaders, type GatewayMcpConnection, type McpRefusal, type McpToolDefinition, type McpToolsResult } from "../gateway-protocol.ts";
+import {
+  checkMcpToolDefinition,
+  mcpCredentialHeaders,
+  type GatewayMcpConnection,
+  type McpCallAnswer,
+  type McpCallContent,
+  type McpCallResult,
+  type McpRefusal,
+  type McpToolDefinition,
+  type McpToolsResult,
+} from "../gateway-protocol.ts";
 import { isPublicAddress, isPublicWebUrl } from "../web-fetch.ts";
 
 /** How the gateway reaches an MCP server. Tests stand in a fake resolver and server. */
@@ -68,10 +78,15 @@ export class McpFailure extends Error {
 const REFUSED_HOST = "The MCP connection's URL must be HTTPS on the public internet, never this Mac, the local network, the tailnet or Docker.";
 
 /**
- * Lists the connection's tools within `timeoutMs`: their definitions as the
- * server gave them (name, description and input schema only), or why not.
+ * Opens a session with the connection's server and runs `work` in it within
+ * `timeoutMs`, then ends the session: what `work` returns, or why not.
  */
-export async function listMcpTools(connection: GatewayMcpConnection, transport: McpTransport, timeoutMs: number): Promise<McpToolsResult> {
+async function inSession<T>(
+  connection: GatewayMcpConnection,
+  transport: McpTransport,
+  timeoutMs: number,
+  work: (session: Session) => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; refusal: McpRefusal; reason: string }> {
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const tooLong = new Promise<never>((_resolve, reject) => {
@@ -80,9 +95,16 @@ export async function listMcpTools(connection: GatewayMcpConnection, transport: 
       reject(new McpFailure("timeout", "The MCP server took too long to answer, so the Assistant gateway gave up."));
     }, timeoutMs);
   });
+  const run = async () => {
+    const session = await openSession(connection, transport, abort.signal);
+    try {
+      return await work(session);
+    } finally {
+      await session.close();
+    }
+  };
   try {
-    const tools = await Promise.race([list(connection, transport, abort.signal), tooLong]);
-    return { ok: true, tools };
+    return { ok: true, value: await Promise.race([run(), tooLong]) };
   } catch (error) {
     if (error instanceof McpFailure) return { ok: false, refusal: error.refusal, reason: error.message };
     return { ok: false, refusal: "unreachable", reason: "The Assistant gateway couldn't reach the MCP server." };
@@ -92,25 +114,60 @@ export async function listMcpTools(connection: GatewayMcpConnection, transport: 
   }
 }
 
-async function list(connection: GatewayMcpConnection, transport: McpTransport, signal: AbortSignal): Promise<McpToolDefinition[]> {
-  const session = await openSession(connection, transport, signal);
-  try {
-    const tools: McpToolDefinition[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const result = (await session.call("tools/list", cursor === undefined ? {} : { cursor })) as { tools?: unknown; nextCursor?: unknown } | undefined;
-      if (!Array.isArray(result?.tools)) throw new McpFailure("server-error", "The MCP server's tool list wasn't one an MCP server sends.");
-      for (const tool of result.tools) {
-        const definition = checkMcpToolDefinition(tool);
-        if (definition !== undefined && !tools.some((known) => known.name === definition.name)) tools.push(definition);
-      }
-      cursor = typeof result.nextCursor === "string" && result.nextCursor !== "" ? result.nextCursor : undefined;
-      if (cursor === undefined) return tools;
+/**
+ * Lists the connection's tools within `timeoutMs`: their definitions as the
+ * server gave them (name, description and input schema only), or why not.
+ */
+export async function listMcpTools(connection: GatewayMcpConnection, transport: McpTransport, timeoutMs: number): Promise<McpToolsResult> {
+  const listed = await inSession(connection, transport, timeoutMs, list);
+  return listed.ok ? { ok: true, tools: listed.value } : listed;
+}
+
+/**
+ * Calls one of the connection's tools with `args` within `timeoutMs`: the
+ * server's answer, text only (anything else is named by its type alone), or
+ * why not. Whether the call may be made at all is the gateway's to decide
+ * before it asks (gateway.ts).
+ */
+export async function callMcpTool(
+  connection: GatewayMcpConnection,
+  tool: string,
+  args: { readonly [key: string]: unknown },
+  transport: McpTransport,
+  timeoutMs: number,
+): Promise<McpCallResult> {
+  const called = await inSession(connection, transport, timeoutMs, async (session) => callAnswer(await session.call("tools/call", { name: tool, arguments: args })));
+  return called.ok ? { ok: true, ...called.value } : called;
+}
+
+/** A `tools/call` result as the gateway hands it on: its text content, the type alone of anything else, and whether the tool failed. */
+function callAnswer(result: unknown): McpCallAnswer {
+  const { content, isError } = (typeof result === "object" && result !== null ? result : {}) as { content?: unknown; isError?: unknown };
+  if (!Array.isArray(content)) throw new McpFailure("server-error", "The MCP server's answer to the call wasn't one an MCP server sends.");
+  return {
+    isError: isError === true,
+    content: content.map((part): McpCallContent => {
+      const { type, text } = (typeof part === "object" && part !== null ? part : {}) as { type?: unknown; text?: unknown };
+      if (type === "text" && typeof text === "string") return { type: "text", text };
+      return { type: typeof type === "string" && /^[\x21-\x7e]{1,40}$/.test(type) ? type : "unknown" };
+    }),
+  };
+}
+
+async function list(session: Session): Promise<McpToolDefinition[]> {
+  const tools: McpToolDefinition[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const result = (await session.call("tools/list", cursor === undefined ? {} : { cursor })) as { tools?: unknown; nextCursor?: unknown } | undefined;
+    if (!Array.isArray(result?.tools)) throw new McpFailure("server-error", "The MCP server's tool list wasn't one an MCP server sends.");
+    for (const tool of result.tools) {
+      const definition = checkMcpToolDefinition(tool);
+      if (definition !== undefined && !tools.some((known) => known.name === definition.name)) tools.push(definition);
     }
-    throw new McpFailure("server-error", "The MCP server's tool list went on for too many pages.");
-  } finally {
-    await session.close();
+    cursor = typeof result.nextCursor === "string" && result.nextCursor !== "" ? result.nextCursor : undefined;
+    if (cursor === undefined) return tools;
   }
+  throw new McpFailure("server-error", "The MCP server's tool list went on for too many pages.");
 }
 
 /** Where the client may connect for `url`: an address checked after DNS, or a refusal. Also the OAuth token endpoint's (mcp-oauth.ts). */

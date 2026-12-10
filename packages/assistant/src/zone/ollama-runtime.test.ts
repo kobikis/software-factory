@@ -24,14 +24,14 @@ afterEach(async () => {
 });
 
 /** The fake Ollama behind a real Assistant gateway, as the Assistant's process reaches it. */
-async function local(options: { chat?: (request: FakeOllamaChatRequest) => FakeOllamaReply } = {}) {
+async function local(options: { chat?: (request: FakeOllamaChatRequest) => FakeOllamaReply; lookups?: Partial<Lookups> } = {}) {
   const ollama: FakeOllama = await startFakeOllama(options);
   closers.push(() => ollama.close());
   const gateway = await startGateway({ key: KEY, ollamaBase: ollama.url });
   closers.push(() => gateway.close());
   const web = vi.fn(async (url: string) => ({ url, status: 200, contentType: "text/plain", text: "A public page.", truncated: false }));
   // What a Task may look things up in: the same lookups as on Claude.
-  const lookups: Lookups = { connectors, recall: async () => [], web };
+  const lookups: Lookups = { connectors, recall: async () => [], web, ...options.lookups };
   const gatewayUrl = `http://127.0.0.1:${gateway.port}`;
   /** The runtime, researching each Task with the lookups above, as the Assistant hands them over. */
   const runtime = (config: Partial<OllamaRuntimeConfig> = {}) => {
@@ -82,6 +82,21 @@ describe("the Assistant on a local model", () => {
     expect(chat!.messages.at(-1)).toEqual({ role: "user", content: "What's a good name for a cat?" });
     // Its tools, offered as Ollama takes them; no web search, which would need a provider off this machine.
     expect(chat!.tools!.map((tool) => tool.function.name)).toEqual(["web_fetch", "gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"]);
+  });
+
+  it("gets no MCP tools, even for a Task the factory sent with an MCP connection's On tools (ADR-0017)", async () => {
+    const callMcp = vi.fn(async () => ({ isError: false, content: [{ type: "text" as const, text: "a note" }] }));
+    let turn = 0;
+    const { ollama, runtime } = await local({
+      chat: () => (++turn === 1 ? { toolCalls: [{ name: "notes__search_notes", arguments: { query: "plans" } }, { name: "mcp__assistant__notes__search_notes", arguments: { query: "plans" } }] } : { content: "done" }),
+      lookups: { mcpTools: [{ name: "notes", tools: [{ name: "search_notes", inputSchema: { type: "object" }, switch: "on" }] }], callMcp },
+    });
+
+    await runtime().research("What did I note about plans?", () => {});
+
+    expect(chats(ollama)[0]!.tools!.map((tool) => tool.function.name)).not.toContain("notes__search_notes");
+    expect(JSON.stringify(chats(ollama)[0]!.messages[0])).not.toContain("notes__search_notes");
+    expect(callMcp).not.toHaveBeenCalled();
   });
 
   it("calls its read-only tools through the same guard as on Claude, and answers from what they found", async () => {

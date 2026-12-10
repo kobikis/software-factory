@@ -397,3 +397,44 @@ describe("MCP connections across a restart, and on a local model", () => {
     expect(card()!.localModel).toBe(true);
   });
 });
+
+describe("a Task's MCP tools (ADR-0017)", () => {
+  /** Notes with search_notes On and create_note Ask; tasks, off, with its one tool On. */
+  async function tuned() {
+    const made = await factory((ports) => {
+      ports.hostResolver.names["mcp.tasks.example"] = [PUBLIC];
+      ports.assistant.mcpTools.tasks = { ok: true, tools: [CREATE] };
+    });
+    await made.foreman.execute(ADD);
+    await made.foreman.execute({ type: "SetMcpToolSwitch", name: "notes", tool: "search_notes", switch: "on", definition: SEARCH, from: "ui" });
+    await made.foreman.execute({ ...ADD, name: "tasks", url: "https://mcp.tasks.example/mcp" });
+    await made.foreman.execute({ type: "SetMcpToolSwitch", name: "tasks", tool: "create_note", switch: "on", definition: CREATE, from: "ui" });
+    await made.foreman.execute({ type: "SetMcpConnectionEnabled", name: "tasks", enabled: false, from: "ui" });
+    return made;
+  }
+
+  it("go with each Task: every pinned On tool of every connection that is on, as pinned, and no Ask, Off or unusable tool", async () => {
+    const { ports, foreman } = await tuned();
+
+    await foreman.execute({ type: "StartAssistantTask", text: "What did I note about plans?", from: "ui" });
+
+    expect(ports.assistant.tasks.at(-1)).toEqual({
+      taskId: expect.any(String),
+      text: "What did I note about plans?",
+      mcp: [{ name: "notes", tools: [{ ...SEARCH, switch: "on" }] }],
+    });
+  });
+
+  it("go with a scheduled Task too, and with none while no tool is On", async () => {
+    const { ports, foreman } = await tuned();
+    await foreman.execute({ type: "CreateSchedule", text: "Notes digest", rule: { kind: "daily", time: "11:00" }, from: "ui" });
+
+    await ports.clock.advance(3_600_000);
+
+    expect(ports.assistant.tasks.at(-1)).toMatchObject({ text: "Notes digest", mcp: [{ name: "notes", tools: [{ ...SEARCH, switch: "on" }] }] });
+
+    await foreman.execute({ type: "SetMcpToolSwitch", name: "notes", tool: "search_notes", switch: "ask", definition: SEARCH, from: "ui" });
+    await foreman.execute({ type: "StartAssistantTask", text: "Anything else?", from: "ui" });
+    expect(ports.assistant.tasks.at(-1)).toEqual({ taskId: expect.any(String), text: "Anything else?" });
+  });
+});
