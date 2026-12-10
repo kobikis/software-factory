@@ -10,7 +10,10 @@
  *   Assistant's GitHub token, to api.github.com only; and `GET /notifications`
  *   with its notifications token alone, used only while GitHub says that
  *   token is a classic one with nothing but the `notifications` scope;
- * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL;
+ * - the Anthropic API, for Claude Code's ANTHROPIC_BASE_URL: a body only as
+ *   one uncompressed JSON object, forwarded as parsed, and never one with
+ *   `mcp_servers` (ADR-0017: MCP connections go through the gateway, not
+ *   Anthropic's MCP connector);
  * - on a local model, Ollama's chat, model details and model list, on this
  *   machine's loopback only, and never for one of Ollama's cloud models
  *   (by its name, or a `remote_host` in Ollama's details of it);
@@ -70,7 +73,8 @@ interface Upstreams {
 const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
 const GMAIL = "https://gmail.googleapis.com";
 const GOOGLE_APIS = "https://www.googleapis.com";
-const ANTHROPIC = "https://api.anthropic.com";
+const ANTHROPIC_HOST = "api.anthropic.com";
+const ANTHROPIC = `https://${ANTHROPIC_HOST}`;
 const GITHUB = "https://api.github.com";
 /** Who the gateway says it is to GitHub. */
 const GITHUB_USER_AGENT = "software-factory-assistant";
@@ -171,10 +175,13 @@ export interface RunningGateway {
 class Refusal extends Error {
   readonly status: number;
   readonly refusal: GatewayRefusal;
-  constructor(status: number, refusal: GatewayRefusal, message: string) {
+  /** When set, the refusal is logged by this host and its reason alone, not by method and path. */
+  readonly host: string | undefined;
+  constructor(status: number, refusal: GatewayRefusal, message: string, host?: string) {
     super(message);
     this.status = status;
     this.refusal = refusal;
+    this.host = host;
   }
 }
 
@@ -297,7 +304,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     }
     if (claude.kind === "api-key") headers["x-api-key"] = claude.value;
     else headers.authorization = `Bearer ${claude.value}`;
-    const body = method === "POST" ? await readBody(request) : undefined;
+    const body = method === "POST" ? checkedClaudeBody(request.headers, await readBody(request)) : undefined;
     return upstreamFetch(`${targets.anthropic}${path}${query}`, { method, headers, ...(body !== undefined && { body }) });
   }
 
@@ -433,7 +440,11 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     handle(request, response).catch((error: unknown) => {
       const refusal = error instanceof Refusal ? error : new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach Google or Anthropic.");
       const path = (request.url ?? "").split("?")[0]!.slice(0, 200);
-      log(`The Assistant gateway refused ${request.method} ${path}: ${refusal.refusal}`);
+      log(
+        refusal.host === undefined
+          ? `The Assistant gateway refused ${request.method} ${path}: ${refusal.refusal}`
+          : `The Assistant gateway refused a request to ${refusal.host}: ${refusal.refusal}`,
+      );
       request.resume();
       if (response.headersSent) {
         response.destroy();
@@ -534,6 +545,37 @@ function githubLink(answer: unknown, write: GitHubWrite): string {
   if (isGitHubLink(link)) return link;
   const issue = write.op === "comment" ? write.number : Number.isSafeInteger(number) && (number as number) > 0 ? (number as number) : undefined;
   return `https://github.com/${write.repo}/issues${issue === undefined ? "" : `/${issue}`}`;
+}
+
+/**
+ * A Claude request's body as the gateway forwards it: one uncompressed JSON
+ * object without `mcp_servers` (ADR-0017), forwarded as parsed so Anthropic
+ * reads exactly what was checked. Twin: jsonRequest and reachesOtherServers
+ * in agent-runner-sandcastle's sandbox-gateway.ts (this process may import no
+ * package). No body is fine.
+ */
+function checkedClaudeBody(headers: IncomingHttpHeaders, body: Buffer): Buffer {
+  if (body.length === 0) return body;
+  const unchecked = () =>
+    new Refusal(403, "refused-api", "The Assistant gateway forwards a Claude request only as one uncompressed JSON object, which it checks.", ANTHROPIC_HOST);
+  const encoding = headers["content-encoding"];
+  if (encoding !== undefined && encoding !== "identity") throw unchecked();
+  let json: unknown;
+  try {
+    json = JSON.parse(body.toString("utf8"));
+  } catch {
+    throw unchecked();
+  }
+  if (typeof json !== "object" || json === null || Array.isArray(json)) throw unchecked();
+  if (Object.hasOwn(json, "mcp_servers")) {
+    throw new Refusal(
+      403,
+      "refused-mcp-servers",
+      "The Assistant gateway refuses MCP servers in a Claude request: an MCP connection is reached only through the gateway's own route (ADR-0017).",
+      ANTHROPIC_HOST,
+    );
+  }
+  return Buffer.from(JSON.stringify(json));
 }
 
 /** A fetch that never follows a redirect, so no credential is carried to another host; a network failure is a refusal. */

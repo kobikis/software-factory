@@ -121,7 +121,8 @@ const ROUTES: Readonly<Record<string, Route>> = {
  * Why a Messages request would have Anthropic's servers reach another server
  * for the sandbox (ADR-0012): MCP servers, and every server tool but web
  * search, which Claude Code's WebSearch uses. Claude Code's own tools have no
- * `type`, or `custom`.
+ * `type`, or `custom`. Twin (the `mcp_servers` check): checkedClaudeBody in
+ * the assistant package's gateway.ts.
  */
 function reachesOtherServers(json: Readonly<Record<string, unknown>>): string | undefined {
   if (Object.hasOwn(json, "mcp_servers")) return "MCP servers are refused";

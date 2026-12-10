@@ -54,6 +54,7 @@ export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
  * - `refused-write`: anything but a GET to Google or GitHub;
  * - `refused-api`: a Google API other than reading Gmail, Calendar and Drive, a GitHub path off its allow-list, or an Anthropic path other than its API;
  * - `refused-path`: anywhere else (another host, an odd path);
+ * - `refused-mcp-servers`: a Claude request whose body carries `mcp_servers` (even an empty list), which would have Anthropic's servers reach an MCP server out of the gateway's sight (ADR-0017);
  * - `refused-model`: a local-model request naming no model, or one of Ollama's cloud models (which run on ollama.com);
  * - `not-held`: the gateway holds no credential for that (no Google grant, no GitHub token, no Claude token);
  * - `google-refused`: Google refused the refresh token (the grant was revoked or has expired);
@@ -69,6 +70,7 @@ export type GatewayRefusal =
   | "refused-write"
   | "refused-api"
   | "refused-path"
+  | "refused-mcp-servers"
   | "refused-model"
   | "not-held"
   | "google-refused"
