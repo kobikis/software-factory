@@ -451,6 +451,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const mcpConnections = createMcpConnections({
     assistant: ports.assistant,
     hostResolver: ports.hostResolver,
+    secrets: ports.connectionSecrets,
     now: () => now(),
     serially,
     emit: (event) => emit(event),
@@ -1743,7 +1744,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantHeartbeat?.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
-    mcpConnections.restore(checkpoint.mcpConnections);
+    await mcpConnections.restore(checkpoint.mcpConnections);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
 

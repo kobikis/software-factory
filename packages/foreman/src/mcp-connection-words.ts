@@ -25,7 +25,13 @@ export const MCP_TOOL_SWITCH_LABELS: Readonly<Record<McpToolSwitch, { readonly l
 /** Each sign-in method, as the Add form offers it. */
 export const MCP_SIGN_IN_LABELS: Readonly<Record<McpSignIn, string>> = {
   none: "None",
+  "header-token": "Header token",
 };
+
+/** Which header a header-token connection's token goes in, as its card says it: never the token. */
+export function mcpTokenHeaderText(header: string | undefined): string {
+  return header === undefined ? "Authorization: Bearer …" : `${header}: …`;
+}
 
 /** What a card says while the Assistant runs on a local model. */
 export const MCP_LOCAL_MODEL_NOTE = "Not used on a local model: the Assistant runs on Ollama, which never gets MCP tools, so what it reads stays on this Mac.";

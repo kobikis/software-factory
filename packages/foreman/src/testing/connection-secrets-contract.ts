@@ -84,6 +84,24 @@ export function connectionSecretsContract(
         expect(await secrets.read("slack-bot")).toBe("kept");
       }));
 
+    it("keeps each MCP connection's secrets under its own names, and refuses one no connection could have", { timeout }, () =>
+      withSubject(async (secrets) => {
+        await secrets.write("mcp-notes-header-token", "notes-token");
+        await secrets.write("mcp-team-tasks-oauth-refresh", "tasks-refresh");
+        await secrets.write("mcp-team-tasks-oauth-client", '{"client_id":"abc"}');
+
+        expect(await secrets.read("mcp-notes-header-token")).toBe("notes-token");
+        expect(await secrets.read("mcp-team-tasks-oauth-refresh")).toBe("tasks-refresh");
+        expect(await secrets.read("mcp-team-tasks-oauth-client")).toBe('{"client_id":"abc"}');
+        await secrets.delete("mcp-notes-header-token");
+        expect(await secrets.read("mcp-notes-header-token")).toBeUndefined();
+        for (const name of ["mcp-notes-token", "mcp-Notes-header-token", "mcp--header-token", "mcp-a-very-long-notes-name-header-token", "mcp-notes-header-token -w"]) {
+          await expect(secrets.read(name as Parameters<ConnectionSecrets["read"]>[0]), name).rejects.toThrow(/not a connection secret/);
+        }
+        await secrets.delete("mcp-team-tasks-oauth-refresh");
+        await secrets.delete("mcp-team-tasks-oauth-client");
+      }));
+
     it("refuses a name it doesn't know", { timeout }, () =>
       withSubject(async (secrets) => {
         // Names come from Surfaces as JSON, so the type alone doesn't keep them honest.

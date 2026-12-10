@@ -20,3 +20,19 @@ async function answer(request: Request, { params }: Context): Promise<Response> 
 
 export const POST = answer;
 export const DELETE = answer;
+
+/**
+ * Test-only, PUT `/api/fake-mcp/<host>` with `{"requireHeader": {"name",
+ * "value"}}`: the fake for that host answers 401 to any request without that
+ * header holding that value, as a server taking an API key; `{}` takes the
+ * requirement off. The end-to-end tests plant a token this way.
+ */
+export async function PUT(request: Request, { params }: Context): Promise<Response> {
+  if (!fakeMcpOn()) return new Response(null, { status: 404 });
+  const [host = "", ...rest] = (await params).path;
+  if (rest.length > 0) return new Response(null, { status: 404 });
+  const { requireHeader } = ((await request.json().catch(() => ({}))) ?? {}) as { requireHeader?: { name?: unknown; value?: unknown } };
+  const { name, value } = requireHeader ?? {};
+  getFakeMcp(host).requireHeader = typeof name === "string" && typeof value === "string" ? { name: name.toLowerCase(), value } : undefined;
+  return new Response(null, { status: 204 });
+}

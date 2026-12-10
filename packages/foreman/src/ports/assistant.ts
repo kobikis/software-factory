@@ -83,10 +83,11 @@ export interface AssistantPort {
 }
 
 /**
- * How the Assistant gateway signs in to an MCP connection's server: `none`
- * so far. A header token and OAuth come later (ADR-0017).
+ * How the Assistant gateway signs in to an MCP connection's server: `none`,
+ * or `header-token` (a token the owner pasted, in `Authorization: Bearer …`
+ * or a header they named). OAuth comes later (ADR-0017).
  */
-export type McpSignIn = "none";
+export type McpSignIn = "none" | "header-token";
 
 /** A tool's three-way switch (ADR-0017): Off reaches nothing, Ask proposes each call to the owner, On runs it. */
 export type McpToolSwitch = "off" | "ask" | "on";
@@ -116,7 +117,16 @@ export interface AssistantMcpConnection {
   readonly signIn: McpSignIn;
   readonly enabled: boolean;
   readonly tools: readonly AssistantMcpTool[];
+  /** How the gateway signs in, with the secret from the Keychain. Only the gateway gets it: never an event, a log or the Checkpoint. */
+  readonly credential?: AssistantMcpCredential;
 }
+
+/**
+ * An MCP connection's credential, as the gateway gets it. `header-token`: the
+ * token goes in `header` as it is, or with no header in `Authorization:
+ * Bearer <token>`. Twin: GatewayMcpCredential in gateway-protocol.ts.
+ */
+export type AssistantMcpCredential = { readonly kind: "header-token"; readonly header?: string; readonly token: string };
 
 /**
  * Why a connection's tools weren't listed: the gateway's reasons (twin:

@@ -1902,6 +1902,7 @@ export interface FakePorts extends ForemanPorts {
   readonly supervisor: ScriptedSupervisor;
   readonly skillSource: FakeSkillSource;
   readonly hostResolver: FakeHostResolver;
+  readonly connectionSecrets: InMemoryConnectionSecrets;
 }
 
 /**
@@ -2214,5 +2215,6 @@ export function createFakePorts(
     supervisor: options.supervisor ?? new ScriptedSupervisor(),
     skillSource: new FakeSkillSource(),
     hostResolver: new FakeHostResolver(),
+    connectionSecrets: new InMemoryConnectionSecrets(),
   };
 }

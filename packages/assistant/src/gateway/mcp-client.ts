@@ -13,8 +13,11 @@
  * resolved and every address checked (the `/web` route's rules,
  * web-fetch.ts), and the request goes to the address checked, so a second
  * lookup can't swap it. It never follows a redirect.
+ *
+ * It signs in with the connection's credential, if it has one, on every
+ * request (`mcpCredentialHeaders`), and never says it in an error.
  */
-import { checkMcpToolDefinition, type GatewayMcpConnection, type McpRefusal, type McpToolDefinition, type McpToolsResult } from "../gateway-protocol.ts";
+import { checkMcpToolDefinition, mcpCredentialHeaders, type GatewayMcpConnection, type McpRefusal, type McpToolDefinition, type McpToolsResult } from "../gateway-protocol.ts";
 import { isPublicAddress, isPublicWebUrl } from "../web-fetch.ts";
 
 /** How the gateway reaches an MCP server. Tests stand in a fake resolver and server. */
@@ -90,7 +93,7 @@ export async function listMcpTools(connection: GatewayMcpConnection, transport: 
 }
 
 async function list(connection: GatewayMcpConnection, transport: McpTransport, signal: AbortSignal): Promise<McpToolDefinition[]> {
-  const session = await openSession(connection.url, transport, signal);
+  const session = await openSession(connection, transport, signal);
   try {
     const tools: McpToolDefinition[] = [];
     let cursor: string | undefined;
@@ -130,13 +133,20 @@ interface Session {
   close(): Promise<void>;
 }
 
-/** Initializes a session with the server: what it says back sets the session id and protocol version every later request carries. */
-async function openSession(url: string, transport: McpTransport, signal: AbortSignal): Promise<Session> {
+/**
+ * Initializes a session with the connection's server: what it says back sets
+ * the session id and protocol version every later request carries, beside
+ * the connection's credential.
+ */
+async function openSession(connection: GatewayMcpConnection, transport: McpTransport, signal: AbortSignal): Promise<Session> {
+  const { url } = connection;
   const address = await checkedAddress(url, transport);
   let sessionId: string | undefined;
   let version: string | undefined;
   let nextId = 1;
   const headers = (): Record<string, string> => ({
+    // First, so none of the client's own could be overridden (the factory and the gateway refuse a credential in one anyway).
+    ...mcpCredentialHeaders(connection.credential),
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
     "user-agent": CLIENT_INFO.name,

@@ -242,6 +242,8 @@ export {
   CONNECTION_SECRET_NAMES,
   connectionSecretValueProblem,
   isConnectionSecretName,
+  MCP_CONNECTION_SECRET_KINDS,
+  mcpConnectionSecretName,
 } from "./ports/connection-secrets.ts";
 export {
   assertBrainChange,
@@ -387,6 +389,7 @@ export {
   MCP_LOCAL_MODEL_NOTE,
   MCP_SIGN_IN_LABELS,
   MCP_TOOL_SWITCH_LABELS,
+  mcpTokenHeaderText,
   mcpToolInputs,
   type McpToolInput,
 } from "./mcp-connection-words.ts";

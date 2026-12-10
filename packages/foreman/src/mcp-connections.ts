@@ -11,7 +11,8 @@ import type {
 import type { ForemanEvent, McpConnectionChange } from "./events.ts";
 import type { Surface } from "./orders.ts";
 import type { AssistantMcpConnection, AssistantMcpRefusal, AssistantMcpToolsResult, McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
-import type { AssistantPort, HostResolver } from "./ports/index.ts";
+import { connectionSecretValueProblem, MCP_CONNECTION_SECRET_KINDS, mcpConnectionSecretName } from "./ports/connection-secrets.ts";
+import type { AssistantPort, ConnectionSecrets, HostResolver } from "./ports/index.ts";
 import { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 import { errorText } from "./text.ts";
 
@@ -24,9 +25,14 @@ import { errorText } from "./text.ts";
  * factory never connects to an MCP server: it hands the whole set to the
  * Assistant gateway on every change (`setMcpConnections`) and has the
  * gateway list a connection's tools (`listMcpTools`).
+ *
+ * A connection's secrets (a header token) are kept only in the Keychain,
+ * under the connection's own names (`mcp-<connection>-<kind>`), and in
+ * memory to hand to the gateway with the set: never in the Checkpoint, an
+ * event or a card.
  */
 
-export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none"];
+export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none", "header-token"];
 export const MCP_TOOL_SWITCH_VALUES: readonly McpToolSwitch[] = ["off", "ask", "on"];
 
 /** The longest connection name, so its tools' combined names fit the model. Twin: MCP_CONNECTION_NAME_LIMIT in the assistant package's gateway-protocol.ts. */
@@ -40,6 +46,53 @@ const RESERVED_NAMES: Readonly<Record<string, string>> = {
 export const MODEL_TOOL_NAME_LIMIT = 64;
 /** The in-process MCP server the Assistant's tools are served from: the model sees each as `mcp__assistant__<name>`. */
 const ASSISTANT_TOOL_PREFIX = "mcp__assistant__";
+
+/** The longest header name the owner may give a token. */
+export const MCP_HEADER_NAME_LIMIT = 64;
+/** The longest header token the factory keeps. */
+const MCP_TOKEN_LIMIT = 4096;
+/**
+ * Headers the gateway's MCP client sets itself, or that frame the request:
+ * a token never goes in one. Twin: RESERVED_MCP_HEADERS in the assistant
+ * package's gateway-protocol.ts.
+ */
+const RESERVED_MCP_HEADERS = new Set([
+  "accept",
+  "accept-encoding",
+  "connection",
+  "content-encoding",
+  "content-length",
+  "content-type",
+  "expect",
+  "host",
+  "keep-alive",
+  "last-event-id",
+  "mcp-protocol-version",
+  "mcp-session-id",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "user-agent",
+]);
+
+/** Why `header` can't carry an MCP connection's token, if it can't. Twin: mcpHeaderNameProblem in gateway-protocol.ts. */
+export function mcpHeaderNameProblem(header: string): string | undefined {
+  if (!/^[A-Za-z0-9-]+$/.test(header) || header.length > MCP_HEADER_NAME_LIMIT) {
+    return `A header's name may hold only letters, digits and - (such as X-Api-Key), at most ${MCP_HEADER_NAME_LIMIT} characters.`;
+  }
+  if (RESERVED_MCP_HEADERS.has(header.toLowerCase())) return `${header} is a header the Assistant gateway sets itself; pick the header your MCP server reads its token from.`;
+  return undefined;
+}
+
+/** Why `token` can't be kept as an MCP connection's header token, if it can't. */
+function tokenProblem(token: unknown): string | undefined {
+  if (token === undefined || token === "") return "Paste the token the MCP server gave you.";
+  if (typeof token === "string" && token.length > MCP_TOKEN_LIMIT) return `A token can be at most ${MCP_TOKEN_LIMIT} characters.`;
+  return connectionSecretValueProblem(token);
+}
 
 /** Where an MCP connection stands, as its card says. */
 export type McpConnectionStatus = "connected" | "not-connected" | "needs-attention" | "off";
@@ -58,6 +111,8 @@ export interface McpConnectionView {
   readonly name: string;
   readonly url: string;
   readonly signIn: McpSignIn;
+  /** A header-token connection's header, as the owner named it; none for `Authorization: Bearer …`. Never the token. */
+  readonly header?: string;
   /** The whole-connection switch. */
   readonly enabled: boolean;
   readonly status: McpConnectionStatus;
@@ -83,6 +138,8 @@ interface StoredConnection {
   readonly name: string;
   readonly url: string;
   readonly signIn: McpSignIn;
+  /** A header-token connection's header, if the owner named one. Its token is in the Keychain, never here. */
+  readonly header?: string;
   readonly enabled: boolean;
   /** The owner's switches and pins, by tool. */
   readonly tools: readonly StoredTool[];
@@ -189,6 +246,7 @@ export function isMcpConnectionCommand(command: unknown): command is McpConnecti
 export interface McpConnectionsHost {
   readonly assistant: AssistantPort;
   readonly hostResolver: HostResolver;
+  readonly secrets: ConnectionSecrets;
   now(): string;
   serially<T>(task: () => Promise<T>): Promise<T>;
   emit(event: ForemanEvent): Promise<void>;
@@ -201,21 +259,38 @@ type Result = CommandResult<McpConnectionCommand>;
 export function createMcpConnections(host: McpConnectionsHost) {
   /** In the order they were added. */
   let connections: StoredConnection[] = [];
+  /** Each header-token connection's token, as read from or written to the Keychain: only ever handed to the gateway. */
+  const tokens = new Map<string, string>();
 
   const find = (name: unknown) => connections.find((connection) => connection.name === name);
   const replace = (name: string, next: StoredConnection | undefined) => {
     connections = next === undefined ? connections.filter((connection) => connection.name !== name) : connections.map((connection) => (connection.name === name ? next : connection));
   };
 
+  /** Why the connection can't sign in as it should, before the gateway is even asked: its token isn't in the Keychain. */
+  function missingCredential(connection: StoredConnection): string | undefined {
+    if (connection.signIn !== "header-token" || tokens.has(connection.name)) return undefined;
+    return `The factory has no token for ${connection.name} in the Keychain. Paste it again on its card.`;
+  }
+
   function view(connection: StoredConnection): McpConnectionView {
-    const status: McpConnectionStatus = !connection.enabled ? "off" : connection.problem !== undefined ? "needs-attention" : connection.listed !== undefined ? "connected" : "not-connected";
+    const missing = missingCredential(connection);
+    const status: McpConnectionStatus = !connection.enabled
+      ? "off"
+      : connection.problem !== undefined || missing !== undefined
+        ? "needs-attention"
+        : connection.listed !== undefined
+          ? "connected"
+          : "not-connected";
     return {
       name: connection.name,
       url: connection.url,
       signIn: connection.signIn,
+      ...(connection.header !== undefined && { header: connection.header }),
       enabled: connection.enabled,
       status,
       ...(connection.problem !== undefined && { problem: connection.problem.reason, refusal: connection.problem.refusal }),
+      ...(connection.problem === undefined && missing !== undefined && { problem: missing }),
       ...(connection.listed !== undefined && { checkedAt: connection.listed.at }),
       tools: (connection.listed?.tools ?? []).map((tool) => {
         const setting = connection.tools.find((candidate) => candidate.name === tool.name);
@@ -228,7 +303,17 @@ export function createMcpConnections(host: McpConnectionsHost) {
 
   /** What the Assistant gateway holds: every connection with its switches and pins. */
   function gatewaySet(): AssistantMcpConnection[] {
-    return connections.map(({ name, url, signIn, enabled, tools }) => ({ name, url, signIn, enabled, tools }));
+    return connections.map(({ name, url, signIn, header, enabled, tools }) => {
+      const token = signIn === "header-token" ? tokens.get(name) : undefined;
+      return {
+        name,
+        url,
+        signIn,
+        enabled,
+        tools,
+        ...(token !== undefined && { credential: { kind: "header-token" as const, ...(header !== undefined && { header }), token } }),
+      };
+    });
   }
 
   function sendSet(): void {
@@ -275,16 +360,54 @@ export function createMcpConnections(host: McpConnectionsHost) {
     });
   }
 
+  /**
+   * Why a sign-in can't be taken, if it can't: a header-token connection
+   * needs a token (unless `tokenKept`) and a header it may use; any other
+   * takes neither.
+   */
+  function signInProblem(signIn: McpSignIn, header: string | undefined, token: string | undefined, tokenKept: boolean): string | undefined {
+    if (!MCP_SIGN_IN_METHODS.includes(signIn)) return "An MCP connection signs in with none or a header token for now.";
+    if (signIn !== "header-token") return header !== undefined || token !== undefined ? "Only a header-token connection takes a token and a header." : undefined;
+    if (header !== undefined && header !== "") {
+      const problem = mcpHeaderNameProblem(header);
+      if (problem !== undefined) return problem;
+    }
+    return token === undefined && tokenKept ? undefined : tokenProblem(token);
+  }
+
+  /** Runs a Keychain change, or says why it couldn't be made, never with a secret in the words. */
+  async function inKeychain(what: string, change: () => Promise<void>): Promise<string | undefined> {
+    try {
+      await change();
+      return undefined;
+    } catch (error) {
+      return `The factory couldn't ${what}: ${errorText(error)}`;
+    }
+  }
+
+  /** Deletes every secret a connection may have in the Keychain: its header token, and OAuth's. */
+  async function deleteSecrets(name: string): Promise<void> {
+    for (const kind of MCP_CONNECTION_SECRET_KINDS) await host.secrets.delete(mcpConnectionSecretName(name, kind));
+  }
+
   async function add(command: AddMcpConnection): Promise<Result> {
     const nameProblem = mcpConnectionNameProblem(command.name);
     if (nameProblem !== undefined) return { ok: false, error: nameProblem };
-    if (!MCP_SIGN_IN_METHODS.includes(command.signIn)) return { ok: false, error: "An MCP connection's sign-in method is none for now." };
+    const signInIssue = signInProblem(command.signIn, command.header, command.token, false);
+    if (signInIssue !== undefined) return { ok: false, error: signInIssue };
     if (find(command.name) !== undefined) return { ok: false, error: `There is already an MCP connection named ${command.name}.` };
     const urlProblem = await mcpUrlProblemAfterDns(command.url, host.hostResolver);
     if (urlProblem !== undefined) return { ok: false, error: urlProblem };
     const added = await host.serially(async (): Promise<Result> => {
       if (find(command.name) !== undefined) return { ok: false, error: `There is already an MCP connection named ${command.name}.` };
-      const connection: StoredConnection = { name: command.name, url: command.url, signIn: command.signIn, enabled: true, tools: [] };
+      const header = command.signIn === "header-token" && command.header !== undefined && command.header !== "" ? command.header : undefined;
+      if (command.signIn === "header-token" && command.token !== undefined) {
+        const token = command.token;
+        const failed = await inKeychain("keep the token in the Keychain", () => host.secrets.write(mcpConnectionSecretName(command.name, "header-token"), token));
+        if (failed !== undefined) return { ok: false, error: failed };
+        tokens.set(command.name, token);
+      }
+      const connection: StoredConnection = { name: command.name, url: command.url, signIn: command.signIn, ...(header !== undefined && { header }), enabled: true, tools: [] };
       connections = [...connections, connection];
       sendSet();
       await changed(connection, "added", command.from);
@@ -307,30 +430,63 @@ export function createMcpConnections(host: McpConnectionsHost) {
       if (problem !== undefined) return { ok: false, error: problem };
     }
     let newServer = false;
+    let newCredential = false;
     const edited = await host.serially(async (): Promise<Result> => {
       const current = find(command.name);
       if (current === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
       if (newName !== command.name && find(newName) !== undefined) return { ok: false, error: `There is already an MCP connection named ${newName}.` };
       const url = command.url ?? current.url;
       newServer = url !== current.url;
+      const signIn = command.signIn ?? current.signIn;
+      const kept = signIn === "header-token" && current.signIn === "header-token" ? tokens.get(current.name) : undefined;
+      if (signIn === "header-token" && kept !== undefined && newServer && command.token === undefined) {
+        return { ok: false, error: "Paste the token for the new URL: a token goes only to the server it was given for." };
+      }
+      const signInIssue = signInProblem(signIn, command.header, command.token, kept !== undefined);
+      if (signInIssue !== undefined) return { ok: false, error: signInIssue };
+      const token = signIn === "header-token" ? (command.token ?? kept) : undefined;
+      const header = signIn !== "header-token" ? undefined : command.header === undefined ? current.header : command.header === "" ? undefined : command.header;
+      newCredential = signIn !== current.signIn || header !== current.header || token !== kept;
+      // The Keychain first: if it won't change, nothing else does.
+      const failed = await inKeychain("change the connection's secrets in the Keychain", async () => {
+        if (token !== undefined && (token !== kept || newName !== current.name)) await host.secrets.write(mcpConnectionSecretName(newName, "header-token"), token);
+        if (newName !== current.name) await deleteSecrets(current.name);
+        else if (token === undefined && current.signIn === "header-token") await host.secrets.delete(mcpConnectionSecretName(current.name, "header-token"));
+      });
+      if (failed !== undefined) return { ok: false, error: failed };
+      tokens.delete(current.name);
+      if (token !== undefined) tokens.set(newName, token);
       // A new URL is a new server: what was listed and pinned was another's. A new name may leave a tool's combined name too long: it goes Off.
       const tools = newServer
         ? []
         : current.tools.map((tool) => (mcpToolNameProblem(newName, tool.name) === undefined ? tool : { name: tool.name, switch: "off" as const }));
-      const { listed, problem, ...rest } = current;
-      const next: StoredConnection = { ...rest, name: newName, url, tools, ...(!newServer && listed !== undefined && { listed }), ...(!newServer && problem !== undefined && { problem }) };
+      const { listed, problem, header: _header, ...rest } = current;
+      const next: StoredConnection = {
+        ...rest,
+        name: newName,
+        url,
+        signIn,
+        ...(header !== undefined && { header }),
+        tools,
+        ...(!newServer && listed !== undefined && { listed }),
+        ...(!newServer && problem !== undefined && { problem }),
+      };
       replace(command.name, next);
       sendSet();
       await changed(next, "edited", command.from, newName !== command.name ? { previousName: command.name } : {});
       return { ok: true, name: newName };
     });
-    if (edited.ok && newServer) await list(newName, command.from);
+    // A new server, or a new way in: the tools are listed again, so the card says whether the credential works.
+    if (edited.ok && (newServer || (newCredential && find(newName)?.enabled === true))) await list(newName, command.from);
     return edited;
   }
 
   function remove(command: RemoveMcpConnection): Promise<Result> {
     return host.serially(async () => {
       if (find(command.name) === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
+      const failed = await inKeychain("delete the connection's secrets from the Keychain", () => deleteSecrets(command.name));
+      if (failed !== undefined) return { ok: false, error: failed };
+      tokens.delete(command.name);
       replace(command.name, undefined);
       sendSet();
       await host.emit({ type: "McpConnectionRemoved", at: host.now(), name: command.name, from: command.from });
@@ -412,9 +568,19 @@ export function createMcpConnections(host: McpConnectionsHost) {
     snapshot(): McpConnectionsState {
       return { connections };
     },
-    /** Takes the Checkpoint's connections back, and hands them to the gateway. */
-    restore(saved: McpConnectionsState | undefined): void {
+    /** Takes the Checkpoint's connections back, reads their tokens from the Keychain, and hands them to the gateway. */
+    async restore(saved: McpConnectionsState | undefined): Promise<void> {
       connections = Array.isArray(saved?.connections) ? [...saved.connections] : [];
+      tokens.clear();
+      for (const connection of connections) {
+        if (connection.signIn !== "header-token") continue;
+        try {
+          const token = await host.secrets.read(mcpConnectionSecretName(connection.name, "header-token"));
+          if (token !== undefined) tokens.set(connection.name, token);
+        } catch {
+          // Unreadable is as good as missing: the card asks for the token again.
+        }
+      }
       if (connections.length > 0) sendSet();
     },
   };
