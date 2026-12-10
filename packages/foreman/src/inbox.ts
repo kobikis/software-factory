@@ -5,6 +5,7 @@ import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts"
 import type {
   AgentQuestion,
   AssistantGitHubWrite,
+  AssistantMcpCall,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   BrainProposal,
@@ -608,6 +609,22 @@ export function githubActionText(write: AssistantGitHubWrite): GitHubActionText 
     lead: write.op === "comment" ? `The Assistant would comment on a GitHub issue or pull request. ${promise}` : `The Assistant would open a GitHub issue. ${promise}`,
     fields,
     ...(write.body !== "" && { text: write.body }),
+  };
+}
+
+/**
+ * A proposed call to an MCP connection's Ask tool (ADR-0017), as every Surface
+ * shows it above its buttons: the lead, the connection and the tool, and the
+ * arguments as pretty-printed JSON, whole (a Surface shows them unformatted).
+ */
+export function mcpActionText(call: AssistantMcpCall): GitHubActionText {
+  return {
+    lead: `The Assistant would call a tool on your MCP connection ${call.connection}. Nothing is sent unless you approve; then the factory has the Assistant gateway make exactly this call, once, and shows the answer on the Task.`,
+    fields: [
+      { label: "Connection", value: call.connection },
+      { label: "Tool", value: call.tool },
+    ],
+    text: JSON.stringify(call.arguments, null, 2),
   };
 }
 

@@ -253,6 +253,91 @@ export type McpCallResult =
   | ({ readonly ok: true } & McpCallAnswer)
   | { readonly ok: false; readonly refusal: McpCallRefusal; readonly reason: string };
 
+/** The most of a tool's answer the Assistant reads, or the owner sees on a Task, in characters: the rest is cut, with a note. */
+export const MCP_RESULT_LIMIT = 20_000;
+
+/**
+ * An MCP tool's answer as the model reads it, and as the owner sees an
+ * approved call's on its Task: its text, each other piece named by its type
+ * alone, cut at MCP_RESULT_LIMIT characters with a note.
+ */
+export function mcpResultText(answer: McpCallAnswer): string {
+  const text = answer.content
+    .map((part) => (part.type === "text" && part.text !== undefined ? part.text : `[The tool also sent ${part.type} content, which the Assistant doesn't read.]`))
+    .join("\n");
+  if (text.length <= MCP_RESULT_LIMIT) return text;
+  return `${text.slice(0, MCP_RESULT_LIMIT)}\n[Cut: the tool's answer ran over ${MCP_RESULT_LIMIT.toLocaleString("en-US")} characters, so the rest was left out.]`;
+}
+
+/**
+ * The longest an Ask tool's call may be, as its arguments' JSON: a longer
+ * one is refused when proposed, never cut, so the owner always sees and
+ * approves the whole of it in one message. Twin: MCP_ARGUMENTS_LIMIT in the
+ * foreman package's mcp-actions.ts.
+ */
+export const MCP_ARGUMENTS_LIMIT = 3000;
+
+/**
+ * A call to an Ask tool the Assistant proposed (ADR-0017): the connection,
+ * the tool and the exact arguments. The Assistant never makes it: on the
+ * owner's approval the factory hands exactly this to the gateway over IPC,
+ * which makes it once.
+ */
+export interface McpProposedCall {
+  readonly connection: string;
+  readonly tool: string;
+  readonly arguments: { readonly [key: string]: unknown };
+}
+
+/** Why a proposed call's arguments can't go to the owner, if they can't: they aren't a JSON object, or run over MCP_ARGUMENTS_LIMIT as JSON. */
+export function mcpArgumentsProblem(args: unknown): string | undefined {
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return "A tool's arguments are a JSON object.";
+  let json: string;
+  try {
+    json = JSON.stringify(args);
+  } catch {
+    return "A tool's arguments are a JSON object.";
+  }
+  if (json.length > MCP_ARGUMENTS_LIMIT) {
+    return `The arguments run to ${json.length.toLocaleString("en-US")} characters as JSON, over the ${MCP_ARGUMENTS_LIMIT.toLocaleString("en-US")} the owner is shown in one proposal, so the call wasn't proposed. Nothing is ever cut: propose a shorter call, or say in your answer what you would have sent.`;
+  }
+  return undefined;
+}
+
+/**
+ * A proposed call, field by field, or nothing: a connection's name as the
+ * factory makes it, a tool's name as MCP allows it, and arguments that are a
+ * JSON object no longer than MCP_ARGUMENTS_LIMIT. Twin: checkMcpCall in the
+ * foreman package's mcp-actions.ts.
+ */
+export function checkMcpProposedCall(value: unknown): McpProposedCall | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { connection, tool, arguments: args } = value as Record<string, unknown>;
+  if (typeof connection !== "string" || connection.length > MCP_CONNECTION_NAME_LIMIT || !MCP_CONNECTION_NAME.test(connection)) return undefined;
+  if (typeof tool !== "string" || tool === "" || tool.length > MCP_TOOL_NAME_LIMIT || !/^[\x21-\x7e]+$/.test(tool)) return undefined;
+  if (mcpArgumentsProblem(args) !== undefined) return undefined;
+  return { connection, tool, arguments: JSON.parse(JSON.stringify(args)) as McpProposedCall["arguments"] };
+}
+
+/** A proposed call's arguments as the owner reads them: JSON, pretty-printed, whole. Twin: mcpArgumentsText in the foreman package's mcp-actions.ts. */
+export function mcpArgumentsText(args: McpProposedCall["arguments"]): string {
+  return JSON.stringify(args, null, 2);
+}
+
+/**
+ * Why the gateway didn't make a call the owner approved: any reason it
+ * refuses a call (`McpCallRefusal`), or
+ * - `invalid`: it isn't a call the gateway makes (see `checkMcpProposedCall`);
+ * - `repeat`: a call under that id was already made (or tried) once;
+ * - `altered`: a call under that id, but with different content, was already made (or tried).
+ */
+export type McpApprovedCallRefusal = McpCallRefusal | "invalid" | "repeat" | "altered";
+
+/** What came of an approved call: the answer, or why the gateway didn't make it, in words for the owner. */
+export type McpApprovedCallResult =
+  | ({ readonly ok: true } & McpCallAnswer)
+  | { readonly ok: false; readonly refusal: McpApprovedCallRefusal; readonly reason: string };
+
 /** What came of listing a connection's tools: their definitions, or why not in words for the owner. */
 export type McpToolsResult =
   | { readonly ok: true; readonly tools: readonly McpToolDefinition[] }
@@ -621,7 +706,9 @@ export type ToGateway =
   /** The owner changed their MCP connections: the whole set, replacing what the gateway held. */
   | { readonly type: "McpSetConnections"; readonly requestId: string; readonly connections: readonly GatewayMcpConnection[] }
   /** List one MCP connection's tools again, with the gateway's own credential for it (the card's Check, and every heartbeat). */
-  | { readonly type: "McpListTools"; readonly requestId: string; readonly name: string };
+  | { readonly type: "McpListTools"; readonly requestId: string; readonly name: string }
+  /** Make one call to an Ask tool the owner approved (ADR-0017), once per `callId` (the Inbox item's), after listing the tools again. */
+  | { readonly type: "McpApprovedCall"; readonly requestId: string; readonly callId: string; readonly call: McpProposedCall };
 
 /** From the gateway to the factory, over IPC. Never a credential, but for a rotated OAuth refresh token handed back to be kept. */
 export type FromGateway =
@@ -631,6 +718,7 @@ export type FromGateway =
   | { readonly type: "McpConnectionsSet"; readonly requestId: string }
   /** The listing, with the tools changed, new and gone since the pins (ADR-0017). */
   | { readonly type: "McpToolsListed"; readonly requestId: string; readonly result: McpToolsReport }
+  | { readonly type: "McpApprovedCallDone"; readonly requestId: string; readonly result: McpApprovedCallResult }
   /**
    * The one secret that crosses back: an OAuth connection's authorization
    * server handed the gateway a new refresh token in place of `replaces` (it

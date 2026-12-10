@@ -205,7 +205,8 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
 
     const { decisions } = await task([["mcp__assistant__gmail_search", { query: "plans" }], askCall, NOTES_CALL], [{ name: "notes", tools: [SEARCH, ask] }]);
 
-    // Whatever an Ask tool's call does (#152 proposes it), it isn't the closing.
+    // An Ask tool's call is proposed to the owner (#152), even after a private read: never the closing.
+    expect(decisions[1]).toEqual({ behavior: "deny", message: expect.stringContaining("The call to draft_note on notes was proposed to the owner for approval") });
     expect(decisions[1]).not.toEqual({ behavior: "deny", message: expect.stringContaining("is closed for the rest of this Task") });
     expect(decisions[2]).toEqual({ behavior: "deny", message: CLOSED });
   });

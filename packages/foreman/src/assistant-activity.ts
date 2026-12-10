@@ -89,7 +89,9 @@ export function assistantActivityLine(entry: AssistantAccessEntry): string {
   const query = entry.query.trim() === "" ? "(everything)" : `“${entry.query}”`;
   if (entry.tool === "mcp_call") {
     const outcome = entry.outcome === "not-connected" ? "not reachable" : entry.outcome === "failed" ? "failed" : "succeeded";
-    return `MCP ${entry.mcp?.connection ?? "(unknown)"} · ${entry.mcp?.tool ?? "(unknown)"} ${query}: ${outcome}`;
+    // An approved call to an Ask tool, which the gateway made on the owner's word (ADR-0017).
+    const approved = entry.mcp?.approved === true ? " (approved by you)" : "";
+    return `MCP ${entry.mcp?.connection ?? "(unknown)"} · ${entry.mcp?.tool ?? "(unknown)"}${approved} ${query}: ${outcome}`;
   }
   const found =
     entry.outcome === "not-connected"

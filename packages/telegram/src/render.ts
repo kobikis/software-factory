@@ -1,6 +1,7 @@
 import {
   decisionLabels,
   githubActionText,
+  mcpActionText,
   isGitHubLink,
   isTelegramUsername,
   resolutionSummary,
@@ -28,7 +29,7 @@ import {
   scheduleNextRun,
   scheduleWhen,
 } from "@software-factory/foreman";
-import type { TelegramKeyboard, TelegramUser } from "./bot-api.ts";
+import { MAX_MESSAGE_LENGTH, type TelegramKeyboard, type TelegramUser } from "./bot-api.ts";
 
 // What the factory's Telegram bot says. Plain text: the bot sends no parse
 // mode, so nothing anyone wrote (the Assistant, a mail's subject) is read as
@@ -132,6 +133,14 @@ export function renderProposal(item: ProposalItem): string {
     // Field by field, the text whole and as it would be posted: plain text, so none of it is read as formatting (ADR-0015).
     const { lead, fields, text } = githubActionText(item.action.github);
     return [item.title, lead, ...fields.map(({ label, value }) => `${label}: ${value}`), ...(text === undefined ? [] : ["Text:", text])].join("\n");
+  }
+  if (item.kind === "AssistantAction" && item.action.mcp !== undefined) {
+    // The connection, the tool and the arguments whole, as plain text (ADR-0017). Pretty-printed when that fits one
+    // message; otherwise as compact JSON, which always does (at most 3,000 characters): never cut.
+    const { lead, fields, text } = mcpActionText(item.action.mcp);
+    const message = (args: string) => [item.title, lead, ...fields.map(({ label, value }) => `${label}: ${value}`), "Arguments:", args].join("\n");
+    const pretty = message(text ?? "{}");
+    return [...pretty].length <= MAX_MESSAGE_LENGTH ? pretty : message(JSON.stringify(item.action.mcp.arguments));
   }
   if (item.kind === "AssistantAction") {
     const { kind, target, body } = item.action;

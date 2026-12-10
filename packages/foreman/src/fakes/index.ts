@@ -9,6 +9,7 @@ import type {
   AssistantActionDecision,
   AssistantActionOutcome,
   AssistantGitHubWriteRequest,
+  AssistantMcpCallRequest,
   AssistantAccessEntry,
   AssistantConnectorState,
   AssistantGitHubState,
@@ -1995,6 +1996,21 @@ export class ScriptedAssistant implements AssistantPort {
   async writeGitHub(request: AssistantGitHubWriteRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
     this.githubWrites.push(request);
     return new Promise((resolve) => this.#githubSettlers.set(request.writeId, resolve));
+  }
+  /** The approved MCP calls handed to the gateway, in order. */
+  readonly mcpCalls: AssistantMcpCallRequest[] = [];
+  readonly #mcpCallSettlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
+  /** An approved MCP call waits until the test says what the gateway made of it. */
+  async callMcpTool(request: AssistantMcpCallRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
+    this.mcpCalls.push(request);
+    return new Promise((resolve) => this.#mcpCallSettlers.set(request.callId, resolve));
+  }
+  /** Says what the gateway made of an approved MCP call. */
+  async settleMcpCall(callId: string, outcome: AssistantActionOutcome): Promise<void> {
+    const settle = this.#mcpCallSettlers.get(callId);
+    if (!settle) throw new Error(`No approved MCP call ${callId}`);
+    this.#mcpCallSettlers.delete(callId);
+    settle(outcome);
   }
   /** Says what the gateway made of an approved GitHub write. */
   async settleGitHubWrite(writeId: string, outcome: AssistantActionOutcome): Promise<void> {

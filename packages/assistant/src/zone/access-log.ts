@@ -1,3 +1,4 @@
+import type { McpProposedCall } from "../gateway-protocol.ts";
 import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessMcpCall, type AccessSource, type AccessTool } from "../protocol.ts";
 import { NotConnectedError, type Connectors } from "./connectors.ts";
 import { jsonlStore } from "./jsonl-store.ts";
@@ -158,6 +159,23 @@ function recordLookup(
   return log
     .record({ at: now().toISOString(), ...context, tool, query: query.slice(0, ACCESS_QUERY_MAX), ...fields })
     .catch((error: unknown) => console.error(`The Assistant could not write its access log: ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/**
+ * A call to an Ask tool the owner approved for a Task, made by the Assistant
+ * gateway on the factory's word (ADR-0017), recorded like the Assistant's own
+ * calls: one `mcp_call` entry marked approved, with the arguments as the
+ * query and whether it worked. Never its result.
+ */
+export function recordApprovedMcpCall(log: AccessLog, taskId: string, call: McpProposedCall, outcome: "succeeded" | "failed", now: () => Date): Promise<void> {
+  return recordLookup(
+    log,
+    { source: "task", sourceId: taskId },
+    "mcp_call",
+    JSON.stringify(call.arguments),
+    { ...(outcome === "succeeded" ? { results: 1 } : { results: 0, outcome: "failed" as const }), mcp: { connection: call.connection, tool: call.tool, approved: true } },
+    now,
+  );
 }
 
 /**

@@ -1,6 +1,6 @@
 import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
-import type { McpCallAnswer } from "../gateway-protocol.ts";
+import { mcpResultText } from "../gateway-protocol.ts";
 import { lookupsWhere, mcpServerToolName } from "../protocol.ts";
 import { NotConnectedError } from "./connectors.ts";
 import type { Lookups } from "./runtime.ts";
@@ -191,20 +191,7 @@ export function assistantTools({ connectors, github, githubNotifications, recall
   ];
 }
 
-/** The most of one MCP tool's answer the model gets (ADR-0017). */
-export const MCP_RESULT_LIMIT = 20_000;
-
-/**
- * An MCP tool's answer as the model reads it: its text, each other piece
- * named by its type alone, cut at MCP_RESULT_LIMIT characters with a note.
- */
-export function mcpResultText(answer: McpCallAnswer): string {
-  const text = answer.content
-    .map((part) => (part.type === "text" && part.text !== undefined ? part.text : `[The tool also sent ${part.type} content, which the Assistant doesn't read.]`))
-    .join("\n");
-  if (text.length <= MCP_RESULT_LIMIT) return text;
-  return `${text.slice(0, MCP_RESULT_LIMIT)}\n[Cut: the tool's answer ran over ${MCP_RESULT_LIMIT.toLocaleString("en-US")} characters, so the rest was left out.]`;
-}
+export { MCP_RESULT_LIMIT, mcpResultText } from "../gateway-protocol.ts";
 
 /**
  * A pinned input schema as the Agent SDK serves it: a Zod object that takes
@@ -218,12 +205,14 @@ function pinnedSchema(inputSchema: { readonly [key: string]: unknown }) {
 }
 
 /**
- * The Task's MCP tools (ADR-0017): each pinned On tool of each connection
+ * The Task's MCP tools (ADR-0017): each pinned On and Ask tool of each connection
  * the factory sent with the Task, as `<connection>__<tool>` on the
  * Assistant's own server (the model sees `mcp__assistant__<connection>__<tool>`),
  * with the pinned description and input schema. A call goes to the
  * Assistant gateway's `/mcp/<name>` route through `callMcp`; its answer is
- * text only and capped (`mcpResultText`). Only the Claude runtime offers
+ * text only and capped (`mcpResultText`). An Ask tool's call never gets
+ * here: canUseTool turns it into a proposal (agent-sdk-runtime.ts), and its
+ * handler refuses rather than call anything. Only the Claude runtime offers
  * them: never the local model, never a heartbeat.
  */
 export function mcpTools({ mcpTools: connections, callMcp }: AssistantToolbox): readonly AssistantTool[] {
@@ -235,6 +224,9 @@ export function mcpTools({ mcpTools: connections, callMcp }: AssistantToolbox): 
       inputSchema: pinnedSchema(pinned.inputSchema) as never,
       annotations: { openWorldHint: true },
       handler: async (args: Record<string, unknown>) => {
+        if (pinned.switch === "ask") {
+          return { isError: true, content: [{ type: "text" as const, text: `${pinned.name} on ${connection.name} runs only once the owner approves a call to it, and never from here.` }] };
+        }
         try {
           const answer = await callMcp(connection.name, pinned.name, args ?? {});
           return { ...(answer.isError && { isError: true }), content: [{ type: "text" as const, text: mcpResultText(answer) }] };

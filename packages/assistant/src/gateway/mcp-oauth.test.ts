@@ -247,6 +247,20 @@ describe("the gateway calls an On tool of an OAuth MCP connection (ADR-0017)", (
     expect(oauth.tokenRequests).toHaveLength(1);
   });
 
+  it("makes an approved call to an Ask tool, and its fresh listing, with access tokens it refreshed itself", async () => {
+    const create = FAKE_MCP_TOOLS[1]!;
+    const { fake, oauth, base } = await server();
+    const running = await gateway([connection(signIn(oauth), { tools: [{ name: create.name, switch: "ask", pinned: create }] })], base);
+
+    const result = await running.callApprovedMcpTool("item-1", { connection: "notes", tool: create.name, arguments: { title: "Plan" } });
+
+    expect(result).toMatchObject({ ok: true, isError: false });
+    expect(fake.calls).toEqual([{ name: create.name, arguments: { title: "Plan" } }]);
+    const mcpRequests = fake.seen.filter((request) => request.rpc !== undefined);
+    expect(mcpRequests.map((request) => request.rpc)).toEqual(expect.arrayContaining(["tools/list", "tools/call"]));
+    expect(mcpRequests.every((request) => oauth.accepts(request.authorization))).toBe(true);
+  });
+
   it("refuses the call as sign-in-expired once the authorization server no longer takes the refresh token", async () => {
     const { fake, oauth, base } = await server();
     const running = await gateway([connection(signIn(oauth), { tools: [{ name: SEARCH.name, switch: "on", pinned: SEARCH }] })], base);

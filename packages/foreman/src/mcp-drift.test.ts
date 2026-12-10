@@ -48,7 +48,7 @@ async function factory(options: ForemanOptions = {}, setUp: (ports: FakePorts) =
   foreman.subscribe((event) => events.push(event));
   const card = (name = "notes") => foreman.mcpConnections().find((connection) => connection.name === name)!;
   const tool = (name: string) => card().tools.find((candidate) => candidate.name === name);
-  /** The tools a Task starting now gets from notes. */
+  /** The tools a Task starting now gets from notes: On and Ask ones (#152), only while their pins hold. */
   const taskTools = async () => {
     await foreman.execute({ type: "StartAssistantTask", text: "What did I note?", from: "ui" });
     return (ports.assistant.tasks.at(-1)?.mcp ?? []).flatMap((connection) => connection.tools.map((given) => given.name));
@@ -94,7 +94,7 @@ describe("the gateway lists the tools again with each heartbeat and on Check (AD
 describe("a tool the server changed (ADR-0017)", () => {
   it("needs attention: the card shows the definition pinned and the one listed now, and Tasks stop getting it", async () => {
     const { ports, foreman, card, tool, taskTools } = await factory();
-    expect(await taskTools()).toEqual(["search_notes"]);
+    expect(await taskTools()).toEqual(["search_notes", "create_note"]);
 
     ports.assistant.mcpTools.notes = { ok: true, tools: [SEARCH_TURNED, CREATE] };
     await foreman.execute(CHECK);
@@ -107,7 +107,7 @@ describe("a tool the server changed (ADR-0017)", () => {
     expect(tool("create_note")).toEqual({ ...CREATE, switch: "ask", pinned: true });
     // The gateway keeps the old pin, so it refuses the tool as changed.
     expect(ports.assistant.mcpConnections[0]!.tools.find((setting) => setting.name === "search_notes")).toEqual({ name: "search_notes", switch: "on", pinned: SEARCH });
-    expect(await taskTools()).toEqual([]);
+    expect(await taskTools()).toEqual(["create_note"]);
   });
 
   it("is reviewed by keeping its switch, which pins the new definition and clears the flag, with an event", async () => {
@@ -125,7 +125,7 @@ describe("a tool the server changed (ADR-0017)", () => {
     expect(tool("search_notes")).toEqual({ ...SEARCH_TURNED, switch: "on", pinned: true });
     expect(ports.assistant.mcpConnections[0]!.tools.find((setting) => setting.name === "search_notes")).toEqual({ name: "search_notes", switch: "on", pinned: SEARCH_TURNED });
     expect(events.at(-1)).toMatchObject({ type: "McpConnectionChanged", change: "tool-reviewed", tool: "search_notes", switch: "on", from: "ui" });
-    expect(await taskTools()).toEqual(["search_notes"]);
+    expect(await taskTools()).toEqual(["search_notes", "create_note"]);
   });
 
   it("is reviewed by setting it Off, which drops the pin and clears the flag", async () => {
@@ -139,7 +139,7 @@ describe("a tool the server changed (ADR-0017)", () => {
     expect(tool("search_notes")).toEqual({ ...SEARCH_TURNED, switch: "off", pinned: false });
     expect(ports.assistant.mcpConnections[0]!.tools.find((setting) => setting.name === "search_notes")).toEqual({ name: "search_notes", switch: "off" });
     expect(events.at(-1)).toMatchObject({ change: "tool-reviewed", tool: "search_notes", switch: "off" });
-    expect(await taskTools()).toEqual([]);
+    expect(await taskTools()).toEqual(["create_note"]);
   });
 
   it("keeps an Ask tool at Ask when reviewed, pinning the new definition", async () => {
@@ -195,7 +195,7 @@ describe("tools the server adds or removes (ADR-0017)", () => {
 
     expect(card().status).toBe("connected");
     expect(tool("archive_note")).toEqual({ ...ARCHIVE, switch: "off", pinned: false, drift: "new" });
-    expect(await taskTools()).toEqual(["search_notes"]);
+    expect(await taskTools()).toEqual(["search_notes", "create_note"]);
 
     await foreman.execute({ type: "SetMcpToolSwitch", name: "notes", tool: "archive_note", switch: "off", definition: ARCHIVE, from: "ui" });
     expect(tool("archive_note")).toEqual({ ...ARCHIVE, switch: "off", pinned: false });
@@ -210,7 +210,7 @@ describe("tools the server adds or removes (ADR-0017)", () => {
     expect(card().status).toBe("connected");
     expect(card().tools.map((shown) => shown.name)).toEqual(["create_note", "search_notes"]);
     expect(tool("search_notes")).toEqual({ ...SEARCH, switch: "on", pinned: true, drift: "gone" });
-    expect(await taskTools()).toEqual([]);
+    expect(await taskTools()).toEqual(["create_note"]);
 
     expect(await foreman.execute({ type: "ReviewMcpTool", name: "notes", tool: "search_notes", decision: "keep", definition: SEARCH, from: "ui" })).toEqual({
       ok: false,

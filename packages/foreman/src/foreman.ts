@@ -467,6 +467,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     emit: (event) => emit(event),
     localModel: () => assistantRunsOnLocalModel(connections.all()),
     oauthHttp: ports.oauthHttp,
+    // Called inside the Foreman's queue, as the owner turns a connection off, removes it or sets a tool Off.
+    withdrawProposals: (connection, tool, reason) => assistantTasks.withdrawMcp(connection, tool, reason),
   });
   /** Someone other than the owner tried a chat Surface: at most one Inbox item per sender per day. */
   const unknownSenders = createUnknownSenders({
@@ -756,6 +758,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     onCost: (task, before) => budget.onAssistantCost(task, before),
     openInboxItem: openInboxItemReturning,
     closeInboxItem,
+    inbox: () => [...inbox.values()],
     // Called inside the Foreman's queue, while it resolves the owner's decision.
     startOrder: (command) => startOrder(command, "assistant"),
   });

@@ -32,6 +32,15 @@ export interface Lookups {
    * and marking the Task as having read external content.
    */
   readonly callMcp?: McpCaller | undefined;
+  /**
+   * Proposes a call to one of the Task's Ask tools to the owner (ADR-0017):
+   * the connection, the tool and the exact arguments, carried by the Task's
+   * report as an outbound action. Nothing is called. Returns what the model
+   * is told: that it went to the owner and won't run now, or why it wasn't
+   * proposed (arguments over 3,000 characters as JSON, or not an Ask tool of
+   * the Task's).
+   */
+  readonly proposeMcp?: ((connection: string, tool: string, args: { readonly [key: string]: unknown }) => string) | undefined;
   /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */
   readonly web?: ((url: string) => Promise<WebPage>) | undefined;
   /**

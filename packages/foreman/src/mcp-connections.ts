@@ -439,6 +439,11 @@ export interface McpConnectionsHost {
   localModel(): boolean;
   /** HTTPS for OAuth sign-ins: metadata, client registration and the code exchange. */
   readonly oauthHttp: OAuthHttp;
+  /**
+   * Closes as Withdrawn the open proposals of calls to the connection's tools
+   * (only `tool`'s, when given), which can no longer be made: `reason` says why.
+   */
+  withdrawProposals(connection: string, tool: string | undefined, reason: string): Promise<void>;
 }
 
 type Result = CommandResult<McpConnectionCommand>;
@@ -632,6 +637,13 @@ export function createMcpConnections(host: McpConnectionsHost) {
         : { ...now, problem: { at: host.now(), refusal: result.refusal, reason: result.reason } };
       replace(name, next);
       if (canonicalJson(next.tools) !== canonicalJson(now.tools)) sendSet();
+      // A proposed call to a tool the server changed or no longer lists can't be made as the owner would approve it (ADR-0017).
+      if (result.ok) {
+        for (const tool of next.tools) {
+          if (tool.switch === "off" || tool.pinned === undefined || pinHolds(next, tool)) continue;
+          await host.withdrawProposals(name, tool.name, `The MCP server changed ${tool.name} on ${name} since you pinned it, or no longer lists it.`);
+        }
+      }
       if (from === undefined && sameCard(view(now), view(next))) return;
       await changed(next, "checked", from, result.ok ? { drift: result.drift } : {});
     });
@@ -827,6 +839,8 @@ export function createMcpConnections(host: McpConnectionsHost) {
       };
       replace(command.name, next);
       sendSet();
+      // Proposals name the connection by its old name, which no longer reaches anything.
+      if (newName !== command.name) await host.withdrawProposals(command.name, undefined, `The owner renamed the MCP connection ${command.name} to ${newName}.`);
       await changed(next, "edited", command.from, newName !== command.name ? { previousName: command.name } : {});
       return { ok: true, name: newName };
     });
@@ -848,6 +862,7 @@ export function createMcpConnections(host: McpConnectionsHost) {
       for (const [id, attempt] of attempts) if (attempt.name === command.name) attempts.delete(id);
       replace(command.name, undefined);
       sendSet();
+      await host.withdrawProposals(command.name, undefined, `The owner removed the MCP connection ${command.name}.`);
       await host.emit({ type: "McpConnectionRemoved", at: host.now(), name: command.name, from: command.from });
       return { ok: true, name: command.name };
     });
@@ -1011,6 +1026,7 @@ export function createMcpConnections(host: McpConnectionsHost) {
       const next = { ...current, enabled: command.enabled };
       replace(command.name, next);
       sendSet();
+      if (!command.enabled) await host.withdrawProposals(command.name, undefined, `The owner turned the MCP connection ${command.name} off.`);
       await changed(next, command.enabled ? "turned-on" : "turned-off", command.from);
       return { ok: true, name: command.name };
     });
@@ -1060,6 +1076,7 @@ export function createMcpConnections(host: McpConnectionsHost) {
       };
       replace(current.name, next);
       sendSet();
+      if (command.switch === "off") await host.withdrawProposals(current.name, listed.name, `The owner set ${listed.name} on ${current.name} Off.`);
       await changed(next, "tool-switched", command.from, { tool: listed.name, switch: command.switch });
       return { ok: true, name: current.name };
     });
@@ -1135,16 +1152,17 @@ export function createMcpConnections(host: McpConnectionsHost) {
     },
     /**
      * What a Task starting now gets: each connection that is on, with its
-     * tools set On whose names fit the model, as pinned, and as the server
-     * last listed them (a changed or gone tool waits for the owner's review).
-     * The gateway checks each call again against the server's listing.
+     * tools set On or Ask whose names fit the model, as pinned, and as the
+     * server last listed them (a changed or gone tool waits for the owner's
+     * review). The gateway checks each call again against the server's
+     * listing, and makes an Ask tool's call only on the owner's approval.
      */
     taskTools(): AssistantTaskMcpConnection[] {
       return connections.flatMap((connection) => {
         if (!connection.enabled) return [];
         const tools = connection.tools.flatMap((tool) =>
-          tool.switch === "on" && tool.pinned !== undefined && pinHolds(connection, tool) && mcpToolNameProblem(connection.name, tool.name) === undefined
-            ? [{ ...definitionOf(tool.pinned), switch: "on" as const }]
+          tool.switch !== "off" && tool.pinned !== undefined && pinHolds(connection, tool) && mcpToolNameProblem(connection.name, tool.name) === undefined
+            ? [{ ...definitionOf(tool.pinned), switch: tool.switch }]
             : [],
         );
         return tools.length === 0 ? [] : [{ name: connection.name, ...(connection.mayReceiveReads === true && { mayReceiveReads: true as const }), tools }];
