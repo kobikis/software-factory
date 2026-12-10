@@ -74,7 +74,7 @@ test("a Task's call to an Ask tool waits in the Inbox with its exact arguments; 
   // The approved call is in the Assistant's activity, marked approved, without its answer.
   await page.goto(`${factory.url}/assistant?tab=activity`);
   const activity = page.getByRole("region", { name: "What the Assistant read" });
-  await activity.getByLabel("Tool").selectOption({ label: "MCP: notes" });
+  await activity.getByLabel("Tool or connection").selectOption({ label: "MCP: notes" });
   await expect(activity.getByRole("region", { name: `Task: ${text}`, exact: true }).getByRole("listitem")).toHaveText([
     /MCP notes · create_note \(approved by you\) “\{"title":"Weekly plan","tags":\["work"\]\}”: succeeded$/,
   ]);

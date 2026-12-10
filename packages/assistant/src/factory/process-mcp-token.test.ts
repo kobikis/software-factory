@@ -1,4 +1,4 @@
-import type { AssistantMcpConnection, AssistantMcpRefreshTokenRenewal } from "@software-factory/foreman";
+import type { AssistantMcpConnection, AssistantMcpRefreshTokenRenewal, AssistantMcpSignInRefused } from "@software-factory/foreman";
 import type { FakeOAuthServer } from "@software-factory/foreman/fake-oauth";
 import type { ChildProcess, ForkOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -126,6 +126,23 @@ describe.each(MODES)("a header token reaches only the Assistant gateway, with th
       for (const text of filesUnder(dataDir)) expect(text).not.toContain(token);
     }
     expect(gatewayLaunch()).toHaveLength(1);
+  }, 30_000);
+
+  it("a call the server refuses the token for is told to the factory at once, by connection and reason, never with the token", async () => {
+    const token = planted();
+    const { fake, instance } = await setUp(mode, token);
+    const refused: AssistantMcpSignInRefused[] = [];
+    instance.onMcpSignInRefused((refusal) => refused.push(refusal));
+    const create = FAKE_MCP_TOOLS[1]!;
+    instance.setMcpConnections([{ ...notes(token), tools: [{ name: create.name, switch: "ask", pinned: create }] }]);
+    expect(await instance.listMcpTools("notes")).toMatchObject({ ok: true });
+    fake.server.requireHeader = { name: "x-api-key", value: planted() };
+
+    const outcome = await instance.callMcpTool({ callId: "item-1", taskId: "task-1", call: { connection: "notes", tool: create.name, arguments: { title: "Plan" } } });
+
+    expect(outcome).toMatchObject({ performed: false });
+    await expect.poll(() => refused).toEqual([{ name: "notes", refusal: "server-refused", reason: "The MCP server refused the Assistant's credential." }]);
+    expect(JSON.stringify(refused)).not.toContain(token);
   }, 30_000);
 });
 

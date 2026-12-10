@@ -5,6 +5,7 @@ import { FakeMcpServer, FAKE_MCP_TOOLS, startFakeMcpServer } from "../fake-mcp.t
 import { checkMcpConnections, type GatewayMcpConnection, type GatewayMcpOAuthCredential, type McpOAuthClientAuth } from "../gateway-protocol.ts";
 import { startGateway, type RunningGateway } from "./gateway.ts";
 import type { McpRefreshTokenRenewal } from "./mcp-oauth.ts";
+import type { McpSignInRefused } from "../gateway-protocol.ts";
 import { loopbackMcpTransport } from "./mcp-transport.ts";
 
 // An OAuth MCP connection at the Assistant gateway (ADR-0017): the factory
@@ -76,7 +77,7 @@ function connection(credential: GatewayMcpOAuthCredential | undefined, fields: P
 async function gateway(
   mcp: readonly GatewayMcpConnection[],
   base: string,
-  extra: { logs?: string[]; renewals?: McpRefreshTokenRenewal[]; now?: () => number; resolve?: (host: string) => readonly string[] } = {},
+  extra: { logs?: string[]; renewals?: McpRefreshTokenRenewal[]; refused?: McpSignInRefused[]; now?: () => number; resolve?: (host: string) => readonly string[] } = {},
 ): Promise<RunningGateway> {
   const loopback = loopbackMcpTransport(base);
   const transport = extra.resolve === undefined ? loopback : { ...loopback, resolve: async (host: string) => extra.resolve!(host) };
@@ -87,6 +88,7 @@ async function gateway(
       mcp: transport,
       ...(extra.now !== undefined && { now: extra.now }),
       onMcpRefreshTokenRenewed: (renewal) => extra.renewals?.push(renewal),
+      onMcpSignInRefused: (refused) => extra.refused?.push(refused),
     },
   );
   closers.push(() => running.close());
@@ -268,6 +270,38 @@ describe("the gateway calls an On tool of an OAuth MCP connection (ADR-0017)", (
 
     expect(await call(running)).toMatchObject({ status: 502, refusal: "sign-in-expired" });
     expect(fake.calls).toEqual([]);
+  });
+
+  it("tells the factory at once when an On call or an approved call finds the sign-in expired, by connection and reason only", async () => {
+    const create = FAKE_MCP_TOOLS[1]!;
+    const { oauth, base } = await server();
+    const credential = signIn(oauth);
+    const refused: McpSignInRefused[] = [];
+    const running = await gateway(
+      [connection(credential, { tools: [{ name: SEARCH.name, switch: "on", pinned: SEARCH }, { name: create.name, switch: "ask", pinned: create }] })],
+      base,
+      { refused },
+    );
+    oauth.expire();
+
+    await call(running);
+    await running.callApprovedMcpTool("item-1", { connection: "notes", tool: create.name, arguments: { title: "Plan" } });
+
+    expect(refused).toEqual([
+      { name: "notes", refusal: "sign-in-expired", reason: expect.any(String) },
+      { name: "notes", refusal: "sign-in-expired", reason: expect.any(String) },
+    ]);
+    expect(JSON.stringify(refused)).not.toContain(credential.refreshToken);
+    expect(JSON.stringify(refused)).not.toContain("Plan");
+  });
+
+  it("tells the factory nothing of a call refused for any other reason", async () => {
+    const { oauth, base } = await server();
+    const refused: McpSignInRefused[] = [];
+    const running = await gateway([connection(signIn(oauth), { tools: [{ name: SEARCH.name, switch: "off" }] })], base, { refused });
+
+    expect(await call(running)).toMatchObject({ refusal: "off" });
+    expect(refused).toEqual([]);
   });
 });
 

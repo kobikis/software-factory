@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForeman, type ConnectionSecretName, type ForemanEvent, type McpToolDefinition } from "./index.ts";
 import { createFakePorts, type FakePorts } from "./fakes/index.ts";
 
@@ -109,6 +109,37 @@ describe("adding a header-token MCP connection (ADR-0017)", () => {
     await foreman.execute({ ...ADD, token: planted() });
 
     expect(card()).toMatchObject({ status: "needs-attention", refusal: "server-refused", problem: "The MCP server refused the Assistant's credential." });
+  });
+
+  it("needs attention at once when a call finds the token refused, not only at the next listing", async () => {
+    const { ports, foreman, events, card } = await factory();
+    await foreman.execute({ ...ADD, token: planted() });
+    expect(card()).toMatchObject({ status: "connected" });
+    const listings = ports.assistant.mcpListings.length;
+
+    ports.assistant.refuseMcpSignIn({ name: "notes", refusal: "server-refused", reason: "The MCP server refused the Assistant's credential." });
+
+    await vi.waitFor(() => expect(card()).toMatchObject({ status: "needs-attention", refusal: "server-refused", problem: "The MCP server refused the Assistant's credential." }));
+    expect(events.at(-1)).toMatchObject({ type: "McpConnectionChanged", change: "checked", connection: { name: "notes", status: "needs-attention" } });
+    expect(ports.assistant.mcpListings).toHaveLength(listings);
+
+    // The next listing that works clears it.
+    await foreman.execute({ type: "CheckMcpConnection", name: "notes", from: "ui" });
+    expect(card()).toMatchObject({ status: "connected" });
+  });
+
+  it("ignores a refused sign-in for a connection it doesn't hold, or one turned off", async () => {
+    const { ports, foreman, card } = await factory();
+    await foreman.execute({ ...ADD, token: planted() });
+    await foreman.execute({ type: "SetMcpConnectionEnabled", name: "notes", enabled: false, from: "ui" });
+
+    ports.assistant.refuseMcpSignIn({ name: "notes", refusal: "server-refused", reason: "The MCP server refused the Assistant's credential." });
+    ports.assistant.refuseMcpSignIn({ name: "other", refusal: "server-refused", reason: "The MCP server refused the Assistant's credential." });
+    await foreman.execute({ type: "CheckMcpConnection", name: "notes", from: "ui" });
+
+    expect(card()).toMatchObject({ status: "off" });
+    expect(card()!.problem).toBeUndefined();
+    expect(foreman.mcpConnections()).toHaveLength(1);
   });
 });
 

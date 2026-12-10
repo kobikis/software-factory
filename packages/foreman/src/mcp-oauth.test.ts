@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForeman, mcpConnectionSecretName, type ConnectionSecretName, type ForemanEvent, type McpToolDefinition } from "./index.ts";
 import { createFakePorts, type FakePorts } from "./fakes/index.ts";
 
@@ -306,6 +306,18 @@ describe("an OAuth sign-in over time (ADR-0017)", () => {
     expect(card()!.refusal).toBeUndefined();
     // The client registered at first sign-in is used again.
     expect(ports.oauthHttp.server.registrations).toHaveLength(1);
+  });
+
+  it("shows a sign-in that expired during a call at once, not only at the next listing", async () => {
+    const { ports, foreman, card, connect } = await factory();
+    await foreman.execute(ADD);
+    await connect();
+    expect(card()).toMatchObject({ status: "connected" });
+    const reason = "The MCP server's sign-in expired: its authorization server refused the Assistant's refresh token. Press Connect on its card to sign in again.";
+
+    ports.assistant.refuseMcpSignIn({ name: "notes", refusal: "sign-in-expired", reason });
+
+    await vi.waitFor(() => expect(card()).toMatchObject({ status: "needs-attention", refusal: "sign-in-expired", problem: reason }));
   });
 
   it("keeps a refresh token the gateway was handed in place of the one it held, and only then", async () => {

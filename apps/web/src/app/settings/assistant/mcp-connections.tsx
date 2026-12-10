@@ -621,7 +621,7 @@ function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }
             </Button>
           )}
           <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => void review("off")}>
-            Turn off
+            {tool.drift === "gone" && tool.switch === "off" ? "Forget" : "Turn off"}
           </Button>
         </div>
       ) : (

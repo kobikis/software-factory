@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeMcpServer, FAKE_MCP_TOOLS, startFakeMcpServer } from "../fake-mcp.ts";
-import { checkMcpConnections, type GatewayMcpConnection } from "../gateway-protocol.ts";
+import { checkMcpConnections, type GatewayMcpConnection, type McpSignInRefused } from "../gateway-protocol.ts";
 import { startGateway, type RunningGateway } from "./gateway.ts";
 import { loopbackMcpTransport } from "./mcp-transport.ts";
 
@@ -163,5 +163,31 @@ describe("the Assistant's call to an On tool signs in like the listing (ADR-0017
     expect(seen.seen.every((request) => request.authorized)).toBe(true);
     expect(logs.join("\n")).not.toContain(token);
     expect(answer).not.toContain(token);
+  });
+
+  it("tells the factory at once when the server refuses the token on a call, never with the token", async () => {
+    const token = planted();
+    const fake = new FakeMcpServer();
+    const { url, server: seen } = await server(fake);
+    const searchNotes = FAKE_MCP_TOOLS[0]!;
+    const refused: McpSignInRefused[] = [];
+    const running = await startGateway(
+      { key: KEY, mcp: [connection({ credential: { kind: "header-token", token }, tools: [{ name: searchNotes.name, switch: "on", pinned: searchNotes }] })] },
+      { mcp: loopbackMcpTransport(url), onMcpSignInRefused: (refusal) => refused.push(refusal) },
+    );
+    closers.push(() => running.close());
+    // The server takes it for the listing the call is checked against, then no more (the owner revoked it there).
+    await running.listMcpTools("notes");
+    seen.requireHeader = { name: "authorization", value: "Bearer another" };
+
+    const response = await fetch(`http://127.0.0.1:${running.port}/mcp/notes`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ tool: "search_notes", arguments: { query: "plans" } }),
+    });
+
+    expect(response.headers.get("x-sf-gateway")).toBe("server-refused");
+    expect(refused).toEqual([{ name: "notes", refusal: "server-refused", reason: "The MCP server refused the Assistant's credential." }]);
+    expect(JSON.stringify(refused)).not.toContain(token);
   });
 });

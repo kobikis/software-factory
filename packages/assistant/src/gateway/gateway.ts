@@ -64,6 +64,7 @@ import {
   checkMcpProposedCall,
   checkMcpConnections,
   MCP_CONNECTION_NAME_LIMIT,
+  MCP_SIGN_IN_REFUSALS,
   MCP_TOOL_NAME_LIMIT,
   type GatewayMcpConnection,
   type McpCallAnswer,
@@ -71,6 +72,7 @@ import {
   type McpCallResult,
   type McpApprovedCallResult,
   type McpProposedCall,
+  type McpSignInRefused,
   type McpToolDefinition,
   type McpToolDrift,
   type McpToolsReport,
@@ -191,6 +193,12 @@ export interface GatewayOptions {
    * keeps it (main.ts sends it over IPC). Never logged.
    */
   readonly onMcpRefreshTokenRenewed?: (renewal: McpRefreshTokenRenewal) => void;
+  /**
+   * Told whenever a call to a connection's tool (On, or approved) finds its
+   * credential refused or its sign-in expired, so the factory marks the card
+   * at once (main.ts sends it over IPC). Never a credential or an argument.
+   */
+  readonly onMcpSignInRefused?: (refused: McpSignInRefused) => void;
 }
 
 /** How long the gateway gives one MCP server, to list its tools or to answer one call, by default. */
@@ -725,6 +733,8 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     const toolName = mcpToolForLog(tool);
     const refuse = (refusal: McpCallRefusal, reason: string): McpCallResult => {
       log(`The Assistant gateway refused a call to MCP connection ${which}, tool ${toolName}: ${refusal}`);
+      const signInRefusal = MCP_SIGN_IN_REFUSALS.find((known) => known === refusal);
+      if (signInRefusal !== undefined) options.onMcpSignInRefused?.({ name, refusal: signInRefusal, reason });
       return { ok: false, refusal, reason };
     };
     const connection = mcpConnections.find((candidate) => candidate.name === name);

@@ -2,6 +2,7 @@ import type {
   AgentRunner,
   AssistantMcpConnection,
   AssistantMcpRefreshTokenRenewal,
+  AssistantMcpSignInRefused,
   AssistantMcpToolsResult,
   HostResolver,
   AssistantHeartbeatReport,
@@ -2167,6 +2168,14 @@ export class ScriptedAssistant implements AssistantPort {
   /** The gateway was handed a new refresh token for an OAuth connection, in place of `replaces`. */
   renewMcpRefreshToken(renewal: AssistantMcpRefreshTokenRenewal): void {
     for (const listener of this.#renewalListeners) listener(renewal);
+  }
+  readonly #signInRefusedListeners: ((refused: AssistantMcpSignInRefused) => void)[] = [];
+  onMcpSignInRefused(listener: (refused: AssistantMcpSignInRefused) => void): void {
+    this.#signInRefusedListeners.push(listener);
+  }
+  /** A call to one of the connection's tools found its credential refused, or its sign-in expired. */
+  refuseMcpSignIn(refused: AssistantMcpSignInRefused): void {
+    for (const listener of this.#signInRefusedListeners) listener(refused);
   }
   async listMcpTools(name: string): Promise<AssistantMcpToolsResult> {
     this.mcpListings.push(name);

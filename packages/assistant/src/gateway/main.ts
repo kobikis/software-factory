@@ -69,6 +69,8 @@ try {
     log: (line) => console.error(line),
     // A rotated OAuth refresh token goes back to the factory to keep, over the IPC channel only.
     onMcpRefreshTokenRenewed: (renewal) => send({ type: "McpRefreshTokenRenewed", ...renewal }),
+    // A call that found a connection's credential refused or its sign-in expired: the factory marks the card at once.
+    onMcpSignInRefused: (refused) => send({ type: "McpSignInRefused", ...refused }),
   });
   // The factory–gateway channel (ADR-0015): only the factory holds this IPC channel. It carries approved GitHub writes, the MCP connections and approved calls to their Ask tools (ADR-0017).
   process.on("message", (message: unknown) => {

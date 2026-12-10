@@ -141,7 +141,7 @@ test("a Task calls an On tool on the server through the gateway, and the call sh
 
   await page.goto(`${factory.url}/assistant?tab=activity`);
   const activity = page.getByRole("region", { name: "What the Assistant read" });
-  await activity.getByLabel("Tool").selectOption({ label: "MCP: notes" });
+  await activity.getByLabel("Tool or connection").selectOption({ label: "MCP: notes" });
   await expect(activity.getByRole("region", { name: `Task: ${text}`, exact: true }).getByRole("listitem")).toHaveText([
     /MCP notes · search_notes “\{"query":"weekly plans"\}”: succeeded$/,
   ]);

@@ -17,6 +17,7 @@ import type {
   AssistantMcpCallRequest,
   AssistantMcpConnection,
   AssistantMcpRefreshTokenRenewal,
+  AssistantMcpSignInRefused,
   AssistantMcpToolsResult,
   AssistantPort,
   AssistantReport,
@@ -43,6 +44,7 @@ import {
   GATEWAY_CONTAINER_URL,
   GITHUB_NOT_CONNECTED,
   isGitHubLink,
+  MCP_SIGN_IN_REFUSALS,
   mcpResultText,
   type FromGateway,
   type GatewayMcpConnection,
@@ -579,6 +581,23 @@ export class ProcessAssistant implements AssistantPort {
     this.#renewalListeners.push(listener);
   }
 
+  /** Listeners for the calls that found a connection's credential refused or its sign-in expired. */
+  readonly #signInRefusedListeners: ((refused: AssistantMcpSignInRefused) => void)[] = [];
+
+  /** Tells the factory (the Foreman) of each call that found a connection's credential refused or its sign-in expired, so the card says so at once. */
+  onMcpSignInRefused(listener: (refused: AssistantMcpSignInRefused) => void): void {
+    this.#signInRefusedListeners.push(listener);
+  }
+
+  /** What the gateway said of a refused sign-in, taken field by field: only for a connection the factory sent it, a known refusal and its words. */
+  #signInRefused(message: { readonly name?: unknown; readonly refusal?: unknown; readonly reason?: unknown }): void {
+    const { name, refusal, reason } = message;
+    const known = MCP_SIGN_IN_REFUSALS.find((candidate) => candidate === refusal);
+    if (typeof name !== "string" || known === undefined || !this.#mcp.some((connection) => connection.name === name)) return;
+    const words = typeof reason === "string" ? reason.slice(0, 500) : "";
+    for (const listener of this.#signInRefusedListeners) listener({ name, refusal: known, reason: words });
+  }
+
   /** What the gateway said of a rotated refresh token, taken field by field: only for a connection the factory sent it, signed in with that token. */
   #renewed(message: { readonly name?: unknown; readonly refreshToken?: unknown; readonly replaces?: unknown }): void {
     const { name, refreshToken, replaces } = message;
@@ -954,6 +973,10 @@ export class ProcessAssistant implements AssistantPort {
       gateway.child.on("message", (message: FromGateway) => {
         if (message?.type === "McpRefreshTokenRenewed") {
           this.#renewed(message);
+          return;
+        }
+        if (message?.type === "McpSignInRefused") {
+          this.#signInRefused(message);
           return;
         }
         if (message?.type === "McpToolsListed") {

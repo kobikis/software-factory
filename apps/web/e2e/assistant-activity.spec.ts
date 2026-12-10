@@ -93,7 +93,7 @@ test("filters the lookups by tool", async ({ page }) => {
   await page.goto("/assistant?tab=activity");
   await expect(taskGroup(page, "look up drive: plan")).toBeVisible();
 
-  await activity(page).getByLabel("Tool").selectOption({ label: "Drive read" });
+  await activity(page).getByLabel("Tool or connection").selectOption({ label: "Drive read" });
 
   await expect(taskGroup(page, "look up drive: plan").getByRole("listitem")).toHaveText([/Drive read “demo-plan”: 1 result$/]);
   await expect(activity(page).getByRole("region", { name: "Heartbeat (urgent check)" })).toHaveCount(0);

@@ -96,4 +96,23 @@ describe("calls to an MCP connection's Ask tools on Telegram (ADR-0017)", () => 
       expect(telegram.messages(OWNER.id).map((message) => message.text)).toContain("Assistant: Done: Call create_note on notes. Created the note Plan."),
     );
   });
+
+  it("cut an answer too long for one message, and say it was cut and where the rest is", async () => {
+    const { ports, foreman, telegram, taskId, item } = await factory();
+    await ports.assistant.proposeAction(taskId, "a1", ACTION);
+    const itemId = item().id;
+    await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "telegram" });
+    await vi.waitFor(() => expect(ports.assistant.mcpCalls).toHaveLength(1));
+
+    await ports.assistant.settleMcpCall(itemId, { performed: true, detail: `${"note ".repeat(1500)}THE END` });
+
+    const answer = await vi.waitFor(() => {
+      const found = telegram.messages(OWNER.id).find((message) => message.text.startsWith("Assistant: Done: Call create_note on notes."));
+      expect(found).toBeDefined();
+      return found!.text;
+    });
+    expect([...answer].length).toBeLessThanOrEqual(4096);
+    expect(answer).not.toContain("THE END");
+    expect(answer).toMatch(/note\n\[Cut to fit one Telegram message: the whole answer is on the Task in the factory\.\]$/);
+  });
 });

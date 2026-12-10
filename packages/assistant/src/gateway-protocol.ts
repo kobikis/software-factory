@@ -213,6 +213,22 @@ export interface GatewayMcpConnection {
  */
 export type McpRefusal = "no-connection" | "connection-off" | "refused-host" | "server-refused" | "sign-in-expired" | "unreachable" | "timeout" | "server-error";
 
+/** The refusals that say the connection's credential no longer works: the card needs the owner's attention. */
+export type McpSignInRefusal = Extract<McpRefusal, "server-refused" | "sign-in-expired">;
+export const MCP_SIGN_IN_REFUSALS: readonly McpSignInRefusal[] = ["server-refused", "sign-in-expired"];
+
+/**
+ * A call (On, or approved) the server refused the credential for, or found
+ * the OAuth sign-in expired: told to the factory at once, so the card says
+ * so before the next listing. The gateway's own words: never a credential,
+ * the call's arguments or what the server said.
+ */
+export interface McpSignInRefused {
+  readonly name: string;
+  readonly refusal: McpSignInRefusal;
+  readonly reason: string;
+}
+
 /**
  * Why the gateway didn't make a call to an MCP connection's tool, beyond
  * `McpRefusal` (ADR-0017):
@@ -719,6 +735,8 @@ export type FromGateway =
   /** The listing, with the tools changed, new and gone since the pins (ADR-0017). */
   | { readonly type: "McpToolsListed"; readonly requestId: string; readonly result: McpToolsReport }
   | { readonly type: "McpApprovedCallDone"; readonly requestId: string; readonly result: McpApprovedCallResult }
+  /** A call found the connection's credential refused or its sign-in expired (`McpSignInRefused`). */
+  | ({ readonly type: "McpSignInRefused" } & McpSignInRefused)
   /**
    * The one secret that crosses back: an OAuth connection's authorization
    * server handed the gateway a new refresh token in place of `replaces` (it

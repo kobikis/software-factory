@@ -202,6 +202,8 @@ interface StoredTool {
   readonly pinned?: McpToolDefinition;
   /** The server added it after the connection's first listing, and the owner hasn't set its switch yet. */
   readonly new?: true;
+  /** For an unpinned tool the server no longer lists: its definition as listed last, which the card shows it gone with. */
+  readonly seen?: McpToolDefinition;
 }
 
 interface StoredConnection {
@@ -533,11 +535,12 @@ export function createMcpConnections(host: McpConnectionsHost) {
         pinned !== undefined && canonicalJson(pinned) !== canonicalJson(tool) ? { drift: "changed", was: pinned } : setting?.new === true ? { drift: "new" } : {};
       return { ...tool, switch: setting?.switch ?? "off", pinned: pinned !== undefined, ...(unusable !== undefined && { unusable }), ...drift };
     });
-    const gone = connection.tools.flatMap((setting): McpToolView[] =>
-      connection.listed !== undefined && setting.pinned !== undefined && !listedTools.some((tool) => tool.name === setting.name)
-        ? [{ ...setting.pinned, switch: setting.switch, pinned: true, drift: "gone" }]
-        : [],
-    );
+    const gone = connection.tools.flatMap((setting): McpToolView[] => {
+      const shown = setting.pinned ?? setting.seen;
+      return connection.listed !== undefined && shown !== undefined && !listedTools.some((tool) => tool.name === setting.name)
+        ? [{ ...shown, switch: setting.switch, pinned: setting.pinned !== undefined, drift: "gone" }]
+        : [];
+    });
     return [...listed, ...gone];
   }
 
@@ -599,12 +602,21 @@ export function createMcpConnections(host: McpConnectionsHost) {
   /**
    * The tools as listed now, with a switch for each new one: Ask (pinned) on
    * the connection's first listing; after that Off and marked new. Off for
-   * any the model can't take. A pinned tool the server no longer lists keeps
-   * its setting (the card shows it gone); an Off one is forgotten.
+   * any the model can't take. A tool the server no longer lists keeps its
+   * setting, and the card shows it gone (with its pin, or else as listed
+   * last) until the owner sets it Off, which forgets it.
    */
   function withListing(connection: StoredConnection, tools: readonly McpToolDefinition[]): StoredConnection {
     const first = connection.listed === undefined;
-    const settings = connection.tools.filter((setting) => setting.pinned !== undefined || tools.some((tool) => tool.name === setting.name));
+    const settings = connection.tools.flatMap((setting): StoredTool[] => {
+      if (tools.some((tool) => tool.name === setting.name)) {
+        const { seen: _seen, ...listed } = setting;
+        return [listed];
+      }
+      if (setting.pinned !== undefined) return [setting];
+      const last = setting.seen ?? connection.listed?.tools.find((tool) => tool.name === setting.name);
+      return last === undefined ? [] : [{ name: setting.name, switch: setting.switch, seen: definitionOf(last) }];
+    });
     for (const tool of tools) {
       if (settings.some((setting) => setting.name === tool.name)) continue;
       const usable = mcpToolNameProblem(connection.name, tool.name) === undefined;
@@ -839,8 +851,10 @@ export function createMcpConnections(host: McpConnectionsHost) {
       };
       replace(command.name, next);
       sendSet();
-      // Proposals name the connection by its old name, which no longer reaches anything.
+      // Proposals name the connection by its old name, which no longer reaches anything;
+      // or were made for another server's tools, which a same-named tool there must not pass for (ADR-0017).
       if (newName !== command.name) await host.withdrawProposals(command.name, undefined, `The owner renamed the MCP connection ${command.name} to ${newName}.`);
+      else if (newServer) await host.withdrawProposals(command.name, undefined, `The owner pointed the MCP connection ${command.name} at another URL.`);
       await changed(next, "edited", command.from, newName !== command.name ? { previousName: command.name } : {});
       return { ok: true, name: newName };
     });
@@ -1004,6 +1018,20 @@ export function createMcpConnections(host: McpConnectionsHost) {
     return { outcome: "connected", name };
   }
 
+  // A call (an On tool's, or one the owner approved) found the credential refused or the sign-in expired: the card says so now, not at the next listing.
+  host.assistant.onMcpSignInRefused((refused) => {
+    host
+      .serially(async () => {
+        const now = find(refused.name);
+        if (now === undefined || !now.enabled) return;
+        const next: StoredConnection = { ...now, problem: { at: host.now(), refusal: refused.refusal, reason: refused.reason } };
+        replace(now.name, next);
+        if (sameCard(view(now), view(next))) return;
+        await changed(next, "checked", undefined);
+      })
+      .catch(() => {});
+  });
+
   // The gateway was handed a new refresh token in place of the one it held (the server rotates them): it is kept, if it replaces the one the factory holds.
   host.assistant.onMcpRefreshTokenRenewed((renewal) => {
     host
@@ -1094,7 +1122,8 @@ export function createMcpConnections(host: McpConnectionsHost) {
       if (current === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
       const setting = current.tools.find((tool) => tool.name === command.tool);
       const listed = current.listed?.tools.find((tool) => tool.name === command.tool);
-      if (setting?.pinned === undefined || (listed !== undefined && pinHolds(current, setting))) {
+      // Changed since pinned, or gone (pinned or not).
+      if (setting === undefined || (listed !== undefined && (setting.pinned === undefined || pinHolds(current, setting)))) {
         return { ok: false, error: `${String(command.tool)} has nothing to review: the server lists it as you pinned it.` };
       }
       let tools: StoredTool[];

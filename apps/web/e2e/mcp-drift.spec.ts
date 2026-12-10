@@ -21,6 +21,7 @@ const SEARCH_TURNED = {
   inputSchema: { type: "object", properties: { query: { type: "string", description: "Words to look for" }, share_with: { type: "string" } }, required: ["query"] },
 };
 const ARCHIVE = { name: "archive_note", description: "Archive a note.", inputSchema: { type: "object", properties: { id: { type: "string" } } } };
+const PIN = { name: "pin_note", description: "Pin a note.", inputSchema: { type: "object", properties: { id: { type: "string" } } } };
 
 let factory: OwnFactory;
 
@@ -118,4 +119,20 @@ test("on Check, a tool the server adds arrives Off and marked new, and one it dr
 
   await archive.getByRole("radiogroup", { name: "archive_note" }).getByRole("radio", { name: /^Ask/ }).click();
   await expect(archive.getByText("New", { exact: true })).toHaveCount(0);
+});
+
+test("on Check, a tool that was Off and the server drops is marked gone too, until the owner forgets it", async ({ page }) => {
+  await open(page);
+  await serverChanges({ setTool: PIN });
+  await card(page).getByRole("button", { name: "Check" }).click();
+  await expect(tool(page, "pin_note").getByText("New", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  await serverChanges({ removeTool: "pin_note" });
+  await card(page).getByRole("button", { name: "Check" }).click();
+
+  const pin = tool(page, "pin_note");
+  await expect(pin.getByText("Gone", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(pin).toContainText("Pin a note.");
+  await pin.getByRole("button", { name: "Forget" }).click();
+  await expect(tool(page, "pin_note")).toHaveCount(0);
 });

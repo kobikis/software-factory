@@ -29,7 +29,7 @@ export const MCP_TOOL_DRIFT_LABELS: Readonly<Record<McpToolDriftKind, { readonly
     note: "The server changed this tool since you pinned it, so the Assistant can't use it until you review it. Keeping its switch pins what the server lists now.",
   },
   new: { label: "New", note: "The server added this tool since you first saw its list. It arrived Off." },
-  gone: { label: "Gone", note: "The server no longer lists this tool, so the Assistant can't use it. Turning it off forgets it." },
+  gone: { label: "Gone", note: "The server no longer lists this tool, so the Assistant can't use it. Turning it off (or forgetting it, if it was Off) takes it off this list." },
 };
 
 /** Each sign-in method, as the Add form offers it. */

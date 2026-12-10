@@ -223,16 +223,38 @@ describe("tools the server adds or removes (ADR-0017)", () => {
     expect(events.at(-1)).toMatchObject({ change: "tool-reviewed", tool: "search_notes", switch: "off" });
   });
 
-  it("a tool that was Off and went is simply no longer shown, and comes back new", async () => {
+  it("a tool that was Off and went is marked gone too, with what was listed last, and setting it Off forgets it", async () => {
+    const { ports, foreman, events, card, tool, taskTools } = await factory();
+    await foreman.execute({ type: "SetMcpToolSwitch", name: "notes", tool: "create_note", switch: "off", definition: CREATE, from: "ui" });
+    ports.assistant.mcpTools.notes = { ok: true, tools: [SEARCH] };
+
+    await foreman.execute(CHECK);
+
+    expect(card().status).toBe("connected");
+    expect(tool("create_note")).toEqual({ ...CREATE, switch: "off", pinned: false, drift: "gone" });
+    expect(await taskTools()).toEqual(["search_notes"]);
+    expect(await foreman.execute({ type: "ReviewMcpTool", name: "notes", tool: "create_note", decision: "keep", definition: CREATE, from: "ui" })).toMatchObject({ ok: false });
+
+    expect(await foreman.execute({ type: "ReviewMcpTool", name: "notes", tool: "create_note", decision: "off", from: "ui" })).toEqual({ ok: true, name: "notes" });
+
+    expect(tool("create_note")).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({ change: "tool-reviewed", tool: "create_note", switch: "off" });
+    // Forgotten, it comes back new.
+    ports.assistant.mcpTools.notes = { ok: true, tools: [SEARCH, CREATE] };
+    await foreman.execute(CHECK);
+    expect(tool("create_note")).toEqual({ ...CREATE, switch: "off", pinned: false, drift: "new" });
+  });
+
+  it("a tool that was Off and went, then comes back before the owner forgot it, is shown as listed, still Off", async () => {
     const { ports, foreman, tool } = await factory();
     await foreman.execute({ type: "SetMcpToolSwitch", name: "notes", tool: "create_note", switch: "off", definition: CREATE, from: "ui" });
     ports.assistant.mcpTools.notes = { ok: true, tools: [SEARCH] };
     await foreman.execute(CHECK);
-    expect(tool("create_note")).toBeUndefined();
 
     ports.assistant.mcpTools.notes = { ok: true, tools: [SEARCH, CREATE] };
     await foreman.execute(CHECK);
-    expect(tool("create_note")).toEqual({ ...CREATE, switch: "off", pinned: false, drift: "new" });
+
+    expect(tool("create_note")).toEqual({ ...CREATE, switch: "off", pinned: false });
   });
 
   it("keeps the flags across a restart, from the Checkpoint", async () => {

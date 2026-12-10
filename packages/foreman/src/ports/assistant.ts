@@ -99,6 +99,14 @@ export interface AssistantPort {
    * the factory, over its IPC channel.
    */
   onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void;
+  /**
+   * Calls `listener` whenever a call to a connection's tool (an On tool the
+   * Assistant called, or an Ask tool the owner approved) found the
+   * connection's credential refused by the server or its OAuth sign-in
+   * expired, so the card says so at once. The gateway's words only: never a
+   * credential or the call's arguments.
+   */
+  onMcpSignInRefused(listener: (refused: AssistantMcpSignInRefused) => void): void;
 }
 
 /** A refresh token an OAuth server handed the gateway in place of the one it held. Secrets both. */
@@ -106,6 +114,13 @@ export interface AssistantMcpRefreshTokenRenewal {
   readonly name: string;
   readonly refreshToken: string;
   readonly replaces: string;
+}
+
+/** A call that found the connection's credential refused (`server-refused`) or its sign-in expired (`sign-in-expired`). */
+export interface AssistantMcpSignInRefused {
+  readonly name: string;
+  readonly refusal: Extract<AssistantMcpRefusal, "server-refused" | "sign-in-expired">;
+  readonly reason: string;
 }
 
 /**

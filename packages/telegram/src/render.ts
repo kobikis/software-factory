@@ -115,11 +115,19 @@ export function renderNotice(notice: AssistantNotice): string {
   return notice.kind === "Digest" ? `Assistant digest\n${notice.text}` : `Urgent, from the Assistant: ${notice.text}`;
 }
 
+/** Said after an approval's detail (an MCP tool's answer, say) cut to fit one message. */
+export const APPROVAL_DETAIL_CUT = "\n[Cut to fit one Telegram message: the whole answer is on the Task in the factory.]";
+
 export function renderApprovalSettled(approval: AssistantApprovalView & { readonly status: SettledApprovalStatus }): string {
-  const detail = approval.detail ? ` ${approval.detail}` : "";
   // A GitHub write's link, on github.com only (the Foreman keeps no other).
   const link = approval.status === "Done" && isGitHubLink(approval.url) ? ` ${approval.url}` : "";
-  return `Assistant: ${SETTLED_APPROVAL_WORDS[approval.status]}: ${approval.summary}.${detail}${link}`;
+  const lead = `Assistant: ${SETTLED_APPROVAL_WORDS[approval.status]}: ${approval.summary}.`;
+  const detail = approval.detail ? ` ${approval.detail}` : "";
+  const whole = `${lead}${detail}${link}`;
+  if ([...whole].length <= MAX_MESSAGE_LENGTH) return whole;
+  // Too long for one message (an MCP tool may answer up to 20,000 characters): cut the detail, and say so.
+  const room = MAX_MESSAGE_LENGTH - [...lead].length - [...link].length - [...APPROVAL_DETAIL_CUT].length;
+  return `${lead}${[...detail].slice(0, Math.max(0, room)).join("")}${APPROVAL_DETAIL_CUT}${link}`;
 }
 
 type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;

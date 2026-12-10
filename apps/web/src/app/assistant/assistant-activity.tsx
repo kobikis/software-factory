@@ -60,13 +60,13 @@ export function AssistantActivity({ taskId }: { readonly taskId?: string | undef
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Label className="flex-row items-center gap-2 font-normal">
-            Tool
+            Tool or connection
             <select
               value={tool}
               onChange={(event) => setTool(event.target.value)}
               className="h-8 rounded-lg border border-input bg-background px-2 text-sm text-foreground"
             >
-              <option value="">All tools</option>
+              <option value="">All tools and connections</option>
               {filters.map((filter) => (
                 <option key={filter.value} value={filter.value}>
                   {filter.label}

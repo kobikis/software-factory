@@ -271,6 +271,31 @@ describe("open proposals of calls to an MCP connection's Ask tools close as With
     expect(items().map((item) => item.id)).toEqual([search]);
   });
 
+  it("when the owner points the connection at another URL: every tool of it, and approving one is refused", async () => {
+    const { ports, foreman, items, task, create, tasks, search } = await proposed();
+    ports.hostResolver.names["mcp.elsewhere.example"] = [PUBLIC];
+
+    await foreman.execute({ type: "EditMcpConnection", name: "notes", url: "https://mcp.elsewhere.example/mcp", from: "ui" });
+
+    expect(items().map((item) => item.id)).toEqual([tasks]);
+    expect(task().approvals!.find((approval) => approval.itemId === create)).toMatchObject({
+      status: "Withdrawn",
+      detail: "The owner pointed the MCP connection notes at another URL.",
+    });
+    expect(task().approvals!.find((approval) => approval.itemId === search)).toMatchObject({ status: "Withdrawn" });
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: create, decision: "approve", from: "ui" })).toMatchObject({ ok: false });
+    expect(ports.assistant.mcpCalls).toEqual([]);
+  });
+
+  it("when the owner renames the connection: every tool of it", async () => {
+    const { foreman, items, task, create, tasks } = await proposed();
+
+    await foreman.execute({ type: "EditMcpConnection", name: "notes", newName: "jottings", from: "ui" });
+
+    expect(items().map((item) => item.id)).toEqual([tasks]);
+    expect(task().approvals!.find((approval) => approval.itemId === create)).toMatchObject({ status: "Withdrawn", detail: "The owner renamed the MCP connection notes to jottings." });
+  });
+
   it("but setting a tool On or Ask again withdraws nothing", async () => {
     const { foreman, items } = await proposed();
 
