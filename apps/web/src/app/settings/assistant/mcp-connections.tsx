@@ -221,6 +221,7 @@ function McpConnectionCard({ connection, localModel, signInOutcome }: { connecti
         )}
         <RemoveConnection name={connection.name} />
       </div>
+      <MayReceiveReads connection={connection} />
 
       {connection.tools.length > 0 ? (
         <ul aria-label={`Tools of ${connection.name}`} className="m-0 flex list-none flex-col divide-y divide-border-subtle border-t border-border-subtle p-0">
@@ -264,6 +265,51 @@ function ConnectionSwitch({ connection }: { connection: McpConnectionView }) {
       <span id={`${id}-state`} className="text-xs text-muted-foreground">
         {connection.enabled ? "In use" : "Not in use"}
       </span>
+    </div>
+  );
+}
+
+/**
+ * "May receive what the Assistant has read", off by default (ADR-0017):
+ * while it is off, the connection's On tools close for the rest of a Task
+ * once the Task has read anything private. Ask tools stay open.
+ */
+function MayReceiveReads({ connection }: { connection: McpConnectionView }) {
+  const id = useId();
+  const [sending, setSending] = useState(false);
+  const on = connection.mayReceiveReads === true;
+  async function toggle() {
+    setSending(true);
+    await send({ type: "SetMcpConnectionMayReceiveReads", name: connection.name, mayReceiveReads: !on, from: "ui" });
+    setSending(false);
+  }
+  return (
+    <div className="flex items-start gap-2">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-labelledby={`${id}-label`}
+        aria-describedby={`${id}-note`}
+        disabled={sending}
+        onClick={toggle}
+        className={cn(
+          "relative mt-px inline-flex h-5 w-9 flex-none items-center rounded-full border border-border transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50",
+          on ? "bg-primary" : "bg-muted",
+        )}
+      >
+        <span aria-hidden className={cn("block size-4 rounded-full bg-background shadow-sm transition-transform", on ? "translate-x-4" : "translate-x-0.5")} />
+      </button>
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span id={`${id}-label`} className="text-xs font-medium">
+          May receive what the Assistant has read
+        </span>
+        <span id={`${id}-note`} className="text-xs leading-relaxed text-muted-foreground">
+          {on
+            ? "Its On tools stay open all through a Task, even after the Assistant has read your mail, calendar, Drive, GitHub, its memory or another connection's answer: a tool's arguments could carry what it read."
+            : "Its On tools close for the rest of a Task once the Assistant has read your mail, calendar, Drive, GitHub, its memory or another connection's answer. Ask tools stay open: you see every argument first."}
+        </span>
+      </div>
     </div>
   );
 }
