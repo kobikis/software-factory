@@ -38,6 +38,33 @@ test("the owner gives the Assistant a Task in the UI chat and reads its answer a
   await expect(page.getByRole("table", { name: "Cost totals" }).getByTestId("cost-today-assistant")).not.toHaveText("$0.00");
 });
 
+test("the Assistant chat always shows its latest message: on opening, and as a new Task and its answer arrive", async ({ page }) => {
+  const run = randomUUID();
+  await page.goto("/assistant");
+  const ask = page.getByLabel("Ask the Assistant");
+  const tasks = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem");
+  // Enough Tasks that the chat runs well past one screen.
+  for (let n = 1; n <= 8; n += 1) {
+    await ask.fill(`Filler question ${n} ${run}\n\n${"A longer question, so it takes room. ".repeat(6)}`);
+    await page.getByRole("button", { name: "Ask" }).click();
+    await expect(tasks.filter({ hasText: `Canned research on "Filler question ${n} ${run}` })).toHaveCount(1);
+  }
+
+  // Opening the chat lands on the latest answer, not the oldest Task.
+  await page.goto("/assistant");
+  await expect(tasks.last()).toContainText(`Filler question 8 ${run}`);
+  await expect(tasks.last().getByTestId("assistant-answer")).toBeInViewport();
+
+  // Scrolled back to the top, asking again brings the new Task and its answer into view.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(tasks.first()).toBeInViewport();
+  await ask.fill(`The latest question ${run}`);
+  await page.getByRole("button", { name: "Ask" }).click();
+  const latest = tasks.filter({ hasText: `The latest question ${run}` });
+  await expect(latest.getByTestId("assistant-answer")).toContainText("Canned research on");
+  await expect(latest.getByTestId("assistant-answer")).toBeInViewport();
+});
+
 test("the Assistant's answer is Markdown, rendered safely: bold, a list and a web link, but no image, no javascript: link and no raw HTML", async ({ page }) => {
   // The canned Assistant quotes the request in its answer, so the request's Markdown comes back as the Assistant's own.
   const id = randomUUID();
