@@ -300,6 +300,8 @@ export interface AssistantTaskRequest {
 /** One MCP connection as a Task gets it: its name and its pinned On tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
 export interface AssistantTaskMcpConnection {
   readonly name: string;
+  /** The owner said it may receive what the Assistant has read: its On tools stay open after a private read. Missing: they close. */
+  readonly mayReceiveReads?: true;
   readonly tools: readonly AssistantTaskMcpTool[];
 }
 

@@ -39,6 +39,7 @@ export type McpConnectionCommand =
   | EditMcpConnection
   | RemoveMcpConnection
   | SetMcpConnectionEnabled
+  | SetMcpConnectionMayReceiveReads
   | CheckMcpConnection
   | SetMcpToolSwitch;
 
@@ -84,6 +85,18 @@ export interface SetMcpConnectionEnabled {
   readonly type: "SetMcpConnectionEnabled";
   readonly name: string;
   readonly enabled: boolean;
+  readonly from: Surface;
+}
+
+/**
+ * The connection's "may receive what the Assistant has read" setting, off by
+ * default. While it is off, its On tools close for the rest of a Task once
+ * the Task has read anything private; Ask tools stay open.
+ */
+export interface SetMcpConnectionMayReceiveReads {
+  readonly type: "SetMcpConnectionMayReceiveReads";
+  readonly name: string;
+  readonly mayReceiveReads: boolean;
   readonly from: Surface;
 }
 

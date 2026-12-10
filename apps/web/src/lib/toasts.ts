@@ -31,6 +31,7 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   EditMcpConnection: { done: "MCP connection saved", doing: "save the MCP connection" },
   RemoveMcpConnection: { done: "MCP connection removed", doing: "remove the MCP connection" },
   SetMcpConnectionEnabled: { done: "MCP connection switched", doing: "switch the MCP connection" },
+  SetMcpConnectionMayReceiveReads: { done: "MCP connection setting saved", doing: "change what the MCP connection may receive" },
   CheckMcpConnection: { done: "Tools listed again", doing: "check the MCP connection" },
   SetMcpToolSwitch: { done: "Tool switch set", doing: "set the tool's switch" },
 };

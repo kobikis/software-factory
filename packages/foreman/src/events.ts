@@ -54,8 +54,11 @@ export type ForemanEvent =
   | McpConnectionChanged
   | McpConnectionRemoved;
 
-/** What changed an MCP connection: the owner added, edited, turned on or off, or switched a tool, or the gateway listed its tools. */
-export type McpConnectionChange = "added" | "edited" | "turned-on" | "turned-off" | "checked" | "tool-switched";
+/**
+ * What changed an MCP connection: the owner added, edited, turned on or off, switched a tool, or changed whether it
+ * may receive what the Assistant has read (`reads-switched`), or the gateway listed its tools.
+ */
+export type McpConnectionChange = "added" | "edited" | "turned-on" | "turned-off" | "checked" | "tool-switched" | "reads-switched";
 
 /**
  * An MCP connection changed (ADR-0017). `connection` is its view then: its

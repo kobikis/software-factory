@@ -49,6 +49,12 @@ export interface StartTaskMessage {
  */
 export interface TaskMcpConnection {
   readonly name: string;
+  /**
+   * The owner said it may receive what the Assistant has read: its On tools
+   * stay open after a private read. Missing: they close for the rest of the
+   * Task once it has read anything private (zone/private-reads.ts).
+   */
+  readonly mayReceiveReads?: true;
   readonly tools: readonly TaskMcpTool[];
 }
 
@@ -470,7 +476,8 @@ function parseTaskMcp(value: unknown): TaskMcpConnection[] {
       if (given.some((known) => known.name === definition.name)) continue;
       given.push({ ...definition, switch: "on" });
     }
-    if (given.length > 0) taken.push({ name, tools: given });
+    const mayReceiveReads = (entry as { mayReceiveReads?: unknown }).mayReceiveReads === true;
+    if (given.length > 0) taken.push({ name, ...(mayReceiveReads && { mayReceiveReads: true as const }), tools: given });
   }
   return taken;
 }
