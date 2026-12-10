@@ -7,6 +7,7 @@ import type { EventLog } from "./event-log.ts";
 import type { EvidenceStore } from "./evidence-store.ts";
 import type { HostResolver } from "./host-resolver.ts";
 import type { LocalRepos } from "./local-repos.ts";
+import type { OAuthHttp } from "./oauth-http.ts";
 import type { RepoDocs } from "./repo-docs.ts";
 import type { Repo } from "./repo.ts";
 import type { RepoHost } from "./repo-host.ts";
@@ -24,6 +25,7 @@ export type * from "./event-log.ts";
 export type * from "./evidence-store.ts";
 export type * from "./host-resolver.ts";
 export type * from "./local-repos.ts";
+export type * from "./oauth-http.ts";
 export type * from "./repo-docs.ts";
 export type * from "./repo.ts";
 export type * from "./repo-host.ts";
@@ -73,4 +75,9 @@ export interface ForemanPorts {
    * Assistant gateway; every other connection's are the web server's.
    */
   readonly connectionSecrets: ConnectionSecrets;
+  /**
+   * HTTPS for an MCP connection's OAuth sign-in: the metadata, the client
+   * registration and the code exchange, never a call to the MCP server.
+   */
+  readonly oauthHttp: OAuthHttp;
 }

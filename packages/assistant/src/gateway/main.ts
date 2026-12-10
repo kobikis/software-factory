@@ -65,7 +65,11 @@ function parseConfig(value: unknown): GatewayConfig {
 // The factory went away: so does the gateway, and the tokens with it.
 process.on("disconnect", () => process.exit(0));
 try {
-  const gateway = await startGateway(await readConfig(), { log: (line) => console.error(line) });
+  const gateway = await startGateway(await readConfig(), {
+    log: (line) => console.error(line),
+    // A rotated OAuth refresh token goes back to the factory to keep, over the IPC channel only.
+    onMcpRefreshTokenRenewed: (renewal) => send({ type: "McpRefreshTokenRenewed", ...renewal }),
+  });
   // The factory–gateway channel (ADR-0015): only the factory holds this IPC channel. It carries approved GitHub writes and the MCP connections (ADR-0017).
   process.on("message", (message: unknown) => {
     const { type, requestId, writeId, write, connections, name } = (typeof message === "object" && message !== null ? message : {}) as Record<string, unknown>;

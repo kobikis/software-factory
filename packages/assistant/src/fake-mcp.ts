@@ -16,7 +16,14 @@
  * without it, as a server that keeps sessions does. It keeps each request's
  * method, JSON-RPC method and headers of interest, and what each
  * `initialize` offered, so a test can see what reached it.
+ *
+ * With `oauth` set, it is an OAuth-protected server, as MCP's authorization
+ * spec has one: the fake authorization server answers its OAuth paths (the
+ * metadata, registration, consent and token endpoint, by the request's
+ * `url`), and every MCP request needs an access token it handed out, else
+ * 401 with the protected-resource metadata's address.
  */
+import { FakeOAuthServer } from "@software-factory/foreman/fake-oauth";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { McpToolDefinition } from "./gateway-protocol.ts";
@@ -45,6 +52,8 @@ export const FAKE_MCP_PROTOCOL_VERSION = "2025-06-18";
 
 export interface FakeMcpRequest {
   readonly method: string;
+  /** The URL as the client meant it (`https://<host><path>?<query>`), when the fake serves OAuth paths too. */
+  readonly url?: string;
   /** Header names in lowercase. */
   readonly headers: Readonly<Record<string, string | undefined>>;
   readonly body: string;
@@ -79,6 +88,8 @@ export class FakeMcpServer {
   hang = false;
   /** Answer 401 to any request without this header (name in lowercase) holding exactly this value, as a server taking an API key. */
   requireHeader: { readonly name: string; readonly value: string } | undefined;
+  /** Its authorization server, when it takes OAuth access tokens only. */
+  oauth: FakeOAuthServer | undefined;
   /** List at most this many tools a page, with a cursor for the rest. */
   pageSize: number | undefined;
   /** Every request, in order. */
@@ -103,7 +114,15 @@ export class FakeMcpServer {
     this.tools = this.tools.filter((tool) => tool.name !== name);
   }
 
+  /** Makes it an OAuth-protected server with its own fake authorization server, which it returns. */
+  useOAuth(server = new FakeOAuthServer()): FakeOAuthServer {
+    this.oauth = server;
+    return server;
+  }
+
   handle(request: FakeMcpRequest): Promise<FakeMcpAnswer> {
+    const oauthAnswer = this.oauth !== undefined && request.url !== undefined ? this.oauth.handle({ ...request, url: request.url }) : undefined;
+    if (oauthAnswer !== undefined) return Promise.resolve(oauthAnswer);
     let message: { id?: unknown; method?: unknown; params?: unknown } | undefined;
     try {
       message = JSON.parse(request.body) as typeof message;
@@ -123,6 +142,11 @@ export class FakeMcpServer {
     if (this.hang) return new Promise(() => {});
     if (this.refuse) return Promise.resolve(plain(401, { error: "unauthorized" }));
     if (this.requireHeader !== undefined && header(this.requireHeader.name) !== this.requireHeader.value) return Promise.resolve(plain(401, { error: "unauthorized" }));
+    if (this.oauth !== undefined && !this.oauth.accepts(header("authorization"))) {
+      const where = request.url === undefined ? undefined : new URL(request.url);
+      const metadata = where === undefined ? "" : `${where.origin}/.well-known/oauth-protected-resource${where.pathname.replace(/\/$/, "")}`;
+      return Promise.resolve({ ...plain(401, { error: "invalid_token" }), headers: { "content-type": "application/json", "www-authenticate": `Bearer resource_metadata="${metadata}"` } });
+    }
     if (request.method === "DELETE") {
       this.#sessions.delete(header("mcp-session-id") ?? "");
       return Promise.resolve({ status: 204, headers: {}, body: "" });
@@ -174,7 +198,7 @@ function plain(status: number, body: unknown): FakeMcpAnswer {
   return { status, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
 }
 
-/** The fake on a loopback port, for tests that need a real HTTP server: every path is the MCP endpoint. */
+/** The fake on a loopback port, for tests that need a real HTTP server: every path but its OAuth ones is the MCP endpoint. */
 export async function startFakeMcpServer(server = new FakeMcpServer()): Promise<{ readonly url: string; readonly server: FakeMcpServer; close(): Promise<void> }> {
   const http: Server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -182,7 +206,10 @@ export async function startFakeMcpServer(server = new FakeMcpServer()): Promise<
     request.on("end", () => {
       const headers: Record<string, string | undefined> = {};
       for (const [name, value] of Object.entries(request.headers)) headers[name] = Array.isArray(value) ? value.join(", ") : value;
-      void server.handle({ method: request.method ?? "GET", headers, body: Buffer.concat(chunks).toString("utf8") }).then((answer) => {
+      // Reached as `<url>/<host><path>` (the loopback transport's way): the URL the client meant is https://<host><path>.
+      const [, host = "", ...rest] = (request.url ?? "/").split("/");
+      const url = `https://${host}/${rest.join("/")}`;
+      void server.handle({ method: request.method ?? "GET", url, headers, body: Buffer.concat(chunks).toString("utf8") }).then((answer) => {
         response.writeHead(answer.status, answer.headers).end(answer.body);
       });
     });

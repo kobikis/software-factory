@@ -10,9 +10,30 @@ import type {
 } from "./commands.ts";
 import type { ForemanEvent, McpConnectionChange } from "./events.ts";
 import type { Surface } from "./orders.ts";
-import type { AssistantMcpConnection, AssistantMcpRefusal, AssistantMcpToolsResult, McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
-import { connectionSecretValueProblem, MCP_CONNECTION_SECRET_KINDS, mcpConnectionSecretName } from "./ports/connection-secrets.ts";
-import type { AssistantPort, ConnectionSecrets, HostResolver } from "./ports/index.ts";
+import { timingSafeEqual } from "node:crypto";
+import {
+  authorizationUrl,
+  discoverOAuth,
+  OAuthProblem,
+  pastedClientAuth,
+  randomValue,
+  redeemCode,
+  registerClient,
+  type OAuthClient,
+  type OAuthDiscovery,
+} from "./mcp-oauth.ts";
+import type {
+  AssistantMcpConnection,
+  AssistantMcpCredential,
+  AssistantMcpRefusal,
+  AssistantMcpToolsResult,
+  McpOAuthClientAuth,
+  McpSignIn,
+  McpToolDefinition,
+  McpToolSwitch,
+} from "./ports/assistant.ts";
+import { connectionSecretValueProblem, MCP_CONNECTION_SECRET_KINDS, mcpConnectionSecretName, type McpConnectionSecretKind } from "./ports/connection-secrets.ts";
+import type { AssistantPort, ConnectionSecrets, HostResolver, OAuthHttp } from "./ports/index.ts";
 import { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 import { errorText } from "./text.ts";
 
@@ -26,13 +47,27 @@ import { errorText } from "./text.ts";
  * Assistant gateway on every change (`setMcpConnections`) and has the
  * gateway list a connection's tools (`listMcpTools`).
  *
- * A connection's secrets (a header token) are kept only in the Keychain,
- * under the connection's own names (`mcp-<connection>-<kind>`), and in
- * memory to hand to the gateway with the set: never in the Checkpoint, an
- * event or a card.
+ * A connection's secrets (a header token; an OAuth refresh token and client
+ * registration) are kept only in the Keychain, under the connection's own
+ * names (`mcp-<connection>-<kind>`), and in memory to hand to the gateway
+ * with the set: never in the Checkpoint, an event or a card.
+ *
+ * An OAuth connection signs in through the factory (mcp-oauth.ts): the
+ * owner presses Connect, the server's web route starts an attempt here
+ * (`startSignIn`) and sends the browser to consent, and the factory's
+ * callback finishes it (`finishSignIn`), keeping the refresh token. The
+ * gateway refreshes access tokens itself, and hands back a refresh token
+ * the server rotated (`onMcpRefreshTokenRenewed`).
  */
 
-export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none", "header-token"];
+export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none", "header-token", "oauth"];
+
+/** How long the owner has on an authorization server's consent page. */
+export const MCP_SIGN_IN_ATTEMPT_MS = 10 * 60 * 1000;
+/** At most this many sign-in attempts wait at once; a new one drops the oldest. */
+const MAX_SIGN_IN_ATTEMPTS = 5;
+/** The longest client ID or secret the factory keeps. */
+const MCP_CLIENT_LIMIT = 1024;
 export const MCP_TOOL_SWITCH_VALUES: readonly McpToolSwitch[] = ["off", "ask", "on"];
 
 /** The longest connection name, so its tools' combined names fit the model. Twin: MCP_CONNECTION_NAME_LIMIT in the assistant package's gateway-protocol.ts. */
@@ -126,6 +161,20 @@ export interface McpConnectionView {
   readonly tools: readonly McpToolView[];
   /** The Assistant runs on a local model, which never uses MCP connections. */
   readonly localModel: boolean;
+  /** An OAuth connection's sign-in, never a token: whether it is signed in, where, and which client it signs in as. */
+  readonly oauth?: McpOAuthView;
+  /** Why the owner's last Connect didn't sign in, in words, until one does. */
+  readonly signInProblem?: string;
+}
+
+/** An OAuth connection's sign-in as its card shows it. */
+export interface McpOAuthView {
+  /** The factory holds a refresh token for it. */
+  readonly signedIn: boolean;
+  /** The authorization server it signed in at. */
+  readonly issuer?: string;
+  /** The client it signs in as: one the factory registered, one the owner pasted, or none yet. */
+  readonly client: "registered" | "pasted" | "none";
 }
 
 interface StoredTool {
@@ -147,6 +196,91 @@ interface StoredConnection {
   readonly listed?: { readonly at: string; readonly tools: readonly McpToolDefinition[] };
   /** Why the last listing failed, until one works. */
   readonly problem?: { readonly at: string; readonly refusal: AssistantMcpRefusal; readonly reason: string };
+  /** An OAuth connection's last sign-in: where and when. Its tokens are in the Keychain, never here. */
+  readonly oauth?: { readonly issuer: string; readonly signedInAt: string };
+}
+
+/**
+ * An OAuth connection's client, as kept in the Keychain as one line of JSON
+ * (`mcp-<connection>-oauth-client`): the client registration, and once
+ * signed in, where its refresh token is redeemed and for which resource.
+ */
+interface KeptOAuthClient {
+  readonly clientId: string;
+  readonly clientSecret?: string;
+  /** Registered by the factory (dynamic registration), or pasted by the owner. */
+  readonly registered: boolean;
+  readonly clientAuth?: McpOAuthClientAuth;
+  readonly issuer?: string;
+  readonly tokenEndpoint?: string;
+  readonly resource?: string;
+  /** The redirect URI it was registered with or signed in through. */
+  readonly redirectUri?: string;
+}
+
+/** An OAuth connection's secrets, as read from or written to the Keychain. */
+interface OAuthSecrets {
+  readonly refreshToken?: string;
+  readonly client?: KeptOAuthClient;
+}
+
+/** A Connect waiting for the authorization server's callback: in memory only, so a restart forgets it. */
+interface SignInAttempt {
+  readonly name: string;
+  readonly url: string;
+  readonly state: string;
+  readonly verifier: string;
+  readonly redirectUri: string;
+  readonly discovery: OAuthDiscovery;
+  readonly client: OAuthClient & { readonly registered: boolean };
+  readonly expiresAt: number;
+}
+
+/** What came of starting an OAuth sign-in: where to send the owner's browser, and the attempt's id for its cookie; or why not. */
+export type McpSignInStart = { readonly ok: true; readonly url: string; readonly attemptId: string } | { readonly ok: false; readonly error: string };
+
+/** What came of an OAuth callback, as a fixed word: the card says why, when it failed. */
+export type McpSignInOutcome = "connected" | "denied" | "expired" | "failed";
+
+export interface McpSignInFinish {
+  readonly outcome: McpSignInOutcome;
+  /** The connection the attempt was for, when the factory knows it. */
+  readonly name?: string;
+}
+
+/** A kept client as one line of printable ASCII JSON, as the Keychain takes it. */
+function clientText(client: KeptOAuthClient): string {
+  return JSON.stringify(client).replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/** Whether two secrets are the same, in time that doesn't depend on where they differ. */
+function sameSecret(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** A kept client read back, if it is whole. */
+function parseClient(text: string | undefined): KeptOAuthClient | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const value = JSON.parse(text) as Record<string, unknown>;
+    const { clientId, clientSecret, registered, clientAuth, issuer, tokenEndpoint, resource, redirectUri } = value;
+    if (typeof clientId !== "string" || clientId === "" || typeof registered !== "boolean") return undefined;
+    const optional = (key: string, field: unknown) => (typeof field === "string" ? { [key]: field } : {});
+    return {
+      clientId,
+      registered,
+      ...optional("clientSecret", clientSecret),
+      ...(clientAuth === "none" || clientAuth === "client_secret_basic" || clientAuth === "client_secret_post" ? { clientAuth } : {}),
+      ...optional("issuer", issuer),
+      ...optional("tokenEndpoint", tokenEndpoint),
+      ...optional("resource", resource),
+      ...optional("redirectUri", redirectUri),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** What the Checkpoint keeps of MCP connections. */
@@ -252,6 +386,8 @@ export interface McpConnectionsHost {
   emit(event: ForemanEvent): Promise<void>;
   /** Whether the Assistant runs on a local model now. */
   localModel(): boolean;
+  /** HTTPS for OAuth sign-ins: metadata, client registration and the code exchange. */
+  readonly oauthHttp: OAuthHttp;
 }
 
 type Result = CommandResult<McpConnectionCommand>;
@@ -261,27 +397,68 @@ export function createMcpConnections(host: McpConnectionsHost) {
   let connections: StoredConnection[] = [];
   /** Each header-token connection's token, as read from or written to the Keychain: only ever handed to the gateway. */
   const tokens = new Map<string, string>();
+  /** Each OAuth connection's refresh token and client, as read from or written to the Keychain: only ever handed to the gateway. */
+  const oauthSecrets = new Map<string, OAuthSecrets>();
+  /** Why each connection's last Connect failed, until one works. */
+  const signInProblems = new Map<string, string>();
+  /** Connects waiting for their callback, by the id in the browser's cookie. */
+  const attempts = new Map<string, SignInAttempt>();
 
   const find = (name: unknown) => connections.find((connection) => connection.name === name);
   const replace = (name: string, next: StoredConnection | undefined) => {
     connections = next === undefined ? connections.filter((connection) => connection.name !== name) : connections.map((connection) => (connection.name === name ? next : connection));
   };
 
-  /** Why the connection can't sign in as it should, before the gateway is even asked: its token isn't in the Keychain. */
+  /**
+   * Why the connection can't sign in as it should, before the gateway is
+   * even asked: its token, or the refresh token of an OAuth connection that
+   * was signed in, isn't in the Keychain.
+   */
   function missingCredential(connection: StoredConnection): string | undefined {
+    if (connection.signIn === "oauth") {
+      if (connection.oauth === undefined || oauthCredential(connection.name) !== undefined) return undefined;
+      return `The factory has no OAuth sign-in for ${connection.name} in the Keychain. Press Connect to sign in again.`;
+    }
     if (connection.signIn !== "header-token" || tokens.has(connection.name)) return undefined;
     return `The factory has no token for ${connection.name} in the Keychain. Paste it again on its card.`;
   }
 
+  /** An OAuth connection's credential for the gateway, if it is signed in. */
+  function oauthCredential(name: string): AssistantMcpCredential | undefined {
+    const { refreshToken, client } = oauthSecrets.get(name) ?? {};
+    if (refreshToken === undefined || client?.tokenEndpoint === undefined || client.resource === undefined || client.clientAuth === undefined) return undefined;
+    return {
+      kind: "oauth",
+      refreshToken,
+      tokenEndpoint: client.tokenEndpoint,
+      resource: client.resource,
+      clientId: client.clientId,
+      ...(client.clientSecret !== undefined && client.clientAuth !== "none" && { clientSecret: client.clientSecret }),
+      clientAuth: client.clientAuth,
+    };
+  }
+
+  function oauthView(connection: StoredConnection): McpOAuthView {
+    const client = oauthSecrets.get(connection.name)?.client;
+    return {
+      signedIn: oauthCredential(connection.name) !== undefined,
+      ...(connection.oauth !== undefined && { issuer: connection.oauth.issuer }),
+      client: client === undefined ? "none" : client.registered ? "registered" : "pasted",
+    };
+  }
+
   function view(connection: StoredConnection): McpConnectionView {
     const missing = missingCredential(connection);
+    // An OAuth connection is connected only while signed in.
+    const signedOut = connection.signIn === "oauth" && oauthCredential(connection.name) === undefined;
     const status: McpConnectionStatus = !connection.enabled
       ? "off"
       : connection.problem !== undefined || missing !== undefined
         ? "needs-attention"
-        : connection.listed !== undefined
+        : connection.listed !== undefined && !signedOut
           ? "connected"
           : "not-connected";
+    const signInProblem = signInProblems.get(connection.name);
     return {
       name: connection.name,
       url: connection.url,
@@ -298,6 +475,8 @@ export function createMcpConnections(host: McpConnectionsHost) {
         return { ...tool, switch: setting?.switch ?? "off", pinned: setting?.pinned !== undefined, ...(unusable !== undefined && { unusable }) };
       }),
       localModel: host.localModel(),
+      ...(connection.signIn === "oauth" && { oauth: oauthView(connection) }),
+      ...(signInProblem !== undefined && { signInProblem }),
     };
   }
 
@@ -305,14 +484,9 @@ export function createMcpConnections(host: McpConnectionsHost) {
   function gatewaySet(): AssistantMcpConnection[] {
     return connections.map(({ name, url, signIn, header, enabled, tools }) => {
       const token = signIn === "header-token" ? tokens.get(name) : undefined;
-      return {
-        name,
-        url,
-        signIn,
-        enabled,
-        tools,
-        ...(token !== undefined && { credential: { kind: "header-token" as const, ...(header !== undefined && { header }), token } }),
-      };
+      const credential: AssistantMcpCredential | undefined =
+        token !== undefined ? { kind: "header-token", ...(header !== undefined && { header }), token } : signIn === "oauth" ? oauthCredential(name) : undefined;
+      return { name, url, signIn, enabled, tools, ...(credential !== undefined && { credential }) };
     });
   }
 
@@ -362,17 +536,38 @@ export function createMcpConnections(host: McpConnectionsHost) {
 
   /**
    * Why a sign-in can't be taken, if it can't: a header-token connection
-   * needs a token (unless `tokenKept`) and a header it may use; any other
-   * takes neither.
+   * needs a token (unless `tokenKept`) and a header it may use; an OAuth
+   * connection may take a client ID (and secret) the owner pasted; any
+   * other takes none of these.
    */
-  function signInProblem(signIn: McpSignIn, header: string | undefined, token: string | undefined, tokenKept: boolean): string | undefined {
-    if (!MCP_SIGN_IN_METHODS.includes(signIn)) return "An MCP connection signs in with none or a header token for now.";
-    if (signIn !== "header-token") return header !== undefined || token !== undefined ? "Only a header-token connection takes a token and a header." : undefined;
+  function signInProblem(
+    signIn: McpSignIn,
+    fields: { readonly header?: string | undefined; readonly token?: string | undefined; readonly clientId?: string | undefined; readonly clientSecret?: string | undefined },
+    tokenKept: boolean,
+  ): string | undefined {
+    const { header, token, clientId, clientSecret } = fields;
+    if (!MCP_SIGN_IN_METHODS.includes(signIn)) return "An MCP connection signs in with none, a header token or OAuth.";
+    if (clientSecret !== undefined && clientSecret !== "" && (clientId === undefined || clientId === "")) return "Paste the client ID with its secret.";
+    if (signIn !== "oauth" && ((clientId !== undefined && clientId !== "") || (clientSecret !== undefined && clientSecret !== ""))) {
+      return "Only an OAuth connection takes a client ID and secret.";
+    }
+    if (signIn !== "header-token") {
+      if (header !== undefined || token !== undefined) return "Only a header-token connection takes a token and a header.";
+      if (clientId === undefined || clientId === "") return undefined;
+      if (clientId.length > MCP_CLIENT_LIMIT || (clientSecret?.length ?? 0) > MCP_CLIENT_LIMIT) return `A client ID or secret can be at most ${MCP_CLIENT_LIMIT} characters.`;
+      return connectionSecretValueProblem(clientId) ?? (clientSecret === undefined || clientSecret === "" ? undefined : connectionSecretValueProblem(clientSecret));
+    }
     if (header !== undefined && header !== "") {
       const problem = mcpHeaderNameProblem(header);
       if (problem !== undefined) return problem;
     }
     return token === undefined && tokenKept ? undefined : tokenProblem(token);
+  }
+
+  /** A client the owner pasted, as kept: not yet signed in with. */
+  function pastedClient(clientId: string | undefined, clientSecret: string | undefined): KeptOAuthClient | undefined {
+    if (clientId === undefined || clientId === "") return undefined;
+    return { clientId, ...(clientSecret !== undefined && clientSecret !== "" && { clientSecret }), registered: false };
   }
 
   /** Runs a Keychain change, or says why it couldn't be made, never with a secret in the words. */
@@ -390,10 +585,36 @@ export function createMcpConnections(host: McpConnectionsHost) {
     for (const kind of MCP_CONNECTION_SECRET_KINDS) await host.secrets.delete(mcpConnectionSecretName(name, kind));
   }
 
+  /** A connection's secrets as the Keychain holds them, by kind. */
+  function secretsOf(name: string): Partial<Record<McpConnectionSecretKind, string>> {
+    const token = tokens.get(name);
+    const { refreshToken, client } = oauthSecrets.get(name) ?? {};
+    return {
+      ...(token !== undefined && { "header-token": token }),
+      ...(refreshToken !== undefined && { "oauth-refresh": refreshToken }),
+      ...(client !== undefined && { "oauth-client": clientText(client) }),
+    };
+  }
+
+  /**
+   * Makes the Keychain hold `next` for the connection now named `name`, once
+   * named `previous`: writes what changed or moved, then deletes what it no
+   * longer has (every kind of the old name on a rename).
+   */
+  async function keepSecrets(previous: string, name: string, next: Partial<Record<McpConnectionSecretKind, string>>): Promise<void> {
+    const before = secretsOf(previous);
+    for (const kind of MCP_CONNECTION_SECRET_KINDS) {
+      const value = next[kind];
+      if (value !== undefined && (value !== before[kind] || name !== previous)) await host.secrets.write(mcpConnectionSecretName(name, kind), value);
+    }
+    if (name !== previous) await deleteSecrets(previous);
+    else for (const kind of MCP_CONNECTION_SECRET_KINDS) if (next[kind] === undefined && before[kind] !== undefined) await host.secrets.delete(mcpConnectionSecretName(name, kind));
+  }
+
   async function add(command: AddMcpConnection): Promise<Result> {
     const nameProblem = mcpConnectionNameProblem(command.name);
     if (nameProblem !== undefined) return { ok: false, error: nameProblem };
-    const signInIssue = signInProblem(command.signIn, command.header, command.token, false);
+    const signInIssue = signInProblem(command.signIn, command, false);
     if (signInIssue !== undefined) return { ok: false, error: signInIssue };
     if (find(command.name) !== undefined) return { ok: false, error: `There is already an MCP connection named ${command.name}.` };
     const urlProblem = await mcpUrlProblemAfterDns(command.url, host.hostResolver);
@@ -407,13 +628,20 @@ export function createMcpConnections(host: McpConnectionsHost) {
         if (failed !== undefined) return { ok: false, error: failed };
         tokens.set(command.name, token);
       }
+      const client = command.signIn === "oauth" ? pastedClient(command.clientId, command.clientSecret) : undefined;
+      if (client !== undefined) {
+        const failed = await inKeychain("keep the client in the Keychain", () => host.secrets.write(mcpConnectionSecretName(command.name, "oauth-client"), clientText(client)));
+        if (failed !== undefined) return { ok: false, error: failed };
+        oauthSecrets.set(command.name, { client });
+      }
       const connection: StoredConnection = { name: command.name, url: command.url, signIn: command.signIn, ...(header !== undefined && { header }), enabled: true, tools: [] };
       connections = [...connections, connection];
       sendSet();
       await changed(connection, "added", command.from);
       return { ok: true, name: command.name };
     });
-    if (added.ok) await list(command.name, command.from);
+    // An OAuth connection has nothing to list with until the owner signs in.
+    if (added.ok && command.signIn !== "oauth") await list(command.name, command.from);
     return added;
   }
 
@@ -442,25 +670,38 @@ export function createMcpConnections(host: McpConnectionsHost) {
       if (signIn === "header-token" && kept !== undefined && newServer && command.token === undefined) {
         return { ok: false, error: "Paste the token for the new URL: a token goes only to the server it was given for." };
       }
-      const signInIssue = signInProblem(signIn, command.header, command.token, kept !== undefined);
+      const signInIssue = signInProblem(signIn, command, kept !== undefined);
       if (signInIssue !== undefined) return { ok: false, error: signInIssue };
       const token = signIn === "header-token" ? (command.token ?? kept) : undefined;
       const header = signIn !== "header-token" ? undefined : command.header === undefined ? current.header : command.header === "" ? undefined : command.header;
-      newCredential = signIn !== current.signIn || header !== current.header || token !== kept;
+      // OAuth: a pasted client replaces the client, and the owner signs in again with it; a new server keeps only a pasted client.
+      const held = signIn === "oauth" && current.signIn === "oauth" ? (oauthSecrets.get(current.name) ?? {}) : {};
+      const pasted = pastedClient(command.clientId, command.clientSecret);
+      const client = signIn !== "oauth" ? undefined : (pasted ?? (newServer ? (held.client?.registered === false ? pastedClient(held.client.clientId, held.client.clientSecret) : undefined) : held.client));
+      const refreshToken = signIn === "oauth" && pasted === undefined && !newServer ? held.refreshToken : undefined;
+      const oauth: OAuthSecrets = { ...(refreshToken !== undefined && { refreshToken }), ...(client !== undefined && { client }) };
+      newCredential = signIn !== current.signIn || header !== current.header || token !== kept || refreshToken !== held.refreshToken;
       // The Keychain first: if it won't change, nothing else does.
-      const failed = await inKeychain("change the connection's secrets in the Keychain", async () => {
-        if (token !== undefined && (token !== kept || newName !== current.name)) await host.secrets.write(mcpConnectionSecretName(newName, "header-token"), token);
-        if (newName !== current.name) await deleteSecrets(current.name);
-        else if (token === undefined && current.signIn === "header-token") await host.secrets.delete(mcpConnectionSecretName(current.name, "header-token"));
-      });
+      const failed = await inKeychain("change the connection's secrets in the Keychain", () =>
+        keepSecrets(current.name, newName, {
+          ...(token !== undefined && { "header-token": token }),
+          ...(refreshToken !== undefined && { "oauth-refresh": refreshToken }),
+          ...(client !== undefined && { "oauth-client": clientText(client) }),
+        }),
+      );
       if (failed !== undefined) return { ok: false, error: failed };
       tokens.delete(current.name);
+      oauthSecrets.delete(current.name);
       if (token !== undefined) tokens.set(newName, token);
+      if (signIn === "oauth" && (refreshToken !== undefined || client !== undefined)) oauthSecrets.set(newName, oauth);
+      const problemNow = signInProblems.get(current.name);
+      signInProblems.delete(current.name);
+      if (problemNow !== undefined && signIn === "oauth" && pasted === undefined && !newServer) signInProblems.set(newName, problemNow);
       // A new URL is a new server: what was listed and pinned was another's. A new name may leave a tool's combined name too long: it goes Off.
       const tools = newServer
         ? []
         : current.tools.map((tool) => (mcpToolNameProblem(newName, tool.name) === undefined ? tool : { name: tool.name, switch: "off" as const }));
-      const { listed, problem, header: _header, ...rest } = current;
+      const { listed, problem, header: _header, oauth: signedIn, ...rest } = current;
       const next: StoredConnection = {
         ...rest,
         name: newName,
@@ -470,14 +711,17 @@ export function createMcpConnections(host: McpConnectionsHost) {
         tools,
         ...(!newServer && listed !== undefined && { listed }),
         ...(!newServer && problem !== undefined && { problem }),
+        ...(refreshToken !== undefined && signedIn !== undefined && { oauth: signedIn }),
       };
       replace(command.name, next);
       sendSet();
       await changed(next, "edited", command.from, newName !== command.name ? { previousName: command.name } : {});
       return { ok: true, name: newName };
     });
-    // A new server, or a new way in: the tools are listed again, so the card says whether the credential works.
-    if (edited.ok && (newServer || (newCredential && find(newName)?.enabled === true))) await list(newName, command.from);
+    // A new server, or a new way in: the tools are listed again, so the card says whether the credential works. An OAuth connection lists once signed in.
+    const now = find(newName);
+    const signedOut = now?.signIn === "oauth" && oauthCredential(newName) === undefined;
+    if (edited.ok && !signedOut && (newServer || (newCredential && now?.enabled === true))) await list(newName, command.from);
     return edited;
   }
 
@@ -487,12 +731,165 @@ export function createMcpConnections(host: McpConnectionsHost) {
       const failed = await inKeychain("delete the connection's secrets from the Keychain", () => deleteSecrets(command.name));
       if (failed !== undefined) return { ok: false, error: failed };
       tokens.delete(command.name);
+      oauthSecrets.delete(command.name);
+      signInProblems.delete(command.name);
+      for (const [id, attempt] of attempts) if (attempt.name === command.name) attempts.delete(id);
       replace(command.name, undefined);
       sendSet();
       await host.emit({ type: "McpConnectionRemoved", at: host.now(), name: command.name, from: command.from });
       return { ok: true, name: command.name };
     });
   }
+
+  /** Records why a Connect didn't sign in, so the card says it. */
+  async function signInFailed(name: string, problem: string): Promise<void> {
+    await host.serially(async () => {
+      const connection = find(name);
+      if (connection === undefined) return;
+      signInProblems.set(name, problem);
+      await changed(connection, "sign-in-failed", "ui");
+    });
+  }
+
+  /**
+   * Starts an OAuth connection's Connect: reads where to sign in, finds the
+   * client (the one registered or pasted, or registers one), and keeps an
+   * attempt (state, PKCE verifier) for the callback. Not a command: only the
+   * factory's web route calls it, setting the attempt's id in the owner's
+   * browser as a cookie.
+   */
+  async function startSignIn(input: { readonly name: string; readonly redirectUri: string }): Promise<McpSignInStart> {
+    const connection = find(input.name);
+    if (connection === undefined) return { ok: false, error: `There is no MCP connection named ${String(input.name).slice(0, 40)}.` };
+    if (connection.signIn !== "oauth") return { ok: false, error: `${connection.name} doesn't sign in with OAuth.` };
+    const deps = { http: host.oauthHttp, resolver: host.hostResolver };
+    try {
+      const discovery = await discoverOAuth(deps, connection.url);
+      const held = oauthSecrets.get(connection.name)?.client;
+      let client: SignInAttempt["client"];
+      if (held !== undefined && !held.registered) {
+        client = { clientId: held.clientId, ...(held.clientSecret !== undefined && { clientSecret: held.clientSecret }), clientAuth: pastedClientAuth(held.clientSecret !== undefined, discovery), registered: false };
+      } else if (held?.registered && held.clientAuth !== undefined && held.issuer === discovery.issuer && held.redirectUri === input.redirectUri) {
+        client = { clientId: held.clientId, ...(held.clientSecret !== undefined && { clientSecret: held.clientSecret }), clientAuth: held.clientAuth, registered: true };
+      } else if (discovery.registrationEndpoint !== undefined) {
+        client = { ...(await registerClient(deps, discovery, input.redirectUri)), registered: true };
+      } else {
+        throw new OAuthProblem(
+          `${new URL(discovery.issuer).host} doesn't register clients by itself. Register the factory with it (redirect URI ${input.redirectUri}) and paste the client ID (and secret, if it gave one) on the card.`,
+        );
+      }
+      const attempt: SignInAttempt = {
+        name: connection.name,
+        url: connection.url,
+        state: randomValue(),
+        verifier: randomValue(),
+        redirectUri: input.redirectUri,
+        discovery,
+        client,
+        expiresAt: Date.parse(host.now()) + MCP_SIGN_IN_ATTEMPT_MS,
+      };
+      const attemptId = randomValue();
+      attempts.set(attemptId, attempt);
+      while (attempts.size > MAX_SIGN_IN_ATTEMPTS) attempts.delete(attempts.keys().next().value!);
+      return { ok: true, url: host.oauthHttp.browserUrl(authorizationUrl(discovery, client, attempt)), attemptId };
+    } catch (error) {
+      const problem = error instanceof OAuthProblem ? error.message : `The factory couldn't start the sign-in: ${errorText(error)}`;
+      await signInFailed(connection.name, problem);
+      return { ok: false, error: problem };
+    }
+  }
+
+  /**
+   * The authorization server's callback: checks the attempt (one use, ten
+   * minutes), the state and the issuer, trades the code (with the attempt's
+   * PKCE verifier and the resource indicator) for a refresh token, keeps it
+   * and the client in the Keychain, hands them to the gateway, and lists the
+   * tools. Anything wrong keeps nothing, and the card says why.
+   */
+  async function finishSignIn(input: { readonly attemptId: string | undefined; readonly query: URLSearchParams }): Promise<McpSignInFinish> {
+    const attempt = input.attemptId === undefined ? undefined : attempts.get(input.attemptId);
+    // The attempt is spent, whatever happens.
+    if (input.attemptId !== undefined) attempts.delete(input.attemptId);
+    if (attempt === undefined) return { outcome: "expired" };
+    const { name } = attempt;
+    const issuerHost = new URL(attempt.discovery.issuer).host;
+    const failed = async (outcome: McpSignInOutcome, problem: string): Promise<McpSignInFinish> => {
+      await signInFailed(name, problem);
+      return { outcome, name };
+    };
+    if (Date.parse(host.now()) > attempt.expiresAt) return failed("expired", "The sign-in took longer than ten minutes, so it was dropped. Press Connect to try again.");
+    const state = input.query.get("state") ?? "";
+    if (!sameSecret(state, attempt.state)) return failed("failed", "The sign-in came back without the state the factory sent, so it was dropped. Press Connect to try again.");
+    const error = input.query.get("error");
+    if (error !== null) {
+      if (error === "access_denied") return failed("denied", `You didn't allow the Assistant to sign in to ${name}.`);
+      const said = `${error} ${input.query.get("error_description") ?? ""}`.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200);
+      return failed("failed", `${issuerHost} didn't sign the Assistant in: ${said}.`);
+    }
+    const issued = input.query.get("iss");
+    if (issued !== null && issued.replace(/\/$/, "") !== attempt.discovery.issuer.replace(/\/$/, "")) {
+      return failed("failed", "The sign-in came back from another authorization server than the one the factory sent you to, so it was dropped.");
+    }
+    const code = input.query.get("code");
+    if (code === null || code === "") return failed("failed", `${issuerHost} sent no authorization code back. Press Connect to try again.`);
+    const stillThere = () => {
+      const connection = find(name);
+      return connection !== undefined && connection.signIn === "oauth" && connection.url === attempt.url ? connection : undefined;
+    };
+    const changedMeanwhile = `${name} changed while you signed in, so the sign-in was dropped. Press Connect to try again.`;
+    if (stillThere() === undefined) return failed("failed", changedMeanwhile);
+    let refreshToken: string;
+    try {
+      refreshToken = await redeemCode({ http: host.oauthHttp, resolver: host.hostResolver }, attempt.discovery, attempt.client, {
+        code,
+        redirectUri: attempt.redirectUri,
+        verifier: attempt.verifier,
+      });
+    } catch (redeemError) {
+      return failed("failed", redeemError instanceof OAuthProblem ? redeemError.message : `The factory couldn't finish the sign-in: ${errorText(redeemError)}`);
+    }
+    const client: KeptOAuthClient = {
+      clientId: attempt.client.clientId,
+      ...(attempt.client.clientSecret !== undefined && { clientSecret: attempt.client.clientSecret }),
+      registered: attempt.client.registered,
+      clientAuth: attempt.client.clientAuth,
+      issuer: attempt.discovery.issuer,
+      tokenEndpoint: attempt.discovery.tokenEndpoint,
+      resource: attempt.discovery.resource,
+      redirectUri: attempt.redirectUri,
+    };
+    const kept = await host.serially(async (): Promise<string | undefined> => {
+      const connection = stillThere();
+      if (connection === undefined) return changedMeanwhile;
+      const problem = await inKeychain("keep the sign-in in the Keychain", () => keepSecrets(name, name, { "oauth-refresh": refreshToken, "oauth-client": clientText(client) }));
+      if (problem !== undefined) return problem;
+      oauthSecrets.set(name, { refreshToken, client });
+      signInProblems.delete(name);
+      const { problem: _problem, ...rest } = connection;
+      const next: StoredConnection = { ...rest, oauth: { issuer: attempt.discovery.issuer, signedInAt: host.now() } };
+      replace(name, next);
+      sendSet();
+      await changed(next, "signed-in", "ui");
+      return undefined;
+    });
+    if (kept !== undefined) return failed("failed", kept);
+    if (find(name)?.enabled === true) await list(name, "ui");
+    return { outcome: "connected", name };
+  }
+
+  // The gateway was handed a new refresh token in place of the one it held (the server rotates them): it is kept, if it replaces the one the factory holds.
+  host.assistant.onMcpRefreshTokenRenewed((renewal) => {
+    host
+      .serially(async () => {
+        const held = oauthSecrets.get(renewal.name);
+        if (held?.refreshToken === undefined || held.refreshToken !== renewal.replaces || connectionSecretValueProblem(renewal.refreshToken) !== undefined) return;
+        oauthSecrets.set(renewal.name, { ...held, refreshToken: renewal.refreshToken });
+        sendSet();
+        // If the Keychain won't take it, the gateway still holds it; after a restart the owner may need to Connect again.
+        await inKeychain("keep the renewed refresh token", () => host.secrets.write(mcpConnectionSecretName(renewal.name, "oauth-refresh"), renewal.refreshToken));
+      })
+      .catch(() => {});
+  });
 
   function setEnabled(command: SetMcpConnectionEnabled): Promise<Result> {
     return host.serially(async () => {
@@ -568,17 +965,30 @@ export function createMcpConnections(host: McpConnectionsHost) {
     snapshot(): McpConnectionsState {
       return { connections };
     },
-    /** Takes the Checkpoint's connections back, reads their tokens from the Keychain, and hands them to the gateway. */
+    startSignIn,
+    finishSignIn,
+    /** Takes the Checkpoint's connections back, reads their secrets from the Keychain, and hands them to the gateway. */
     async restore(saved: McpConnectionsState | undefined): Promise<void> {
       connections = Array.isArray(saved?.connections) ? [...saved.connections] : [];
       tokens.clear();
-      for (const connection of connections) {
-        if (connection.signIn !== "header-token") continue;
+      oauthSecrets.clear();
+      const read = async (name: string, kind: McpConnectionSecretKind): Promise<string | undefined> => {
         try {
-          const token = await host.secrets.read(mcpConnectionSecretName(connection.name, "header-token"));
-          if (token !== undefined) tokens.set(connection.name, token);
+          return await host.secrets.read(mcpConnectionSecretName(name, kind));
         } catch {
-          // Unreadable is as good as missing: the card asks for the token again.
+          // Unreadable is as good as missing: the card asks for the token or a sign-in again.
+          return undefined;
+        }
+      };
+      for (const connection of connections) {
+        if (connection.signIn === "header-token") {
+          const token = await read(connection.name, "header-token");
+          if (token !== undefined) tokens.set(connection.name, token);
+        }
+        if (connection.signIn === "oauth") {
+          const client = parseClient(await read(connection.name, "oauth-client"));
+          const refreshToken = client === undefined ? undefined : await read(connection.name, "oauth-refresh");
+          if (client !== undefined) oauthSecrets.set(connection.name, { client, ...(refreshToken !== undefined && { refreshToken }) });
         }
       }
       if (connections.length > 0) sendSet();

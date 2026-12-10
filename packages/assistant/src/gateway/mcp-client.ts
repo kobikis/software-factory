@@ -113,8 +113,8 @@ async function list(connection: GatewayMcpConnection, transport: McpTransport, s
   }
 }
 
-/** Where the client may connect for `url`: an address checked after DNS, or a refusal. */
-async function checkedAddress(url: string, transport: McpTransport): Promise<string> {
+/** Where the client may connect for `url`: an address checked after DNS, or a refusal. Also the OAuth token endpoint's (mcp-oauth.ts). */
+export async function checkedAddress(url: string, transport: McpTransport): Promise<string> {
   if (!isPublicWebUrl(url) || new URL(url).protocol !== "https:") throw new McpFailure("refused-host", REFUSED_HOST);
   const hostname = new URL(url).hostname;
   let addresses: readonly string[];

@@ -15,6 +15,7 @@ import type {
   AssistantMemoryPage,
   AssistantMemoryQuery,
   AssistantMcpConnection,
+  AssistantMcpRefreshTokenRenewal,
   AssistantMcpToolsResult,
   AssistantPort,
   AssistantReport,
@@ -97,7 +98,7 @@ const GITHUB_WRITE_NO_ANSWER = "No answer from GitHub yet; it may still have pos
 
 /** How long the factory waits for the gateway to list a connection's tools: the gateway's own 30 seconds, and some. */
 const MCP_LIST_TIMEOUT_MS = 45_000;
-const MCP_REFUSALS: readonly McpRefusal[] = ["no-connection", "connection-off", "refused-host", "server-refused", "unreachable", "timeout", "server-error"];
+const MCP_REFUSALS: readonly McpRefusal[] = ["no-connection", "connection-off", "refused-host", "server-refused", "sign-in-expired", "unreachable", "timeout", "server-error"];
 
 /** What the gateway said of a listing, taken field by field: only tool definitions and a known reason in words cross. */
 function mcpToolsOutcome(result: McpToolsResult | undefined): AssistantMcpToolsResult {
@@ -464,6 +465,23 @@ export class ProcessAssistant implements AssistantPort {
     if (running !== undefined) this.#sendMcp(running);
   }
 
+  /** Listeners for the refresh tokens the gateway was handed in place of the ones it held. */
+  readonly #renewalListeners: ((renewal: AssistantMcpRefreshTokenRenewal) => void)[] = [];
+
+  /** Tells the factory (the Foreman) of each refresh token the gateway was handed in place of the one it held, to keep in the Keychain. */
+  onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void {
+    this.#renewalListeners.push(listener);
+  }
+
+  /** What the gateway said of a rotated refresh token, taken field by field: only for a connection the factory sent it, signed in with that token. */
+  #renewed(message: { readonly name?: unknown; readonly refreshToken?: unknown; readonly replaces?: unknown }): void {
+    const { name, refreshToken, replaces } = message;
+    if (typeof name !== "string" || typeof refreshToken !== "string" || typeof replaces !== "string" || refreshToken === "" || refreshToken.length > 8192) return;
+    const held = this.#mcp.find((connection) => connection.name === name);
+    if (held?.credential?.kind !== "oauth") return;
+    for (const listener of this.#renewalListeners) listener({ name, refreshToken, replaces });
+  }
+
   /** Sends the gateway the MCP set if it holds another (it may have started with an older one). */
   #sendMcp(running: Running): void {
     const gateway = running.gateway;
@@ -827,6 +845,10 @@ export class ProcessAssistant implements AssistantPort {
       running.gateway = gateway.child;
       running.mcpSent = mcp;
       gateway.child.on("message", (message: FromGateway) => {
+        if (message?.type === "McpRefreshTokenRenewed") {
+          this.#renewed(message);
+          return;
+        }
         if (message?.type === "McpToolsListed") {
           running.mcpListings.get(String(message.requestId))?.(message.result);
           return;

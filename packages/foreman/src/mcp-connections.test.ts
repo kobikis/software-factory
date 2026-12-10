@@ -152,10 +152,10 @@ describe("adding an MCP connection (ADR-0017)", () => {
     expect(ports.assistant.mcpListings).toEqual([]);
   });
 
-  it("takes only the sign-in methods built so far", async () => {
+  it("takes only the sign-in methods there are", async () => {
     const { foreman } = await factory();
 
-    expect(await foreman.execute({ ...ADD, signIn: "oauth" as "none" })).toEqual({ ok: false, error: "An MCP connection signs in with none or a header token for now." });
+    expect(await foreman.execute({ ...ADD, signIn: "password" as "none" })).toEqual({ ok: false, error: "An MCP connection signs in with none, a header token or OAuth." });
   });
 });
 

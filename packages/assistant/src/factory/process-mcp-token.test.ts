@@ -1,6 +1,7 @@
-import type { AssistantMcpConnection } from "@software-factory/foreman";
+import type { AssistantMcpConnection, AssistantMcpRefreshTokenRenewal } from "@software-factory/foreman";
+import type { FakeOAuthServer } from "@software-factory/foreman/fake-oauth";
 import type { ChildProcess, ForkOptions } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,8 @@ import { FAKE_MCP_TOOLS, FakeMcpServer, startFakeMcpServer } from "../fake-mcp.t
 import { FakeAssistantContainers } from "./fake-containers.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
 
-// A header-token MCP connection's token on the factory's side (ADR-0017):
+// A header-token MCP connection's token, and an OAuth connection's refresh
+// token and client secret, on the factory's side (ADR-0017):
 // it reaches the Assistant gateway only on its stdin start-up line and over
 // its IPC channel, and never the Assistant (its env, argv, container spec,
 // protocol messages or memory folder) or the gateway's env, argv or log.
@@ -124,5 +126,70 @@ describe.each(MODES)("a header token reaches only the Assistant gateway, with th
       for (const text of filesUnder(dataDir)) expect(text).not.toContain(token);
     }
     expect(gatewayLaunch()).toHaveLength(1);
+  }, 30_000);
+});
+
+/** The owner's consent and the code exchange against the fake authorization server, as the factory does them: the OAuth credential it hands the gateway. */
+function oauthSignIn(oauth: FakeOAuthServer): AssistantMcpConnection["credential"] & { kind: "oauth" } {
+  const redirect = "http://127.0.0.1:3000/api/connections/mcp/callback";
+  const clientId = `owner-app-${randomUUID()}`;
+  const clientSecret = ["client-secret-", "PLANTED", randomUUID().replaceAll("-", "")].join("");
+  oauth.addClient(clientId, { secret: clientSecret, redirectUris: [redirect], auth: "client_secret_post" });
+  const verifier = randomUUID() + randomUUID();
+  const authorize = new URL("https://mcp.notes.example/authorize");
+  authorize.search = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: redirect,
+    state: "s",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    resource: "https://mcp.notes.example/mcp",
+  }).toString();
+  const code = oauth.consent(authorize.toString()).get("code")!;
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: redirect,
+    code_verifier: verifier,
+    resource: "https://mcp.notes.example/mcp",
+    client_id: clientId,
+    client_secret: clientSecret,
+  });
+  const answer = oauth.handle({ method: "POST", url: "https://mcp.notes.example/token", headers: {}, body: form.toString() })!;
+  const refreshToken = (JSON.parse(answer.body) as { refresh_token: string }).refresh_token;
+  return { kind: "oauth", refreshToken, tokenEndpoint: "https://mcp.notes.example/token", resource: "https://mcp.notes.example/mcp", clientId, clientSecret, clientAuth: "client_secret_post" };
+}
+
+describe.each(MODES)("an OAuth sign-in reaches only the Assistant gateway, with the Assistant run as a %s", (mode) => {
+  it("the gateway refreshes with it and hands a rotated refresh token back to the factory alone; nothing else holds any of it", async () => {
+    const { fake, instance, dataDir, containers } = await setUp(mode, planted());
+    fake.server.requireHeader = undefined;
+    const oauth = fake.server.useOAuth();
+    oauth.rotate = true;
+    const credential = oauthSignIn(oauth);
+    const renewals: AssistantMcpRefreshTokenRenewal[] = [];
+    instance.onMcpRefreshTokenRenewed((renewal) => renewals.push(renewal));
+    instance.setMcpConnections([{ ...notes(""), signIn: "oauth", credential }]);
+
+    expect(await instance.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    await expect.poll(() => renewals).toEqual([{ name: "notes", refreshToken: expect.stringMatching(/^fake-refresh-/), replaces: credential.refreshToken }]);
+
+    await instance.connectors();
+    const accessTokens = fake.server.seen.flatMap((request) => (request.authorization === undefined ? [] : [request.authorization.replace(/^Bearer /, "")]));
+    expect(accessTokens.length).toBeGreaterThan(0);
+    for (const secret of [credential.refreshToken, credential.clientSecret!, renewals[0]!.refreshToken, ...accessTokens]) {
+      for (const record of launched) {
+        expect(JSON.stringify(record.env)).not.toContain(secret);
+        expect(record.args.join(" ")).not.toContain(secret);
+        expect(record.output.join("")).not.toContain(secret);
+      }
+      for (const record of assistantLaunch()) {
+        expect(record.stdin.join("")).not.toContain(secret);
+        expect(JSON.stringify(record.told)).not.toContain(secret);
+      }
+      if (containers !== undefined) expect(JSON.stringify([containers.specs, containers.runArgs, containers.firstLines])).not.toContain(secret);
+      for (const text of filesUnder(dataDir)) expect(text).not.toContain(secret);
+    }
   }, 30_000);
 });

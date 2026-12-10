@@ -80,14 +80,30 @@ export interface AssistantPort {
    * Resolves with the definitions, or why not (`gateway-down` when no gateway runs).
    */
   listMcpTools(name: string): Promise<AssistantMcpToolsResult>;
+  /**
+   * Calls `listener` whenever the Assistant gateway, refreshing an OAuth
+   * connection's access token, was handed a new refresh token in place of
+   * `replaces` (as OAuth servers that rotate them do), so the factory keeps
+   * the new one in the Keychain. The tokens cross only from the gateway to
+   * the factory, over its IPC channel.
+   */
+  onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void;
+}
+
+/** A refresh token an OAuth server handed the gateway in place of the one it held. Secrets both. */
+export interface AssistantMcpRefreshTokenRenewal {
+  readonly name: string;
+  readonly refreshToken: string;
+  readonly replaces: string;
 }
 
 /**
  * How the Assistant gateway signs in to an MCP connection's server: `none`,
- * or `header-token` (a token the owner pasted, in `Authorization: Bearer …`
- * or a header they named). OAuth comes later (ADR-0017).
+ * `header-token` (a token the owner pasted, in `Authorization: Bearer …`
+ * or a header they named), or `oauth` (a refresh token from a consent flow
+ * the factory brokers; the gateway refreshes access tokens itself) (ADR-0017).
  */
-export type McpSignIn = "none" | "header-token";
+export type McpSignIn = "none" | "header-token" | "oauth";
 
 /** A tool's three-way switch (ADR-0017): Off reaches nothing, Ask proposes each call to the owner, On runs it. */
 export type McpToolSwitch = "off" | "ask" | "on";
@@ -126,7 +142,29 @@ export interface AssistantMcpConnection {
  * token goes in `header` as it is, or with no header in `Authorization:
  * Bearer <token>`. Twin: GatewayMcpCredential in gateway-protocol.ts.
  */
-export type AssistantMcpCredential = { readonly kind: "header-token"; readonly header?: string; readonly token: string };
+export type AssistantMcpCredential =
+  | { readonly kind: "header-token"; readonly header?: string; readonly token: string }
+  | AssistantMcpOAuthCredential;
+
+/** How an OAuth client proves itself at the token endpoint: as a public client (`none`), or with its secret in a Basic header or the form. */
+export type McpOAuthClientAuth = "none" | "client_secret_basic" | "client_secret_post";
+
+/**
+ * An OAuth connection's credential (ADR-0017): the refresh token from the
+ * owner's consent and the client it belongs to. The gateway trades it at
+ * `tokenEndpoint` for access tokens for `resource` (the resource indicator),
+ * and sends only those to the MCP server. Twin: the `oauth` member of
+ * GatewayMcpCredential in gateway-protocol.ts.
+ */
+export interface AssistantMcpOAuthCredential {
+  readonly kind: "oauth";
+  readonly refreshToken: string;
+  readonly tokenEndpoint: string;
+  readonly resource: string;
+  readonly clientId: string;
+  readonly clientSecret?: string;
+  readonly clientAuth: McpOAuthClientAuth;
+}
 
 /**
  * Why a connection's tools weren't listed: the gateway's reasons (twin:
@@ -138,6 +176,7 @@ export type AssistantMcpRefusal =
   | "connection-off"
   | "refused-host"
   | "server-refused"
+  | "sign-in-expired"
   | "unreachable"
   | "timeout"
   | "server-error"

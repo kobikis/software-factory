@@ -13,7 +13,7 @@ import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy 
  * the Assistant's callback is open too: Google's cross-site redirect doesn't
  * carry the owner's Strict session, so the callback checks its own attempt.
  */
-const OPEN_PATHS = new Set(["/api/mcp", "/login", "/api/login", "/api/auth/google/start", "/api/auth/google/callback", "/api/connections/google/callback"]);
+const OPEN_PATHS = new Set(["/api/mcp", "/login", "/api/login", "/api/auth/google/start", "/api/auth/google/callback", "/api/connections/google/callback", "/api/connections/mcp/callback"]);
 
 export function proxy(request: NextRequest): NextResponse {
   const path = request.nextUrl.pathname;

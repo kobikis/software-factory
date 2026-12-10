@@ -1,6 +1,7 @@
 import type {
   AgentRunner,
   AssistantMcpConnection,
+  AssistantMcpRefreshTokenRenewal,
   AssistantMcpToolsResult,
   HostResolver,
   AssistantHeartbeatReport,
@@ -90,6 +91,10 @@ import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
 import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
+import { FakeOAuthHttp } from "./fake-oauth-server.ts";
+
+export { FakeOAuthHttp, FakeOAuthServer } from "./fake-oauth-server.ts";
+export type { FakeOAuthAnswer, FakeOAuthAuthorization, FakeOAuthRequest, FakeOAuthTokenRequest } from "./fake-oauth-server.ts";
 import {
   assertBrainChange,
   assertBrainFilePath,
@@ -1903,6 +1908,7 @@ export interface FakePorts extends ForemanPorts {
   readonly skillSource: FakeSkillSource;
   readonly hostResolver: FakeHostResolver;
   readonly connectionSecrets: InMemoryConnectionSecrets;
+  readonly oauthHttp: FakeOAuthHttp;
 }
 
 /**
@@ -2126,6 +2132,14 @@ export class ScriptedAssistant implements AssistantPort {
   readonly mcpListings: string[] = [];
   /** What the gateway answers a listing, by connection: a test sets it (a function to wait or vary). Unset names hold no connection. */
   mcpTools: Record<string, AssistantMcpToolsResult | (() => Promise<AssistantMcpToolsResult>)> = {};
+  readonly #renewalListeners: ((renewal: AssistantMcpRefreshTokenRenewal) => void)[] = [];
+  onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void {
+    this.#renewalListeners.push(listener);
+  }
+  /** The gateway was handed a new refresh token for an OAuth connection, in place of `replaces`. */
+  renewMcpRefreshToken(renewal: AssistantMcpRefreshTokenRenewal): void {
+    for (const listener of this.#renewalListeners) listener(renewal);
+  }
   async listMcpTools(name: string): Promise<AssistantMcpToolsResult> {
     this.mcpListings.push(name);
     const answer = this.mcpTools[name];
@@ -2216,5 +2230,6 @@ export function createFakePorts(
     skillSource: new FakeSkillSource(),
     hostResolver: new FakeHostResolver(),
     connectionSecrets: new InMemoryConnectionSecrets(),
+    oauthHttp: new FakeOAuthHttp(),
   };
 }

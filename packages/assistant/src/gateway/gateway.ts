@@ -65,6 +65,7 @@ import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.
 import { fetchPublicPage, isPublicWebUrl, NotOnPublicWeb, type WebPage, type WebTransport } from "../web-fetch.ts";
 import { githubNotificationsPath, githubReadAllowed } from "./github-allow-list.ts";
 import { listMcpTools as listTools, type McpTransport } from "./mcp-client.ts";
+import { createMcpSignIn, type McpRefreshTokenRenewal } from "./mcp-oauth.ts";
 import { loopbackMcpTransport, pinnedMcpTransport } from "./mcp-transport.ts";
 import { pinnedWebTransport } from "./web-transport.ts";
 
@@ -166,6 +167,12 @@ export interface GatewayOptions {
   readonly mcp?: McpTransport;
   /** How long listing one connection's tools may take (30 seconds by default). */
   readonly mcpTimeoutMs?: number;
+  /**
+   * Told whenever an OAuth connection's authorization server hands the
+   * gateway a new refresh token in place of the one it held, so the factory
+   * keeps it (main.ts sends it over IPC). Never logged.
+   */
+  readonly onMcpRefreshTokenRenewed?: (renewal: McpRefreshTokenRenewal) => void;
 }
 
 /** How long the gateway gives one MCP server, by default. */
@@ -549,6 +556,17 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
   const mcpTransport =
     options.mcp ?? (config.mcpTestBase === undefined ? pinnedMcpTransport : loopbackMcpTransport(loopbackBase(config.mcpTestBase, "MCP requests")));
 
+  const mcpTimeoutMs = options.mcpTimeoutMs ?? MCP_TIMEOUT_MS;
+  // An OAuth connection's access tokens: refreshed by the gateway itself, with the refresh token only the factory hands it (mcp-oauth.ts).
+  const mcpSignIn = createMcpSignIn({
+    transport: mcpTransport,
+    now,
+    onRenewed: (renewal) => {
+      log(`The Assistant gateway was handed a new refresh token for MCP connection ${renewal.name}`);
+      options.onMcpRefreshTokenRenewed?.(renewal);
+    },
+  });
+
   async function listMcpTools(name: string): Promise<McpToolsResult> {
     const connection = mcpConnections.find((candidate) => candidate.name === name);
     const result: McpToolsResult =
@@ -556,7 +574,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
         ? { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${String(name).slice(0, 40)}.` }
         : !connection.enabled
           ? { ok: false, refusal: "connection-off", reason: `The owner turned the MCP connection ${connection.name} off.` }
-          : await listTools(connection, mcpTransport, options.mcpTimeoutMs ?? MCP_TIMEOUT_MS);
+          : await mcpSignIn.withSignIn(connection, mcpTimeoutMs, (signedIn) => listTools(signedIn, mcpTransport, mcpTimeoutMs));
     // By name and outcome only: a URL can carry a key in its query.
     const which = connection?.name ?? "(unknown)";
     if (result.ok) log(`The Assistant gateway listed the tools of MCP connection ${which}: ${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`);

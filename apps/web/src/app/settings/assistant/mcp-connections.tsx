@@ -8,12 +8,14 @@ import {
   MCP_HEADER_NAME_LIMIT,
   MCP_LOCAL_MODEL_NOTE,
   MCP_SIGN_IN_LABELS,
+  MCP_SIGN_IN_OUTCOME_MESSAGES,
   MCP_TOOL_SWITCH_LABELS,
+  mcpOAuthText,
   mcpTokenHeaderText,
   mcpToolInputs,
 } from "@software-factory/foreman/client";
 import { CircleAlert, Cpu, KeyRound } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -24,6 +26,7 @@ import { useForemanOrders } from "@/hooks/use-foreman";
 import { TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../../send-command";
+import { connectionRequest } from "../connections/request";
 
 const STATUS_TONES: Readonly<Record<McpConnectionStatus, Tone>> = {
   connected: "done",
@@ -33,7 +36,37 @@ const STATUS_TONES: Readonly<Record<McpConnectionStatus, Tone>> = {
 };
 
 const SWITCHES: readonly McpToolSwitch[] = ["off", "ask", "on"];
-const SIGN_INS: readonly McpSignIn[] = ["none", "header-token"];
+const SIGN_INS: readonly McpSignIn[] = ["none", "header-token", "oauth"];
+type SignInOutcome = keyof typeof MCP_SIGN_IN_OUTCOME_MESSAGES;
+
+/**
+ * Connect for an OAuth connection: the factory reads where to sign in and
+ * answers with the consent page, where the browser goes; or why it can't.
+ */
+async function connect(name: string): Promise<string | undefined> {
+  const reply = await connectionRequest<{ url: string }>("POST", "/api/connections/mcp/start", { name });
+  if (reply.ok && typeof reply.url === "string") {
+    window.location.assign(reply.url);
+    return undefined;
+  }
+  return reply.ok ? "The factory didn't say where to sign in." : reply.error;
+}
+
+/** What came back from an OAuth sign-in, from the page's `?mcp=<name>&sign-in=<outcome>` (set by the callback), once: the URL is tidied afterwards. */
+function useSignInOutcome(): { name: string; outcome: SignInOutcome } | undefined {
+  const [outcome, setOutcome] = useState<{ name: string; outcome: SignInOutcome } | undefined>();
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const word = params.get("sign-in");
+    if (word === null || !Object.hasOwn(MCP_SIGN_IN_OUTCOME_MESSAGES, word)) return;
+    setOutcome({ name: params.get("mcp") ?? "", outcome: word as SignInOutcome });
+    params.delete("sign-in");
+    params.delete("mcp");
+    const rest = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${rest === "" ? "" : `?${rest}`}`);
+  }, []);
+  return outcome;
+}
 
 /** Sends one of the MCP connection commands from Assistant settings: the only place they come from. */
 function send(command: ForemanCommand): Promise<CommandResult> {
@@ -50,6 +83,7 @@ function send(command: ForemanCommand): Promise<CommandResult> {
 export function McpConnections() {
   const { mcpConnections, connections, status } = useForemanOrders();
   const localModel = assistantRunsOnLocalModel(connections);
+  const signedIn = useSignInOutcome();
   if (connections.length === 0 && status !== "Live") {
     return <Skeleton aria-busy="true" aria-label="Loading MCP connections" className="h-24 rounded-xl" />;
   }
@@ -58,7 +92,14 @@ export function McpConnections() {
       {mcpConnections.length === 0 ? (
         <p className="m-0 text-xs text-muted-foreground">No MCP connections yet.</p>
       ) : (
-        mcpConnections.map((connection) => <McpConnectionCard key={connection.name} connection={connection} localModel={localModel} />)
+        mcpConnections.map((connection) => (
+          <McpConnectionCard
+            key={connection.name}
+            connection={connection}
+            localModel={localModel}
+            {...(signedIn?.name === connection.name && { signInOutcome: signedIn.outcome })}
+          />
+        ))
       )}
       <AddMcpConnection />
     </div>
@@ -75,9 +116,23 @@ function StatusBadge({ status }: { status: McpConnectionStatus }) {
   );
 }
 
-function McpConnectionCard({ connection, localModel }: { connection: McpConnectionView; localModel: boolean }) {
+function McpConnectionCard({ connection, localModel, signInOutcome }: { connection: McpConnectionView; localModel: boolean; signInOutcome?: SignInOutcome }) {
   const id = useId();
   const [checking, setChecking] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | undefined>();
+  async function signIn() {
+    setConnecting(true);
+    setConnectError(undefined);
+    const problem = await connect(connection.name);
+    // On its way to the consent page, the button stays busy.
+    if (problem !== undefined) {
+      setConnecting(false);
+      setConnectError(problem);
+    }
+  }
+  // The card's own word for why a Connect failed outlives the request's.
+  const signInProblem = connection.signInProblem ?? connectError;
   async function check() {
     setChecking(true);
     await send({ type: "CheckMcpConnection", name: connection.name, from: "ui" });
@@ -101,6 +156,23 @@ function McpConnectionCard({ connection, localModel }: { connection: McpConnecti
           {connection.problem}
         </p>
       )}
+      {signInOutcome === "connected" && connection.signInProblem === undefined && (
+        <p role="status" className="m-0 text-xs leading-relaxed text-muted-foreground">
+          {MCP_SIGN_IN_OUTCOME_MESSAGES.connected}
+        </p>
+      )}
+      {connection.oauth !== undefined && (
+        <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+          <KeyRound aria-hidden className="mt-px size-3.5 shrink-0" />
+          {mcpOAuthText(connection.oauth)}
+        </p>
+      )}
+      {signInProblem !== undefined && (
+        <p role={connectError !== undefined || signInOutcome !== undefined ? "alert" : undefined} className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
+          <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+          {signInProblem}
+        </p>
+      )}
       {connection.signIn === "header-token" && (
         <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
           <KeyRound aria-hidden className="mt-px size-3.5 shrink-0" />
@@ -122,6 +194,14 @@ function McpConnectionCard({ connection, localModel }: { connection: McpConnecti
           {checking ? "Checking…" : "Check"}
         </Button>
         {connection.signIn === "header-token" && <ReplaceToken connection={connection} />}
+        {connection.signIn === "oauth" && (
+          <>
+            <Button type="button" size="sm" disabled={connecting} onClick={signIn}>
+              {connecting ? "Connecting…" : connection.oauth?.signedIn ? "Connect again" : "Connect"}
+            </Button>
+            <PasteClient connection={connection} />
+          </>
+        )}
         <RemoveConnection name={connection.name} />
       </div>
 
@@ -190,6 +270,83 @@ function TokenFields({ token, setToken, header, setHeader }: { token: string; se
         <code>Authorization: Bearer &lt;token&gt;</code>, or name the header your server reads, such as <code>X-Api-Key</code>, to send the token there as it is.
       </p>
     </>
+  );
+}
+
+/** The client ID and secret fields, for a server that doesn't register clients by itself. */
+function ClientFields({ clientId, setClientId, clientSecret, setClientSecret, required }: { clientId: string; setClientId: (value: string) => void; clientSecret: string; setClientSecret: (value: string) => void; required: boolean }) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <Label>
+        Client ID
+        <Input value={clientId} onChange={(event) => setClientId(event.target.value)} autoComplete="off" spellCheck={false} required={required} />
+      </Label>
+      <Label>
+        Client secret
+        <Input value={clientSecret} onChange={(event) => setClientSecret(event.target.value)} type="password" autoComplete="off" spellCheck={false} />
+      </Label>
+    </div>
+  );
+}
+
+/** Client ID: a client the owner registered with the server by hand, for one that doesn't register clients itself. The owner connects again with it. */
+function PasteClient({ connection }: { connection: McpConnectionView }) {
+  const [open, setOpen] = useState(false);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  function openChange(next: boolean) {
+    setOpen(next);
+    setClientId("");
+    setClientSecret("");
+    setError(undefined);
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSending(true);
+    setError(undefined);
+    const result = await send({ type: "EditMcpConnection", name: connection.name, clientId: clientId.trim(), clientSecret: clientSecret.trim(), from: "ui" });
+    setSending(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    openChange(false);
+  }
+  return (
+    <Dialog open={open} onOpenChange={openChange}>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" size="sm">
+          Client ID
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogTitle>A client for {connection.name}</DialogTitle>
+        <DialogDescription>
+          For a server that doesn&apos;t register clients by itself: register the factory with it (its redirect URI ends in /api/connections/mcp/callback), paste the
+          client ID (and secret, if it gave one), then Connect. They are kept in the Keychain.
+        </DialogDescription>
+        <form aria-label={`A client for ${connection.name}`} onSubmit={submit} className="flex flex-col gap-3">
+          <ClientFields clientId={clientId} setClientId={setClientId} clientSecret={clientSecret} setClientSecret={setClientSecret} required />
+          {error !== undefined && (
+            <p role="alert" className={cn("m-0 text-xs", TONE_CLASSES.needsYou.text)}>
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="submit" disabled={sending}>
+              {sending ? "Saving…" : "Save client"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -269,7 +426,9 @@ function RemoveConnection({ name }: { name: string }) {
       </DialogTrigger>
       <DialogContent>
         <DialogTitle>Remove {name}?</DialogTitle>
-        <DialogDescription>The Assistant stops using it at once, its tools&apos; switches and pins are forgotten, and its token, if it has one, is deleted from the Keychain.</DialogDescription>
+        <DialogDescription>
+          The Assistant stops using it at once, its tools&apos; switches and pins are forgotten, and its token or OAuth sign-in, if it has one, is deleted from the Keychain.
+        </DialogDescription>
         <DialogFooter>
           <DialogClose asChild>
             <Button type="button" variant="outline">
@@ -343,6 +502,8 @@ function AddMcpConnection() {
   const [signIn, setSignIn] = useState<McpSignIn>("none");
   const [token, setToken] = useState("");
   const [header, setHeader] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const id = useId();
@@ -351,18 +512,29 @@ function AddMcpConnection() {
     event.preventDefault();
     setSending(true);
     setError(undefined);
-    const credential = signIn === "header-token" ? { token, header: header.trim() } : {};
-    const result = await send({ type: "AddMcpConnection", name: name.trim(), url: url.trim(), signIn, ...credential, from: "ui" });
-    setSending(false);
+    const credential =
+      signIn === "header-token"
+        ? { token, header: header.trim() }
+        : signIn === "oauth" && clientId.trim() !== ""
+          ? { clientId: clientId.trim(), ...(clientSecret.trim() !== "" && { clientSecret: clientSecret.trim() }) }
+          : {};
+    const added = name.trim();
+    const result = await send({ type: "AddMcpConnection", name: added, url: url.trim(), signIn, ...credential, from: "ui" });
     if (!result.ok) {
+      setSending(false);
       setError(result.error);
       return;
     }
+    // OAuth: on to the server's consent page at once; if the factory can't sign in there, its card says why.
+    if (signIn === "oauth" && (await connect(added)) === undefined) return;
+    setSending(false);
     setName("");
     setUrl("");
     setSignIn("none");
     setToken("");
     setHeader("");
+    setClientId("");
+    setClientSecret("");
     setOpen(false);
   }
 
@@ -398,6 +570,15 @@ function AddMcpConnection() {
         <SegmentedControl labelledBy={`${id}-sign-in`} value={signIn} onChange={setSignIn} choices={SIGN_INS.map((value) => ({ value, label: MCP_SIGN_IN_LABELS[value] }))} />
       </div>
       {signIn === "header-token" && <TokenFields token={token} setToken={setToken} header={header} setHeader={setHeader} />}
+      {signIn === "oauth" && (
+        <>
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+            Connect takes you to the server&apos;s consent page. The factory registers itself as a client if the server lets it; if not, paste a client ID (and
+            secret) you registered with the server. Only the refresh token and the client are kept, in the Keychain.
+          </p>
+          <ClientFields clientId={clientId} setClientId={setClientId} clientSecret={clientSecret} setClientSecret={setClientSecret} required={false} />
+        </>
+      )}
       {error !== undefined && (
         <p role="alert" className={cn("m-0 text-xs", TONE_CLASSES.needsYou.text)}>
           {error}
@@ -405,7 +586,7 @@ function AddMcpConnection() {
       )}
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={sending}>
-          {sending ? "Adding…" : "Add"}
+          {sending ? "Adding…" : signIn === "oauth" ? "Add and connect" : "Add"}
         </Button>
         <Button
           type="button"

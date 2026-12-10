@@ -52,14 +52,18 @@ export interface AddMcpConnection {
   readonly header?: string;
   /** For `header-token`: the token, which the Foreman keeps only in the Keychain and hands only to the Assistant gateway. */
   readonly token?: string;
+  /** For `oauth`, when the server doesn't register clients by itself: the client ID the owner registered with it. */
+  readonly clientId?: string;
+  /** For `oauth`: that client's secret, if it has one. Kept only in the Keychain. */
+  readonly clientSecret?: string;
   readonly from: Surface;
 }
 
 /**
  * The owner renames an MCP connection, points it at a new URL (a new server:
  * its tools are listed afresh, and a header token is asked for again),
- * changes how it signs in, or replaces its token or header. An empty
- * `header` goes back to `Authorization: Bearer …`.
+ * changes how it signs in, or replaces its token or header, or an OAuth
+ * connection's client. An empty `header` goes back to `Authorization: Bearer …`.
  */
 export interface EditMcpConnection {
   readonly type: "EditMcpConnection";
@@ -69,6 +73,9 @@ export interface EditMcpConnection {
   readonly signIn?: McpSignIn;
   readonly header?: string;
   readonly token?: string;
+  /** For `oauth`: a client ID (and secret) the owner pasted, replacing the client: the owner signs in again with it. */
+  readonly clientId?: string;
+  readonly clientSecret?: string;
   readonly from: Surface;
 }
 

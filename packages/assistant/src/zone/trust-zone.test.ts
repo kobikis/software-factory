@@ -40,6 +40,7 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
             "./gateway.ts",
             "./github-allow-list.ts",
             "./mcp-client.ts",
+            "./mcp-oauth.ts",
             "./mcp-transport.ts",
             "./web-transport.ts",
             "../gateway-protocol.ts",

@@ -12,12 +12,13 @@ import { isHttps } from "./owner-auth";
  */
 
 /** The origin the browser used, as it asked for it (its Host header; https behind `tailscale serve`). */
-function requestOrigin(request: Request): string {
+export function requestOrigin(request: Request): string {
   const url = new URL(request.url);
   return `${isHttps(request) ? "https:" : url.protocol}//${request.headers.get("host") ?? url.host}`;
 }
 
-function cookie(request: Request, name: string): string | undefined {
+/** A cookie's value as the browser sent it. */
+export function cookie(request: Request, name: string): string | undefined {
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {
     const [key, ...value] = part.trim().split("=");
     if (key === name) return value.join("=");
@@ -74,7 +75,7 @@ export async function finishGoogleAssistant(request: Request): Promise<Response>
  * that would carry on Google's cross-site navigation, and the browser would
  * hold back the owner's SameSite=Strict session cookie.
  */
-function continueTo(path: string): NextResponse {
+export function continueTo(path: string): NextResponse {
   const href = path.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
   const html = `<!doctype html>
 <html lang="en">

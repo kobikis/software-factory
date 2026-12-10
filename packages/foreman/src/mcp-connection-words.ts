@@ -26,6 +26,22 @@ export const MCP_TOOL_SWITCH_LABELS: Readonly<Record<McpToolSwitch, { readonly l
 export const MCP_SIGN_IN_LABELS: Readonly<Record<McpSignIn, string>> = {
   none: "None",
   "header-token": "Header token",
+  oauth: "OAuth",
+};
+
+/** What a card says of an OAuth connection's sign-in, never a token: where it signed in, or that it hasn't. */
+export function mcpOAuthText(oauth: { readonly signedIn: boolean; readonly issuer?: string }): string {
+  if (!oauth.signedIn) return "Signs in with OAuth: press Connect to sign in at the server's consent page.";
+  const at = oauth.issuer === undefined ? "" : ` at ${oauth.issuer.replace(/^https:\/\//, "")}`;
+  return `Signs in with OAuth${at}. The refresh token is kept in the Keychain; the Assistant gateway refreshes access tokens itself.`;
+}
+
+/** What the factory says when the owner comes back from an OAuth consent page, by the callback's outcome. */
+export const MCP_SIGN_IN_OUTCOME_MESSAGES: Readonly<Record<"connected" | "denied" | "expired" | "failed", string>> = {
+  connected: "Signed in. The Assistant gateway now lists the server's tools.",
+  denied: "You didn't allow the Assistant to sign in.",
+  expired: "That sign-in had expired or was already used. Press Connect to try again.",
+  failed: "The sign-in didn't work. The card says why.",
 };
 
 /** Which header a header-token connection's token goes in, as its card says it: never the token. */

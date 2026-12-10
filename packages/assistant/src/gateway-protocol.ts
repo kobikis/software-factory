@@ -126,12 +126,13 @@ export interface GatewayConfig {
 }
 
 /**
- * How the gateway signs in to an MCP connection's server: `none`, or
+ * How the gateway signs in to an MCP connection's server: `none`,
  * `header-token` (the owner's token in `Authorization: Bearer …` or a header
- * they named). OAuth comes later (ADR-0017).
+ * they named), or `oauth` (a refresh token the gateway trades for access
+ * tokens itself) (ADR-0017).
  */
-export type McpSignIn = "none" | "header-token";
-export const MCP_SIGN_INS: readonly McpSignIn[] = ["none", "header-token"];
+export type McpSignIn = "none" | "header-token" | "oauth";
+export const MCP_SIGN_INS: readonly McpSignIn[] = ["none", "header-token", "oauth"];
 
 /**
  * An MCP connection's credential, as the factory hands it over from the
@@ -139,7 +140,30 @@ export const MCP_SIGN_INS: readonly McpSignIn[] = ["none", "header-token"];
  * header in `Authorization: Bearer <token>`. Twin: AssistantMcpCredential in
  * the foreman package's ports/assistant.ts.
  */
-export type GatewayMcpCredential = { readonly kind: "header-token"; readonly header?: string; readonly token: string };
+export type GatewayMcpCredential =
+  | { readonly kind: "header-token"; readonly header?: string; readonly token: string }
+  | GatewayMcpOAuthCredential;
+
+/** How an OAuth client proves itself at the token endpoint: as a public client (`none`), or with its secret in a Basic header or the form. */
+export type McpOAuthClientAuth = "none" | "client_secret_basic" | "client_secret_post";
+const MCP_OAUTH_CLIENT_AUTHS: readonly McpOAuthClientAuth[] = ["none", "client_secret_basic", "client_secret_post"];
+
+/**
+ * An OAuth connection's credential (ADR-0017): the refresh token from the
+ * owner's consent and the client it belongs to. The gateway trades it at
+ * `tokenEndpoint` for access tokens for `resource` (the resource
+ * indicator), and sends only an access token to the MCP server. Twin:
+ * AssistantMcpOAuthCredential in the foreman package's ports/assistant.ts.
+ */
+export interface GatewayMcpOAuthCredential {
+  readonly kind: "oauth";
+  readonly refreshToken: string;
+  readonly tokenEndpoint: string;
+  readonly resource: string;
+  readonly clientId: string;
+  readonly clientSecret?: string;
+  readonly clientAuth: McpOAuthClientAuth;
+}
 
 /** A tool's three-way switch (ADR-0017): Off reaches nothing, Ask proposes each call to the owner, On runs it. */
 export type McpToolSwitch = "off" | "ask" | "on";
@@ -179,11 +203,12 @@ export interface GatewayMcpConnection {
  * - `connection-off`: the owner turned the connection off;
  * - `refused-host`: the URL isn't HTTPS, or its name or an address it resolves to isn't on the public web;
  * - `server-refused`: the server answered 401 or 403;
+ * - `sign-in-expired`: an OAuth connection's authorization server refused the refresh token: the owner signs in again;
  * - `unreachable`: the name didn't resolve, or the server couldn't be reached;
  * - `timeout`: the server took too long;
  * - `server-error`: the server answered, but not as an MCP server would (an error, a redirect, too much, not JSON-RPC).
  */
-export type McpRefusal = "no-connection" | "connection-off" | "refused-host" | "server-refused" | "unreachable" | "timeout" | "server-error";
+export type McpRefusal = "no-connection" | "connection-off" | "refused-host" | "server-refused" | "sign-in-expired" | "unreachable" | "timeout" | "server-error";
 
 /** What came of listing a connection's tools: their definitions, or why not in words for the owner. */
 export type McpToolsResult =
@@ -216,7 +241,7 @@ export function checkMcpConnections(value: unknown): GatewayMcpConnection[] {
       const pin = checkMcpToolDefinition(pinned);
       settings.push({ name: toolName, switch: setting as McpToolSwitch, ...(pin !== undefined && pin.name === toolName && { pinned: pin }) });
     }
-    const credential = signIn === "header-token" ? checkMcpCredential((entry as Record<string, unknown>).credential) : undefined;
+    const credential = checkMcpCredential((entry as Record<string, unknown>).credential, signIn as McpSignIn);
     taken.push({ name, url, signIn: signIn as McpSignIn, enabled, tools: settings, ...(credential !== undefined && { credential }) });
   }
   return taken;
@@ -256,18 +281,63 @@ function mcpHeaderNameTaken(header: unknown): header is string {
   return typeof header === "string" && /^[A-Za-z0-9-]+$/.test(header) && header.length <= MCP_HEADER_NAME_LIMIT && !RESERVED_MCP_HEADERS.has(header.toLowerCase());
 }
 
-/** A credential as the factory could have sent it, or nothing: a token that is one line of printable ASCII, and a header it may go in. */
-function checkMcpCredential(value: unknown): GatewayMcpCredential | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const { kind, header, token } = value as Record<string, unknown>;
-  if (kind !== "header-token" || typeof token !== "string" || token.length > 4096 || !/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(token)) return undefined;
-  if (header !== undefined && !mcpHeaderNameTaken(header)) return undefined;
-  return { kind, ...(header !== undefined && { header }), token };
+/** One line of printable ASCII, no space at either end, at most `limit` characters: how a secret crosses. */
+function isSecretText(value: unknown, limit: number): value is string {
+  return typeof value === "string" && value.length <= limit && /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(value);
 }
 
-/** The header an MCP connection's credential adds to each request to its server: none for no credential. Header names in lowercase. */
+/** An https URL with nothing a URL parser would read differently, or not. */
+function isHttpsUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2000) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.username === "" && url.password === "" && url.hash === "";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A credential as the factory could have sent it for a connection that
+ * signs in with `signIn`, or nothing: a header token is one line of
+ * printable ASCII, in a header it may go in; an OAuth credential has a
+ * refresh token, an https token endpoint and resource, and its client.
+ */
+function checkMcpCredential(value: unknown, signIn: McpSignIn): GatewayMcpCredential | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const fields = value as Record<string, unknown>;
+  if (signIn === "header-token" && fields.kind === "header-token") {
+    const { header, token } = fields;
+    if (!isSecretText(token, 4096)) return undefined;
+    if (header !== undefined && !mcpHeaderNameTaken(header)) return undefined;
+    return { kind: "header-token", ...(header !== undefined && { header }), token };
+  }
+  if (signIn === "oauth" && fields.kind === "oauth") {
+    const { refreshToken, tokenEndpoint, resource, clientId, clientSecret, clientAuth } = fields;
+    if (!isSecretText(refreshToken, 8192) || !isHttpsUrl(tokenEndpoint) || !isHttpsUrl(resource) || !isSecretText(clientId, 1024)) return undefined;
+    if (!(MCP_OAUTH_CLIENT_AUTHS as readonly unknown[]).includes(clientAuth)) return undefined;
+    if (clientAuth === "none" ? clientSecret !== undefined : !isSecretText(clientSecret, 1024)) return undefined;
+    return {
+      kind: "oauth",
+      refreshToken,
+      tokenEndpoint,
+      resource,
+      clientId,
+      ...(typeof clientSecret === "string" && { clientSecret }),
+      clientAuth: clientAuth as McpOAuthClientAuth,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * The header an MCP connection's credential adds to each request to its
+ * server: none for no credential, and none for an OAuth one, whose refresh
+ * token never goes to the MCP server (the gateway signs in with an access
+ * token it got for it, as a bearer token). Header names in lowercase.
+ */
 export function mcpCredentialHeaders(credential: GatewayMcpCredential | undefined): Record<string, string> {
-  if (credential === undefined) return {};
+  if (credential === undefined || credential.kind === "oauth") return {};
   return credential.header === undefined ? { authorization: `Bearer ${credential.token}` } : { [credential.header.toLowerCase()]: credential.token };
 }
 
@@ -444,10 +514,16 @@ export type ToGateway =
   /** List one MCP connection's tools, with the gateway's own credential for it. */
   | { readonly type: "McpListTools"; readonly requestId: string; readonly name: string };
 
-/** From the gateway to the factory, over IPC. Never a credential. */
+/** From the gateway to the factory, over IPC. Never a credential, but for a rotated OAuth refresh token handed back to be kept. */
 export type FromGateway =
   | { readonly type: "GatewayReady"; readonly port: number }
   | { readonly type: "GatewayFailed"; readonly reason: string }
   | { readonly type: "GitHubWriteDone"; readonly requestId: string; readonly result: GitHubWriteResult }
   | { readonly type: "McpConnectionsSet"; readonly requestId: string }
-  | { readonly type: "McpToolsListed"; readonly requestId: string; readonly result: McpToolsResult };
+  | { readonly type: "McpToolsListed"; readonly requestId: string; readonly result: McpToolsResult }
+  /**
+   * The one secret that crosses back: an OAuth connection's authorization
+   * server handed the gateway a new refresh token in place of `replaces` (it
+   * rotates them), so the factory keeps the new one in the Keychain.
+   */
+  | { readonly type: "McpRefreshTokenRenewed"; readonly name: string; readonly refreshToken: string; readonly replaces: string };
