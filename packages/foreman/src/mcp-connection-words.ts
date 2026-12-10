@@ -1,0 +1,57 @@
+import type { ConnectionView } from "./connections.ts";
+import type { McpConnectionStatus } from "./mcp-connections.ts";
+import type { McpSignIn, McpToolSwitch } from "./ports/assistant.ts";
+
+/**
+ * MCP connections (ADR-0017) in the owner's words, for every Surface. Plain
+ * values only: browser code imports them through the client entry.
+ */
+
+/** Each status as its card says it. */
+export const MCP_CONNECTION_STATUS_LABELS: Readonly<Record<McpConnectionStatus, string>> = {
+  connected: "Connected",
+  "not-connected": "Not connected",
+  "needs-attention": "Needs attention",
+  off: "Off",
+};
+
+/** Each switch position, with what it does. */
+export const MCP_TOOL_SWITCH_LABELS: Readonly<Record<McpToolSwitch, { readonly label: string; readonly hint: string }>> = {
+  off: { label: "Off", hint: "Reaches nothing" },
+  ask: { label: "Ask", hint: "You approve each call" },
+  on: { label: "On", hint: "Runs without asking" },
+};
+
+/** Each sign-in method, as the Add form offers it. */
+export const MCP_SIGN_IN_LABELS: Readonly<Record<McpSignIn, string>> = {
+  none: "None",
+};
+
+/** What a card says while the Assistant runs on a local model. */
+export const MCP_LOCAL_MODEL_NOTE = "Not used on a local model: the Assistant runs on Ollama, which never gets MCP tools, so what it reads stays on this Mac.";
+
+/** Whether the Assistant runs on a local model, as its model card says: then no MCP connection is used. */
+export function assistantRunsOnLocalModel(connections: readonly ConnectionView[]): boolean {
+  return connections.some((connection) => connection.name === "assistant-model" && connection.details.runtime === "ollama");
+}
+
+/** One input of a tool, as its card lists it. */
+export interface McpToolInput {
+  readonly name: string;
+  /** The JSON Schema type, or `any` when it names none. */
+  readonly type: string;
+  readonly required: boolean;
+  readonly description?: string;
+}
+
+/** A tool's inputs, from its input schema's top-level properties, in the schema's order. */
+export function mcpToolInputs(inputSchema: { readonly [key: string]: unknown }): McpToolInput[] {
+  const { properties, required } = inputSchema as { properties?: unknown; required?: unknown };
+  if (typeof properties !== "object" || properties === null || Array.isArray(properties)) return [];
+  const needed = new Set(Array.isArray(required) ? required.filter((name): name is string => typeof name === "string") : []);
+  return Object.entries(properties as Record<string, unknown>).map(([name, schema]) => {
+    const { type, description } = (typeof schema === "object" && schema !== null ? schema : {}) as { type?: unknown; description?: unknown };
+    const typeName = typeof type === "string" ? type : Array.isArray(type) ? type.filter((one) => typeof one === "string").join(" or ") : "any";
+    return { name, type: typeName || "any", required: needed.has(name), ...(typeof description === "string" && description !== "" && { description }) };
+  });
+}

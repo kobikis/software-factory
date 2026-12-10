@@ -1,5 +1,6 @@
 import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
+import type { McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import type { SettingsChange } from "./settings.ts";
@@ -25,7 +26,75 @@ export type ForemanCommand =
   | ForgetAssistantMemory
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
-  | ClearAssistantActivity;
+  | ClearAssistantActivity
+  | McpConnectionCommand;
+
+/**
+ * The owner's MCP connection commands (ADR-0017). Only the UI's Assistant
+ * settings sends them: the Foreman refuses them from Slack and Telegram, and
+ * no env or config file holds a connection.
+ */
+export type McpConnectionCommand =
+  | AddMcpConnection
+  | EditMcpConnection
+  | RemoveMcpConnection
+  | SetMcpConnectionEnabled
+  | CheckMcpConnection
+  | SetMcpToolSwitch;
+
+/** The owner adds an MCP connection: its name, its HTTPS URL and how the gateway signs in. Its tools are listed at once. */
+export interface AddMcpConnection {
+  readonly type: "AddMcpConnection";
+  readonly name: string;
+  readonly url: string;
+  readonly signIn: McpSignIn;
+  readonly from: Surface;
+}
+
+/** The owner renames an MCP connection, or points it at a new URL (a new server: its tools are listed afresh). */
+export interface EditMcpConnection {
+  readonly type: "EditMcpConnection";
+  readonly name: string;
+  readonly newName?: string;
+  readonly url?: string;
+  readonly from: Surface;
+}
+
+/** The owner removes an MCP connection, with its switches and pins. */
+export interface RemoveMcpConnection {
+  readonly type: "RemoveMcpConnection";
+  readonly name: string;
+  readonly from: Surface;
+}
+
+/** The whole-connection switch: an off connection reaches nothing, and keeps its tools' switches and pins. */
+export interface SetMcpConnectionEnabled {
+  readonly type: "SetMcpConnectionEnabled";
+  readonly name: string;
+  readonly enabled: boolean;
+  readonly from: Surface;
+}
+
+/** The card's Check: the gateway lists the connection's tools again. */
+export interface CheckMcpConnection {
+  readonly type: "CheckMcpConnection";
+  readonly name: string;
+  readonly from: Surface;
+}
+
+/**
+ * The owner sets one tool's Off / Ask / On switch. `definition` is the tool
+ * as the card showed it: Ask or On pins it, and only if it is still the
+ * definition the gateway last listed.
+ */
+export interface SetMcpToolSwitch {
+  readonly type: "SetMcpToolSwitch";
+  readonly name: string;
+  readonly tool: string;
+  readonly switch: McpToolSwitch;
+  readonly definition: McpToolDefinition;
+  readonly from: Surface;
+}
 
 /** The owner forgets one thing the Assistant remembers, by its memory entry id. */
 export interface ForgetAssistantMemory {
@@ -233,5 +302,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
               : C extends ClearAssistantActivity
                 ? { readonly ok: true; readonly removed: number }
-                : { readonly ok: true; readonly orderId: string })
+                : C extends McpConnectionCommand
+                  ? { readonly ok: true; readonly name: string }
+                  : { readonly ok: true; readonly orderId: string })
   | CommandRefusal;

@@ -6,7 +6,8 @@
     ".": "./src/factory/index.ts",
     "./fake-containers": "./src/factory/fake-containers.ts",
     "./fake-github": "./src/fake-github.ts",
-    "./fake-ollama": "./src/fake-ollama.ts"
+    "./fake-ollama": "./src/fake-ollama.ts",
+    "./fake-mcp": "./src/fake-mcp.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

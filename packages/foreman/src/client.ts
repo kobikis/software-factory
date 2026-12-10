@@ -222,3 +222,13 @@ export {
   TELEGRAM_PRIVACY_NOTE,
   telegramPairCommand,
 } from "./telegram-bot.ts";
+export {
+  assistantRunsOnLocalModel,
+  MCP_CONNECTION_STATUS_LABELS,
+  MCP_LOCAL_MODEL_NOTE,
+  MCP_SIGN_IN_LABELS,
+  MCP_TOOL_SWITCH_LABELS,
+  mcpToolInputs,
+  type McpToolInput,
+} from "./mcp-connection-words.ts";
+export { MCP_CONNECTION_NAME_LIMIT } from "./mcp-connections.ts";

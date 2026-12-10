@@ -4,6 +4,7 @@ import type { BrainStore } from "./brain-store.ts";
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
 import type { EvidenceStore } from "./evidence-store.ts";
+import type { HostResolver } from "./host-resolver.ts";
 import type { LocalRepos } from "./local-repos.ts";
 import type { RepoDocs } from "./repo-docs.ts";
 import type { Repo } from "./repo.ts";
@@ -20,6 +21,7 @@ export type * from "./brain-store.ts";
 export type * from "./clock.ts";
 export type * from "./event-log.ts";
 export type * from "./evidence-store.ts";
+export type * from "./host-resolver.ts";
 export type * from "./local-repos.ts";
 export type * from "./repo-docs.ts";
 export type * from "./repo.ts";
@@ -62,4 +64,6 @@ export interface ForemanPorts {
   readonly supervisor: SupervisorModel;
   /** Where the owner's Skills are fetched from by link (GitHub), for the Skill Library. */
   readonly skillSource: SkillSource;
+  /** Resolves names, so an MCP connection's URL is checked after DNS when the owner saves it. */
+  readonly hostResolver: HostResolver;
 }

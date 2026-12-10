@@ -1,0 +1,326 @@
+"use client";
+
+import type { CommandResult, ForemanCommand, McpConnectionStatus, McpConnectionView, McpSignIn, McpToolSwitch, McpToolView } from "@software-factory/foreman";
+import {
+  assistantRunsOnLocalModel,
+  MCP_CONNECTION_NAME_LIMIT,
+  MCP_CONNECTION_STATUS_LABELS,
+  MCP_LOCAL_MODEL_NOTE,
+  MCP_SIGN_IN_LABELS,
+  MCP_TOOL_SWITCH_LABELS,
+  mcpToolInputs,
+} from "@software-factory/foreman/client";
+import { CircleAlert, Cpu } from "lucide-react";
+import { useId, useState, type FormEvent } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useForemanOrders } from "@/hooks/use-foreman";
+import { TONE_CLASSES, type Tone } from "@/lib/tones";
+import { cn } from "@/lib/utils";
+import { sendCommand } from "../../send-command";
+
+const STATUS_TONES: Readonly<Record<McpConnectionStatus, Tone>> = {
+  connected: "done",
+  "not-connected": "muted",
+  "needs-attention": "needsYou",
+  off: "muted",
+};
+
+const SWITCHES: readonly McpToolSwitch[] = ["off", "ask", "on"];
+const SIGN_INS: readonly McpSignIn[] = ["none"];
+
+/** Sends one of the MCP connection commands from Assistant settings: the only place they come from. */
+function send(command: ForemanCommand): Promise<CommandResult> {
+  return sendCommand(command);
+}
+
+/**
+ * Assistant settings' MCP connections (ADR-0017): a card per remote MCP
+ * server the owner linked, live from the Foreman's event stream, and the Add
+ * MCP connection form. Each card shows its status, the whole-connection
+ * switch, Check, Remove, and its tools as the Assistant gateway listed them,
+ * each with its Off / Ask / On switch.
+ */
+export function McpConnections() {
+  const { mcpConnections, connections, status } = useForemanOrders();
+  const localModel = assistantRunsOnLocalModel(connections);
+  if (connections.length === 0 && status !== "Live") {
+    return <Skeleton aria-busy="true" aria-label="Loading MCP connections" className="h-24 rounded-xl" />;
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      {mcpConnections.length === 0 ? (
+        <p className="m-0 text-xs text-muted-foreground">No MCP connections yet.</p>
+      ) : (
+        mcpConnections.map((connection) => <McpConnectionCard key={connection.name} connection={connection} localModel={localModel} />)
+      )}
+      <AddMcpConnection />
+    </div>
+  );
+}
+
+function StatusBadge({ status }: { status: McpConnectionStatus }) {
+  const tone = TONE_CLASSES[STATUS_TONES[status]];
+  return (
+    <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium", tone.tint, tone.text)}>
+      <span aria-hidden className={cn("size-1.5 rounded-full", tone.fill)} />
+      {MCP_CONNECTION_STATUS_LABELS[status]}
+    </span>
+  );
+}
+
+function McpConnectionCard({ connection, localModel }: { connection: McpConnectionView; localModel: boolean }) {
+  const id = useId();
+  const [checking, setChecking] = useState(false);
+  async function check() {
+    setChecking(true);
+    await send({ type: "CheckMcpConnection", name: connection.name, from: "ui" });
+    setChecking(false);
+  }
+  return (
+    <section aria-labelledby={`${id}-name`} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h3 id={`${id}-name`} className="m-0 font-mono text-sm font-semibold">
+            {connection.name}
+          </h3>
+          <code className="text-xs break-all text-muted-foreground">{connection.url}</code>
+        </div>
+        <StatusBadge status={connection.status} />
+      </header>
+
+      {connection.problem !== undefined && (
+        <p className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
+          <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+          {connection.problem}
+        </p>
+      )}
+      {localModel && (
+        <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+          <Cpu aria-hidden className="mt-px size-3.5 shrink-0" />
+          {MCP_LOCAL_MODEL_NOTE}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2.5">
+        <ConnectionSwitch connection={connection} />
+        <Button type="button" variant="outline" size="sm" disabled={!connection.enabled || checking} onClick={check}>
+          {checking ? "Checking…" : "Check"}
+        </Button>
+        <RemoveConnection name={connection.name} />
+      </div>
+
+      {connection.tools.length > 0 ? (
+        <ul aria-label={`Tools of ${connection.name}`} className="m-0 flex list-none flex-col divide-y divide-border-subtle border-t border-border-subtle p-0">
+          {connection.tools.map((tool) => (
+            <ToolRow key={tool.name} connection={connection.name} tool={tool} />
+          ))}
+        </ul>
+      ) : (
+        connection.status === "connected" && <p className="m-0 text-xs text-muted-foreground">The server lists no tools.</p>
+      )}
+    </section>
+  );
+}
+
+/** The whole-connection switch: off reaches nothing, and keeps the tools' switches. */
+function ConnectionSwitch({ connection }: { connection: McpConnectionView }) {
+  const id = useId();
+  const [sending, setSending] = useState(false);
+  async function toggle() {
+    setSending(true);
+    await send({ type: "SetMcpConnectionEnabled", name: connection.name, enabled: !connection.enabled, from: "ui" });
+    setSending(false);
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={connection.enabled}
+        aria-label={`Use ${connection.name}`}
+        aria-describedby={`${id}-state`}
+        disabled={sending}
+        onClick={toggle}
+        className={cn(
+          "relative inline-flex h-5 w-9 flex-none items-center rounded-full border border-border transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50",
+          connection.enabled ? "bg-primary" : "bg-muted",
+        )}
+      >
+        <span aria-hidden className={cn("block size-4 rounded-full bg-background shadow-sm transition-transform", connection.enabled ? "translate-x-4" : "translate-x-0.5")} />
+      </button>
+      <span id={`${id}-state`} className="text-xs text-muted-foreground">
+        {connection.enabled ? "In use" : "Not in use"}
+      </span>
+    </div>
+  );
+}
+
+function RemoveConnection({ name }: { name: string }) {
+  const [open, setOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  async function remove() {
+    setSending(true);
+    const result = await send({ type: "RemoveMcpConnection", name, from: "ui" });
+    setSending(false);
+    if (result.ok) setOpen(false);
+  }
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" size="sm">
+          Remove
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Remove {name}?</DialogTitle>
+        <DialogDescription>The Assistant stops using it at once, and its tools&apos; switches and pins are forgotten.</DialogDescription>
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button type="button" variant="outline">
+              Cancel
+            </Button>
+          </DialogClose>
+          <Button type="button" variant="destructive" disabled={sending} onClick={remove}>
+            Remove {name}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** One tool: its name, description and inputs, and its Off / Ask / On switch, or why it can't be used. */
+function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }) {
+  const inputs = mcpToolInputs(tool.inputSchema);
+  const [sending, setSending] = useState(false);
+  async function choose(next: McpToolSwitch) {
+    if (next === tool.switch) return;
+    setSending(true);
+    // The definition as shown here: Ask or On pins exactly this.
+    const definition = { name: tool.name, ...(tool.description !== undefined && { description: tool.description }), inputSchema: tool.inputSchema };
+    await send({ type: "SetMcpToolSwitch", name: connection, tool: tool.name, switch: next, definition, from: "ui" });
+    setSending(false);
+  }
+  return (
+    <li className="flex flex-wrap items-start justify-between gap-3 py-3">
+      <div className="flex min-w-0 max-w-[520px] flex-1 flex-col gap-1.5">
+        <code className="text-xs font-semibold break-all">{tool.name}</code>
+        {tool.description !== undefined && <p className="m-0 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">{tool.description}</p>}
+        {inputs.length > 0 && (
+          <ul aria-label={`Inputs of ${tool.name}`} className="m-0 flex list-none flex-col gap-0.5 p-0 text-2xs text-muted-foreground">
+            {inputs.map((input) => (
+              <li key={input.name} className="flex flex-wrap gap-x-1.5">
+                <code className="text-foreground">{input.name}</code>
+                <span>{input.type}</span>
+                {input.required && <span className="font-medium">required</span>}
+                {input.description !== undefined && <span>{input.description}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {tool.unusable !== undefined && (
+          <p className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
+            <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+            {tool.unusable}
+          </p>
+        )}
+      </div>
+      {tool.unusable === undefined && (
+        <fieldset disabled={sending} className="m-0 border-0 p-0">
+          <SegmentedControl
+            label={tool.name}
+            value={tool.switch}
+            onChange={(next) => void choose(next)}
+            choices={SWITCHES.map((value) => ({ value, label: MCP_TOOL_SWITCH_LABELS[value].label }))}
+          />
+        </fieldset>
+      )}
+    </li>
+  );
+}
+
+/** The Add MCP connection form: a name, an HTTPS URL and a sign-in method. The factory checks the URL before it keeps anything. */
+function AddMcpConnection() {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [signIn, setSignIn] = useState<McpSignIn>("none");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const id = useId();
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSending(true);
+    setError(undefined);
+    const result = await send({ type: "AddMcpConnection", name: name.trim(), url: url.trim(), signIn, from: "ui" });
+    setSending(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setName("");
+    setUrl("");
+    setOpen(false);
+  }
+
+  if (!open) {
+    return (
+      <div>
+        <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+          Add MCP connection
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <form aria-label="Add MCP connection" onSubmit={submit} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,180px)_minmax(0,1fr)]">
+        <Label>
+          Name
+          <Input value={name} onChange={(event) => setName(event.target.value)} maxLength={MCP_CONNECTION_NAME_LIMIT} placeholder="notes" autoComplete="off" required />
+        </Label>
+        <Label>
+          URL
+          <Input value={url} onChange={(event) => setUrl(event.target.value)} type="url" placeholder="https://mcp.example.com/mcp" autoComplete="off" required />
+        </Label>
+      </div>
+      <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+        Lowercase letters, digits and hyphens, at most {MCP_CONNECTION_NAME_LIMIT} characters. The URL must be HTTPS on the public internet: never this Mac,
+        the local network, the tailnet or Docker.
+      </p>
+      <div className="flex flex-col gap-1.5">
+        <span id={`${id}-sign-in`} className="text-xs font-medium text-muted-foreground">
+          Sign-in method
+        </span>
+        <SegmentedControl labelledBy={`${id}-sign-in`} value={signIn} onChange={setSignIn} choices={SIGN_INS.map((value) => ({ value, label: MCP_SIGN_IN_LABELS[value] }))} />
+      </div>
+      {error !== undefined && (
+        <p role="alert" className={cn("m-0 text-xs", TONE_CLASSES.needsYou.text)}>
+          {error}
+        </p>
+      )}
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={sending}>
+          {sending ? "Adding…" : "Add"}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setOpen(false);
+            setError(undefined);
+          }}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}

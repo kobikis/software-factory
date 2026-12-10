@@ -7,6 +7,8 @@ import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
+import { createMcpConnections, isMcpConnectionCommand, type McpConnectionView } from "./mcp-connections.ts";
+import { assistantRunsOnLocalModel } from "./mcp-connection-words.ts";
 import { createFinishChecks } from "./finish-checks.ts";
 import type {
   AbandonOrder,
@@ -316,6 +318,13 @@ export interface Foreman {
    */
   connections(): readonly ConnectionView[];
   /**
+   * The owner's MCP connections (ADR-0017), in the order they were added:
+   * each one's status, switch and tools as the Assistant gateway last listed
+   * them, with each tool's Off / Ask / On switch. Kept in the Checkpoint as
+   * Assistant Settings; changed only by the UI's MCP connection commands.
+   */
+  mcpConnections(): readonly McpConnectionView[];
+  /**
    * Records a connection's state as the server's connectors found it, and
    * tells the Surfaces why (ConnectionChanged). Only the server calls it:
    * it is no command, so no Surface can set a connection's state. With
@@ -438,6 +447,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   );
   /** What each connection's state is. Never checkpointed: the server reports it at each start. */
   const connections = createConnections(context);
+  /** The owner's MCP connections: Assistant Settings, checkpointed, handed to the Assistant gateway on every change. */
+  const mcpConnections = createMcpConnections({
+    assistant: ports.assistant,
+    hostResolver: ports.hostResolver,
+    now: () => now(),
+    serially,
+    emit: (event) => emit(event),
+    localModel: () => assistantRunsOnLocalModel(connections.all()),
+  });
   /** Someone other than the owner tried a chat Surface: at most one Inbox item per sender per day. */
   const unknownSenders = createUnknownSenders({
     now: () => now(),
@@ -504,6 +522,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return state === "Running" || state === "InReview";
       }),
       deletedOrders: orderDeletion.snapshot(),
+      mcpConnections: mcpConnections.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -1724,6 +1743,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantHeartbeat?.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
+    mcpConnections.restore(checkpoint.mcpConnections);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
 
@@ -2341,6 +2361,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
       // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
       if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
+      // An MCP connection's URL is looked up and its tools listed by the gateway outside the queue: a slow server holds up nothing else.
+      if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
       // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
       if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
       return queued() as Promise<CommandResult<C>>;
@@ -2443,6 +2465,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     connections() {
       return connections.all();
+    },
+    mcpConnections() {
+      return mcpConnections.all();
     },
     setConnectionState(report, reason, options) {
       return serially(() => connections.set(report, reason, options));

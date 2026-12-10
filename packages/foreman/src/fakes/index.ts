@@ -1,5 +1,8 @@
 import type {
   AgentRunner,
+  AssistantMcpConnection,
+  AssistantMcpToolsResult,
+  HostResolver,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
   AssistantActionDecision,
@@ -1898,6 +1901,7 @@ export interface FakePorts extends ForemanPorts {
   readonly evidenceStore: InMemoryEvidenceStore;
   readonly supervisor: ScriptedSupervisor;
   readonly skillSource: FakeSkillSource;
+  readonly hostResolver: FakeHostResolver;
 }
 
 /**
@@ -2108,10 +2112,43 @@ export class ScriptedAssistant implements AssistantPort {
     return { forgotten: before - this.memory.length, paused: this.memoryPaused };
   }
 
+  /** Every MCP connection set the factory handed the gateway, oldest first. */
+  readonly mcpSets: (readonly AssistantMcpConnection[])[] = [];
+  setMcpConnections(connections: readonly AssistantMcpConnection[]): void {
+    this.mcpSets.push(connections);
+  }
+  /** The MCP connection set the gateway holds now: the last one sent. */
+  get mcpConnections(): readonly AssistantMcpConnection[] {
+    return this.mcpSets.at(-1) ?? [];
+  }
+  /** The connections whose tools the factory asked the gateway to list, in order. */
+  readonly mcpListings: string[] = [];
+  /** What the gateway answers a listing, by connection: a test sets it (a function to wait or vary). Unset names hold no connection. */
+  mcpTools: Record<string, AssistantMcpToolsResult | (() => Promise<AssistantMcpToolsResult>)> = {};
+  async listMcpTools(name: string): Promise<AssistantMcpToolsResult> {
+    this.mcpListings.push(name);
+    const answer = this.mcpTools[name];
+    if (answer === undefined) return { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${name}.` };
+    return typeof answer === "function" ? answer() : answer;
+  }
+
   #report(report: AssistantReport): Promise<void> {
     const onReport = this.#reporters.get(report.taskId);
     if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);
     return onReport(report);
+  }
+}
+
+/** DNS as a table: a name not in it doesn't resolve. */
+export class FakeHostResolver implements HostResolver {
+  readonly names: Record<string, string[]> = {};
+  /** Every name asked, in order. */
+  readonly asked: string[] = [];
+  async resolve(hostname: string): Promise<readonly string[]> {
+    this.asked.push(hostname);
+    const addresses = this.names[hostname];
+    if (addresses === undefined || addresses.length === 0) throw new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+    return addresses;
   }
 }
 
@@ -2176,5 +2213,6 @@ export function createFakePorts(
     stateStore: new InMemoryStateStore(),
     supervisor: options.supervisor ?? new ScriptedSupervisor(),
     skillSource: new FakeSkillSource(),
+    hostResolver: new FakeHostResolver(),
   };
 }

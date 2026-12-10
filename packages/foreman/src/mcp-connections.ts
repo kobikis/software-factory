@@ -1,0 +1,421 @@
+import type {
+  AddMcpConnection,
+  CheckMcpConnection,
+  CommandResult,
+  EditMcpConnection,
+  McpConnectionCommand,
+  RemoveMcpConnection,
+  SetMcpConnectionEnabled,
+  SetMcpToolSwitch,
+} from "./commands.ts";
+import type { ForemanEvent, McpConnectionChange } from "./events.ts";
+import type { Surface } from "./orders.ts";
+import type { AssistantMcpConnection, AssistantMcpRefusal, AssistantMcpToolsResult, McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
+import type { AssistantPort, HostResolver } from "./ports/index.ts";
+import { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
+import { errorText } from "./text.ts";
+
+/**
+ * MCP connections (ADR-0017): remote MCP servers the owner links to the
+ * Assistant from Assistant settings, and only there. Each is an Assistant
+ * Setting kept in the Checkpoint: its name, URL, sign-in method, whether it
+ * is on, the tools as the gateway last listed them, and each tool's Off / Ask
+ * / On switch with the definition pinned when the owner set Ask or On. The
+ * factory never connects to an MCP server: it hands the whole set to the
+ * Assistant gateway on every change (`setMcpConnections`) and has the
+ * gateway list a connection's tools (`listMcpTools`).
+ */
+
+export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none"];
+export const MCP_TOOL_SWITCH_VALUES: readonly McpToolSwitch[] = ["off", "ask", "on"];
+
+/** The longest connection name, so its tools' combined names fit the model. Twin: MCP_CONNECTION_NAME_LIMIT in the assistant package's gateway-protocol.ts. */
+export const MCP_CONNECTION_NAME_LIMIT = 16;
+/** Names that are someone else's: the Assistant's own tools and the factory's Brain. */
+const RESERVED_NAMES: Readonly<Record<string, string>> = {
+  assistant: "assistant is the Assistant's own; pick another name.",
+  brain: "brain is the factory's Brain; pick another name.",
+};
+/** The longest tool name the model takes (Anthropic's tool names: letters, digits, _ and -, 1 to 64). */
+export const MODEL_TOOL_NAME_LIMIT = 64;
+/** The in-process MCP server the Assistant's tools are served from: the model sees each as `mcp__assistant__<name>`. */
+const ASSISTANT_TOOL_PREFIX = "mcp__assistant__";
+
+/** Where an MCP connection stands, as its card says. */
+export type McpConnectionStatus = "connected" | "not-connected" | "needs-attention" | "off";
+
+/** One tool as its card shows it: its definition as last listed, its switch, and why it can't be used, if it can't. */
+export interface McpToolView extends McpToolDefinition {
+  readonly switch: McpToolSwitch;
+  /** Whether a definition is pinned for it: set when the owner (or the first listing) set Ask or On. */
+  readonly pinned: boolean;
+  /** Why the Assistant can't use it (its combined name doesn't fit the model), in words. It stays Off. */
+  readonly unusable?: string;
+}
+
+/** What every Surface sees of an MCP connection. Plain JSON, and never a secret. */
+export interface McpConnectionView {
+  readonly name: string;
+  readonly url: string;
+  readonly signIn: McpSignIn;
+  /** The whole-connection switch. */
+  readonly enabled: boolean;
+  readonly status: McpConnectionStatus;
+  /** Why it needs attention, in words. */
+  readonly problem?: string;
+  /** Why, as the gateway's word for it. */
+  readonly refusal?: AssistantMcpRefusal;
+  /** ISO-8601: when its tools were last listed. */
+  readonly checkedAt?: string;
+  /** Its tools as the gateway last listed them, in the server's order. */
+  readonly tools: readonly McpToolView[];
+  /** The Assistant runs on a local model, which never uses MCP connections. */
+  readonly localModel: boolean;
+}
+
+interface StoredTool {
+  readonly name: string;
+  readonly switch: McpToolSwitch;
+  readonly pinned?: McpToolDefinition;
+}
+
+interface StoredConnection {
+  readonly name: string;
+  readonly url: string;
+  readonly signIn: McpSignIn;
+  readonly enabled: boolean;
+  /** The owner's switches and pins, by tool. */
+  readonly tools: readonly StoredTool[];
+  /** The tools as the gateway last listed them. */
+  readonly listed?: { readonly at: string; readonly tools: readonly McpToolDefinition[] };
+  /** Why the last listing failed, until one works. */
+  readonly problem?: { readonly at: string; readonly refusal: AssistantMcpRefusal; readonly reason: string };
+}
+
+/** What the Checkpoint keeps of MCP connections. */
+export interface McpConnectionsState {
+  readonly connections: readonly StoredConnection[];
+}
+
+const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ONLY_UI = "MCP connections are added and changed only on Assistant settings in the factory's UI.";
+const NOT_PUBLIC = "isn't on the public internet: an MCP connection can't reach this Mac, the local network, the tailnet or Docker.";
+
+/** Why `name` can't name an MCP connection, if it can't. Uniqueness is checked against the connections themselves. */
+export function mcpConnectionNameProblem(name: unknown): string | undefined {
+  if (typeof name !== "string" || name.trim() === "") return "Give the MCP connection a name.";
+  if (!NAME.test(name)) return "An MCP connection's name may hold only lowercase letters, digits and single hyphens, such as notes or team-tasks.";
+  if (name.length > MCP_CONNECTION_NAME_LIMIT) return `An MCP connection's name can be at most ${MCP_CONNECTION_NAME_LIMIT} characters, so its tools' names fit the model.`;
+  return RESERVED_NAMES[name];
+}
+
+/** Why `url` can't be an MCP connection's URL by its text alone, if it can't: HTTPS, no credentials, a host name that could be public. */
+export function mcpUrlProblem(url: unknown): string | undefined {
+  let parsed: URL;
+  try {
+    if (typeof url !== "string" || url.length > 2000) throw new Error("not a URL");
+    parsed = new URL(url);
+  } catch {
+    return "The MCP connection's URL must be a full https:// address.";
+  }
+  if (parsed.protocol !== "https:") return "The MCP connection's URL must be HTTPS: the Assistant reaches MCP servers over https:// only.";
+  if (parsed.username !== "" || parsed.password !== "") return "The MCP connection's URL can't hold a user name or password.";
+  if (!hostNameIsPublic(parsed.hostname)) return `${parsed.hostname} ${NOT_PUBLIC}`;
+  return undefined;
+}
+
+/** Why `url` can't be an MCP connection's URL, if it can't: its text, and then every address its name resolves to. */
+export async function mcpUrlProblemAfterDns(url: unknown, resolver: HostResolver): Promise<string | undefined> {
+  const problem = mcpUrlProblem(url);
+  if (problem !== undefined) return problem;
+  const host = new URL(url as string).hostname;
+  // A public IPv4 literal needs no lookup.
+  if (/^[\d.]+$/.test(host)) return undefined;
+  let addresses: readonly string[];
+  try {
+    addresses = await resolver.resolve(host);
+  } catch {
+    addresses = [];
+  }
+  if (addresses.length === 0) return `The factory couldn't find ${host}. Check the URL.`;
+  const refused = addresses.find((address) => !isPublicAddress(address));
+  return refused === undefined ? undefined : `${host} resolves to ${refused}, which ${NOT_PUBLIC}`;
+}
+
+/** The name the model would see a connection's tool by. */
+export function mcpModelToolName(connection: string, tool: string): string {
+  return `${ASSISTANT_TOOL_PREFIX}${connection}__${tool}`;
+}
+
+/** Why the model can't be offered a connection's tool, if it can't: its combined name is too long, or holds characters a tool name can't. */
+export function mcpToolNameProblem(connection: string, tool: string): string | undefined {
+  if (!/^[A-Za-z0-9_-]+$/.test(tool)) return "Its name holds characters the model doesn't take in a tool's name: only letters, digits, _ and - work.";
+  const combined = mcpModelToolName(connection, tool);
+  if (combined.length > MODEL_TOOL_NAME_LIMIT) {
+    return `Its name is too long for the model: as ${combined} it is ${combined.length} characters, and the model takes at most ${MODEL_TOOL_NAME_LIMIT}.`;
+  }
+  return undefined;
+}
+
+/** JSON with every object's keys in order: how two definitions are compared, so key order never counts as a change. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, inner]) => inner !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, inner]) => `${JSON.stringify(key)}:${canonicalJson(inner)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/** A definition as compared and pinned: its name, description and input schema, nothing else. */
+function definitionOf(value: McpToolDefinition): McpToolDefinition {
+  return { name: value.name, ...(value.description !== undefined && { description: value.description }), inputSchema: value.inputSchema };
+}
+
+export function isMcpConnectionCommand(command: unknown): command is McpConnectionCommand {
+  const type = typeof command === "object" && command !== null ? (command as { type?: unknown }).type : undefined;
+  return (
+    type === "AddMcpConnection" ||
+    type === "EditMcpConnection" ||
+    type === "RemoveMcpConnection" ||
+    type === "SetMcpConnectionEnabled" ||
+    type === "CheckMcpConnection" ||
+    type === "SetMcpToolSwitch"
+  );
+}
+
+export interface McpConnectionsHost {
+  readonly assistant: AssistantPort;
+  readonly hostResolver: HostResolver;
+  now(): string;
+  serially<T>(task: () => Promise<T>): Promise<T>;
+  emit(event: ForemanEvent): Promise<void>;
+  /** Whether the Assistant runs on a local model now. */
+  localModel(): boolean;
+}
+
+type Result = CommandResult<McpConnectionCommand>;
+
+export function createMcpConnections(host: McpConnectionsHost) {
+  /** In the order they were added. */
+  let connections: StoredConnection[] = [];
+
+  const find = (name: unknown) => connections.find((connection) => connection.name === name);
+  const replace = (name: string, next: StoredConnection | undefined) => {
+    connections = next === undefined ? connections.filter((connection) => connection.name !== name) : connections.map((connection) => (connection.name === name ? next : connection));
+  };
+
+  function view(connection: StoredConnection): McpConnectionView {
+    const status: McpConnectionStatus = !connection.enabled ? "off" : connection.problem !== undefined ? "needs-attention" : connection.listed !== undefined ? "connected" : "not-connected";
+    return {
+      name: connection.name,
+      url: connection.url,
+      signIn: connection.signIn,
+      enabled: connection.enabled,
+      status,
+      ...(connection.problem !== undefined && { problem: connection.problem.reason, refusal: connection.problem.refusal }),
+      ...(connection.listed !== undefined && { checkedAt: connection.listed.at }),
+      tools: (connection.listed?.tools ?? []).map((tool) => {
+        const setting = connection.tools.find((candidate) => candidate.name === tool.name);
+        const unusable = mcpToolNameProblem(connection.name, tool.name);
+        return { ...tool, switch: setting?.switch ?? "off", pinned: setting?.pinned !== undefined, ...(unusable !== undefined && { unusable }) };
+      }),
+      localModel: host.localModel(),
+    };
+  }
+
+  /** What the Assistant gateway holds: every connection with its switches and pins. */
+  function gatewaySet(): AssistantMcpConnection[] {
+    return connections.map(({ name, url, signIn, enabled, tools }) => ({ name, url, signIn, enabled, tools }));
+  }
+
+  function sendSet(): void {
+    host.assistant.setMcpConnections(gatewaySet());
+  }
+
+  async function changed(connection: StoredConnection, change: McpConnectionChange, from: Surface, extra: { tool?: string; switch?: McpToolSwitch; previousName?: string } = {}) {
+    await host.emit({ type: "McpConnectionChanged", at: host.now(), change, connection: view(connection), from, ...extra });
+  }
+
+  /** The tools as listed now, with a switch for each new one: Ask (pinned) on the connection's first listing, Off after; Off for any the model can't take. */
+  function withListing(connection: StoredConnection, tools: readonly McpToolDefinition[]): StoredConnection {
+    const first = connection.listed === undefined;
+    const settings = [...connection.tools];
+    for (const tool of tools) {
+      if (settings.some((setting) => setting.name === tool.name)) continue;
+      const usable = mcpToolNameProblem(connection.name, tool.name) === undefined;
+      settings.push(usable && first ? { name: tool.name, switch: "ask", pinned: definitionOf(tool) } : { name: tool.name, switch: "off" });
+    }
+    const { problem: _problem, ...rest } = connection;
+    return { ...rest, tools: settings, listed: { at: host.now(), tools: tools.map(definitionOf) } };
+  }
+
+  /** Has the gateway list the connection's tools (outside the queue: a server may be slow), then takes what it said. */
+  async function list(name: string, from: Surface): Promise<void> {
+    const asked = find(name);
+    if (asked === undefined) return;
+    let result: AssistantMcpToolsResult;
+    try {
+      result = await host.assistant.listMcpTools(name);
+    } catch (error) {
+      result = { ok: false, refusal: "gateway-down", reason: `The Assistant gateway couldn't be asked: ${errorText(error)}` };
+    }
+    await host.serially(async () => {
+      const now = find(name);
+      // Changed meanwhile (removed, renamed, or pointed at another server): this listing no longer says anything about it.
+      if (now === undefined || now.url !== asked.url) return;
+      const next: StoredConnection = result.ok
+        ? withListing(now, result.tools)
+        : { ...now, problem: { at: host.now(), refusal: result.refusal, reason: result.reason } };
+      replace(name, next);
+      sendSet();
+      await changed(next, "checked", from);
+    });
+  }
+
+  async function add(command: AddMcpConnection): Promise<Result> {
+    const nameProblem = mcpConnectionNameProblem(command.name);
+    if (nameProblem !== undefined) return { ok: false, error: nameProblem };
+    if (!MCP_SIGN_IN_METHODS.includes(command.signIn)) return { ok: false, error: "An MCP connection's sign-in method is none for now." };
+    if (find(command.name) !== undefined) return { ok: false, error: `There is already an MCP connection named ${command.name}.` };
+    const urlProblem = await mcpUrlProblemAfterDns(command.url, host.hostResolver);
+    if (urlProblem !== undefined) return { ok: false, error: urlProblem };
+    const added = await host.serially(async (): Promise<Result> => {
+      if (find(command.name) !== undefined) return { ok: false, error: `There is already an MCP connection named ${command.name}.` };
+      const connection: StoredConnection = { name: command.name, url: command.url, signIn: command.signIn, enabled: true, tools: [] };
+      connections = [...connections, connection];
+      sendSet();
+      await changed(connection, "added", command.from);
+      return { ok: true, name: command.name };
+    });
+    if (added.ok) await list(command.name, command.from);
+    return added;
+  }
+
+  async function edit(command: EditMcpConnection): Promise<Result> {
+    if (find(command.name) === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
+    const newName = command.newName ?? command.name;
+    if (newName !== command.name) {
+      const problem = mcpConnectionNameProblem(newName);
+      if (problem !== undefined) return { ok: false, error: problem };
+      if (find(newName) !== undefined) return { ok: false, error: `There is already an MCP connection named ${newName}.` };
+    }
+    if (command.url !== undefined) {
+      const problem = await mcpUrlProblemAfterDns(command.url, host.hostResolver);
+      if (problem !== undefined) return { ok: false, error: problem };
+    }
+    let newServer = false;
+    const edited = await host.serially(async (): Promise<Result> => {
+      const current = find(command.name);
+      if (current === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
+      if (newName !== command.name && find(newName) !== undefined) return { ok: false, error: `There is already an MCP connection named ${newName}.` };
+      const url = command.url ?? current.url;
+      newServer = url !== current.url;
+      // A new URL is a new server: what was listed and pinned was another's. A new name may leave a tool's combined name too long: it goes Off.
+      const tools = newServer
+        ? []
+        : current.tools.map((tool) => (mcpToolNameProblem(newName, tool.name) === undefined ? tool : { name: tool.name, switch: "off" as const }));
+      const { listed, problem, ...rest } = current;
+      const next: StoredConnection = { ...rest, name: newName, url, tools, ...(!newServer && listed !== undefined && { listed }), ...(!newServer && problem !== undefined && { problem }) };
+      replace(command.name, next);
+      sendSet();
+      await changed(next, "edited", command.from, newName !== command.name ? { previousName: command.name } : {});
+      return { ok: true, name: newName };
+    });
+    if (edited.ok && newServer) await list(newName, command.from);
+    return edited;
+  }
+
+  function remove(command: RemoveMcpConnection): Promise<Result> {
+    return host.serially(async () => {
+      if (find(command.name) === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
+      replace(command.name, undefined);
+      sendSet();
+      await host.emit({ type: "McpConnectionRemoved", at: host.now(), name: command.name, from: command.from });
+      return { ok: true, name: command.name };
+    });
+  }
+
+  function setEnabled(command: SetMcpConnectionEnabled): Promise<Result> {
+    return host.serially(async () => {
+      const current = find(command.name);
+      if (current === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
+      if (typeof command.enabled !== "boolean") return { ok: false, error: "An MCP connection is either on or off." };
+      const next = { ...current, enabled: command.enabled };
+      replace(command.name, next);
+      sendSet();
+      await changed(next, command.enabled ? "turned-on" : "turned-off", command.from);
+      return { ok: true, name: command.name };
+    });
+  }
+
+  async function check(command: CheckMcpConnection): Promise<Result> {
+    const current = find(command.name);
+    if (current === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
+    if (!current.enabled) return { ok: false, error: `${current.name} is off. Turn it on to check it.` };
+    await list(current.name, command.from);
+    return { ok: true, name: current.name };
+  }
+
+  function setToolSwitch(command: SetMcpToolSwitch): Promise<Result> {
+    return host.serially(async () => {
+      if (!MCP_TOOL_SWITCH_VALUES.includes(command.switch)) return { ok: false, error: "A tool's switch is off, ask or on." };
+      const current = find(command.name);
+      if (current === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
+      const listed = current.listed?.tools.find((tool) => tool.name === command.tool);
+      if (listed === undefined) return { ok: false, error: `${current.name} lists no tool named ${String(command.tool)}. Check the connection to list its tools again.` };
+      if (command.switch !== "off") {
+        const unusable = mcpToolNameProblem(current.name, listed.name);
+        if (unusable !== undefined) return { ok: false, error: unusable };
+      }
+      const shown = typeof command.definition === "object" && command.definition !== null ? definitionOf(command.definition) : undefined;
+      if (shown === undefined || canonicalJson(shown) !== canonicalJson(listed)) {
+        return { ok: false, error: `${listed.name} changed since the card showed it. Look at it again, then set its switch.` };
+      }
+      const setting: StoredTool = command.switch === "off" ? { name: listed.name, switch: "off" } : { name: listed.name, switch: command.switch, pinned: listed };
+      const has = current.tools.some((tool) => tool.name === listed.name);
+      const next = {
+        ...current,
+        tools: has ? current.tools.map((tool) => (tool.name === listed.name ? setting : tool)) : [...current.tools, setting],
+      };
+      replace(current.name, next);
+      sendSet();
+      await changed(next, "tool-switched", command.from, { tool: listed.name, switch: command.switch });
+      return { ok: true, name: current.name };
+    });
+  }
+
+  return {
+    /** Runs one of the MCP connection commands. Only the UI may send them: no Slack, Telegram, env or config file path. */
+    execute(command: McpConnectionCommand): Promise<Result> {
+      if (command.from !== "ui") return Promise.resolve({ ok: false, error: ONLY_UI });
+      switch (command.type) {
+        case "AddMcpConnection":
+          return add(command);
+        case "EditMcpConnection":
+          return edit(command);
+        case "RemoveMcpConnection":
+          return remove(command);
+        case "SetMcpConnectionEnabled":
+          return setEnabled(command);
+        case "CheckMcpConnection":
+          return check(command);
+        case "SetMcpToolSwitch":
+          return setToolSwitch(command);
+      }
+    },
+    all(): McpConnectionView[] {
+      return connections.map(view);
+    },
+    snapshot(): McpConnectionsState {
+      return { connections };
+    },
+    /** Takes the Checkpoint's connections back, and hands them to the gateway. */
+    restore(saved: McpConnectionsState | undefined): void {
+      connections = Array.isArray(saved?.connections) ? [...saved.connections] : [];
+      if (connections.length > 0) sendSet();
+    },
+  };
+}

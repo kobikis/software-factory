@@ -6,13 +6,15 @@ import { SecretsNote } from "../connections/secrets-note";
 import { SettingsSection } from "../settings-section";
 import { AssistantSkills } from "../skills/skill-library";
 import { AssistantMemory } from "./assistant-memory";
+import { McpConnections } from "./mcp-connections";
 
 // Where connection secrets are kept is the running server's choice, and the Assistant skills are read from the Brain when the page loads.
 export const dynamic = "force-dynamic";
 
 /**
  * Assistant settings: the Assistant's own, in its own trust zone. Its model,
- * Google and GitHub for the Assistant, the Assistant skills and its Memory.
+ * Google and GitHub for the Assistant, its MCP connections, the Assistant
+ * skills and its Memory.
  */
 export default async function AssistantSettingsPage() {
   const skills = await getForeman().skills.list();
@@ -21,6 +23,19 @@ export default async function AssistantSettingsPage() {
       <div className="flex max-w-[880px] flex-col gap-5">
         <SecretsNote />
         <Connections on="assistant" />
+        <SettingsSection
+          id="mcp-connections"
+          title="MCP connections"
+          description={
+            <>
+              Remote MCP servers the Assistant may use, reached only through its gateway. Each tool is Off (reaches nothing), Ask (you approve each
+              call in the Inbox) or On (the Assistant calls it without asking, writes included), and starts at Ask. Setting Ask or On keeps the tool
+              as you see it here.
+            </>
+          }
+        >
+          <McpConnections />
+        </SettingsSection>
         <AssistantSkills view={skills} />
         <SettingsSection
           id="memory"

@@ -39,6 +39,8 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
           ![
             "./gateway.ts",
             "./github-allow-list.ts",
+            "./mcp-client.ts",
+            "./mcp-transport.ts",
             "./web-transport.ts",
             "../gateway-protocol.ts",
             "../google-scopes.ts",
@@ -59,7 +61,16 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
     expect(gateway).toContain("fetchPublicPage(url, { transport: options.web ?? pinnedWebTransport");
     // Only the transport resolves names and opens its own connections.
     const resolvers = gatewayImports().filter(({ specifier }) => ["node:dns", "node:dns/promises", "node:https"].includes(specifier));
-    expect(new Set(resolvers.map(({ file }) => file.split("/").at(-1)))).toEqual(new Set(["web-transport.ts"]));
+    expect(new Set(resolvers.map(({ file }) => file.split("/").at(-1)))).toEqual(new Set(["web-transport.ts", "mcp-transport.ts"]));
+  });
+
+  it("reaches MCP connections only through its MCP client's address checks, over its pinned transport (ADR-0017)", () => {
+    const gateway = readFileSync(join(GATEWAY, "gateway.ts"), "utf8");
+    expect(gateway).toContain("options.mcp ?? (config.mcpTestBase === undefined ? pinnedMcpTransport");
+    const client = readFileSync(join(GATEWAY, "mcp-client.ts"), "utf8");
+    expect(client).toContain("const address = await checkedAddress(url, transport);");
+    // The client itself opens nothing: only its transport does.
+    expect(gatewayImports().filter(({ file, specifier }) => file.endsWith("mcp-client.ts") && specifier.startsWith("node:"))).toEqual([]);
   });
 });
 

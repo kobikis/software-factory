@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { fakeGitHubAssistantOn } from "@/server/fake-github-flag";
 import { fakeGoogleAssistantOn } from "@/server/fake-google-flag";
+import { fakeMcpOn } from "@/server/fake-mcp-flag";
 import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy } from "@/server/owner-auth";
 
 /**
@@ -29,6 +30,8 @@ export function proxy(request: NextRequest): NextResponse {
   }
   // The Assistant's fake GitHub: the API its Assistant gateway reads, with a token rather than a login.
   if (fakeGitHubAssistantOn() && path.startsWith("/api/fake-github/api/")) return NextResponse.next();
+  // The fake MCP server: what the Assistant gateway lists, as a remote server answers it, without a login.
+  if (fakeMcpOn() && path.startsWith("/api/fake-mcp/")) return NextResponse.next();
   if (isOwnerSession(request.cookies.get(OWNER_SESSION_COOKIE)?.value, policy.token)) return NextResponse.next();
 
   if (path.startsWith("/api/")) return NextResponse.json({ ok: false, error: "Log in as the owner first." }, { status: 401 });

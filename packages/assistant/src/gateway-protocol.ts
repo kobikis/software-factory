@@ -108,6 +108,121 @@ export interface GatewayConfig {
   readonly anthropicApiBase?: string;
   /** Ollama's address, on this machine's loopback (plain http), when the Assistant runs on a local model. Not a secret. */
   readonly ollamaBase?: string;
+  /**
+   * The owner's MCP connections (ADR-0017): each one's URL, sign-in, whether
+   * it is on, and its tools' switches and pins. Sent again over IPC
+   * (`McpSetConnections`) whenever the owner changes them.
+   */
+  readonly mcp?: readonly GatewayMcpConnection[];
+  /**
+   * A test-only fake MCP server on loopback (plain http), instead of each
+   * connection's own host: every connection's requests go to
+   * `<mcpTestBase>/<host><path>`, and every name counts as resolving to a
+   * public address. Never set outside the end-to-end tests.
+   */
+  readonly mcpTestBase?: string;
+}
+
+/**
+ * How the gateway signs in to an MCP connection's server. Only `none` so
+ * far; a header token and OAuth come later (ADR-0017).
+ */
+export type McpSignIn = "none";
+export const MCP_SIGN_INS: readonly McpSignIn[] = ["none"];
+
+/** A tool's three-way switch (ADR-0017): Off reaches nothing, Ask proposes each call to the owner, On runs it. */
+export type McpToolSwitch = "off" | "ask" | "on";
+export const MCP_TOOL_SWITCHES: readonly McpToolSwitch[] = ["off", "ask", "on"];
+
+/** A tool as an MCP server defines it, as far as the Assistant uses it: what a pin holds. */
+export interface McpToolDefinition {
+  readonly name: string;
+  readonly description?: string;
+  /** The tool's input JSON Schema, as the server gave it. */
+  readonly inputSchema: { readonly [key: string]: unknown };
+}
+
+/** One tool's setting as the owner left it: its switch, and the definition pinned when they set Ask or On. */
+export interface GatewayMcpTool {
+  readonly name: string;
+  readonly switch: McpToolSwitch;
+  readonly pinned?: McpToolDefinition;
+}
+
+/** One MCP connection as the gateway holds it. Its credential (none so far) travels only here, never in env or argv. */
+export interface GatewayMcpConnection {
+  readonly name: string;
+  /** HTTPS on a public address; the gateway checks it again after DNS. */
+  readonly url: string;
+  readonly signIn: McpSignIn;
+  /** The whole-connection switch: an off connection reaches nothing. */
+  readonly enabled: boolean;
+  readonly tools: readonly GatewayMcpTool[];
+}
+
+/**
+ * Why the gateway didn't list (or, later, call) an MCP connection's tools:
+ * - `no-connection`: it holds no connection by that name;
+ * - `connection-off`: the owner turned the connection off;
+ * - `refused-host`: the URL isn't HTTPS, or its name or an address it resolves to isn't on the public web;
+ * - `server-refused`: the server answered 401 or 403;
+ * - `unreachable`: the name didn't resolve, or the server couldn't be reached;
+ * - `timeout`: the server took too long;
+ * - `server-error`: the server answered, but not as an MCP server would (an error, a redirect, too much, not JSON-RPC).
+ */
+export type McpRefusal = "no-connection" | "connection-off" | "refused-host" | "server-refused" | "unreachable" | "timeout" | "server-error";
+
+/** What came of listing a connection's tools: their definitions, or why not in words for the owner. */
+export type McpToolsResult =
+  | { readonly ok: true; readonly tools: readonly McpToolDefinition[] }
+  | { readonly ok: false; readonly refusal: McpRefusal; readonly reason: string };
+
+/** A connection's name as the factory makes it (ADR-0017): lowercase letters, digits and single hyphens. */
+const MCP_CONNECTION_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** The longest connection name. Twin: MCP_CONNECTION_NAME_LIMIT in the foreman package's mcp-connections.ts. */
+export const MCP_CONNECTION_NAME_LIMIT = 16;
+
+/**
+ * The connection set as the gateway takes it, field by field: anything
+ * malformed is dropped, so the gateway holds only what the factory could
+ * have sent. A connection set never crosses with a value it doesn't know.
+ */
+export function checkMcpConnections(value: unknown): GatewayMcpConnection[] {
+  if (!Array.isArray(value)) return [];
+  const taken: GatewayMcpConnection[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { name, url, signIn, enabled, tools } = entry as Record<string, unknown>;
+    if (typeof name !== "string" || name.length > MCP_CONNECTION_NAME_LIMIT || !MCP_CONNECTION_NAME.test(name)) continue;
+    if (taken.some((connection) => connection.name === name)) continue;
+    if (typeof url !== "string" || url.length > 2000 || !(MCP_SIGN_INS as readonly unknown[]).includes(signIn) || typeof enabled !== "boolean") continue;
+    const settings: GatewayMcpTool[] = [];
+    for (const tool of Array.isArray(tools) ? tools : []) {
+      const { name: toolName, switch: setting, pinned } = (typeof tool === "object" && tool !== null ? tool : {}) as Record<string, unknown>;
+      if (typeof toolName !== "string" || toolName === "" || !(MCP_TOOL_SWITCHES as readonly unknown[]).includes(setting)) continue;
+      const pin = checkMcpToolDefinition(pinned);
+      settings.push({ name: toolName, switch: setting as McpToolSwitch, ...(pin !== undefined && pin.name === toolName && { pinned: pin }) });
+    }
+    taken.push({ name, url, signIn: signIn as McpSignIn, enabled, tools: settings });
+  }
+  return taken;
+}
+
+/** The longest tool name the gateway takes from a server, as MCP allows it. */
+export const MCP_TOOL_NAME_LIMIT = 128;
+
+/**
+ * A tool's definition, field by field, or nothing: a name (one line of
+ * printable text, at most 128 characters), an optional description and an
+ * input schema that is a JSON object. Anything else a server sends with it
+ * (a title, annotations, an output schema) is left out.
+ */
+export function checkMcpToolDefinition(value: unknown): McpToolDefinition | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { name, description, inputSchema } = value as Record<string, unknown>;
+  if (typeof name !== "string" || name === "" || name.length > MCP_TOOL_NAME_LIMIT || !/^[\x21-\x7e]+$/.test(name)) return undefined;
+  if (typeof inputSchema !== "object" || inputSchema === null || Array.isArray(inputSchema)) return undefined;
+  return { name, ...(typeof description === "string" && { description }), inputSchema: inputSchema as McpToolDefinition["inputSchema"] };
 }
 
 /**
@@ -259,10 +374,17 @@ export type GitHubWriteResult =
  * which refuses every GitHub write. `requestId` pairs the answer with its
  * request; `writeId` is what the gateway makes once.
  */
-export type ToGateway = { readonly type: "GitHubWrite"; readonly requestId: string; readonly writeId: string; readonly write: GitHubWrite };
+export type ToGateway =
+  | { readonly type: "GitHubWrite"; readonly requestId: string; readonly writeId: string; readonly write: GitHubWrite }
+  /** The owner changed their MCP connections: the whole set, replacing what the gateway held. */
+  | { readonly type: "McpSetConnections"; readonly requestId: string; readonly connections: readonly GatewayMcpConnection[] }
+  /** List one MCP connection's tools, with the gateway's own credential for it. */
+  | { readonly type: "McpListTools"; readonly requestId: string; readonly name: string };
 
 /** From the gateway to the factory, over IPC. Never a credential. */
 export type FromGateway =
   | { readonly type: "GatewayReady"; readonly port: number }
   | { readonly type: "GatewayFailed"; readonly reason: string }
-  | { readonly type: "GitHubWriteDone"; readonly requestId: string; readonly result: GitHubWriteResult };
+  | { readonly type: "GitHubWriteDone"; readonly requestId: string; readonly result: GitHubWriteResult }
+  | { readonly type: "McpConnectionsSet"; readonly requestId: string }
+  | { readonly type: "McpToolsListed"; readonly requestId: string; readonly result: McpToolsResult };

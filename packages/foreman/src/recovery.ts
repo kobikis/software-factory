@@ -11,6 +11,7 @@ import type { Ticket } from "./ports/index.ts";
 import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
 import type { SchedulesState } from "./schedules.ts";
+import type { McpConnectionsState } from "./mcp-connections.ts";
 import { TICKET_ROLES } from "./tickets.ts";
 
 /**
@@ -53,6 +54,8 @@ export interface Checkpoint {
   readonly passSummaries?: readonly (readonly [string, { readonly runId: string; readonly summary: string }])[];
   /** The Orders the owner deleted, which `orders` no longer holds. Missing from checkpoints saved before deleting existed. */
   readonly deletedOrders?: readonly DeletedOrder[];
+  /** The owner's MCP connections, as Assistant Settings (ADR-0017). Missing from checkpoints saved before they existed. */
+  readonly mcpConnections?: McpConnectionsState;
 }
 
 /** The checkpoint in `saved`, or undefined if there is none or it is from another version or isn't one. */

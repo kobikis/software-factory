@@ -118,6 +118,17 @@ export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, 
 export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./coding-hours.ts";
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";
+export {
+  canonicalJson,
+  MCP_CONNECTION_NAME_LIMIT,
+  mcpConnectionNameProblem,
+  mcpModelToolName,
+  mcpToolNameProblem,
+  mcpUrlProblem,
+  MODEL_TOOL_NAME_LIMIT,
+} from "./mcp-connections.ts";
+export type { McpConnectionStatus, McpConnectionView, McpConnectionsState, McpToolView } from "./mcp-connections.ts";
+export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 export type * from "./inbox.ts";
 export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
@@ -370,3 +381,12 @@ export {
   telegramPairCommand,
 } from "./telegram-bot.ts";
 export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";
+export {
+  assistantRunsOnLocalModel,
+  MCP_CONNECTION_STATUS_LABELS,
+  MCP_LOCAL_MODEL_NOTE,
+  MCP_SIGN_IN_LABELS,
+  MCP_TOOL_SWITCH_LABELS,
+  mcpToolInputs,
+  type McpToolInput,
+} from "./mcp-connection-words.ts";

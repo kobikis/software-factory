@@ -67,7 +67,76 @@ export interface AssistantPort {
   listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage>;
   /** Forgets one entry or everything, or pauses or resumes new memories; says how many entries were forgotten and whether memory is paused now. */
   changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome>;
+  /**
+   * The owner's MCP connections (ADR-0017), whole: the Assistant gateway
+   * holds them from now on. The factory sends them when it starts and again
+   * on every change; the gateway gets them on its start-up line and over its
+   * IPC channel, never in an env or on a command line.
+   */
+  setMcpConnections(connections: readonly AssistantMcpConnection[]): void;
+  /**
+   * Has the Assistant gateway list one MCP connection's tools, with its own
+   * credential for it: the factory never connects to an MCP server itself.
+   * Resolves with the definitions, or why not (`gateway-down` when no gateway runs).
+   */
+  listMcpTools(name: string): Promise<AssistantMcpToolsResult>;
 }
+
+/**
+ * How the Assistant gateway signs in to an MCP connection's server: `none`
+ * so far. A header token and OAuth come later (ADR-0017).
+ */
+export type McpSignIn = "none";
+
+/** A tool's three-way switch (ADR-0017): Off reaches nothing, Ask proposes each call to the owner, On runs it. */
+export type McpToolSwitch = "off" | "ask" | "on";
+
+/**
+ * A tool as an MCP server defines it, as far as the Assistant uses it, and
+ * what a pin holds: its name, description and input schema. Twin:
+ * McpToolDefinition in the assistant package's gateway-protocol.ts.
+ */
+export interface McpToolDefinition {
+  readonly name: string;
+  readonly description?: string;
+  readonly inputSchema: { readonly [key: string]: unknown };
+}
+
+/** One tool's setting, as the gateway gets it: its switch, and the definition pinned when the owner set Ask or On. */
+export interface AssistantMcpTool {
+  readonly name: string;
+  readonly switch: McpToolSwitch;
+  readonly pinned?: McpToolDefinition;
+}
+
+/** One MCP connection as the Assistant gateway gets it. Twin: GatewayMcpConnection in gateway-protocol.ts. */
+export interface AssistantMcpConnection {
+  readonly name: string;
+  readonly url: string;
+  readonly signIn: McpSignIn;
+  readonly enabled: boolean;
+  readonly tools: readonly AssistantMcpTool[];
+}
+
+/**
+ * Why a connection's tools weren't listed: the gateway's reasons (twin:
+ * McpRefusal in gateway-protocol.ts), or `gateway-down` when no gateway runs
+ * to ask.
+ */
+export type AssistantMcpRefusal =
+  | "no-connection"
+  | "connection-off"
+  | "refused-host"
+  | "server-refused"
+  | "unreachable"
+  | "timeout"
+  | "server-error"
+  | "gateway-down";
+
+/** What came of listing a connection's tools: their definitions, or why not in words for the owner. */
+export type AssistantMcpToolsResult =
+  | { readonly ok: true; readonly tools: readonly McpToolDefinition[] }
+  | { readonly ok: false; readonly refusal: AssistantMcpRefusal; readonly reason: string };
 
 /** Which memory entries the owner is viewing: the newest `limit`, holding every word of `search` if given. */
 export interface AssistantMemoryQuery {

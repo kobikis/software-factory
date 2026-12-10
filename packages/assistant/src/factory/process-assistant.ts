@@ -14,6 +14,8 @@ import type {
   AssistantMemoryEntry,
   AssistantMemoryPage,
   AssistantMemoryQuery,
+  AssistantMcpConnection,
+  AssistantMcpToolsResult,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -33,9 +35,29 @@ import {
   type FromAssistant,
   type MemoryEntry,
 } from "../protocol.ts";
-import { GATEWAY_CONTAINER_URL, GITHUB_NOT_CONNECTED, isGitHubLink, type FromGateway, type GitHubWriteResult } from "../gateway-protocol.ts";
+import {
+  checkMcpConnections,
+  checkMcpToolDefinition,
+  GATEWAY_CONTAINER_URL,
+  GITHUB_NOT_CONNECTED,
+  isGitHubLink,
+  type FromGateway,
+  type GatewayMcpConnection,
+  type GitHubWriteResult,
+  type McpRefusal,
+  type McpToolsResult,
+} from "../gateway-protocol.ts";
 import { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, type AssistantContainers } from "./assistant-container.ts";
-import { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv, gatewayHoldsFromEnv, newGatewayKey, startGatewayProcess, type GatewayAccess, type GatewayHolds } from "./process-gateway.ts";
+import {
+  GATEWAY_HELD_VARIABLES,
+  gatewayConfigFromEnv,
+  gatewayHoldsFromEnv,
+  mcpTestBaseFromEnv,
+  newGatewayKey,
+  startGatewayProcess,
+  type GatewayAccess,
+  type GatewayHolds,
+} from "./process-gateway.ts";
 import { defaultSkillsDir, pruneSkillsPlugins, writeSkillsPlugin } from "./skills-plugin.ts";
 import { containerZone, forkedZone, type AssistantZone } from "./zone-channel.ts";
 
@@ -72,6 +94,21 @@ const LOST_ACTION = "The Assistant restarted since it proposed this, so it no lo
 const GITHUB_WRITE_TIMEOUT_MS = 60_000;
 /** What the owner is told when no answer came in time: GitHub may still have taken the write. */
 const GITHUB_WRITE_NO_ANSWER = "No answer from GitHub yet; it may still have posted. Check GitHub.";
+
+/** How long the factory waits for the gateway to list a connection's tools: the gateway's own 30 seconds, and some. */
+const MCP_LIST_TIMEOUT_MS = 45_000;
+const MCP_REFUSALS: readonly McpRefusal[] = ["no-connection", "connection-off", "refused-host", "server-refused", "unreachable", "timeout", "server-error"];
+
+/** What the gateway said of a listing, taken field by field: only tool definitions and a known reason in words cross. */
+function mcpToolsOutcome(result: McpToolsResult | undefined): AssistantMcpToolsResult {
+  if (result === undefined) return { ok: false, refusal: "gateway-down", reason: "The Assistant gateway stopped before it listed the tools." };
+  if (result.ok === true && Array.isArray(result.tools)) {
+    return { ok: true, tools: result.tools.flatMap((tool) => checkMcpToolDefinition(tool) ?? []) };
+  }
+  const refusal = MCP_REFUSALS.find((known) => result.ok === false && known === result.refusal);
+  if (refusal === undefined) return { ok: false, refusal: "server-error", reason: "The Assistant gateway's answer about the tools wasn't one it gives." };
+  return { ok: false, refusal, reason: String((result as { reason?: unknown }).reason ?? "").slice(0, 500) };
+}
 
 /** What the gateway said of an approved GitHub write, for the owner: only a github.com link or a reason in words crosses. */
 function githubWriteOutcome(result: GitHubWriteResult | undefined, write: AssistantGitHubWrite): AssistantActionOutcome {
@@ -204,6 +241,10 @@ interface Running {
   gatewayHolds?: GatewayHolds;
   /** Approved GitHub writes handed to the gateway, waiting to hear what came of them, by request. */
   readonly githubWrites: Map<string, (result: GitHubWriteResult | undefined) => void>;
+  /** MCP tool listings asked of the gateway, waiting for its answer, by request. */
+  readonly mcpListings: Map<string, (result: McpToolsResult | undefined) => void>;
+  /** The MCP connection set the gateway holds: what its start-up line or the last IPC message carried. */
+  mcpSent?: readonly GatewayMcpConnection[];
   /** The gateway stopped while the Assistant ran: the next Task or heartbeat starts both again. */
   gatewayStopped?: boolean;
   readonly ready: Promise<{ pid: number; cwd: string }>;
@@ -322,6 +363,8 @@ export class ProcessAssistant implements AssistantPort {
   readonly #taskSkills = new Map<string, string>();
   /** Skills are written and pruned one Task at a time. */
   #skillsQueue: Promise<unknown> = Promise.resolve();
+  /** The owner's MCP connections, as the factory last sent them: each gateway starts with them. */
+  #mcp: readonly GatewayMcpConnection[] = [];
 
   constructor(options: ProcessAssistantOptions) {
     this.#options = options;
@@ -408,6 +451,58 @@ export class ProcessAssistant implements AssistantPort {
         else if (result !== undefined) onLate?.(githubWriteOutcome(result, request.write));
       });
       gateway.send({ type: "GitHubWrite", requestId, writeId: request.writeId, write: request.write });
+    });
+  }
+
+  /**
+   * The owner's MCP connections (ADR-0017): kept for each gateway's start-up
+   * line, and sent at once over the IPC channel to a gateway that runs.
+   */
+  setMcpConnections(connections: readonly AssistantMcpConnection[]): void {
+    this.#mcp = checkMcpConnections(connections);
+    const running = this.#running;
+    if (running !== undefined) this.#sendMcp(running);
+  }
+
+  /** Sends the gateway the MCP set if it holds another (it may have started with an older one). */
+  #sendMcp(running: Running): void {
+    const gateway = running.gateway;
+    if (gateway === undefined || !gateway.connected || running.mcpSent === this.#mcp) return;
+    running.mcpSent = this.#mcp;
+    gateway.send({ type: "McpSetConnections", requestId: randomUUID(), connections: this.#mcp });
+  }
+
+  /**
+   * Has the Assistant gateway list one MCP connection's tools (ADR-0017):
+   * the factory asks over the gateway's IPC channel and never connects to
+   * the server itself. A gateway runs whenever the owner has an MCP
+   * connection; an Assistant that started without one is restarted with one.
+   */
+  async listMcpTools(name: string): Promise<AssistantMcpToolsResult> {
+    if (!this.#mcp.some((connection) => connection.name === name)) {
+      return { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${String(name).slice(0, 40)}.` };
+    }
+    let running = await this.#ensureRunning();
+    if (running.gateway === undefined && running.gatewayHolds === undefined) {
+      // It started with nothing for a gateway to hold: start it again with one.
+      await this.restart();
+      running = await this.#ensureRunning();
+    }
+    const gateway = running.gateway;
+    if (gateway === undefined || !gateway.connected || gateway.exitCode !== null || gateway.signalCode !== null) {
+      return { ok: false, refusal: "gateway-down", reason: "The Assistant gateway isn't running, so it couldn't list the tools. Check the factory's log." };
+    }
+    this.#sendMcp(running);
+    const requestId = randomUUID();
+    return new Promise((resolveResult) => {
+      const timer = setTimeout(() => settle({ ok: false, refusal: "timeout", reason: "The Assistant gateway didn't say what the MCP server listed in time." }), MCP_LIST_TIMEOUT_MS);
+      const settle = (result: McpToolsResult | undefined) => {
+        clearTimeout(timer);
+        running.mcpListings.delete(requestId);
+        resolveResult(mcpToolsOutcome(result));
+      };
+      running.mcpListings.set(requestId, settle);
+      gateway.send({ type: "McpListTools", requestId, name });
     });
   }
 
@@ -648,6 +743,7 @@ export class ProcessAssistant implements AssistantPort {
       counts: new Map(),
       memoryRequests: new Map(),
       githubWrites: new Map(),
+      mcpListings: new Map(),
     };
     this.#running = running;
 
@@ -655,8 +751,8 @@ export class ProcessAssistant implements AssistantPort {
     // A container's problem stays until it starts, so trying again while Docker is still down changes nothing.
     if (this.#isolation?.mode !== isolation) this.#setIsolation({ mode: isolation });
     const start = async () => {
-      // In its container the gateway is its only way out (web pages included), so one runs even with nothing to hold.
-      const access = await this.#startGateway(running, factoryEnv, isolation === "docker");
+      // In its container the gateway is its only way out (web pages included), so one runs even with nothing to hold; and so it does for MCP connections.
+      const access = await this.#startGateway(running, factoryEnv, isolation === "docker" || this.#mcp.length > 0);
       if (this.#running !== running) {
         running.gateway?.kill();
         throw new Error("The Assistant was stopped before it started.");
@@ -722,15 +818,27 @@ export class ProcessAssistant implements AssistantPort {
     const wanted = gatewayConfigFromEnv(env, key) ?? (always ? { config: { key }, holds: { google: false } } : undefined);
     if (wanted === undefined) return undefined;
     running.gatewayHolds = wanted.holds;
+    // The MCP connections go on its start-up line, beside its tokens: never in its env or on its command line.
+    const mcp = this.#mcp;
+    const mcpTestBase = mcpTestBaseFromEnv(env);
+    const config = { ...wanted.config, ...(mcp.length > 0 && { mcp }), ...(mcpTestBase !== undefined && { mcpTestBase }) };
     try {
-      const gateway = await startGatewayProcess(wanted.config, env);
+      const gateway = await startGatewayProcess(config, env);
       running.gateway = gateway.child;
+      running.mcpSent = mcp;
       gateway.child.on("message", (message: FromGateway) => {
+        if (message?.type === "McpToolsListed") {
+          running.mcpListings.get(String(message.requestId))?.(message.result);
+          return;
+        }
         if (message?.type !== "GitHubWriteDone") return;
         running.githubWrites.get(String(message.requestId))?.(message.result);
       });
+      // The set may have changed while it started.
+      this.#sendMcp(running);
       gateway.child.once("exit", () => {
         for (const settle of [...running.githubWrites.values()]) settle(undefined);
+        for (const settle of [...running.mcpListings.values()]) settle(undefined);
         if (running.stopReason !== undefined || this.#stopped) return;
         running.gatewayStopped = true;
         console.error("The Assistant gateway stopped. The Assistant starts again with a new one at its next Task or heartbeat.");

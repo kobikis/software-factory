@@ -24,6 +24,11 @@
  * Its one write is not on that HTTP route at all (ADR-0015): a GitHub comment
  * or new issue the owner approved, handed to it by the factory over IPC
  * (`writeGitHub`, served by main.ts), and made once.
+ *
+ * It is also the only MCP client (ADR-0017): it holds the owner's MCP
+ * connections, as the factory sends them (`setMcpConnections`), and lists a
+ * connection's tools when the factory asks over IPC (`listMcpTools`), so the
+ * factory never connects to an MCP server itself (mcp-client.ts).
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
@@ -48,11 +53,16 @@ import {
   type GitHubWriteRefusal,
   type GitHubWriteResult,
   GITHUB_NOT_CONNECTED,
+  checkMcpConnections,
+  type GatewayMcpConnection,
+  type McpToolsResult,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
 import { fetchPublicPage, isPublicWebUrl, NotOnPublicWeb, type WebPage, type WebTransport } from "../web-fetch.ts";
 import { githubNotificationsPath, githubReadAllowed } from "./github-allow-list.ts";
+import { listMcpTools as listTools, type McpTransport } from "./mcp-client.ts";
+import { loopbackMcpTransport, pinnedMcpTransport } from "./mcp-transport.ts";
 import { pinnedWebTransport } from "./web-transport.ts";
 
 /** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
@@ -148,7 +158,14 @@ export interface GatewayOptions {
   readonly webMaxBytes?: number;
   /** How long `/web` may take over one page, redirects and all (30 seconds by default). */
   readonly webTimeoutMs?: number;
+  /** How MCP connections are reached: resolving names and requests pinned to a checked address. Tests stand in a fake resolver and server. */
+  readonly mcp?: McpTransport;
+  /** How long listing one connection's tools may take (30 seconds by default). */
+  readonly mcpTimeoutMs?: number;
 }
+
+/** How long the gateway gives one MCP server, by default. */
+const MCP_TIMEOUT_MS = 30_000;
 
 /** How long the gateway gives one web page, redirects and all, by default. */
 const WEB_TIMEOUT_MS = 30_000;
@@ -165,6 +182,10 @@ export interface RunningGateway {
    * once; a repeat, or different content under the same id, is refused.
    */
   writeGitHub(writeId: string, write: GitHubWrite): Promise<GitHubWriteResult>;
+  /** Replaces the MCP connections it holds with the set the factory sent (taken field by field). */
+  setMcpConnections(connections: unknown): void;
+  /** Lists one MCP connection's tools with its own credential for it: the definitions, or why not. */
+  listMcpTools(name: string): Promise<McpToolsResult>;
   close(): Promise<void>;
 }
 
@@ -513,9 +534,32 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     return refuse("github-refused", `GitHub refused the write (${response.status}). Nothing was posted.`);
   }
 
+  let mcpConnections: readonly GatewayMcpConnection[] = checkMcpConnections(config.mcp ?? []);
+  const mcpTransport =
+    options.mcp ?? (config.mcpTestBase === undefined ? pinnedMcpTransport : loopbackMcpTransport(loopbackBase(config.mcpTestBase, "MCP requests")));
+
+  async function listMcpTools(name: string): Promise<McpToolsResult> {
+    const connection = mcpConnections.find((candidate) => candidate.name === name);
+    const result: McpToolsResult =
+      connection === undefined
+        ? { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${String(name).slice(0, 40)}.` }
+        : !connection.enabled
+          ? { ok: false, refusal: "connection-off", reason: `The owner turned the MCP connection ${connection.name} off.` }
+          : await listTools(connection, mcpTransport, options.mcpTimeoutMs ?? MCP_TIMEOUT_MS);
+    // By name and outcome only: a URL can carry a key in its query.
+    const which = connection?.name ?? "(unknown)";
+    if (result.ok) log(`The Assistant gateway listed the tools of MCP connection ${which}: ${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`);
+    else log(`The Assistant gateway refused to list the tools of MCP connection ${which}: ${result.refusal}`);
+    return result;
+  }
+
   return {
     port: (server.address() as AddressInfo).port,
     writeGitHub,
+    setMcpConnections(connections) {
+      mcpConnections = checkMcpConnections(connections);
+    },
+    listMcpTools,
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
