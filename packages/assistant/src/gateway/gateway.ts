@@ -60,7 +60,6 @@ import {
   type GitHubWriteRefusal,
   type GitHubWriteResult,
   GITHUB_NOT_CONNECTED,
-  canonicalJson,
   checkMcpConnections,
   MCP_CONNECTION_NAME_LIMIT,
   MCP_TOOL_NAME_LIMIT,
@@ -68,7 +67,12 @@ import {
   type McpCallAnswer,
   type McpCallRefusal,
   type McpCallResult,
+  type McpToolDefinition,
+  type McpToolDrift,
+  type McpToolsReport,
   type McpToolsResult,
+  mcpPinHolds,
+  mcpToolDrift,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
@@ -227,8 +231,8 @@ export interface RunningGateway {
   writeGitHub(writeId: string, write: GitHubWrite): Promise<GitHubWriteResult>;
   /** Replaces the MCP connections it holds with the set the factory sent (taken field by field). */
   setMcpConnections(connections: unknown): void;
-  /** Lists one MCP connection's tools with its own credential for it: the definitions, or why not. */
-  listMcpTools(name: string): Promise<McpToolsResult>;
+  /** Lists one MCP connection's tools again with its own credential for it: the definitions and the tools changed, new and gone since the pins, or why not. */
+  listMcpTools(name: string): Promise<McpToolsReport>;
   close(): Promise<void>;
 }
 
@@ -613,9 +617,12 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       url: connection.url,
       result: listTools(connection, mcpTransport, mcpTimeoutMs).then((result) => {
         listing.settled = result;
-        // By name and outcome only: a URL can carry a key in its query.
-        if (result.ok) log(`The Assistant gateway listed the tools of MCP connection ${connection.name}: ${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`);
-        else log(`The Assistant gateway refused to list the tools of MCP connection ${connection.name}: ${result.refusal}`);
+        // By name, outcome and counts only: a URL can carry a key in its query, and a description anything a server wrote.
+        if (result.ok) {
+          const { changed, gone } = driftSince(connection.name, result.tools);
+          const counts = [`${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`, ...(changed.length > 0 ? [`${changed.length} changed`] : []), ...(gone.length > 0 ? [`${gone.length} gone`] : [])];
+          log(`The Assistant gateway listed the tools of MCP connection ${connection.name}: ${counts.join(", ")}`);
+        } else log(`The Assistant gateway refused to list the tools of MCP connection ${connection.name}: ${result.refusal}`);
         return result;
       }),
     };
@@ -636,7 +643,22 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     }, 0).unref();
   }
 
-  async function listMcpTools(name: string): Promise<McpToolsResult> {
+  /**
+   * How a listing differs from the pins the gateway holds now for the
+   * connection (ADR-0017): the one comparison behind every report to the
+   * factory and every call's check (`mcpPinHolds`). Before an approved call,
+   * `relist` then this.
+   */
+  function driftSince(name: string, tools: readonly McpToolDefinition[]): McpToolDrift {
+    return mcpToolDrift(mcpConnections.find((candidate) => candidate.name === name)?.tools ?? [], tools);
+  }
+
+  /**
+   * Lists one connection's tools again for the factory (the card's Check, and
+   * every heartbeat) and reports how they differ from the pins: the tools
+   * changed, new and gone.
+   */
+  async function listMcpTools(name: string): Promise<McpToolsReport> {
     const connection = mcpConnections.find((candidate) => candidate.name === name);
     const refused: McpToolsResult | undefined =
       connection === undefined
@@ -644,7 +666,10 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
         : !connection.enabled
           ? { ok: false, refusal: "connection-off", reason: `The owner turned the MCP connection ${connection.name} off.` }
           : undefined;
-    if (refused === undefined) return relist(connection!);
+    if (refused === undefined) {
+      const result = await relist(connection!);
+      return result.ok ? { ...result, drift: driftSince(connection!.name, result.tools) } : result;
+    }
     log(`The Assistant gateway refused to list the tools of MCP connection ${connection?.name ?? "(unknown)"}: ${refused.ok ? "" : refused.refusal}`);
     return refused;
   }
@@ -683,8 +708,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     if (setting?.pinned === undefined) return refuse("not-pinned", `${toolName} isn't a tool the owner set Ask or On on the MCP connection ${which}.`);
     const listing = await currentListing(connection);
     if (!listing.ok) return refuse(listing.refusal, listing.reason);
-    const listed = listing.tools.find((candidate) => candidate.name === tool);
-    if (listed === undefined || canonicalJson(listed) !== canonicalJson(setting.pinned)) {
+    if (!mcpPinHolds({ name: tool, pinned: setting.pinned }, listing.tools)) {
       return refuse(
         "changed",
         `The MCP server changed ${toolName} since the owner pinned it, or no longer lists it, so it can't be used until the owner looks at it again on the connection's card.`,

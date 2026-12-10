@@ -282,7 +282,7 @@ describe("Check, the whole-connection switch, editing and removing (ADR-0017)", 
 
     expect(ports.assistant.mcpListings).toEqual(["notes", "notes"]);
     expect(card()).toMatchObject({ status: "connected", checkedAt: "2026-12-10T10:01:00.000Z" });
-    expect(card()!.tools.at(-1)).toEqual({ ...later, switch: "off", pinned: false });
+    expect(card()!.tools.at(-1)).toEqual({ ...later, switch: "off", pinned: false, drift: "new" });
 
     ports.assistant.mcpTools.notes = { ok: false, refusal: "unreachable", reason: "The Assistant gateway couldn't reach the MCP server." };
     await foreman.execute({ type: "CheckMcpConnection", name: "notes", from: "ui" });

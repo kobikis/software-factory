@@ -40,7 +40,8 @@ export type McpConnectionCommand =
   | RemoveMcpConnection
   | SetMcpConnectionEnabled
   | CheckMcpConnection
-  | SetMcpToolSwitch;
+  | SetMcpToolSwitch
+  | ReviewMcpTool;
 
 /** The owner adds an MCP connection: its name, its HTTPS URL and how the gateway signs in. Its tools are listed at once. */
 export interface AddMcpConnection {
@@ -105,6 +106,22 @@ export interface SetMcpToolSwitch {
   readonly tool: string;
   readonly switch: McpToolSwitch;
   readonly definition: McpToolDefinition;
+  readonly from: Surface;
+}
+
+/**
+ * The owner reviews a tool the server changed or removed since they pinned it
+ * (ADR-0017). `keep` keeps its switch and pins `definition`, the tool as the
+ * card showed it, only if it is still what the gateway last listed; `off`
+ * sets it Off, dropping its pin (and forgetting a tool the server removed).
+ */
+export interface ReviewMcpTool {
+  readonly type: "ReviewMcpTool";
+  readonly name: string;
+  readonly tool: string;
+  readonly decision: "keep" | "off";
+  /** For `keep`: the tool as the card showed it. */
+  readonly definition?: McpToolDefinition;
   readonly from: Surface;
 }
 
