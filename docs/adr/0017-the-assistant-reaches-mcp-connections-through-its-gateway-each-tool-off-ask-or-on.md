@@ -17,3 +17,10 @@ Amends ADR-0004 and extends ADR-0015. The owner can link any remote MCP server t
 - **stdio servers**: third-party code inside the trust zone that reads the owner's mail; in the container it couldn't run at all.
 - **Anthropic's MCP connector** (`mcp_servers`): Anthropic's servers would call the MCP server, out of the gateway's sight and log, and a local model couldn't use it.
 - **Private and tailnet URLs**: left for a later ticket that allows one typed private URL with a warning, still never loopback, the factory's port or Docker-internal addresses.
+
+## Amendment: what building it added
+
+- **The gateway talks back over its IPC channel twice.** Beside the replies to the factory's requests, the gateway sends `McpRefreshTokenRenewed` when an OAuth server rotates a refresh token (the one secret that crosses back, kept by the factory only if it replaces the token it holds), and `McpSignInRefused` when a call, On or approved, finds the connection's credential refused or its sign-in expired, so the card needs attention at once rather than at the next listing. The latter carries the connection's name and the gateway's own reason, never a credential or an argument.
+- **Two more refusals.** `server-error` (the server answered, but not as an MCP server would) and `sign-in-expired` (the authorization server refused the refresh token: the owner connects again).
+- **Proposals are withdrawn when their server goes.** Renaming a connection, or pointing it at another URL, closes its open Ask proposals as Withdrawn, like turning it off or removing it: a proposal was for that server's tools, and a same-named tool elsewhere must not pass for it.
+- **OAuth discovery reads one thing without credentials.** To find where to sign in, the factory reads `/.well-known/oauth-protected-resource` on the MCP server's origin (then the authorization server's metadata), with no credential: the factory still never calls the MCP server's tools, only the gateway does.
