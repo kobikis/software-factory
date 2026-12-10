@@ -11,9 +11,10 @@
  * A test can change what it says: answer in JSON or in SSE (`reply`), with a
  * server notification and a server request ahead of each SSE answer, which a
  * client offering no capabilities ignores; change, add and remove tools;
- * split the list into pages; answer 401 (`refuse`); never answer (`hang`);
- * answer a tool call with whatever result a test gives (`results`), or by
- * default with a line of text naming the tool and its arguments.
+ * split the list into pages; answer 401 (`refuse`), or unless a request
+ * carries a header (`requireHeader`); never answer (`hang`); answer a tool
+ * call with whatever result a test gives (`results`), or by default with a
+ * line of text naming the tool and its arguments.
  * It hands out a session id on `initialize` and refuses any later request
  * without it, as a server that keeps sessions does. It keeps each request's
  * method, JSON-RPC method and headers of interest, and what each
@@ -79,6 +80,8 @@ export interface FakeMcpSeen {
   readonly protocolVersion?: string | undefined;
   readonly accept?: string | undefined;
   readonly authorization?: string | undefined;
+  /** With `requireHeader` set: whether the request carried it. */
+  readonly authorized?: boolean;
 }
 
 export class FakeMcpServer {
@@ -90,6 +93,8 @@ export class FakeMcpServer {
   refuse = false;
   /** Never answer. */
   hang = false;
+  /** Answer 401 to any request without this header (name in lowercase) holding exactly this value, as a server taking an API key. */
+  requireHeader: { readonly name: string; readonly value: string } | undefined;
   /** List at most this many tools a page, with a cursor for the rest. */
   pageSize: number | undefined;
   /** Every request, in order. */
@@ -133,9 +138,11 @@ export class FakeMcpServer {
       ...(header("mcp-protocol-version") !== undefined && { protocolVersion: header("mcp-protocol-version") }),
       ...(header("accept") !== undefined && { accept: header("accept") }),
       ...(header("authorization") !== undefined && { authorization: header("authorization") }),
+      ...(this.requireHeader !== undefined && { authorized: header(this.requireHeader.name) === this.requireHeader.value }),
     });
     if (this.hang) return new Promise(() => {});
     if (this.refuse) return Promise.resolve(plain(401, { error: "unauthorized" }));
+    if (this.requireHeader !== undefined && header(this.requireHeader.name) !== this.requireHeader.value) return Promise.resolve(plain(401, { error: "unauthorized" }));
     if (request.method === "DELETE") {
       this.#sessions.delete(header("mcp-session-id") ?? "");
       return Promise.resolve({ status: 204, headers: {}, body: "" });

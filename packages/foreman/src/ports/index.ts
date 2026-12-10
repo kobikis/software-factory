@@ -1,6 +1,7 @@
 import type { AgentRunner } from "./agent-runner.ts";
 import type { AssistantPort } from "./assistant.ts";
 import type { BrainStore } from "./brain-store.ts";
+import type { ConnectionSecrets } from "./connection-secrets.ts";
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
 import type { EvidenceStore } from "./evidence-store.ts";
@@ -66,4 +67,10 @@ export interface ForemanPorts {
   readonly skillSource: SkillSource;
   /** Resolves names, so an MCP connection's URL is checked after DNS when the owner saves it. */
   readonly hostResolver: HostResolver;
+  /**
+   * The Keychain's connection secrets. The Foreman reads and writes only MCP
+   * connections' own (`mcp-<connection>-<kind>`), to hand them to the
+   * Assistant gateway; every other connection's are the web server's.
+   */
+  readonly connectionSecrets: ConnectionSecrets;
 }

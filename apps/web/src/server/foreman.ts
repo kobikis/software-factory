@@ -54,6 +54,7 @@ import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
 import type { AssistantRunning } from "./connections";
 import { assistantLaunchEnv } from "./assistant-launch-env";
+import { getConnectionSecrets } from "./connection-secrets";
 import { mcpHostResolver } from "./mcp-connections";
 import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
@@ -379,6 +380,7 @@ export function getForeman(): Foreman {
       skillSource: skillSourceFromEnv(process.env),
       // An MCP connection's URL is checked after DNS when the owner saves it; the e2e tests' fake looks nothing up.
       hostResolver: mcpHostResolver(process.env),
+      connectionSecrets: getConnectionSecrets(),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
     // The owner's latest agent mode and sandbox image, saved in either agents' checkpoint (README "Agents").

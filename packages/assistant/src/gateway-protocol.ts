@@ -129,11 +129,20 @@ export interface GatewayConfig {
 }
 
 /**
- * How the gateway signs in to an MCP connection's server. Only `none` so
- * far; a header token and OAuth come later (ADR-0017).
+ * How the gateway signs in to an MCP connection's server: `none`, or
+ * `header-token` (the owner's token in `Authorization: Bearer …` or a header
+ * they named). OAuth comes later (ADR-0017).
  */
-export type McpSignIn = "none";
-export const MCP_SIGN_INS: readonly McpSignIn[] = ["none"];
+export type McpSignIn = "none" | "header-token";
+export const MCP_SIGN_INS: readonly McpSignIn[] = ["none", "header-token"];
+
+/**
+ * An MCP connection's credential, as the factory hands it over from the
+ * Keychain. `header-token`: the token goes in `header` as it is, or with no
+ * header in `Authorization: Bearer <token>`. Twin: AssistantMcpCredential in
+ * the foreman package's ports/assistant.ts.
+ */
+export type GatewayMcpCredential = { readonly kind: "header-token"; readonly header?: string; readonly token: string };
 
 /** A tool's three-way switch (ADR-0017): Off reaches nothing, Ask proposes each call to the owner, On runs it. */
 export type McpToolSwitch = "off" | "ask" | "on";
@@ -154,7 +163,7 @@ export interface GatewayMcpTool {
   readonly pinned?: McpToolDefinition;
 }
 
-/** One MCP connection as the gateway holds it. Its credential (none so far) travels only here, never in env or argv. */
+/** One MCP connection as the gateway holds it. Its credential travels only here (the start-up line, or IPC), never in env or argv. */
 export interface GatewayMcpConnection {
   readonly name: string;
   /** HTTPS on a public address; the gateway checks it again after DNS. */
@@ -163,6 +172,8 @@ export interface GatewayMcpConnection {
   /** The whole-connection switch: an off connection reaches nothing. */
   readonly enabled: boolean;
   readonly tools: readonly GatewayMcpTool[];
+  /** How the gateway signs in: it adds this to every request to the server, and never logs it. */
+  readonly credential?: GatewayMcpCredential;
 }
 
 /**
@@ -248,9 +259,59 @@ export function checkMcpConnections(value: unknown): GatewayMcpConnection[] {
       const pin = checkMcpToolDefinition(pinned);
       settings.push({ name: toolName, switch: setting as McpToolSwitch, ...(pin !== undefined && pin.name === toolName && { pinned: pin }) });
     }
-    taken.push({ name, url, signIn: signIn as McpSignIn, enabled, tools: settings });
+    const credential = signIn === "header-token" ? checkMcpCredential((entry as Record<string, unknown>).credential) : undefined;
+    taken.push({ name, url, signIn: signIn as McpSignIn, enabled, tools: settings, ...(credential !== undefined && { credential }) });
   }
   return taken;
+}
+
+/** The longest header name a token goes in. Twin: MCP_HEADER_NAME_LIMIT in the foreman package's mcp-connections.ts. */
+const MCP_HEADER_NAME_LIMIT = 64;
+/**
+ * Headers the gateway's MCP client sets itself, or that frame the request: a
+ * token never goes in one. Twin: RESERVED_MCP_HEADERS in the foreman
+ * package's mcp-connections.ts.
+ */
+const RESERVED_MCP_HEADERS = new Set([
+  "accept",
+  "accept-encoding",
+  "connection",
+  "content-encoding",
+  "content-length",
+  "content-type",
+  "expect",
+  "host",
+  "keep-alive",
+  "last-event-id",
+  "mcp-protocol-version",
+  "mcp-session-id",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "user-agent",
+]);
+
+/** Whether a token may go in `header`: letters, digits and -, and not one the client sets itself. Twin: mcpHeaderNameProblem in mcp-connections.ts. */
+function mcpHeaderNameTaken(header: unknown): header is string {
+  return typeof header === "string" && /^[A-Za-z0-9-]+$/.test(header) && header.length <= MCP_HEADER_NAME_LIMIT && !RESERVED_MCP_HEADERS.has(header.toLowerCase());
+}
+
+/** A credential as the factory could have sent it, or nothing: a token that is one line of printable ASCII, and a header it may go in. */
+function checkMcpCredential(value: unknown): GatewayMcpCredential | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { kind, header, token } = value as Record<string, unknown>;
+  if (kind !== "header-token" || typeof token !== "string" || token.length > 4096 || !/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(token)) return undefined;
+  if (header !== undefined && !mcpHeaderNameTaken(header)) return undefined;
+  return { kind, ...(header !== undefined && { header }), token };
+}
+
+/** The header an MCP connection's credential adds to each request to its server: none for no credential. Header names in lowercase. */
+export function mcpCredentialHeaders(credential: GatewayMcpCredential | undefined): Record<string, string> {
+  if (credential === undefined) return {};
+  return credential.header === undefined ? { authorization: `Bearer ${credential.token}` } : { [credential.header.toLowerCase()]: credential.token };
 }
 
 /** The longest tool name the gateway takes from a server, as MCP allows it. */

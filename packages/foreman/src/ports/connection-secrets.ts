@@ -2,7 +2,7 @@
  * The connection secrets the factory knows by name: the factory's own Anthropic API key (its coding agents and Supervisor), Slack's two tokens and
  * factory channel, Telegram's bot token and paired owner, the Assistant's own Google client and grant, its GitHub token and notifications token, and the
  * Assistant's runtime, Claude credentials, model and Task budget, and its local model's address and name. A name is lowercase words
- * joined by dashes; later connections add theirs here.
+ * joined by dashes; later connections add theirs here. MCP connections each have their own names (`mcpConnectionSecretName`).
  */
 export const CONNECTION_SECRET_NAMES = [
   // The factory's own Anthropic API key, from the Claude for the factory card: only the sandbox gateway and the Supervisor get it.
@@ -42,7 +42,34 @@ export const CONNECTION_SECRET_NAMES = [
   "assistant-ollama-model",
 ] as const;
 
-export type ConnectionSecretName = (typeof CONNECTION_SECRET_NAMES)[number];
+/**
+ * What an MCP connection (ADR-0017) keeps in the Keychain, each under its own
+ * name, `mcp-<connection>-<kind>`: a header token, or OAuth's refresh token
+ * and client registration (one line of JSON). Connection names are the
+ * factory's own (lowercase letters, digits and single hyphens, at most 16),
+ * and no kind ends another, so each secret name belongs to one connection.
+ */
+export const MCP_CONNECTION_SECRET_KINDS = ["header-token", "oauth-refresh", "oauth-client"] as const;
+export type McpConnectionSecretKind = (typeof MCP_CONNECTION_SECRET_KINDS)[number];
+export type McpConnectionSecretName = `mcp-${string}-${McpConnectionSecretKind}`;
+
+export type ConnectionSecretName = (typeof CONNECTION_SECRET_NAMES)[number] | McpConnectionSecretName;
+
+/** The longest MCP connection name. Twin: MCP_CONNECTION_NAME_LIMIT in mcp-connections.ts (which can't be imported here without a cycle). */
+const MCP_CONNECTION_NAME_LIMIT = 16;
+const MCP_SECRET_NAME = new RegExp(`^mcp-([a-z0-9]+(?:-[a-z0-9]+)*)-(${MCP_CONNECTION_SECRET_KINDS.join("|")})$`);
+
+/** The name an MCP connection's secret of `kind` is kept under, e.g. `mcp-notes-header-token`. */
+export function mcpConnectionSecretName(connection: string, kind: McpConnectionSecretKind): McpConnectionSecretName {
+  const name = `mcp-${connection}-${kind}` as const;
+  assertConnectionSecretName(name);
+  return name;
+}
+
+function isMcpConnectionSecretName(name: string): boolean {
+  const match = MCP_SECRET_NAME.exec(name);
+  return match !== null && match[1]!.length <= MCP_CONNECTION_NAME_LIMIT;
+}
 
 /**
  * Where the owner's connections keep their secrets once connected from the UI
@@ -84,5 +111,5 @@ export function assertConnectionSecretValue(value: unknown): asserts value is st
 
 /** Whether `name` is a connection secret the factory knows. */
 export function isConnectionSecretName(name: unknown): name is ConnectionSecretName {
-  return typeof name === "string" && (CONNECTION_SECRET_NAMES as readonly string[]).includes(name);
+  return typeof name === "string" && ((CONNECTION_SECRET_NAMES as readonly string[]).includes(name) || isMcpConnectionSecretName(name));
 }

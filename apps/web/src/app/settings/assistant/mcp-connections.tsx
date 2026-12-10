@@ -5,12 +5,14 @@ import {
   assistantRunsOnLocalModel,
   MCP_CONNECTION_NAME_LIMIT,
   MCP_CONNECTION_STATUS_LABELS,
+  MCP_HEADER_NAME_LIMIT,
   MCP_LOCAL_MODEL_NOTE,
   MCP_SIGN_IN_LABELS,
   MCP_TOOL_SWITCH_LABELS,
+  mcpTokenHeaderText,
   mcpToolInputs,
 } from "@software-factory/foreman/client";
-import { CircleAlert, Cpu } from "lucide-react";
+import { CircleAlert, Cpu, KeyRound } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -31,7 +33,7 @@ const STATUS_TONES: Readonly<Record<McpConnectionStatus, Tone>> = {
 };
 
 const SWITCHES: readonly McpToolSwitch[] = ["off", "ask", "on"];
-const SIGN_INS: readonly McpSignIn[] = ["none"];
+const SIGN_INS: readonly McpSignIn[] = ["none", "header-token"];
 
 /** Sends one of the MCP connection commands from Assistant settings: the only place they come from. */
 function send(command: ForemanCommand): Promise<CommandResult> {
@@ -99,6 +101,14 @@ function McpConnectionCard({ connection, localModel }: { connection: McpConnecti
           {connection.problem}
         </p>
       )}
+      {connection.signIn === "header-token" && (
+        <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+          <KeyRound aria-hidden className="mt-px size-3.5 shrink-0" />
+          <span>
+            Signs in with a token kept in the Keychain, sent as <code className="text-foreground">{mcpTokenHeaderText(connection.header)}</code>
+          </span>
+        </p>
+      )}
       {localModel && (
         <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
           <Cpu aria-hidden className="mt-px size-3.5 shrink-0" />
@@ -111,6 +121,7 @@ function McpConnectionCard({ connection, localModel }: { connection: McpConnecti
         <Button type="button" variant="outline" size="sm" disabled={!connection.enabled || checking} onClick={check}>
           {checking ? "Checking…" : "Check"}
         </Button>
+        {connection.signIn === "header-token" && <ReplaceToken connection={connection} />}
         <RemoveConnection name={connection.name} />
       </div>
 
@@ -160,6 +171,86 @@ function ConnectionSwitch({ connection }: { connection: McpConnectionView }) {
   );
 }
 
+/** The token field and the header it goes in, for the Add form and Replace token. */
+function TokenFields({ token, setToken, header, setHeader }: { token: string; setToken: (value: string) => void; header: string; setHeader: (value: string) => void }) {
+  return (
+    <>
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,180px)]">
+        <Label>
+          Token
+          <Input value={token} onChange={(event) => setToken(event.target.value)} type="password" autoComplete="off" spellCheck={false} required />
+        </Label>
+        <Label>
+          Header
+          <Input value={header} onChange={(event) => setHeader(event.target.value)} maxLength={MCP_HEADER_NAME_LIMIT} placeholder="Authorization" autoComplete="off" spellCheck={false} />
+        </Label>
+      </div>
+      <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+        The token is kept in the Keychain and handed only to the Assistant gateway; it is never shown again. Leave Header empty to send{" "}
+        <code>Authorization: Bearer &lt;token&gt;</code>, or name the header your server reads, such as <code>X-Api-Key</code>, to send the token there as it is.
+      </p>
+    </>
+  );
+}
+
+/** Replace token: a new token (and header) for a header-token connection; the gateway lists the tools again with it. */
+function ReplaceToken({ connection }: { connection: McpConnectionView }) {
+  const [open, setOpen] = useState(false);
+  const [token, setToken] = useState("");
+  const [header, setHeader] = useState(connection.header ?? "");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  function openChange(next: boolean) {
+    setOpen(next);
+    setToken("");
+    setHeader(connection.header ?? "");
+    setError(undefined);
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSending(true);
+    setError(undefined);
+    const result = await send({ type: "EditMcpConnection", name: connection.name, signIn: "header-token", token, header: header.trim(), from: "ui" });
+    setSending(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    openChange(false);
+  }
+  return (
+    <Dialog open={open} onOpenChange={openChange}>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" size="sm">
+          Replace token
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Replace the token for {connection.name}</DialogTitle>
+        <DialogDescription>The new token replaces the old one in the Keychain, and the Assistant gateway lists the tools again with it.</DialogDescription>
+        <form aria-label={`Replace the token for ${connection.name}`} onSubmit={submit} className="flex flex-col gap-3">
+          <TokenFields token={token} setToken={setToken} header={header} setHeader={setHeader} />
+          {error !== undefined && (
+            <p role="alert" className={cn("m-0 text-xs", TONE_CLASSES.needsYou.text)}>
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="submit" disabled={sending}>
+              {sending ? "Saving…" : "Save token"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function RemoveConnection({ name }: { name: string }) {
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -178,7 +269,7 @@ function RemoveConnection({ name }: { name: string }) {
       </DialogTrigger>
       <DialogContent>
         <DialogTitle>Remove {name}?</DialogTitle>
-        <DialogDescription>The Assistant stops using it at once, and its tools&apos; switches and pins are forgotten.</DialogDescription>
+        <DialogDescription>The Assistant stops using it at once, its tools&apos; switches and pins are forgotten, and its token, if it has one, is deleted from the Keychain.</DialogDescription>
         <DialogFooter>
           <DialogClose asChild>
             <Button type="button" variant="outline">
@@ -250,6 +341,8 @@ function AddMcpConnection() {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [signIn, setSignIn] = useState<McpSignIn>("none");
+  const [token, setToken] = useState("");
+  const [header, setHeader] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const id = useId();
@@ -258,7 +351,8 @@ function AddMcpConnection() {
     event.preventDefault();
     setSending(true);
     setError(undefined);
-    const result = await send({ type: "AddMcpConnection", name: name.trim(), url: url.trim(), signIn, from: "ui" });
+    const credential = signIn === "header-token" ? { token, header: header.trim() } : {};
+    const result = await send({ type: "AddMcpConnection", name: name.trim(), url: url.trim(), signIn, ...credential, from: "ui" });
     setSending(false);
     if (!result.ok) {
       setError(result.error);
@@ -266,6 +360,9 @@ function AddMcpConnection() {
     }
     setName("");
     setUrl("");
+    setSignIn("none");
+    setToken("");
+    setHeader("");
     setOpen(false);
   }
 
@@ -300,6 +397,7 @@ function AddMcpConnection() {
         </span>
         <SegmentedControl labelledBy={`${id}-sign-in`} value={signIn} onChange={setSignIn} choices={SIGN_INS.map((value) => ({ value, label: MCP_SIGN_IN_LABELS[value] }))} />
       </div>
+      {signIn === "header-token" && <TokenFields token={token} setToken={setToken} header={header} setHeader={setHeader} />}
       {error !== undefined && (
         <p role="alert" className={cn("m-0 text-xs", TONE_CLASSES.needsYou.text)}>
           {error}
@@ -316,6 +414,7 @@ function AddMcpConnection() {
           onClick={() => {
             setOpen(false);
             setError(undefined);
+            setToken("");
           }}
         >
           Cancel

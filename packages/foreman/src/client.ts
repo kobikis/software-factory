@@ -230,7 +230,8 @@ export {
   MCP_LOCAL_MODEL_NOTE,
   MCP_SIGN_IN_LABELS,
   MCP_TOOL_SWITCH_LABELS,
+  mcpTokenHeaderText,
   mcpToolInputs,
   type McpToolInput,
 } from "./mcp-connection-words.ts";
-export { MCP_CONNECTION_NAME_LIMIT } from "./mcp-connections.ts";
+export { MCP_CONNECTION_NAME_LIMIT, MCP_HEADER_NAME_LIMIT } from "./mcp-connections.ts";
