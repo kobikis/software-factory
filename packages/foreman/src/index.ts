@@ -130,7 +130,7 @@ export {
   mcpUrlProblem,
   MODEL_TOOL_NAME_LIMIT,
 } from "./mcp-connections.ts";
-export type { McpConnectionStatus, McpConnectionView, McpConnectionsState, McpToolView } from "./mcp-connections.ts";
+export type { McpConnectionStatus, McpConnectionView, McpConnectionsState, McpToolDriftKind, McpToolView } from "./mcp-connections.ts";
 export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 export type * from "./inbox.ts";
 export { lineDiff, type DiffLine } from "./line-diff.ts";
@@ -392,6 +392,7 @@ export {
   MCP_CONNECTION_STATUS_LABELS,
   MCP_LOCAL_MODEL_NOTE,
   MCP_SIGN_IN_LABELS,
+  MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
   mcpTokenHeaderText,
   mcpToolInputs,

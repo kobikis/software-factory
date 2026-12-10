@@ -78,7 +78,8 @@ describe.each(MODES)("MCP connections and the Assistant gateway, with the Assist
 
     const listed = await instance.listMcpTools("notes");
 
-    expect(listed).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    // With the gateway's report of what drifted from the pins it holds: search_notes is pinned as listed, the others are new.
+    expect(listed).toEqual({ ok: true, tools: FAKE_MCP_TOOLS, drift: { changed: [], new: [FAKE_MCP_TOOLS[1]!.name, FAKE_MCP_TOOLS[2]!.name], gone: [] } });
     // The gateway reached the server, at the connection's own host and path, offering no capabilities: when it
     // started, and again when the factory asked, each listing a session of its own.
     expect(fake.server.seen.map((seen) => seen.rpc)).toEqual(expect.arrayContaining(["initialize", "notifications/initialized", "tools/list", undefined]));

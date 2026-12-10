@@ -8,7 +8,7 @@ import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, Sup
 import type { AssistantConnectorState, AssistantGitHubState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
 import type { McpConnectionView } from "./mcp-connections.ts";
-import type { McpToolSwitch } from "./ports/assistant.ts";
+import type { AssistantMcpToolDrift, McpToolSwitch } from "./ports/assistant.ts";
 import type { SkillVersion } from "./skill-library.ts";
 
 /**
@@ -54,8 +54,8 @@ export type ForemanEvent =
   | McpConnectionChanged
   | McpConnectionRemoved;
 
-/** What changed an MCP connection: the owner added, edited, turned on or off, or switched a tool, or the gateway listed its tools. */
-export type McpConnectionChange = "added" | "edited" | "turned-on" | "turned-off" | "checked" | "tool-switched";
+/** What changed an MCP connection: the owner added, edited, turned on or off, switched or reviewed a tool, or the gateway listed its tools. */
+export type McpConnectionChange = "added" | "edited" | "turned-on" | "turned-off" | "checked" | "tool-switched" | "tool-reviewed";
 
 /**
  * An MCP connection changed (ADR-0017). `connection` is its view then: its
@@ -67,10 +67,13 @@ export interface McpConnectionChanged {
   readonly at: string;
   readonly change: McpConnectionChange;
   readonly connection: McpConnectionView;
-  readonly from: Surface;
-  /** For `tool-switched`: which tool, and its switch now. */
+  /** Who changed it; none when the factory's heartbeat had the gateway list the tools. */
+  readonly from?: Surface;
+  /** For `tool-switched` and `tool-reviewed`: which tool, and its switch now. */
   readonly tool?: string;
   readonly switch?: McpToolSwitch;
+  /** For `checked` that listed the tools: what the gateway reported changed, new and gone since the pins. */
+  readonly drift?: AssistantMcpToolDrift;
   /** For `edited` with a new name: the name it had. */
   readonly previousName?: string;
   readonly order?: undefined;

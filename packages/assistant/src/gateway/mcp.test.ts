@@ -77,7 +77,8 @@ describe("the gateway's MCP client lists a connection's tools (ADR-0017)", () =>
 
     const listed = await running.listMcpTools("notes");
 
-    expect(listed).toEqual({ ok: true, tools: [FAKE_MCP_TOOLS[0], FAKE_MCP_TOOLS[1]] });
+    // Title, annotations and output schema are left out. With no settings yet, every tool is new to the owner.
+    expect(listed).toEqual({ ok: true, tools: [FAKE_MCP_TOOLS[0], FAKE_MCP_TOOLS[1]], drift: { changed: [], new: ["search_notes", "create_note"], gone: [] } });
     expect(server.initializeParams).toEqual([
       { protocolVersion: FAKE_MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "software-factory-assistant", version: "1.0.0" } },
     ]);
@@ -100,7 +101,7 @@ describe("the gateway's MCP client lists a connection's tools (ADR-0017)", () =>
     const { transport } = fakeNet({ "mcp.notes.example": server }, { "mcp.notes.example": [PUBLIC] });
     const running = await gateway([connection({ url: "https://mcp.notes.example/mcp" })], transport);
 
-    expect(await running.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    expect(await running.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
     expect(server.seen.filter((seen) => seen.rpc === "tools/list")).toHaveLength(3);
   });
 

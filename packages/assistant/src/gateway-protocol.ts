@@ -318,6 +318,55 @@ export type McpToolsResult =
   | { readonly ok: true; readonly tools: readonly McpToolDefinition[] }
   | { readonly ok: false; readonly refusal: McpRefusal; readonly reason: string };
 
+/**
+ * How a connection's tools as the server lists them now differ from the
+ * owner's settings (ADR-0017), by tool name, in the server's order (gone ones
+ * in the settings' order):
+ * - `changed`: a pinned tool whose listed definition differs from its pin (as canonical JSON);
+ * - `new`: a listed tool the owner has no setting for;
+ * - `gone`: a tool the owner has a setting for that the server no longer lists.
+ */
+export interface McpToolDrift {
+  readonly changed: readonly string[];
+  readonly new: readonly string[];
+  readonly gone: readonly string[];
+}
+
+/**
+ * Compares a listing with the owner's settings: the one place the gateway
+ * decides whether a pin still holds (a call's check, and every listing it
+ * reports to the factory). A rug pull, a server changing a tool after the
+ * owner pinned it, shows up as `changed`. Twin: the Foreman's view of the
+ * same comparison in its mcp-connections.ts.
+ */
+export function mcpToolDrift(settings: readonly McpToolSettingLike[], listed: readonly McpToolDefinition[]): McpToolDrift {
+  const byName = new Map(listed.map((tool) => [tool.name, tool]));
+  const changed: string[] = [];
+  for (const tool of listed) {
+    const pinned = settings.find((setting) => setting.name === tool.name)?.pinned;
+    if (pinned !== undefined && canonicalJson(pinned) !== canonicalJson(tool)) changed.push(tool.name);
+  }
+  return {
+    changed,
+    new: listed.filter((tool) => !settings.some((setting) => setting.name === tool.name)).map((tool) => tool.name),
+    gone: settings.filter((setting) => !byName.has(setting.name)).map((setting) => setting.name),
+  };
+}
+
+/** Whether a pinned tool may still be used as the server lists its tools: listed, and listed exactly as pinned. */
+export function mcpPinHolds(setting: McpToolSettingLike & { readonly pinned: McpToolDefinition }, listed: readonly McpToolDefinition[]): boolean {
+  const drift = mcpToolDrift([setting], listed);
+  return !drift.changed.includes(setting.name) && !drift.gone.includes(setting.name);
+}
+
+/** What the comparison needs of a tool's setting: its name and its pin, if any. */
+type McpToolSettingLike = { readonly name: string; readonly pinned?: McpToolDefinition | undefined };
+
+/** A listing as the gateway reports it to the factory: the definitions and how they differ from the pins it holds, or why there is none. */
+export type McpToolsReport =
+  | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift: McpToolDrift }
+  | { readonly ok: false; readonly refusal: McpRefusal; readonly reason: string };
+
 /** A connection's name as the factory makes it (ADR-0017): lowercase letters, digits and single hyphens. */
 const MCP_CONNECTION_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** The longest connection name. Twin: MCP_CONNECTION_NAME_LIMIT in the foreman package's mcp-connections.ts. */
@@ -586,7 +635,7 @@ export type ToGateway =
   | { readonly type: "GitHubWrite"; readonly requestId: string; readonly writeId: string; readonly write: GitHubWrite }
   /** The owner changed their MCP connections: the whole set, replacing what the gateway held. */
   | { readonly type: "McpSetConnections"; readonly requestId: string; readonly connections: readonly GatewayMcpConnection[] }
-  /** List one MCP connection's tools, with the gateway's own credential for it. */
+  /** List one MCP connection's tools again, with the gateway's own credential for it (the card's Check, and every heartbeat). */
   | { readonly type: "McpListTools"; readonly requestId: string; readonly name: string }
   /** Make one call to an Ask tool the owner approved (ADR-0017), once per `callId` (the Inbox item's), after listing the tools again. */
   | { readonly type: "McpApprovedCall"; readonly requestId: string; readonly callId: string; readonly call: McpProposedCall };
@@ -597,5 +646,6 @@ export type FromGateway =
   | { readonly type: "GatewayFailed"; readonly reason: string }
   | { readonly type: "GitHubWriteDone"; readonly requestId: string; readonly result: GitHubWriteResult }
   | { readonly type: "McpConnectionsSet"; readonly requestId: string }
-  | { readonly type: "McpToolsListed"; readonly requestId: string; readonly result: McpToolsResult }
+  /** The listing, with the tools changed, new and gone since the pins (ADR-0017). */
+  | { readonly type: "McpToolsListed"; readonly requestId: string; readonly result: McpToolsReport }
   | { readonly type: "McpApprovedCallDone"; readonly requestId: string; readonly result: McpApprovedCallResult };

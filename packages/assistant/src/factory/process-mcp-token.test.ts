@@ -97,7 +97,7 @@ describe.each(MODES)("a header token reaches only the Assistant gateway, with th
     const { fake, instance, dataDir, containers } = await setUp(mode, first);
     instance.setMcpConnections([notes(first)]);
 
-    expect(await instance.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    expect(await instance.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
     expect(fake.server.seen.every((request) => request.authorized)).toBe(true);
     expect(JSON.parse(gatewayLaunch()[0]!.stdin.join("")).mcp).toEqual([notes(first)]);
 
@@ -105,7 +105,7 @@ describe.each(MODES)("a header token reaches only the Assistant gateway, with th
     const second = planted();
     fake.server.requireHeader = { name: "x-api-key", value: second };
     instance.setMcpConnections([notes(second)]);
-    expect(await instance.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    expect(await instance.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
     expect(gatewayLaunch()[0]!.told).toContainEqual({ type: "McpSetConnections", requestId: expect.any(String), connections: [notes(second)] });
 
     await instance.connectors();
