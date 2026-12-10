@@ -138,6 +138,10 @@ _Avoid_: Access log (the file that holds it), lookups, audit log
 What the Assistant remembers of its past Tasks and digests, in its own trust zone, and recalls in later Tasks. The owner can review it, forget entries and pause it; the factory keeps none of it. Not the Brain.
 _Avoid_: Brain, history, context
 
+**MCP connection**:
+A remote MCP server the owner links to the Assistant from Assistant settings; a kind of Connection. Each of its tools is Off, Ask or On, and starts at Ask: an On tool the Assistant may call as it works; a call to an Ask tool is a proposal the owner approves in the Inbox before it is made, and the Assistant never makes it itself; an Off tool reaches nothing. A tool counts as the owner saw it when they last set it, and one the server has since changed, or added, isn't used until the owner reviews it. Unless the owner says the connection may receive what the Assistant has read, its On tools close for the rest of a Task once that Task has read anything private. Only the Assistant has MCP connections; factory Runs never do. Not the Brain's MCP server, which only factory agents reach.
+_Avoid_: Plugin, integration, tool server, connector (the Assistant's built-in Gmail, Calendar, Drive and GitHub readers), MCP server
+
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. On the factory's Anthropic API key it is close to what the Run is billed.
 _Avoid_: Spend, bill, price
@@ -191,5 +195,5 @@ Everything currently waiting on the human: open Gates, agent questions, and Assi
 _Avoid_: Notifications, queue
 
 **Connection**:
-An outside service the owner links to the factory from a connection card on the Settings pages (Claude for the factory on Factory settings, Slack and Telegram on General settings, the Assistant's on Assistant settings): Claude for the factory (its Anthropic API key), Slack, Telegram, Google or GitHub for the Assistant, or the Assistant's model. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
+An outside service the owner links to the factory from a connection card on the Settings pages (Claude for the factory on Factory settings, Slack and Telegram on General settings, the Assistant's on Assistant settings): Claude for the factory (its Anthropic API key), Slack, Telegram, Google or GitHub for the Assistant, the Assistant's model, or an MCP connection. Each is connected, not connected, needs attention, or set in the env file, which wins (an MCP connection is never set in the env file). Its secrets live in the Keychain, never in an event, a log or the Brain.
 _Avoid_: Integration, credential (a credential is one of its secrets)

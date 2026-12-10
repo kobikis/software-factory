@@ -1,0 +1,19 @@
+# The Assistant reaches MCP connections through its gateway, each tool Off, Ask or On
+
+Amends ADR-0004 and extends ADR-0015. The owner can link any remote MCP server to the Assistant as an MCP connection, from Assistant settings (UI only: no env file or config file, since choosing tools needs the server's live tool list). Factory Runs never get one; their only MCP server stays the Brain's, and the Assistant never reaches that.
+
+**Through the gateway, remote only.** Each MCP connection is a route on the Assistant gateway (`/mcp/<name>`), which holds its credential (none, a pasted header token, or an OAuth refresh token from a consent flow the factory brokers, as for Google) and forwards only to that connection's URL: HTTPS to public addresses only, checked after DNS and with no redirects, the same rules as the `/web` route, so a connection can never point at the factory's `/api/mcp`, the gateway, the Mac or the LAN. The Assistant sees only the gateway's address and key, and in container mode keeps its one way out. The gateway's `/anthropic` route refuses `mcp_servers` in a request body, so Anthropic's own MCP connector can't be used to get round this. MCP tools are offered on the Claude runtime only; on a local model they would break ADR-0013's promise that what it reads stays on the machine.
+
+**Each tool is Off, Ask or On, and starts at Ask.** The owner doesn't mark tools as reads or writes: a server's own `readOnlyHint` can't be trusted, and the owner preferred one choice per tool to a classification. An On tool the Assistant calls as it works. A call to an Ask tool ends the Task with a proposal: the Inbox item, Slack and Telegram show the connection, the tool and the arguments exactly as they will be sent (over 3,000 characters is refused, never cut), and once approved the gateway makes the call once, on the factory's word over its IPC channel, never the Assistant (ADR-0015); the result is shown on the Task. Each tool is pinned (name, description, input schema) as the owner saw it when they last set it; the gateway refuses a tool whose definition has since changed, the card needs attention until the owner reviews it, and tools the server adds arrive Off. Results are external content, and every call writes an Assistant activity entry with its arguments but never its result.
+
+**What leaves.** A tool call sends its arguments to the server's operator, so a prompt injection could put what the Assistant read into one. Each connection has a setting, "may receive what the Assistant has read", off by default; while it is off, once a Task has read anything private its On tools close for the rest of the Task. Ask tools stay open, since the owner sees every argument before it goes.
+
+**What we accepted.** ADR-0004 says anything the Assistant would send out needs the owner's approval. An On tool is the owner's standing approval instead: a prompt injection in mail or a web page can make the Assistant call any On tool, writes included, without asking. We accept that because the owner sets each tool to On by hand, after seeing its pinned description, and Ask stays the default.
+
+## Considered Options
+
+- **Enabled means it runs** (on/off only): one switch per tool, but enabling any write tool would hand it to whatever the Assistant last read.
+- **Every call asks first**: safe, but a single search could take several approvals, so research would stall.
+- **stdio servers**: third-party code inside the trust zone that reads the owner's mail; in the container it couldn't run at all.
+- **Anthropic's MCP connector** (`mcp_servers`): Anthropic's servers would call the MCP server, out of the gateway's sight and log, and a local model couldn't use it.
+- **Private and tailnet URLs**: left for a later ticket that allows one typed private URL with a warning, still never loopback, the factory's port or Docker-internal addresses.
