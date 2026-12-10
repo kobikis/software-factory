@@ -1,3 +1,5 @@
+import { isMcpConnectionName, MCP_CONNECTION_NAME_PATTERN } from "../mcp-connection-name.ts";
+
 /**
  * The connection secrets the factory knows by name: the factory's own Anthropic API key (its coding agents and Supervisor), Slack's two tokens and
  * factory channel, Telegram's bot token and paired owner, the Assistant's own Google client and grant, its GitHub token and notifications token, and the
@@ -55,9 +57,7 @@ export type McpConnectionSecretName = `mcp-${string}-${McpConnectionSecretKind}`
 
 export type ConnectionSecretName = (typeof CONNECTION_SECRET_NAMES)[number] | McpConnectionSecretName;
 
-/** The longest MCP connection name. Twin: MCP_CONNECTION_NAME_LIMIT in mcp-connections.ts (which can't be imported here without a cycle). */
-const MCP_CONNECTION_NAME_LIMIT = 16;
-const MCP_SECRET_NAME = new RegExp(`^mcp-([a-z0-9]+(?:-[a-z0-9]+)*)-(${MCP_CONNECTION_SECRET_KINDS.join("|")})$`);
+const MCP_SECRET_NAME = new RegExp(`^mcp-(${MCP_CONNECTION_NAME_PATTERN})-(${MCP_CONNECTION_SECRET_KINDS.join("|")})$`);
 
 /** The name an MCP connection's secret of `kind` is kept under, e.g. `mcp-notes-header-token`. */
 export function mcpConnectionSecretName(connection: string, kind: McpConnectionSecretKind): McpConnectionSecretName {
@@ -68,7 +68,7 @@ export function mcpConnectionSecretName(connection: string, kind: McpConnectionS
 
 function isMcpConnectionSecretName(name: string): boolean {
   const match = MCP_SECRET_NAME.exec(name);
-  return match !== null && match[1]!.length <= MCP_CONNECTION_NAME_LIMIT;
+  return match !== null && isMcpConnectionName(match[1]);
 }
 
 /**

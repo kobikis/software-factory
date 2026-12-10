@@ -523,17 +523,9 @@ export class ProcessAssistant implements AssistantPort {
     if (!this.#mcp.some((candidate) => candidate.name === connection)) {
       return { performed: false, detail: `The owner has no MCP connection named ${String(connection).slice(0, 40)} any more, so nothing was called.` };
     }
-    let running = await this.#ensureRunning();
-    if (running.gateway === undefined && running.gatewayHolds === undefined) {
-      // It started with nothing for a gateway to hold: start it again with one.
-      await this.restart();
-      running = await this.#ensureRunning();
-    }
-    const gateway = running.gateway;
-    if (gateway === undefined || !gateway.connected || gateway.exitCode !== null || gateway.signalCode !== null) {
-      return { performed: false, detail: "The Assistant gateway isn't running, so nothing was called. Check the factory's log." };
-    }
-    this.#sendMcp(running);
+    const reached = await this.#mcpGateway();
+    if (reached === undefined) return { performed: false, detail: "The Assistant gateway isn't running, so nothing was called. Check the factory's log." };
+    const { running, gateway } = reached;
     const requestId = randomUUID();
     // The Assistant writes the call in its activity: it made none, and is asked to make none.
     const record = (tried: "succeeded" | "failed" | undefined) => {
@@ -625,17 +617,11 @@ export class ProcessAssistant implements AssistantPort {
     if (!this.#mcp.some((connection) => connection.name === name)) {
       return { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${String(name).slice(0, 40)}.` };
     }
-    let running = await this.#ensureRunning();
-    if (running.gateway === undefined && running.gatewayHolds === undefined) {
-      // It started with nothing for a gateway to hold: start it again with one.
-      await this.restart();
-      running = await this.#ensureRunning();
-    }
-    const gateway = running.gateway;
-    if (gateway === undefined || !gateway.connected || gateway.exitCode !== null || gateway.signalCode !== null) {
+    const reached = await this.#mcpGateway();
+    if (reached === undefined) {
       return { ok: false, refusal: "gateway-down", reason: "The Assistant gateway isn't running, so it couldn't list the tools. Check the factory's log." };
     }
-    this.#sendMcp(running);
+    const { running, gateway } = reached;
     const requestId = randomUUID();
     return new Promise((resolveResult) => {
       const timer = setTimeout(() => settle({ ok: false, refusal: "timeout", reason: "The Assistant gateway didn't say what the MCP server listed in time." }), MCP_LIST_TIMEOUT_MS);
@@ -647,6 +633,24 @@ export class ProcessAssistant implements AssistantPort {
       running.mcpListings.set(requestId, settle);
       gateway.send({ type: "McpListTools", requestId, name });
     });
+  }
+
+  /**
+   * The running gateway to ask about an MCP connection, holding the current
+   * set: an Assistant that started with nothing for a gateway to hold is
+   * started again with one. None if the gateway isn't running.
+   */
+  async #mcpGateway(): Promise<{ readonly running: Running; readonly gateway: ChildProcess } | undefined> {
+    let running = await this.#ensureRunning();
+    if (running.gateway === undefined && running.gatewayHolds === undefined) {
+      // It started with nothing for a gateway to hold: start it again with one.
+      await this.restart();
+      running = await this.#ensureRunning();
+    }
+    const gateway = running.gateway;
+    if (gateway === undefined || !gateway.connected || gateway.exitCode !== null || gateway.signalCode !== null) return undefined;
+    this.#sendMcp(running);
+    return { running, gateway };
   }
 
   /** The factory's env, as the process would start with it now. */

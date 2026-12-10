@@ -329,7 +329,7 @@ export function mcpArgumentsProblem(args: unknown): string | undefined {
 export function checkMcpProposedCall(value: unknown): McpProposedCall | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const { connection, tool, arguments: args } = value as Record<string, unknown>;
-  if (typeof connection !== "string" || connection.length > MCP_CONNECTION_NAME_LIMIT || !MCP_CONNECTION_NAME.test(connection)) return undefined;
+  if (!isMcpConnectionName(connection)) return undefined;
   if (typeof tool !== "string" || tool === "" || tool.length > MCP_TOOL_NAME_LIMIT || !/^[\x21-\x7e]+$/.test(tool)) return undefined;
   if (mcpArgumentsProblem(args) !== undefined) return undefined;
   return { connection, tool, arguments: JSON.parse(JSON.stringify(args)) as McpProposedCall["arguments"] };
@@ -408,10 +408,19 @@ export type McpToolsReport =
   | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift: McpToolDrift }
   | { readonly ok: false; readonly refusal: McpRefusal; readonly reason: string };
 
-/** A connection's name as the factory makes it (ADR-0017): lowercase letters, digits and single hyphens. */
+/**
+ * An MCP connection's name as the factory makes it (ADR-0017), the one rule
+ * for this package: lowercase letters, digits and single hyphens, at most 16
+ * characters. Twin: the foreman package's mcp-connection-name.ts (held equal
+ * by mcp-twins.test.ts).
+ */
 const MCP_CONNECTION_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-/** The longest connection name. Twin: MCP_CONNECTION_NAME_LIMIT in the foreman package's mcp-connections.ts. */
 export const MCP_CONNECTION_NAME_LIMIT = 16;
+
+/** Whether `value` is a name the factory could have given a connection. */
+export function isMcpConnectionName(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MCP_CONNECTION_NAME_LIMIT && MCP_CONNECTION_NAME.test(value);
+}
 
 /**
  * The connection set as the gateway takes it, field by field: anything
@@ -424,7 +433,7 @@ export function checkMcpConnections(value: unknown): GatewayMcpConnection[] {
   for (const entry of value) {
     if (typeof entry !== "object" || entry === null) continue;
     const { name, url, signIn, enabled, tools } = entry as Record<string, unknown>;
-    if (typeof name !== "string" || name.length > MCP_CONNECTION_NAME_LIMIT || !MCP_CONNECTION_NAME.test(name)) continue;
+    if (!isMcpConnectionName(name)) continue;
     if (taken.some((connection) => connection.name === name)) continue;
     if (typeof url !== "string" || url.length > 2000 || !(MCP_SIGN_INS as readonly unknown[]).includes(signIn) || typeof enabled !== "boolean") continue;
     const settings: GatewayMcpTool[] = [];

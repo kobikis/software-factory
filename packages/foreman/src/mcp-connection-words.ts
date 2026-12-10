@@ -15,6 +15,12 @@ export const MCP_CONNECTION_STATUS_LABELS: Readonly<Record<McpConnectionStatus, 
   off: "Off",
 };
 
+/** The ways a connection signs in, in the order the Add form offers them. */
+export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none", "header-token", "oauth"];
+
+/** A tool's switch positions, in the order its row shows them. */
+export const MCP_TOOL_SWITCH_VALUES: readonly McpToolSwitch[] = ["off", "ask", "on"];
+
 /** Each switch position, with what it does. */
 export const MCP_TOOL_SWITCH_LABELS: Readonly<Record<McpToolSwitch, { readonly label: string; readonly hint: string }>> = {
   off: { label: "Off", hint: "Reaches nothing" },

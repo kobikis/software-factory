@@ -26,7 +26,7 @@
  * This file imports nothing but gateway-protocol.ts (which imports nothing),
  * so both sides can share it without either reaching into the other.
  */
-import { checkMcpProposedCall, checkMcpToolDefinition, MCP_CONNECTION_NAME_LIMIT, type GitHubWrite, type McpProposedCall, type McpToolDefinition } from "./gateway-protocol.ts";
+import { checkMcpProposedCall, checkMcpToolDefinition, isMcpConnectionName, type GitHubWrite, type McpProposedCall, type McpToolDefinition } from "./gateway-protocol.ts";
 
 /** From the factory to the Assistant. */
 export interface StartTaskMessage {
@@ -83,7 +83,6 @@ export function mcpServerToolName(connection: string, tool: string): string {
   return `${connection}__${tool}`;
 }
 
-const MCP_CONNECTION = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * The Skills a Task may load (the Skill Library, ADR-0004): a local plugin
@@ -274,7 +273,7 @@ export function parseAccessEntry(value: unknown): AccessEntry | undefined {
 /** An MCP call's connection and tool, by names a Task could have been given. */
 function parseAccessMcpCall(value: unknown): AccessMcpCall | undefined {
   const { connection, tool, approved } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-  if (typeof connection !== "string" || connection.length > MCP_CONNECTION_NAME_LIMIT || !MCP_CONNECTION.test(connection)) return undefined;
+  if (!isMcpConnectionName(connection)) return undefined;
   if (typeof tool !== "string" || tool.length > MODEL_TOOL_NAME_LIMIT || !/^[A-Za-z0-9_-]+$/.test(tool)) return undefined;
   return { connection, tool, ...(approved === true && { approved: true as const }) };
 }
@@ -499,7 +498,7 @@ function parseTaskMcp(value: unknown): TaskMcpConnection[] {
   const taken: TaskMcpConnection[] = [];
   for (const entry of value as unknown[]) {
     const { name, tools } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
-    if (typeof name !== "string" || name.length > MCP_CONNECTION_NAME_LIMIT || !MCP_CONNECTION.test(name) || taken.some((known) => known.name === name)) continue;
+    if (!isMcpConnectionName(name) || taken.some((known) => known.name === name)) continue;
     const given: TaskMcpTool[] = [];
     for (const tool of Array.isArray(tools) ? (tools as unknown[]) : []) {
       const definition = checkMcpToolDefinition(tool);

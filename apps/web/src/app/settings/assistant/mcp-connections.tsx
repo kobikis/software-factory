@@ -1,8 +1,6 @@
 "use client";
 
 import type {
-  CommandResult,
-  ForemanCommand,
   McpConnectionStatus,
   McpConnectionView,
   McpSignIn,
@@ -18,9 +16,11 @@ import {
   MCP_HEADER_NAME_LIMIT,
   MCP_LOCAL_MODEL_NOTE,
   MCP_SIGN_IN_LABELS,
+  MCP_SIGN_IN_METHODS,
   MCP_SIGN_IN_OUTCOME_MESSAGES,
   MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
+  MCP_TOOL_SWITCH_VALUES,
   mcpOAuthText,
   mcpTokenHeaderText,
   mcpToolInputs,
@@ -52,8 +52,6 @@ const DRIFT_TONES: Readonly<Record<McpToolDriftKind, Tone>> = {
   gone: "muted",
 };
 
-const SWITCHES: readonly McpToolSwitch[] = ["off", "ask", "on"];
-const SIGN_INS: readonly McpSignIn[] = ["none", "header-token", "oauth"];
 type SignInOutcome = keyof typeof MCP_SIGN_IN_OUTCOME_MESSAGES;
 
 /**
@@ -83,11 +81,6 @@ function useSignInOutcome(): { name: string; outcome: SignInOutcome } | undefine
     window.history.replaceState(null, "", `${window.location.pathname}${rest === "" ? "" : `?${rest}`}`);
   }, []);
   return outcome;
-}
-
-/** Sends one of the MCP connection commands from Assistant settings: the only place they come from. */
-function send(command: ForemanCommand): Promise<CommandResult> {
-  return sendCommand(command);
 }
 
 /**
@@ -152,7 +145,7 @@ function McpConnectionCard({ connection, localModel, signInOutcome }: { connecti
   const signInProblem = connection.signInProblem ?? connectError;
   async function check() {
     setChecking(true);
-    await send({ type: "CheckMcpConnection", name: connection.name, from: "ui" });
+    await sendCommand({ type: "CheckMcpConnection", name: connection.name, from: "ui" });
     setChecking(false);
   }
   return (
@@ -242,7 +235,7 @@ function ConnectionSwitch({ connection }: { connection: McpConnectionView }) {
   const [sending, setSending] = useState(false);
   async function toggle() {
     setSending(true);
-    await send({ type: "SetMcpConnectionEnabled", name: connection.name, enabled: !connection.enabled, from: "ui" });
+    await sendCommand({ type: "SetMcpConnectionEnabled", name: connection.name, enabled: !connection.enabled, from: "ui" });
     setSending(false);
   }
   return (
@@ -280,7 +273,7 @@ function MayReceiveReads({ connection }: { connection: McpConnectionView }) {
   const on = connection.mayReceiveReads === true;
   async function toggle() {
     setSending(true);
-    await send({ type: "SetMcpConnectionMayReceiveReads", name: connection.name, mayReceiveReads: !on, from: "ui" });
+    await sendCommand({ type: "SetMcpConnectionMayReceiveReads", name: connection.name, mayReceiveReads: !on, from: "ui" });
     setSending(false);
   }
   return (
@@ -369,7 +362,7 @@ function PasteClient({ connection }: { connection: McpConnectionView }) {
     event.preventDefault();
     setSending(true);
     setError(undefined);
-    const result = await send({ type: "EditMcpConnection", name: connection.name, clientId: clientId.trim(), clientSecret: clientSecret.trim(), from: "ui" });
+    const result = await sendCommand({ type: "EditMcpConnection", name: connection.name, clientId: clientId.trim(), clientSecret: clientSecret.trim(), from: "ui" });
     setSending(false);
     if (!result.ok) {
       setError(result.error);
@@ -430,7 +423,7 @@ function ReplaceToken({ connection }: { connection: McpConnectionView }) {
     event.preventDefault();
     setSending(true);
     setError(undefined);
-    const result = await send({ type: "EditMcpConnection", name: connection.name, signIn: "header-token", token, header: header.trim(), from: "ui" });
+    const result = await sendCommand({ type: "EditMcpConnection", name: connection.name, signIn: "header-token", token, header: header.trim(), from: "ui" });
     setSending(false);
     if (!result.ok) {
       setError(result.error);
@@ -476,7 +469,7 @@ function RemoveConnection({ name }: { name: string }) {
   const [sending, setSending] = useState(false);
   async function remove() {
     setSending(true);
-    const result = await send({ type: "RemoveMcpConnection", name, from: "ui" });
+    const result = await sendCommand({ type: "RemoveMcpConnection", name, from: "ui" });
     setSending(false);
     if (result.ok) setOpen(false);
   }
@@ -572,13 +565,13 @@ function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }
     if (next === tool.switch) return;
     setSending(true);
     // The definition as shown here: Ask or On pins exactly this.
-    await send({ type: "SetMcpToolSwitch", name: connection, tool: tool.name, switch: next, definition: shownDefinition(tool), from: "ui" });
+    await sendCommand({ type: "SetMcpToolSwitch", name: connection, tool: tool.name, switch: next, definition: shownDefinition(tool), from: "ui" });
     setSending(false);
   }
   async function review(decision: "keep" | "off") {
     setSending(true);
     // Keeping pins exactly what is shown here, as the server lists it now.
-    await send({ type: "ReviewMcpTool", name: connection, tool: tool.name, decision, ...(decision === "keep" && { definition: shownDefinition(tool) }), from: "ui" });
+    await sendCommand({ type: "ReviewMcpTool", name: connection, tool: tool.name, decision, ...(decision === "keep" && { definition: shownDefinition(tool) }), from: "ui" });
     setSending(false);
   }
   const reviewing = tool.drift === "changed" || tool.drift === "gone";
@@ -631,7 +624,7 @@ function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }
               label={tool.name}
               value={tool.switch}
               onChange={(next) => void choose(next)}
-              choices={SWITCHES.map((value) => ({ value, label: MCP_TOOL_SWITCH_LABELS[value].label }))}
+              choices={MCP_TOOL_SWITCH_VALUES.map((value) => ({ value, label: MCP_TOOL_SWITCH_LABELS[value].label }))}
             />
           </fieldset>
         )
@@ -665,7 +658,7 @@ function AddMcpConnection() {
           ? { clientId: clientId.trim(), ...(clientSecret.trim() !== "" && { clientSecret: clientSecret.trim() }) }
           : {};
     const added = name.trim();
-    const result = await send({ type: "AddMcpConnection", name: added, url: url.trim(), signIn, ...credential, from: "ui" });
+    const result = await sendCommand({ type: "AddMcpConnection", name: added, url: url.trim(), signIn, ...credential, from: "ui" });
     if (!result.ok) {
       setSending(false);
       setError(result.error);
@@ -713,7 +706,7 @@ function AddMcpConnection() {
         <span id={`${id}-sign-in`} className="text-xs font-medium text-muted-foreground">
           Sign-in method
         </span>
-        <SegmentedControl labelledBy={`${id}-sign-in`} value={signIn} onChange={setSignIn} choices={SIGN_INS.map((value) => ({ value, label: MCP_SIGN_IN_LABELS[value] }))} />
+        <SegmentedControl labelledBy={`${id}-sign-in`} value={signIn} onChange={setSignIn} choices={MCP_SIGN_IN_METHODS.map((value) => ({ value, label: MCP_SIGN_IN_LABELS[value] }))} />
       </div>
       {signIn === "header-token" && <TokenFields token={token} setToken={setToken} header={header} setHeader={setHeader} />}
       {signIn === "oauth" && (

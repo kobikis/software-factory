@@ -10,6 +10,7 @@
  * zone/outbound.ts (mcpAction). Neither side can import the other. Change
  * both together.
  */
+import { isMcpConnectionName } from "./mcp-connection-name.ts";
 import type { AssistantMcpCall, AssistantOutboundAction } from "./ports/index.ts";
 
 /**
@@ -19,9 +20,6 @@ import type { AssistantMcpCall, AssistantOutboundAction } from "./ports/index.ts
  */
 export const MCP_ARGUMENTS_LIMIT = 3000;
 
-/** A connection's name as the factory makes it, at most 16 characters. Twin: mcpConnectionNameProblem in mcp-connections.ts. */
-const CONNECTION = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const CONNECTION_LIMIT = 16;
 /** A tool's name as MCP allows it: one word of printable text, at most 128 characters. */
 const TOOL = /^[\x21-\x7e]{1,128}$/;
 
@@ -34,7 +32,7 @@ const TOOL = /^[\x21-\x7e]{1,128}$/;
 export function checkMcpCall(value: unknown): AssistantMcpCall | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const { connection, tool, arguments: args } = value as Record<string, unknown>;
-  if (typeof connection !== "string" || connection.length > CONNECTION_LIMIT || !CONNECTION.test(connection)) return undefined;
+  if (!isMcpConnectionName(connection)) return undefined;
   if (typeof tool !== "string" || !TOOL.test(tool)) return undefined;
   if (typeof args !== "object" || args === null || Array.isArray(args)) return undefined;
   let json: string;

@@ -36,6 +36,8 @@ import type {
   McpToolDefinition,
   McpToolSwitch,
 } from "./ports/assistant.ts";
+import { MCP_CONNECTION_NAME, MCP_CONNECTION_NAME_LIMIT } from "./mcp-connection-name.ts";
+import { MCP_SIGN_IN_METHODS, MCP_TOOL_SWITCH_VALUES } from "./mcp-connection-words.ts";
 import { connectionSecretValueProblem, MCP_CONNECTION_SECRET_KINDS, mcpConnectionSecretName, type McpConnectionSecretKind } from "./ports/connection-secrets.ts";
 import type { AssistantPort, ConnectionSecrets, HostResolver, OAuthHttp } from "./ports/index.ts";
 import { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
@@ -64,7 +66,7 @@ import { errorText } from "./text.ts";
  * the server rotated (`onMcpRefreshTokenRenewed`).
  */
 
-export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none", "header-token", "oauth"];
+export { MCP_CONNECTION_NAME_LIMIT, MCP_SIGN_IN_METHODS, MCP_TOOL_SWITCH_VALUES };
 
 /** How long the owner has on an authorization server's consent page. */
 export const MCP_SIGN_IN_ATTEMPT_MS = 10 * 60 * 1000;
@@ -72,10 +74,7 @@ export const MCP_SIGN_IN_ATTEMPT_MS = 10 * 60 * 1000;
 const MAX_SIGN_IN_ATTEMPTS = 5;
 /** The longest client ID or secret the factory keeps. */
 const MCP_CLIENT_LIMIT = 1024;
-export const MCP_TOOL_SWITCH_VALUES: readonly McpToolSwitch[] = ["off", "ask", "on"];
 
-/** The longest connection name, so its tools' combined names fit the model. Twin: MCP_CONNECTION_NAME_LIMIT in the assistant package's gateway-protocol.ts. */
-export const MCP_CONNECTION_NAME_LIMIT = 16;
 /** Names that are someone else's: the Assistant's own tools and the factory's Brain. */
 const RESERVED_NAMES: Readonly<Record<string, string>> = {
   assistant: "assistant is the Assistant's own; pick another name.",
@@ -313,14 +312,13 @@ export interface McpConnectionsState {
   readonly connections: readonly StoredConnection[];
 }
 
-const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ONLY_UI = "MCP connections are added and changed only on Assistant settings in the factory's UI.";
 const NOT_PUBLIC = "isn't on the public internet: an MCP connection can't reach this Mac, the local network, the tailnet or Docker.";
 
 /** Why `name` can't name an MCP connection, if it can't. Uniqueness is checked against the connections themselves. */
 export function mcpConnectionNameProblem(name: unknown): string | undefined {
   if (typeof name !== "string" || name.trim() === "") return "Give the MCP connection a name.";
-  if (!NAME.test(name)) return "An MCP connection's name may hold only lowercase letters, digits and single hyphens, such as notes or team-tasks.";
+  if (!MCP_CONNECTION_NAME.test(name)) return "An MCP connection's name may hold only lowercase letters, digits and single hyphens, such as notes or team-tasks.";
   if (name.length > MCP_CONNECTION_NAME_LIMIT) return `An MCP connection's name can be at most ${MCP_CONNECTION_NAME_LIMIT} characters, so its tools' names fit the model.`;
   return RESERVED_NAMES[name];
 }

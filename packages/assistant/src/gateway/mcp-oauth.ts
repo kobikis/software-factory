@@ -46,7 +46,7 @@ const headerSafe = (value: unknown, limit: number): value is string => typeof va
  * The client's proof at the token endpoint, added to a form and its
  * headers. Twin: clientProof in the foreman package's mcp-oauth.ts.
  */
-function clientProof(credential: GatewayMcpOAuthCredential, form: URLSearchParams): Record<string, string> {
+export function clientProof(credential: GatewayMcpOAuthCredential, form: URLSearchParams): Record<string, string> {
   if (credential.clientAuth === "client_secret_basic") {
     const basic = Buffer.from(`${encodeURIComponent(credential.clientId)}:${encodeURIComponent(credential.clientSecret ?? "")}`).toString("base64");
     return { authorization: `Basic ${basic}` };

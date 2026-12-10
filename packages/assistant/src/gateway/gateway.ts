@@ -63,7 +63,7 @@ import {
   canonicalJson,
   checkMcpProposedCall,
   checkMcpConnections,
-  MCP_CONNECTION_NAME_LIMIT,
+  isMcpConnectionName,
   MCP_SIGN_IN_REFUSALS,
   MCP_TOOL_NAME_LIMIT,
   type GatewayMcpConnection,
@@ -226,7 +226,7 @@ const MCP_REFUSAL_STATUS: Record<McpCallRefusal, number> = {
 
 /** A connection's name as the log shows it: only a name the factory could have given, so the Assistant can't write into the log. */
 function mcpNameForLog(name: string): string {
-  return name.length <= MCP_CONNECTION_NAME_LIMIT && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ? name : "(unknown)";
+  return isMcpConnectionName(name) ? name : "(unknown)";
 }
 
 /** A tool's name as the log shows it: one word of printable text, as MCP allows it. */

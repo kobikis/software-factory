@@ -125,11 +125,15 @@ export {
   canonicalJson,
   MCP_CONNECTION_NAME_LIMIT,
   mcpConnectionNameProblem,
+  mcpHeaderNameProblem,
   mcpModelToolName,
+  mcpToolDrift,
   mcpToolNameProblem,
   mcpUrlProblem,
   MODEL_TOOL_NAME_LIMIT,
 } from "./mcp-connections.ts";
+export { isMcpConnectionName } from "./mcp-connection-name.ts";
+export { clientProof } from "./mcp-oauth.ts";
 export type {
   McpConnectionStatus,
   McpConnectionView,

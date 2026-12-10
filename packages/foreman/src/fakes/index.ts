@@ -96,9 +96,6 @@ import { isLocalRepo } from "../target-repos.ts";
 import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import { FakeOAuthHttp } from "./fake-oauth-server.ts";
-
-export { FakeOAuthHttp, FakeOAuthServer } from "./fake-oauth-server.ts";
-export type { FakeOAuthAnswer, FakeOAuthAuthorization, FakeOAuthRequest, FakeOAuthTokenRequest } from "./fake-oauth-server.ts";
 import {
   assertBrainChange,
   assertBrainFilePath,
@@ -1915,16 +1912,16 @@ export interface FakePorts extends ForemanPorts {
   readonly oauthHttp: FakeOAuthHttp;
 }
 
-/**
- * The Assistant as a script: each Task waits until the test answers it,
- * fails it or reports its Cost, and each heartbeat until the test reports
- * what it found.
- */
 /** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
 export type ScriptedMcpListing =
   | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift?: AssistantMcpToolDrift }
   | Extract<AssistantMcpToolsResult, { ok: false }>;
 
+/**
+ * The Assistant as a script: each Task waits until the test answers it,
+ * fails it or reports its Cost, and each heartbeat until the test reports
+ * what it found.
+ */
 export class ScriptedAssistant implements AssistantPort {
   readonly tasks: AssistantTaskRequest[] = [];
   readonly heartbeats: AssistantHeartbeatRequest[] = [];
