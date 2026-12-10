@@ -7,6 +7,7 @@ import type {
   RemoveMcpConnection,
   ReviewMcpTool,
   SetMcpConnectionEnabled,
+  SetMcpConnectionMayReceiveReads,
   SetMcpToolSwitch,
 } from "./commands.ts";
 import type { ForemanEvent, McpConnectionChange } from "./events.ts";
@@ -138,6 +139,8 @@ export interface McpConnectionView {
   readonly header?: string;
   /** The whole-connection switch. */
   readonly enabled: boolean;
+  /** The owner said it may receive what the Assistant has read, so its On tools never close after a private read. Missing: off, the default. */
+  readonly mayReceiveReads?: true;
   readonly status: McpConnectionStatus;
   /** Why it needs attention, in words. */
   readonly problem?: string;
@@ -166,6 +169,8 @@ interface StoredConnection {
   /** A header-token connection's header, if the owner named one. Its token is in the Keychain, never here. */
   readonly header?: string;
   readonly enabled: boolean;
+  /** "May receive what the Assistant has read": off (missing) by default. */
+  readonly mayReceiveReads?: true;
   /** The owner's switches and pins, by tool. */
   readonly tools: readonly StoredTool[];
   /** The tools as the gateway last listed them. */
@@ -289,6 +294,7 @@ export function isMcpConnectionCommand(command: unknown): command is McpConnecti
     type === "EditMcpConnection" ||
     type === "RemoveMcpConnection" ||
     type === "SetMcpConnectionEnabled" ||
+    type === "SetMcpConnectionMayReceiveReads" ||
     type === "CheckMcpConnection" ||
     type === "SetMcpToolSwitch" ||
     type === "ReviewMcpTool"
@@ -385,6 +391,7 @@ export function createMcpConnections(host: McpConnectionsHost) {
       signIn: connection.signIn,
       ...(connection.header !== undefined && { header: connection.header }),
       enabled: connection.enabled,
+      ...(connection.mayReceiveReads === true && { mayReceiveReads: true as const }),
       status,
       ...(connection.problem !== undefined && { problem: connection.problem.reason, refusal: connection.problem.refusal }),
       ...(problem !== undefined && { problem }),
@@ -582,7 +589,8 @@ export function createMcpConnections(host: McpConnectionsHost) {
       const tools = newServer
         ? []
         : current.tools.map((tool) => (mcpToolNameProblem(newName, tool.name) === undefined ? tool : { name: tool.name, switch: "off" as const }));
-      const { listed, problem, header: _header, ...rest } = current;
+      // Trust in what a server may receive was given to its operator: a new server starts without it.
+      const { listed, problem, header: _header, mayReceiveReads, ...rest } = current;
       const next: StoredConnection = {
         ...rest,
         name: newName,
@@ -592,6 +600,7 @@ export function createMcpConnections(host: McpConnectionsHost) {
         tools,
         ...(!newServer && listed !== undefined && { listed }),
         ...(!newServer && problem !== undefined && { problem }),
+        ...(!newServer && mayReceiveReads === true && { mayReceiveReads }),
       };
       replace(command.name, next);
       sendSet();
@@ -629,6 +638,19 @@ export function createMcpConnections(host: McpConnectionsHost) {
       sendSet();
       if (!command.enabled) await host.withdrawProposals(command.name, undefined, `The owner turned the MCP connection ${command.name} off.`);
       await changed(next, command.enabled ? "turned-on" : "turned-off", command.from);
+      return { ok: true, name: command.name };
+    });
+  }
+
+  function setMayReceiveReads(command: SetMcpConnectionMayReceiveReads): Promise<Result> {
+    return host.serially(async () => {
+      const current = find(command.name);
+      if (current === undefined) return { ok: false, error: `There is no MCP connection named ${String(command.name)}.` };
+      if (typeof command.mayReceiveReads !== "boolean") return { ok: false, error: "An MCP connection either may receive what the Assistant has read or may not." };
+      const { mayReceiveReads: _was, ...rest } = current;
+      const next: StoredConnection = command.mayReceiveReads ? { ...rest, mayReceiveReads: true } : rest;
+      replace(command.name, next);
+      await changed(next, "reads-switched", command.from);
       return { ok: true, name: command.name };
     });
   }
@@ -717,6 +739,8 @@ export function createMcpConnections(host: McpConnectionsHost) {
           return remove(command);
         case "SetMcpConnectionEnabled":
           return setEnabled(command);
+        case "SetMcpConnectionMayReceiveReads":
+          return setMayReceiveReads(command);
         case "CheckMcpConnection":
           return check(command);
         case "SetMcpToolSwitch":
@@ -751,7 +775,7 @@ export function createMcpConnections(host: McpConnectionsHost) {
             ? [{ ...definitionOf(tool.pinned), switch: tool.switch }]
             : [],
         );
-        return tools.length === 0 ? [] : [{ name: connection.name, tools }];
+        return tools.length === 0 ? [] : [{ name: connection.name, ...(connection.mayReceiveReads === true && { mayReceiveReads: true as const }), tools }];
       });
     },
     snapshot(): McpConnectionsState {

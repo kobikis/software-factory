@@ -112,6 +112,24 @@ test("the whole-connection switch turns a connection off and on, keeping its too
   await expect(notes.getByRole("radiogroup", { name: "search_notes" }).getByRole("radio", { name: /^On/ })).toHaveAttribute("aria-checked", "true");
 });
 
+test("a connection may not receive what the Assistant has read until the owner says it may, and the card keeps saying so after a reload", async ({ page }) => {
+  await open(page);
+  const notes = card(page, "notes");
+  const setting = notes.getByRole("switch", { name: "May receive what the Assistant has read" });
+  await expect(setting).toHaveAttribute("aria-checked", "false");
+  await expect(setting).toHaveAccessibleDescription(/On tools close for the rest of a Task once the Assistant has read your mail.*Ask tools stay open/);
+
+  await setting.click();
+  await expect(setting).toHaveAttribute("aria-checked", "true");
+  await expect(setting).toHaveAccessibleDescription(/On tools stay open all through a Task/);
+  await page.reload();
+  await expect(card(page, "notes").getByRole("switch", { name: "May receive what the Assistant has read" })).toHaveAttribute("aria-checked", "true");
+  await expectAccessibleInBothThemes(page);
+
+  await card(page, "notes").getByRole("switch", { name: "May receive what the Assistant has read" }).click();
+  await expect(card(page, "notes").getByRole("switch", { name: "May receive what the Assistant has read" })).toHaveAttribute("aria-checked", "false");
+});
+
 test("a Task calls an On tool on the server through the gateway, and the call shows on the Activity tab under its connection", async ({ page }) => {
   // search_notes is On (set above); the canned Assistant calls it on cue, as the model would.
   const text = 'call mcp notes search_notes: {"query":"weekly plans"}';
