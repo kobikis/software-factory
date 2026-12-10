@@ -23,6 +23,7 @@ import {
   choiceText,
   createRepoText,
   githubActionText,
+  mcpActionText,
   isGitHubLink,
   SETTLED_APPROVAL_WORDS,
   type SettledApprovalStatus,
@@ -520,6 +521,7 @@ function inboxDetail(item: InboxItem): string {
       return truncate(mergeGateDetail(item), SECTION_LIMIT);
     case "AssistantAction": {
       if (item.action.github !== undefined) return githubActionFields(item.action.github);
+      if (item.action.mcp !== undefined) return actionFields(mcpActionText(item.action.mcp), "Tool");
       const { kind, target, body } = item.action;
       const lead = `_The Assistant would ${kind} this (${escapeMrkdwn(target)}). Nothing happens unless you approve._`;
       return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
@@ -630,8 +632,12 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
 
 /** A GitHub action's fields (ADR-0015), every one as it would be posted (the repo as code); its text follows in code blocks. */
 function githubActionFields(github: AssistantGitHubWrite): string {
-  const { lead, fields } = githubActionText(github);
-  return [`_${lead}_`, ...fields.map(({ label, value }) => `*${label}:* ${label === "Repo" ? `\`${escapeMrkdwn(value)}\`` : escapeMrkdwn(value)}`)].join("\n");
+  return actionFields(githubActionText(github), "Repo");
+}
+
+/** An action's lead and fields, with the one field that names something exactly (`code`) as code. */
+function actionFields({ lead, fields }: { lead: string; fields: readonly { label: string; value: string }[] }, code: string): string {
+  return [`_${lead}_`, ...fields.map(({ label, value }) => `*${label}:* ${label === code ? `\`${escapeMrkdwn(value)}\`` : escapeMrkdwn(value)}`)].join("\n");
 }
 
 /** How many characters a text's code block may hold before the next block takes over: Slack caps a section at 3000. */
@@ -643,11 +649,20 @@ const CODE_CHUNK = 2800;
  * are exactly the text that would be posted.
  */
 function githubTextBlocks(github: AssistantGitHubWrite): SlackBlock[] {
-  if (github.body === "") return [];
+  return textBlocks(github.body);
+}
+
+/**
+ * `body` as Slack code blocks, so none of it is read as formatting, split
+ * where a block would pass Slack's limit: joined, they are exactly `body`. A
+ * GitHub action's text, or an MCP call's arguments as pretty-printed JSON.
+ */
+function textBlocks(body: string): SlackBlock[] {
+  if (body === "") return [];
   const chunks: string[] = [];
   let chunk = "";
   let size = 0;
-  for (const character of github.body) {
+  for (const character of body) {
     // What each character becomes in the block: an escape, or a backtick and the zero-width space that may follow it.
     const cost = character === "&" ? 5 : character === "<" || character === ">" ? 4 : character === "`" ? 2 : character.length;
     if (size + cost > CODE_CHUNK) {
@@ -672,6 +687,7 @@ export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackB
       section(headline),
       section(inboxDetail(item)),
       ...(item.kind === "AssistantAction" && item.action.github !== undefined ? githubTextBlocks(item.action.github) : []),
+      ...(item.kind === "AssistantAction" && item.action.mcp !== undefined ? textBlocks(mcpActionText(item.action.mcp).text ?? "") : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       section(`_${prompt}_`),

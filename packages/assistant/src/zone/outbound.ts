@@ -1,4 +1,13 @@
-import { checkGitHubWrite, GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, githubWriteSummary, githubWriteTarget, type GitHubWrite } from "../gateway-protocol.ts";
+import {
+  checkGitHubWrite,
+  GITHUB_TITLE_LIMIT,
+  GITHUB_WRITE_TEXT_LIMIT,
+  githubWriteSummary,
+  githubWriteTarget,
+  mcpArgumentsText,
+  type GitHubWrite,
+  type McpProposedCall,
+} from "../gateway-protocol.ts";
 import type { DecideActionMessage, FromAssistant, OrderSuggestion, OutboundAction, OutboundActionKind } from "../protocol.ts";
 
 /**
@@ -84,9 +93,20 @@ function githubAction(github: GitHubWrite, summary: string | undefined): Outboun
   return { kind: "create", target: githubWriteTarget(github), summary: summary ?? githubWriteSummary(github), body: github.body, github };
 }
 
+/**
+ * A proposed call to an Ask tool as the owner sees it (ADR-0017): its fields
+ * decide the target, the summary and the text (the arguments, pretty-printed
+ * JSON, whole). Twin: the foreman package's mcpActionOf (mcp-actions.ts).
+ */
+export function mcpAction(call: McpProposedCall): OutboundAction {
+  return { kind: "send", target: `MCP connection ${call.connection}`, summary: `Call ${call.tool} on ${call.connection}`, body: mcpArgumentsText(call.arguments), mcp: call };
+}
+
 function parseAction(raw: string): OutboundAction | undefined {
   const fields = parseJson(raw);
   if (!fields) return undefined;
+  // Only a call the Assistant intercepted is an MCP proposal: one the model writes in its answer is dropped.
+  if (fields.mcp !== undefined) return undefined;
   if (fields.github !== undefined) {
     // A GitHub action that doesn't check out is dropped whole, never taken as a plain one.
     const github = checkGitHubWrite(fields.github);
@@ -139,13 +159,17 @@ export function extractProposals(answer: string): {
 export function createOutbox(send: (message: FromAssistant) => void, performer: ActionPerformer) {
   const waiting = new Map<string, OutboundAction>();
   return {
-    /** Sends the proposals in a Task's answer to the owner and returns the answer without them. */
-    propose(taskId: string, answer: string): string {
+    /**
+     * Sends the Task's proposals to the owner: first the calls to Ask tools
+     * it proposed as it worked (`calls`), then the actions in its answer.
+     * Returns the answer without them.
+     */
+    propose(taskId: string, answer: string, calls: readonly McpProposedCall[] = []): string {
       const proposals = extractProposals(answer);
-      proposals.actions.forEach((action, index) => {
+      [...calls.map(mcpAction), ...proposals.actions].forEach((action, index) => {
         const actionId = `${taskId}:action:${index + 1}`;
-        // A GitHub action is written by the gateway on the factory's word (ADR-0015): the Assistant holds nothing to carry out.
-        if (action.github === undefined) waiting.set(actionId, action);
+        // A GitHub write or an MCP call is made by the gateway on the factory's word (ADR-0015, ADR-0017): the Assistant holds nothing to carry out.
+        if (action.github === undefined && action.mcp === undefined) waiting.set(actionId, action);
         send({ type: "ActionProposed", taskId, actionId, action });
       });
       proposals.suggestions.forEach((suggestion, index) => {

@@ -64,7 +64,7 @@ function fileText(found: GitHubFile | GitHubFolder): string {
 /** "use the <name> skill", anywhere in the request, makes the canned Assistant load that Skill, if the Task was given it. */
 const USE_SKILL = /\buse the ([a-z0-9]+(?:-[a-z0-9]+)*) skill\b/i;
 
-/** "call mcp <connection> <tool>: <JSON arguments>" makes the canned Assistant call one of the Task's MCP tools, as the model would. */
+/** "call mcp <connection> <tool>: <JSON arguments>" makes the canned Assistant call one of the Task's MCP tools, as the model would: an Ask tool's call is proposed. */
 const CALL_MCP = /^\s*call mcp\s+([a-z0-9-]+)\s+(\S+)\s*(?::\s*([\s\S]*))?$/i;
 
 /** "look up github notifications" makes the canned Assistant list them. */
@@ -159,10 +159,15 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
-  /** One of the Task's MCP tools, called as the Claude runtime would (only a tool the Task was given): what it answered, or why not. */
+  /**
+   * One of the Task's MCP tools, called as the Claude runtime would (only a
+   * tool the Task was given): what it answered, or why not. An Ask tool's
+   * call is proposed to the owner instead, as canUseTool does on Claude.
+   */
   async #callMcp(lookups: Lookups | undefined, connection: string, tool: string, args: string): Promise<string> {
-    const given = lookups?.mcpTools?.find((candidate) => candidate.name === connection)?.tools.some((candidate) => candidate.name === tool);
-    if (!given || lookups?.callMcp === undefined) return `The Task wasn't given ${tool} on the MCP connection ${connection}, so it wasn't called.`;
+    const given = lookups?.mcpTools?.find((candidate) => candidate.name === connection)?.tools.find((candidate) => candidate.name === tool);
+    const reach = given?.switch === "ask" ? lookups?.proposeMcp : lookups?.callMcp;
+    if (given === undefined || reach === undefined) return `The Task wasn't given ${tool} on the MCP connection ${connection}, so it wasn't called.`;
     let parsed: unknown;
     try {
       parsed = args.trim() === "" ? {} : JSON.parse(args);
@@ -170,8 +175,9 @@ export class CannedResearchRuntime implements AssistantRuntime {
       parsed = undefined;
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "The arguments for an MCP tool are a JSON object.";
+    if (given.switch === "ask") return lookups!.proposeMcp!(connection, tool, parsed as Record<string, unknown>);
     try {
-      const answer = await lookups.callMcp(connection, tool, parsed as Record<string, unknown>);
+      const answer = await lookups!.callMcp!(connection, tool, parsed as Record<string, unknown>);
       return `${connection} · ${tool} ${answer.isError ? "said it failed" : "answered"}:\n${mcpResultText(answer)}`;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);

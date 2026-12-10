@@ -19,6 +19,7 @@ export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-he
 export type * from "./assistant-approvals.ts";
 export { isSettledApproval, RESTARTED_WHILE_WRITING, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
 export { checkGitHubWrite, githubActionOf, GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, githubWriteSummary, githubWriteTarget, isGitHubLink, isGitHubRepo } from "./github-actions.ts";
+export { checkMcpCall, MCP_ARGUMENTS_LIMIT, mcpActionOf, mcpArgumentsText } from "./mcp-actions.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export type * from "./schedules.ts";
@@ -137,6 +138,7 @@ export {
   choiceText,
   createRepoText,
   githubActionText,
+  mcpActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,

@@ -1,3 +1,4 @@
+import { mcpArgumentsProblem, type McpProposedCall } from "../gateway-protocol.ts";
 import {
   parseToAssistant,
   type AccessLogRequestMessage,
@@ -5,9 +6,10 @@ import {
   type FromAssistant,
   type HeartbeatMessage,
   type MemoryRequestMessage,
+  type StartTaskMessage,
   type TaskCost,
 } from "../protocol.ts";
-import { describedQuery, InMemoryAccessLog, watchedLookup, watchLookups, type AccessContext, type AccessLog } from "./access-log.ts";
+import { describedQuery, InMemoryAccessLog, recordApprovedMcpCall, watchedLookup, watchLookups, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
@@ -98,6 +100,30 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
       return tasks;
     },
     readExternal,
+  };
+}
+
+/**
+ * A Task's proposals of calls to its Ask tools (ADR-0017): `propose` checks
+ * the call is to a tool the factory gave the Task at Ask and that its
+ * arguments fit one proposal, keeps it with its exact arguments, and says
+ * what the model is told. Nothing is called.
+ */
+function mcpProposals(task: StartTaskMessage) {
+  const calls: McpProposedCall[] = [];
+  return {
+    calls,
+    propose(connection: string, tool: string, args: { readonly [key: string]: unknown }): string {
+      const asks = task.mcp?.find((candidate) => candidate.name === connection)?.tools.some((candidate) => candidate.name === tool && candidate.switch === "ask");
+      if (asks !== true) return `${tool} on ${connection} isn't a tool this Task may propose a call to, so nothing was proposed.`;
+      const problem = mcpArgumentsProblem(args);
+      if (problem !== undefined) return problem;
+      calls.push({ connection, tool, arguments: JSON.parse(JSON.stringify(args)) as McpProposedCall["arguments"] });
+      return [
+        `The call to ${tool} on ${connection} was proposed to the owner for approval, with exactly these arguments. It won't run now, and you won't see its result.`,
+        "Don't call it again: say in your answer that it waits for the owner's approval in their Inbox.",
+      ].join(" ");
+    },
   };
 }
 
@@ -216,6 +242,7 @@ export function createAssistant({
       if (!task) return;
       if (task.type === "Heartbeat") return onHeartbeat(task);
       if (task.type === "DecideAction") return outbox.decide(task);
+      if (task.type === "RecordApprovedMcpCall") return recordApprovedMcpCall(accessLog, task.taskId, task.call, task.outcome, now);
       if (task.type === "CountUnreadMail") return onCount(task);
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
       if (task.type !== "StartTask") return onMemory(task);
@@ -231,19 +258,22 @@ export function createAssistant({
       };
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
+      const proposals = mcpProposals(task);
       let outcome: { result: string } | { failure: string };
       try {
         // Watched by the access log, and marking the Task as having read external content when it reads mail, the calendar, Drive or the web.
         const lookups = {
           ...readingExternal(watched({ source: "task", sourceId: task.taskId }), readExternal),
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
-          // The pinned On tools of the owner's MCP connections, as the factory sent them with this Task.
-          ...(task.mcp !== undefined && { mcpTools: task.mcp }),
+          // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
+          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
         };
         const research = await runtime.research(task.text, reportCost, lookups);
-        outcome = { result: outbox.propose(task.taskId, research) };
+        outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
       } catch (error) {
         outcome = { failure: error instanceof Error ? error.message : String(error) };
+        // The model was told its calls went to the owner: they still do.
+        outbox.propose(task.taskId, "", proposals.calls);
       }
       try {
         // While the owner has paused memory, the Task is answered and not remembered.

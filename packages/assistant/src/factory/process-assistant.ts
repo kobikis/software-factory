@@ -14,6 +14,7 @@ import type {
   AssistantMemoryEntry,
   AssistantMemoryPage,
   AssistantMemoryQuery,
+  AssistantMcpCallRequest,
   AssistantMcpConnection,
   AssistantMcpToolsResult,
   AssistantPort,
@@ -41,9 +42,12 @@ import {
   GATEWAY_CONTAINER_URL,
   GITHUB_NOT_CONNECTED,
   isGitHubLink,
+  mcpResultText,
   type FromGateway,
   type GatewayMcpConnection,
   type GitHubWriteResult,
+  type McpApprovedCallRefusal,
+  type McpApprovedCallResult,
   type McpRefusal,
   type McpToolsResult,
 } from "../gateway-protocol.ts";
@@ -108,6 +112,33 @@ function mcpToolsOutcome(result: McpToolsResult | undefined): AssistantMcpToolsR
   const refusal = MCP_REFUSALS.find((known) => result.ok === false && known === result.refusal);
   if (refusal === undefined) return { ok: false, refusal: "server-error", reason: "The Assistant gateway's answer about the tools wasn't one it gives." };
   return { ok: false, refusal, reason: String((result as { reason?: unknown }).reason ?? "").slice(0, 500) };
+}
+
+/** How long the factory waits for the gateway to make an approved MCP call: its listing and its call, 30 seconds each, and some. */
+const MCP_CALL_TIMEOUT_MS = 75_000;
+/** Refusals after which the gateway tried to reach the server for the call (or its listing): the call counts as made, and failed. */
+const MCP_CALL_TRIED: readonly McpApprovedCallRefusal[] = ["server-refused", "unreachable", "timeout", "server-error"];
+
+/**
+ * What the gateway said of an approved MCP call, for the owner: the tool's
+ * answer as text, capped like an On tool's (`mcpResultText`), or the reason in
+ * words. `tried` says whether it reached for the server, for the activity entry.
+ */
+function mcpCallOutcome(result: McpApprovedCallResult | undefined, connection: string): { outcome: AssistantActionOutcome; tried?: "succeeded" | "failed" } {
+  if (result === undefined) {
+    return { outcome: { performed: false, unknown: true, detail: `The Assistant gateway stopped before it said what came of the call. Check ${connection} before asking again.` } };
+  }
+  if (result.ok === true && Array.isArray(result.content)) {
+    const content = result.content.flatMap((part): { type: string; text?: string }[] =>
+      typeof part === "object" && part !== null && typeof part.type === "string" ? [part.type === "text" && typeof part.text === "string" ? { type: "text", text: part.text } : { type: part.type }] : [],
+    );
+    const text = mcpResultText({ isError: result.isError === true, content: content as never });
+    if (result.isError === true) return { outcome: { performed: false, detail: `The tool said it failed:\n${text}` }, tried: "failed" };
+    return { outcome: { performed: true, detail: text.trim() === "" ? "The tool answered with nothing." : text }, tried: "succeeded" };
+  }
+  const reason = result.ok === false && typeof result.reason === "string" ? result.reason.slice(0, 500) : "The Assistant gateway's answer about the call wasn't one it gives.";
+  const tried = result.ok === false && MCP_CALL_TRIED.includes(result.refusal);
+  return { outcome: { performed: false, detail: reason }, ...(tried && { tried: "failed" as const }) };
 }
 
 /** What the gateway said of an approved GitHub write, for the owner: only a github.com link or a reason in words crosses. */
@@ -226,6 +257,8 @@ export interface ProcessAssistantOptions {
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
   /** How long to wait for the gateway to say what came of an approved GitHub write before telling the owner none came yet (tests). */
   readonly githubWriteTimeoutMs?: number;
+  /** How long to wait for the gateway to say what came of an approved MCP call (tests). */
+  readonly mcpCallTimeoutMs?: number;
   /** How the Assistant's Docker container starts (ASSISTANT_ISOLATION=docker): Docker by default, a fake in tests. */
   readonly containers?: AssistantContainers;
   /** The Assistant's image (software-factory-assistant by default). */
@@ -243,6 +276,8 @@ interface Running {
   readonly githubWrites: Map<string, (result: GitHubWriteResult | undefined) => void>;
   /** MCP tool listings asked of the gateway, waiting for its answer, by request. */
   readonly mcpListings: Map<string, (result: McpToolsResult | undefined) => void>;
+  /** Approved calls to MCP tools handed to the gateway, waiting to hear what came of them, by request. */
+  readonly mcpCalls: Map<string, (result: McpApprovedCallResult | undefined) => void>;
   /** The MCP connection set the gateway holds: what its start-up line or the last IPC message carried. */
   mcpSent?: readonly GatewayMcpConnection[];
   /** The gateway stopped while the Assistant ran: the next Task or heartbeat starts both again. */
@@ -458,6 +493,60 @@ export class ProcessAssistant implements AssistantPort {
         else if (result !== undefined) onLate?.(githubWriteOutcome(result, request.write));
       });
       gateway.send({ type: "GitHubWrite", requestId, writeId: request.writeId, write: request.write });
+    });
+  }
+
+  /**
+   * Makes a call to an Ask tool the owner approved (ADR-0017): the factory
+   * hands it to the Assistant gateway over the gateway's IPC channel, which
+   * only the factory holds, never through the Assistant. The gateway lists
+   * the tools again, checks the call and makes it once. The Assistant is
+   * then told to write it in its activity for the Task (never the result).
+   * If no answer comes in time, the owner is told the call may have been
+   * made, and the answer that comes later goes to `onLate`.
+   */
+  async callMcpTool(request: AssistantMcpCallRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
+    const { connection } = request.call;
+    if (!this.#mcp.some((candidate) => candidate.name === connection)) {
+      return { performed: false, detail: `The owner has no MCP connection named ${String(connection).slice(0, 40)} any more, so nothing was called.` };
+    }
+    let running = await this.#ensureRunning();
+    if (running.gateway === undefined && running.gatewayHolds === undefined) {
+      // It started with nothing for a gateway to hold: start it again with one.
+      await this.restart();
+      running = await this.#ensureRunning();
+    }
+    const gateway = running.gateway;
+    if (gateway === undefined || !gateway.connected || gateway.exitCode !== null || gateway.signalCode !== null) {
+      return { performed: false, detail: "The Assistant gateway isn't running, so nothing was called. Check the factory's log." };
+    }
+    this.#sendMcp(running);
+    const requestId = randomUUID();
+    // The Assistant writes the call in its activity: it made none, and is asked to make none.
+    const record = (tried: "succeeded" | "failed" | undefined) => {
+      const child = this.#running?.child;
+      if (tried === undefined || child === undefined) return;
+      try {
+        child.send({ type: "RecordApprovedMcpCall", taskId: request.taskId, call: request.call, outcome: tried });
+      } catch (error) {
+        console.error("The factory couldn't have the Assistant record an approved MCP call", error);
+      }
+    };
+    return new Promise((resolveOutcome) => {
+      let answered: ((outcome: AssistantActionOutcome) => void) | undefined = resolveOutcome;
+      const timer = setTimeout(() => {
+        answered = undefined;
+        resolveOutcome({ performed: false, unknown: true, detail: `No answer from the MCP server yet; the call may still have been made. Check ${connection} before asking again.` });
+      }, this.#options.mcpCallTimeoutMs ?? MCP_CALL_TIMEOUT_MS);
+      running.mcpCalls.set(requestId, (result) => {
+        clearTimeout(timer);
+        running.mcpCalls.delete(requestId);
+        const { outcome, tried } = mcpCallOutcome(result, connection);
+        record(tried);
+        if (answered !== undefined) answered(outcome);
+        else if (result !== undefined) onLate?.(outcome);
+      });
+      gateway.send({ type: "McpApprovedCall", requestId, callId: request.callId, call: request.call });
     });
   }
 
@@ -751,6 +840,7 @@ export class ProcessAssistant implements AssistantPort {
       memoryRequests: new Map(),
       githubWrites: new Map(),
       mcpListings: new Map(),
+      mcpCalls: new Map(),
     };
     this.#running = running;
 
@@ -838,6 +928,10 @@ export class ProcessAssistant implements AssistantPort {
           running.mcpListings.get(String(message.requestId))?.(message.result);
           return;
         }
+        if (message?.type === "McpApprovedCallDone") {
+          running.mcpCalls.get(String(message.requestId))?.(message.result);
+          return;
+        }
         if (message?.type !== "GitHubWriteDone") return;
         running.githubWrites.get(String(message.requestId))?.(message.result);
       });
@@ -846,6 +940,7 @@ export class ProcessAssistant implements AssistantPort {
       gateway.child.once("exit", () => {
         for (const settle of [...running.githubWrites.values()]) settle(undefined);
         for (const settle of [...running.mcpListings.values()]) settle(undefined);
+        for (const settle of [...running.mcpCalls.values()]) settle(undefined);
         if (running.stopReason !== undefined || this.#stopped) return;
         running.gatewayStopped = true;
         console.error("The Assistant gateway stopped. The Assistant starts again with a new one at its next Task or heartbeat.");

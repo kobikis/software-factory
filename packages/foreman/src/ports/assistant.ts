@@ -32,6 +32,17 @@ export interface AssistantPort {
    * answer that comes later goes to `onLate`.
    */
   writeGitHub(request: AssistantGitHubWriteRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome>;
+  /**
+   * Makes a call to an Ask tool the owner approved (ADR-0017): the factory
+   * hands it to the Assistant gateway over its IPC channel, never through the
+   * Assistant. The gateway lists the connection's tools again, refuses the
+   * call if the tool is now Off, changed or gone or its connection off or
+   * removed, and otherwise makes it once (per `callId`) and says what the tool
+   * answered (text only, capped) or why not. The call is written in the
+   * Assistant's activity for its Task, without the result. When no answer
+   * comes in time it resolves `unknown`, and a later answer goes to `onLate`.
+   */
+  callMcpTool(request: AssistantMcpCallRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome>;
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it says itself. Never a credential. */
   connectors(): Promise<AssistantConnectorState>;
   /**
@@ -235,7 +246,7 @@ export interface AssistantAccessEntry {
   /** Why it found nothing: its connector isn't connected, or the lookup failed. Missing when it worked. */
   readonly outcome?: "not-connected" | "failed";
   /** For an MCP call: the connection and the tool, by name. Its arguments are `query`; its result is never kept. */
-  readonly mcp?: { readonly connection: string; readonly tool: string };
+  readonly mcp?: { readonly connection: string; readonly tool: string; readonly approved?: true };
 }
 
 /**
@@ -291,21 +302,21 @@ export interface AssistantTaskRequest {
   readonly skills?: readonly DeliveredSkill[];
   /**
    * The owner's MCP connections the Assistant may use for this Task
-   * (ADR-0017): each connection that is on, with its tools set On, as the
-   * definitions pinned when the owner did. Missing when no tool is On.
+   * (ADR-0017): each connection that is on, with its tools set On or Ask, as
+   * the definitions pinned when the owner did. Missing when no tool is.
    */
   readonly mcp?: readonly AssistantTaskMcpConnection[];
 }
 
-/** One MCP connection as a Task gets it: its name and its pinned On tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
+/** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
 export interface AssistantTaskMcpConnection {
   readonly name: string;
   readonly tools: readonly AssistantTaskMcpTool[];
 }
 
-/** A tool a Task may use: its pinned definition, and its switch (On so far). */
+/** A tool a Task may use: its pinned definition, and its switch: On, which the Assistant calls, or Ask, whose calls it only proposes. */
 export interface AssistantTaskMcpTool extends McpToolDefinition {
-  readonly switch: "on";
+  readonly switch: "on" | "ask";
 }
 
 export type AssistantReport =
@@ -350,6 +361,22 @@ export interface AssistantOutboundAction {
   readonly body: string;
   /** A GitHub comment or new issue, field by field (ADR-0015): what the gateway posts, exactly, on approval. */
   readonly github?: AssistantGitHubWrite;
+  /** A call to an MCP connection's Ask tool with its exact arguments (ADR-0017): what the gateway calls, exactly, on approval. */
+  readonly mcp?: AssistantMcpCall;
+}
+
+/** A call to one of the owner's MCP connections' tools, as the owner approves it: the connection, the tool and the exact arguments. Twin: McpProposedCall in gateway-protocol.ts. */
+export interface AssistantMcpCall {
+  readonly connection: string;
+  readonly tool: string;
+  readonly arguments: { readonly [key: string]: unknown };
+}
+
+/** An approved call, under an id the gateway makes it once for (the Inbox item's), for the Task that proposed it. */
+export interface AssistantMcpCallRequest {
+  readonly callId: string;
+  readonly taskId: string;
+  readonly call: AssistantMcpCall;
 }
 
 /** A comment on a GitHub issue or pull request, or a new issue, as it would be posted. */
@@ -399,6 +426,6 @@ export interface AssistantActionOutcome {
   readonly detail: string;
   /** For a GitHub write that was made: the comment's or issue's link on github.com. */
   readonly url?: string;
-  /** For a GitHub write: no answer came (in time, or before the gateway stopped), so it may still have been made. */
+  /** For a GitHub write or an MCP call: no answer came (in time, or before the gateway stopped), so it may still have been made. */
   readonly unknown?: true;
 }

@@ -77,7 +77,7 @@ export interface ScheduledTaskRequest {
 }
 
 /** What Assistant Tasks need from the Foreman that hosts them. */
-export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "startOrder"> {
+export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "inbox" | "startOrder"> {
   readonly assistant: AssistantPort;
   /** The Skills a Task starting now gets (SkillLibrary.deliver for the Assistant). */
   skills(): Promise<readonly DeliveredSkill[]>;
@@ -225,6 +225,8 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     },
     /** The owner's decision on an action the Assistant proposed or an Order it suggested. */
     resolve: approvals.resolve,
+    /** Closes as Withdrawn the open proposals of calls to an MCP connection's tools (or one tool's) that can no longer be made. */
+    withdrawMcp: approvals.withdrawMcp,
     /** What to keep across a restart: every Task, and what each one proposed. */
     snapshot(): AssistantTasksState {
       return { tasks: [...tasks.values()], proposed: approvals.snapshot() };

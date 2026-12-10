@@ -61,6 +61,7 @@ import {
   type GitHubWriteResult,
   GITHUB_NOT_CONNECTED,
   canonicalJson,
+  checkMcpProposedCall,
   checkMcpConnections,
   MCP_CONNECTION_NAME_LIMIT,
   MCP_TOOL_NAME_LIMIT,
@@ -68,6 +69,8 @@ import {
   type McpCallAnswer,
   type McpCallRefusal,
   type McpCallResult,
+  type McpApprovedCallResult,
+  type McpProposedCall,
   type McpToolsResult,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
@@ -229,6 +232,15 @@ export interface RunningGateway {
   setMcpConnections(connections: unknown): void;
   /** Lists one MCP connection's tools with its own credential for it: the definitions, or why not. */
   listMcpTools(name: string): Promise<McpToolsResult>;
+  /**
+   * Makes one call to an Ask tool the owner approved (ADR-0017): the
+   * factory's word, reaching the gateway over IPC (main.ts), never from the
+   * Assistant, whose `/mcp/<name>` calls to Ask tools are refused. The tools
+   * are listed again first, and the call refused if the tool is now Off,
+   * changed or gone, or its connection off or removed. Each `callId` is made
+   * once; a repeat, or different content under the same id, is refused.
+   */
+  callApprovedMcpTool(callId: string, call: McpProposedCall): Promise<McpApprovedCallResult>;
   close(): Promise<void>;
 }
 
@@ -681,7 +693,8 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       return refuse("ask-only", `The owner set ${toolName} on the MCP connection ${which} to Ask: only a call the owner approved runs, and the Assistant can't make one itself.`);
     }
     if (setting?.pinned === undefined) return refuse("not-pinned", `${toolName} isn't a tool the owner set Ask or On on the MCP connection ${which}.`);
-    const listing = await currentListing(connection);
+    // An approved call is checked against the server's tools as they are now, listed again for it.
+    const listing = may === "approved" ? await freshListing(connection) : await currentListing(connection);
     if (!listing.ok) return refuse(listing.refusal, listing.reason);
     const listed = listing.tools.find((candidate) => candidate.name === tool);
     if (listed === undefined || canonicalJson(listed) !== canonicalJson(setting.pinned)) {
@@ -692,8 +705,37 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     }
     const result = await callMcpTool(connection, tool, args, mcpTransport, mcpTimeoutMs);
     if (!result.ok) return refuse(result.refusal, result.reason);
-    log(`The Assistant gateway called MCP connection ${which}, tool ${toolName}${result.isError ? " (the tool said it failed)" : ""}`);
+    log(`The Assistant gateway ${may === "approved" ? "made an approved call to" : "called"} MCP connection ${which}, tool ${toolName}${result.isError ? " (the tool said it failed)" : ""}`);
     return result;
+  }
+
+  /** A listing started now: one already under way may have started before what it is for. */
+  async function freshListing(connection: GatewayMcpConnection): Promise<McpToolsResult> {
+    const known = listings.get(connection.name);
+    if (known !== undefined && known.settled === undefined) await known.result;
+    return relist(connection);
+  }
+
+  /** Each approved call's id, with a digest of its content: made (or tried) once, never again. */
+  const called = new Map<string, string>();
+
+  async function callApprovedMcpTool(callId: string, value: McpProposedCall): Promise<McpApprovedCallResult> {
+    const call = checkMcpProposedCall(value);
+    if (call === undefined || typeof callId !== "string" || callId === "" || callId.length > 200) {
+      log("The Assistant gateway refused an approved MCP call: invalid");
+      return { ok: false, refusal: "invalid", reason: "The Assistant gateway makes only a call to a connection's tool with arguments that are a JSON object of at most 3,000 characters." };
+    }
+    const digest = createHash("sha256").update(canonicalJson(call)).digest("hex");
+    const before = called.get(callId);
+    if (before !== undefined) {
+      log(`The Assistant gateway refused an approved MCP call: ${before === digest ? "repeat" : "altered"}`);
+      return before === digest
+        ? { ok: false, refusal: "repeat", reason: "The Assistant gateway already made this call once, so it didn't make it again." }
+        : { ok: false, refusal: "altered", reason: "The Assistant gateway refused a call that differs from the one approved under the same id." };
+    }
+    // Spent before anything is awaited, so two approvals arriving together make one call.
+    called.set(callId, digest);
+    return callTool(call.connection, call.tool, call.arguments, "approved");
   }
 
   /** `POST /mcp/<name>`: the Assistant's call to an On tool, as one tool name and its arguments. */
@@ -732,6 +774,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       listUnlisted();
     },
     listMcpTools,
+    callApprovedMcpTool,
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

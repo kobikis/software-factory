@@ -7,6 +7,7 @@ export {
   choiceText,
   createRepoText,
   githubActionText,
+  mcpActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,

@@ -8,7 +8,7 @@
  * GitHub write the owner approved (ADR-0015), the owner's MCP connections
  * whenever they change, and asks it to list a connection's tools (ADR-0017).
  */
-import { checkMcpConnections, type FromGateway, type GatewayConfig, type GitHubWrite } from "../gateway-protocol.ts";
+import { checkMcpConnections, type FromGateway, type GatewayConfig, type GitHubWrite, type McpProposedCall } from "../gateway-protocol.ts";
 import { startGateway } from "./gateway.ts";
 
 if (!process.send) {
@@ -66,9 +66,9 @@ function parseConfig(value: unknown): GatewayConfig {
 process.on("disconnect", () => process.exit(0));
 try {
   const gateway = await startGateway(await readConfig(), { log: (line) => console.error(line) });
-  // The factory–gateway channel (ADR-0015): only the factory holds this IPC channel. It carries approved GitHub writes and the MCP connections (ADR-0017).
+  // The factory–gateway channel (ADR-0015): only the factory holds this IPC channel. It carries approved GitHub writes, the MCP connections and approved calls to their Ask tools (ADR-0017).
   process.on("message", (message: unknown) => {
-    const { type, requestId, writeId, write, connections, name } = (typeof message === "object" && message !== null ? message : {}) as Record<string, unknown>;
+    const { type, requestId, writeId, write, connections, name, callId, call } = (typeof message === "object" && message !== null ? message : {}) as Record<string, unknown>;
     if (typeof requestId !== "string") return;
     if (type === "McpSetConnections") {
       gateway.setMcpConnections(connections);
@@ -80,6 +80,14 @@ try {
         .listMcpTools(String(name))
         .catch(() => ({ ok: false as const, refusal: "unreachable" as const, reason: "The Assistant gateway couldn't list the MCP connection's tools." }))
         .then((result) => send({ type: "McpToolsListed", requestId, result }));
+      return;
+    }
+    if (type === "McpApprovedCall") {
+      // The gateway checks the call itself, field by field, and lists the tools again before anything reaches the server.
+      void gateway
+        .callApprovedMcpTool(String(callId), call as McpProposedCall)
+        .catch(() => ({ ok: false as const, refusal: "server-error" as const, reason: "The Assistant gateway couldn't make the call." }))
+        .then((result) => send({ type: "McpApprovedCallDone", requestId, result }));
       return;
     }
     if (type !== "GitHubWrite" || typeof writeId !== "string") return;

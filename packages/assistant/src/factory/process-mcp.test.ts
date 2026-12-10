@@ -114,6 +114,37 @@ describe.each(MODES)("MCP connections and the Assistant gateway, with the Assist
     expect(told).not.toContain(KEY_IN_URL);
     expect(told).not.toContain("mcp.notes.example");
   }, 30_000);
+
+  it("a Task's Ask tool is proposed, not called; once approved, the gateway makes the call once over IPC and the Assistant writes it in its activity", async () => {
+    const { fake, instance } = await setUp(mode);
+    const create = FAKE_MCP_TOOLS[1]!;
+    instance.setMcpConnections([{ ...NOTES, tools: [{ name: create.name, switch: "ask", pinned: create }] }]);
+    const reports: AssistantReport[] = [];
+
+    await instance.startTask(
+      { taskId: "t1", text: 'call mcp notes create_note: {"title":"Plan"}', mcp: [{ name: "notes", tools: [{ ...create, switch: "ask" }] }] },
+      async (report) => void reports.push(report),
+    );
+    await vi.waitFor(() => expect(reports.find((report) => report.type === "Answered")).toBeDefined(), { timeout: 20_000 });
+
+    const call = { connection: "notes", tool: create.name, arguments: { title: "Plan" } };
+    expect(reports.find((report) => report.type === "ActionProposed")).toMatchObject({ action: { mcp: call } });
+    expect(fake.server.calls).toEqual([]);
+
+    const outcome = await instance.callMcpTool({ callId: "item-1", taskId: "t1", call });
+    const again = await instance.callMcpTool({ callId: "item-1", taskId: "t1", call });
+
+    expect(outcome).toEqual({ performed: true, detail: 'create_note answered {"title":"Plan"}' });
+    expect(again).toMatchObject({ performed: false, detail: expect.stringMatching(/already made this call once/) });
+    expect(fake.server.calls).toEqual([{ name: create.name, arguments: { title: "Plan" } }]);
+    // Over the gateway's IPC channel, never the Assistant's.
+    expect(gatewayLaunch()[0]!.told).toContainEqual({ type: "McpApprovedCall", requestId: expect.any(String), callId: "item-1", call });
+    await vi.waitFor(async () =>
+      expect(await instance.accessLog()).toContainEqual(
+        expect.objectContaining({ sourceId: "t1", tool: "mcp_call", query: '{"title":"Plan"}', results: 1, mcp: { connection: "notes", tool: create.name, approved: true } }),
+      ),
+    );
+  }, 30_000);
 });
 
 describe("MCP connections and the Assistant gateway", () => {
