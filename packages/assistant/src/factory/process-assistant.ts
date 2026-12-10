@@ -46,7 +46,7 @@ import {
   type GatewayMcpConnection,
   type GitHubWriteResult,
   type McpRefusal,
-  type McpToolsResult,
+  type McpToolsReport,
 } from "../gateway-protocol.ts";
 import { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, type AssistantContainers } from "./assistant-container.ts";
 import {
@@ -100,11 +100,21 @@ const GITHUB_WRITE_NO_ANSWER = "No answer from GitHub yet; it may still have pos
 const MCP_LIST_TIMEOUT_MS = 45_000;
 const MCP_REFUSALS: readonly McpRefusal[] = ["no-connection", "connection-off", "refused-host", "server-refused", "sign-in-expired", "unreachable", "timeout", "server-error"];
 
-/** What the gateway said of a listing, taken field by field: only tool definitions and a known reason in words cross. */
-function mcpToolsOutcome(result: McpToolsResult | undefined): AssistantMcpToolsResult {
+/** Tool names from the gateway's drift report: only names a listed tool could have. */
+function driftNames(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((name): name is string => typeof name === "string" && checkMcpToolDefinition({ name, inputSchema: {} }) !== undefined) : [];
+}
+
+/** What the gateway said of a listing, taken field by field: only tool definitions, the names of tools changed, new and gone, and a known reason in words cross. */
+function mcpToolsOutcome(result: McpToolsReport | undefined): AssistantMcpToolsResult {
   if (result === undefined) return { ok: false, refusal: "gateway-down", reason: "The Assistant gateway stopped before it listed the tools." };
   if (result.ok === true && Array.isArray(result.tools)) {
-    return { ok: true, tools: result.tools.flatMap((tool) => checkMcpToolDefinition(tool) ?? []) };
+    const drift = (typeof result.drift === "object" && result.drift !== null ? result.drift : {}) as Record<string, unknown>;
+    return {
+      ok: true,
+      tools: result.tools.flatMap((tool) => checkMcpToolDefinition(tool) ?? []),
+      drift: { changed: driftNames(drift.changed), new: driftNames(drift.new), gone: driftNames(drift.gone) },
+    };
   }
   const refusal = MCP_REFUSALS.find((known) => result.ok === false && known === result.refusal);
   if (refusal === undefined) return { ok: false, refusal: "server-error", reason: "The Assistant gateway's answer about the tools wasn't one it gives." };
@@ -243,7 +253,7 @@ interface Running {
   /** Approved GitHub writes handed to the gateway, waiting to hear what came of them, by request. */
   readonly githubWrites: Map<string, (result: GitHubWriteResult | undefined) => void>;
   /** MCP tool listings asked of the gateway, waiting for its answer, by request. */
-  readonly mcpListings: Map<string, (result: McpToolsResult | undefined) => void>;
+  readonly mcpListings: Map<string, (result: McpToolsReport | undefined) => void>;
   /** The MCP connection set the gateway holds: what its start-up line or the last IPC message carried. */
   mcpSent?: readonly GatewayMcpConnection[];
   /** The gateway stopped while the Assistant ran: the next Task or heartbeat starts both again. */
@@ -521,7 +531,7 @@ export class ProcessAssistant implements AssistantPort {
     const requestId = randomUUID();
     return new Promise((resolveResult) => {
       const timer = setTimeout(() => settle({ ok: false, refusal: "timeout", reason: "The Assistant gateway didn't say what the MCP server listed in time." }), MCP_LIST_TIMEOUT_MS);
-      const settle = (result: McpToolsResult | undefined) => {
+      const settle = (result: McpToolsReport | undefined) => {
         clearTimeout(timer);
         running.mcpListings.delete(requestId);
         resolveResult(mcpToolsOutcome(result));

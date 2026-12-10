@@ -85,6 +85,8 @@ import type { DiffCheckResult } from "../diff-check.ts";
 import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
+import type { AssistantMcpToolDrift, McpToolDefinition } from "../ports/assistant.ts";
+import { mcpToolDrift } from "../mcp-connections.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
@@ -1916,6 +1918,11 @@ export interface FakePorts extends ForemanPorts {
  * fails it or reports its Cost, and each heartbeat until the test reports
  * what it found.
  */
+/** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
+export type ScriptedMcpListing =
+  | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift?: AssistantMcpToolDrift }
+  | Extract<AssistantMcpToolsResult, { ok: false }>;
+
 export class ScriptedAssistant implements AssistantPort {
   readonly tasks: AssistantTaskRequest[] = [];
   readonly heartbeats: AssistantHeartbeatRequest[] = [];
@@ -2130,8 +2137,13 @@ export class ScriptedAssistant implements AssistantPort {
   }
   /** The connections whose tools the factory asked the gateway to list, in order. */
   readonly mcpListings: string[] = [];
-  /** What the gateway answers a listing, by connection: a test sets it (a function to wait or vary). Unset names hold no connection. */
-  mcpTools: Record<string, AssistantMcpToolsResult | (() => Promise<AssistantMcpToolsResult>)> = {};
+  /**
+   * What the server lists, or why the gateway can't say, by connection: a
+   * test sets it (a function to wait or vary). Unset names hold no
+   * connection. The gateway's report of what drifted is worked out against
+   * the set it holds, as the real gateway does.
+   */
+  mcpTools: Record<string, ScriptedMcpListing | (() => Promise<ScriptedMcpListing>)> = {};
   readonly #renewalListeners: ((renewal: AssistantMcpRefreshTokenRenewal) => void)[] = [];
   onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void {
     this.#renewalListeners.push(listener);
@@ -2144,7 +2156,10 @@ export class ScriptedAssistant implements AssistantPort {
     this.mcpListings.push(name);
     const answer = this.mcpTools[name];
     if (answer === undefined) return { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${name}.` };
-    return typeof answer === "function" ? answer() : answer;
+    const listing = typeof answer === "function" ? await answer() : answer;
+    if (!listing.ok) return listing;
+    const held = this.mcpConnections.find((connection) => connection.name === name)?.tools ?? [];
+    return { ok: true, tools: listing.tools, drift: listing.drift ?? mcpToolDrift(held, listing.tools) };
   }
 
   #report(report: AssistantReport): Promise<void> {

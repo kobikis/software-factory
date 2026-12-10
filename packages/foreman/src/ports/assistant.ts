@@ -182,9 +182,21 @@ export type AssistantMcpRefusal =
   | "server-error"
   | "gateway-down";
 
-/** What came of listing a connection's tools: their definitions, or why not in words for the owner. */
+/**
+ * How a listing differs from the pins the gateway holds, by tool name, as the
+ * gateway reports it: `changed` (a pinned tool listed differently), `new` (no
+ * setting for it yet) and `gone` (a setting the server no longer lists).
+ * Twin: McpToolDrift in gateway-protocol.ts.
+ */
+export interface AssistantMcpToolDrift {
+  readonly changed: readonly string[];
+  readonly new: readonly string[];
+  readonly gone: readonly string[];
+}
+
+/** What came of listing a connection's tools: their definitions and the gateway's report of what drifted from the pins, or why not in words for the owner. */
 export type AssistantMcpToolsResult =
-  | { readonly ok: true; readonly tools: readonly McpToolDefinition[] }
+  | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift: AssistantMcpToolDrift }
   | { readonly ok: false; readonly refusal: AssistantMcpRefusal; readonly reason: string };
 
 /** Which memory entries the owner is viewing: the newest `limit`, holding every word of `search` if given. */

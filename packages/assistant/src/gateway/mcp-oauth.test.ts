@@ -99,7 +99,7 @@ describe("the gateway signs in to an OAuth MCP connection (ADR-0017)", () => {
     const credential = signIn(oauth);
     const running = await gateway([connection(credential)], base);
 
-    expect(await running.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    expect(await running.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
 
     expect(oauth.tokenRequests).toEqual([{ grantType: "refresh_token", resource: URL_, clientId: credential.clientId, clientAuth: "none", codeVerifier: false, status: 200 }]);
     const mcpRequests = fake.seen.filter((request) => request.rpc !== undefined || request.method === "DELETE");
@@ -140,7 +140,7 @@ describe("the gateway signs in to an OAuth MCP connection (ADR-0017)", () => {
 
     oauth.expireAccessTokens();
 
-    expect(await running.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    expect(await running.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
     expect(oauth.tokenRequests).toHaveLength(2);
   });
 

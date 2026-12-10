@@ -1,6 +1,16 @@
 "use client";
 
-import type { CommandResult, ForemanCommand, McpConnectionStatus, McpConnectionView, McpSignIn, McpToolSwitch, McpToolView } from "@software-factory/foreman";
+import type {
+  CommandResult,
+  ForemanCommand,
+  McpConnectionStatus,
+  McpConnectionView,
+  McpSignIn,
+  McpToolDefinition,
+  McpToolDriftKind,
+  McpToolSwitch,
+  McpToolView,
+} from "@software-factory/foreman";
 import {
   assistantRunsOnLocalModel,
   MCP_CONNECTION_NAME_LIMIT,
@@ -9,13 +19,14 @@ import {
   MCP_LOCAL_MODEL_NOTE,
   MCP_SIGN_IN_LABELS,
   MCP_SIGN_IN_OUTCOME_MESSAGES,
+  MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
   mcpOAuthText,
   mcpTokenHeaderText,
   mcpToolInputs,
 } from "@software-factory/foreman/client";
 import { CircleAlert, Cpu, KeyRound } from "lucide-react";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -33,6 +44,12 @@ const STATUS_TONES: Readonly<Record<McpConnectionStatus, Tone>> = {
   "not-connected": "muted",
   "needs-attention": "needsYou",
   off: "muted",
+};
+
+const DRIFT_TONES: Readonly<Record<McpToolDriftKind, Tone>> = {
+  changed: "needsYou",
+  new: "working",
+  gone: "muted",
 };
 
 const SWITCHES: readonly McpToolSwitch[] = ["off", "ask", "on"];
@@ -444,7 +461,64 @@ function RemoveConnection({ name }: { name: string }) {
   );
 }
 
-/** One tool: its name, description and inputs, and its Off / Ask / On switch, or why it can't be used. */
+/** A tool's definition as its row shows it: what Ask, On or a review pins. */
+function shownDefinition(tool: McpToolView): McpToolDefinition {
+  return { name: tool.name, ...(tool.description !== undefined && { description: tool.description }), inputSchema: tool.inputSchema };
+}
+
+function DriftBadge({ drift }: { drift: McpToolDriftKind }) {
+  const tone = TONE_CLASSES[DRIFT_TONES[drift]];
+  return <span className={cn("inline-flex shrink-0 items-center rounded-full px-2 py-px text-2xs font-medium", tone.tint, tone.text)}>{MCP_TOOL_DRIFT_LABELS[drift].label}</span>;
+}
+
+/** One side of a change: what the owner pinned, or what the server lists now. */
+function Side({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-2xs font-medium text-muted-foreground">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+/** What a changed tool's server changed, part by part: its description and its input schema as pinned, and as listed now. */
+function WhatChanged({ tool, was }: { tool: McpToolView; was: McpToolDefinition }) {
+  const descriptionChanged = (was.description ?? "") !== (tool.description ?? "");
+  const pinnedSchema = JSON.stringify(was.inputSchema, null, 2);
+  const now = JSON.stringify(tool.inputSchema, null, 2);
+  const text = (value: string | undefined) => (value === undefined || value === "" ? <em className="text-muted-foreground">No description</em> : value);
+  return (
+    <section aria-label={`What changed in ${tool.name}`} className={cn("flex flex-col gap-2 rounded-md border p-2.5", TONE_CLASSES.needsYou.border)}>
+      {descriptionChanged && (
+        <div role="group" aria-label="Description" className="grid gap-2 sm:grid-cols-2">
+          <Side label="Pinned description">
+            <p className="m-0 text-xs leading-relaxed whitespace-pre-wrap">{text(was.description)}</p>
+          </Side>
+          <Side label="Description now">
+            <p className="m-0 text-xs leading-relaxed whitespace-pre-wrap">{text(tool.description)}</p>
+          </Side>
+        </div>
+      )}
+      {pinnedSchema !== now && (
+        <div role="group" aria-label="Inputs" className="grid gap-2 sm:grid-cols-2">
+          <Side label="Pinned input schema">
+            <pre tabIndex={0} className="m-0 max-h-48 overflow-auto rounded bg-muted p-2 text-2xs">{pinnedSchema}</pre>
+          </Side>
+          <Side label="Input schema now">
+            <pre tabIndex={0} className="m-0 max-h-48 overflow-auto rounded bg-muted p-2 text-2xs">{now}</pre>
+          </Side>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * One tool: its name, description and inputs, and its Off / Ask / On switch,
+ * or why it can't be used. A tool the server changed shows what changed and
+ * offers the review instead of the switch: keep its switch (pinning what is
+ * listed now) or turn it off. A tool the server dropped can only be turned off.
+ */
 function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }) {
   const inputs = mcpToolInputs(tool.inputSchema);
   const [sending, setSending] = useState(false);
@@ -452,14 +526,23 @@ function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }
     if (next === tool.switch) return;
     setSending(true);
     // The definition as shown here: Ask or On pins exactly this.
-    const definition = { name: tool.name, ...(tool.description !== undefined && { description: tool.description }), inputSchema: tool.inputSchema };
-    await send({ type: "SetMcpToolSwitch", name: connection, tool: tool.name, switch: next, definition, from: "ui" });
+    await send({ type: "SetMcpToolSwitch", name: connection, tool: tool.name, switch: next, definition: shownDefinition(tool), from: "ui" });
     setSending(false);
   }
+  async function review(decision: "keep" | "off") {
+    setSending(true);
+    // Keeping pins exactly what is shown here, as the server lists it now.
+    await send({ type: "ReviewMcpTool", name: connection, tool: tool.name, decision, ...(decision === "keep" && { definition: shownDefinition(tool) }), from: "ui" });
+    setSending(false);
+  }
+  const reviewing = tool.drift === "changed" || tool.drift === "gone";
   return (
     <li className="flex flex-wrap items-start justify-between gap-3 py-3">
       <div className="flex min-w-0 max-w-[520px] flex-1 flex-col gap-1.5">
-        <code className="text-xs font-semibold break-all">{tool.name}</code>
+        <div className="flex flex-wrap items-center gap-2">
+          <code className="text-xs font-semibold break-all">{tool.name}</code>
+          {tool.drift !== undefined && <DriftBadge drift={tool.drift} />}
+        </div>
         {tool.description !== undefined && <p className="m-0 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">{tool.description}</p>}
         {inputs.length > 0 && (
           <ul aria-label={`Inputs of ${tool.name}`} className="m-0 flex list-none flex-col gap-0.5 p-0 text-2xs text-muted-foreground">
@@ -473,6 +556,10 @@ function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }
             ))}
           </ul>
         )}
+        {tool.drift !== undefined && (
+          <p className={cn("m-0 text-xs leading-relaxed", tool.drift === "changed" ? TONE_CLASSES.needsYou.text : "text-muted-foreground")}>{MCP_TOOL_DRIFT_LABELS[tool.drift].note}</p>
+        )}
+        {tool.drift === "changed" && tool.was !== undefined && <WhatChanged tool={tool} was={tool.was} />}
         {tool.unusable !== undefined && (
           <p className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
             <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
@@ -480,15 +567,28 @@ function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }
           </p>
         )}
       </div>
-      {tool.unusable === undefined && (
-        <fieldset disabled={sending} className="m-0 border-0 p-0">
-          <SegmentedControl
-            label={tool.name}
-            value={tool.switch}
-            onChange={(next) => void choose(next)}
-            choices={SWITCHES.map((value) => ({ value, label: MCP_TOOL_SWITCH_LABELS[value].label }))}
-          />
-        </fieldset>
+      {reviewing ? (
+        <div className="flex flex-wrap gap-2">
+          {tool.drift === "changed" && tool.switch !== "off" && (
+            <Button type="button" size="sm" disabled={sending} onClick={() => void review("keep")}>
+              Keep {MCP_TOOL_SWITCH_LABELS[tool.switch].label}
+            </Button>
+          )}
+          <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => void review("off")}>
+            Turn off
+          </Button>
+        </div>
+      ) : (
+        tool.unusable === undefined && (
+          <fieldset disabled={sending} className="m-0 border-0 p-0">
+            <SegmentedControl
+              label={tool.name}
+              value={tool.switch}
+              onChange={(next) => void choose(next)}
+              choices={SWITCHES.map((value) => ({ value, label: MCP_TOOL_SWITCH_LABELS[value].label }))}
+            />
+          </fieldset>
+        )
       )}
     </li>
   );

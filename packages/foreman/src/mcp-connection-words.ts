@@ -1,5 +1,5 @@
 import type { ConnectionView } from "./connections.ts";
-import type { McpConnectionStatus } from "./mcp-connections.ts";
+import type { McpConnectionStatus, McpToolDriftKind } from "./mcp-connections.ts";
 import type { McpSignIn, McpToolSwitch } from "./ports/assistant.ts";
 
 /**
@@ -20,6 +20,16 @@ export const MCP_TOOL_SWITCH_LABELS: Readonly<Record<McpToolSwitch, { readonly l
   off: { label: "Off", hint: "Reaches nothing" },
   ask: { label: "Ask", hint: "You approve each call" },
   on: { label: "On", hint: "Runs without asking" },
+};
+
+/** How a tool drifted since the owner saw it, as its row's badge says it, with what it means. */
+export const MCP_TOOL_DRIFT_LABELS: Readonly<Record<McpToolDriftKind, { readonly label: string; readonly note: string }>> = {
+  changed: {
+    label: "Changed",
+    note: "The server changed this tool since you pinned it, so the Assistant can't use it until you review it. Keeping its switch pins what the server lists now.",
+  },
+  new: { label: "New", note: "The server added this tool since you first saw its list. It arrived Off." },
+  gone: { label: "Gone", note: "The server no longer lists this tool, so the Assistant can't use it. Turning it off forgets it." },
 };
 
 /** Each sign-in method, as the Add form offers it. */

@@ -31,6 +31,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { McpToolDefinition } from "./gateway-protocol.ts";
 
+export type { McpToolDefinition };
+
 /** The tools the fake serves unless a test gives others: two everyday ones, and one whose name is too long for the model once it is combined. */
 export const FAKE_MCP_TOOLS: readonly McpToolDefinition[] = [
   {

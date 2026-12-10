@@ -137,6 +137,7 @@ export type {
   McpSignInFinish,
   McpSignInOutcome,
   McpSignInStart,
+  McpToolDriftKind,
   McpToolView,
 } from "./mcp-connections.ts";
 export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
@@ -400,6 +401,7 @@ export {
   MCP_LOCAL_MODEL_NOTE,
   MCP_SIGN_IN_LABELS,
   MCP_SIGN_IN_OUTCOME_MESSAGES,
+  MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
   mcpOAuthText,
   mcpTokenHeaderText,

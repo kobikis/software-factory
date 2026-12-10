@@ -49,7 +49,7 @@ describe("the gateway signs in to a header-token MCP connection (ADR-0017)", () 
     const { url, server: seen } = await server(fake);
     const running = await gateway([connection({ credential: { kind: "header-token", token } })], url);
 
-    expect(await running.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    expect(await running.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
 
     // initialize, the initialized notification, tools/list, and the session's DELETE.
     expect(seen.seen.map((request) => [request.method, request.rpc, request.authorized])).toEqual([
@@ -67,7 +67,7 @@ describe("the gateway signs in to a header-token MCP connection (ADR-0017)", () 
     const { url } = await server(fake);
     const running = await gateway([connection({ credential: { kind: "header-token", header: "X-Api-Key", token } })], url);
 
-    expect(await running.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    expect(await running.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
     expect(fake.seen.every((request) => request.authorization === undefined)).toBe(true);
   });
 
@@ -94,7 +94,7 @@ describe("the gateway signs in to a header-token MCP connection (ADR-0017)", () 
 
     running.setMcpConnections([connection({ credential: { kind: "header-token", token } })]);
 
-    expect(await running.listMcpTools("notes")).toEqual({ ok: true, tools: FAKE_MCP_TOOLS });
+    expect(await running.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
   });
 
   it("never logs the token, whether the server takes it or refuses it", async () => {
