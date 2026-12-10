@@ -34,6 +34,7 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   SetMcpConnectionMayReceiveReads: { done: "MCP connection setting saved", doing: "change what the MCP connection may receive" },
   CheckMcpConnection: { done: "Tools listed again", doing: "check the MCP connection" },
   SetMcpToolSwitch: { done: "Tool switch set", doing: "set the tool's switch" },
+  ReviewMcpTool: { done: "Tool reviewed", doing: "review the tool" },
 };
 
 /** The toast for a command the UI posted, once the Foreman answered. */
