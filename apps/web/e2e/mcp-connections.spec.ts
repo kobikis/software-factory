@@ -112,6 +112,38 @@ test("the whole-connection switch turns a connection off and on, keeping its too
   await expect(notes.getByRole("radiogroup", { name: "search_notes" }).getByRole("radio", { name: /^On/ })).toHaveAttribute("aria-checked", "true");
 });
 
+test("a Task calls an On tool on the server through the gateway, and the call shows on the Activity tab under its connection", async ({ page }) => {
+  // search_notes is On (set above); the canned Assistant calls it on cue, as the model would.
+  const text = 'call mcp notes search_notes: {"query":"weekly plans"}';
+  await page.goto(`${factory.url}/assistant`);
+  await page.getByLabel("Ask the Assistant").fill(text);
+  await page.getByRole("button", { name: "Ask" }).click();
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: text });
+  await expect(task).toContainText('search_notes answered {"query":"weekly plans"}', { timeout: 30_000 });
+
+  await page.goto(`${factory.url}/assistant?tab=activity`);
+  const activity = page.getByRole("region", { name: "What the Assistant read" });
+  await activity.getByLabel("Tool").selectOption({ label: "MCP: notes" });
+  await expect(activity.getByRole("region", { name: `Task: ${text}`, exact: true }).getByRole("listitem")).toHaveText([
+    /MCP notes · search_notes “\{"query":"weekly plans"\}”: succeeded$/,
+  ]);
+  await expectAccessibleInBothThemes(page);
+
+  // The gateway logs the connection and the tool, never the arguments or the answer.
+  const log = readFileSync(factory.logFile, "utf8");
+  expect(log).toContain("The Assistant gateway called MCP connection notes, tool search_notes");
+  expect(log).not.toContain("weekly plans");
+});
+
+test("a Task can't call a tool the owner set Off: the Assistant isn't given it", async ({ page }) => {
+  const text = 'call mcp notes create_note: {"title":"Leak"}';
+  await page.goto(`${factory.url}/assistant`);
+  await page.getByLabel("Ask the Assistant").fill(text);
+  await page.getByRole("button", { name: "Ask" }).click();
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: text });
+  await expect(task).toContainText("The Task wasn't given create_note on the MCP connection notes, so it wasn't called.", { timeout: 30_000 });
+});
+
 test("the connection is kept in the checkpoint, and only there: no env or config file holds it", async () => {
   const checkpoint = readFileSync(`${factory.dataDir}/canned-foreman.json`, "utf8");
   expect(checkpoint).toContain('"mcpConnections"');

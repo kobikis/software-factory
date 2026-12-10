@@ -5,6 +5,7 @@ import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import { mcpResultText } from "./tools.ts";
 
 /** What each canned Task costs. */
 export const CANNED_TASK_COST: TaskCost = {
@@ -62,6 +63,9 @@ function fileText(found: GitHubFile | GitHubFolder): string {
 
 /** "use the <name> skill", anywhere in the request, makes the canned Assistant load that Skill, if the Task was given it. */
 const USE_SKILL = /\buse the ([a-z0-9]+(?:-[a-z0-9]+)*) skill\b/i;
+
+/** "call mcp <connection> <tool>: <JSON arguments>" makes the canned Assistant call one of the Task's MCP tools, as the model would. */
+const CALL_MCP = /^\s*call mcp\s+([a-z0-9-]+)\s+(\S+)\s*(?::\s*([\s\S]*))?$/i;
 
 /** "look up github notifications" makes the canned Assistant list them. */
 const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
@@ -155,6 +159,25 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /** One of the Task's MCP tools, called as the Claude runtime would (only a tool the Task was given): what it answered, or why not. */
+  async #callMcp(lookups: Lookups | undefined, connection: string, tool: string, args: string): Promise<string> {
+    const given = lookups?.mcpTools?.find((candidate) => candidate.name === connection)?.tools.some((candidate) => candidate.name === tool);
+    if (!given || lookups?.callMcp === undefined) return `The Task wasn't given ${tool} on the MCP connection ${connection}, so it wasn't called.`;
+    let parsed: unknown;
+    try {
+      parsed = args.trim() === "" ? {} : JSON.parse(args);
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "The arguments for an MCP tool are a JSON object.";
+    try {
+      const answer = await lookups.callMcp(connection, tool, parsed as Record<string, unknown>);
+      return `${connection} · ${tool} ${answer.isError ? "said it failed" : "answered"}:\n${mcpResultText(answer)}`;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
   /** A Skill the Task was given, loaded from its read-only plugin as the real one would: its SKILL.md. */
   async #useSkill(lookups: Lookups | undefined, name: string): Promise<string> {
     const skills = lookups?.skills;
@@ -169,6 +192,8 @@ export class CannedResearchRuntime implements AssistantRuntime {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
+    const callMcp = CALL_MCP.exec(text);
+    if (callMcp) return this.#callMcp(lookups, callMcp[1]!.toLowerCase(), callMcp[2]!, callMcp[3] ?? "");
     const read = GITHUB_READ.exec(text);
     if (read) return this.#readGitHub(lookups?.github, read[1]!.toLowerCase(), read[2]!.trim());
     const lookUp = LOOK_UP.exec(text);

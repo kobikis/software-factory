@@ -10,7 +10,15 @@ import type {
 } from "./commands.ts";
 import type { ForemanEvent, McpConnectionChange } from "./events.ts";
 import type { Surface } from "./orders.ts";
-import type { AssistantMcpConnection, AssistantMcpRefusal, AssistantMcpToolsResult, McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
+import type {
+  AssistantMcpConnection,
+  AssistantMcpRefusal,
+  AssistantMcpToolsResult,
+  AssistantTaskMcpConnection,
+  McpSignIn,
+  McpToolDefinition,
+  McpToolSwitch,
+} from "./ports/assistant.ts";
 import type { AssistantPort, HostResolver } from "./ports/index.ts";
 import { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 import { errorText } from "./text.ts";
@@ -408,6 +416,22 @@ export function createMcpConnections(host: McpConnectionsHost) {
     },
     all(): McpConnectionView[] {
       return connections.map(view);
+    },
+    /**
+     * What a Task starting now gets: each connection that is on, with its
+     * tools set On whose names fit the model, as pinned. The gateway checks
+     * each call again against the server's listing.
+     */
+    taskTools(): AssistantTaskMcpConnection[] {
+      return connections.flatMap((connection) => {
+        if (!connection.enabled) return [];
+        const tools = connection.tools.flatMap((tool) =>
+          tool.switch === "on" && tool.pinned !== undefined && mcpToolNameProblem(connection.name, tool.name) === undefined
+            ? [{ ...definitionOf(tool.pinned), switch: "on" as const }]
+            : [],
+        );
+        return tools.length === 0 ? [] : [{ name: connection.name, tools }];
+      });
     },
     snapshot(): McpConnectionsState {
       return { connections };

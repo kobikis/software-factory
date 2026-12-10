@@ -1,7 +1,8 @@
 /**
  * A fake remote MCP server for tests (ADR-0017): enough of MCP's Streamable
  * HTTP transport for the Assistant gateway's client (`initialize`, the
- * `notifications/initialized` notification, `tools/list` with its cursor),
+ * `notifications/initialized` notification, `tools/list` with its cursor,
+ * `tools/call`),
  * so no test reaches a real MCP server. Unit tests hand its `handle` to the
  * gateway through a fake transport, or start it on loopback with
  * `startFakeMcpServer`; the end-to-end tests serve it from the factory's own
@@ -10,7 +11,9 @@
  * A test can change what it says: answer in JSON or in SSE (`reply`), with a
  * server notification and a server request ahead of each SSE answer, which a
  * client offering no capabilities ignores; change, add and remove tools;
- * split the list into pages; answer 401 (`refuse`); never answer (`hang`).
+ * split the list into pages; answer 401 (`refuse`); never answer (`hang`);
+ * answer a tool call with whatever result a test gives (`results`), or by
+ * default with a line of text naming the tool and its arguments.
  * It hands out a session id on `initialize` and refuses any later request
  * without it, as a server that keeps sessions does. It keeps each request's
  * method, JSON-RPC method and headers of interest, and what each
@@ -55,6 +58,19 @@ export interface FakeMcpAnswer {
   readonly body: string;
 }
 
+/** A `tools/call` result as a server sends it: content of any type, and whether the tool failed. */
+export interface FakeMcpCallResult {
+  readonly content: readonly ({ readonly type: string } & Record<string, unknown>)[];
+  readonly isError?: boolean;
+  readonly structuredContent?: unknown;
+}
+
+/** One tool call that reached the fake: the tool's name and its arguments, as sent. */
+export interface FakeMcpCall {
+  readonly name: string;
+  readonly arguments: unknown;
+}
+
 /** What reached the fake: never a body beyond the JSON-RPC method. */
 export interface FakeMcpSeen {
   readonly method: string;
@@ -80,6 +96,10 @@ export class FakeMcpServer {
   readonly seen: FakeMcpSeen[] = [];
   /** What each `initialize` asked with: its params, as sent. */
   readonly initializeParams: unknown[] = [];
+  /** Every `tools/call`, in order. */
+  readonly calls: FakeMcpCall[] = [];
+  /** The result for a call to a tool, by its name; any other listed tool answers with a line naming it and its arguments. */
+  readonly results = new Map<string, FakeMcpCallResult | ((args: unknown) => FakeMcpCallResult)>();
   readonly #sessions = new Set<string>();
   #nextSession = 1;
 
@@ -142,6 +162,16 @@ export class FakeMcpServer {
       const page = this.tools.slice(start, start + size);
       const next = start + size < this.tools.length ? String(start + size) : undefined;
       return Promise.resolve(this.#answer(message.id, { tools: page, ...(next !== undefined && { nextCursor: next }) }));
+    }
+    if (message.method === "tools/call") {
+      const { name, arguments: args } = (message.params ?? {}) as { name?: unknown; arguments?: unknown };
+      this.calls.push({ name: String(name), arguments: args });
+      const given = this.results.get(String(name));
+      if (given !== undefined) return Promise.resolve(this.#answer(message.id, typeof given === "function" ? given(args) : given));
+      if (!this.tools.some((tool) => tool.name === name)) {
+        return Promise.resolve(this.#answer(message.id, undefined, {}, { code: -32602, message: `Unknown tool: ${String(name)}` }));
+      }
+      return Promise.resolve(this.#answer(message.id, { content: [{ type: "text", text: `${String(name)} answered ${JSON.stringify(args ?? {})}` }] }));
     }
     return Promise.resolve(this.#answer(message.id, undefined, {}, { code: -32601, message: "Method not found" }));
   }

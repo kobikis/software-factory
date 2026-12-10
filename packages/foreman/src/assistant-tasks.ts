@@ -4,6 +4,7 @@ import type { CommandResult, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
+import type { AssistantTaskMcpConnection } from "./ports/assistant.ts";
 import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import { errorText } from "./text.ts";
@@ -80,6 +81,8 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
   readonly assistant: AssistantPort;
   /** The Skills a Task starting now gets (SkillLibrary.deliver for the Assistant). */
   skills(): Promise<readonly DeliveredSkill[]>;
+  /** The MCP connections' pinned On tools a Task starting now gets (ADR-0017). */
+  mcpTools(): readonly AssistantTaskMcpConnection[];
   now(): string;
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
@@ -153,9 +156,10 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       await end(task, { status: "Failed", failure: `Couldn't read the Skill Library: ${errorText(skills)}` });
       return task.id;
     }
+    const mcp = host.mcpTools();
     try {
       await host.assistant.startTask(
-        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }) },
+        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }) },
         (report) => host.serially(() => onReport(report)),
       );
     } catch (error) {

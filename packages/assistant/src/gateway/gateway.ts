@@ -30,8 +30,11 @@
  *
  * It is also the only MCP client (ADR-0017): it holds the owner's MCP
  * connections, as the factory sends them (`setMcpConnections`), and lists a
- * connection's tools when the factory asks over IPC (`listMcpTools`), so the
- * factory never connects to an MCP server itself (mcp-client.ts).
+ * connection's tools when it starts and when the factory asks over IPC
+ * (`listMcpTools`), so the factory never connects to an MCP server itself
+ * (mcp-client.ts). The Assistant calls a connection's tool on `/mcp/<name>`,
+ * which the gateway makes only for an On tool, pinned, whose definition the
+ * server still lists unchanged, on a connection that is on.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
@@ -43,6 +46,7 @@ import {
   GATEWAY_ANTHROPIC_PATH,
   GATEWAY_GITHUB_PATH,
   GATEWAY_GOOGLE_PATH,
+  GATEWAY_MCP_PATH,
   GATEWAY_OLLAMA_PATH,
   GATEWAY_REFUSAL_HEADER,
   GATEWAY_WEB_PATH,
@@ -56,15 +60,21 @@ import {
   type GitHubWriteRefusal,
   type GitHubWriteResult,
   GITHUB_NOT_CONNECTED,
+  canonicalJson,
   checkMcpConnections,
+  MCP_CONNECTION_NAME_LIMIT,
+  MCP_TOOL_NAME_LIMIT,
   type GatewayMcpConnection,
+  type McpCallAnswer,
+  type McpCallRefusal,
+  type McpCallResult,
   type McpToolsResult,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
 import { fetchPublicPage, isPublicWebUrl, NotOnPublicWeb, type WebPage, type WebTransport } from "../web-fetch.ts";
 import { githubNotificationsPath, githubReadAllowed } from "./github-allow-list.ts";
-import { listMcpTools as listTools, type McpTransport } from "./mcp-client.ts";
+import { callMcpTool, listMcpTools as listTools, type McpTransport } from "./mcp-client.ts";
 import { loopbackMcpTransport, pinnedMcpTransport } from "./mcp-transport.ts";
 import { pinnedWebTransport } from "./web-transport.ts";
 
@@ -164,12 +174,41 @@ export interface GatewayOptions {
   readonly webTimeoutMs?: number;
   /** How MCP connections are reached: resolving names and requests pinned to a checked address. Tests stand in a fake resolver and server. */
   readonly mcp?: McpTransport;
-  /** How long listing one connection's tools may take (30 seconds by default). */
+  /** How long listing one connection's tools, or one call to a tool, may take (30 seconds by default). */
   readonly mcpTimeoutMs?: number;
 }
 
-/** How long the gateway gives one MCP server, by default. */
+/** How long the gateway gives one MCP server, to list its tools or to answer one call, by default. */
 const MCP_TIMEOUT_MS = 30_000;
+/** The largest call to an MCP connection's tool the gateway takes from the Assistant. */
+const MAX_MCP_CALL_BYTES = 1024 * 1024;
+/** A refusal that was logged where it was made, so the catch-all doesn't log it again. */
+const LOGGED = "(logged)";
+
+/** The status the Assistant gets with each refusal of a call to an MCP connection's tool. */
+const MCP_REFUSAL_STATUS: Record<McpCallRefusal, number> = {
+  "no-connection": 404,
+  "connection-off": 403,
+  off: 403,
+  "ask-only": 403,
+  "not-pinned": 403,
+  changed: 403,
+  "refused-host": 403,
+  "server-refused": 502,
+  unreachable: 502,
+  "server-error": 502,
+  timeout: 504,
+};
+
+/** A connection's name as the log shows it: only a name the factory could have given, so the Assistant can't write into the log. */
+function mcpNameForLog(name: string): string {
+  return name.length <= MCP_CONNECTION_NAME_LIMIT && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ? name : "(unknown)";
+}
+
+/** A tool's name as the log shows it: one word of printable text, as MCP allows it. */
+function mcpToolForLog(tool: string): string {
+  return tool.length <= MCP_TOOL_NAME_LIMIT && /^[\x21-\x7e]+$/.test(tool) ? tool : "(unknown)";
+}
 
 /** How long the gateway gives one web page, redirects and all, by default. */
 const WEB_TIMEOUT_MS = 30_000;
@@ -196,13 +235,16 @@ export interface RunningGateway {
 class Refusal extends Error {
   readonly status: number;
   readonly refusal: GatewayRefusal;
-  /** When set, the refusal is logged by this host and its reason alone, not by method and path. */
-  readonly host: string | undefined;
-  constructor(status: number, refusal: GatewayRefusal, message: string, host?: string) {
+  /**
+   * When set, the refusal is logged as what was refused (`a request to <host>`,
+   * `a call to MCP connection <name>, tool <tool>`) and its reason alone, not by method and path.
+   */
+  readonly about: string | undefined;
+  constructor(status: number, refusal: GatewayRefusal, message: string, about?: string) {
     super(message);
     this.status = status;
     this.refusal = refusal;
-    this.host = host;
+    this.about = about;
   }
 }
 
@@ -436,12 +478,17 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(page));
       return;
     }
+    if (path.startsWith(`${GATEWAY_MCP_PATH}/`)) {
+      const answer = await mcpRoute(request, path.slice(GATEWAY_MCP_PATH.length + 1));
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
+      return;
+    }
     let upstream: Response;
     if (path.startsWith(`${GATEWAY_GOOGLE_PATH}/`)) upstream = await forwardGoogle(request, path.slice(GATEWAY_GOOGLE_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_GITHUB_PATH}/`)) upstream = await forwardGitHub(request, path.slice(GATEWAY_GITHUB_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
-    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API, the local model and public web pages.");
+    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API, the local model, public web pages and calls to MCP connections.");
     const headers: Record<string, string> = {};
     upstream.headers.forEach((value, name) => {
       if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
@@ -461,10 +508,11 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     handle(request, response).catch((error: unknown) => {
       const refusal = error instanceof Refusal ? error : new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach Google or Anthropic.");
       const path = (request.url ?? "").split("?")[0]!.slice(0, 200);
-      log(
-        refusal.host === undefined
+      if (refusal.about !== LOGGED)
+        log(
+        refusal.about === undefined
           ? `The Assistant gateway refused ${request.method} ${path}: ${refusal.refusal}`
-          : `The Assistant gateway refused a request to ${refusal.host}: ${refusal.refusal}`,
+          : `The Assistant gateway refused ${refusal.about}: ${refusal.refusal}`,
       );
       request.resume();
       if (response.headersSent) {
@@ -548,27 +596,140 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
   let mcpConnections: readonly GatewayMcpConnection[] = checkMcpConnections(config.mcp ?? []);
   const mcpTransport =
     options.mcp ?? (config.mcpTestBase === undefined ? pinnedMcpTransport : loopbackMcpTransport(loopbackBase(config.mcpTestBase, "MCP requests")));
+  const mcpTimeoutMs = options.mcpTimeoutMs ?? MCP_TIMEOUT_MS;
+
+  /**
+   * Each connection's tools as the gateway last listed them (or is listing
+   * them now), by name, with the URL listed: what a call's pin is compared
+   * with. A listing of another URL says nothing about the connection now.
+   */
+  const listings = new Map<string, { readonly url: string; readonly result: Promise<McpToolsResult>; settled?: McpToolsResult }>();
+
+  /** Lists the connection's tools afresh, unless a listing of its URL is under way, and keeps what the server said. */
+  function relist(connection: GatewayMcpConnection): Promise<McpToolsResult> {
+    const known = listings.get(connection.name);
+    if (known !== undefined && known.url === connection.url && known.settled === undefined) return known.result;
+    const listing: { url: string; result: Promise<McpToolsResult>; settled?: McpToolsResult } = {
+      url: connection.url,
+      result: listTools(connection, mcpTransport, mcpTimeoutMs).then((result) => {
+        listing.settled = result;
+        // By name and outcome only: a URL can carry a key in its query.
+        if (result.ok) log(`The Assistant gateway listed the tools of MCP connection ${connection.name}: ${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`);
+        else log(`The Assistant gateway refused to list the tools of MCP connection ${connection.name}: ${result.refusal}`);
+        return result;
+      }),
+    };
+    listings.set(connection.name, listing);
+    return listing.result;
+  }
+
+  /**
+   * Lists the tools of every connection that is on and not listed at its URL
+   * yet: when the gateway starts, and when the factory sends a set. Soon
+   * after, not at once, so a listing the factory asks for first is the one kept.
+   */
+  function listUnlisted(): void {
+    setTimeout(() => {
+      for (const connection of mcpConnections) {
+        if (connection.enabled && listings.get(connection.name)?.url !== connection.url) void relist(connection);
+      }
+    }, 0).unref();
+  }
 
   async function listMcpTools(name: string): Promise<McpToolsResult> {
     const connection = mcpConnections.find((candidate) => candidate.name === name);
-    const result: McpToolsResult =
+    const refused: McpToolsResult | undefined =
       connection === undefined
         ? { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${String(name).slice(0, 40)}.` }
         : !connection.enabled
           ? { ok: false, refusal: "connection-off", reason: `The owner turned the MCP connection ${connection.name} off.` }
-          : await listTools(connection, mcpTransport, options.mcpTimeoutMs ?? MCP_TIMEOUT_MS);
-    // By name and outcome only: a URL can carry a key in its query.
-    const which = connection?.name ?? "(unknown)";
-    if (result.ok) log(`The Assistant gateway listed the tools of MCP connection ${which}: ${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`);
-    else log(`The Assistant gateway refused to list the tools of MCP connection ${which}: ${result.refusal}`);
+          : undefined;
+    if (refused === undefined) return relist(connection!);
+    log(`The Assistant gateway refused to list the tools of MCP connection ${connection?.name ?? "(unknown)"}: ${refused.ok ? "" : refused.refusal}`);
+    return refused;
+  }
+
+  /** The connection's tools as listed last, or listed now when no listing worked yet. */
+  async function currentListing(connection: GatewayMcpConnection): Promise<McpToolsResult> {
+    const known = listings.get(connection.name);
+    if (known !== undefined && known.url === connection.url) {
+      const result = known.settled ?? (await known.result);
+      if (result.ok) return result;
+    }
+    return relist(connection);
+  }
+
+  /**
+   * One call to a connection's tool, made only when the connection is on,
+   * the tool is pinned, set On (or, for a call the owner approved, Ask), and
+   * the server still lists it exactly as pinned. Logged by connection, tool
+   * and outcome alone: never the arguments or the result.
+   */
+  async function callTool(name: string, tool: string, args: { readonly [key: string]: unknown }, may: "on" | "approved"): Promise<McpCallResult> {
+    const which = mcpNameForLog(name);
+    const toolName = mcpToolForLog(tool);
+    const refuse = (refusal: McpCallRefusal, reason: string): McpCallResult => {
+      log(`The Assistant gateway refused a call to MCP connection ${which}, tool ${toolName}: ${refusal}`);
+      return { ok: false, refusal, reason };
+    };
+    const connection = mcpConnections.find((candidate) => candidate.name === name);
+    if (connection === undefined) return refuse("no-connection", `The Assistant gateway holds no MCP connection named ${which}.`);
+    if (!connection.enabled) return refuse("connection-off", `The owner turned the MCP connection ${which} off.`);
+    const setting = connection.tools.find((candidate) => candidate.name === tool);
+    if (setting?.switch === "off") return refuse("off", `The owner set ${toolName} on the MCP connection ${which} Off.`);
+    if (setting?.switch === "ask" && may === "on") {
+      return refuse("ask-only", `The owner set ${toolName} on the MCP connection ${which} to Ask: only a call the owner approved runs, and the Assistant can't make one itself.`);
+    }
+    if (setting?.pinned === undefined) return refuse("not-pinned", `${toolName} isn't a tool the owner set Ask or On on the MCP connection ${which}.`);
+    const listing = await currentListing(connection);
+    if (!listing.ok) return refuse(listing.refusal, listing.reason);
+    const listed = listing.tools.find((candidate) => candidate.name === tool);
+    if (listed === undefined || canonicalJson(listed) !== canonicalJson(setting.pinned)) {
+      return refuse(
+        "changed",
+        `The MCP server changed ${toolName} since the owner pinned it, or no longer lists it, so it can't be used until the owner looks at it again on the connection's card.`,
+      );
+    }
+    const result = await callMcpTool(connection, tool, args, mcpTransport, mcpTimeoutMs);
+    if (!result.ok) return refuse(result.refusal, result.reason);
+    log(`The Assistant gateway called MCP connection ${which}, tool ${toolName}${result.isError ? " (the tool said it failed)" : ""}`);
     return result;
   }
+
+  /** `POST /mcp/<name>`: the Assistant's call to an On tool, as one tool name and its arguments. */
+  async function mcpRoute(request: IncomingMessage, name: string): Promise<McpCallAnswer> {
+    if (request.method !== "POST" || name.includes("/")) {
+      throw new Refusal(405, "refused-api", "The Assistant gateway takes a call to an MCP connection's tool as a POST to /mcp/<name>, and nothing else.");
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse((await readBody(request, MAX_MCP_CALL_BYTES)).toString("utf8"));
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      body = undefined;
+    }
+    const { tool, arguments: args } = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+    const given = args ?? {};
+    if (typeof tool !== "string" || tool === "" || typeof given !== "object" || given === null || Array.isArray(given)) {
+      throw new Refusal(400, "refused-api", "The Assistant gateway takes a call to an MCP connection's tool as JSON: the tool's name, and its arguments as an object.");
+    }
+    const result = await callTool(name, tool, given as { readonly [key: string]: unknown }, "on");
+    if (!result.ok) {
+      // callTool logged it already, by connection, tool and reason.
+      throw new Refusal(MCP_REFUSAL_STATUS[result.refusal], result.refusal, result.reason, LOGGED);
+    }
+    return { isError: result.isError, content: result.content };
+  }
+
+  listUnlisted();
 
   return {
     port: (server.address() as AddressInfo).port,
     writeGitHub,
     setMcpConnections(connections) {
       mcpConnections = checkMcpConnections(connections);
+      for (const name of listings.keys()) if (!mcpConnections.some((connection) => connection.name === name)) listings.delete(name);
+      listUnlisted();
     },
     listMcpTools,
     close: () =>
@@ -601,7 +762,7 @@ function githubLink(answer: unknown, write: GitHubWrite): string {
 function checkedClaudeBody(headers: IncomingHttpHeaders, body: Buffer): Buffer {
   if (body.length === 0) return body;
   const unchecked = () =>
-    new Refusal(403, "refused-api", "The Assistant gateway forwards a Claude request only as one uncompressed JSON object, which it checks.", ANTHROPIC_HOST);
+    new Refusal(403, "refused-api", "The Assistant gateway forwards a Claude request only as one uncompressed JSON object, which it checks.", `a request to ${ANTHROPIC_HOST}`);
   const encoding = headers["content-encoding"];
   if (encoding !== undefined && encoding !== "identity") throw unchecked();
   let json: unknown;
@@ -616,7 +777,7 @@ function checkedClaudeBody(headers: IncomingHttpHeaders, body: Buffer): Buffer {
       403,
       "refused-mcp-servers",
       "The Assistant gateway refuses MCP servers in a Claude request: an MCP connection is reached only through the gateway's own route (ADR-0017).",
-      ANTHROPIC_HOST,
+      `a request to ${ANTHROPIC_HOST}`,
     );
   }
   return Buffer.from(JSON.stringify(json));

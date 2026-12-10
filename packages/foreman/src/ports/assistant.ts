@@ -201,7 +201,9 @@ export type AssistantLookupTool =
   | "github_notifications"
   | "web_fetch"
   | "web_search"
-  | "memory_recall";
+  | "memory_recall"
+  /** A call to one of the owner's MCP connections' tools (ADR-0017): `mcp` names which. */
+  | "mcp_call";
 
 /** What a lookup was for: one of the owner's Tasks, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
 export type AssistantLookupSource = "task" | "heartbeat" | "digest" | "schedule";
@@ -222,6 +224,8 @@ export interface AssistantAccessEntry {
   readonly results: number;
   /** Why it found nothing: its connector isn't connected, or the lookup failed. Missing when it worked. */
   readonly outcome?: "not-connected" | "failed";
+  /** For an MCP call: the connection and the tool, by name. Its arguments are `query`; its result is never kept. */
+  readonly mcp?: { readonly connection: string; readonly tool: string };
 }
 
 /**
@@ -275,6 +279,23 @@ export interface AssistantTaskRequest {
    * when none are on.
    */
   readonly skills?: readonly DeliveredSkill[];
+  /**
+   * The owner's MCP connections the Assistant may use for this Task
+   * (ADR-0017): each connection that is on, with its tools set On, as the
+   * definitions pinned when the owner did. Missing when no tool is On.
+   */
+  readonly mcp?: readonly AssistantTaskMcpConnection[];
+}
+
+/** One MCP connection as a Task gets it: its name and its pinned On tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
+export interface AssistantTaskMcpConnection {
+  readonly name: string;
+  readonly tools: readonly AssistantTaskMcpTool[];
+}
+
+/** A tool a Task may use: its pinned definition, and its switch (On so far). */
+export interface AssistantTaskMcpTool extends McpToolDefinition {
+  readonly switch: "on";
 }
 
 export type AssistantReport =

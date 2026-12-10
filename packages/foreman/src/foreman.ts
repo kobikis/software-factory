@@ -737,6 +737,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const assistantTasks = createAssistantTasks({
     assistant: ports.assistant,
     skills: () => skills.deliver("assistant"),
+    mcpTools: () => mcpConnections.taskTools(),
     now,
     emit,
     serially,

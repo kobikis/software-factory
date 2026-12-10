@@ -138,6 +138,8 @@ export {
   ASSISTANT_LOOKUP_LABELS,
   ASSISTANT_LOOKUP_TOOLS,
   SLACK_ACTIVITY_COUNT,
+  assistantActivityFilter,
+  assistantActivityFilters,
   assistantActivityGroups,
   assistantActivityLine,
   assistantActivityTitle,

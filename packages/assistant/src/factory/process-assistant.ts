@@ -379,7 +379,14 @@ export class ProcessAssistant implements AssistantPort {
     const running = await this.#ensureRunning();
     const skills = await this.#writeSkills(running, request);
     running.reporters.set(request.taskId, onReport);
-    running.child!.send({ type: "StartTask", taskId: request.taskId, text: request.text, ...(skills !== undefined && { skills }) });
+    // Its MCP tools go as the pinned definitions only: the gateway holds each connection's URL and credential (ADR-0017).
+    running.child!.send({
+      type: "StartTask",
+      taskId: request.taskId,
+      text: request.text,
+      ...(skills !== undefined && { skills }),
+      ...(request.mcp !== undefined && request.mcp.length > 0 && { mcp: request.mcp }),
+    });
   }
 
   /**

@@ -11,7 +11,8 @@
  * - The Assistant sends every Google read to `<url>/google/…`, every GitHub
  *   read to `<url>/github/…`, every web page it reads to `<url>/web?url=…`, every
  *   Claude request to `<url>/anthropic/…` (as ANTHROPIC_BASE_URL), and on a
- *   local model every Ollama request to `<url>/ollama/…`, carrying
+ *   local model every Ollama request to `<url>/ollama/…`, and every call to
+ *   an MCP connection's On tool to `<url>/mcp/<name>` (ADR-0017), carrying
  *   the key as `authorization: Bearer <key>` or `x-api-key: <key>`. The
  *   gateway swaps it for the real credential, or refuses.
  * - A refusal from the gateway itself carries the `x-sf-gateway` header with
@@ -63,9 +64,11 @@ export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
  * - `github-notifications-refused`: GitHub refused the Assistant's notifications token (revoked, expired or deleted);
  * - `github-scope`: GitHub says the notifications token isn't a classic token with only the `notifications` scope, so the gateway won't use it;
  * - `not-public`: a web page that isn't http or https on the public web, by its name or by any address it resolves to (or redirects to);
- * - `upstream-failed`: Google, GitHub, Anthropic, the local model or a web page couldn't be reached (or took too long).
+ * - `upstream-failed`: Google, GitHub, Anthropic, the local model or a web page couldn't be reached (or took too long);
+ * - on `/mcp/<name>`, any of `McpCallRefusal`: why a call to an MCP connection's tool wasn't made (ADR-0017).
  */
 export type GatewayRefusal =
+  | McpCallRefusal
   | "unauthorized"
   | "refused-write"
   | "refused-api"
@@ -174,6 +177,46 @@ export interface GatewayMcpConnection {
  */
 export type McpRefusal = "no-connection" | "connection-off" | "refused-host" | "server-refused" | "unreachable" | "timeout" | "server-error";
 
+/**
+ * Why the gateway didn't make a call to an MCP connection's tool, beyond
+ * `McpRefusal` (ADR-0017):
+ * - `off`: the owner set the tool Off;
+ * - `not-pinned`: no definition is pinned for it (the owner never set it Ask or On, or the server doesn't list it by that name);
+ * - `changed`: the server's current definition of it differs from the pin;
+ * - `ask-only`: the owner set it Ask, so only a call the owner approved (made on the factory's word) runs.
+ */
+export type McpCallRefusal = "off" | "not-pinned" | "changed" | "ask-only" | McpRefusal;
+
+/**
+ * One piece of a tool's result, as the gateway hands it on: a text, or only
+ * the type of anything else (an image, audio, a resource), never its data.
+ */
+export type McpCallContent = { readonly type: "text"; readonly text: string } | { readonly type: string; readonly text?: undefined };
+
+/** What a tool call answered: its content, and whether the server says the tool failed. */
+export interface McpCallAnswer {
+  readonly isError: boolean;
+  readonly content: readonly McpCallContent[];
+}
+
+/**
+ * Where the Assistant calls an MCP connection's On tool (ADR-0017):
+ * `POST /mcp/<name>` with `McpCallRequest` as JSON, answered with
+ * `McpCallAnswer`, or refused with `x-sf-gateway` naming one of `McpCallRefusal`.
+ */
+export const GATEWAY_MCP_PATH = "/mcp";
+
+/** A call the Assistant asks the gateway to make: the tool's name on the server and its arguments. */
+export interface McpCallRequest {
+  readonly tool: string;
+  readonly arguments: { readonly [key: string]: unknown };
+}
+
+/** What came of a tool call: the answer, or why the gateway didn't make it, in words for the owner. */
+export type McpCallResult =
+  | ({ readonly ok: true } & McpCallAnswer)
+  | { readonly ok: false; readonly refusal: McpCallRefusal; readonly reason: string };
+
 /** What came of listing a connection's tools: their definitions, or why not in words for the owner. */
 export type McpToolsResult =
   | { readonly ok: true; readonly tools: readonly McpToolDefinition[] }
@@ -225,6 +268,23 @@ export function checkMcpToolDefinition(value: unknown): McpToolDefinition | unde
   if (typeof name !== "string" || name === "" || name.length > MCP_TOOL_NAME_LIMIT || !/^[\x21-\x7e]+$/.test(name)) return undefined;
   if (typeof inputSchema !== "object" || inputSchema === null || Array.isArray(inputSchema)) return undefined;
   return { name, ...(typeof description === "string" && { description }), inputSchema: inputSchema as McpToolDefinition["inputSchema"] };
+}
+
+/**
+ * JSON with every object's keys in order: how a pinned definition is
+ * compared with the server's, so key order never counts as a change. Twin:
+ * canonicalJson in the foreman package's mcp-connections.ts (this file
+ * imports nothing, and the foreman package can't import this one).
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, inner]) => inner !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, inner]) => `${JSON.stringify(key)}:${canonicalJson(inner)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 /**
