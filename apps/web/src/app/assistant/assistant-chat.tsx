@@ -27,14 +27,16 @@ export function AssistantChat() {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const form = useRef<HTMLFormElement>(null);
+  const end = useRef<HTMLDivElement>(null);
 
-  // A new Task (or the first snapshot) brings the latest into view, as a chat does.
-  const seen = useRef(0);
+  // The chat always shows its latest message, as a chat does: on opening, and
+  // whenever a Task arrives or one's answer, failure or approvals change. It
+  // scrolls to a mark after the box, since the box is sticky and so always
+  // counts as in view.
+  const latest = chatSignature(assistantTasks);
   useEffect(() => {
-    if (assistantTasks.length > seen.current) form.current?.scrollIntoView({ block: "end" });
-    seen.current = assistantTasks.length;
-  }, [assistantTasks.length]);
+    if (latest !== "") end.current?.scrollIntoView({ block: "end" });
+  }, [latest]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -73,7 +75,6 @@ export function AssistantChat() {
         )}
       </div>
       <form
-        ref={form}
         onSubmit={submit}
         aria-label="New Assistant Task"
         className="sticky bottom-0 z-10 mt-4 flex flex-col gap-2 border-t border-border-subtle bg-background pt-3 pb-4"
@@ -107,8 +108,18 @@ export function AssistantChat() {
           </span>
         </div>
       </form>
+      <div ref={end} aria-hidden />
     </section>
   );
+}
+
+/** What the chat shows, in short: it changes whenever a message is added or grows. */
+function chatSignature(tasks: readonly AssistantTaskView[]): string {
+  return tasks
+    .map((task) =>
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
+    )
+    .join("|");
 }
 
 /** One Task: the owner's words as typed, then the Assistant's answer or failure as Markdown, and what it proposed. */
