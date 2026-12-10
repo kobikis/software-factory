@@ -26,7 +26,7 @@
  * This file imports nothing but gateway-protocol.ts (which imports nothing),
  * so both sides can share it without either reaching into the other.
  */
-import type { GitHubWrite } from "./gateway-protocol.ts";
+import { checkMcpProposedCall, checkMcpToolDefinition, isMcpConnectionName, type GitHubWrite, type McpProposedCall, type McpToolDefinition } from "./gateway-protocol.ts";
 
 /** From the factory to the Assistant. */
 export interface StartTaskMessage {
@@ -36,7 +36,53 @@ export interface StartTaskMessage {
   readonly text: string;
   /** The Skills it may load for this Task, when the owner turned any on for it. */
   readonly skills?: TaskSkills;
+  /** The owner's MCP connections it may use for this Task, with their pinned tools, when any connection has one On or Ask. */
+  readonly mcp?: readonly TaskMcpConnection[];
 }
+
+/**
+ * One of the owner's MCP connections as a Task gets it (ADR-0017): its name
+ * and the tools the owner set On or Ask, each as the definition pinned when
+ * they did. The Assistant offers the model exactly these, built from the pins
+ * (never from what a server says now), and the gateway checks each call
+ * again. No URL or credential: the gateway holds those.
+ */
+export interface TaskMcpConnection {
+  readonly name: string;
+  /**
+   * The owner said it may receive what the Assistant has read: its On tools
+   * stay open after a private read. Missing: they close for the rest of the
+   * Task once it has read anything private (zone/private-reads.ts).
+   */
+  readonly mayReceiveReads?: true;
+  readonly tools: readonly TaskMcpTool[];
+}
+
+/** A tool a Task may use, as pinned, with its switch: On, which the Assistant calls as it works, or Ask, whose calls it only proposes. */
+export interface TaskMcpTool extends McpToolDefinition {
+  readonly switch: TaskMcpSwitch;
+}
+
+/**
+ * The switches a Task's tool crosses with: On, which the Assistant calls
+ * through the gateway as it works, or Ask, whose every call becomes a
+ * proposal for the owner and is never made by the Assistant (ADR-0017).
+ */
+export type TaskMcpSwitch = "on" | "ask";
+
+/** The longest tool name the model takes (Anthropic's tool names: letters, digits, _ and -, 1 to 64). Twin: MODEL_TOOL_NAME_LIMIT in the foreman package's mcp-connections.ts. */
+export const MODEL_TOOL_NAME_LIMIT = 64;
+
+/** The name the model sees a connection's tool by, on the Assistant's own in-process server: `mcp__assistant__<connection>__<tool>`. */
+export function mcpModelToolName(connection: string, tool: string): string {
+  return `mcp__assistant__${mcpServerToolName(connection, tool)}`;
+}
+
+/** The name a connection's tool has on the Assistant's own in-process server. */
+export function mcpServerToolName(connection: string, tool: string): string {
+  return `${connection}__${tool}`;
+}
+
 
 /**
  * The Skills a Task may load (the Skill Library, ADR-0004): a local plugin
@@ -93,6 +139,19 @@ export interface DecideActionMessage {
 }
 
 /**
+ * The Assistant gateway made (or tried) a call to an Ask tool the owner
+ * approved for a Task (ADR-0017): the Assistant writes it in its access log,
+ * like its own calls, with the arguments and whether it worked, never the
+ * result. The Assistant made no call and is asked to make none.
+ */
+export interface RecordApprovedMcpCallMessage {
+  readonly type: "RecordApprovedMcpCall";
+  readonly taskId: string;
+  readonly call: McpProposedCall;
+  readonly outcome: "succeeded" | "failed";
+}
+
+/**
  * The factory asks to read the Assistant's access log (what it looked up,
  * never what it read), or to clear it. The answer carries the same `requestId`.
  */
@@ -109,7 +168,9 @@ export type AccessLogRequestMessage =
  * - `private`: it reads the owner's own data, so on a local model the web
  *   closes for the rest of the Task after one;
  * - `runtime`: the runtime runs it itself (Claude Code's WebSearch), not one
- *   of the Assistant's own tools (zone/tools.ts).
+ *   of the Assistant's own tools (zone/tools.ts);
+ * - `mcp`: a call to one of the owner's MCP connections' tools, which the
+ *   model knows by each connection's and tool's name, not by this one.
  * A public page is external and not private; its own memory is private, and
  * external only when a memory it recalls was (zone/assistant.ts).
  */
@@ -128,13 +189,18 @@ export const LOOKUP_TOOLS = {
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },
-} as const satisfies Record<string, { readonly external: boolean; readonly private: boolean; readonly runtime?: true }>;
+  // A call to one of the owner's MCP connections' On tools (ADR-0017): its answer comes from a third party's server.
+  // Private as far as a local model goes (it never gets one); which connections close after which reads is per connection.
+  mcp_call: { external: true, private: true, mcp: true },
+} as const satisfies Record<string, { readonly external: boolean; readonly private: boolean; readonly runtime?: true; readonly mcp?: true }>;
 export type AccessTool = keyof typeof LOOKUP_TOOLS;
 /** The lookups the access log records: one entry per call. */
 export const ACCESS_TOOLS = Object.keys(LOOKUP_TOOLS) as readonly AccessTool[];
 
 /** The lookups whose classification passes `test`, in the table's order. */
-export function lookupsWhere(test: (kind: { readonly external: boolean; readonly private: boolean; readonly runtime?: true }) => boolean): readonly AccessTool[] {
+export function lookupsWhere(
+  test: (kind: { readonly external: boolean; readonly private: boolean; readonly runtime?: true; readonly mcp?: true }) => boolean,
+): readonly AccessTool[] {
   return ACCESS_TOOLS.filter((tool) => test(LOOKUP_TOOLS[tool]));
 }
 /** What a lookup was for: an owner's Task, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
@@ -163,6 +229,15 @@ export interface AccessEntry {
   readonly query: string;
   readonly results: number;
   readonly outcome?: AccessOutcome;
+  /** For an MCP call (`mcp_call`): the connection and the tool, by name. Its arguments are the query; its result is never kept. */
+  readonly mcp?: AccessMcpCall;
+}
+
+/** Which MCP connection's tool a call reached; `approved` when it was an Ask tool's call the owner approved, made by the gateway. */
+export interface AccessMcpCall {
+  readonly connection: string;
+  readonly tool: string;
+  readonly approved?: true;
 }
 
 const oneOf = <T extends string>(known: readonly T[], value: unknown): T | undefined => known.find((candidate) => candidate === value);
@@ -173,7 +248,7 @@ const oneOf = <T extends string>(known: readonly T[], value: unknown): T | undef
  */
 export function parseAccessEntry(value: unknown): AccessEntry | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { at, source, sourceId, tool, query, results, outcome } = value as Record<string, unknown>;
+  const { at, source, sourceId, tool, query, results, outcome, mcp } = value as Record<string, unknown>;
   const knownSource = oneOf(ACCESS_SOURCES, source);
   const knownTool = oneOf(ACCESS_TOOLS, tool);
   const knownOutcome = oneOf(ACCESS_OUTCOMES, outcome);
@@ -181,6 +256,8 @@ export function parseAccessEntry(value: unknown): AccessEntry | undefined {
   if (typeof sourceId !== "string" || sourceId === "" || sourceId.length > 200 || typeof query !== "string") return undefined;
   if (typeof results !== "number" || !Number.isInteger(results) || results < 0) return undefined;
   if (outcome !== undefined && knownOutcome === undefined) return undefined;
+  const call = knownTool === "mcp_call" ? parseAccessMcpCall(mcp) : undefined;
+  if (knownTool === "mcp_call" && call === undefined) return undefined;
   return {
     at: new Date(at).toISOString(),
     source: knownSource,
@@ -189,7 +266,16 @@ export function parseAccessEntry(value: unknown): AccessEntry | undefined {
     query: query.slice(0, ACCESS_QUERY_MAX),
     results,
     ...(knownOutcome !== undefined && { outcome: knownOutcome }),
+    ...(call !== undefined && { mcp: call }),
   };
+}
+
+/** An MCP call's connection and tool, by names a Task could have been given. */
+function parseAccessMcpCall(value: unknown): AccessMcpCall | undefined {
+  const { connection, tool, approved } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  if (!isMcpConnectionName(connection)) return undefined;
+  if (typeof tool !== "string" || tool.length > MODEL_TOOL_NAME_LIMIT || !/^[A-Za-z0-9_-]+$/.test(tool)) return undefined;
+  return { connection, tool, ...(approved === true && { approved: true as const }) };
 }
 
 /**
@@ -208,6 +294,7 @@ export type ToAssistant =
   | StartTaskMessage
   | HeartbeatMessage
   | DecideActionMessage
+  | RecordApprovedMcpCallMessage
   | CountUnreadMailMessage
   | AccessLogRequestMessage
   | MemoryRequestMessage;
@@ -276,6 +363,12 @@ export interface OutboundAction {
    * Assistant gateway, which writes it once.
    */
   readonly github?: GitHubWrite;
+  /**
+   * A call to one of the owner's MCP connections' Ask tools, with its exact
+   * arguments (ADR-0017). The Assistant never makes it: on approval the
+   * factory hands exactly this to the Assistant gateway, which makes it once.
+   */
+  readonly mcp?: McpProposedCall;
 }
 
 /** An Order the Assistant suggests. Only the owner's approval or rewrite makes it an Order. */
@@ -375,15 +468,50 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
     if (typeof requestId !== "string" || requestId === "") return undefined;
     return type === "ReadAccessLog" ? { type, requestId } : { type, requestId };
   }
+  if (type === "RecordApprovedMcpCall") return parseRecordApprovedMcpCall(message as Record<string, unknown>);
   if (type === "DecideAction") {
     if (typeof actionId !== "string" || actionId === "" || typeof approved !== "boolean") return undefined;
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
-  const { skills } = message as Record<string, unknown>;
-  if (skills === undefined) return { type, taskId, text };
+  const { skills, mcp } = message as Record<string, unknown>;
+  const connections = parseTaskMcp(mcp);
+  const withMcp = connections.length > 0 ? { mcp: connections } : {};
+  if (skills === undefined) return { type, taskId, text, ...withMcp };
   const parsed = parseTaskSkills(skills);
-  return parsed === undefined ? undefined : { type, taskId, text, skills: parsed };
+  return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
+}
+
+function parseRecordApprovedMcpCall({ taskId, call, outcome }: Record<string, unknown>): RecordApprovedMcpCallMessage | undefined {
+  if (typeof taskId !== "string" || taskId === "" || taskId.length > 200 || (outcome !== "succeeded" && outcome !== "failed")) return undefined;
+  const checked = checkMcpProposedCall(call);
+  return checked === undefined ? undefined : { type: "RecordApprovedMcpCall", taskId, call: checked, outcome };
+}
+
+/**
+ * A Task's MCP connections, field by field: a connection the factory could
+ * have named, each tool a definition whose combined name the model takes,
+ * with a switch a Task knows. Anything else is dropped, never offered.
+ */
+function parseTaskMcp(value: unknown): TaskMcpConnection[] {
+  if (!Array.isArray(value)) return [];
+  const taken: TaskMcpConnection[] = [];
+  for (const entry of value as unknown[]) {
+    const { name, tools } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    if (!isMcpConnectionName(name) || taken.some((known) => known.name === name)) continue;
+    const given: TaskMcpTool[] = [];
+    for (const tool of Array.isArray(tools) ? (tools as unknown[]) : []) {
+      const definition = checkMcpToolDefinition(tool);
+      const setting = (tool as { switch?: unknown }).switch;
+      if (definition === undefined || (setting !== "on" && setting !== "ask")) continue;
+      if (!/^[A-Za-z0-9_-]+$/.test(definition.name) || mcpModelToolName(name, definition.name).length > MODEL_TOOL_NAME_LIMIT) continue;
+      if (given.some((known) => known.name === definition.name)) continue;
+      given.push({ ...definition, switch: setting });
+    }
+    const mayReceiveReads = (entry as { mayReceiveReads?: unknown }).mayReceiveReads === true;
+    if (given.length > 0) taken.push({ name, ...(mayReceiveReads && { mayReceiveReads: true as const }), tools: given });
+  }
+  return taken;
 }
 
 function parseTaskSkills(value: unknown): TaskSkills | undefined {

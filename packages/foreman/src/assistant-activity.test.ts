@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { assistantActivityGroups, assistantActivityLine, assistantActivityTitle, latestAssistantActivity } from "./assistant-activity.ts";
+import {
+  assistantActivityFilter,
+  assistantActivityFilters,
+  assistantActivityGroups,
+  assistantActivityLine,
+  assistantActivityTitle,
+  latestAssistantActivity,
+} from "./assistant-activity.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import { createFakePorts } from "./fakes/index.ts";
 import { createForeman, type AssistantAccessEntry, type ForemanEvent } from "./index.ts";
@@ -71,6 +78,13 @@ describe("the summary both Surfaces show", () => {
     [{ tool: "drive_read", query: "f1", results: 1 }, "Drive read “f1”: 1 result"],
     [{ tool: "web_fetch", query: "https://example.com/a", results: 0, outcome: "failed" }, "Web page “https://example.com/a”: failed"],
     [{ tool: "memory_recall", query: "pizza", results: 0, outcome: "not-connected" }, "Memory recall “pizza”: not connected"],
+    [{ tool: "mcp_call", mcp: { connection: "notes", tool: "search_notes" }, query: '{"query":"plans"}', results: 1 }, 'MCP notes · search_notes “{"query":"plans"}”: succeeded'],
+    [{ tool: "mcp_call", mcp: { connection: "notes", tool: "create_note" }, query: '{"title":"x"}', results: 0, outcome: "failed" }, 'MCP notes · create_note “{"title":"x"}”: failed'],
+    [{ tool: "mcp_call", mcp: { connection: "notes", tool: "recent_notes" }, query: "{}", results: 0, outcome: "not-connected" }, "MCP notes · recent_notes “{}”: not reachable"],
+    [
+      { tool: "mcp_call", mcp: { connection: "notes", tool: "create_note", approved: true }, query: '{"title":"Plan"}', results: 1 },
+      'MCP notes · create_note (approved by you) “{"title":"Plan"}”: succeeded',
+    ],
   ])("words %j as %s", (fields, line) => {
     expect(assistantActivityLine(entry(fields))).toBe(line);
   });
@@ -101,6 +115,38 @@ describe("the summary both Surfaces show", () => {
   it("filters by tool", () => {
     const entries = [entry({ tool: "drive_read" }), entry({ tool: "gmail_search" })];
     expect(assistantActivityGroups(entries, TASKS, { tool: "drive_read" }).flatMap((group) => group.entries.map((one) => one.tool))).toEqual(["drive_read"]);
+  });
+
+  it("offers a filter for each tool and each MCP connection, the owner's and any in the log, and filters by connection", () => {
+    const entries = [
+      entry({ tool: "mcp_call", mcp: { connection: "notes", tool: "search_notes" }, query: "{}" }),
+      entry({ tool: "mcp_call", mcp: { connection: "old-crm", tool: "find" }, query: "{}" }),
+      entry({ tool: "gmail_search" }),
+    ];
+
+    const filters = assistantActivityFilters(entries, ["notes", "tasks"]);
+    expect(filters.map((filter) => filter.label)).toEqual([
+      "Gmail search",
+      "Calendar listing",
+      "Drive search",
+      "Drive read",
+      "GitHub search",
+      "GitHub issue or PR",
+      "GitHub file",
+      "GitHub CI",
+      "GitHub notifications",
+      "Web page",
+      "Web search",
+      "Memory recall",
+      "MCP: notes",
+      "MCP: tasks",
+      "MCP: old-crm",
+    ]);
+    const notes = filters.find((filter) => filter.label === "MCP: notes")!.value;
+    expect(assistantActivityGroups(entries, TASKS, assistantActivityFilter(notes)).flatMap((group) => group.entries.map((one) => one.mcp?.tool))).toEqual(["search_notes"]);
+    expect(assistantActivityFilter("gmail_search")).toEqual({ tool: "gmail_search" });
+    expect(assistantActivityFilter("")).toEqual({});
+    expect(assistantActivityFilter("rm -rf")).toEqual({});
   });
 
   it("filters to one Task's lookups, as a Task's link to them asks", () => {

@@ -4,6 +4,7 @@ import type { CommandResult, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
+import type { AssistantTaskMcpConnection } from "./ports/assistant.ts";
 import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import { errorText } from "./text.ts";
@@ -76,10 +77,12 @@ export interface ScheduledTaskRequest {
 }
 
 /** What Assistant Tasks need from the Foreman that hosts them. */
-export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "startOrder"> {
+export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "inbox" | "startOrder"> {
   readonly assistant: AssistantPort;
   /** The Skills a Task starting now gets (SkillLibrary.deliver for the Assistant). */
   skills(): Promise<readonly DeliveredSkill[]>;
+  /** The MCP connections' pinned On tools a Task starting now gets (ADR-0017). */
+  mcpTools(): readonly AssistantTaskMcpConnection[];
   now(): string;
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
@@ -153,9 +156,10 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       await end(task, { status: "Failed", failure: `Couldn't read the Skill Library: ${errorText(skills)}` });
       return task.id;
     }
+    const mcp = host.mcpTools();
     try {
       await host.assistant.startTask(
-        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }) },
+        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }) },
         (report) => host.serially(() => onReport(report)),
       );
     } catch (error) {
@@ -221,6 +225,8 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     },
     /** The owner's decision on an action the Assistant proposed or an Order it suggested. */
     resolve: approvals.resolve,
+    /** Closes as Withdrawn the open proposals of calls to an MCP connection's tools (or one tool's) that can no longer be made. */
+    withdrawMcp: approvals.withdrawMcp,
     /** What to keep across a restart: every Task, and what each one proposed. */
     snapshot(): AssistantTasksState {
       return { tasks: [...tasks.values()], proposed: approvals.snapshot() };

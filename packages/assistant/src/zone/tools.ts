@@ -1,6 +1,7 @@
 import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
-import { lookupsWhere } from "../protocol.ts";
+import { mcpResultText } from "../gateway-protocol.ts";
+import { lookupsWhere, mcpServerToolName } from "../protocol.ts";
 import { NotConnectedError } from "./connectors.ts";
 import type { Lookups } from "./runtime.ts";
 
@@ -16,7 +17,7 @@ export const ASSISTANT_TOOL_SERVER = "assistant";
  * that used one is remembered as "from external content", since what it
  * read could have steered it.
  */
-export const EXTERNAL_CONTENT_TOOLS: readonly string[] = lookupsWhere((kind) => kind.external && kind.runtime !== true);
+export const EXTERNAL_CONTENT_TOOLS: readonly string[] = lookupsWhere((kind) => kind.external && kind.runtime !== true && kind.mcp !== true);
 
 /** What the tools look things up in: one Task's lookups, which the access log watches (access-log.ts). */
 export type AssistantToolbox = Lookups;
@@ -188,4 +189,52 @@ export function assistantTools({ connectors, github, githubNotifications, recall
       (args) => lookup(() => recall(args.query, args.limit)),
     ),
   ];
+}
+
+export { MCP_RESULT_LIMIT, mcpResultText } from "../gateway-protocol.ts";
+
+/**
+ * A pinned input schema as the Agent SDK serves it: a Zod object that takes
+ * any arguments (the server checks its own), carrying the pinned JSON
+ * Schema as its metadata, which is what tools/list hands the model, word for
+ * word. An `id` would register the schema globally in Zod, so it is left out.
+ */
+function pinnedSchema(inputSchema: { readonly [key: string]: unknown }) {
+  const { id: _id, ...schema } = inputSchema;
+  return z.looseObject({}).meta(schema as Record<string, unknown>);
+}
+
+/**
+ * The Task's MCP tools (ADR-0017): each pinned On and Ask tool of each connection
+ * the factory sent with the Task, as `<connection>__<tool>` on the
+ * Assistant's own server (the model sees `mcp__assistant__<connection>__<tool>`),
+ * with the pinned description and input schema. A call goes to the
+ * Assistant gateway's `/mcp/<name>` route through `callMcp`; its answer is
+ * text only and capped (`mcpResultText`). An Ask tool's call never gets
+ * here: canUseTool turns it into a proposal (agent-sdk-runtime.ts), and its
+ * handler refuses rather than call anything. Only the Claude runtime offers
+ * them: never the local model, never a heartbeat.
+ */
+export function mcpTools({ mcpTools: connections, callMcp }: AssistantToolbox): readonly AssistantTool[] {
+  if (connections === undefined || callMcp === undefined) return [];
+  return connections.flatMap((connection) =>
+    connection.tools.map((pinned): AssistantTool => ({
+      name: mcpServerToolName(connection.name, pinned.name),
+      description: pinned.description ?? "",
+      inputSchema: pinnedSchema(pinned.inputSchema) as never,
+      annotations: { openWorldHint: true },
+      handler: async (args: Record<string, unknown>) => {
+        if (pinned.switch === "ask") {
+          return { isError: true, content: [{ type: "text" as const, text: `${pinned.name} on ${connection.name} runs only once the owner approves a call to it, and never from here.` }] };
+        }
+        try {
+          const answer = await callMcp(connection.name, pinned.name, args ?? {});
+          return { ...(answer.isError && { isError: true }), content: [{ type: "text" as const, text: mcpResultText(answer) }] };
+        } catch (error) {
+          if (error instanceof NotConnectedError) return { content: [{ type: "text" as const, text: error.message }] };
+          return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
+        }
+      },
+    })),
+  );
 }

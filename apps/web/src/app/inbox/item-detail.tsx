@@ -1,10 +1,11 @@
 "use client";
 
-import type { AssistantGitHubWrite, InboxItem, OrderView } from "@software-factory/foreman";
+import type { AssistantGitHubWrite, AssistantMcpCall, InboxItem, OrderView } from "@software-factory/foreman";
 import {
   brainChangeDestination,
   createRepoText,
   githubActionText,
+  mcpActionText,
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
@@ -104,11 +105,20 @@ function TextCard({ children, testId }: { children: ReactNode; testId?: string }
 
 /** A GitHub action (ADR-0015): each field, and the text whole and unformatted, exactly as the gateway would post it. */
 function GitHubActionDetail({ github }: { github: AssistantGitHubWrite }) {
-  const { lead, fields, text } = githubActionText(github);
+  return <ActionFieldsDetail words={githubActionText(github)} label="What would be posted" testId="github-text" />;
+}
+
+/** A call to an MCP connection's Ask tool (ADR-0017): the connection, the tool, and the arguments as JSON, whole and unformatted, exactly as the gateway would send them. */
+function McpActionDetail({ call }: { call: AssistantMcpCall }) {
+  return <ActionFieldsDetail words={mcpActionText(call)} label="What would be sent" testId="mcp-arguments" />;
+}
+
+function ActionFieldsDetail({ words, label, testId }: { words: ReturnType<typeof githubActionText>; label: string; testId: string }) {
+  const { lead, fields, text } = words;
   return (
     <div className="flex flex-col gap-3">
       <Para>{lead}</Para>
-      <dl aria-label="What would be posted" className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
+      <dl aria-label={label} className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
         {fields.map(({ label, value }) => (
           <div key={label} className="contents">
             <dt className="text-muted-foreground">{label}</dt>
@@ -116,7 +126,7 @@ function GitHubActionDetail({ github }: { github: AssistantGitHubWrite }) {
           </div>
         ))}
       </dl>
-      {text !== undefined && <TextCard testId="github-text">{text}</TextCard>}
+      {text !== undefined && <TextCard testId={testId}>{text}</TextCard>}
     </div>
   );
 }
@@ -304,6 +314,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
       );
     case "AssistantAction":
       if (item.action.github !== undefined) return <GitHubActionDetail github={item.action.github} />;
+      if (item.action.mcp !== undefined) return <McpActionDetail call={item.action.mcp} />;
       return (
         <div className="flex flex-col gap-3">
           <Para>

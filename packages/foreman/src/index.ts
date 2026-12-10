@@ -6,6 +6,8 @@ export {
   ASSISTANT_LOOKUP_LABELS,
   ASSISTANT_LOOKUP_TOOLS,
   SLACK_ACTIVITY_COUNT,
+  assistantActivityFilter,
+  assistantActivityFilters,
   assistantActivityGroups,
   assistantActivityLine,
   assistantActivityTitle,
@@ -17,6 +19,7 @@ export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-he
 export type * from "./assistant-approvals.ts";
 export { isSettledApproval, RESTARTED_WHILE_WRITING, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
 export { checkGitHubWrite, githubActionOf, GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, githubWriteSummary, githubWriteTarget, isGitHubLink, isGitHubRepo } from "./github-actions.ts";
+export { checkMcpCall, MCP_ARGUMENTS_LIMIT, mcpActionOf, mcpArgumentsText } from "./mcp-actions.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export type * from "./schedules.ts";
@@ -118,12 +121,38 @@ export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, 
 export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./coding-hours.ts";
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";
+export {
+  canonicalJson,
+  MCP_CONNECTION_NAME_LIMIT,
+  mcpConnectionNameProblem,
+  mcpHeaderNameProblem,
+  mcpModelToolName,
+  mcpToolDrift,
+  mcpToolNameProblem,
+  mcpUrlProblem,
+  MODEL_TOOL_NAME_LIMIT,
+} from "./mcp-connections.ts";
+export { isMcpConnectionName } from "./mcp-connection-name.ts";
+export { clientProof } from "./mcp-oauth.ts";
+export type {
+  McpConnectionStatus,
+  McpConnectionView,
+  McpConnectionsState,
+  McpOAuthView,
+  McpSignInFinish,
+  McpSignInOutcome,
+  McpSignInStart,
+  McpToolDriftKind,
+  McpToolView,
+} from "./mcp-connections.ts";
+export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 export type * from "./inbox.ts";
 export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
   githubActionText,
+  mcpActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
@@ -231,6 +260,8 @@ export {
   CONNECTION_SECRET_NAMES,
   connectionSecretValueProblem,
   isConnectionSecretName,
+  MCP_CONNECTION_SECRET_KINDS,
+  mcpConnectionSecretName,
 } from "./ports/connection-secrets.ts";
 export {
   assertBrainChange,
@@ -370,3 +401,16 @@ export {
   telegramPairCommand,
 } from "./telegram-bot.ts";
 export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";
+export {
+  assistantRunsOnLocalModel,
+  MCP_CONNECTION_STATUS_LABELS,
+  MCP_LOCAL_MODEL_NOTE,
+  MCP_SIGN_IN_LABELS,
+  MCP_SIGN_IN_OUTCOME_MESSAGES,
+  MCP_TOOL_DRIFT_LABELS,
+  MCP_TOOL_SWITCH_LABELS,
+  mcpOAuthText,
+  mcpTokenHeaderText,
+  mcpToolInputs,
+  type McpToolInput,
+} from "./mcp-connection-words.ts";

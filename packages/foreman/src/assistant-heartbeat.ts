@@ -64,6 +64,8 @@ export interface AssistantHeartbeatHost {
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
   serially(task: () => Promise<void>): Promise<void>;
+  /** Has the Assistant gateway list every MCP connection's tools again, catching tools changed since the owner pinned them (ADR-0017). */
+  checkMcpConnections?(): Promise<void>;
 }
 
 /**
@@ -71,6 +73,8 @@ export interface AssistantHeartbeatHost {
  * Assistant, in its own process, to check the owner's connectors. At the
  * digest time on weekdays the Assistant's digest goes to every Surface; at
  * any other heartbeat the owner hears nothing unless something is urgent.
+ * With each, the Assistant gateway lists the MCP connections' tools again
+ * (no MCP tool is called).
  */
 export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule: AssistantHeartbeatSchedule) {
   const notices: AssistantNotice[] = [];
@@ -97,6 +101,7 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
 
   async function beat(digest: boolean): Promise<void> {
     scheduleNext();
+    const mcp = host.checkMcpConnections?.().catch((error: unknown) => console.error("The factory couldn't check the MCP connections with the heartbeat", error));
     try {
       await host.assistant.heartbeat(
         { heartbeatId: randomUUID(), at: host.now(), digest, timeZone: schedule.timeZone },
@@ -106,6 +111,7 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
       if (digest) await host.serially(() => digestFailed(errorText(error)));
       else console.error("The factory couldn't reach the Assistant for its heartbeat", error);
     }
+    await mcp;
   }
 
   function scheduleNext(): void {

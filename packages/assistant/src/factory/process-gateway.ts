@@ -25,6 +25,7 @@ export const GATEWAY_HELD_VARIABLES = [
   "ASSISTANT_GITHUB_TOKEN",
   "ASSISTANT_GITHUB_API_BASE",
   "ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN",
+  "ASSISTANT_MCP_TEST_BASE",
 ] as const;
 
 /** What the gateway holds for the Assistant, in words the Assistant may know: never a value. */
@@ -117,6 +118,15 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       ...(ollama !== undefined && { ollama: true }),
     },
   };
+}
+
+/**
+ * The test-only fake MCP server's base (ASSISTANT_MCP_TEST_BASE), for the
+ * gateway's start-up line: every MCP connection then goes to it on loopback.
+ * The web server passes it on only with its fake MCP server (FACTORY_FAKE_MCP=1).
+ */
+export function mcpTestBaseFromEnv(env: Env): string | undefined {
+  return env.ASSISTANT_MCP_TEST_BASE?.trim() || undefined;
 }
 
 /** What the gateway would hold, from the factory's env, without starting one or making it a key. */

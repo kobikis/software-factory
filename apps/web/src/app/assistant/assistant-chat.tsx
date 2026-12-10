@@ -196,7 +196,9 @@ const APPROVAL_STATUS: Record<AssistantApprovalView["status"], string> = {
   Waiting: "waiting for you in the Inbox",
   Approved: "approved",
   Writing: "posting on GitHub",
+  Calling: "calling the tool",
   Rejected: "rejected",
+  Withdrawn: "withdrawn",
   Done: "done",
   Failed: "couldn't be done",
   Unknown: "not known yet",
@@ -235,7 +237,15 @@ function Approval({ approval }: { approval: AssistantApprovalView }) {
           </Link>
         </>
       )}
-      {approval.detail && <Markdown source={approval.detail} renderLink={webLink} compact className="mt-1" />}
+      {approval.detail &&
+        (approval.mcp !== undefined && approval.status === "Done" ? (
+          // A tool's answer: a third party's text, shown as it came, never as Markdown.
+          <pre className="mt-1 max-h-[320px] overflow-auto font-sans text-sm whitespace-pre-wrap" data-testid="mcp-answer">
+            {approval.detail}
+          </pre>
+        ) : (
+          <Markdown source={approval.detail} renderLink={webLink} compact className="mt-1" />
+        ))}
       {isGitHubLink(approval.url) && (
         <>
           {" "}

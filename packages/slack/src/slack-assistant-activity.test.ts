@@ -76,6 +76,16 @@ describe("`assistant activity` in Slack", () => {
     expect(lines.at(-1)).toBe("<http://127.0.0.1:3000/assistant?tab=activity|All of it, by Task, in the factory UI>");
   });
 
+  it("words a call to an MCP connection's tool as the UI does: the connection, the tool and its arguments, never its result", async () => {
+    const { slack, ports } = setup();
+    ports.assistant.recordAccess(entry(5, { tool: "mcp_call", mcp: { connection: "notes", tool: "search_notes" }, query: '{"query":"plans"}', results: 1 }));
+
+    await slack.receive(dm("assistant activity"));
+
+    await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
+    expect(slack.messages()[0]!.text).toContain('· Task gone · MCP notes · search_notes “{"query":"plans"}”: succeeded');
+  });
+
   it("answers a DM too, rather than asking the Assistant", async () => {
     const { slack, ports } = setup();
     ports.assistant.recordAccess(entry(1, { tool: "web_fetch", query: "https://example.com", results: 1 }));

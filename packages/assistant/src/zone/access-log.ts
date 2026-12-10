@@ -1,4 +1,5 @@
-import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessSource, type AccessTool } from "../protocol.ts";
+import type { McpProposedCall } from "../gateway-protocol.ts";
+import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessMcpCall, type AccessSource, type AccessTool } from "../protocol.ts";
 import { NotConnectedError, type Connectors } from "./connectors.ts";
 import { jsonlStore } from "./jsonl-store.ts";
 import type { Lookups } from "./runtime.ts";
@@ -152,7 +153,7 @@ function recordLookup(
   context: AccessContext,
   tool: AccessTool,
   query: string,
-  fields: Pick<AccessEntry, "results" | "outcome">,
+  fields: Pick<AccessEntry, "results" | "outcome" | "mcp">,
   now: () => Date,
 ): Promise<void> {
   return log
@@ -161,8 +162,53 @@ function recordLookup(
 }
 
 /**
+ * A call to an Ask tool the owner approved for a Task, made by the Assistant
+ * gateway on the factory's word (ADR-0017), recorded like the Assistant's own
+ * calls: one `mcp_call` entry marked approved, with the arguments as the
+ * query and whether it worked. Never its result.
+ */
+export function recordApprovedMcpCall(log: AccessLog, taskId: string, call: McpProposedCall, outcome: "succeeded" | "failed", now: () => Date): Promise<void> {
+  return recordLookup(
+    log,
+    { source: "task", sourceId: taskId },
+    "mcp_call",
+    JSON.stringify(call.arguments),
+    { ...(outcome === "succeeded" ? { results: 1 } : { results: 0, outcome: "failed" as const }), mcp: { connection: call.connection, tool: call.tool, approved: true } },
+    now,
+  );
+}
+
+/**
+ * One call to an MCP connection's tool, recorded as one `mcp_call` entry: the
+ * connection and tool, the arguments as the query, and whether it
+ * worked (a refusal, or the tool saying it failed, is `failed`). Never its result.
+ */
+function watchedMcpCall(
+  log: AccessLog,
+  context: AccessContext,
+  call: AccessMcpCall,
+  args: { readonly [key: string]: unknown },
+  run: () => ReturnType<NonNullable<Lookups["callMcp"]>>,
+  now: () => Date,
+): ReturnType<NonNullable<Lookups["callMcp"]>> {
+  const query = JSON.stringify(args) ?? "{}";
+  const record = (fields: Pick<AccessEntry, "results" | "outcome">) => recordLookup(log, context, "mcp_call", query, { ...fields, mcp: call }, now);
+  return run().then(
+    async (answer) => {
+      await record(answer.isError ? { results: 0, outcome: "failed" } : { results: 1 });
+      return answer;
+    },
+    async (error: unknown) => {
+      await record({ results: 0, outcome: error instanceof NotConnectedError ? "not-connected" : "failed" });
+      throw error;
+    },
+  );
+}
+
+/**
  * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
- * search or read, a GitHub search, issue or PR read, file read or CI report, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran)
+ * search or read, a GitHub search, issue or PR read, file read or CI report, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran,
+ * a call to an MCP connection's tool)
  * records exactly one entry in `log` for `context` (`watchedLookup`).
  */
 export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessContext, now: () => Date = () => new Date()): Lookups {
@@ -197,8 +243,13 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
   const web = lookups.web;
   const github = lookups.github;
   const githubNotifications = lookups.githubNotifications;
+  const callMcp = lookups.callMcp;
   return {
     connectors,
+    ...(callMcp !== undefined && {
+      callMcp: (connection: string, tool: string, args: { readonly [key: string]: unknown }) =>
+        watchedMcpCall(log, context, { connection, tool }, args, () => callMcp(connection, tool, args), now),
+    }),
     ...(githubNotifications !== undefined && {
       githubNotifications: {
         unread: (limit?: number) =>

@@ -1,10 +1,16 @@
 import type {
   AgentRunner,
+  AssistantMcpConnection,
+  AssistantMcpRefreshTokenRenewal,
+  AssistantMcpSignInRefused,
+  AssistantMcpToolsResult,
+  HostResolver,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
   AssistantGitHubWriteRequest,
+  AssistantMcpCallRequest,
   AssistantAccessEntry,
   AssistantConnectorState,
   AssistantGitHubState,
@@ -81,12 +87,15 @@ import type { DiffCheckResult } from "../diff-check.ts";
 import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
+import type { AssistantMcpToolDrift, McpToolDefinition } from "../ports/assistant.ts";
+import { mcpToolDrift } from "../mcp-connections.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
 import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
+import { FakeOAuthHttp } from "./fake-oauth-server.ts";
 import {
   assertBrainChange,
   assertBrainFilePath,
@@ -1898,7 +1907,15 @@ export interface FakePorts extends ForemanPorts {
   readonly evidenceStore: InMemoryEvidenceStore;
   readonly supervisor: ScriptedSupervisor;
   readonly skillSource: FakeSkillSource;
+  readonly hostResolver: FakeHostResolver;
+  readonly connectionSecrets: InMemoryConnectionSecrets;
+  readonly oauthHttp: FakeOAuthHttp;
 }
+
+/** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
+export type ScriptedMcpListing =
+  | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift?: AssistantMcpToolDrift }
+  | Extract<AssistantMcpToolsResult, { ok: false }>;
 
 /**
  * The Assistant as a script: each Task waits until the test answers it,
@@ -1977,6 +1994,21 @@ export class ScriptedAssistant implements AssistantPort {
   async writeGitHub(request: AssistantGitHubWriteRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
     this.githubWrites.push(request);
     return new Promise((resolve) => this.#githubSettlers.set(request.writeId, resolve));
+  }
+  /** The approved MCP calls handed to the gateway, in order. */
+  readonly mcpCalls: AssistantMcpCallRequest[] = [];
+  readonly #mcpCallSettlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
+  /** An approved MCP call waits until the test says what the gateway made of it. */
+  async callMcpTool(request: AssistantMcpCallRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
+    this.mcpCalls.push(request);
+    return new Promise((resolve) => this.#mcpCallSettlers.set(request.callId, resolve));
+  }
+  /** Says what the gateway made of an approved MCP call. */
+  async settleMcpCall(callId: string, outcome: AssistantActionOutcome): Promise<void> {
+    const settle = this.#mcpCallSettlers.get(callId);
+    if (!settle) throw new Error(`No approved MCP call ${callId}`);
+    this.#mcpCallSettlers.delete(callId);
+    settle(outcome);
   }
   /** Says what the gateway made of an approved GitHub write. */
   async settleGitHubWrite(writeId: string, outcome: AssistantActionOutcome): Promise<void> {
@@ -2108,10 +2140,67 @@ export class ScriptedAssistant implements AssistantPort {
     return { forgotten: before - this.memory.length, paused: this.memoryPaused };
   }
 
+  /** Every MCP connection set the factory handed the gateway, oldest first. */
+  readonly mcpSets: (readonly AssistantMcpConnection[])[] = [];
+  setMcpConnections(connections: readonly AssistantMcpConnection[]): void {
+    this.mcpSets.push(connections);
+  }
+  /** The MCP connection set the gateway holds now: the last one sent. */
+  get mcpConnections(): readonly AssistantMcpConnection[] {
+    return this.mcpSets.at(-1) ?? [];
+  }
+  /** The connections whose tools the factory asked the gateway to list, in order. */
+  readonly mcpListings: string[] = [];
+  /**
+   * What the server lists, or why the gateway can't say, by connection: a
+   * test sets it (a function to wait or vary). Unset names hold no
+   * connection. The gateway's report of what drifted is worked out against
+   * the set it holds, as the real gateway does.
+   */
+  mcpTools: Record<string, ScriptedMcpListing | (() => Promise<ScriptedMcpListing>)> = {};
+  readonly #renewalListeners: ((renewal: AssistantMcpRefreshTokenRenewal) => void)[] = [];
+  onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void {
+    this.#renewalListeners.push(listener);
+  }
+  /** The gateway was handed a new refresh token for an OAuth connection, in place of `replaces`. */
+  renewMcpRefreshToken(renewal: AssistantMcpRefreshTokenRenewal): void {
+    for (const listener of this.#renewalListeners) listener(renewal);
+  }
+  readonly #signInRefusedListeners: ((refused: AssistantMcpSignInRefused) => void)[] = [];
+  onMcpSignInRefused(listener: (refused: AssistantMcpSignInRefused) => void): void {
+    this.#signInRefusedListeners.push(listener);
+  }
+  /** A call to one of the connection's tools found its credential refused, or its sign-in expired. */
+  refuseMcpSignIn(refused: AssistantMcpSignInRefused): void {
+    for (const listener of this.#signInRefusedListeners) listener(refused);
+  }
+  async listMcpTools(name: string): Promise<AssistantMcpToolsResult> {
+    this.mcpListings.push(name);
+    const answer = this.mcpTools[name];
+    if (answer === undefined) return { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${name}.` };
+    const listing = typeof answer === "function" ? await answer() : answer;
+    if (!listing.ok) return listing;
+    const held = this.mcpConnections.find((connection) => connection.name === name)?.tools ?? [];
+    return { ok: true, tools: listing.tools, drift: listing.drift ?? mcpToolDrift(held, listing.tools) };
+  }
+
   #report(report: AssistantReport): Promise<void> {
     const onReport = this.#reporters.get(report.taskId);
     if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);
     return onReport(report);
+  }
+}
+
+/** DNS as a table: a name not in it doesn't resolve. */
+export class FakeHostResolver implements HostResolver {
+  readonly names: Record<string, string[]> = {};
+  /** Every name asked, in order. */
+  readonly asked: string[] = [];
+  async resolve(hostname: string): Promise<readonly string[]> {
+    this.asked.push(hostname);
+    const addresses = this.names[hostname];
+    if (addresses === undefined || addresses.length === 0) throw new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+    return addresses;
   }
 }
 
@@ -2176,5 +2265,8 @@ export function createFakePorts(
     stateStore: new InMemoryStateStore(),
     supervisor: options.supervisor ?? new ScriptedSupervisor(),
     skillSource: new FakeSkillSource(),
+    hostResolver: new FakeHostResolver(),
+    connectionSecrets: new InMemoryConnectionSecrets(),
+    oauthHttp: new FakeOAuthHttp(),
   };
 }

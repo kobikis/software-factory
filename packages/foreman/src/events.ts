@@ -7,6 +7,8 @@ import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 import type { AssistantConnectorState, AssistantGitHubState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
+import type { McpConnectionView } from "./mcp-connections.ts";
+import type { AssistantMcpToolDrift, McpToolSwitch } from "./ports/assistant.ts";
 import type { SkillVersion } from "./skill-library.ts";
 
 /**
@@ -48,7 +50,58 @@ export type ForemanEvent =
   | ScheduleRan
   | ScheduleSkipped
   | AssistantMemoryChanged
-  | AssistantActivityCleared;
+  | AssistantActivityCleared
+  | McpConnectionChanged
+  | McpConnectionRemoved;
+
+/**
+ * What changed an MCP connection: the owner added, edited, turned on or off, switched or reviewed a tool, or changed
+ * whether it may receive what the Assistant has read (`reads-switched`), or the gateway listed its tools, or an OAuth
+ * sign-in finished or failed.
+ */
+export type McpConnectionChange =
+  | "added"
+  | "edited"
+  | "turned-on"
+  | "turned-off"
+  | "checked"
+  | "tool-switched"
+  | "tool-reviewed"
+  | "reads-switched"
+  | "signed-in"
+  | "sign-in-failed";
+
+/**
+ * An MCP connection changed (ADR-0017). `connection` is its view then: its
+ * name, URL, switches and tools as listed, never a secret.
+ */
+export interface McpConnectionChanged {
+  readonly type: "McpConnectionChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly change: McpConnectionChange;
+  readonly connection: McpConnectionView;
+  /** Who changed it; none when the factory's heartbeat had the gateway list the tools. */
+  readonly from?: Surface;
+  /** For `tool-switched` and `tool-reviewed`: which tool, and its switch now. */
+  readonly tool?: string;
+  readonly switch?: McpToolSwitch;
+  /** For `checked` that listed the tools: what the gateway reported changed, new and gone since the pins. */
+  readonly drift?: AssistantMcpToolDrift;
+  /** For `edited` with a new name: the name it had. */
+  readonly previousName?: string;
+  readonly order?: undefined;
+}
+
+/** The owner removed an MCP connection, with its switches and pins. */
+export interface McpConnectionRemoved {
+  readonly type: "McpConnectionRemoved";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly name: string;
+  readonly from: Surface;
+  readonly order?: undefined;
+}
 
 /**
  * The owner forgot something the Assistant remembered, forgot everything, or

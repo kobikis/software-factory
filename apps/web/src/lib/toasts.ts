@@ -27,6 +27,14 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   ForgetAssistantMemory: { done: "Forgotten", doing: "forget it" },
   ForgetAllAssistantMemory: { done: "The Assistant forgot everything", doing: "forget everything" },
   PauseAssistantMemory: { done: "Memory changed", doing: "change the memory switch" },
+  AddMcpConnection: { done: "MCP connection added", doing: "add the MCP connection" },
+  EditMcpConnection: { done: "MCP connection saved", doing: "save the MCP connection" },
+  RemoveMcpConnection: { done: "MCP connection removed", doing: "remove the MCP connection" },
+  SetMcpConnectionEnabled: { done: "MCP connection switched", doing: "switch the MCP connection" },
+  SetMcpConnectionMayReceiveReads: { done: "MCP connection setting saved", doing: "change what the MCP connection may receive" },
+  CheckMcpConnection: { done: "Tools listed again", doing: "check the MCP connection" },
+  SetMcpToolSwitch: { done: "Tool switch set", doing: "set the tool's switch" },
+  ReviewMcpTool: { done: "Tool reviewed", doing: "review the tool" },
 };
 
 /** The toast for a command the UI posted, once the Foreman answered. */

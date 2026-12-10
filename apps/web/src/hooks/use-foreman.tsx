@@ -8,6 +8,7 @@ import type {
   CostReport,
   ForemanEvent,
   InboxItem,
+  McpConnectionView,
   OrderView,
   ScheduleView,
   Settings,
@@ -31,6 +32,8 @@ interface Snapshot {
   readonly assistantNotices: AssistantNotice[];
   readonly schedules: ScheduleView[];
   readonly connections: ConnectionView[];
+  /** Missing from an older server. */
+  readonly mcpConnections?: McpConnectionView[];
   /** Missing until the Assistant has said. */
   readonly assistantConnectors?: AssistantConnectorState;
 }
@@ -52,6 +55,8 @@ export interface ForemanState {
   readonly schedules: readonly ScheduleView[];
   /** Each connection (Slack, Google for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
   readonly connections: readonly ConnectionView[];
+  /** The owner's MCP connections, in the order they were added; empty until the first snapshot. */
+  readonly mcpConnections: readonly McpConnectionView[];
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive; undefined until it has said. */
   readonly assistantConnectors?: AssistantConnectorState;
   /** When the owner last cleared what the Assistant read, if since this page loaded: its Activity tab reads the log again. */
@@ -70,6 +75,7 @@ const INITIAL: ForemanState = {
   assistantNotices: [],
   schedules: [],
   connections: [],
+  mcpConnections: [],
   status: "Connecting…",
 };
 
@@ -170,6 +176,13 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
     change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
   }
   if (event.type === "AssistantConnectorsReported") change.assistantConnectors = event.connectors;
+  if (event.type === "McpConnectionChanged") {
+    // A renamed connection replaces the one it was.
+    const was = event.previousName ?? event.connection.name;
+    const at = current.mcpConnections.findIndex((connection) => connection.name === was);
+    change.mcpConnections = at === -1 ? [...current.mcpConnections, event.connection] : current.mcpConnections.with(at, event.connection);
+  }
+  if (event.type === "McpConnectionRemoved") change.mcpConnections = current.mcpConnections.filter((connection) => connection.name !== event.name);
   if (event.type === "AssistantActivityCleared") change.assistantActivityClearedAt = event.at;
   if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped") {
     const gone = event.type === "ScheduleChanged" && (event.change === "deleted" || event.change === "rejected");

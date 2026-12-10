@@ -39,6 +39,9 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
           ![
             "./gateway.ts",
             "./github-allow-list.ts",
+            "./mcp-client.ts",
+            "./mcp-oauth.ts",
+            "./mcp-transport.ts",
             "./web-transport.ts",
             "../gateway-protocol.ts",
             "../google-scopes.ts",
@@ -59,7 +62,16 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
     expect(gateway).toContain("fetchPublicPage(url, { transport: options.web ?? pinnedWebTransport");
     // Only the transport resolves names and opens its own connections.
     const resolvers = gatewayImports().filter(({ specifier }) => ["node:dns", "node:dns/promises", "node:https"].includes(specifier));
-    expect(new Set(resolvers.map(({ file }) => file.split("/").at(-1)))).toEqual(new Set(["web-transport.ts"]));
+    expect(new Set(resolvers.map(({ file }) => file.split("/").at(-1)))).toEqual(new Set(["web-transport.ts", "mcp-transport.ts"]));
+  });
+
+  it("reaches MCP connections only through its MCP client's address checks, over its pinned transport (ADR-0017)", () => {
+    const gateway = readFileSync(join(GATEWAY, "gateway.ts"), "utf8");
+    expect(gateway).toContain("options.mcp ?? (config.mcpTestBase === undefined ? pinnedMcpTransport");
+    const client = readFileSync(join(GATEWAY, "mcp-client.ts"), "utf8");
+    expect(client).toContain("const address = await checkedAddress(url, transport);");
+    // The client itself opens nothing: only its transport does.
+    expect(gatewayImports().filter(({ file, specifier }) => file.endsWith("mcp-client.ts") && specifier.startsWith("node:"))).toEqual([]);
   });
 });
 
@@ -89,7 +101,7 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     expect(main).not.toMatch(/\brequest\(/);
   });
 
-  it("reaches the network itself only through its gateway: the Google and GitHub connectors' read-only fetches, web_fetch and the local model's fetch", () => {
+  it("reaches the network itself only through its gateway: the Google and GitHub connectors' read-only fetches, web_fetch, MCP tool calls and the local model's fetch", () => {
     const files = readdirSync(ZONE).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
     const usesFetch = files.filter((name) => /globalThis\.fetch|(?<![\w.#])fetch\s*\(/.test(readFileSync(join(ZONE, name), "utf8")));
     expect(usesFetch).toEqual(["main.ts"]);
@@ -97,7 +109,9 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     expect(main).toContain("fetch: readOnlyFetch(globalThis.fetch as FetchFn, endpoints)");
     expect(main).toContain("fetch: githubReadOnlyFetch(globalThis.fetch as GitHubFetchFn, gateway.url)");
     expect(main).toContain("localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url)");
-    expect(main.match(/globalThis\.fetch/g)).toHaveLength(4);
+    // MCP tool calls go to the gateway's /mcp/<name> route only (ADR-0017): the zone is no MCP client.
+    expect(main).toContain("gatewayMcp(globalThis.fetch as McpFetchFn, gateway.url, gateway.key)");
+    expect(main.match(/globalThis\.fetch/g)).toHaveLength(5);
   });
 
   it("knows nothing of its Assistant gateway's code, which holds its tokens: only the protocol they share", () => {

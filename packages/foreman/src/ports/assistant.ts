@@ -32,6 +32,17 @@ export interface AssistantPort {
    * answer that comes later goes to `onLate`.
    */
   writeGitHub(request: AssistantGitHubWriteRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome>;
+  /**
+   * Makes a call to an Ask tool the owner approved (ADR-0017): the factory
+   * hands it to the Assistant gateway over its IPC channel, never through the
+   * Assistant. The gateway lists the connection's tools again, refuses the
+   * call if the tool is now Off, changed or gone or its connection off or
+   * removed, and otherwise makes it once (per `callId`) and says what the tool
+   * answered (text only, capped) or why not. The call is written in the
+   * Assistant's activity for its Task, without the result. When no answer
+   * comes in time it resolves `unknown`, and a later answer goes to `onLate`.
+   */
+  callMcpTool(request: AssistantMcpCallRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome>;
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it says itself. Never a credential. */
   connectors(): Promise<AssistantConnectorState>;
   /**
@@ -67,7 +78,152 @@ export interface AssistantPort {
   listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage>;
   /** Forgets one entry or everything, or pauses or resumes new memories; says how many entries were forgotten and whether memory is paused now. */
   changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome>;
+  /**
+   * The owner's MCP connections (ADR-0017), whole: the Assistant gateway
+   * holds them from now on. The factory sends them when it starts and again
+   * on every change; the gateway gets them on its start-up line and over its
+   * IPC channel, never in an env or on a command line.
+   */
+  setMcpConnections(connections: readonly AssistantMcpConnection[]): void;
+  /**
+   * Has the Assistant gateway list one MCP connection's tools, with its own
+   * credential for it: the factory never connects to an MCP server itself.
+   * Resolves with the definitions, or why not (`gateway-down` when no gateway runs).
+   */
+  listMcpTools(name: string): Promise<AssistantMcpToolsResult>;
+  /**
+   * Calls `listener` whenever the Assistant gateway, refreshing an OAuth
+   * connection's access token, was handed a new refresh token in place of
+   * `replaces` (as OAuth servers that rotate them do), so the factory keeps
+   * the new one in the Keychain. The tokens cross only from the gateway to
+   * the factory, over its IPC channel.
+   */
+  onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void;
+  /**
+   * Calls `listener` whenever a call to a connection's tool (an On tool the
+   * Assistant called, or an Ask tool the owner approved) found the
+   * connection's credential refused by the server or its OAuth sign-in
+   * expired, so the card says so at once. The gateway's words only: never a
+   * credential or the call's arguments.
+   */
+  onMcpSignInRefused(listener: (refused: AssistantMcpSignInRefused) => void): void;
 }
+
+/** A refresh token an OAuth server handed the gateway in place of the one it held. Secrets both. */
+export interface AssistantMcpRefreshTokenRenewal {
+  readonly name: string;
+  readonly refreshToken: string;
+  readonly replaces: string;
+}
+
+/** A call that found the connection's credential refused (`server-refused`) or its sign-in expired (`sign-in-expired`). */
+export interface AssistantMcpSignInRefused {
+  readonly name: string;
+  readonly refusal: Extract<AssistantMcpRefusal, "server-refused" | "sign-in-expired">;
+  readonly reason: string;
+}
+
+/**
+ * How the Assistant gateway signs in to an MCP connection's server: `none`,
+ * `header-token` (a token the owner pasted, in `Authorization: Bearer …`
+ * or a header they named), or `oauth` (a refresh token from a consent flow
+ * the factory brokers; the gateway refreshes access tokens itself) (ADR-0017).
+ */
+export type McpSignIn = "none" | "header-token" | "oauth";
+
+/** A tool's three-way switch (ADR-0017): Off reaches nothing, Ask proposes each call to the owner, On runs it. */
+export type McpToolSwitch = "off" | "ask" | "on";
+
+/**
+ * A tool as an MCP server defines it, as far as the Assistant uses it, and
+ * what a pin holds: its name, description and input schema. Twin:
+ * McpToolDefinition in the assistant package's gateway-protocol.ts.
+ */
+export interface McpToolDefinition {
+  readonly name: string;
+  readonly description?: string;
+  readonly inputSchema: { readonly [key: string]: unknown };
+}
+
+/** One tool's setting, as the gateway gets it: its switch, and the definition pinned when the owner set Ask or On. */
+export interface AssistantMcpTool {
+  readonly name: string;
+  readonly switch: McpToolSwitch;
+  readonly pinned?: McpToolDefinition;
+}
+
+/** One MCP connection as the Assistant gateway gets it. Twin: GatewayMcpConnection in gateway-protocol.ts. */
+export interface AssistantMcpConnection {
+  readonly name: string;
+  readonly url: string;
+  readonly signIn: McpSignIn;
+  readonly enabled: boolean;
+  readonly tools: readonly AssistantMcpTool[];
+  /** How the gateway signs in, with the secret from the Keychain. Only the gateway gets it: never an event, a log or the Checkpoint. */
+  readonly credential?: AssistantMcpCredential;
+}
+
+/**
+ * An MCP connection's credential, as the gateway gets it. `header-token`: the
+ * token goes in `header` as it is, or with no header in `Authorization:
+ * Bearer <token>`. Twin: GatewayMcpCredential in gateway-protocol.ts.
+ */
+export type AssistantMcpCredential =
+  | { readonly kind: "header-token"; readonly header?: string; readonly token: string }
+  | AssistantMcpOAuthCredential;
+
+/** How an OAuth client proves itself at the token endpoint: as a public client (`none`), or with its secret in a Basic header or the form. */
+export type McpOAuthClientAuth = "none" | "client_secret_basic" | "client_secret_post";
+
+/**
+ * An OAuth connection's credential (ADR-0017): the refresh token from the
+ * owner's consent and the client it belongs to. The gateway trades it at
+ * `tokenEndpoint` for access tokens for `resource` (the resource indicator),
+ * and sends only those to the MCP server. Twin: the `oauth` member of
+ * GatewayMcpCredential in gateway-protocol.ts.
+ */
+export interface AssistantMcpOAuthCredential {
+  readonly kind: "oauth";
+  readonly refreshToken: string;
+  readonly tokenEndpoint: string;
+  readonly resource: string;
+  readonly clientId: string;
+  readonly clientSecret?: string;
+  readonly clientAuth: McpOAuthClientAuth;
+}
+
+/**
+ * Why a connection's tools weren't listed: the gateway's reasons (twin:
+ * McpRefusal in gateway-protocol.ts), or `gateway-down` when no gateway runs
+ * to ask.
+ */
+export type AssistantMcpRefusal =
+  | "no-connection"
+  | "connection-off"
+  | "refused-host"
+  | "server-refused"
+  | "sign-in-expired"
+  | "unreachable"
+  | "timeout"
+  | "server-error"
+  | "gateway-down";
+
+/**
+ * How a listing differs from the pins the gateway holds, by tool name, as the
+ * gateway reports it: `changed` (a pinned tool listed differently), `new` (no
+ * setting for it yet) and `gone` (a setting the server no longer lists).
+ * Twin: McpToolDrift in gateway-protocol.ts.
+ */
+export interface AssistantMcpToolDrift {
+  readonly changed: readonly string[];
+  readonly new: readonly string[];
+  readonly gone: readonly string[];
+}
+
+/** What came of listing a connection's tools: their definitions and the gateway's report of what drifted from the pins, or why not in words for the owner. */
+export type AssistantMcpToolsResult =
+  | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift: AssistantMcpToolDrift }
+  | { readonly ok: false; readonly refusal: AssistantMcpRefusal; readonly reason: string };
 
 /** Which memory entries the owner is viewing: the newest `limit`, holding every word of `search` if given. */
 export interface AssistantMemoryQuery {
@@ -132,7 +288,9 @@ export type AssistantLookupTool =
   | "github_notifications"
   | "web_fetch"
   | "web_search"
-  | "memory_recall";
+  | "memory_recall"
+  /** A call to one of the owner's MCP connections' tools (ADR-0017): `mcp` names which. */
+  | "mcp_call";
 
 /** What a lookup was for: one of the owner's Tasks, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
 export type AssistantLookupSource = "task" | "heartbeat" | "digest" | "schedule";
@@ -153,6 +311,8 @@ export interface AssistantAccessEntry {
   readonly results: number;
   /** Why it found nothing: its connector isn't connected, or the lookup failed. Missing when it worked. */
   readonly outcome?: "not-connected" | "failed";
+  /** For an MCP call: the connection and the tool, by name. Its arguments are `query`; its result is never kept. */
+  readonly mcp?: { readonly connection: string; readonly tool: string; readonly approved?: true };
 }
 
 /**
@@ -206,6 +366,25 @@ export interface AssistantTaskRequest {
    * when none are on.
    */
   readonly skills?: readonly DeliveredSkill[];
+  /**
+   * The owner's MCP connections the Assistant may use for this Task
+   * (ADR-0017): each connection that is on, with its tools set On or Ask, as
+   * the definitions pinned when the owner did. Missing when no tool is.
+   */
+  readonly mcp?: readonly AssistantTaskMcpConnection[];
+}
+
+/** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
+export interface AssistantTaskMcpConnection {
+  readonly name: string;
+  /** The owner said it may receive what the Assistant has read: its On tools stay open after a private read. Missing: they close. */
+  readonly mayReceiveReads?: true;
+  readonly tools: readonly AssistantTaskMcpTool[];
+}
+
+/** A tool a Task may use: its pinned definition, and its switch: On, which the Assistant calls, or Ask, whose calls it only proposes. */
+export interface AssistantTaskMcpTool extends McpToolDefinition {
+  readonly switch: "on" | "ask";
 }
 
 export type AssistantReport =
@@ -250,6 +429,22 @@ export interface AssistantOutboundAction {
   readonly body: string;
   /** A GitHub comment or new issue, field by field (ADR-0015): what the gateway posts, exactly, on approval. */
   readonly github?: AssistantGitHubWrite;
+  /** A call to an MCP connection's Ask tool with its exact arguments (ADR-0017): what the gateway calls, exactly, on approval. */
+  readonly mcp?: AssistantMcpCall;
+}
+
+/** A call to one of the owner's MCP connections' tools, as the owner approves it: the connection, the tool and the exact arguments. Twin: McpProposedCall in gateway-protocol.ts. */
+export interface AssistantMcpCall {
+  readonly connection: string;
+  readonly tool: string;
+  readonly arguments: { readonly [key: string]: unknown };
+}
+
+/** An approved call, under an id the gateway makes it once for (the Inbox item's), for the Task that proposed it. */
+export interface AssistantMcpCallRequest {
+  readonly callId: string;
+  readonly taskId: string;
+  readonly call: AssistantMcpCall;
 }
 
 /** A comment on a GitHub issue or pull request, or a new issue, as it would be posted. */
@@ -299,6 +494,6 @@ export interface AssistantActionOutcome {
   readonly detail: string;
   /** For a GitHub write that was made: the comment's or issue's link on github.com. */
   readonly url?: string;
-  /** For a GitHub write: no answer came (in time, or before the gateway stopped), so it may still have been made. */
+  /** For a GitHub write or an MCP call: no answer came (in time, or before the gateway stopped), so it may still have been made. */
   readonly unknown?: true;
 }
