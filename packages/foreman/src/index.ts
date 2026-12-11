@@ -151,6 +151,7 @@ export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
+  claudeAccountText,
   githubActionText,
   mcpActionText,
   unknownSenderText,

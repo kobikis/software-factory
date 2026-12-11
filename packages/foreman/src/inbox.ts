@@ -24,7 +24,7 @@ import type {
  * So far: the spec Gate, agent Questions, to-spec's seam check, a Target Repo's Onboarding, Brain
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
- * pauses, the merge Gate, the Assistant's actions and Order suggestions, and a
+ * pauses, Claude's account refusing the work, the merge Gate, the Assistant's actions and Order suggestions, and a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
  * someone other than the owner trying to use a chat channel, a schedule asked for in chat,
  * and a Run the sandbox gateway kept from starting.
@@ -42,6 +42,7 @@ export type InboxItem =
   | VerifierFailedItem
   | CredentialRequestItem
   | PlanLimitItem
+  | ClaudeAccountItem
   | MergeGateItem
   | AssistantActionItem
   | OrderSuggestionItem
@@ -67,6 +68,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   VerifierFailed: "Verifier failed",
   CredentialRequest: "Real credentials",
   PlanLimit: "Plan limit",
+  ClaudeAccount: "Claude account",
   MergeGate: "Merge Gate",
   AssistantAction: "Assistant action",
   OrderSuggestion: "Order suggestion",
@@ -334,6 +336,42 @@ export interface PlanLimitItem extends InboxItemBase {
 }
 
 /**
+ * Claude's account refused a Run's work: the API key's credit ran out, or
+ * Claude refused the factory's credential. Every open Order is on hold, and
+ * nothing resumes on its own. It belongs to no one Order; a later refusal,
+ * of either kind, updates it rather than opening another. Approve (Resume)
+ * lifts the holds and starts every cut-off step again; reject (Stop)
+ * abandons the held Orders.
+ */
+export interface ClaudeAccountItem extends InboxItemBase {
+  readonly kind: "ClaudeAccount";
+  /** Which refusal it is: the credit ran out, or the credential was refused. The latest one's. */
+  readonly refusal: "credit" | "credential";
+  /** What the agent reported, credentials redacted. The latest one's. */
+  readonly message: string;
+  /** The Orders the hold holds. */
+  readonly orderIds: readonly string[];
+}
+
+/** What the owner does about a Claude account refusal, by kind, in the words every Surface shows. */
+export function claudeAccountText(refusal: ClaudeAccountItem["refusal"]): InboxText {
+  const where: InboxText = [
+    "the env file's ",
+    { code: "ANTHROPIC_API_KEY" },
+    " or ",
+    { code: "CLAUDE_CODE_OAUTH_TOKEN" },
+    ", or Factory settings → Claude for the factory",
+  ];
+  return refusal === "credit"
+    ? ["The API key's credit ran out. Add credit in the Claude Console's billing, or give the factory another credential: ", ...where, ". Then press Resume."]
+    : [
+        "Claude refused the factory's credential: the key is invalid or revoked, or the subscription token expired. Set a working one in ",
+        ...where,
+        ". Then press Resume.",
+      ];
+}
+
+/**
  * The Assistant would send, create or change something outside itself
  * (ADR-0004). It does nothing until the owner approves; rejecting drops it.
  */
@@ -487,6 +525,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   FailedTicket: { approve: "Retry", reject: "Take over" },
   MergeGate: { approve: "Merge", reject: "Reject" },
   PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
+  ClaudeAccount: { approve: "Resume", reject: "Stop" },
   AssistantAction: { approve: "Approve", reject: "Reject" },
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
   CreateRepo: { approve: "Create", reject: "Cancel" },
@@ -518,6 +557,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   VerifierFailed: "choose",
   CredentialRequest: "choose",
   PlanLimit: "choose",
+  ClaudeAccount: "choose",
   MergeGate: "mergeGate",
   AssistantAction: "choose",
   OrderSuggestion: "suggestion",
@@ -542,6 +582,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   VerifierFailed: "Retry starts the round again; Stop abandons the Order.",
   CredentialRequest: "Approve gives the production values to the Run's next turn only; Deny stops and fails the Run.",
   PlanLimit: "Resume now starts the paused Orders again at once; Keep waiting leaves them until the reset.",
+  ClaudeAccount: "Resume lifts the hold once you have fixed the account, and every cut-off step starts again; Stop abandons the held Orders.",
   MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
   AssistantAction: "Approve it, or reject it.",
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
@@ -702,6 +743,7 @@ export function rejectionConfirmation(
   subject: string,
 ): { readonly question: string; readonly action: string } {
   const action = decisionLabels(item).reject;
+  if (item.kind === "ClaudeAccount") return { question: `${action} and abandon the held Orders: ${subject}?`, action };
   return { question: `${action}: ${subject}?`, action };
 }
 
@@ -723,6 +765,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
   PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
+  ClaudeAccount: { Approved: "Resumed", Rejected: "Stopped" },
   MergeGate: { Approved: "Merged", Rejected: "Rejected" },
   AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },

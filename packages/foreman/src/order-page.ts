@@ -91,6 +91,7 @@ function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string 
   if (order.phase === "Retro") return "Retro";
   if (order.hold?.reason === "OrderCap") return "On hold at its cap";
   if (order.hold?.reason === "PlanLimit") return "On hold: plan limit";
+  if (order.hold?.reason === "ClaudeAccount") return "On hold: Claude account";
   if (order.queued) return "Queued behind the repo's other Orders";
   if (order.phase === "Paused") return "Paused for your answers";
   if (newRuns && newRuns.state !== "Open") return newRuns.text;
@@ -302,7 +303,7 @@ export function orderWaitingOn(order: OrderView, inbox: readonly InboxItem[]): O
   if (order.phase === "Abandoned") return nobody("Nothing: the Order was abandoned", "Its Runs are stopped.");
   const items = orderInboxItems(order, inbox);
   // A held Order's grilling can't go on until the item that lifts the hold is settled.
-  const holdItem = items.find((item) => item.kind === "OrderCap" || item.kind === "PlanLimit");
+  const holdItem = items.find((item) => item.kind === "OrderCap" || item.kind === "PlanLimit" || item.kind === "ClaudeAccount");
   if (order.awaitingAnswer && !(order.hold && holdItem)) {
     const round = order.conversation.findLast((message) => message.round !== undefined)?.round;
     return {
@@ -337,6 +338,9 @@ function factoryReason(order: OrderView): string {
   }
   if (order.hold?.reason === "PlanLimit") {
     return "Claude's plan limit was reached. It starts no new Runs until the limit resets, then resumes on its own.";
+  }
+  if (order.hold?.reason === "ClaudeAccount") {
+    return "Claude's account refused the work. It starts no new Runs until you fix the account and resume from the Inbox.";
   }
   if (order.hold?.reason === "OrderCap") return "It reached its cap and starts no new Runs until you continue it or raise the cap.";
   if (order.mergeGate?.checking) return "The PR's Checks are running. The Merge Gate opens when they finish.";

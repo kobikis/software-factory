@@ -89,6 +89,7 @@ import type {
   CommitSummary,
   ForemanPorts,
   PlanLimit,
+  ClaudeAccountRefusal,
   ReattachedRun,
   RunEvent,
   RunRequest,
@@ -485,6 +486,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     setTimer: (delayMs, task) => ports.clock.setTimer(delayMs, () => serially(task)),
     settings: () => budget.settings(),
     orders: () => [...orders.values()],
+    updateInboxItem: (item) => updateInboxItem(item),
+    abandon: (order, from) => abandon(order, from),
     resume: () => budget.releaseHeld(),
   });
 
@@ -1200,6 +1203,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "RunFailed":
         if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
+        else if (event.account) await holdAtClaudeAccount(order, run, event.reason, event.account);
         else if (event.sandbox) await sandboxFailures.failed(order, run, event.reason);
         else if (event.gatewayDown) await sandboxGateway.down(order, run, event.reason);
         else await failRun(run.id, event.reason, event.retry === false ? { retry: false } : {});
@@ -1250,13 +1254,33 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * step starts afresh.
    */
   async function pauseAtPlanLimit(order: OrderView, run: RunView, reason: string, limit: PlanLimit): Promise<void> {
+    await interruptRun(order, run, reason, `The ${run.role.toUpperCase()} Run stopped at Claude's plan limit (${reason}). Its work starts again after the reset.`);
+    await pauses.planLimitHit(limit);
+    await startCutOffWork(order, run);
+  }
+
+  /**
+   * Claude's account refused a Run's work (credit ran out, or the credential
+   * was refused). That isn't the Run's fault either, so it isn't a failed
+   * attempt: every open Order holds until the owner resumes, and then the
+   * Run's work starts again, as after the plan limit.
+   */
+  async function holdAtClaudeAccount(order: OrderView, run: RunView, reason: string, refusal: ClaudeAccountRefusal): Promise<void> {
+    const why = refusal.kind === "credit" ? "its credit ran out" : "it refused the factory's credential";
+    await interruptRun(order, run, reason, `The ${run.role.toUpperCase()} Run stopped because Claude's account refused the work: ${why} (${reason}). Its work starts again once you resume from the Inbox.`);
+    await pauses.claudeAccountRefused(refusal);
+    await startCutOffWork(order, run);
+  }
+
+  /** The Run was cut off through no fault of its own: it is Interrupted, not Failed, and the owner is told why. */
+  async function interruptRun(order: OrderView, run: RunView, reason: string, text: string): Promise<void> {
     const failed = save(withRun({ ...order, awaitingAnswer: false }, run.id, { status: "Interrupted", failure: reason }));
     await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
-    await post(failed, {
-      author: "Factory",
-      text: `The ${run.role.toUpperCase()} Run stopped at Claude's plan limit (${reason}). Its work starts again after the reset.`,
-    });
-    await pauses.planLimitHit(limit);
+    await post(failed, { author: "Factory", text });
+  }
+
+  /** An interrupted Run's work starts again once the Order may start Runs: a Verifier's round from scratch, anything else as startWorkAgain does. */
+  async function startCutOffWork(order: OrderView, run: RunView): Promise<void> {
     if (holdout.verifies(orders.get(order.id)!, run.id)) {
       holdout.dropRound(order.id, run.id);
       await budget.startWhenAllowed(orders.get(order.id)!, () => holdout.startRound(order.id));
@@ -2232,6 +2256,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
     PlanLimit: async (item, command) => {
       await pauses.resolve(item, command.decision, command.from);
+      return { ok: true };
+    },
+    ClaudeAccount: async (item, command) => {
+      await pauses.resolveClaudeAccount(item, command.decision, command.from);
       return { ok: true };
     },
     OrderCap: async (item, command) => {

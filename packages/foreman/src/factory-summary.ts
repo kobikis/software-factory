@@ -41,10 +41,11 @@ export function workingRunCount(orders: readonly OrderView[]): number {
 /**
  * Whether new Runs may start factory-wide, and if not, what holds them, most
  * pressing first: the owner's own pause, the monthly ceiling (only the owner
- * lifts either), a plan limit, then Coding Hours. An Order's own cap holds only that Order, so it isn't here.
+ * lifts either), Claude's account refusing the work (until the owner
+ * resumes), a plan limit, then Coding Hours. An Order's own cap holds only that Order, so it isn't here.
  */
 export interface NewRunsStatus {
-  readonly state: "Open" | "Paused" | "Ceiling" | "PlanLimit" | "CodingHours";
+  readonly state: "Open" | "Paused" | "Ceiling" | "ClaudeAccount" | "PlanLimit" | "CodingHours";
   /** "Coding Hours until 19:00" */
   readonly text: string;
 }
@@ -63,6 +64,7 @@ export function newRunsStatus({
   const timeZone = settings.codingHours.timeZone;
   if (settings.newRunsPaused) return { state: "Paused", text: "Paused until you resume" };
   if (costs.newRunsPaused) return { state: "Ceiling", text: "Paused at the monthly ceiling" };
+  if (orders.some((order) => order.hold?.reason === "ClaudeAccount")) return { state: "ClaudeAccount", text: "Held: Claude's account refused the work" };
   // Any Order a plan limit holds, a Retro's too: only an Order that still runs things is ever held.
   const planLimit = orders.find((order) => order.hold?.reason === "PlanLimit" && order.hold.until)?.hold?.until;
   if (planLimit) return { state: "PlanLimit", text: `Plan limit until ${clockTime(planLimit, { timeZone })}` };

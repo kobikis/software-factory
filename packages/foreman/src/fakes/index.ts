@@ -49,6 +49,7 @@ import type {
   NewPullRequest,
   NewTicket,
   PlanLimit,
+  ClaudeAccountRefusal,
   NewRepo,
   ProposedBranch,
   PullRequest,
@@ -1201,6 +1202,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
   }
+  /** Claude's account refuses the Run's work (credit ran out, or the credential was refused): it fails with `account`. */
+  refuse(runId: string, account: ClaudeAccountRefusal): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason: account.message, account }, "Failed");
+  }
   /** The runner fails the Run for a reason a retry can't fix (`retry: false`). */
   failWithoutRetry(runId: string, reason: string): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, retry: false }, "Failed");
@@ -1540,7 +1545,19 @@ export interface CannedAgentRunnerOptions {
   readonly evidenceStore?: InMemoryEvidenceStore;
   /** Names Runs `<runIdPrefix>-1`, … (default "run"), so Runs started after a restart don't take an earlier Run's name. */
   readonly runIdPrefix?: string;
+  /**
+   * Claude's account refuses the first Runs started, one per entry, in
+   * order: each fails at once with CANNED_REFUSALS' words for that kind. The
+   * Runs after them work as usual. None by default.
+   */
+  readonly refusals?: readonly ClaudeAccountRefusal["kind"][];
 }
+
+/** What a canned agent reports when Claude's account refuses it, by kind, as Claude Code words it. */
+export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusal["kind"], string>> = {
+  credit: "claude-code exited with code 1: Credit balance is too low",
+  credential: 'claude-code exited with code 1: API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}',
+};
 
 /**
  * A fake PM and fake Implementers, for running the UI without a real agent:
@@ -1561,6 +1578,7 @@ export interface CannedAgentRunnerOptions {
  * real agent, each Run reports its Cost before it speaks: every PM turn adds
  * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
  * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
+ * Scripted `refusals` fail the first Runs as Claude's account refusing them would.
  */
 export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
@@ -1575,6 +1593,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #pmTurns = new Map<string, number>();
   /** Ticket Runs that asked their Question; each finishes once resumed. */
   readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
+  /** The refusals still to come, one per Run started. */
+  readonly #refusals: ClaudeAccountRefusal["kind"][];
 
   constructor({
     rounds = CANNED_GRILLING,
@@ -1586,8 +1606,10 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     repo,
     evidenceStore,
     runIdPrefix,
+    refusals = [],
   }: CannedAgentRunnerOptions = {}) {
     super(runIdPrefix === undefined ? {} : { runIdPrefix });
+    this.#refusals = [...refusals];
     this.#evidenceStore = evidenceStore;
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
@@ -1600,6 +1622,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
+    const refusal = this.#refusals.shift();
+    if (refusal !== undefined) {
+      this.#later(runId, () => this.refuse(runId, { kind: refusal, message: CANNED_REFUSALS[refusal] }));
+      return handle;
+    }
     // The canned agent loads every library Skill it was given, first thing, so a Run's Skills used can be seen end to end.
     for (const skill of request.skills ?? []) this.#later(runId, () => this.progress(runId, { kind: "skillLoaded", name: skill.name }));
     if (request.prompt.startsWith("/mattpocock-skills:retro")) {

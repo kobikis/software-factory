@@ -1,8 +1,9 @@
 import type { ForemanContext } from "./context.ts";
 import { codingHoursEnd } from "./coding-hours.ts";
-import type { InboxDecision, InboxResolution, PlanLimitItem } from "./inbox.ts";
+import type { ClaudeAccountItem, InboxDecision, InboxItem, InboxResolution, PlanLimitItem } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
-import type { PlanLimit, Timer } from "./ports/index.ts";
+import type { ClaudeAccountRefusal, PlanLimit, Timer } from "./ports/index.ts";
+import { plural } from "./text.ts";
 import type { Settings } from "./settings.ts";
 
 /** How long the factory waits for a plan limit whose reset time the agent didn't give. */
@@ -16,6 +17,10 @@ export interface PausesHost extends Pick<ForemanContext, "now" | "save" | "emit"
   setTimer(delayMs: number, task: () => Promise<void>): Timer;
   settings(): Settings;
   orders(): readonly OrderView[];
+  /** An open item changed while it waits: every Surface shows its newer self. */
+  updateInboxItem(item: InboxItem): Promise<void>;
+  /** Abandons the Order, as the owner's AbandonOrder does. */
+  abandon(order: OrderView, from: Surface): Promise<void>;
   /** New Runs may start again: start the Runs that waited, and dispatch every Frontier. */
   resume(): Promise<void>;
 }
@@ -52,6 +57,17 @@ export function ownerTime(at: Date, timeZone: string): string {
  * Inbox item says when that is. At the reset the holds lift and the Orders
  * resume on their own. The Run that hit the limit doesn't count as a failed
  * attempt; its work starts again after the reset.
+ *
+ * The Claude account hold: when a Run reports that Claude's account refused
+ * the work (credit ran out, or the credential was refused), every open Order
+ * goes on hold (a ClaudeAccount hold) and one Inbox item says why and where
+ * to fix it. There is no reset, so nothing resumes on its own: the owner's
+ * Resume lifts the holds, and Stop abandons the held Orders. The Run that
+ * was refused doesn't count as a failed attempt. The hold lasts as long as
+ * its item is open, so a restart keeps it with the item.
+ *
+ * Both a plan limit and a Claude account hold can be open at once; new Runs
+ * start only when neither holds.
  */
 export function createPauses(host: PausesHost) {
   let planLimit: { readonly resetsAt: Date; readonly timer: Timer } | undefined;
@@ -63,6 +79,10 @@ export function createPauses(host: PausesHost) {
 
   function openItem(): PlanLimitItem | undefined {
     return host.inbox().find((item): item is PlanLimitItem => item.kind === "PlanLimit");
+  }
+
+  function accountItem(): ClaudeAccountItem | undefined {
+    return host.inbox().find((item): item is ClaudeAccountItem => item.kind === "ClaudeAccount");
   }
 
   /** When the Coding Hours we are in end, if we are in them; whatever waits starts then. */
@@ -84,7 +104,8 @@ export function createPauses(host: PausesHost) {
     const held: OrderView[] = [];
     for (const order of host.orders().filter(isOpen)) {
       if (order.hold?.reason === "OrderCap") continue;
-      if (order.hold?.reason === "PlanLimit" && order.hold.until === until.toISOString()) {
+      // Claude's account holds it already, until the owner resumes: the plan limit is waited for then.
+      if (order.hold?.reason === "ClaudeAccount" || (order.hold?.reason === "PlanLimit" && order.hold.until === until.toISOString())) {
         held.push(order);
         continue;
       }
@@ -93,6 +114,48 @@ export function createPauses(host: PausesHost) {
       held.push(holding);
     }
     return held;
+  }
+
+  /** Puts every open Order not held at its cap on a ClaudeAccount hold. Returns the Orders the hold holds. */
+  async function holdForClaudeAccount(): Promise<OrderView[]> {
+    const held: OrderView[] = [];
+    for (const order of host.orders().filter(isOpen)) {
+      if (order.hold?.reason === "OrderCap") continue;
+      if (order.hold?.reason === "ClaudeAccount") {
+        held.push(order);
+        continue;
+      }
+      // A plan-limit hold gives way: the plan limit is waited for again when the owner resumes, if it still holds.
+      const holding = host.save({ ...order, hold: { reason: "ClaudeAccount", since: order.hold?.since ?? at() } });
+      await host.emit({ type: "OrderHeld", at: at(), order: holding });
+      held.push(holding);
+    }
+    return held;
+  }
+
+  /**
+   * The Claude account hold lifts: each Order it held is free again, or back
+   * on the plan limit's hold if that still holds, the item resolves, and what
+   * waited starts as after the plan limit. The one place Resume lifts the hold.
+   */
+  async function liftClaudeAccount(item: ClaudeAccountItem, resolution: Omit<InboxResolution, "at">): Promise<void> {
+    await releaseClaudeAccountHolds();
+    await host.closeInboxItem(item, resolution);
+    await host.resume();
+  }
+
+  /** Each Order a Claude account hold holds is free again, or back on the plan limit's hold if that still holds. */
+  async function releaseClaudeAccountHolds(): Promise<void> {
+    for (const order of host.orders().filter((candidate) => candidate.hold?.reason === "ClaudeAccount")) {
+      const { hold, ...rest } = order;
+      if (planLimit) {
+        const holding = host.save({ ...rest, hold: { reason: "PlanLimit", since: hold!.since, until: planLimit.resetsAt.toISOString() } });
+        await host.emit({ type: "OrderHeld", at: at(), order: holding });
+        continue;
+      }
+      const released = host.save(rest);
+      await host.emit({ type: "OrderReleased", at: at(), order: released });
+    }
   }
 
   /** The plan may be used again: plan-limit holds lift, the item resolves, and what waited starts. */
@@ -117,6 +180,7 @@ export function createPauses(host: PausesHost) {
     newRunsWait(): string | undefined {
       const { codingHours, newRunsPaused } = host.settings();
       if (newRunsPaused) return "New Runs are paused, so the Order's next Run waits until you resume them.";
+      if (accountItem()) return "Claude's account refused the work, so the Order's next Run waits until you resume from the Inbox.";
       if (planLimit) {
         return `Claude's plan limit was reached, so the Order's next Run waits until it resets (${ownerTime(planLimit.resetsAt, codingHours.timeZone)}).`;
       }
@@ -167,6 +231,26 @@ export function createPauses(host: PausesHost) {
       });
     },
 
+    /**
+     * A Run reported that Claude's account refused the work: every open Order
+     * holds until the owner resumes. A later refusal, of either kind, updates
+     * the one item with its reason.
+     */
+    async claudeAccountRefused(refusal: ClaudeAccountRefusal): Promise<void> {
+      const held = await holdForClaudeAccount();
+      const why = refusal.kind === "credit" ? "its credit ran out" : "it refused the factory's credential";
+      const orders = held.length === 1 ? "1 Order is" : `${plural(held.length, "Order")} are`;
+      const fields = {
+        title: `Claude's account refused the work: ${why}. ${orders} held until you resume.`,
+        refusal: refusal.kind,
+        message: refusal.message,
+        orderIds: held.map((order) => order.id),
+      };
+      const open = accountItem();
+      if (open) await host.updateInboxItem({ ...open, ...fields });
+      else await host.openInboxItem({ kind: "ClaudeAccount", ...fields });
+    },
+
     /** What to keep across a restart: when the plan limit resets, if one holds the Orders. */
     snapshot(): PausesState {
       return planLimit ? { planLimitResetsAt: planLimit.resetsAt.toISOString() } : {};
@@ -188,6 +272,26 @@ export function createPauses(host: PausesHost) {
         return;
       }
       planLimit = { resetsAt, timer: host.setTimer(wait, () => lift(lifted)) };
+    },
+
+    /**
+     * The owner's choice on a Claude account item. Resume lifts the hold and
+     * what waited starts. Stop abandons each held Order that is still open,
+     * then lets anything else start as the other holds allow.
+     */
+    async resolveClaudeAccount(item: ClaudeAccountItem, decision: InboxDecision, from: Surface): Promise<void> {
+      if (decision === "approve") {
+        await liftClaudeAccount(item, { outcome: "Approved", from });
+        return;
+      }
+      await host.closeInboxItem(item, { outcome: "Rejected", from });
+      for (const orderId of item.orderIds) {
+        const order = host.orders().find((candidate) => candidate.id === orderId);
+        // A merged Order's Retro isn't abandoned; it carries on once the hold is gone.
+        if (order && isOpen(order) && order.phase !== "Retro") await host.abandon(order, from);
+      }
+      await releaseClaudeAccountHolds();
+      await host.resume();
     },
 
     /** The owner's choice: resume now, or leave the Orders to wait for the reset. */

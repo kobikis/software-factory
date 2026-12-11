@@ -165,10 +165,23 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
       ...(evidence instanceof InMemoryEvidenceStore && { evidenceStore: evidence }),
       // Canned Runs die with the server, so the ones started after a restart need names of their own.
       runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
+      refusals: cannedRefusals(process.env.FACTORY_FAKE_CLAUDE_REFUSALS),
     }),
     repo,
     repoHost: fakeRepoHost(repo, local),
   };
+}
+
+/**
+ * FACTORY_FAKE_CLAUDE_REFUSALS: comma-separated `credit` or `credential`, one
+ * per canned Run Claude's account refuses, the first Runs started; to try the
+ * Claude account hold without spending anything. Anything else is ignored.
+ */
+function cannedRefusals(value: string | undefined): ("credit" | "credential")[] {
+  return (value ?? "")
+    .split(",")
+    .map((kind) => kind.trim())
+    .filter((kind): kind is "credit" | "credential" => kind === "credit" || kind === "credential");
 }
 
 /**

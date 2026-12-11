@@ -41,6 +41,7 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   OrderCap: "factory",
   MonthlyCeiling: "factory",
   PlanLimit: "factory",
+  ClaudeAccount: "factory",
   CreateRepo: "factory",
   DeliveryRefused: "factory",
   SandboxGatewayDown: "factory",
@@ -72,6 +73,14 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
   switch (item.kind) {
     case "PlanLimit":
       return `${plural(item.orderIds.length, "Order")} paused`;
+    case "ClaudeAccount": {
+      // The Orders Stop would abandon: those still open, not merged.
+      const held = item.orderIds.flatMap((orderId) => {
+        const order = orders.find((candidate) => candidate.id === orderId);
+        return order && !["Retro", "Closed", "Abandoned"].includes(order.phase) ? [order.request] : [];
+      });
+      return held.length === 0 ? "No open Orders" : held.join("; ");
+    }
     case "MonthlyCeiling":
       return "Every Order";
     case "AssistantAction":
@@ -86,10 +95,14 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
   return order?.request ?? `Order ${item.orderId}`;
 }
 
-/** The Order's open Inbox items, oldest first, including a plan-limit pause that holds it. Resolved items in `inbox` are left out. */
+/** The Order's open Inbox items, oldest first, including a plan-limit pause or a Claude account hold that holds it. Resolved items in `inbox` are left out. */
 export function orderInboxItems(order: Pick<OrderView, "id">, inbox: readonly InboxItem[]): InboxItem[] {
   return inbox
-    .filter((item) => !item.resolution && (item.orderId === order.id || (item.kind === "PlanLimit" && item.orderIds.includes(order.id))))
+    .filter(
+      (item) =>
+        !item.resolution &&
+        (item.orderId === order.id || ((item.kind === "PlanLimit" || item.kind === "ClaudeAccount") && item.orderIds.includes(order.id))),
+    )
     .toSorted((a, b) => a.openedAt.localeCompare(b.openedAt));
 }
 

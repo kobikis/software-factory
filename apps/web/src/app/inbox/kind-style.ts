@@ -40,6 +40,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   VerifierFailed: ShieldAlert,
   CredentialRequest: KeyRound,
   PlanLimit: CirclePause,
+  ClaudeAccount: KeyRound,
   MergeGate: GitMerge,
   AssistantAction: Bot,
   OrderSuggestion: Lightbulb,

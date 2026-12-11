@@ -84,6 +84,19 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["You've hit your limit", "a guess"],
     controls: ["Resume now", "Keep waiting…"],
   },
+  ClaudeAccount: {
+    item: {
+      id: "i22",
+      openedAt: base.openedAt,
+      kind: "ClaudeAccount",
+      title: "Claude's account refused the work: its credit ran out. 1 Order is held until you resume.",
+      refusal: "credit",
+      message: "Credit balance is too low",
+      orderIds: ["o1"],
+    },
+    shows: ["Credit balance is too low", "credit ran out", "Claude Console", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "Factory settings → Claude for the factory", "Opened"],
+    controls: ["Resume", "Stop…"],
+  },
   MergeGate: {
     item: { ...base, id: "i13", kind: "MergeGate", title: "Merge Dark mode into main", pullRequest: { number: "18", url: "https://example.com/pr/18" }, changeSize: { files: 4, insertions: 120, deletions: 14 }, checks: [{ name: "CI / e2e", state: "passed" }], holdout, cost },
     shows: ["Checks", "1 of 1 Check passed", "Holdout Scenarios", "3 of 3 Holdout Scenarios passed", "Change", "+120 −14 · 4 files", "CI / e2e", "Saw the toggle.", "PR #18", "Cost: $4.10 estimated"],

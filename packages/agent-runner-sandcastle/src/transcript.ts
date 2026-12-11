@@ -1,4 +1,12 @@
-import { LIBRARY_PLUGIN, parseFinishCheckReport, type Cost, type FinishCheck, type PlanLimit } from "@software-factory/foreman";
+import {
+  CREDENTIAL_SHAPES,
+  LIBRARY_PLUGIN,
+  parseFinishCheckReport,
+  type ClaudeAccountRefusal,
+  type Cost,
+  type FinishCheck,
+  type PlanLimit,
+} from "@software-factory/foreman";
 
 /** A session's cumulative totals as Claude Code's `result` line reports them. */
 export type SessionTotals = Cost;
@@ -12,6 +20,26 @@ export const NO_COST: Cost = {
 };
 
 const LIMIT_TEXT = /hit your (?:[\w-]+ )?limit/i;
+
+/** Anthropic refusing an API key whose Console balance is empty. */
+const CREDIT_TEXT = /credit balance is too low/i;
+/** Anthropic refusing the credential: a 401, an invalid or revoked key, an expired subscription token. */
+const CREDENTIAL_TEXT =
+  /API Error: 401\b|\b401\b[^\n]*(?:authenticat|unauthori[sz]ed|bearer|api[ -]key|token)|authentication_error|invalid bearer token|invalid x-api-key|invalid api key|oauth token (?:has )?expired|token (?:has been )?revoked|api key (?:has been )?(?:revoked|disabled)/i;
+
+/** Anything shaped like a credential in text the agent reported: a known key's shape, a bearer value, a long token. */
+const REDACTED_SHAPES: readonly RegExp[] = [
+  ...CREDENTIAL_SHAPES.map(({ pattern }) => new RegExp(pattern.source, "g")),
+  /\bsk-ant-[\w-]*/gi,
+  /(?<=\b[Bb]earer\s+)(?!token\b)[\w.~+/=-]{8,}/g,
+  /(?<=\b(?:x-api-key|api[_-]?key|token)["']?\s*[:=]\s*["']?)[\w.~+/=-]{8,}/gi,
+  /\b[A-Za-z0-9_-]{40,}\b/g,
+];
+
+/** `text` with every credential-looking value replaced by "[redacted]". */
+export function redactCredentials(text: string): string {
+  return REDACTED_SHAPES.reduce((redacted, shape) => redacted.replace(shape, "[redacted]"), text);
+}
 
 /**
  * What one `claude --print` invocation said, read from its stream-json lines.
@@ -92,6 +120,20 @@ export class Transcript {
     const message = text?.trim() || "The Claude plan's usage limit was reached.";
     const resetsAt = this.#rateLimitRejected?.resetsAt;
     return resetsAt ? { message, resetsAt } : { message };
+  }
+
+  /**
+   * Set when Claude's account refused the invocation: its credit ran out, or
+   * Claude refused the credential. Read from the error result's text, or the
+   * process's error output, with any credential in it redacted.
+   */
+  claudeAccount(errorText = ""): ClaudeAccountRefusal | undefined {
+    const texts = [this.result?.isError ? this.result.text : "", errorText];
+    const credit = texts.find((candidate) => CREDIT_TEXT.test(candidate));
+    if (credit !== undefined) return { kind: "credit", message: redactCredentials(credit.trim()) };
+    const credential = texts.find((candidate) => CREDENTIAL_TEXT.test(candidate));
+    if (credential !== undefined) return { kind: "credential", message: redactCredentials(credential.trim()) };
+    return undefined;
   }
 
   #readAssistant(message: Record<string, unknown>): void {

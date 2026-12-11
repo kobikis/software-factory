@@ -6,6 +6,7 @@
 export {
   choiceText,
   createRepoText,
+  claudeAccountText,
   githubActionText,
   mcpActionText,
   unknownSenderText,

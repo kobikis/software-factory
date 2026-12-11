@@ -37,6 +37,17 @@ describe("what an Inbox item is about", () => {
     );
   });
 
+  it("names the open Orders a Claude account hold holds, which Stop would abandon", () => {
+    const held = [
+      ...orders,
+      { id: "o2", request: "Add a changelog page", phase: "Grilling" } as OrderView,
+      { id: "o3", request: "Gone already", phase: "Abandoned" } as OrderView,
+    ];
+    const account = { id: "x", kind: "ClaudeAccount", title: "t", openedAt: "", refusal: "credit", message: "", orderIds: ["o1", "o2", "o3"] } as InboxItem;
+    expect(inboxItemSubject(account, held)).toBe("Add a dark mode toggle; Add a changelog page");
+    expect(inboxItemSubject({ ...account, orderIds: ["o3"] } as InboxItem, held)).toBe("No open Orders");
+  });
+
   it("names the factory, the Assistant or the paused Orders for items without an Order", () => {
     expect(inboxItemSubject({ ...item({ id: "x" }), orderIds: ["o1", "o2"] } as InboxItem, orders)).toBe("2 Orders paused");
     expect(inboxItemSubject({ id: "x", kind: "MonthlyCeiling", title: "t", openedAt: "", month: "2026-12", costUsd: 1, ceilingUsd: 1 }, orders)).toBe(
@@ -178,6 +189,7 @@ describe("what a rejection asks the owner", () => {
       "VerifyingEscalation",
       "VerifierFailed",
       "PlanLimit",
+      "ClaudeAccount",
       "AssistantAction",
       "OrderSuggestion",
       "CreateRepo",
@@ -198,6 +210,13 @@ describe("what a rejection asks the owner", () => {
   it("asks a rejection without a comment to confirm it, by the item's subject and its reject label", () => {
     expect(rejectionConfirmation({ kind: "OrderCap" } as never, "Add a dark mode toggle")).toEqual({
       question: "Stop: Add a dark mode toggle?",
+      action: "Stop",
+    });
+  });
+
+  it("asks Stop on a Claude account hold to confirm abandoning the held Orders, by name", () => {
+    expect(rejectionConfirmation({ kind: "ClaudeAccount" } as never, "Add a dark mode toggle; Add a changelog page")).toEqual({
+      question: "Stop and abandon the held Orders: Add a dark mode toggle; Add a changelog page?",
       action: "Stop",
     });
   });

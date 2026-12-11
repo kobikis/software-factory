@@ -3,6 +3,7 @@
 import type { AssistantGitHubWrite, AssistantMcpCall, InboxItem, OrderView } from "@software-factory/foreman";
 import {
   brainChangeDestination,
+  claudeAccountText,
   createRepoText,
   githubActionText,
   mcpActionText,
@@ -260,6 +261,20 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           <em>{item.message}</em> The paused Orders resume on their own at <When at={item.resetsAt} testId="plan-limit-reset" />
           {item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.
         </Para>
+      );
+    case "ClaudeAccount":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="claude-account-message">
+            <em>{item.message}</em>
+          </Para>
+          <Para>
+            <InboxWords text={claudeAccountText(item.refusal)} />
+          </Para>
+          <Para>
+            Opened <When at={item.openedAt} testId="claude-account-opened" />. Nothing resumes on its own; Runs already working carry on.
+          </Para>
+        </div>
       );
     case "BrainChange": {
       const { proposal, proposedBy } = item;

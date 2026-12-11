@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "../index.ts";
 import {
   CANNED_HOLDOUT_SCENARIOS,
+  CANNED_REFUSALS,
   CANNED_RETRO_LESSONS,
   CANNED_TICKETS,
   CannedAgentRunner,
@@ -176,5 +177,21 @@ describe("the canned agent runner", () => {
         { files: 1 + manifest, findings: [] },
       ]);
     }
+  });
+
+  it("is refused by Claude's account on the Runs it was scripted to refuse, then works again once resumed", async () => {
+    const agentRunner = new CannedAgentRunner({ refusals: ["credit"] });
+    const ports = createFakePorts({ agentRunner });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+
+    await vi.waitFor(() => expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "ClaudeAccount", refusal: "credit" })]));
+    expect(order().runs[0]).toMatchObject({ status: "Interrupted", failure: CANNED_REFUSALS.credit });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+
+    // The grilling starts again, and this time the canned PM asks its first round.
+    await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
   });
 });
