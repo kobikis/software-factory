@@ -3,7 +3,8 @@ import type { CommandResult, RebuildSandboxImage, ResolveInboxItem } from "./com
 import type { ForemanContext } from "./context.ts";
 import type { SandboxBuildFailedItem, SandboxDockerfileOldFormItem } from "./inbox.ts";
 import type { RepoHost, RepoImageBuildOptions, RepoImageRequest, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
-import { BASE_IMAGE_REPOSITORY, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
+import { BASE_IMAGE_REPOSITORY, SANDBOX_BUILD_TIMEOUT_MS, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
+import { duration } from "./retries.ts";
 import { errorText } from "./text.ts";
 
 /** What the sandbox images need from the Foreman that hosts them. */
@@ -34,12 +35,12 @@ export const BASE_IMAGE_FAILED = "The sandbox base image failed to build, so the
 
 /** Why a Run waits while its repo's image builds, as an Order's conversation says it. */
 export function repoImageBuilding(targetRepo: string): string {
-  return `The factory is building ${targetRepo}'s sandbox image from its ${SANDBOX_DOCKERFILE_PATH}, so the Order's next Run waits until it's built.`;
+  return `The factory is building ${targetRepo}'s Repo image from its ${SANDBOX_DOCKERFILE_PATH}, so the Order's next Run waits until it's built.`;
 }
 
 /** Why a Run waits while its repo's image build has failed, as an Order's conversation says it. */
 export function repoImageFailed(targetRepo: string): string {
-  return `${targetRepo}'s sandbox image failed to build, so the Order's next Run waits until you retry it or use the base image from the Inbox.`;
+  return `${targetRepo}'s Repo image failed to build, so the Order's next Run waits until you retry it or use the base image from the Inbox.`;
 }
 
 /** Why a Run waits while its repo's Dockerfile isn't in the short form (the old full-template form, say), as an Order's conversation says it. */
@@ -115,11 +116,11 @@ export interface SandboxImageView {
 
 /** The Target Repo page's words for each state. */
 export const SANDBOX_IMAGE_SUMMARIES = {
-  own: `Its Runs use its own image, built from its ${SANDBOX_DOCKERFILE_PATH} on the base image.`,
+  own: `Its Runs use its Repo image, built from its ${SANDBOX_DOCKERFILE_PATH} on the base image.`,
   base: `It has no ${SANDBOX_DOCKERFILE_PATH} on its default branch, so its Runs use the base image.`,
-  override: `You chose Use the base image for its current ${SANDBOX_DOCKERFILE_PATH}, so its Runs use the base image until the file changes. Rebuild tries its own image again.`,
-  building: `Its image is building from its ${SANDBOX_DOCKERFILE_PATH}. Its Runs wait until it's built.`,
-  failed: "Its image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
+  override: `You chose Use the base image for its current ${SANDBOX_DOCKERFILE_PATH}, so its Runs use the base image until the file changes. Rebuild tries its Repo image again.`,
+  building: `Its Repo image is building from its ${SANDBOX_DOCKERFILE_PATH}. Its Runs wait until it's built.`,
+  failed: "Its Repo image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
   oldForm: `Its ${SANDBOX_DOCKERFILE_PATH} isn't in the short form, so the factory won't build it. Its Runs wait until you convert it to the short form and rebuild, or use the base image from the Inbox.`,
   baseBuilding: "The factory is building its sandbox base image. Every Run waits until it's built.",
   baseFailed: "The sandbox base image failed to build. Every Run waits until you retry it from the Inbox.",
@@ -242,6 +243,27 @@ export function createSandboxImages(host: SandboxImagesHost) {
       .catch((error: unknown) => console.error("Foreman could not take the sandbox base image's build", error));
   }
 
+  /**
+   * Opens the one SandboxBuildFailed item for a failed build of the Base
+   * image or, with `repo`, of that repo's Repo image (unless one is open).
+   */
+  async function openBuildFailed(result: Extract<SandboxImageBuild, { ok: false }>, repo?: { readonly targetRepo: string; readonly dockerfileHash: string }): Promise<void> {
+    const what = repo === undefined ? "The sandbox base image" : `${repo.targetRepo}'s Repo image`;
+    console.error(`${what} ${result.image} failed to build: ${result.error}`);
+    if ((repo === undefined ? baseItem() : repoItem(repo.targetRepo)) !== undefined) return;
+    const how = result.timedOut ? `didn't build within ${duration(SANDBOX_BUILD_TIMEOUT_MS)}` : "failed to build";
+    const waits = repo === undefined ? "Every Run waits until you retry." : "Its Runs wait until you retry or use the base image.";
+    await host.openInboxItem({
+      kind: "SandboxBuildFailed",
+      title: `${what} ${how}. ${waits}`,
+      ...repo,
+      image: result.image,
+      error: result.error,
+      logTail: result.logTail,
+      ...(result.timedOut && { timedOut: true }),
+    });
+  }
+
   async function built(result: SandboxImageBuild): Promise<void> {
     if (result.ok) {
       remember(undefined, result.image, true);
@@ -252,18 +274,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     }
     base = { state: "failed" };
     changed();
-    console.error(`The sandbox base image ${result.image} failed to build: ${result.error}`);
-    if (baseItem() !== undefined) return;
-    await host.openInboxItem({
-      kind: "SandboxBuildFailed",
-      title: result.timedOut
-        ? "The sandbox base image didn't build within 20 minutes. Every Run waits until you retry."
-        : "The sandbox base image failed to build. Every Run waits until you retry.",
-      image: result.image,
-      error: result.error,
-      logTail: result.logTail,
-      ...(result.timedOut && { timedOut: true }),
-    });
+    await openBuildFailed(result);
   }
 
   /** What a repo's image is known by in its state: its Dockerfile, the Base image, and a Rebuild's revision. */
@@ -280,7 +291,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
       .ensureRepo(request, ...(options.rebuild ? [{ rebuild: true }] : []))
       .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: targetRepo, error: errorText(error), logTail: "" }))
       .then((result) => host.serially(() => repoBuilt(targetRepo, dockerfileHash(request.dockerfile), key, result)))
-      .catch((error: unknown) => console.error(`Foreman could not take ${targetRepo}'s sandbox image build`, error));
+      .catch((error: unknown) => console.error(`Foreman could not take ${targetRepo}'s Repo image build`, error));
   }
 
   async function repoBuilt(targetRepo: string, hash: string, key: string, result: SandboxImageBuild): Promise<void> {
@@ -294,20 +305,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
       return;
     }
     repos.set(targetRepo, { state: "failed" });
-    console.error(`${targetRepo}'s sandbox image ${result.image} failed to build: ${result.error}`);
-    if (repoItem(targetRepo) !== undefined) return;
-    await host.openInboxItem({
-      kind: "SandboxBuildFailed",
-      title: result.timedOut
-        ? `${targetRepo}'s sandbox image didn't build within 20 minutes. Its Runs wait until you retry or use the base image.`
-        : `${targetRepo}'s sandbox image failed to build. Its Runs wait until you retry or use the base image.`,
-      targetRepo,
-      dockerfileHash: hash,
-      image: result.image,
-      error: result.error,
-      logTail: result.logTail,
-      ...(result.timedOut && { timedOut: true }),
-    });
+    await openBuildFailed(result, { targetRepo, dockerfileHash: hash });
   }
 
   /** New Runs may start again (on one repo, or, without one, anywhere): the work that waited for an image goes, then the held Runs. */
@@ -320,7 +318,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
         try {
           await task();
         } catch (error) {
-          console.error(`Foreman could not take up what waited for ${repo}'s sandbox image`, error);
+          console.error(`Foreman could not take up what waited for ${repo}'s Repo image`, error);
         }
       }
     }
@@ -386,7 +384,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     try {
       if (!options.rebuild) found = await host.images.builtRepo(request);
     } catch (error) {
-      console.error(`Foreman could not look for ${targetRepo}'s sandbox image; it builds it`, error);
+      console.error(`Foreman could not look for ${targetRepo}'s Repo image; it builds it`, error);
     }
     if (found !== undefined) {
       remember(targetRepo, found, false);
@@ -507,7 +505,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     if (host.override !== undefined) return { ok: false, error: `FACTORY_SANDBOX_IMAGE is set, so every Run uses ${host.override} and the factory builds no image.` };
     if (base.state === "failed") return { ok: false, error: "The sandbox base image failed to build: retry it from the Inbox first." };
     if (base.state !== "ready") return { ok: false, error: "The sandbox base image is still building: every repo's image waits for it." };
-    if (repos.get(targetRepo)?.state === "building") return { ok: false, error: `${targetRepo}'s sandbox image is already building.` };
+    if (repos.get(targetRepo)?.state === "building") return { ok: false, error: `${targetRepo}'s Repo image is already building.` };
     const item = repoItem(targetRepo);
     const stillRefused = item?.kind === "SandboxDockerfileOldForm" ? await stillOldForm(targetRepo) : undefined;
     if (stillRefused !== undefined) return { ok: false, error: `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} still isn't in the short form (${stillRefused}): convert it first.` };

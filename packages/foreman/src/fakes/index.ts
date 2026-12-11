@@ -90,7 +90,8 @@ import type {
   SandboxImageBuild,
   SandboxImages,
 } from "../ports/index.ts";
-import { ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug } from "../ports/sandbox-images.ts";
+import { ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug, SANDBOX_BUILD_TIMEOUT_MS } from "../ports/sandbox-images.ts";
+import { duration } from "../retries.ts";
 import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { DiffCheckResult } from "../diff-check.ts";
@@ -2328,7 +2329,7 @@ export class FakeSandboxImages implements SandboxImages {
     const failed: SandboxImageBuild = {
       ok: false,
       image: this.baseImage,
-      error: options.timedOut ? "The build ran past its 20-minute limit and was stopped." : "docker build exited with code 1.",
+      error: options.timedOut ? `The build ran past its time limit (${duration(SANDBOX_BUILD_TIMEOUT_MS)}) and was stopped.` : "docker build exited with code 1.",
       logTail: options.log ?? CANNED_BUILD_LOG,
       ...(options.timedOut && { timedOut: true }),
     };
@@ -2414,7 +2415,7 @@ export class FakeSandboxImages implements SandboxImages {
         : {
             ok: false,
             image,
-            error: options.timedOut ? "The build ran past its 20-minute limit and was stopped." : "docker build exited with code 1.",
+            error: options.timedOut ? `The build ran past its time limit (${duration(SANDBOX_BUILD_TIMEOUT_MS)}) and was stopped.` : "docker build exited with code 1.",
             logTail: options.log ?? CANNED_REPO_BUILD_LOG,
             ...(options.timedOut && { timedOut: true }),
           };

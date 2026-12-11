@@ -33,7 +33,7 @@ async function repoBuildFailed() {
   await real.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: TURNCALL });
   await vi.waitFor(() => expect(foreman.inbox().some((candidate) => candidate.kind === "SandboxBuildFailed")).toBe(true));
   const item = foreman.inbox().find((candidate) => candidate.kind === "SandboxBuildFailed")!;
-  const message = () => slack.messages().find((candidate) => candidate.text.includes("kobikis/turncall's sandbox image failed to build"));
+  const message = () => slack.messages().find((candidate) => candidate.text.includes("kobikis/turncall's Repo image failed to build"));
   await vi.waitFor(() => expect(message()).toBeDefined());
   return { ports, foreman, commands, slack, item, message };
 }
@@ -87,7 +87,7 @@ describe("a repo's failed sandbox image build in Slack", () => {
     const { item, message } = await repoBuildFailed();
 
     const blocks = JSON.stringify(message()!.blocks);
-    expect(blocks).toContain("couldn't build kobikis/turncall's sandbox image");
+    expect(blocks).toContain("couldn't build kobikis/turncall's Repo image");
     expect(blocks).toContain("E: Unable to locate package postgresql-15-pgvector");
     expect(blocks).toContain("Use the base image runs the repo's Runs on the base image until that file changes.");
     expect(message()!.blocks!.find((block) => block.type === "actions")).toEqual({

@@ -547,7 +547,7 @@ export interface SandboxGatewayDownItem extends InboxItemBase {
 }
 
 /**
- * A sandbox image failed to build, or ran past its 20-minute limit
+ * A sandbox image failed to build, or ran past its time limit (SANDBOX_BUILD_TIMEOUT_MS)
  * (ADR-0018): the Base image, which every Run needs, or one Target Repo's
  * image (`targetRepo`), which that repo's Runs need. Those Runs wait while
  * the item is open, and none counts as a failed attempt. Approving (Retry)
@@ -576,7 +576,7 @@ export interface SandboxBuildFailedItem extends InboxItemBase {
 /** What a sandbox image build failure means while its item is open, in the words every Surface shows. */
 export function sandboxBuildFailedText(item: Pick<SandboxBuildFailedItem, "image" | "error" | "targetRepo">): string {
   if (item.targetRepo !== undefined) {
-    return `The factory couldn't build ${item.targetRepo}'s sandbox image ${item.image} from .sandcastle/Dockerfile on its default branch: ${item.error} Its Runs wait until it's built, and none counts as a failed attempt.`;
+    return `The factory couldn't build ${item.targetRepo}'s Repo image ${item.image} from .sandcastle/Dockerfile on its default branch: ${item.error} Its Runs wait until it's built, and none counts as a failed attempt.`;
   }
   return `The factory couldn't build its sandbox base image ${item.image}: ${item.error} Every Run waits until it's built, and none counts as a failed attempt.`;
 }

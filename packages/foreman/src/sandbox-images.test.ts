@@ -253,7 +253,7 @@ describe("each Target Repo's own image", () => {
     expect(ports.agentRunner.runs).toEqual([]);
     expect(foreman.orders()[0]!.conversation.at(-1)?.text).toBe(repoImageBuilding(REPO));
     expect(foreman.orders()[0]!.conversation.at(-1)?.text).toBe(
-      "The factory is building kobikis/example-app's sandbox image from its .sandcastle/Dockerfile, so the Order's next Run waits until it's built.",
+      "The factory is building kobikis/example-app's Repo image from its .sandcastle/Dockerfile, so the Order's next Run waits until it's built.",
     );
 
     // Another repo's Runs don't wait for it.
@@ -387,7 +387,7 @@ describe("a failed Repo image build", () => {
 
     expect(buildItems()[0]).toMatchObject({
       kind: "SandboxBuildFailed",
-      title: "kobikis/example-app's sandbox image failed to build. Its Runs wait until you retry or use the base image.",
+      title: "kobikis/example-app's Repo image failed to build. Its Runs wait until you retry or use the base image.",
       targetRepo: REPO,
       image: imageOf(ports),
       error: "docker build exited with code 1.",
@@ -415,7 +415,7 @@ describe("a failed Repo image build", () => {
 
     await vi.waitFor(() => expect(buildItems()).toHaveLength(1));
     expect(buildItems()[0]).toMatchObject({
-      title: "kobikis/example-app's sandbox image didn't build within 20 minutes. Its Runs wait until you retry or use the base image.",
+      title: "kobikis/example-app's Repo image didn't build within 20 minutes. Its Runs wait until you retry or use the base image.",
       timedOut: true,
     });
   });
@@ -520,7 +520,7 @@ describe("the Target Repo page's sandbox image", () => {
       builtAt: "2026-12-11T10:00:00.000Z",
       log: "repo",
       canRebuild: true,
-      summary: "Its Runs use its own image, built from its .sandcastle/Dockerfile on the base image.",
+      summary: "Its Runs use its Repo image, built from its .sandcastle/Dockerfile on the base image.",
     });
   });
 
@@ -549,7 +549,7 @@ describe("the Target Repo page's sandbox image", () => {
     });
     await startOrder();
 
-    expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "building", canRebuild: false, summary: "Its image is building from its .sandcastle/Dockerfile. Its Runs wait until it's built." });
+    expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "building", canRebuild: false, summary: "Its Repo image is building from its .sandcastle/Dockerfile. Its Runs wait until it's built." });
     expect(changes).toEqual([REPO]);
 
     build.finish({ ok: false, image: imageOf(ports), error: "docker build exited with code 1.", logTail: CANNED_REPO_BUILD_LOG });
@@ -559,7 +559,7 @@ describe("the Target Repo page's sandbox image", () => {
       state: "failed",
       log: "repo",
       canRebuild: true,
-      summary: "Its image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
+      summary: "Its Repo image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
     });
     expect(await ports.sandboxImages.buildLog(REPO)).toBe(CANNED_REPO_BUILD_LOG);
     expect(changes).toEqual([REPO, REPO]);
@@ -571,7 +571,7 @@ describe("the Target Repo page's sandbox image", () => {
       image: FAKE_BASE_IMAGE,
       log: "repo",
       canRebuild: true,
-      summary: "You chose Use the base image for its current .sandcastle/Dockerfile, so its Runs use the base image until the file changes. Rebuild tries its own image again.",
+      summary: "You chose Use the base image for its current .sandcastle/Dockerfile, so its Runs use the base image until the file changes. Rebuild tries its Repo image again.",
     });
   });
 
@@ -638,7 +638,7 @@ describe("Rebuild, from the Target Repo page", () => {
     });
     expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "building", image: imageOf(ports), builtAt: "2026-12-11T10:00:00.000Z" });
     // A second Rebuild while it builds is refused.
-    expect(await rebuild(foreman)).toEqual({ ok: false, error: "kobikis/example-app's sandbox image is already building." });
+    expect(await rebuild(foreman)).toEqual({ ok: false, error: "kobikis/example-app's Repo image is already building." });
 
     build.finish();
     await vi.waitFor(async () => expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "own", image: rebuilt, builtAt: "2026-12-11T11:30:00.000Z" }));

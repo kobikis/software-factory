@@ -640,7 +640,7 @@ describe("a Local repo's own sandbox image", () => {
 
     const gate = () => foreman.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate")!;
     expect(ports.agentRunner.testRuns).toEqual([]);
-    expect(gate().checks).toEqual([{ name: "local tests", state: "pending", reason: expect.stringContaining("building local/tools/offline's sandbox image") }]);
+    expect(gate().checks).toEqual([{ name: "local tests", state: "pending", reason: expect.stringContaining("building local/tools/offline's Repo image") }]);
 
     build.finish();
 

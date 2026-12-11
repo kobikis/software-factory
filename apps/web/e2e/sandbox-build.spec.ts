@@ -79,7 +79,7 @@ test("a failed base image build waits in the Inbox with its log and Retry only; 
 
 // A Target Repo's own image (ADR-0018): FACTORY_FAKE_REPO_DOCKERFILES gives kobikis/example-app a short
 // .sandcastle/Dockerfile on main, and FACTORY_FAKE_SANDBOX_BUILD=fail-repo-twice fails its first two builds.
-const REPO_TITLE = "kobikis/example-app's sandbox image failed to build. Its Runs wait until you retry or use the base image.";
+const REPO_TITLE = "kobikis/example-app's Repo image failed to build. Its Runs wait until you retry or use the base image.";
 
 test("a repo's failed image build waits in the Inbox with its log, Retry and Use the base image; Use the base image starts its Runs", async ({ page, request: api }) => {
   test.slow();
@@ -91,13 +91,13 @@ test("a repo's failed image build waits in the Inbox with its log, Retry and Use
     const orderUrl = page.url();
     const conversation = page.getByRole("list", { name: "Conversation" });
     await expect(conversation).toContainText(
-      "The factory is building kobikis/example-app's sandbox image from its .sandcastle/Dockerfile, so the Order's next Run waits until it's built.",
+      "The factory is building kobikis/example-app's Repo image from its .sandcastle/Dockerfile, so the Order's next Run waits until it's built.",
     );
 
     await page.goto(`${factory.url}/inbox`);
     const card = await openInboxItem(page, REPO_TITLE, { kind: "Sandbox image failed", timeout: 30_000 });
     await expect(card.getByTestId("sandbox-build-failed")).toHaveText(
-      /^The factory couldn't build kobikis\/example-app's sandbox image sandcastle:kobikis-example-app-[0-9a-f]+ from \.sandcastle\/Dockerfile on its default branch: docker build exited with code 1\. Its Runs wait until it's built, and none counts as a failed attempt\.$/,
+      /^The factory couldn't build kobikis\/example-app's Repo image sandcastle:kobikis-example-app-[0-9a-f]+ from \.sandcastle\/Dockerfile on its default branch: docker build exited with code 1\. Its Runs wait until it's built, and none counts as a failed attempt\.$/,
     );
     await expect(card.getByRole("region", { name: "End of the build log" })).toContainText("E: Unable to locate package postgresql-15-pgvector");
     await expect(card).toContainText("Use the base image runs the repo's Runs on the base image until that file changes.");

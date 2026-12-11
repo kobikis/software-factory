@@ -9,7 +9,7 @@ import { startOwnFactory } from "./own-factory";
 // main, and FACTORY_FAKE_SANDBOX_BUILD=fail-repo-once fails its first build a moment after it starts and
 // takes a moment over each later one. Nothing runs docker.
 
-const REPO_TITLE = "kobikis/example-app's sandbox image failed to build. Its Runs wait until you retry or use the base image.";
+const REPO_TITLE = "kobikis/example-app's Repo image failed to build. Its Runs wait until you retry or use the base image.";
 const TAG = /^sandcastle:kobikis-example-app-[0-9a-f]+$/;
 
 function imagePanel(page: Page) {
@@ -33,7 +33,7 @@ test("the Target Repo page shows its image as it builds, fails, runs on the base
     await expect(panel.getByRole("button", { name: "Building…" })).toBeDisabled();
     await expect(panel.getByTestId("sandbox-image-state")).toHaveText("Failed", { timeout: 30_000 });
     await expect(panel.getByTestId("sandbox-image-summary")).toHaveText(
-      "Its image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
+      "Its Repo image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
     );
     const failedLog = panel.getByRole("link", { name: "Last build log" });
     const failedText = await (await api.get(`${factory.url}${await failedLog.getAttribute("href")}`)).text();
@@ -57,7 +57,7 @@ test("the Target Repo page shows its image as it builds, fails, runs on the base
     await expect(panel.getByTestId("sandbox-image-state")).toHaveText("Building…");
     await expect(panel.getByTestId("sandbox-image-state")).toHaveText("Built", { timeout: 30_000 });
     await expect(panel.getByTestId("sandbox-image-tag")).toHaveText(TAG);
-    await expect(panel.getByTestId("sandbox-image-summary")).toHaveText("Its Runs use its own image, built from its .sandcastle/Dockerfile on the base image.");
+    await expect(panel.getByTestId("sandbox-image-summary")).toHaveText("Its Runs use its Repo image, built from its .sandcastle/Dockerfile on the base image.");
     const builtAt = panel.getByTestId("sandbox-image-built-at").locator("time");
     expect(Date.now() - Date.parse((await builtAt.getAttribute("datetime"))!)).toBeLessThan(5 * 60_000);
     const builtLog = panel.getByRole("link", { name: "Last build log" });

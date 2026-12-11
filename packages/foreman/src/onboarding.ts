@@ -6,7 +6,8 @@ import type { InboxResolution, OnboardingItem } from "./inbox.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import { ORIGIN_NAMES, type OrderView, type Surface } from "./orders.ts";
 import type { BrainPage, FinishCheckRequest, ForemanPorts, RepoPullRequest, RunEvent, SandboxImageBuild, TestRunResult } from "./ports/index.ts";
-import { SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
+import { SANDBOX_BUILD_TIMEOUT_MS, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
+import { duration } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
@@ -572,7 +573,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     }
     if (!result.ok && result.notStarted === true) return couldNotRun(checked, `its image's build couldn't start: ${result.error}`);
     if (!result.ok) {
-      const how = result.timedOut === true ? "didn't build on the base image within 20 minutes" : "didn't build on the base image";
+      const how = result.timedOut === true ? `didn't build on the base image within ${duration(SANDBOX_BUILD_TIMEOUT_MS)}` : "didn't build on the base image";
       await failed(checked, { what: `Its \`${SANDBOX_DOCKERFILE_PATH}\` ${how}: ${result.error}`, output: result.logTail });
       return;
     }

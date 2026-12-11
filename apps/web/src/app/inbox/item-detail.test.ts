@@ -166,7 +166,7 @@ const SAMPLES: Readonly<
       id: "i24",
       openedAt: base.openedAt,
       kind: "SandboxBuildFailed",
-      title: "kobikis/turncall's sandbox image failed to build. Its Runs wait until you retry or use the base image.",
+      title: "kobikis/turncall's Repo image failed to build. Its Runs wait until you retry or use the base image.",
       targetRepo: "kobikis/turncall",
       dockerfileHash: "0123456789abcdef",
       image: "sandcastle:kobikis-turncall-0123456789ab",
@@ -174,7 +174,7 @@ const SAMPLES: Readonly<
       logTail: "#6 9.87 E: Unable to locate package postgresql-15-pgvector",
     },
     shows: [
-      "The factory couldn't build kobikis/turncall's sandbox image sandcastle:kobikis-turncall-0123456789ab from .sandcastle/Dockerfile on its default branch: docker build exited with code 1.",
+      "The factory couldn't build kobikis/turncall's Repo image sandcastle:kobikis-turncall-0123456789ab from .sandcastle/Dockerfile on its default branch: docker build exited with code 1.",
       "Its Runs wait until it's built",
       "End of the build log",
       "E: Unable to locate package postgresql-15-pgvector",
