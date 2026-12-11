@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
+import { createForeman, inboxItemSubject, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
 import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
@@ -252,12 +252,13 @@ describe("Resume checks the factory's Claude credential first", () => {
     const resuming = foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
     await vi.waitFor(() => expect(ports.claudeAccountCheck.checks).toBe(1));
     const later = await startOrder("Add a changelog page");
-    expect(later.order().hold).toBeUndefined();
+    expect(later.order().phase).toBe("Intake");
     expect(await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "reject", from: "slack" })).toEqual({ ok: true });
     answer({ ok: true });
 
     expect(await resuming).toEqual({ ok: false, error: "That Inbox item is already resolved, or there is no such item." });
     expect(order().phase).toBe("Abandoned");
+    expect(later.order().phase).toBe("Abandoned");
   });
 });
 
@@ -277,17 +278,41 @@ describe("Stop on a Claude account item", () => {
   });
 });
 
-describe("after Stop", () => {
-  it("lets an Order that came in during the hold, which Stop didn't name, start", async () => {
-    const { ports, startOrder, latestRun, resolve } = await building();
+describe("an Order that comes into work during the hold", () => {
+  it("goes on the hold when it is created, and Stop names and abandons it", async () => {
+    const { ports, foreman, order, startOrder, accountItems, resolve } = await building();
     await ports.agentRunner.refuse("run-4", CREDIT);
     const later = await startOrder("Add a changelog page");
+
+    expect(later.order().hold).toMatchObject({ reason: "ClaudeAccount" });
     expect(later.order().runs).toEqual([]);
+    expect(accountItems()[0]!.orderIds).toEqual(expect.arrayContaining([order().id, later.orderId]));
+    expect(accountItems()[0]!.title).toMatch(/2 Orders are held/);
+    expect(inboxItemSubject(accountItems()[0]!, foreman.orders())).toContain("Add a changelog page");
 
+    expect(await resolve("reject")).toEqual({ ok: true });
+
+    expect(later.order().phase).toBe("Abandoned");
+    expect(ports.agentRunner.runs.some((run) => run.request.orderId === later.orderId)).toBe(false);
+  });
+
+  it("goes on the hold when the owner continues it past its cap", async () => {
+    const { ports, foreman, startOrder, accountItems, resolve } = await factory({ settings: { orderCapUsd: 1 } });
+    const first = await startOrder();
+    const second = await startOrder("Add a changelog page");
+    await ports.agentRunner.refuse("run-1", CREDIT);
+    // The second Order's grilling Run, still working, reports Cost past the cap.
+    await ports.agentRunner.reportCost("run-2", { inputTokens: 1, outputTokens: 1, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 2 });
+    await ports.agentRunner.finish("run-2");
+    expect(second.order().hold).toMatchObject({ reason: "OrderCap" });
+    const cap = foreman.inbox().find((item) => item.kind === "OrderCap")!;
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: cap.id, decision: "approve", from: "ui" });
+
+    expect(second.order().hold).toMatchObject({ reason: "ClaudeAccount" });
+    expect(accountItems()[0]!.orderIds).toEqual(expect.arrayContaining([first.orderId, second.orderId]));
     await resolve("reject");
-
-    expect(later.order().phase).not.toBe("Abandoned");
-    expect(latestRun().request).toMatchObject({ orderId: later.orderId, role: "pm" });
+    expect(second.order().phase).toBe("Abandoned");
   });
 });
 

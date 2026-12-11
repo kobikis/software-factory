@@ -257,6 +257,24 @@ export function createPauses(host: PausesHost) {
       else await host.openInboxItem({ kind: "ClaudeAccount", ...fields });
     },
 
+    /**
+     * An Order came into work while Claude's account holds the others (it
+     * was created, or continued past its cap): it joins the hold, so Stop
+     * names and abandons it too.
+     */
+    async joinClaudeAccountHold(order: OrderView): Promise<void> {
+      const open = accountItem();
+      if (!open || !isOpen(order) || order.hold) return;
+      const holding = host.save({ ...order, hold: { reason: "ClaudeAccount", since: at() } });
+      await host.emit({ type: "OrderHeld", at: at(), order: holding });
+      const held = host.orders().filter((candidate) => candidate.hold?.reason === "ClaudeAccount").length;
+      await host.updateInboxItem({
+        ...open,
+        title: claudeAccountTitle(open.refusal, held),
+        orderIds: open.orderIds.includes(order.id) ? open.orderIds : [...open.orderIds, order.id],
+      });
+    },
+
     /** What to keep across a restart: when the plan limit resets, if one holds the Orders. */
     snapshot(): PausesState {
       return planLimit ? { planLimitResetsAt: planLimit.resetsAt.toISOString() } : {};

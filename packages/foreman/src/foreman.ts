@@ -458,6 +458,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       reconcile,
       newRunsWait: () => pauses.newRunsWait(),
       settingsChanged: () => pauses.settingsChanged(),
+      released: (order) => pauses.joinClaudeAccountHold(order),
     },
     initial.settings,
   );
@@ -2170,6 +2171,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       costCapUsd: budget.settings().orderCapUsd,
     });
     await emit({ type: "OrderCreated", at, order });
+    await pauses.joinClaudeAccountHold(order);
     if (standing.missing) await repoCreation.ask(order);
     else if (!(await repoQueue.waits(order))) await admit(order);
     return { ok: true, orderId: order.id };
