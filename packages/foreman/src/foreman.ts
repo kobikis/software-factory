@@ -114,6 +114,7 @@ import {
   gaveUpComment,
   MAX_ATTEMPTS,
   retryBackoffMs,
+  REVIEW_ENDED_REASON,
   RunWatchdog,
   STALLED_REASON,
   withActivity,
@@ -1512,6 +1513,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       if (retro.owns(runId)) await retro.failed(order.id, runId, reason);
       return;
     }
+    // A Run of an attempt that already failed (a sibling Reviewer, say) is noted, not counted as another failure.
+    const over = ["Failed", "Stopped", "Done"].includes(ticket.state) || (run.attempt ?? 1) < latestAttempt(failed, ticket.id);
+    if (over) {
+      await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason} Its attempt at Ticket #${ticket.id} had already failed, so this isn't counted again.` });
+      return;
+    }
     await endReview(order.id, ticket.id);
     const failures = (ticket.failures ?? 0) + 1;
     if (options.retry === false) {
@@ -1528,7 +1535,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket) });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
     }
+    await resumeUnlessWaitingOnQuestions(order.id);
     await reconcile();
+  }
+
+  /** An Order paused on Questions builds again once its Tickets no longer wait only on them, e.g. when one's attempt failed and withdrew them. */
+  async function resumeUnlessWaitingOnQuestions(orderId: string): Promise<void> {
+    const current = orders.get(orderId)!;
+    if (current.phase !== "Paused" || waitsOnlyOnQuestions(current)) return;
+    const building = save({ ...current, phase: "Building" });
+    await emit({ type: "OrderPhaseChanged", at: now(), order: building });
   }
 
   /** The Order-level step a Run of no Ticket works on, when its failure opens a Run failed item: a PM step, or Onboarding. */
@@ -1571,12 +1587,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: item.orderId };
   }
 
-  /** The Ticket's attempt failed: its review, if any, is over, and Reviewers still working on it stop. */
+  /**
+   * The Ticket's attempt failed: its review, if any, is over, and its other
+   * Reviewers stop, those working and those waiting on the owner alike, so
+   * none of them fails the attempt again. What they asked the owner is
+   * withdrawn from the Inbox.
+   */
   async function endReview(orderId: string, ticketId: string): Promise<void> {
     reviews.forget(orderId, ticketId);
     const working = orders
       .get(orderId)!
-      .runs.filter((run) => run.ticketId === ticketId && run.reviewer === true && run.status === "Running")
+      .runs.filter((run) => run.ticketId === ticketId && run.reviewer === true && (run.status === "Running" || run.status === "WaitingOnOwner"))
       .map((run) => run.id);
     if (working.length === 0) return;
     for (const runId of working) {
@@ -1588,6 +1609,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const current = orders.get(orderId)!;
     save({ ...current, runs: current.runs.map((run) => (working.includes(run.id) ? { ...run, status: "Stopped" } : run)) });
+    const asked = [...inbox.values()].filter(
+      (item) => (item.kind === "Question" || item.kind === "CredentialRequest") && working.includes(item.runId),
+    );
+    for (const item of asked) await closeInboxItem(item, { outcome: "Withdrawn", comment: REVIEW_ENDED_REASON });
+    if (asked.some((item) => item.kind === "Question")) await untagNeedsInfo(orders.get(orderId)!, ticketId);
   }
 
   /** A Retrying Ticket's backoff is over: it is Ready again, for the reconcile loop to dispatch its next attempt. */
@@ -1607,6 +1633,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Every attempt failed: the Ticket is handed to the owner as ready-for-human, with an Inbox item to retry it. */
   async function handOver(order: OrderView, ticketId: string): Promise<void> {
+    // One FailedTicket item per Ticket: a Ticket already waiting for the owner isn't handed over again.
+    if (openFailedTicketItems(order.id, ticketId).length > 0) return;
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
     const attempts = failedAttempts(order.runs, ticketId);
     try {
@@ -2074,10 +2102,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const building = save({ ...current, phase: "Building" });
       await emit({ type: "OrderPhaseChanged", at: now(), order: building });
     }
-    if (current.phase === "Paused" && !waitsOnlyOnQuestions(current)) {
-      const building = save({ ...current, phase: "Building" });
-      await emit({ type: "OrderPhaseChanged", at: now(), order: building });
-    }
+    await resumeUnlessWaitingOnQuestions(orderId);
     await verifyIfAllDone(orderId);
   }
 
@@ -2441,7 +2466,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * The owner decides about a Ticket that failed every attempt. Approve: it
    * is ready-for-agent again and gets a fresh round of attempts. Reject: the
    * owner takes it over; it stays Failed and ready-for-human, with their
-   * comment, if any, on the Ticket.
+   * comment, if any, on the Ticket. Either way the Ticket's other open
+   * FailedTicket items, if any, are withdrawn. An item whose Ticket is no
+   * longer Failed, or has a Run in flight (it was already retried), is
+   * withdrawn and starts nothing: at most one attempt of a Ticket runs at a time.
    */
   async function resolveFailedTicket(
     item: FailedTicketItem,
@@ -2449,6 +2477,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     comment: string,
     from: Surface,
   ): Promise<CommandResult> {
+    const stale = staleFailedTicket(item);
+    if (stale !== undefined) {
+      await closeInboxItem(item, { outcome: "Withdrawn", from, comment: stale });
+      return { ok: false, error: stale };
+    }
+    for (const other of openFailedTicketItems(item.orderId, item.ticketId)) {
+      if (other.id !== item.id) await closeInboxItem(other, { outcome: "Withdrawn", from, comment: `Ticket #${item.ticketId} was decided in another item.` });
+    }
     if (decision === "reject") {
       await closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
       if (comment !== "") {
@@ -2470,6 +2506,23 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
     await reconcile();
     return { ok: true, orderId: item.orderId };
+  }
+
+  /** Why a FailedTicket item no longer stands, if it doesn't: its Ticket isn't Failed any more, or has a Run in flight. */
+  function staleFailedTicket(item: FailedTicketItem): string | undefined {
+    const order = orders.get(item.orderId);
+    const ticket = order?.tickets.find((candidate) => candidate.id === item.ticketId);
+    if (!order || !ticket) return `Ticket #${item.ticketId} is no longer part of its Order, so nothing starts.`;
+    const inFlight = order.runs.some((run) => run.ticketId === ticket.id && (run.status === "Running" || run.status === "WaitingOnOwner"));
+    if (inFlight) return `Ticket #${ticket.id} already has a Run in flight, so nothing new starts.`;
+    if (ticket.state !== "Failed") return `Ticket #${ticket.id} was already retried (it is ${ticket.state}), so nothing new starts.`;
+    return undefined;
+  }
+
+  function openFailedTicketItems(orderId: string, ticketId: string): FailedTicketItem[] {
+    return [...inbox.values()].filter(
+      (candidate): candidate is FailedTicketItem => candidate.kind === "FailedTicket" && candidate.orderId === orderId && candidate.ticketId === ticketId,
+    );
   }
 
   async function answerQuestion(command: AnswerQuestion): Promise<CommandResult> {
