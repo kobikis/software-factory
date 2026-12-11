@@ -376,6 +376,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     backTo?: string,
     rewrite?: { readonly request: string; readonly targetRepo: string },
   ): Promise<void> {
+    const kind = [...foreman.inbox(), ...foreman.resolvedInbox()].find((item) => item.id === itemId)?.kind;
     const result = await foreman.execute({
       type: "ResolveInboxItem",
       itemId,
@@ -390,7 +391,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     await slack.postMessage({
       channel: where.channel,
       ...(where.threadTs !== undefined && { threadTs: where.threadTs }),
-      text: renderDecisionRefusal(decision, result.error),
+      text: renderDecisionRefusal(decision, result.error, kind),
     });
   }
 

@@ -909,6 +909,8 @@ export function answerModal(context: AnswerContext): SlackModal {
   };
 }
 
-export function renderDecisionRefusal(decision: InboxDecision, error: string): string {
-  return `Couldn't ${decision}: ${escapeMrkdwn(error)}`;
+/** "Couldn't approve: …"; on a Claude account item, in its buttons' words ("Couldn't resume: …", "Couldn't stop: …"). */
+export function renderDecisionRefusal(decision: InboxDecision, error: string, kind?: InboxItemKind): string {
+  const verb = kind === "ClaudeAccount" ? INBOX_DECISION_LABELS.ClaudeAccount[decision].toLowerCase() : decision;
+  return `Couldn't ${verb}: ${escapeMrkdwn(error)}`;
 }

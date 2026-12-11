@@ -2,6 +2,7 @@ import { createForeman } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeSlack } from "./fakes.ts";
+import { renderDecisionRefusal } from "./render.ts";
 
 const CREDIT = { kind: "credit", message: "Credit balance is too low" } as const;
 const CREDENTIAL = { kind: "credential", message: "API Error: 401 Invalid bearer token" } as const;
@@ -87,7 +88,7 @@ describe("a Claude account hold in Slack", () => {
     expect(foreman.inbox().some((candidate) => candidate.kind === "ClaudeAccount")).toBe(true);
     await vi.waitFor(() =>
       expect(slack.messages()).toContainEqual(
-        expect.objectContaining({ channel: "CFACTORY", text: expect.stringMatching(/^Couldn't approve: Claude still refuses the work, so the hold stays: Claude refused the API key/) }),
+        expect.objectContaining({ channel: "CFACTORY", text: expect.stringMatching(/^Couldn't resume: Claude still refuses the work, so the hold stays: Claude refused the API key/) }),
       ),
     );
     await vi.waitFor(() => expect(accountMessage()!.text).toContain("refused the factory's credential"));
@@ -102,5 +103,10 @@ describe("a Claude account hold in Slack", () => {
 
     expect(foreman.orders().map((order) => order.phase)).toEqual(["Abandoned", "Abandoned"]);
     await vi.waitFor(() => expect(accountMessage()!.text).toContain("*Stopped* via Slack."));
+  });
+
+  it("words a refused decision in the item's own buttons' words", () => {
+    expect(renderDecisionRefusal("approve", "Claude still refuses the work.", "ClaudeAccount")).toBe("Couldn't resume: Claude still refuses the work.");
+    expect(renderDecisionRefusal("reject", "That Inbox item is already resolved.", "ClaudeAccount")).toBe("Couldn't stop: That Inbox item is already resolved.");
   });
 });
