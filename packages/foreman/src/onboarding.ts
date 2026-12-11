@@ -9,6 +9,7 @@ import type { BrainPage, FinishCheckRequest, ForemanPorts, RepoPullRequest, RunE
 import { SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
 import { testCommand } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
+import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import { errorText, plural } from "./text.ts";
 
 import { ONBOARDING_ROLE } from "./phase-roles.ts";
@@ -302,6 +303,8 @@ export interface OnboardingContext
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
   /** Onboarding is over for this Order: on to grilling. */
   startGrilling(order: OrderView): Promise<void>;
+  /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
+  later(delayMs: number, task: () => Promise<void>): void;
 }
 
 /**
@@ -379,6 +382,8 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   const checking = new Map<string, string>();
   /** How many times each Onboarding Run was resumed because its check failed. Not kept across a restart, which starts a fresh Onboarding. */
   const retries = new Map<string, number>();
+  /** How many times in a row each Onboarding Run's check couldn't run (Docker down, no Base image): not the agent's tries. */
+  const infrastructureFailures = new Map<string, number>();
 
   const isOnboarded = (targetRepo: string) => repoIsOnboarded(ports, targetRepo);
 
@@ -515,8 +520,10 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
    * command in that image through the runner, as the local tests run. The
    * build is the branch's, never the default branch's, and its image is its
    * own (its own tag and log, never the repo's), given to no Run and removed
-   * once checked. A failure resumes the Run with the end of the output, up
-   * to MAX_ONBOARDING_CHECK_RETRIES times; then the Run fails with it.
+   * once checked. A build or tests that ran and failed resume the Run with
+   * the end of the output, up to MAX_ONBOARDING_CHECK_RETRIES times; then
+   * the Run fails with it. A check that couldn't run (`couldNotRun`) is
+   * tried again instead, without the agent.
    */
   async function check(checked: Checked): Promise<void> {
     const order = context.order(checked.orderId)!;
@@ -537,11 +544,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     const test = recipe === undefined ? undefined : testCommand(recipe);
     const hasDockerfile = dockerfile !== undefined && dockerfile.trim() !== "";
     const base = context.sandboxBase();
-    if (base === undefined) {
-      checking.delete(checked.orderId);
-      await context.failRun(checked.runId, "The sandbox base image isn't built, so the Onboarding's image can't be checked before its PR. Retry once it is.");
-      return;
-    }
+    if (base === undefined) return couldNotRun(checked, "the sandbox base image isn't built yet");
     if (base.override) return runTests(checked, { dockerfile: hasDockerfile, image: { kind: "override", image: base.image }, ...(test && { test }) });
     if (!hasDockerfile) return runTests(checked, { dockerfile: false, image: { kind: "base", image: base.image }, ...(test && { test }) });
     const problem = shortFormProblem(dockerfile!);
@@ -567,6 +570,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       if (result.ok) discard({ kind: "built", image: result.image });
       return;
     }
+    if (!result.ok && result.notStarted === true) return couldNotRun(checked, `its image's build couldn't start: ${result.error}`);
     if (!result.ok) {
       const how = result.timedOut === true ? "didn't build on the base image within 20 minutes" : "didn't build on the base image";
       await failed(checked, { what: `Its \`${SANDBOX_DOCKERFILE_PATH}\` ${how}: ${result.error}`, output: result.logTail });
@@ -592,7 +596,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         ended,
       );
     } catch (error) {
-      await tested(checked, proof, { outcome: "failed", error: errorText(error) });
+      await tested(checked, proof, { outcome: "failed", error: errorText(error), sandbox: true });
     }
   }
 
@@ -600,6 +604,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     discard(proof.image);
     if (!current(checked)) return;
     if (result.outcome === "passed") return passed(checked, proof);
+    if (result.sandbox === true) return couldNotRun(checked, `its Test command's sandbox couldn't start: ${result.error ?? "no reason given."}`);
     const tests = `Its Test command (\`${proof.test!.command}\`)`;
     const where = imageName(proof.image);
     const what =
@@ -611,11 +616,40 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     await failed(checked, { what, output: result.output ?? "" });
   }
 
+  /**
+   * The check couldn't run, which isn't the Onboarding's doing (Docker down,
+   * a test sandbox that couldn't start, no Base image yet): it runs again
+   * after SANDBOX_RETRY_BACKOFF_MS, as the local tests do, without using one
+   * of the agent's tries. After MAX_SANDBOX_FAILURES in a row the Onboarding
+   * Run fails with the reason (its Run failed item).
+   */
+  async function couldNotRun(checked: Checked, reason: string): Promise<void> {
+    const order = current(checked);
+    if (!order) return;
+    const failures = (infrastructureFailures.get(checked.runId) ?? 0) + 1;
+    if (failures >= MAX_SANDBOX_FAILURES) {
+      checking.delete(checked.orderId);
+      infrastructureFailures.delete(checked.runId);
+      retries.delete(checked.runId);
+      await context.failRun(checked.runId, `The Onboarding's check before its PR couldn't run ${plural(failures, "time")} in a row, which isn't the Onboarding's doing: ${reason}`);
+      return;
+    }
+    infrastructureFailures.set(checked.runId, failures);
+    context.later(SANDBOX_RETRY_BACKOFF_MS, async () => {
+      if (current(checked)) await check(checked);
+    });
+    await say(
+      order,
+      `The Onboarding's check before its PR couldn't run, which isn't the Onboarding's doing: ${sentence(reason)} It is tried again in ${plural(SANDBOX_RETRY_BACKOFF_MS / 1000, "second")} (${failures} of ${MAX_SANDBOX_FAILURES}).`,
+    );
+  }
+
   async function passed(checked: Checked, proof: OnboardingCheck): Promise<void> {
     const order = current(checked);
     if (!order) return;
     checking.delete(checked.orderId);
     retries.delete(checked.runId);
+    infrastructureFailures.delete(checked.runId);
     await propose(order, { branch: checked.branch, check: proof }, checked.summary);
   }
 
@@ -624,6 +658,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     const order = current(checked);
     if (!order) return;
     checking.delete(checked.orderId);
+    infrastructureFailures.delete(checked.runId);
     const done = retries.get(checked.runId) ?? 0;
     if (done >= MAX_ONBOARDING_CHECK_RETRIES) {
       retries.delete(checked.runId);

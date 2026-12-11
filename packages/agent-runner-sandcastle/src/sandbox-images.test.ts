@@ -219,6 +219,8 @@ describe("DockerSandboxImages, the Base image", () => {
 
     expect(result.ok).toBe(false);
     expect(result.ok ? "" : result.error).toContain("couldn't run docker");
+    // Not the Dockerfile's doing: Onboarding's check tries it again rather than send the agent back.
+    expect(result).toMatchObject({ notStarted: true });
   });
 });
 
@@ -420,7 +422,7 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
 
     const result = await adapter.ensureRepo({ targetRepo: REPO, dockerfile: REPO_DOCKERFILE, baseImage: await adapter.baseImage() });
 
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("base image") });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("base image"), notStarted: true });
     expect(docker.builds()).toEqual([]);
   });
 });

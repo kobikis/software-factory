@@ -109,6 +109,8 @@ export type SandboxImageBuild =
       readonly logTail: string;
       /** It ran past its time limit and was stopped. */
       readonly timedOut?: boolean;
+      /** It never ran: docker couldn't be run or reached, or the Base image to build on wasn't there. Not the Dockerfile's doing. */
+      readonly notStarted?: true;
     };
 
 /** How many of a failed build log's last lines its Inbox item shows. */

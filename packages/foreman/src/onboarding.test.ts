@@ -8,6 +8,9 @@ import {
   cannedCost,
   createFakePorts,
   FAKE_BASE_IMAGE,
+  FakeClock,
+  InMemoryEventLog,
+  ScriptedAssistant,
 } from "./fakes/index.ts";
 
 const NEW_REPO = "kobikis/new-app";
@@ -601,6 +604,92 @@ describe("proving the Onboarding's sandbox image before its PR", () => {
 
     expect(context.ports.sandboxImages.repoBuilds.map((build) => build.dockerfile)).toEqual([CANNED_REPO_DOCKERFILE, fixed]);
     expect(context.ports.repoHost.pullRequests).toHaveLength(1);
+  });
+
+  it("tries a build that couldn't start (Docker down) again after 30 seconds, without the agent's tries", async () => {
+    const context = factory();
+    const orderId = await context.start();
+    context.ports.sandboxImages.failNextRepo({ notStarted: true });
+
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE, ".sandcastle/Dockerfile": CANNED_REPO_DOCKERFILE });
+
+    await vi.waitFor(() =>
+      expect(context.order(orderId).conversation.at(-1)?.text).toBe(
+        "The Onboarding's check before its PR couldn't run, which isn't the Onboarding's doing: its image's build couldn't start: The build couldn't start: Cannot connect to the Docker daemon. It is tried again in 30 seconds (1 of 3).",
+      ),
+    );
+    expect(context.ports.agentRunner.continued).toEqual([]);
+    expect(context.ports.sandboxImages.repoBuilds).toHaveLength(1);
+
+    await context.ports.clock.advance(30_000);
+
+    await testRun(context);
+    expect(context.ports.sandboxImages.repoBuilds).toHaveLength(2);
+    await context.ports.agentRunner.finishTests({ outcome: "passed" });
+    expect(context.ports.repoHost.pullRequests).toHaveLength(1);
+    expect(context.ports.agentRunner.continued).toEqual([]);
+  });
+
+  it("waits for the base image when there is none yet (a restart rebuilding it), and checks once it is built", async () => {
+    const context = factory();
+    const orderId = await context.start();
+    await context.ports.agentRunner.ask("run-1", [{ question: "Is there a staging database?" }]);
+    // The factory restarts after an update: a new Base image builds while the Onboarding Run waits on the owner.
+    context.ports.sandboxImages.built = false;
+    const build = context.ports.sandboxImages.holdNext();
+    const ports = { ...context.ports, clock: new FakeClock(context.ports.clock.now()), eventLog: new InMemoryEventLog(), assistant: new ScriptedAssistant() };
+    const foreman = createForeman(ports);
+    await foreman.ready();
+    await foreman.execute({ type: "Answer", orderId, text: "No.", from: "ui" });
+
+    const sha = await ports.repo.commit(NEW_REPO, BRANCH, "Onboard", { "docs/agents/run-recipe.md": RECIPE });
+    await ports.agentRunner.finish("run-1", "Onboarded.", { branch: BRANCH, commits: [sha] });
+
+    const conversation = () => foreman.orders().find((order) => order.id === orderId)!.conversation;
+    await vi.waitFor(() => expect(conversation().at(-1)?.text).toContain("couldn't run, which isn't the Onboarding's doing: the sandbox base image isn't built yet. It is tried again in 30 seconds (1 of 3)."));
+    expect(ports.agentRunner.testRuns).toEqual([]);
+
+    build.finish();
+    await vi.waitFor(async () => expect((await foreman.sandboxImage(NEW_REPO)).state).not.toBe("building"));
+    await ports.clock.advance(30_000);
+
+    await vi.waitFor(() => expect(ports.agentRunner.testRuns).toHaveLength(1));
+    expect(ports.agentRunner.continued).toEqual([]);
+  });
+
+  it("fails the Onboarding Run with the reason when its test sandbox can't start three times in a row, never resuming the agent", async () => {
+    const context = factory();
+    const orderId = await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE });
+
+    for (const index of [0, 1, 2]) {
+      await testRun(context, index);
+      await context.ports.agentRunner.finishTests({ outcome: "failed", error: "docker: Cannot connect to the Docker daemon", sandbox: true });
+      if (index < 2) await context.ports.clock.advance(30_000);
+    }
+
+    expect(context.ports.agentRunner.continued).toEqual([]);
+    expect(context.ports.agentRunner.testRuns).toHaveLength(3);
+    const [run] = context.order(orderId).runs;
+    expect(run).toMatchObject({ id: "run-1", status: "Failed" });
+    expect(run!.failure).toBe(
+      "The Onboarding's check before its PR couldn't run 3 times in a row, which isn't the Onboarding's doing: its Test command's sandbox couldn't start: docker: Cannot connect to the Docker daemon",
+    );
+    expect(context.foreman.inbox()).toEqual([expect.objectContaining({ kind: "RunFailed", step: "onboarding" })]);
+  });
+
+  it("only resumes the agent for tests that ran and failed, after a sandbox that couldn't start", async () => {
+    const context = factory();
+    await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE });
+    await testRun(context);
+    await context.ports.agentRunner.finishTests({ outcome: "failed", error: "docker: Cannot connect to the Docker daemon", sandbox: true });
+    await context.ports.clock.advance(30_000);
+    await testRun(context, 1);
+
+    await context.ports.agentRunner.finishTests({ outcome: "failed", output: "1 failing" });
+
+    expect(context.ports.agentRunner.continued).toEqual([{ runId: "run-1", prompt: expect.stringContaining("(1 of 2)") }]);
   });
 
   it("resumes the Onboarding Run with the end of the failing tests' output at most twice, then fails it with the output", async () => {

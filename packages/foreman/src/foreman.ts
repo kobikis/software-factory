@@ -999,6 +999,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     sandboxBase: () => sandboxImages.buildBase(),
     continueRun: continueFinishedRun,
     failRun: (runId, reason) => failRun(runId, reason),
+    later: (delayMs, task) => {
+      ports.clock.setTimer(delayMs, () => serially(task));
+    },
   });
 
   /** A finished Run works again in its same session with `prompt` (an Onboarding whose check failed). False if the runner couldn't, and the Run failed. */

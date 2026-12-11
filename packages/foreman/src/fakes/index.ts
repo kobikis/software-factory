@@ -2406,15 +2406,18 @@ export class FakeSandboxImages implements SandboxImages {
     return this.#logs.get(targetRepo ?? "");
   }
 
-  /** The next Repo image build fails, with `log` as its log's end, after `afterMs` when given. */
-  failNextRepo(options: { readonly log?: string; readonly timedOut?: boolean; readonly afterMs?: number } = {}): void {
-    const failed = (image: string): SandboxImageBuild => ({
-      ok: false,
-      image,
-      error: options.timedOut ? "The build ran past its 20-minute limit and was stopped." : "docker build exited with code 1.",
-      logTail: options.log ?? CANNED_REPO_BUILD_LOG,
-      ...(options.timedOut && { timedOut: true }),
-    });
+  /** The next Repo image build fails, with `log` as its log's end, after `afterMs` when given; `notStarted`: it never ran (Docker down). */
+  failNextRepo(options: { readonly log?: string; readonly timedOut?: boolean; readonly afterMs?: number; readonly notStarted?: true } = {}): void {
+    const failed = (image: string): SandboxImageBuild =>
+      options.notStarted
+        ? { ok: false, image, error: "The build couldn't start: Cannot connect to the Docker daemon.", logTail: "", notStarted: true }
+        : {
+            ok: false,
+            image,
+            error: options.timedOut ? "The build ran past its 20-minute limit and was stopped." : "docker build exited with code 1.",
+            logTail: options.log ?? CANNED_REPO_BUILD_LOG,
+            ...(options.timedOut && { timedOut: true }),
+          };
     const { afterMs } = options;
     this.repoOutcomes.push((image) => (afterMs === undefined ? failed(image) : new Promise((resolve) => setTimeout(() => resolve(failed(image)), afterMs))));
   }

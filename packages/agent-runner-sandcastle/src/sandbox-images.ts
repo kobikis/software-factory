@@ -179,7 +179,7 @@ export class DockerSandboxImages implements SandboxImages {
         if (await this.#exists(image)) return { ok: true, image };
         return await this.#build(image, await readFile(this.#dockerfile(), "utf8"), "base");
       } catch (error) {
-        return { ok: false, image, error: couldNotStart(error), logTail: "" };
+        return { ok: false, image, error: couldNotStart(error), logTail: "", notStarted: true };
       }
     });
   }
@@ -218,7 +218,7 @@ export class DockerSandboxImages implements SandboxImages {
       if (problem !== undefined) return { ok: false, image, error: `Its ${SANDBOX_DOCKERFILE_PATH} isn't in the short form: ${problem}.`, logTail: "" };
       try {
         const tag = await this.repoImage(request, options);
-        if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "" };
+        if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "", notStarted: true };
         image = tag;
         if (!options.rebuild && (await this.#exists(image))) return { ok: true, image };
         const log = options.onboarding ? join("onboarding", repoImageSlug(request.targetRepo)) : repoImageSlug(request.targetRepo);
@@ -228,7 +228,7 @@ export class DockerSandboxImages implements SandboxImages {
           ...(options.rebuild ? ["--no-cache"] : []),
         ]);
       } catch (error) {
-        return { ok: false, image, error: couldNotStart(error), logTail: "" };
+        return { ok: false, image, error: couldNotStart(error), logTail: "", notStarted: true };
       }
     });
   }
@@ -341,7 +341,7 @@ export class DockerSandboxImages implements SandboxImages {
       if (ran.code === 0 && !ran.timedOut) return { ok: true, image };
       const logTail = ran.output.trimEnd().split("\n").slice(-SANDBOX_BUILD_LOG_LINES).join("\n");
       if (ran.timedOut) return { ok: false, image, error: `The build ran past its time limit (${limitWords(this.#options.timeoutMs ?? SANDBOX_BUILD_TIMEOUT_MS)}) and was stopped.`, logTail, timedOut: true };
-      if (ran.spawnError !== undefined) return { ok: false, image, error: `The factory couldn't run docker: ${ran.spawnError}.`, logTail };
+      if (ran.spawnError !== undefined) return { ok: false, image, error: `The factory couldn't run docker: ${ran.spawnError}.`, logTail, notStarted: true };
       return { ok: false, image, error: `docker build exited with code ${ran.code}.`, logTail };
     } finally {
       await rm(context, { recursive: true, force: true });
