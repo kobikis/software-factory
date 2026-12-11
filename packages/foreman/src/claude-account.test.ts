@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, inboxItemSubject, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
@@ -178,6 +178,66 @@ describe("Resume on a Claude account item", () => {
     expect(latestRun().runId).toBe("run-3");
     expect(latestRun().request.prompt).toContain("to-spec");
     expect(order().phase).toBe("Grilling");
+  });
+
+  it("cuts the Tickets afresh when the tickets step was refused", async () => {
+    const { ports, foreman, startOrder, latestRun, resolve } = await factory();
+    const { order } = await startOrder();
+    await ports.agentRunner.finish("run-1");
+    await ports.agentRunner.finish("run-2", SPEC);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    expect(latestRun().request.prompt).toContain("to-tickets");
+
+    await ports.agentRunner.refuse("run-3", CREDIT);
+    await resolve("approve");
+
+    expect(latestRun().runId).toBe("run-4");
+    expect(latestRun().request.prompt).toContain("to-tickets");
+    expect(order().phase).toBe("Ticketing");
+  });
+
+  it("starts a refused Onboarding again", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    ports.repoHost.setFiles("kobikis/example-app", []);
+    const { startOrder, latestRun, resolve } = await factory({}, ports);
+    const { order } = await startOrder();
+    expect(latestRun().request.role).toBe("devops");
+
+    await ports.agentRunner.refuse("run-1", CREDIT);
+    await resolve("approve");
+
+    expect(latestRun().runId).toBe("run-2");
+    expect(latestRun().request.role).toBe("devops");
+    expect(order().phase).toBe("Onboarding");
+  });
+
+  it("starts a refused Retro again", async () => {
+    const { ports, foreman, startOrder, latestRun, resolve } = await factory();
+    const { order } = await startOrder();
+    const scenarios = [
+      "A visitor who switches to dark mode still sees it after reloading.",
+      "A visitor whose system prefers dark colours sees dark mode first.",
+      "Switching themes never loses text typed into a form.",
+    ];
+    await ports.agentRunner.finish("run-1", `Done.\n\n<holdout-scenarios>\n${JSON.stringify(scenarios)}\n</holdout-scenarios>`);
+    await ports.agentRunner.finish("run-2", SPEC);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TWO_TICKETS.slice(0, 1)) + "\n```");
+    await ports.agentRunner.finishReviewed("run-4", "Added the tokens.");
+    await ports.agentRunner.finish(latestRun().runId, cannedVerdict(latestRun().request.prompt));
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    const retro = latestRun();
+    expect(retro.request.role).toBe("retro");
+    expect(order().phase).toBe("Retro");
+
+    await ports.agentRunner.refuse(retro.runId, CREDIT);
+    expect(latestRun().runId).toBe(retro.runId);
+    await resolve("approve");
+
+    expect(latestRun().runId).not.toBe(retro.runId);
+    expect(latestRun().request.role).toBe("retro");
+    expect(order().phase).toBe("Retro");
   });
 });
 
