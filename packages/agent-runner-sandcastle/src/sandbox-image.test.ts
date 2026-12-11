@@ -80,6 +80,30 @@ describe("the factory's last stage and the Base image", () => {
     }
   });
 
+  it("checks the commands the factory starts against the record the Base image makes of them, after its last install", () => {
+    const lines = BASE.split("\n");
+    const record = lines.findIndex((line) => line.includes("> /opt/factory/commands"));
+    const recorded = /for name in ([^;]+); do/.exec(BASE)?.[1]?.split(" ");
+    const lastInstall = Math.max(...lines.flatMap((line, index) => (/claude\.ai\/install\.sh|claude plugin install|apt-get install|npm install -g/.test(line) ? [index] : [])));
+    const pathSet = lines.findLastIndex((line) => /^ENV PATH=/.test(line));
+
+    expect(recorded).toEqual(["claude", "node", "setpriv", "tini"]);
+    expect(record).toBeGreaterThan(lastInstall);
+    expect(record).toBeGreaterThan(pathSet);
+    // As root, so the agent can't change the record, then back to the agent.
+    expect(lines.slice(0, record).filter((line) => line.startsWith("USER ")).at(-1)).toBe("USER root");
+    expect(lines.slice(record).find((line) => line.startsWith("USER "))).toBe("USER ${AGENT_UID}:${AGENT_GID}");
+    expect(stage).toContain("done < /tmp/factory-base/opt/factory/commands");
+  });
+
+  it("puts back what the Base image leaves unset that changes how node, claude and the shells start", () => {
+    const reset = /^ENV (.*)$/m.exec(stage)?.[1]?.split(" ");
+
+    expect(reset).toEqual(["NODE_OPTIONS=", "LD_PRELOAD=", "LD_AUDIT=", "BASH_ENV="]);
+    for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT", "BASH_ENV"]) expect(BASE).not.toMatch(new RegExp(`^ENV .*\\b${name}=`, "m"));
+    expect(BASE).not.toContain("ld.so.preload");
+  });
+
   it("strips setuid and setgid bits again exactly as the Base image's hardening does", () => {
     const strip = (dockerfile: string) => {
       const lines = dockerfile.split("\n");

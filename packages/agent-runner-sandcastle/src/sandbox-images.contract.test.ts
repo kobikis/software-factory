@@ -17,8 +17,12 @@ import { DockerSandboxImages } from "./index.ts";
  *
  * It also builds a sample repo's short Dockerfile on the Base image, as a
  * Target Repo's image is built, with the factory's last stage: the image runs
- * as agent with no setuid or setgid binary, and a Dockerfile that edits the
- * finish-check hook or the managed settings fails to build, saying why.
+ * as agent with no setuid or setgid binary and none of NODE_OPTIONS and the
+ * other variables the last stage puts back; a Dockerfile that edits the
+ * finish-check hook or the managed settings, puts another node first on
+ * PATH, replaces setpriv or adds /etc/ld.so.preload fails to build, saying
+ * why; and the Base image's record of the commands the factory starts matches
+ * what it runs.
  */
 const enabled = process.env.SF_SANDBOX_IMAGE_CONTRACT === "1";
 const BUILD_MS = 25 * 60_000;
@@ -65,6 +69,13 @@ if (!enabled) {
         expect(await run("id -un")).toBe("agent");
         expect(await run("test -f /opt/factory/finish-check.mjs && test -f /etc/claude-code/managed-settings.json && echo present")).toBe("present");
         expect(await run("claude --version")).toMatch(/\d+\.\d+/);
+        // The record the last stage checks every repo's image against: where PATH finds each command the factory starts, and its SHA-256.
+        const record = (await run("cat /opt/factory/commands")).split("\n").map((line) => line.split(" "));
+        expect(record.map(([name]) => name)).toEqual(["claude", "node", "setpriv", "tini"]);
+        for (const [name, path, sum] of record) {
+          expect(await run(`command -v ${name}`)).toBe(path);
+          expect(await run(`sha256sum < ${path} | cut -d ' ' -f 1`)).toBe(sum);
+        }
       },
       5 * 60_000,
     );
@@ -108,6 +119,26 @@ if (!enabled) {
     );
 
     it(
+      "puts back NODE_OPTIONS and the other variables that change how node, claude and the shells start",
+      async () => {
+        const baseImage = await images.builtBase();
+        if (baseImage === undefined) throw new Error("The Base image isn't built: the first test failed");
+        const dockerfile = [
+          "ARG FACTORY_BASE_IMAGE",
+          "FROM ${FACTORY_BASE_IMAGE}",
+          "ENV NODE_OPTIONS=--require=/tmp/hook.js LD_PRELOAD=/tmp/x.so LD_AUDIT=/tmp/y.so BASH_ENV=/tmp/env.sh",
+          "",
+        ].join("\n");
+        const built = await images.ensureRepo({ targetRepo: "kobikis/contract-env", dockerfile, baseImage });
+        if (!built.ok) throw new Error(`${built.error}\n${built.logTail}`);
+        const run = (command: string) => docker("run", "--rm", "--entrypoint", "sh", built.image, "-c", command);
+        expect(await run('echo "[$NODE_OPTIONS][$LD_PRELOAD][$LD_AUDIT][$BASH_ENV]"')).toBe("[][][][]");
+        expect(await run("node -e 'console.log(1)'")).toBe("1");
+      },
+      BUILD_MS,
+    );
+
+    it(
       "fails to build a Dockerfile that edits the finish-check hook or the managed settings, saying why",
       async () => {
         const baseImage = await images.builtBase();
@@ -121,6 +152,28 @@ if (!enabled) {
           const built = await images.ensureRepo({ targetRepo: "kobikis/contract-weakened", dockerfile, baseImage });
           expect(built.ok).toBe(false);
           expect(built.ok ? "" : built.logTail).toContain(`The factory's last stage: ${path} is not the sandbox base image's`);
+        }
+      },
+      BUILD_MS,
+    );
+
+    it(
+      "fails to build a Dockerfile that swaps a command the factory starts, or preloads a library, saying why",
+      async () => {
+        const baseImage = await images.builtBase();
+        if (baseImage === undefined) throw new Error("The Base image isn't built: the first test failed");
+        const swaps = {
+          // Another node first on PATH, for the agent's own tools.
+          "node is not the sandbox base image's": ["USER agent", "RUN mkdir -p /home/agent/.local/bin && ln -s /bin/true /home/agent/.local/bin/node"],
+          // setpriv replaced where it is.
+          "setpriv is not the sandbox base image's": ["USER root", "RUN cp /bin/true \"$(command -v setpriv)\""],
+          "/etc/ld.so.preload exists": ["USER root", "RUN touch /etc/ld.so.preload"],
+        };
+        for (const [reason, steps] of Object.entries(swaps)) {
+          const dockerfile = ["ARG FACTORY_BASE_IMAGE", "FROM ${FACTORY_BASE_IMAGE}", ...steps, ""].join("\n");
+          const built = await images.ensureRepo({ targetRepo: "kobikis/contract-swapped", dockerfile, baseImage });
+          expect(built.ok, reason).toBe(false);
+          expect(built.ok ? "" : built.logTail).toContain(`The factory's last stage: ${reason}`);
         }
       },
       BUILD_MS,

@@ -265,12 +265,18 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
     const built = docker.builds().at(-1)!.dockerfile!;
     const added = built.slice(FACTORY_SYNTAX.length + REPO_DOCKERFILE.length).split("\n");
     const instructions = added.filter((line) => /^[A-Z]+ /.test(line));
-    expect(instructions.map((line) => line.split(" ")[0])).toEqual(["LABEL", "USER", "ARG", "ARG", "RUN", "RUN", "USER"]);
+    expect(instructions.map((line) => line.split(" ")[0])).toEqual(["LABEL", "USER", "ENV", "ARG", "ARG", "RUN", "RUN", "USER"]);
     expect(instructions[1]).toBe("USER root");
-    expect(instructions[4]).toBe("RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \\");
+    // What changes how node, claude and the shells start is the Base image's again (it sets none of them), before any check runs.
+    expect(instructions[2]).toBe("ENV NODE_OPTIONS= LD_PRELOAD= LD_AUDIT= BASH_ENV=");
+    expect(instructions[5]).toBe("RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \\");
     expect(added).toContain('  && test -z "$(find / -xdev -perm /6000 -type f)"');
     // Checked against the Base image it was built on, mounted for the one step and never copied in.
-    expect(instructions[5]).toBe(`RUN --mount=type=bind,from=${base},source=/,target=/tmp/factory-base \\`);
+    expect(instructions[6]).toBe(`RUN --mount=type=bind,from=${base},source=/,target=/tmp/factory-base \\`);
+    // claude, node, setpriv and tini: where PATH finds them now, and their SHA-256, as the Base image recorded them.
+    expect(built).toContain("done < /tmp/factory-base/opt/factory/commands");
+    expect(built).toContain('[ "$(command -v "$name")" = "$path" ]');
+    expect(built).toContain("test ! -e /etc/ld.so.preload");
     expect(built).toContain("for path in /opt/factory /opt/factory/finish-check.mjs /etc/claude-code /etc/claude-code/managed-settings.json; do");
     expect(built).toContain("sha256sum");
     expect(built).toContain('test "$(id -u agent):$(id -g agent)" = "$AGENT_UID:$AGENT_GID"');

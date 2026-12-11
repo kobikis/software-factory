@@ -32,36 +32,61 @@ export function baseDockerfile(): string {
 }
 
 /**
+ * What changes how node, Claude Code and the shells start that the Base image
+ * leaves unset: the factory's last stage sets each back to empty, which each
+ * reads as unset, before its checks run (so they run as the Base image would).
+ */
+export const FACTORY_RESET_ENV = ["NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT", "BASH_ENV"] as const;
+
+/** Where the Base image records the commands the factory starts (claude, node, setpriv, tini): `<name> <path> <sha256>` a line. */
+export const BASE_COMMANDS_RECORD = "/opt/factory/commands";
+
+/**
  * The factory's last stage (ADR-0018): the steps it adds after a Target
  * Repo's own `.sandcastle/Dockerfile`, so a repo can add tools but never
- * weaken the sandbox. As root, it strips every setuid and setgid bit again
- * (the build fails if one is left), checks that the finish-check hook and
- * the managed settings, and their folders, are the Base image's (by hash,
- * owner and mode; the Base image is mounted for that one step, never copied
- * in) and that `agent` is still the factory's uid and gid, then ends as that
- * user. Any of these failing fails the build, as any failed build does.
+ * weaken the sandbox by mistake or by simple tampering. As root, it sets
+ * FACTORY_RESET_ENV back to the Base image's (unset), strips every setuid
+ * and setgid bit again (the build fails if one is left), and checks against
+ * the Base image (mounted for that one step, never copied in) that: the
+ * finish-check hook and the managed settings, and their folders, are the
+ * Base image's (by hash, owner and mode); there is no `/etc/ld.so.preload`;
+ * `claude`, `node`, `setpriv` and `tini` are where PATH found them in the
+ * Base image, with the same SHA-256 (its BASE_COMMANDS_RECORD); and `agent`
+ * is still the factory's uid and gid. Then it ends as that user. Any of
+ * these failing fails the build, as any failed build does.
  *
  * It opens with a LABEL, so a repo's last line ending in a `\` continuation
  * swallows only that, never a check.
  */
 export function factoryLastStage(baseImage: string): string {
+  const base = "/tmp/factory-base";
   return [
     "# --- The Software Factory's last stage (ADR-0018): added to every repo's image, so its .sandcastle/Dockerfile can't weaken the sandbox. ---",
     'LABEL software-factory.last-stage="1"',
     "USER root",
+    "# What changes how node, claude and the shells start, as the base image has it: unset.",
+    `ENV ${FACTORY_RESET_ENV.map((name) => `${name}=`).join(" ")}`,
     "ARG AGENT_UID",
     "ARG AGENT_GID",
     "# No setuid or setgid binaries, whatever the repo installed.",
     "RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \\",
     '  && test -z "$(find / -xdev -perm /6000 -type f)"',
-    "# The finish-check hook and the managed settings are the base image's: contents, owner and mode, and their folders'.",
-    `RUN --mount=type=bind,from=${baseImage},source=/,target=/tmp/factory-base \\`,
+    "# The finish-check hook, the managed settings and the commands the factory starts are the base image's, and so is the user agent.",
+    `RUN --mount=type=bind,from=${baseImage},source=/,target=${base} \\`,
     "  sig() { stat -c '%F %u:%g %a' \"$1\" && if [ -f \"$1\" ]; then sha256sum < \"$1\"; fi; }; \\",
     "  for path in /opt/factory /opt/factory/finish-check.mjs /etc/claude-code /etc/claude-code/managed-settings.json; do \\",
-    '    if [ "$(sig "$path" 2>&1)" != "$(sig "/tmp/factory-base$path")" ]; then \\',
+    `    if [ "$(sig "$path" 2>&1)" != "$(sig "${base}$path")" ]; then \\`,
     '      echo "The factory\'s last stage: $path is not the sandbox base image\'s (its contents, owner or mode differ). A repo\'s .sandcastle/Dockerfile may not change the finish-check hook or the managed settings." >&2; exit 1; \\',
     "    fi; \\",
     "  done; \\",
+    "  test ! -e /etc/ld.so.preload \\",
+    '  || { echo "The factory\'s last stage: /etc/ld.so.preload exists, and the sandbox base image has none. A repo\'s .sandcastle/Dockerfile may not preload a library into every command." >&2; exit 1; }; \\',
+    `  test -f ${base}${BASE_COMMANDS_RECORD} \\`,
+    `  || { echo "The factory's last stage: the sandbox base image has no record of the commands the factory starts (${BASE_COMMANDS_RECORD})." >&2; exit 1; }; \\`,
+    "  while read -r name path sum; do \\",
+    '    if [ "$(command -v "$name")" = "$path" ] && [ "$(sha256sum < "$path" | cut -d \' \' -f 1)" = "$sum" ]; then continue; fi; \\',
+    '    echo "The factory\'s last stage: $name is not the sandbox base image\'s (PATH finds $(command -v "$name" || echo nothing), the base image runs $path, or its contents differ). A repo\'s .sandcastle/Dockerfile may not replace it or put another first on PATH." >&2; exit 1; \\',
+    `  done < ${base}${BASE_COMMANDS_RECORD}; \\`,
     '  test "$(id -u agent):$(id -g agent)" = "$AGENT_UID:$AGENT_GID" \\',
     '  || { echo "The factory\'s last stage: the user agent is not uid $AGENT_UID, gid $AGENT_GID, as in the sandbox base image. A repo\'s .sandcastle/Dockerfile may not change it." >&2; exit 1; }',
     "USER ${AGENT_UID}:${AGENT_GID}",
