@@ -84,6 +84,8 @@ import type {
   SkillFetch,
   SkillFile,
   SkillSource,
+  PruneImagesRequest,
+  RepoImageBuildOptions,
   RepoImageRequest,
   SandboxImageBuild,
   SandboxImages,
@@ -2317,6 +2319,7 @@ export class FakeSandboxImages implements SandboxImages {
     const next = this.outcomes.shift();
     const result = next === undefined ? { ok: true as const, image: this.baseImage } : typeof next === "function" ? await next() : next;
     if (result.ok) this.built = true;
+    this.#logs.set("", result.ok ? cannedBuiltLog(result.image) : result.logTail);
     return result;
   }
 
@@ -2344,7 +2347,7 @@ export class FakeSandboxImages implements SandboxImages {
   /** The Repo images that exist, by tag. */
   readonly repoImages = new Set<string>();
   /** Every Repo image build, oldest first: what it was asked to build. */
-  readonly repoBuilds: (RepoImageRequest & { readonly image: string })[] = [];
+  readonly repoBuilds: (RepoImageRequest & { readonly image: string; readonly rebuild?: true })[] = [];
   /** How each next Repo image build goes, oldest first; it succeeds when there is none left. */
   readonly repoOutcomes: ((image: string) => SandboxImageBuild | Promise<SandboxImageBuild>)[] = [];
 
@@ -2358,14 +2361,40 @@ export class FakeSandboxImages implements SandboxImages {
     return this.repoImages.has(image) ? image : undefined;
   }
 
-  async ensureRepo(request: RepoImageRequest): Promise<SandboxImageBuild> {
+  async ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
     const image = this.repoImage(request);
-    if (this.repoImages.has(image)) return { ok: true, image };
-    this.repoBuilds.push({ ...request, image });
+    if (this.repoImages.has(image) && !options.rebuild) return { ok: true, image };
+    this.repoBuilds.push({ ...request, image, ...(options.rebuild && { rebuild: true }) });
     const next = this.repoOutcomes.shift();
-    const result = next === undefined ? { ok: true as const, image } : await next(image);
+    const result =
+      next !== undefined
+        ? await next(image)
+        : this.repoBuildMs > 0
+          ? await new Promise<SandboxImageBuild>((resolve) => setTimeout(() => resolve({ ok: true, image }), this.repoBuildMs))
+          : { ok: true as const, image };
     if (result.ok) this.repoImages.add(image);
+    this.#logs.set(request.targetRepo, result.ok ? cannedBuiltLog(result.image) : result.logTail);
     return result;
+  }
+
+  /** How long a Repo image build with no outcome set takes (0: at once), as a real build takes a while. */
+  repoBuildMs = 0;
+  /** Every clean-up asked, oldest first. */
+  readonly prunes: PruneImagesRequest[] = [];
+  /** Each image's last build log, by repo ("" for the Base image's). */
+  readonly #logs = new Map<string, string>([["", cannedBuiltLog(FAKE_BASE_IMAGE)]]);
+
+  async pruneImages(request: PruneImagesRequest): Promise<void> {
+    this.prunes.push(request);
+    if (request.targetRepo === undefined) return;
+    const prefix = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-`;
+    for (const image of [...this.repoImages]) {
+      if (image.startsWith(prefix) && /^[0-9a-f]+$/.test(image.slice(prefix.length)) && !request.keep.includes(image)) this.repoImages.delete(image);
+    }
+  }
+
+  async buildLog(targetRepo?: string): Promise<string | undefined> {
+    return this.#logs.get(targetRepo ?? "");
   }
 
   /** The next Repo image build fails, with `log` as its log's end, after `afterMs` when given. */
@@ -2418,6 +2447,11 @@ export const CANNED_REPO_BUILD_LOG = [
   "#6 9.87 E: Unable to locate package postgresql-15-pgvector",
   "#6 ERROR: process \"/bin/sh -c apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector\" did not complete successfully: exit code: 100",
 ].join("\n");
+
+/** The log of a fake build that went well. */
+function cannedBuiltLog(image: string): string {
+  return [`#1 [internal] load build definition from Dockerfile`, `#9 naming to docker.io/library/${image} done`, "#9 DONE 0.1s"].join("\n");
+}
 
 /** A short, steady hex hash for the fake's tags (FNV-1a), so the fake needs no crypto. */
 function fakeHash(text: string): string {

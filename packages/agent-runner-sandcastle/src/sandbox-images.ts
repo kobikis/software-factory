@@ -8,6 +8,8 @@ import {
   BASE_IMAGE_REPOSITORY,
   isShortFormDockerfile,
   REPO_IMAGE_REPOSITORY,
+  type PruneImagesRequest,
+  type RepoImageBuildOptions,
   repoImageSlug,
   type RepoImageRequest,
   SANDBOX_BUILD_LOG_LINES,
@@ -104,7 +106,8 @@ export interface DockerSandboxImagesOptions {
  * `sandcastle:<owner>-<name>-<hash>`, the hash of its Dockerfile and the Base
  * image's id, built with `--build-arg FACTORY_BASE_IMAGE=<base tag>`. The
  * last build log is kept at `<dataDir>/sandbox-images/base.log`, and each
- * repo's at `<owner>-<name>.log` beside it (`repoLogPath`).
+ * repo's at `<owner>-<name>.log` beside it (`repoLogPath`). Old images are
+ * removed by tag (`pruneImages`), never one a container still uses.
  */
 export class DockerSandboxImages implements SandboxImages {
   readonly #options: DockerSandboxImagesOptions;
@@ -170,7 +173,7 @@ export class DockerSandboxImages implements SandboxImages {
     return image !== undefined && (await this.#exists(image)) ? image : undefined;
   }
 
-  ensureRepo(request: RepoImageRequest): Promise<SandboxImageBuild> {
+  ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
     return this.#serially(async () => {
       let image = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}`;
       if (!isShortFormDockerfile(request.dockerfile)) {
@@ -180,12 +183,62 @@ export class DockerSandboxImages implements SandboxImages {
         const tag = await this.repoImage(request);
         if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "" };
         image = tag;
-        if (await this.#exists(image)) return { ok: true, image };
-        return await this.#build(image, withFactoryLastStage(request.dockerfile, request.baseImage), repoImageSlug(request.targetRepo), ["--build-arg", `FACTORY_BASE_IMAGE=${request.baseImage}`]);
+        // Rebuild builds it again under the same tag, so the image it replaces is removed by its id.
+        const replaced = options.rebuild ? await this.#imageId(image) : undefined;
+        if (!options.rebuild && (await this.#exists(image))) return { ok: true, image };
+        const built = await this.#build(image, withFactoryLastStage(request.dockerfile, request.baseImage), repoImageSlug(request.targetRepo), [
+          "--build-arg",
+          `FACTORY_BASE_IMAGE=${request.baseImage}`,
+          ...(options.rebuild ? ["--no-cache"] : []),
+        ]);
+        if (built.ok && replaced !== undefined && (await this.#imageId(image)) !== replaced) await this.#remove(replaced);
+        return built;
       } catch (error) {
         return { ok: false, image, error: couldNotStart(error), logTail: "" };
       }
     });
+  }
+
+  /**
+   * Removes the Base image's tags (`software-factory-sandbox:<hash>`) or the
+   * repo's (`sandcastle:<owner>-<name>-<hash>`), all but `keep`, through the
+   * build queue. Tags of another shape (`:latest`, another repo's) stay, and
+   * so does an image a container still uses: docker refuses, which is logged.
+   */
+  pruneImages(request: PruneImagesRequest): Promise<void> {
+    return this.#serially(async () => {
+      const repository = request.targetRepo === undefined ? BASE_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY;
+      const ours = request.targetRepo === undefined ? /^[0-9a-f]{12}$/ : new RegExp(`^${escapeRegExp(repoImageSlug(request.targetRepo))}-[0-9a-f]{12}$`);
+      try {
+        const listed = await this.#docker(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", repository], 30_000);
+        if (listed.code !== 0) {
+          console.error(`Couldn't list the old sandbox images to remove: ${listed.output.trim()}`);
+          return;
+        }
+        for (const image of new Set(listed.output.split("\n").map((line) => line.trim()))) {
+          if (!image.startsWith(`${repository}:`) || !ours.test(image.slice(repository.length + 1)) || request.keep.includes(image)) continue;
+          await this.#remove(image);
+        }
+      } catch (error) {
+        console.error("Couldn't remove the old sandbox images", error);
+      }
+    });
+  }
+
+  /** The last build log of the repo's image (none: the Base image's), or undefined when none was kept. */
+  async buildLog(targetRepo?: string): Promise<string | undefined> {
+    try {
+      return await readFile(targetRepo === undefined ? join(this.logsDir, "base.log") : this.repoLogPath(targetRepo), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
+  /** Removes an image (a tag, or an id), saying so in the log when docker won't. */
+  async #remove(image: string): Promise<void> {
+    const removed = await this.#docker(["image", "rm", image], 60_000);
+    if (removed.code !== 0) console.error(`Couldn't remove the old sandbox image ${image}: ${removed.output.trim()}`);
   }
 
   #dockerfile(): string {
@@ -278,6 +331,10 @@ export function buildEnv(env: Env): Record<string, string> {
     if (value !== undefined && value !== "") kept[name] = value;
   }
   return { ...kept, DOCKER_BUILDKIT: "1" };
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function couldNotStart(error: unknown): string {

@@ -24,6 +24,14 @@ export function repoPagePath(targetRepo: string): string {
   return `${BRAIN_PATHS.repos}/${brainSegments(targetRepo)}.md`;
 }
 
+/** The Target Repo whose Brain page is at `pagePath`, among `candidates` (the repos the factory knows, the page's title), or undefined. */
+export function targetRepoOfPage(pagePath: string, candidates: Iterable<string | undefined>): string | undefined {
+  for (const candidate of candidates) {
+    if (candidate !== undefined && candidate.includes("/") && repoPagePath(candidate) === pagePath) return candidate;
+  }
+  return undefined;
+}
+
 /** The Target Repo's name as Brain path segments: a segment can't start with a dot, and repos such as `.github` do. */
 export function brainSegments(targetRepo: string): string {
   return targetRepo

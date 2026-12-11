@@ -15,6 +15,7 @@ import type {
   Answer,
   AnswerQuestion,
   ClearAssistantActivity,
+  RebuildSandboxImage,
   CommandResult,
   DeleteOrder,
   ForemanCommand,
@@ -122,7 +123,7 @@ import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
-import { createSandboxImages } from "./sandbox-images.ts";
+import { createSandboxImages, type SandboxImageView } from "./sandbox-images.ts";
 import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
@@ -281,6 +282,13 @@ export interface Foreman {
    * repo created.
    */
   previewTargetRepo(input: string): Promise<TargetRepoChoice>;
+  /**
+   * The Target Repo's sandbox image as its page shows it: which image its
+   * Runs start in (its own, the base image, or the base image by the owner's
+   * choice), when it was built, whether a build log is kept, and whether it
+   * is building or failed. It changes nothing; SandboxImageChanged says when to ask again.
+   */
+  sandboxImage(targetRepo: string): Promise<SandboxImageView>;
   /** The caps, the Run limit and the model per Role, as the owner last set them. */
   settings(): Settings;
   /**
@@ -2641,6 +2649,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
               return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
             }
             return assistantActivity.clear(command as ClearAssistantActivity);
+          case "RebuildSandboxImage": {
+            const rebuild = command as RebuildSandboxImage;
+            if (!isSurface(rebuild.from)) return { ok: false, error: "A Rebuild must say which Surface it came from." };
+            if (typeof rebuild.targetRepo !== "string" || rebuild.targetRepo.trim() === "") return { ok: false, error: "A Rebuild must name its Target Repo." };
+            return sandboxImages.rebuild(rebuild);
+          }
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -2677,6 +2691,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     search,
     costs() {
       return budget.report();
+    },
+    sandboxImage(targetRepo) {
+      return recovered.then(() => sandboxImages.view(targetRepo));
     },
     previewTargetRepo(input) {
       return chooseTargetRepo(ports.localRepos, input);

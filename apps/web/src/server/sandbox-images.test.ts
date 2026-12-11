@@ -1,7 +1,7 @@
 import { DockerSandboxImages } from "@software-factory/agent-runner-sandcastle";
-import { CANNED_BUILD_LOG, FAKE_BASE_IMAGE, FakeSandboxImages } from "@software-factory/foreman/fakes";
+import { CANNED_BUILD_LOG, CANNED_REPO_BUILD_LOG, FAKE_BASE_IMAGE, FakeSandboxImages } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { FAKE_FAILING_BUILD_MS, sandboxImagesFromEnv } from "./sandbox-images";
+import { FAKE_FAILING_BUILD_MS, FAKE_REPO_BUILD_MS, sandboxImagesFromEnv } from "./sandbox-images";
 
 // Which SandboxImages the server's Foreman gets (ADR-0018): real agents build with docker, pretend
 // agents use the fake, which the e2e tests set up with FACTORY_FAKE_SANDBOX_BUILD.
@@ -28,6 +28,26 @@ describe("the server's sandbox images", () => {
       await vi.advanceTimersByTimeAsync(FAKE_FAILING_BUILD_MS);
       expect(await first).toMatchObject({ ok: false, logTail: CANNED_BUILD_LOG });
       expect(await images.ensureBase()).toEqual({ ok: true, image: FAKE_BASE_IMAGE });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fail the first Repo image build with FACTORY_FAKE_SANDBOX_BUILD=fail-repo-once, and take a moment over each later one", async () => {
+    vi.useFakeTimers();
+    try {
+      const images = sandboxImagesFromEnv({ FACTORY_FAKE_SANDBOX_BUILD: "fail-repo-once" }, "/data");
+      const request = { targetRepo: "kobikis/example-app", dockerfile: "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", baseImage: FAKE_BASE_IMAGE };
+      const first = images.ensureRepo(request);
+      await vi.advanceTimersByTimeAsync(FAKE_FAILING_BUILD_MS);
+      expect(await first).toMatchObject({ ok: false, logTail: CANNED_REPO_BUILD_LOG });
+
+      let second: unknown;
+      void images.ensureRepo(request).then((result) => (second = result));
+      await vi.advanceTimersByTimeAsync(FAKE_REPO_BUILD_MS - 1);
+      expect(second).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(second).toMatchObject({ ok: true });
     } finally {
       vi.useRealTimers();
     }

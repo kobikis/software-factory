@@ -23,6 +23,7 @@ import {
   type SupervisorModel,
   type SupervisorOptions,
   type RepoDocs,
+  type SandboxImages,
   type Tracker,
 } from "@software-factory/foreman";
 import {
@@ -99,6 +100,7 @@ const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
   __softwareFactoryEvidence?: DirectoryEvidenceStore | InMemoryEvidenceStore;
+  __softwareFactorySandboxImages?: SandboxImages;
   __softwareFactoryAssistant?: ProcessAssistant;
 };
 
@@ -118,6 +120,15 @@ export function getEvidenceStore(): DirectoryEvidenceStore | InMemoryEvidenceSto
   holder.__softwareFactoryEvidence ??=
     process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? evidenceStoreFromEnv(process.env) : new InMemoryEvidenceStore();
   return holder.__softwareFactoryEvidence;
+}
+
+/**
+ * The sandbox images the Foreman builds and Runs start in (ADR-0018): the
+ * Target Repo page's build log link reads each image's last build log from them.
+ */
+export function getSandboxImages(): SandboxImages {
+  holder.__softwareFactorySandboxImages ??= sandboxImagesFromEnv(process.env, factoryDataDirFromEnv(process.env));
+  return holder.__softwareFactorySandboxImages;
 }
 
 /**
@@ -422,7 +433,7 @@ export function getForeman(): Foreman {
       // Resume on a Claude account item checks the credential a new Run would take, as the connection env has it then.
       claudeAccountCheck: factoryClaudeAccountCheckFromEnv(process.env, connectionEnv),
       // The sandbox image each Run starts in: built by the factory with real agents (ADR-0018), the fake's otherwise.
-      sandboxImages: sandboxImagesFromEnv(process.env, factoryDataDirFromEnv(process.env)),
+      sandboxImages: getSandboxImages(),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
     // The owner's latest agent mode, saved in either agents' checkpoint (README "Agents").

@@ -40,7 +40,33 @@ export interface SandboxImages {
    * a Dockerfile not in the short form is refused without building. The last
    * build's log is kept per repo. Never rejects for a failed build.
    */
-  ensureRepo(request: RepoImageRequest): Promise<SandboxImageBuild>;
+  ensureRepo(request: RepoImageRequest, options?: RepoImageBuildOptions): Promise<SandboxImageBuild>;
+  /**
+   * Removes the Base image's tags (no `targetRepo`), or the repo's Repo image
+   * tags, all but `keep`, through the same queue: the factory keeps the
+   * current and previous image of each. An image a container still uses stays.
+   * Never rejects: what couldn't be removed is only logged.
+   */
+  pruneImages(request: PruneImagesRequest): Promise<void>;
+  /** The last build log of the repo's image (no `targetRepo`: the Base image's), or undefined when none was kept. */
+  buildLog(targetRepo?: string): Promise<string | undefined>;
+}
+
+/** How a Repo image build goes. */
+export interface RepoImageBuildOptions {
+  /**
+   * Build it again even when its tag exists, without Docker's layer cache, as
+   * the Target Repo page's Rebuild asks: the image the tag named before is removed.
+   */
+  readonly rebuild?: boolean;
+}
+
+/** Which images to clean up: the Base image's, or a repo's, all but the ones kept. */
+export interface PruneImagesRequest {
+  /** The repo whose Repo images go; undefined for the Base image's. */
+  readonly targetRepo?: string;
+  /** The tags that stay: the current and the previous one. */
+  readonly keep: readonly string[];
 }
 
 /** A Target Repo's image to find or build: its `.sandcastle/Dockerfile`, read from its default branch, on the Base image. */
