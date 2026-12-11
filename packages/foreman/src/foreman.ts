@@ -2285,7 +2285,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     resolvedInbox = resolvedInbox.filter((item) => item.orderId !== order.id);
   }
 
-  async function resolveInboxItem(command: ResolveInboxItem, checked?: ClaudeAccountCheckResult): Promise<CommandResult<ResolveInboxItem>> {
+  async function resolveInboxItem(command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
     if (!isSurface(command.from)) return { ok: false, error: "A decision must say which Surface it came from." };
     if (command.decision !== "approve" && command.decision !== "reject") {
       return { ok: false, error: "The decision must be approve or reject." };
@@ -2295,15 +2295,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (isAnswerItem(item)) return { ok: false, error: `A ${item.kind === "SeamCheck" ? "seam check" : "Question"} needs an answer, not a decision.` };
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     const resolve = decide[item.kind] as Decide<typeof item.kind>;
-    return resolve(item as never, command, comment, checked);
+    return resolve(item as never, command, comment);
   }
 
   type Decide<K extends DecisionItemKind> = (
     item: Extract<InboxItem, { kind: K }>,
     command: ResolveInboxItem,
     comment: string,
-    /** For Resume on a Claude account item: the check of the factory's Claude credential, made outside the queue. */
-    checked?: ClaudeAccountCheckResult,
   ) => Promise<CommandResult<ResolveInboxItem>>;
 
   /** How the Foreman carries out the owner's decision on each kind of item. */
@@ -2327,14 +2325,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await pauses.resolve(item, command.decision, command.from);
       return { ok: true };
     },
-    ClaudeAccount: async (item, command, _comment, checked) => {
-      if (command.decision === "reject") {
-        await pauses.stopClaudeAccount(item, command.from);
-        return { ok: true };
-      }
-      // Resume comes with its check (`execute` makes it outside the queue); checking here instead would hold the queue up.
-      const error = await pauses.resumeClaudeAccount(item, command.from, checked ?? (await checkClaudeAccount()));
-      return error === undefined ? { ok: true } : { ok: false, error };
+    ClaudeAccount: async (item, command) => {
+      // Resume never comes this way: `execute` checks Claude first, outside the queue, then resumes (resumeClaudeAccount).
+      if (command.decision === "approve") return { ok: false, error: "Resume checks the factory's Claude credential first; press Resume again." };
+      await pauses.stopClaudeAccount(item, command.from);
+      return { ok: true };
     },
     OrderCap: async (item, command) => {
       await budget.resolve(item, command.decision, command.from);
@@ -2473,12 +2468,29 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
+  /** True for any approving ResolveInboxItem, whatever its item. */
+  function isApproval(command: unknown): boolean {
+    return typeof command === "object" && command !== null && (command as Partial<ResolveInboxItem>).type === "ResolveInboxItem" && (command as Partial<ResolveInboxItem>).decision === "approve";
+  }
+
   /** True for the owner's Resume on an open Claude account item, which a Surface may send it. */
   function isClaudeAccountResume(command: unknown): command is ResolveInboxItem {
     if (typeof command !== "object" || command === null) return false;
     const { type, decision, itemId, from } = command as Partial<ResolveInboxItem>;
     if (type !== "ResolveInboxItem" || decision !== "approve" || !isSurface(from) || typeof itemId !== "string") return false;
     return inbox.get(itemId)?.kind === "ClaudeAccount" && telegramRefusal(command as ResolveInboxItem, (id) => inbox.get(id)) === undefined;
+  }
+
+  /**
+   * The owner's Resume on a Claude account item, once Claude was asked about
+   * the factory's credential (`checked`). The item is looked at afresh: a
+   * Stop that came in while Claude answered wins.
+   */
+  async function resumeClaudeAccount(command: ResolveInboxItem, checked: ClaudeAccountCheckResult): Promise<CommandResult<ResolveInboxItem>> {
+    const item = inbox.get(command.itemId);
+    if (item?.kind !== "ClaudeAccount") return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    const error = await pauses.resumeClaudeAccount(item, command.from, checked);
+    return error === undefined ? { ok: true } : { ok: false, error };
   }
 
   /**
@@ -2495,73 +2507,84 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   // Recovery runs first, before any command or Run event.
-  const recovered = serially(recover).catch((error: unknown) => console.error("Foreman could not recover after its restart", error));
+  let hasRecovered = false;
+  const recovered = serially(recover)
+    .catch((error: unknown) => console.error("Foreman could not recover after its restart", error))
+    .finally(() => {
+      hasRecovered = true;
+    });
+
+  // Commands may arrive as untyped JSON from a Surface, so nothing about
+  // their shape is trusted here.
+  function execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
+    // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
+    if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
+    // An MCP connection's URL is looked up and its tools listed by the gateway outside the queue: a slow server holds up nothing else.
+    if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
+    // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
+    if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
+    // Until recovery restored the Inbox, a Resume on a Claude account item can't be told from another decision.
+    if (!hasRecovered && isApproval(command)) return recovered.then(() => execute(command));
+    // Resume on a Claude account item asks Claude about the factory's credential first, outside the queue:
+    // a slow answer holds up nothing else, and the item is looked at afresh once it is in.
+    if (isClaudeAccountResume(command)) {
+      return checkClaudeAccount().then((checked) => serially(() => resumeClaudeAccount(command, checked))) as Promise<CommandResult<C>>;
+    }
+    return queued() as Promise<CommandResult<C>>;
+
+    function queued(skills?: TaskSkillsRead): Promise<CommandResult> {
+      return serially(async (): Promise<CommandResult> => {
+        const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
+        if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
+        switch (typeof command === "object" && command !== null ? command.type : undefined) {
+          case "StartOrder":
+            return startOrder(command as StartOrder);
+          case "LinkSlackThread":
+            return linkSlackThread(command as LinkSlackThread);
+          case "Answer":
+            return answer(command as Answer);
+          case "AbandonOrder":
+            return abandonOrder(command as AbandonOrder);
+          case "DeleteOrder":
+            return orderDeletion.delete(command as DeleteOrder);
+          case "ResolveInboxItem":
+            return resolveInboxItem(command as ResolveInboxItem);
+          case "AnswerQuestion":
+            return answerQuestion(command as AnswerQuestion);
+          case "SetOrderCap":
+            if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
+            return budget.setOrderCap(command as SetOrderCap);
+          case "UpdateSettings":
+            if (!isSurface((command as UpdateSettings).from)) {
+              return { ok: false, error: "Settings must say which Surface they came from." };
+            }
+            return budget.updateSettings(command as UpdateSettings).then(async (result) => {
+              // A higher open-Order limit lets waiting Orders start.
+              if (result.ok) await repoQueue.releaseAll();
+              return result;
+            });
+          case "StartAssistantTask":
+            return assistantTasks.start(command as StartAssistantTask, skills);
+          case "CreateSchedule":
+            return schedules.create(command as CreateSchedule);
+          case "ScheduleFromChat":
+            return schedules.fromChat(command as ScheduleFromChat);
+          case "ChangeSchedule":
+            return schedules.change(command as ChangeSchedule);
+          case "ClearAssistantActivity":
+            if (!isSurface((command as ClearAssistantActivity).from)) {
+              return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
+            }
+            return assistantActivity.clear(command as ClearAssistantActivity);
+          default:
+            return { ok: false, error: "Unknown command." };
+        }
+      });
+    }
+  }
 
   return {
-    // Commands may arrive as untyped JSON from a Surface, so nothing about
-    // their shape is trusted here.
-    execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
-      // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
-      if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
-      // An MCP connection's URL is looked up and its tools listed by the gateway outside the queue: a slow server holds up nothing else.
-      if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
-      // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
-      if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
-      // Resume on a Claude account item asks Claude about the factory's credential first, outside the queue:
-      // a slow answer holds up nothing else, and the item is looked at afresh once it is in.
-      if (isClaudeAccountResume(command)) return recovered.then(checkClaudeAccount).then((checked) => queued(undefined, checked)) as Promise<CommandResult<C>>;
-      return queued() as Promise<CommandResult<C>>;
-
-      function queued(skills?: TaskSkillsRead, checked?: ClaudeAccountCheckResult): Promise<CommandResult> {
-        return serially(async (): Promise<CommandResult> => {
-          const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
-          if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
-          switch (typeof command === "object" && command !== null ? command.type : undefined) {
-            case "StartOrder":
-              return startOrder(command as StartOrder);
-            case "LinkSlackThread":
-              return linkSlackThread(command as LinkSlackThread);
-            case "Answer":
-              return answer(command as Answer);
-            case "AbandonOrder":
-              return abandonOrder(command as AbandonOrder);
-            case "DeleteOrder":
-              return orderDeletion.delete(command as DeleteOrder);
-            case "ResolveInboxItem":
-              return resolveInboxItem(command as ResolveInboxItem, checked);
-            case "AnswerQuestion":
-              return answerQuestion(command as AnswerQuestion);
-            case "SetOrderCap":
-              if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
-              return budget.setOrderCap(command as SetOrderCap);
-            case "UpdateSettings":
-              if (!isSurface((command as UpdateSettings).from)) {
-                return { ok: false, error: "Settings must say which Surface they came from." };
-              }
-              return budget.updateSettings(command as UpdateSettings).then(async (result) => {
-                // A higher open-Order limit lets waiting Orders start.
-                if (result.ok) await repoQueue.releaseAll();
-                return result;
-              });
-            case "StartAssistantTask":
-              return assistantTasks.start(command as StartAssistantTask, skills);
-            case "CreateSchedule":
-              return schedules.create(command as CreateSchedule);
-            case "ScheduleFromChat":
-              return schedules.fromChat(command as ScheduleFromChat);
-            case "ChangeSchedule":
-              return schedules.change(command as ChangeSchedule);
-            case "ClearAssistantActivity":
-              if (!isSurface((command as ClearAssistantActivity).from)) {
-                return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
-              }
-              return assistantActivity.clear(command as ClearAssistantActivity);
-            default:
-              return { ok: false, error: "Unknown command." };
-          }
-        });
-      }
-    },
+    execute,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

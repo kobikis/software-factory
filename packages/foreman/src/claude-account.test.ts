@@ -446,6 +446,21 @@ describe("a Claude account hold across a restart", () => {
     expect(restarted.ports.agentRunner.runs.length).toBe(before + 1);
   });
 
+  it("checks Claude first for a Resume pressed while the restarted factory still recovers", async () => {
+    const { ports, orderId, accountItems } = await building();
+    await ports.agentRunner.refuse("run-4", CREDIT);
+    const itemId = accountItems()[0]!.id;
+    ports.agentRunner.restart();
+    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() });
+
+    // Not waiting for it to be ready: the Inbox isn't restored yet.
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
+
+    expect(result).toEqual({ ok: true });
+    expect(ports.claudeAccountCheck.checks).toBe(1);
+    expect(foreman.orders().find((order) => order.id === orderId)!.hold).toBeUndefined();
+  });
+
   it("resumes a refused grilling after a restart, with its conversation", async () => {
     const { ports, foreman, startOrder } = await factory();
     const { orderId, order } = await startOrder();
