@@ -22,8 +22,8 @@ export interface Sandbox {
    */
   passDiff?(work: PassWork): Promise<PassChanges>;
   /**
-   * Runs one shell command, not an agent, in a sandbox of the Target Repo's
-   * image on `branch`, a throwaway branch cut from `baseBranch`, and then
+   * Runs one shell command, not an agent, in a sandbox of `command.image`
+   * on `branch`, a throwaway branch cut from `baseBranch`, and then
    * removes that branch and its worktree. The sandbox gets no secrets and no
    * mounts. Resolves with how the command ended; rejects when the sandbox
    * couldn't run it. Without it, the runner can't run tests.
@@ -34,6 +34,8 @@ export interface Sandbox {
 /** A shell command to run in a sandbox, such as a Target Repo's tests. */
 export interface SandboxCommand {
   readonly targetRepo: string;
+  /** The Docker image the sandbox runs: the one the Target Repo's Runs start in now. */
+  readonly image: string;
   /** The throwaway branch the sandbox's worktree is on. */
   readonly branch: string;
   /** Where `branch` is cut from: the branch under test. */
@@ -82,6 +84,8 @@ export interface ClaudeCredential {
 export interface SandboxInvocation {
   /** The Target Repo, as `owner/name`, whose clone the sandbox works in. */
   readonly targetRepo: string;
+  /** The Docker image the sandbox runs: the one the Run started in, every turn (ADR-0018). */
+  readonly image: string;
   /** The named branch the agent's commits land on. */
   readonly branch: string;
   /** Where `branch` starts if it doesn't exist yet, e.g. the Order's Integration Branch. Default: the clone's HEAD. */

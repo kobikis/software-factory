@@ -39,6 +39,12 @@ import {
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
+  offersReject,
+  rejectIsAWayOn,
+  sandboxBuildFailedText,
+  sandboxDockerfileOldFormText,
+  SANDBOX_IMAGES_DOCS_URL,
+  SHORT_FORM_DOCKERFILE_EXAMPLE,
   isAimedLesson,
   isAnswerItem,
   isDeliveredItem,
@@ -451,6 +457,8 @@ function inboxHeadline(item: InboxItem): string {
     case "CreateRepo":
     case "DeliveryRefused":
     case "SandboxGatewayDown":
+    case "SandboxBuildFailed":
+    case "SandboxDockerfileOldForm":
     case "Schedule":
     case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
@@ -568,6 +576,16 @@ function inboxDetail(item: InboxItem): string {
       );
     case "SandboxGatewayDown":
       return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
+    case "SandboxBuildFailed":
+      return truncate(
+        `${escapeMrkdwn(sandboxBuildFailedText(item))}\n*End of the build log:*\n${item.logTail === "" ? "_The build wrote nothing before it stopped._" : codeBlock(item.logTail, SECTION_LIMIT - 400, "end")}`,
+        SECTION_LIMIT,
+      );
+    case "SandboxDockerfileOldForm":
+      return truncate(
+        `${mrkdwnOf(sandboxDockerfileOldFormText(item))}\n*The short form:*\n${codeBlock(SHORT_FORM_DOCKERFILE_EXAMPLE, SECTION_LIMIT - 1200)}\n${link(SANDBOX_IMAGES_DOCS_URL, "How to write .sandcastle/Dockerfile (docs: Sandbox images)")}`,
+        SECTION_LIMIT,
+      );
     case "RunFailed": {
       const lines = [`*Why:* ${escapeMrkdwn(item.reason)}`];
       if (item.lastActivity.length > 0) {
@@ -644,6 +662,10 @@ function inboxActions(item: InboxItem, orders: readonly OrderView[]): { prompt: 
       ),
     };
   }
+  // Retry only (a failed sandbox base image build): there is nothing to reject.
+  if (!offersReject(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary")) };
+  // A repo's failed image build or old-form Dockerfile: Use the base image is a way on, not a refusal.
+  if (rejectIsAWayOn(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject)) };
   // Stop on a Claude account hold abandons Orders, so Slack asks first, naming them, as the UI does.
   const confirm = item.kind === "ClaudeAccount" ? rejectConfirmDialog(item, inboxItemSubject(item, orders)) : undefined;
   return {

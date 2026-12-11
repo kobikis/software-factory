@@ -15,6 +15,7 @@ import type {
   Answer,
   AnswerQuestion,
   ClearAssistantActivity,
+  RebuildSandboxImage,
   CommandResult,
   DeleteOrder,
   ForemanCommand,
@@ -122,6 +123,7 @@ import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
+import { createSandboxImages, type SandboxImageView } from "./sandbox-images.ts";
 import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import type { ForemanContext } from "./context.ts";
@@ -280,6 +282,13 @@ export interface Foreman {
    * repo created.
    */
   previewTargetRepo(input: string): Promise<TargetRepoChoice>;
+  /**
+   * The Target Repo's sandbox image as its page shows it: which image its
+   * Runs start in (its own, the base image, or the base image by the owner's
+   * choice), when it was built, whether a build log is kept, and whether it
+   * is building or failed. It changes nothing; SandboxImageChanged says when to ask again.
+   */
+  sandboxImage(targetRepo: string): Promise<SandboxImageView>;
   /** The caps, the Run limit and the model per Role, as the owner last set them. */
   settings(): Settings;
   /**
@@ -400,6 +409,12 @@ export interface ForemanOptions {
    * this checkpoint's are taken as the owner's at recovery (`latestOwnerSettings`).
    */
   readonly carriedSettings?: CarriedSettings;
+  /**
+   * FACTORY_SANDBOX_IMAGE: the image every Run, finish check and test run
+   * uses, whatever its Target Repo, instead of the ones the factory builds
+   * (ADR-0018). The factory then builds no image.
+   */
+  readonly sandboxImage?: string;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -457,7 +472,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       failRun,
       abandon,
       reconcile,
-      newRunsWait: () => pauses.newRunsWait(),
+      newRunsWait: (order) => pauses.newRunsWait() ?? sandboxImages.newRunsWait(order?.targetRepo),
+      prepareRun: (order) => sandboxImages.prepare(order.targetRepo),
       settingsChanged: () => pauses.settingsChanged(),
       released: (order) => pauses.joinClaudeAccountHold(order),
     },
@@ -485,6 +501,23 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     resolvedInbox: () => resolvedInbox,
     openInboxItem: (fields) => openInboxItem(fields),
     closeInboxItem: (item, fields) => closeInboxItem(item, fields),
+  });
+  /** The sandbox image each Run starts in: its Target Repo's, on the Base image, which every Run waits for (ADR-0018). */
+  const sandboxImages = createSandboxImages({
+    ...context,
+    images: ports.sandboxImages,
+    repoHost: ports.repoHost,
+    ...(options.sandboxImage !== undefined && { override: options.sandboxImage }),
+    resume: () => budget.releaseHeld(),
+    later: (delayMs, task) => {
+      ports.clock.setTimer(delayMs, () => serially(task));
+    },
+    imagesInUse: () => [
+      ...[...orders.values()].flatMap((order) =>
+        order.runs.flatMap((run) => ((run.status === "Running" || run.status === "WaitingOnOwner") && run.image !== undefined ? [run.image] : [])),
+      ),
+      ...mergeGate.imagesInUse(),
+    ],
   });
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
   const pauses = createPauses({
@@ -547,6 +580,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }),
       deletedOrders: orderDeletion.snapshot(),
       mcpConnections: mcpConnections.snapshot(),
+      sandboxImages: sandboxImages.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -618,7 +652,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    */
   async function launchRun(
     order: OrderView,
-    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
+    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd" | "image">,
     view: Partial<RunView>,
     modelRole: ModelRole,
   ): Promise<OrderView | undefined> {
@@ -630,6 +664,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // And the enabled Skills from the Skill Library aimed at it, the same way, at the versions they have now: available, never in its prompt.
     const delivered = await deliveredSkills(reader.audiences);
     if (delivered instanceof Error) return unreadableLibrary(order, request.role, view, delivered);
+    // Chosen just before it starts; a Run that is working keeps the image it started in.
+    const image = await sandboxImages.imageForRun(order.targetRepo);
+    if (image === undefined) return withoutImage(order, request.role, view);
     try {
       ({ runId } = await ports.agentRunner.startRun(
         {
@@ -637,6 +674,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           prompt: withLessons(request.prompt, lessons),
           orderId: order.id,
           targetRepo: order.targetRepo,
+          image,
           ...budget.runLimits(modelRole),
           ...(delivered.length > 0 && { skills: delivered }),
         },
@@ -652,7 +690,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const versions = delivered.map(({ name, version }) => ({ name, version }));
     return save({
       ...current,
-      runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now(), ...(versions.length > 0 && { skills: versions }) }],
+      runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now(), image, ...(versions.length > 0 && { skills: versions }) }],
     });
   }
 
@@ -678,6 +716,25 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const reason = `Couldn't read the Skill Library: ${errorText(error)}`;
     void serially(() => onRunEvent({ type: "RunFailed", runId, reason })).catch((failure: unknown) => console.error(`Foreman could not fail the ${role} Run ${runId}`, failure));
     return save({ ...current, runs: [...current.runs, { ...view, id: runId, role, status: "Running", startedAt: now() }] });
+  }
+
+  /**
+   * A Run that reached its start with no image to start in (every Run waits
+   * for one, so only a start that didn't): recorded as started, then failed
+   * as its sandbox failing to start would, which isn't a failed attempt and
+   * starts it again after a backoff.
+   */
+  function withoutImage(order: OrderView, role: string, view: Partial<RunView>): OrderView {
+    const runId = randomUUID();
+    runOrders.set(runId, order.id);
+    const current = orders.get(order.id)!;
+    const reason = sandboxImages.noImageReason(order.targetRepo);
+    // Its repo's image is being built, or waited for: not even a sandbox that failed, so it never counts toward the slot's limit.
+    const waited = sandboxImages.newRunsWait(order.targetRepo) !== undefined;
+    void serially(() => onRunEvent({ type: "RunFailed", runId, reason, sandbox: true })).catch((failure: unknown) =>
+      console.error(`Foreman could not fail the ${role} Run ${runId}`, failure),
+    );
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role, status: "Running", startedAt: now(), ...(waited && { waitedForImage: true }) }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
@@ -801,7 +858,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const lensRouting = createLensRouting({ repoHost: ports.repoHost, repo: ports.repo, trackerOf, changeTicket });
 
   /** Starts a read-only Reviewer Run of a Ticket's current attempt, on the reviewer model. Returns its Run's id, or undefined. */
-  function startReviewerRun(order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">, view: Partial<RunView>) {
+  function startReviewerRun(order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd" | "image">, view: Partial<RunView>) {
     return startTicketPass(order, { ...request, readOnly: true }, view, undefined);
   }
 
@@ -836,7 +893,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** A later Run of a Ticket's current attempt: an Implementer pass of `implementing`, or a read-only Reviewer when none. */
   async function startTicketPass(
     order: OrderView,
-    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">,
+    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd" | "image">,
     view: Partial<RunView>,
     implementing: Ticket | undefined,
   ): Promise<string | undefined> {
@@ -944,7 +1001,25 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startRun: startPhaseRun,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     startGrilling: (order) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order))),
+    sandboxBase: () => sandboxImages.buildBase(),
+    continueRun: continueFinishedRun,
+    failRun: (runId, reason) => failRun(runId, reason),
+    later: (delayMs, task) => {
+      ports.clock.setTimer(delayMs, () => serially(task));
+    },
   });
+
+  /** A finished Run works again in its same session with `prompt` (an Onboarding whose check failed). False if the runner couldn't, and the Run failed. */
+  async function continueFinishedRun(order: OrderView, runId: string, prompt: string): Promise<boolean> {
+    save(withRun(orders.get(order.id)!, runId, { status: "Running" }));
+    try {
+      await ports.agentRunner.continueRun(runId, prompt);
+      return true;
+    } catch (error) {
+      await failRun(runId, `Could not resume the Run: ${errorText(error)}`);
+      return false;
+    }
+  }
 
   const runSecrets = createRunSecrets({
     ports,
@@ -1036,6 +1111,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const mergeGate = createMergeGate({
     ...context,
     ports,
+    testImage: (targetRepo) => sandboxImages.testImage(targetRepo),
+    whenImageReady: (targetRepo, task) => sandboxImages.whenReady(targetRepo, task),
     orders: () => [...orders.values()],
     reconcile: () => reconcile(),
     later: (delayMs, task) => {
@@ -1732,6 +1809,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await changeTicket(orders.get(id)!, ticket.id, { state: "Ready" });
         }
       }
+      // Just before a Ticket Run of the repo: its sandbox image is there, or is built while its Tickets wait.
+      const readyTickets = orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready");
+      if (readyTickets.length > 0 && activeTicketRuns() < budget.settings().maxConcurrentRuns) await sandboxImages.prepare(targetRepo);
       // While a cap holds the Order's new Runs, its Tickets stay Ready.
       const ready = budget.mayStartRuns(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
       for (const ticket of ready) {
@@ -1815,11 +1895,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     } catch (error) {
       // Better to run without saving than to overwrite a checkpoint that couldn't be read.
       console.error("Foreman could not read its checkpoint, so it starts empty and won't save one", error);
+      await sandboxImages.start();
       return;
     }
     checkpointing = true;
     const restored = readCheckpoint(saved);
     if (restored) await restore(restored);
+    else await sandboxImages.start();
     if (options.carriedSettings !== undefined) budget.carry(options.carriedSettings);
     armReconcileTick();
   }
@@ -1850,6 +1932,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await mcpConnections.restore(checkpoint.mcpConnections);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
+    sandboxImages.restore(checkpoint.sandboxImages);
+    // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
+    await sandboxImages.start();
 
     const open = () => [...orders.values()].filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
     /** Orders whose lost Runs' work was started again: they have taken their next step. */
@@ -2315,6 +2400,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
+    SandboxBuildFailed: (item, command) => sandboxImages.resolve(item, command),
+    SandboxDockerfileOldForm: (item, command) => sandboxImages.resolve(item, command),
     RunFailed: (item, command) => resolveRunFailed(item, command),
     Schedule: (item, command) => schedules.resolve(item, command),
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),
@@ -2576,6 +2663,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
               return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
             }
             return assistantActivity.clear(command as ClearAssistantActivity);
+          case "RebuildSandboxImage": {
+            const rebuild = command as RebuildSandboxImage;
+            if (!isSurface(rebuild.from)) return { ok: false, error: "A Rebuild must say which Surface it came from." };
+            if (typeof rebuild.targetRepo !== "string" || rebuild.targetRepo.trim() === "") return { ok: false, error: "A Rebuild must name its Target Repo." };
+            return sandboxImages.rebuild(rebuild);
+          }
           default:
             return { ok: false, error: "Unknown command." };
         }
@@ -2612,6 +2705,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     search,
     costs() {
       return budget.report();
+    },
+    sandboxImage(targetRepo) {
+      return recovered.then(() => sandboxImages.view(targetRepo));
     },
     previewTargetRepo(input) {
       return chooseTargetRepo(ports.localRepos, input);

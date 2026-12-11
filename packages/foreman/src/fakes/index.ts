@@ -84,7 +84,14 @@ import type {
   SkillFetch,
   SkillFile,
   SkillSource,
+  PruneImagesRequest,
+  RepoImageBuildOptions,
+  RepoImageRequest,
+  SandboxImageBuild,
+  SandboxImages,
 } from "../ports/index.ts";
+import { ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug, SANDBOX_BUILD_TIMEOUT_MS } from "../ports/sandbox-images.ts";
+import { duration } from "../retries.ts";
 import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { DiffCheckResult } from "../diff-check.ts";
@@ -1093,6 +1100,14 @@ export class ScriptedAgentRunner implements AgentRunner {
     this.replies.push({ runId, reply });
     if (turn.secrets !== undefined) this.turnSecrets.push({ runId, secrets: { ...turn.secrets } });
   }
+  /** Every finished Run the Foreman continued, in order, with the prompt it continued with. */
+  readonly continued: { readonly runId: string; readonly prompt: string }[] = [];
+  async continueRun(runId: string, prompt: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Finished") throw new Error(`Run ${runId} is ${run.state}, not finished`);
+    run.state = "Running";
+    this.continued.push({ runId, prompt });
+  }
   async stopRun(runId: string): Promise<void> {
     const run = this.#require(runId);
     if (run.state === "Running" || run.state === "WaitingOnOwner") run.state = "Stopped";
@@ -1957,6 +1972,7 @@ export interface FakePorts extends ForemanPorts {
   readonly connectionSecrets: InMemoryConnectionSecrets;
   readonly oauthHttp: FakeOAuthHttp;
   readonly claudeAccountCheck: FakeClaudeAccountCheck;
+  readonly sandboxImages: FakeSandboxImages;
 }
 
 /** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
@@ -2266,6 +2282,200 @@ export class FakeClaudeAccountCheck implements ClaudeAccountCheck {
   }
 }
 
+/** The fake Base image's tag: built from the start unless a test says otherwise. */
+export const FAKE_BASE_IMAGE = "software-factory-sandbox:fake0base0";
+
+/** The log a canned failed build ends with, as `FakeSandboxImages.failNext` and the e2e's failing build give it. */
+export const CANNED_BUILD_LOG = [
+  "#5 [ 2/14] RUN apt-get update && apt-get install -y --no-install-recommends git gh",
+  "#5 12.31 E: Unable to locate package gh",
+  "#5 ERROR: process \"/bin/sh -c apt-get update && apt-get install -y --no-install-recommends git gh\" did not complete successfully: exit code: 100",
+].join("\n");
+
+/**
+ * Sandbox images as a test scripts them: the Base image is built from the
+ * start, unless `built` is false; then each build goes as the next entry in
+ * `outcomes` says (a function answers when its own promise does), and
+ * succeeds when there is none left. Nothing runs Docker.
+ */
+export class FakeSandboxImages implements SandboxImages {
+  /** The Base image's tag for the factory's current definition. */
+  baseImage = FAKE_BASE_IMAGE;
+  /** Whether an image with that tag exists. */
+  built = true;
+  /** How each next build goes, oldest first. */
+  readonly outcomes: (SandboxImageBuild | (() => Promise<SandboxImageBuild>))[] = [];
+  /** How many times the Base image was asked to be ensured, and how many of those built it. */
+  ensured = 0;
+  builds = 0;
+
+  async builtBase(): Promise<string | undefined> {
+    return this.built ? this.baseImage : undefined;
+  }
+
+  async ensureBase(): Promise<SandboxImageBuild> {
+    this.ensured += 1;
+    if (this.built) return { ok: true, image: this.baseImage };
+    this.builds += 1;
+    const next = this.outcomes.shift();
+    const result = next === undefined ? { ok: true as const, image: this.baseImage } : typeof next === "function" ? await next() : next;
+    if (result.ok) this.built = true;
+    this.#logs.set("", result.ok ? cannedBuiltLog(result.image) : result.logTail);
+    return result;
+  }
+
+  /** The next build fails, with `log` as its log's end, after `afterMs` when given (a real build takes a while). */
+  failNext(options: { readonly log?: string; readonly timedOut?: boolean; readonly afterMs?: number } = {}): void {
+    const failed: SandboxImageBuild = {
+      ok: false,
+      image: this.baseImage,
+      error: options.timedOut ? `The build ran past its time limit (${duration(SANDBOX_BUILD_TIMEOUT_MS)}) and was stopped.` : "docker build exited with code 1.",
+      logTail: options.log ?? CANNED_BUILD_LOG,
+      ...(options.timedOut && { timedOut: true }),
+    };
+    const { afterMs } = options;
+    this.outcomes.push(afterMs === undefined ? failed : () => new Promise((resolve) => setTimeout(() => resolve(failed), afterMs)));
+  }
+
+  /** The next build waits until the test calls `finish`, which it does with success unless told otherwise. */
+  holdNext(): { finish(result?: SandboxImageBuild): void } {
+    let finish!: (result: SandboxImageBuild) => void;
+    const done = new Promise<SandboxImageBuild>((resolve) => (finish = resolve));
+    this.outcomes.push(() => done);
+    return { finish: (result) => finish(result ?? { ok: true, image: this.baseImage }) };
+  }
+
+  /** The Repo images that exist, by tag. */
+  readonly repoImages = new Set<string>();
+  /** Every Repo image build, oldest first: what it was asked to build. */
+  readonly repoBuilds: (RepoImageRequest & { readonly image: string; readonly rebuild?: true; readonly onboarding?: true })[] = [];
+  /** Every image removed (Onboarding's proofs), oldest first. */
+  readonly removed: string[] = [];
+  /** How each next Repo image build goes, oldest first; it succeeds when there is none left. */
+  readonly repoOutcomes: ((image: string) => SandboxImageBuild | Promise<SandboxImageBuild>)[] = [];
+
+  /** The Repo image's tag: `sandcastle:<owner>-<name>-<hash of the Dockerfile, the Base image and a Rebuild's revision>`, as the real one makes it. */
+  repoImage(request: RepoImageRequest, options: RepoImageBuildOptions = {}): string {
+    const revision = request.revision === undefined ? "" : `\n${request.revision}`;
+    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}`)}`;
+  }
+
+  async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
+    const image = this.repoImage(request);
+    return this.repoImages.has(image) ? image : undefined;
+  }
+
+  async ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
+    const image = this.repoImage(request, options);
+    if (this.repoImages.has(image) && !options.rebuild) return { ok: true, image };
+    this.repoBuilds.push({ ...request, image, ...(options.rebuild && { rebuild: true }), ...(options.onboarding && { onboarding: true }) });
+    const next = this.repoOutcomes.shift();
+    const result =
+      next !== undefined
+        ? await next(image)
+        : this.repoBuildMs > 0
+          ? await new Promise<SandboxImageBuild>((resolve) => setTimeout(() => resolve({ ok: true, image }), this.repoBuildMs))
+          : { ok: true as const, image };
+    if (result.ok) this.repoImages.add(image);
+    this.#logs.set(options.onboarding ? `onboarding ${request.targetRepo}` : request.targetRepo, result.ok ? cannedBuiltLog(result.image) : result.logTail);
+    return result;
+  }
+
+  async removeImage(image: string): Promise<void> {
+    this.removed.push(image);
+    this.repoImages.delete(image);
+  }
+
+  /** How long a Repo image build with no outcome set takes (0: at once), as a real build takes a while. */
+  repoBuildMs = 0;
+  /** Every clean-up asked, oldest first. */
+  readonly prunes: PruneImagesRequest[] = [];
+  /** Each image's last build log, by repo ("" for the Base image's). */
+  readonly #logs = new Map<string, string>([["", cannedBuiltLog(FAKE_BASE_IMAGE)]]);
+
+  async pruneImages(request: PruneImagesRequest): Promise<void> {
+    this.prunes.push(request);
+    if (request.targetRepo === undefined) return;
+    const prefix = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-`;
+    for (const image of [...this.repoImages]) {
+      const kept = request.keep.includes(image) || request.inUse?.includes(image);
+      if (image.startsWith(prefix) && /^[0-9a-f]+$/.test(image.slice(prefix.length)) && !kept) this.repoImages.delete(image);
+    }
+  }
+
+  async buildLog(targetRepo?: string): Promise<string | undefined> {
+    return this.#logs.get(targetRepo ?? "");
+  }
+
+  /** The next Repo image build fails, with `log` as its log's end, after `afterMs` when given; `notStarted`: it never ran (Docker down). */
+  failNextRepo(options: { readonly log?: string; readonly timedOut?: boolean; readonly afterMs?: number; readonly notStarted?: true } = {}): void {
+    const failed = (image: string): SandboxImageBuild =>
+      options.notStarted
+        ? { ok: false, image, error: "The build couldn't start: Cannot connect to the Docker daemon.", logTail: "", notStarted: true }
+        : {
+            ok: false,
+            image,
+            error: options.timedOut ? `The build ran past its time limit (${duration(SANDBOX_BUILD_TIMEOUT_MS)}) and was stopped.` : "docker build exited with code 1.",
+            logTail: options.log ?? CANNED_REPO_BUILD_LOG,
+            ...(options.timedOut && { timedOut: true }),
+          };
+    const { afterMs } = options;
+    this.repoOutcomes.push((image) => (afterMs === undefined ? failed(image) : new Promise((resolve) => setTimeout(() => resolve(failed(image)), afterMs))));
+  }
+
+  /** The next Repo image build waits until the test calls `finish`, which it does with success unless told otherwise. */
+  holdNextRepo(): { finish(result?: SandboxImageBuild): void } {
+    let finish!: (result: SandboxImageBuild | undefined) => void;
+    const done = new Promise<SandboxImageBuild | undefined>((resolve) => (finish = resolve));
+    this.repoOutcomes.push(async (image) => (await done) ?? { ok: true, image });
+    return { finish: (result) => finish(result) };
+  }
+}
+
+/** A Target Repo's short `.sandcastle/Dockerfile`, its toolchain on the Base image, as the fake world gives one. */
+export const CANNED_REPO_DOCKERFILE = [
+  "ARG FACTORY_BASE_IMAGE",
+  "FROM ${FACTORY_BASE_IMAGE}",
+  "USER root",
+  "RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector redis-server",
+  "USER agent",
+  "",
+].join("\n");
+
+/** A Target Repo's `.sandcastle/Dockerfile` still in the old full-template form (its own `FROM node:22-bookworm`), which the factory refuses. */
+export const CANNED_OLD_FORM_DOCKERFILE = [
+  "# syntax=docker/dockerfile:1",
+  "FROM node:22-bookworm",
+  "RUN apt-get update && apt-get install -y git curl jq && rm -rf /var/lib/apt/lists/*",
+  "ARG AGENT_UID=1000",
+  "ARG AGENT_GID=1000",
+  "RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent node",
+  "USER ${AGENT_UID}:${AGENT_GID}",
+  "",
+].join("\n");
+
+/** The log a canned failed Repo image build ends with, as `FakeSandboxImages.failNextRepo` and the e2e's failing build give it. */
+export const CANNED_REPO_BUILD_LOG = [
+  "#6 [stage-0 2/3] RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector",
+  "#6 9.87 E: Unable to locate package postgresql-15-pgvector",
+  "#6 ERROR: process \"/bin/sh -c apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector\" did not complete successfully: exit code: 100",
+].join("\n");
+
+/** The log of a fake build that went well. */
+function cannedBuiltLog(image: string): string {
+  return [`#1 [internal] load build definition from Dockerfile`, `#9 naming to docker.io/library/${image} done`, "#9 DONE 0.1s"].join("\n");
+}
+
+/** A short, steady hex hash for the fake's tags (FNV-1a), so the fake needs no crypto. */
+function fakeHash(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
 /** A fake that can be saved as plain JSON and put back. */
 export interface SavableFake {
   snapshot(): unknown;
@@ -2331,5 +2541,6 @@ export function createFakePorts(
     connectionSecrets: new InMemoryConnectionSecrets(),
     oauthHttp: new FakeOAuthHttp(),
     claudeAccountCheck: new FakeClaudeAccountCheck(),
+    sandboxImages: new FakeSandboxImages(),
   };
 }

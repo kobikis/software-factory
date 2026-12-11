@@ -10,7 +10,7 @@ import type {
 } from "./inbox.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
-import { applySettings, isPositiveAmount, mergeSettingsChanges, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
+import { applySettings, isPositiveAmount, mergeSettingsChanges, withoutRetiredSettings, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import { usd } from "./text.ts";
 import type { CarriedSettings, OwnerSettingsTimes } from "./owner-settings.ts";
 
@@ -24,8 +24,13 @@ export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit"
   abandon(order: OrderView, from: Surface): Promise<void>;
   /** Dispatches every Order's Frontier that may start Runs. */
   reconcile(): Promise<void>;
-  /** Why no new Run may start anywhere now (Coding Hours, the plan limit), or undefined when they may. */
-  newRunsWait(): string | undefined;
+  /**
+   * Why no new Run may start now (Coding Hours, the plan limit, the sandbox
+   * images), anywhere or for `order`'s Target Repo, or undefined when they may.
+   */
+  newRunsWait(order?: OrderView): string | undefined;
+  /** Just before a Run of the Order would start: makes sure its Target Repo's sandbox image is there, or being built. */
+  prepareRun(order: OrderView): Promise<void>;
   /** The Settings changed. */
   settingsChanged(): void;
   /** The Order's cap no longer holds it: a hold on every Order (Claude's account refusing the work) may take it in. */
@@ -74,7 +79,8 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   function mayStartRuns(orderId: string): boolean {
-    return !newRunsPaused() && !host.order(orderId)?.hold && host.newRunsWait() === undefined;
+    const order = host.order(orderId);
+    return !newRunsPaused() && !order?.hold && host.newRunsWait(order) === undefined;
   }
 
   function openCeilingItem(): MonthlyCeilingItem | undefined {
@@ -157,7 +163,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     if (order.hold?.reason === "OrderCap") {
       return `The Order is on hold at its ${usd(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
     }
-    const wait = host.newRunsWait();
+    const wait = host.newRunsWait(order);
     if (wait !== undefined) return wait;
     return `New Runs are paused at the ${usd(settings.monthlyCeilingUsd)} monthly ceiling, so the Order's next Run waits.`;
   }
@@ -180,11 +186,12 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
     /** Picks up where the factory left off before a restart. Owner Settings that no longer apply are dropped. */
     restore(state: BudgetState): void {
-      const applied = applySettings(initial, state.ownerSettings);
+      const ownerSettings = withoutRetiredSettings(state.ownerSettings);
+      const applied = applySettings(initial, ownerSettings);
       if ("settings" in applied) {
         settings = applied.settings;
-        ownerChanges = state.ownerSettings;
-        ownerChangedAt = state.ownerSettingsAt ?? {};
+        ownerChanges = ownerSettings;
+        ownerChangedAt = withoutRetiredSettings(state.ownerSettingsAt ?? {});
       } else {
         console.error(`Foreman dropped the owner's saved Settings: ${applied.error}`);
       }
@@ -200,7 +207,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
      */
     carry(carried: CarriedSettings): void {
       const newer = Object.fromEntries(
-        Object.entries(carried.change).filter(([name]) => {
+        Object.entries(withoutRetiredSettings(carried.change)).filter(([name]) => {
           const when = carried.at[name];
           const mine = ownerChangedAt[name];
           return when !== undefined && (mine === undefined || Date.parse(when) > Date.parse(mine));
@@ -229,6 +236,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
     /** Starts a Run for the Order now, or holds it until the Order may start Runs again, and tells the owner. */
     async startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void> {
+      await host.prepareRun(order);
       if (mayStartRuns(order.id)) {
         await start();
         return;

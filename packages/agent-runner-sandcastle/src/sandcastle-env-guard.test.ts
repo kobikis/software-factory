@@ -19,6 +19,7 @@ const REQUEST: RunRequest = {
   prompt: "/mattpocock-skills:tdd Implement Ticket #3: Add dark mode",
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   targetRepo: "kobikis/example-app",
+  image: "software-factory-sandbox:0123456789ab",
   ticketId: "3",
 };
 

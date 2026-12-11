@@ -23,7 +23,9 @@ const holdout = { passed: 3, scenarioCount: 3, results: [{ scenarioId: "H1", pas
 const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 4.1 };
 
 /** For each kind: a sample item, text its detail must show, and its controls' labels. */
-const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", { item: InboxItem; shows: string[]; controls: string[] }>> = {
+const SAMPLES: Readonly<
+  Record<InboxItemKind | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)", { item: InboxItem; shows: string[]; controls: string[] }>
+> = {
   SpecGate: {
     item: { ...base, id: "i1", kind: "SpecGate", title: "Approve the spec: Dark mode", spec: { ticketId: "7", url: "https://example.com/7", title: "Dark mode", body: "## Acceptance criteria" } },
     shows: ["Spec (Ticket #7)", "Acceptance criteria"],
@@ -139,6 +141,66 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     },
     shows: ["The sandbox gateway isn't running, so the Run was not started: Docker is down."],
     controls: ["Retry", "Stop…"],
+  },
+  SandboxBuildFailed: {
+    item: {
+      id: "i23",
+      openedAt: base.openedAt,
+      kind: "SandboxBuildFailed",
+      title: "The sandbox base image failed to build. Every Run waits until you retry.",
+      image: "software-factory-sandbox:0123456789ab",
+      error: "docker build exited with code 1.",
+      logTail: "#7 [4/9] RUN apt-get install -y gh\n#7 ERROR: process did not complete successfully: exit code: 100",
+    },
+    shows: [
+      "The factory couldn't build its sandbox base image software-factory-sandbox:0123456789ab: docker build exited with code 1.",
+      "Every Run waits until it's built",
+      "End of the build log",
+      "#7 ERROR: process did not complete successfully: exit code: 100",
+      "Retry builds the base image again",
+    ],
+    controls: ["Retry"],
+  },
+  "SandboxBuildFailed (a repo's image)": {
+    item: {
+      id: "i24",
+      openedAt: base.openedAt,
+      kind: "SandboxBuildFailed",
+      title: "kobikis/turncall's Repo image failed to build. Its Runs wait until you retry or use the base image.",
+      targetRepo: "kobikis/turncall",
+      dockerfileHash: "0123456789abcdef",
+      image: "sandcastle:kobikis-turncall-0123456789ab",
+      error: "docker build exited with code 1.",
+      logTail: "#6 9.87 E: Unable to locate package postgresql-15-pgvector",
+    },
+    shows: [
+      "The factory couldn't build kobikis/turncall's Repo image sandcastle:kobikis-turncall-0123456789ab from .sandcastle/Dockerfile on its default branch: docker build exited with code 1.",
+      "Its Runs wait until it's built",
+      "End of the build log",
+      "E: Unable to locate package postgresql-15-pgvector",
+      "Use the base image runs the repo's Runs on the base image until that file changes.",
+    ],
+    controls: ["Retry", "Use the base image…"],
+  },
+  SandboxDockerfileOldForm: {
+    item: {
+      id: "i25",
+      openedAt: base.openedAt,
+      kind: "SandboxDockerfileOldForm",
+      title: "kobikis/turncall's .sandcastle/Dockerfile needs converting to the short form. Its Runs wait until you convert it or use the base image.",
+      targetRepo: "kobikis/turncall",
+      dockerfileHash: "0123456789abcdef",
+      problem: "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE",
+    },
+    shows: [
+      "The factory won't build .sandcastle/Dockerfile on kobikis/turncall's default branch: it isn't in the short form (its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE).",
+      "Its Runs wait until then, and none counts as a failed attempt.",
+      "The short form ARG FACTORY_BASE_IMAGE FROM ${FACTORY_BASE_IMAGE}",
+      "USER root RUN apt-get update",
+      "How to write .sandcastle/Dockerfile (docs: Sandbox images)",
+      "Check again reads .sandcastle/Dockerfile from the default branch again",
+    ],
+    controls: ["Check again", "Use the base image…"],
   },
   RunFailed: {
     item: {

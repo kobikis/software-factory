@@ -22,6 +22,7 @@ function invocation(overrides: Partial<SandboxInvocation> = {}): SandboxInvocati
   const seen: RunnerStreamEvent[] = [];
   return {
     targetRepo: "kobikis/example-app",
+    image: "sandcastle:example-app",
     branch: "factory/order-1/pm-2",
     model: "claude-opus-5-5",
     prompt: "/mattpocock-skills:grill-with-docs Add dark mode",
@@ -72,7 +73,6 @@ describe("sandcastleSandbox", () => {
     const calls: RunOptions[] = [];
     const sandbox = sandcastleSandbox({
       repoDir: async () => "/repo",
-      imageName: "sandcastle:example-app",
       agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-123" },
       secretsDir: secretsRoot,
       docker: (options) => {
@@ -138,7 +138,6 @@ describe("sandcastleSandbox", () => {
     const sandbox = sandcastleSandbox({
       repoDir: async () => "/repo",
       run,
-      imageName: "sandcastle:example-app",
       docker: (options) => {
         dockers.push(options);
         return docker();
@@ -147,14 +146,16 @@ describe("sandcastleSandbox", () => {
 
     await sandbox.invoke(invocation({ evidenceDir: "/evidence/run-1" }));
     await sandbox.invoke(invocation());
+    // Each turn in the image its Run started in (ADR-0018), never one fixed for the whole factory.
+    await sandbox.invoke(invocation({ image: "software-factory-sandbox:0123456789ab" }));
 
     expect(dockers[0]).toMatchObject({
-      imageName: "sandcastle:example-app",
       mounts: [{ hostPath: "/evidence/run-1", sandboxPath: "/home/agent/evidence" }],
     });
     expect(calls[0]!.agent.env).toEqual({ EVIDENCE_DIR: "/home/agent/evidence" });
     expect(dockers[1]).toMatchObject({ imageName: "sandcastle:example-app" });
     expect(dockers[1]!.mounts).toBeUndefined();
+    expect(dockers[2]).toMatchObject({ imageName: "software-factory-sandbox:0123456789ab" });
     expect(calls[1]!.agent.env ?? {}).toEqual({});
   });
 
@@ -328,6 +329,7 @@ describe("sandcastleSandbox's commands", () => {
     baseBranch: "factory/order-1/integration",
     command: "npm ci && npm test",
     timeoutSeconds: 600,
+    image: "sandcastle:offline",
   };
 
   /** Sandcastle's `createSandbox()`, recorded instead of starting Docker; its `exec` answers with `result`. */
@@ -354,7 +356,6 @@ describe("sandcastleSandbox's commands", () => {
     const discarded: unknown[] = [];
     const sandbox = sandcastleSandbox({
       repoDir: async () => "/repo",
-      imageName: "sandcastle:offline",
       agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-123" },
       createSandbox: fake.createSandbox,
       docker: (options) => (dockers.push(options), docker(options)),

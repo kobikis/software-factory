@@ -245,6 +245,16 @@ ENV PATH="/home/agent/.local/bin:$PATH"
 RUN claude plugin marketplace add mattpocock/skills \
   && claude plugin install mattpocock-skills@mattpocock
 
+# The commands the factory starts in every sandbox, where PATH finds them and their SHA-256, recorded as root after
+# the last install. The factory's last stage checks every repo's image against this record (ADR-0018), so a repo's
+# .sandcastle/Dockerfile can't replace one or put another first on PATH.
+USER root
+RUN for name in claude node setpriv tini; do \
+    path="$(command -v "$name")" || { echo "$name is not on PATH" >&2; exit 1; }; \
+    echo "$name $path $(sha256sum < "$path" | cut -d ' ' -f 1)"; \
+  done > /opt/factory/commands
+USER ${AGENT_UID}:${AGENT_GID}
+
 WORKDIR /home/agent
 
 # In worktree sandbox mode, Sandcastle bind-mounts the git worktree at the sandbox repo dir

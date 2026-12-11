@@ -5,8 +5,8 @@ import { expectAccessibleInBothThemes } from "./axe";
 import { forTestingFold, openForTesting } from "./for-testing";
 import { startOwnFactory } from "./own-factory";
 
-// Factory settings → Agents (README "Agents"): pretend or real agents and the sandbox image, saved as
-// Settings and used from the next start. Docker is always a fake here (FACTORY_FAKE_DOCKER), and
+// Factory settings → Agents (README "Agents"): pretend or real agents, saved as a Setting and used from
+// the next start, and the sandbox image, which the factory builds itself unless FACTORY_SANDBOX_IMAGE forces one (ADR-0018). Docker is always a fake here (FACTORY_FAKE_DOCKER), and
 // the always-on service too (FACTORY_FAKE_SERVICE): no test runs docker or restarts anything.
 
 const agents = (page: Page) => page.getByRole("region", { name: "Agents", exact: true });
@@ -54,7 +54,11 @@ test("switching to real agents is refused while what they need is missing", asyn
   const section = agents(page);
   await openForTesting(section);
   await expect(section.getByRole("radio", { name: /Pretend agents/ })).toBeChecked();
-  await expect(section.getByLabel("Sandbox image")).toHaveValue("software-factory-sandbox");
+  // The sandbox image is no field: the factory builds it.
+  const image = section.getByRole("group", { name: "Sandbox image" });
+  await expect(image).toContainText("Built by the factory");
+  await expect(image).toContainText("The factory builds the sandbox image each Run uses, on a base image it owns");
+  await expect(section.getByRole("textbox")).toHaveCount(0);
 
   await section.getByRole("radio", { name: /Real agents/ }).check();
   await section.getByRole("button", { name: "Save agent settings" }).click();
@@ -62,7 +66,8 @@ test("switching to real agents is refused while what they need is missing", asyn
   const dialog = page.getByRole("dialog", { name: "Switch to real agents?" });
   const needs = dialog.getByRole("list", { name: "What real agents need" });
   await expect(needs).toContainText("Docker isn't running. Start Docker Desktop.");
-  await expect(needs).toContainText("Can't look for the sandbox image software-factory-sandbox until Docker is running.");
+  await expect(needs).toContainText("The sandbox base image, which the factory builds itself");
+  await expect(needs).toContainText("The factory builds its sandbox base image once Docker is running.");
   await expect(needs).toContainText("gh auth status");
   await expect(dialog.getByRole("alert")).toContainText("Real agents aren't ready");
   await expect(dialog.getByRole("button", { name: "Switch to real agents" })).toBeDisabled();
@@ -79,7 +84,7 @@ test("switching to real agents is refused while what they need is missing", asyn
   expect(bypass.status()).toBe(403);
 });
 
-test("values the env file sets are read-only", async ({ page }) => {
+test("values the env file sets are read-only, and FACTORY_SANDBOX_IMAGE is said to win for every Run", async ({ page }) => {
   test.slow();
   const factory = await startOwnFactory({ FACTORY_AGENT_RUNNER: "canned", FACTORY_SANDBOX_IMAGE: "env-image:1" });
   try {
@@ -90,8 +95,9 @@ test("values the env file sets are read-only", async ({ page }) => {
     await expect(section.getByRole("note", { name: "Pretend agents" })).toHaveText("Pretend agents are on: Orders get made-up work.");
     await expect(section.getByRole("radio", { name: /Pretend agents/ })).toBeChecked();
     await expect(section.getByRole("radio", { name: /Real agents/ })).toBeDisabled();
-    await expect(section.getByLabel("Sandbox image")).toHaveValue("env-image:1");
-    await expect(section.getByLabel("Sandbox image")).toBeDisabled();
+    await expect(section.getByRole("group", { name: "Sandbox image" })).toContainText(
+      "FACTORY_SANDBOX_IMAGE is set in the env file, so every Run uses env-image:1 and the factory builds no sandbox image.",
+    );
     await expect(section.getByText("Set in the env file", { exact: true })).toHaveCount(2);
     await expect(section.getByRole("button", { name: "Save agent settings" })).toBeDisabled();
     await expectAccessibleInBothThemes(page);
@@ -113,7 +119,7 @@ test("saving real agents anyway asks for a restart, which only the always-on ser
     const dialog = page.getByRole("dialog", { name: "Switch to real agents?" });
     const needs = dialog.getByRole("list", { name: "What real agents need" });
     await expect(needs).toContainText("Docker is running.");
-    await expect(needs).toContainText("The sandbox image software-factory-sandbox isn't built. Run make image.");
+    await expect(needs).toContainText(/The factory builds its sandbox base image software-factory-sandbox:[0-9a-f]{12} when real agents start; Runs wait for it/);
     await expect(needs).toContainText("There's no Claude credential.");
     await dialog.getByRole("button", { name: "Save anyway" }).click();
     await expect(dialog).toBeHidden();

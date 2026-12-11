@@ -27,6 +27,7 @@ export type ForemanCommand =
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
   | ClearAssistantActivity
+  | RebuildSandboxImage
   | McpConnectionCommand;
 
 /**
@@ -172,6 +173,17 @@ export type AssistantMemoryCommand = ForgetAssistantMemory | ForgetAllAssistantM
 export interface ClearAssistantActivity {
   readonly type: "ClearAssistantActivity";
   /** The Surface the owner cleared it on. */
+  readonly from: Surface;
+}
+
+/**
+ * The owner asks for a Target Repo's sandbox image to be built again now, from
+ * its Target Repo page: its `.sandcastle/Dockerfile` read afresh from its
+ * default branch, built through the build queue without the layer cache.
+ */
+export interface RebuildSandboxImage {
+  readonly type: "RebuildSandboxImage";
+  readonly targetRepo: string;
   readonly from: Surface;
 }
 
@@ -339,7 +351,7 @@ export interface CommandRefusal {
  * factory-wide; an Inbox item may or may not belong to an Order.
  */
 export type CommandResult<C extends ForemanCommand = ForemanCommand> =
-  | (C extends UpdateSettings
+  | (C extends UpdateSettings | RebuildSandboxImage
       ? { readonly ok: true }
       : C extends ResolveInboxItem
         ? { readonly ok: true; readonly orderId?: string }

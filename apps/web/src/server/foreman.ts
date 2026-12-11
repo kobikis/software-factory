@@ -2,6 +2,7 @@ import { assistantDataDirFromEnv, ProcessAssistant, type AssistantConnectorReaso
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  sandboxImageProblem,
   FileStateStore,
   isLocalRepo,
   ONBOARDING_FILES,
@@ -22,10 +23,13 @@ import {
   type SupervisorModel,
   type SupervisorOptions,
   type RepoDocs,
+  type SandboxImages,
   type Tracker,
 } from "@software-factory/foreman";
 import {
   CANNED_REFUSALS,
+  CANNED_OLD_FORM_DOCKERFILE,
+  CANNED_REPO_DOCKERFILE,
   CannedAgentRunner,
   CannedSupervisor,
   createFakePorts,
@@ -42,6 +46,7 @@ import {
   DirectoryEvidenceStore,
   evidenceStoreFromEnv,
   localClones,
+  sandboxImageOverrideFromEnv,
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
@@ -58,6 +63,7 @@ import type { AssistantRunning } from "./connections";
 import { assistantLaunchEnv } from "./assistant-launch-env";
 import { getConnectionSecrets } from "./connection-secrets";
 import { mcpHostResolver } from "./mcp-connections";
+import { sandboxImagesFromEnv } from "./sandbox-images";
 import { mcpOAuthHttp } from "./mcp-oauth-http";
 import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
@@ -94,6 +100,7 @@ const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
   __softwareFactoryEvidence?: DirectoryEvidenceStore | InMemoryEvidenceStore;
+  __softwareFactorySandboxImages?: SandboxImages;
   __softwareFactoryAssistant?: ProcessAssistant;
 };
 
@@ -113,6 +120,15 @@ export function getEvidenceStore(): DirectoryEvidenceStore | InMemoryEvidenceSto
   holder.__softwareFactoryEvidence ??=
     process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? evidenceStoreFromEnv(process.env) : new InMemoryEvidenceStore();
   return holder.__softwareFactoryEvidence;
+}
+
+/**
+ * The sandbox images the Foreman builds and Runs start in (ADR-0018): the
+ * Target Repo page's build log link reads each image's last build log from them.
+ */
+export function getSandboxImages(): SandboxImages {
+  holder.__softwareFactorySandboxImages ??= sandboxImagesFromEnv(process.env, factoryDataDirFromEnv(process.env));
+  return holder.__softwareFactorySandboxImages;
 }
 
 /**
@@ -199,6 +215,14 @@ function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
   // so the canned Verifier would otherwise never find how to boot the app.
   for (const newRepo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
     if (newRepo !== "") host.setFiles(newRepo, isLocalRepo(newRepo) ? [ONBOARDING_FILES.runRecipe] : []);
+  }
+  // Comma-separated repos the fake world gives a short .sandcastle/Dockerfile on main, so a Repo image can be tried without Docker.
+  for (const withToolchain of (process.env.FACTORY_FAKE_REPO_DOCKERFILES ?? "").split(",").map((name) => name.trim())) {
+    if (withToolchain !== "") host.writeFile(withToolchain, ONBOARDING_FILES.sandboxImage, CANNED_REPO_DOCKERFILE);
+  }
+  // Comma-separated repos the fake world gives a .sandcastle/Dockerfile still in the old full-template form, which the factory refuses.
+  for (const oldForm of (process.env.FACTORY_FAKE_OLD_FORM_DOCKERFILES ?? "").split(",").map((name) => name.trim())) {
+    if (oldForm !== "") host.writeFile(oldForm, ONBOARDING_FILES.sandboxImage, CANNED_OLD_FORM_DOCKERFILE);
   }
   // Comma-separated owner/name repos (or `owner/prefix*`) the fake world treats as not on GitHub until the owner says Create.
   for (const missing of (process.env.FACTORY_FAKE_MISSING_REPOS ?? "").split(",").map((name) => name.trim())) {
@@ -359,6 +383,12 @@ function eventLog(): SqliteEventLog {
   return new SqliteEventLog({ path: join(factoryDataDirFromEnv(process.env), file) });
 }
 
+/** FACTORY_SANDBOX_IMAGE, as the start settled it: a name Docker wouldn't take is ignored (agent-mode.ts). */
+function sandboxImageOverride(): string | undefined {
+  const image = sandboxImageOverrideFromEnv(process.env);
+  return image !== undefined && sandboxImageProblem(image) === undefined ? image : undefined;
+}
+
 export function getForeman(): Foreman {
   if (holder.__softwareFactoryForeman) return holder.__softwareFactoryForeman;
   const fakes = createFakePorts();
@@ -375,6 +405,7 @@ export function getForeman(): Foreman {
   if (repoHost instanceof InMemoryRepoHost) world.repoHost = repoHost;
   if (brainStore instanceof InMemoryBrainStore) world.brain = brainStore;
   const carried = carriedAgentSettings();
+  const imageOverride = sandboxImageOverride();
   holder.__softwareFactoryForeman = createForeman(
     {
       ...fakes,
@@ -401,11 +432,15 @@ export function getForeman(): Foreman {
       oauthHttp: mcpOAuthHttp(process.env),
       // Resume on a Claude account item checks the credential a new Run would take, as the connection env has it then.
       claudeAccountCheck: factoryClaudeAccountCheckFromEnv(process.env, connectionEnv),
+      // The sandbox image each Run starts in: built by the factory with real agents (ADR-0018), the fake's otherwise.
+      sandboxImages: getSandboxImages(),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
-    // The owner's latest agent mode and sandbox image, saved in either agents' checkpoint (README "Agents").
+    // The owner's latest agent mode, saved in either agents' checkpoint (README "Agents").
+    // FACTORY_SANDBOX_IMAGE, when the env file sets it, is the image every Run uses instead.
     {
       settings: startingSettings(),
+      ...(imageOverride !== undefined && { sandboxImage: imageOverride }),
       ...assistantHeartbeat(),
       supervisor: supervisorOptions(),
       timeZone: hostTimeZone(),

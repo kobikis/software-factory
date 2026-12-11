@@ -228,6 +228,8 @@ function waitingOn(item: InboxItem): string {
     case "RunFailed":
       return `Run failed · the ${item.role.toUpperCase()} Run failed while ${RUN_FAILED_STEP_WORDS[item.step]}`;
     case "MonthlyCeiling":
+    case "SandboxBuildFailed":
+    case "SandboxDockerfileOldForm":
     case "AssistantAction":
     case "OrderSuggestion":
     case "Schedule":

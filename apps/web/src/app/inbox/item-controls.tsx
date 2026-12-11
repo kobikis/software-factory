@@ -8,6 +8,8 @@ import {
   isAnswerItem,
   lessonTags,
   MERGE_GATE_RETURN_LABELS,
+  offersReject,
+  rejectIsAWayOn,
   MERGE_GATE_RETURNS,
   rejectionComment,
   rejectionConfirmation,
@@ -189,10 +191,13 @@ function Decision({
     approveButton.current?.focus();
   }
 
+  const rejectable = offersReject(item);
+
   useImperativeHandle(ref, () => ({
     itemId: item.id,
     approve: approveFromKey,
-    reject: () => setRejecting(true),
+    // The Base image's failed build has Retry only: no reject for R to open.
+    reject: () => rejectable && setRejecting(true),
     answer() {},
     focusDecision: () => approveButton.current?.focus(),
   }));
@@ -254,9 +259,11 @@ function Decision({
             >
               {labels.approve} <KeyHint keys={SHORTCUTS.inboxApprove.keys} />
             </Button>
-            <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxReject.keys)}>
-              {labels.reject}… <KeyHint keys={SHORTCUTS.inboxReject.keys} className="text-muted-foreground" />
-            </Button>
+            {rejectable && (
+              <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxReject.keys)}>
+                {labels.reject}… <KeyHint keys={SHORTCUTS.inboxReject.keys} className="text-muted-foreground" />
+              </Button>
+            )}
           </div>
           {armed && (
             <p id={hint} role="status" className="m-0 text-xs text-done">
@@ -386,7 +393,8 @@ function ConfirmReject({
       <ErrorLine error={error} />
       <div className="flex flex-wrap gap-2.5">
         {/* R opens this to be confirmed straight away: Enter confirms, Esc or Not now cancels. */}
-        <Button type="submit" variant="destructive" disabled={sending} autoFocus>
+        {/* Use the base image on a repo's failed image build or old-form Dockerfile is a way on, not a refusal. */}
+        <Button type="submit" variant={rejectIsAWayOn(item) ? "default" : "destructive"} disabled={sending} autoFocus>
           {action}
         </Button>
         <Button type="button" variant="ghost" onClick={onCancel}>

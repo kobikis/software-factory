@@ -54,6 +54,8 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   CreateRepo: "factory",
   DeliveryRefused: "factory",
   SandboxGatewayDown: "factory",
+  SandboxBuildFailed: "factory",
+  SandboxDockerfileOldForm: "factory",
   AssistantAction: "assistant",
   OrderSuggestion: "assistant",
   Schedule: "assistant",
@@ -95,6 +97,10 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
       return "An Assistant schedule";
     case "UnknownSender":
       return `${item.senderLabel} on ${SENDER_CHANNEL_TITLES[item.channel]}`;
+    case "SandboxBuildFailed":
+      return item.targetRepo ?? "The sandbox base image";
+    case "SandboxDockerfileOldForm":
+      return item.targetRepo;
   }
   const order = orders.find((candidate) => candidate.id === item.orderId);
   return order?.request ?? `Order ${item.orderId}`;

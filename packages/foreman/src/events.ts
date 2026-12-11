@@ -52,7 +52,8 @@ export type ForemanEvent =
   | AssistantMemoryChanged
   | AssistantActivityCleared
   | McpConnectionChanged
-  | McpConnectionRemoved;
+  | McpConnectionRemoved
+  | SandboxImageChanged;
 
 /**
  * What changed an MCP connection: the owner added, edited, turned on or off, switched or reviewed a tool, or changed
@@ -100,6 +101,21 @@ export interface McpConnectionRemoved {
   readonly at: string;
   readonly name: string;
   readonly from: Surface;
+  readonly order?: undefined;
+}
+
+/**
+ * A Target Repo's Repo image changed: it started or finished building,
+ * failed, or the owner chose Use the base image or Rebuild. Without a
+ * `targetRepo`, the Base image did, which every repo's depends on. Its page
+ * reads the repo's image again (`Foreman.sandboxImage`).
+ */
+export interface SandboxImageChanged {
+  readonly type: "SandboxImageChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  /** The repo whose image changed; none when it was the Base image. */
+  readonly targetRepo?: string;
   readonly order?: undefined;
 }
 

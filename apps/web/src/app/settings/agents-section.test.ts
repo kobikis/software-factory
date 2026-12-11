@@ -9,8 +9,8 @@ import { AgentsForm } from "./agents-section";
 // (real ones would need Docker and GitHub), so the closed fold, with real agents saved and running,
 // is checked here; agents.spec.ts checks the open one in the browser.
 
-const REAL: RunningAgentMode = { mode: "real", sandboxImage: "software-factory-sandbox", sources: { mode: "settings", sandboxImage: "default" } };
-const PRETEND: RunningAgentMode = { mode: "pretend", sandboxImage: "software-factory-sandbox", sources: { mode: "default", sandboxImage: "default" } };
+const REAL: RunningAgentMode = { mode: "real", sources: { mode: "settings" } };
+const PRETEND: RunningAgentMode = { mode: "pretend", sources: { mode: "default" } };
 
 function render(running: RunningAgentMode, agentMode: Settings["agentMode"]): string {
   return renderToStaticMarkup(createElement(AgentsForm, { settings: { ...DEFAULT_SETTINGS, agentMode }, running, underService: true }));
@@ -43,5 +43,21 @@ describe("Factory settings → Agents' For testing fold", () => {
 
     expect(fold(html).tag).toMatch(/\bopen\b/);
     expect(html).toContain("Pretend agents are on: Orders get made-up work.");
+  });
+});
+
+describe("Factory settings → Agents' sandbox image", () => {
+  it("is no field: the factory builds its images itself", () => {
+    const html = render(REAL, "real");
+
+    expect(html).not.toMatch(/<input[^>]*font-mono/);
+    expect(html).toContain("The factory builds the sandbox image each Run uses, on a base image it owns");
+    expect(html).not.toContain("make image");
+  });
+
+  it("says FACTORY_SANDBOX_IMAGE wins for every Run when the env file sets it", () => {
+    const html = render({ ...REAL, imageOverride: "my-debug-image:1" }, "real");
+
+    expect(html).toContain("FACTORY_SANDBOX_IMAGE is set in the env file, so every Run uses my-debug-image:1 and the factory builds no sandbox image.");
   });
 });

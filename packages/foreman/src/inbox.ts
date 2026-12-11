@@ -1,6 +1,7 @@
 import type { DiffLine } from "./line-diff.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
+import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
@@ -28,7 +29,8 @@ import type {
  * pauses, Claude's account refusing the work, the merge Gate, the Assistant's actions and Order suggestions, and a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
  * someone other than the owner trying to use a chat channel, a schedule asked for in chat,
- * a Run the sandbox gateway kept from starting, and a failed PM or Onboarding Run.
+ * a Run the sandbox gateway kept from starting, a failed PM or Onboarding Run, and a sandbox image
+ * that failed to build.
  */
 export type InboxItem =
   | SpecGateItem
@@ -51,6 +53,8 @@ export type InboxItem =
   | CreateRepoItem
   | DeliveryRefusedItem
   | SandboxGatewayDownItem
+  | SandboxBuildFailedItem
+  | SandboxDockerfileOldFormItem
   | ScheduleItem
   | UnknownSenderItem;
 
@@ -78,6 +82,8 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
   SandboxGatewayDown: "Sandbox gateway down",
+  SandboxBuildFailed: "Sandbox image failed",
+  SandboxDockerfileOldForm: "Sandbox Dockerfile needs converting",
   Schedule: "Schedule",
   UnknownSender: "Unknown sender",
 };
@@ -541,6 +547,94 @@ export interface SandboxGatewayDownItem extends InboxItemBase {
 }
 
 /**
+ * A sandbox image failed to build, or ran past its time limit (SANDBOX_BUILD_TIMEOUT_MS)
+ * (ADR-0018): the Base image, which every Run needs, or one Target Repo's
+ * image (`targetRepo`), which that repo's Runs need. Those Runs wait while
+ * the item is open, and none counts as a failed attempt. Approving (Retry)
+ * builds it again. The Base image's has nothing to reject; a repo's reject
+ * is Use the base image, which runs the repo on the Base image until its
+ * Dockerfile (`dockerfileHash`) changes. It belongs to no Order, there is
+ * one per image at most, and it survives a restart, which builds nothing
+ * until Retry.
+ */
+export interface SandboxBuildFailedItem extends InboxItemBase {
+  readonly kind: "SandboxBuildFailed";
+  /** The Target Repo whose image it is; none for the Base image. */
+  readonly targetRepo?: string;
+  /** The hash of the repo's `.sandcastle/Dockerfile` that failed, which Use the base image is kept for. */
+  readonly dockerfileHash?: string;
+  /** The tag the build was making, e.g. `software-factory-sandbox:3f2a…` or `sandcastle:kobikis-turncall-…`. */
+  readonly image: string;
+  /** Why, in a line: docker's exit, the time limit, or Docker not running. */
+  readonly error: string;
+  /** The build log's last lines (SANDBOX_BUILD_LOG_LINES at most). */
+  readonly logTail: string;
+  /** It ran past its time limit and was stopped. */
+  readonly timedOut?: boolean;
+}
+
+/** What a sandbox image build failure means while its item is open, in the words every Surface shows. */
+export function sandboxBuildFailedText(item: Pick<SandboxBuildFailedItem, "image" | "error" | "targetRepo">): string {
+  if (item.targetRepo !== undefined) {
+    return `The factory couldn't build ${item.targetRepo}'s Repo image ${item.image} from .sandcastle/Dockerfile on its default branch: ${item.error} Its Runs wait until it's built, and none counts as a failed attempt.`;
+  }
+  return `The factory couldn't build its sandbox base image ${item.image}: ${item.error} Every Run waits until it's built, and none counts as a failed attempt.`;
+}
+
+/**
+ * A Target Repo's `.sandcastle/Dockerfile` on its default branch isn't in the
+ * short form (`problem`, from `shortFormProblem`: most often it is still the
+ * old full-template form), so the factory refused it before any build (ADR-0018). The repo's Runs wait while it is open, and none counts as
+ * a failed attempt. Approving (Check again) reads the file again, once the
+ * owner has pushed the short form; rejecting is Use the base image, the same
+ * choice as on a failed repo build, kept until the file (`dockerfileHash`)
+ * changes. It belongs to no Order, there is one per repo at most, and it
+ * survives a restart.
+ */
+export interface SandboxDockerfileOldFormItem extends InboxItemBase {
+  readonly kind: "SandboxDockerfileOldForm";
+  readonly targetRepo: string;
+  /** The hash of the refused `.sandcastle/Dockerfile`, which Use the base image is kept for. */
+  readonly dockerfileHash: string;
+  /** Why it isn't in the short form, as `shortFormProblem` says it. */
+  readonly problem: string;
+}
+
+/** Where the factory's docs say how a repo's `.sandcastle/Dockerfile` is written: docs/reference.md, "Sandbox images". */
+export const SANDBOX_IMAGES_DOCS_URL = "https://github.com/kobikis/software-factory/blob/main/docs/reference.md#sandbox-images";
+
+/**
+ * The short form of a `.sandcastle/Dockerfile`, as the old-form item shows it
+ * (and docs/reference.md, "Sandbox images"): the Base image by its build arg,
+ * `USER root` for system packages (the Base image ends as `agent`), and back
+ * to `USER agent` for anything the agent installs for itself.
+ */
+export const SHORT_FORM_DOCKERFILE_EXAMPLE = [
+  "ARG FACTORY_BASE_IMAGE",
+  "FROM ${FACTORY_BASE_IMAGE}",
+  "",
+  "# System packages, as root (the base image ends as agent).",
+  "USER root",
+  "RUN apt-get update \\",
+  "  && apt-get install -y --no-install-recommends postgresql redis-server \\",
+  "  && rm -rf /var/lib/apt/lists/*",
+  "",
+  "# Tools the agent installs for itself, as agent.",
+  "USER agent",
+  "RUN curl -LsSf https://astral.sh/uv/install.sh | sh && uv python install 3.12",
+  "",
+].join("\n");
+
+/** What a Dockerfile not in the short form means while its item is open, in the words every Surface shows above the short form's example. */
+export function sandboxDockerfileOldFormText(item: Pick<SandboxDockerfileOldFormItem, "targetRepo" | "problem">): InboxText {
+  return [
+    "The factory won't build ",
+    { code: SANDBOX_DOCKERFILE_PATH },
+    ` on ${item.targetRepo}'s default branch: it isn't in the short form (${item.problem}). The old full-template form had its own copy of the factory's machinery; the factory now keeps that machinery in its base image, and adds its own last stage to every repo's image. Rewrite the file in the short form below, keeping only the repo's own toolchain (no hardening block, finish check, Claude Code or skills), push it to the default branch, then Check again. Its Runs wait until then, and none counts as a failed attempt.`,
+  ];
+}
+
+/**
  * The owner asked for a schedule in chat (Slack, or the Assistant chat), or
  * on a Surface other than the Assistant page's form. It runs only once the
  * owner approves it here; rejecting drops it. Nothing the Assistant says or
@@ -622,6 +716,9 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
   SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
+  // A repo's: Retry or Use the base image. The Base image's has Retry only (isBaseImageBuildItem): no Surface offers its reject.
+  SandboxBuildFailed: { approve: "Retry", reject: "Use the base image" },
+  SandboxDockerfileOldForm: { approve: "Check again", reject: "Use the base image" },
   Schedule: { approve: "Approve", reject: "Reject" },
   UnknownSender: { approve: "Got it", reject: "Dismiss" },
 };
@@ -630,8 +727,9 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
  * How the owner resolves each kind of item, so every Surface shows the same
  * controls: an answer in words (a Question, or the seam check), one of two
  * choices, approve or reject with a comment, the merge Gate's merge or reject
- * back to Building or Grilling, or an Order suggestion's start, rewrite or
- * dismiss.
+ * back to Building or Grilling, an Order suggestion's start, rewrite or
+ * dismiss. (The Base image's failed build is a `choose` whose reject no
+ * Surface offers: see `offersReject`.)
  */
 export type InboxControl = "answer" | "seamCheck" | "choose" | "decideWithComment" | "mergeGate" | "suggestion";
 
@@ -656,6 +754,9 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   CreateRepo: "choose",
   DeliveryRefused: "choose",
   SandboxGatewayDown: "choose",
+  // A repo's has its two choices; the Base image's Retry only (isBaseImageBuildItem).
+  SandboxBuildFailed: "choose",
+  SandboxDockerfileOldForm: "choose",
   Schedule: "choose",
   UnknownSender: "choose",
 };
@@ -682,9 +783,16 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
   SandboxGatewayDown: "Retry starts the Run again once you have fixed the gateway; Stop fails the Run as a failed attempt would.",
+  SandboxBuildFailed: "Retry builds the base image again, once you have fixed what stopped it; Runs start once it's built.",
+  SandboxDockerfileOldForm:
+    "Check again reads .sandcastle/Dockerfile from the default branch again, once you have pushed the short form; Use the base image runs the repo's Runs on the base image until that file changes.",
   Schedule: "Approve lets it run on its schedule; Reject drops it. It never runs before you approve.",
   UnknownSender: "They were refused and nothing ran. Got it or Dismiss closes this; neither lets them use the factory.",
 };
+
+/** What a repo's failed sandbox image build's two choices do (the Base image's has Retry only, INBOX_CHOICE_TEXT). */
+export const REPO_BUILD_FAILED_CHOICE_TEXT =
+  "Retry reads .sandcastle/Dockerfile from the default branch again and builds it, once you have fixed it; Use the base image runs the repo's Runs on the base image until that file changes.";
 
 /**
  * Words an Inbox item shows on every Surface, kept here once so they say the
@@ -790,8 +898,32 @@ export function decisionLabels(item: InboxItem & { readonly kind: DecisionItemKi
   return isDeliveredItem(item) ? { ...labels, approve: "Done" } : labels;
 }
 
+/** Whether this is the Base image's failed build item (no `targetRepo`), which every Run waits on, rather than a repo's. */
+export function isBaseImageBuildItem(item: InboxItem): item is SandboxBuildFailedItem & { readonly targetRepo?: undefined } {
+  return item.kind === "SandboxBuildFailed" && item.targetRepo === undefined;
+}
+
+/**
+ * Whether a Surface offers this item's reject at all: every item but the
+ * Base image's failed build, which has Retry only (a repo's has Use the
+ * base image).
+ */
+export function offersReject(item: InboxItem): boolean {
+  return !isBaseImageBuildItem(item);
+}
+
+/**
+ * Whether this item's reject is a way on rather than a refusal, so every
+ * Surface shows it plainly, not as a danger: Use the base image on a repo's
+ * failed image build or its Dockerfile not in the short form.
+ */
+export function rejectIsAWayOn(item: InboxItem): boolean {
+  return (item.kind === "SandboxBuildFailed" && !isBaseImageBuildItem(item)) || item.kind === "SandboxDockerfileOldForm";
+}
+
 /** What each choice on this item does, in the words every Surface shows next to its controls. */
 export function choiceText(item: InboxItem): string {
+  if (item.kind === "SandboxBuildFailed" && !isBaseImageBuildItem(item)) return REPO_BUILD_FAILED_CHOICE_TEXT;
   if (!isDeliveredItem(item)) return INBOX_CHOICE_TEXT[item.kind];
   const merge = `Merge the branch in your repo yourself; the factory notices, or press Done once you have.`;
   return item.kind === "MergeGate"
@@ -866,6 +998,8 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
   SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
+  SandboxBuildFailed: { Approved: "Retried", Rejected: "Using the base image" },
+  SandboxDockerfileOldForm: { Approved: "Checked again", Rejected: "Using the base image" },
   Schedule: { Approved: "Approved", Rejected: "Rejected" },
   UnknownSender: { Approved: "Noted", Rejected: "Dismissed" },
 };

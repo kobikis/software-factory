@@ -12,6 +12,7 @@ import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
 import type { SchedulesState } from "./schedules.ts";
 import type { McpConnectionsState } from "./mcp-connections.ts";
+import type { SandboxImagesState } from "./sandbox-images.ts";
 import { TICKET_ROLES } from "./tickets.ts";
 
 /**
@@ -56,6 +57,8 @@ export interface Checkpoint {
   readonly deletedOrders?: readonly DeletedOrder[];
   /** The owner's MCP connections, as Assistant Settings (ADR-0017). Missing from checkpoints saved before they existed. */
   readonly mcpConnections?: McpConnectionsState;
+  /** The owner's Use the base image choices, by repo. Checkpoints from before per-repo images have none. */
+  readonly sandboxImages?: SandboxImagesState;
 }
 
 /** The checkpoint in `saved`, or undefined if there is none or it is from another version or isn't one. */

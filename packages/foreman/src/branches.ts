@@ -57,6 +57,11 @@ export function localTestsBranch(orderId: string): string {
   return `${orderPrefix(orderId)}/local-tests-${randomUUID().slice(0, 8)}`;
 }
 
+/** A throwaway branch an Onboarding's Test command runs on before its PR, cut from the Onboarding Run's branch; a new one each run. */
+export function onboardingTestsBranch(orderId: string): string {
+  return `${orderPrefix(orderId)}/onboarding-tests-${randomUUID().slice(0, 8)}`;
+}
+
 /** The branch an approved repo lesson (a Brain change) is committed on. */
 export function lessonBranch(orderId: string, itemId: string): string {
   return `${orderPrefix(orderId)}/lesson-${itemId.slice(0, 8)}`;

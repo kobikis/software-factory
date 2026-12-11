@@ -5,6 +5,7 @@ import {
   lessonRows,
   readLessonPage,
   splitFrontMatter,
+  targetRepoOfPage,
   type BrainStore,
   type SearchHit,
 } from "@software-factory/foreman";
@@ -18,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { getBrainStore, getForeman } from "@/server/foreman";
 import { brainHref, resolveBrainLink } from "./brain-links";
 import { Eyebrow } from "@/components/eyebrow";
+import { SandboxImagePanel } from "./sandbox-image-panel";
 
 /** The Brain's sections: its index, its folders and the owner's preferences. */
 const SECTIONS = [
@@ -40,7 +42,9 @@ interface PageLink {
  * The Brain browser, read straight from the Brain store: the sections and the
  * open section's pages on the left, and on the right a page rendered as
  * Markdown, a folder (its index page, then every page under it), or search
- * results. Read-only: only the Foreman writes the Brain.
+ * results. Read-only: only the Foreman writes the Brain. A Target Repo's page
+ * (`repos/<owner>/<name>.md`) also shows its sandbox image, with Rebuild, and
+ * shows it even before the Brain has a page for a repo the factory has Orders on.
  */
 export async function BrainView({ segments, query }: { segments: readonly string[]; query?: string | undefined }) {
   const brain = getBrainStore();
@@ -64,8 +68,13 @@ export async function BrainView({ segments, query }: { segments: readonly string
   // Front matter is the Foreman's bookkeeping: a lesson's tags show as their own rows, never as raw lines.
   const content = page === undefined ? undefined : splitFrontMatter(page).body;
   const lesson = page !== undefined && isLessonPage(pagePath) ? readLessonPage(pagePath, page) : undefined;
-  if (!searching && content === undefined && !pages?.length) notFound();
-  const title = searching ? "Brain" : ((content && titleOf(content)) ?? path);
+  const targetRepo =
+    searching || !isRepoPage(pagePath)
+      ? undefined
+      : targetRepoOfPage(pagePath, [content === undefined ? undefined : titleOf(content), ...getForeman().orders().map((order) => order.targetRepo)]);
+  if (!searching && content === undefined && !pages?.length && targetRepo === undefined) notFound();
+  const sandboxImage = targetRepo === undefined ? undefined : await getForeman().sandboxImage(targetRepo);
+  const title = searching ? "Brain" : ((content && titleOf(content)) ?? targetRepo ?? path);
   const body = content === undefined ? "" : withoutTitle(content);
 
   const section = SECTIONS.find((candidate) => candidate.path === pagePath || pagePath.startsWith(`${candidate.path}/`));
@@ -121,6 +130,7 @@ export async function BrainView({ segments, query }: { segments: readonly string
                     ))}
                   </dl>
                 )}
+                {sandboxImage && <SandboxImagePanel initial={sandboxImage} />}
                 {body.trim() !== "" && (
                   <article aria-label={title} data-testid="brain-page">
                     <Markdown source={body} renderLink={linkFrom(pagePath)} />
@@ -274,6 +284,11 @@ async function pagesIn(brain: BrainStore, folder: string): Promise<PageLink[]> {
   return Promise.all(
     listed.map(async (candidate) => ({ path: candidate, title: titleOf(splitFrontMatter((await brain.read(candidate)) ?? "").body) ?? candidate })),
   );
+}
+
+/** A Target Repo's page: `repos/<owner>/<name>.md`, or a Local repo's `repos/local/<path>.md`, not the folder's index. */
+function isRepoPage(pagePath: string): boolean {
+  return pagePath.startsWith("repos/") && pagePath.endsWith(".md") && !pagePath.endsWith("/index.md");
 }
 
 function decode(segment: string): string {

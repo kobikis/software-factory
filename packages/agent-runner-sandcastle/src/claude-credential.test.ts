@@ -12,7 +12,7 @@ import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
 /** Built at run time, never printed: no key-shaped text sits in the source. */
 const plantedKey = (marker: string): ClaudeCredential => ({ name: "ANTHROPIC_API_KEY", value: ["sk-ant-", "api03-", marker, randomBytes(8).toString("hex")].join("") });
 
-const REQUEST: RunRequest = { role: "frontend", prompt: "Build it", orderId: "0c9e4f7a-1111-2222-3333-444455556666", targetRepo: "kobikis/example-app" };
+const REQUEST: RunRequest = { role: "frontend", prompt: "Build it", orderId: "0c9e4f7a-1111-2222-3333-444455556666", targetRepo: "kobikis/example-app", image: "software-factory-sandbox:0123456789ab" };
 
 function harness(initial: ClaudeCredential | undefined) {
   let current = initial;

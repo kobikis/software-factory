@@ -1,16 +1,17 @@
 import type { ForemanContext } from "./context.ts";
-import { FINISH_CHECK_HOOK, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS, FINISH_CHECK_SETTINGS_PATH } from "./finish-check-hook.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
 import { deliveredText, isDelivered, pullRequestName } from "./delivered-branches.ts";
-import { ONBOARDING_DELIVERED_BRANCH } from "./branches.ts";
+import { ONBOARDING_DELIVERED_BRANCH, onboardingTestsBranch } from "./branches.ts";
 import type { InboxResolution, OnboardingItem } from "./inbox.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import { ORIGIN_NAMES, type OrderView, type Surface } from "./orders.ts";
-import type { BrainPage, ForemanPorts, RepoPullRequest, RunEvent } from "./ports/index.ts";
+import type { BrainPage, FinishCheckRequest, ForemanPorts, RepoPullRequest, RunEvent, SandboxImageBuild, TestRunResult } from "./ports/index.ts";
+import { SANDBOX_BUILD_TIMEOUT_MS, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
+import { duration } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
-import { SANDBOX_NPM_GUARDS } from "./sandbox-npm.ts";
-import { SKILLS_PLUGIN, skillPrompt } from "./skills.ts";
-import { errorText } from "./text.ts";
+import { skillPrompt } from "./skills.ts";
+import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
+import { errorText, plural } from "./text.ts";
 
 import { ONBOARDING_ROLE } from "./phase-roles.ts";
 
@@ -23,91 +24,39 @@ export { ONBOARDING_ROLE };
  */
 export const ONBOARDING_FILES = {
   skillsConfig: "docs/agents/issue-tracker.md",
-  sandboxImage: ".sandcastle/Dockerfile",
+  sandboxImage: SANDBOX_DOCKERFILE_PATH,
   agentMap: "docs/agents/agent-map.md",
   runRecipe: "docs/agents/run-recipe.md",
 } as const;
 
 /**
- * The sandbox image definition every Target Repo starts from, and the image
- * the factory runs Onboarding in before a repo has its own. It is Sandcastle's
- * Claude Code template plus Matt Pocock's skills plugin, installed for the
- * `agent` user at build time, so `/mattpocock-skills:*` prompts expand inside
- * every Run, the finish-check Stop hook (finish-check-hook.ts) and the npm supply-chain guards (sandbox-npm.ts). Keep it in step with packages/agent-runner-sandcastle/sandbox/Dockerfile.
+ * The Onboarding files a repo onboarded by hand must have. The sandbox
+ * image's Dockerfile isn't one: a repo the Base image covers has none.
  */
-export const SANDBOX_DOCKERFILE = `# syntax=docker/dockerfile:1
-FROM node:22-bookworm
+export const REQUIRED_ONBOARDING_FILES = [ONBOARDING_FILES.skillsConfig, ONBOARDING_FILES.agentMap, ONBOARDING_FILES.runRecipe] as const;
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \\
-  git \\
-  curl \\
-  jq \\
-  && rm -rf /var/lib/apt/lists/*
+/**
+ * The `.sandcastle/Dockerfile` Onboarding writes for a repo that needs more
+ * than the sandbox Base image has (ADR-0018): the short form, exactly as
+ * docs/reference.md "Sandbox images" shows it (`SHORT_FORM_DOCKERFILE_EXAMPLE`),
+ * with commented-out placeholders where the repo's own steps go. The
+ * factory's machinery (the finish-check hook, the npm guards, Claude Code and
+ * the skills plugin, the hardening) is in the Base image, and the factory
+ * adds its own last stage to every repo's image. A test keeps this, the Base
+ * image's definition and the last stage in step.
+ */
+export const SANDBOX_DOCKERFILE = `ARG FACTORY_BASE_IMAGE
+FROM \${FACTORY_BASE_IMAGE}
 
-# Install GitHub CLI
-RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \\
-  | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \\
-  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \\
-  | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \\
-  && apt-get update && apt-get install -y gh \\
-  && rm -rf /var/lib/apt/lists/*
+# System packages, as root (the base image ends as agent).
+USER root
+# RUN apt-get update \\
+#   && apt-get install -y --no-install-recommends <this repo's system packages> \\
+#   && rm -rf /var/lib/apt/lists/*
 
-# Playwright with Chromium and its system libraries: the Verifier exercises the
-# booted app with throwaway Playwright scripts, which require("playwright") from any folder.
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright NODE_PATH=/usr/local/lib/node_modules
-RUN npm install -g playwright@1.65.2 \\
-  && playwright install --with-deps chromium \\
-  && chmod -R a+rX /ms-playwright \\
-  && rm -rf /var/lib/apt/lists/*
-
-# The factory's finish check: a Claude Code Stop hook that won't let an Implementer finish while the
-# repo's tests fail. Root-owned managed settings, which a repo's own .claude/settings.json can't disable.
-COPY <<'FINISH_CHECK_HOOK' ${FINISH_CHECK_HOOK_PATH}
-${FINISH_CHECK_HOOK}FINISH_CHECK_HOOK
-COPY <<'FINISH_CHECK_SETTINGS' ${FINISH_CHECK_SETTINGS_PATH}
-${FINISH_CHECK_SETTINGS}FINISH_CHECK_SETTINGS
-
-${SANDBOX_NPM_GUARDS}
-# This repo's own toolchain (language runtimes, system packages) goes here.
-
-# --- Sandbox hardening: keep this block after every root install ---
-# tini runs as PID 1 and reaps the agent's orphaned processes, as \`docker run --init\` would (Sandcastle can't pass
-# --init). util-linux's setpriv sets no_new_privs on every command the factory runs in the sandbox.
-RUN apt-get update && apt-get install -y --no-install-recommends tini util-linux \\
-  && rm -rf /var/lib/apt/lists/*
-# No setuid or setgid binaries: no Run needs one (the agent never uses su, sudo or newgrp, and Playwright starts
-# Chromium without its setuid sandbox), and the build fails if one is left.
-RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \\
-  && test -z "$(find / -xdev -perm /6000 -type f)"
-# --- End of sandbox hardening ---
-
-# Build-args for UID/GID alignment: sandcastle docker build-image
-# defaults these to the host user's UID/GID so image-built files
-# and bind-mounted files share an owner without runtime chown.
-ARG AGENT_UID=1000
-ARG AGENT_GID=1000
-
-# Rename the base image's "node" user to "agent" and align UID/GID.
-RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent node
-USER \${AGENT_UID}:\${AGENT_GID}
-
-# Install Claude Code CLI
-RUN curl -fsSL https://claude.ai/install.sh | bash
-
-# Add Claude to PATH
-ENV PATH="/home/agent/.local/bin:$PATH"
-
-# Matt Pocock's skills: every factory Run starts with a /${SKILLS_PLUGIN}:<skill> prompt.
-# Installed for the agent user, so Claude Code loads the plugin in every session.
-RUN claude plugin marketplace add mattpocock/skills \\
-  && claude plugin install ${SKILLS_PLUGIN}@mattpocock
-
-WORKDIR /home/agent
-
-# In worktree sandbox mode, Sandcastle bind-mounts the git worktree at the sandbox repo dir
-# and overrides the working directory to it at container start. tini is PID 1 (see "Sandbox hardening").
-ENTRYPOINT ["/usr/bin/tini", "--", "sleep", "infinity"]
+# Tools the agent installs for itself, as agent.
+USER agent
+# RUN <this repo's own tools, e.g. curl -LsSf https://astral.sh/uv/install.sh | sh && uv python install 3.12>
 `;
 
 /** How an Onboarding Run says the repo has no tests yet, so its Run Recipe has no Test section. */
@@ -115,6 +64,47 @@ const NO_TESTS_MARK = "<no-tests/>";
 
 /** What the owner is told when Onboarding wrote no Test section. */
 const NO_TESTS_NOTE = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
+
+/** How many times a failed check of an Onboarding (its image's build, its Test command) resumes its Run before the Run fails. */
+export const MAX_ONBOARDING_CHECK_RETRIES = 2;
+
+/** The most of a failed check's output the agent and the owner are given: its end, where builds and test runners sum up. */
+const CHECK_OUTPUT_CHARS = 4000;
+
+/** The end of `output`, from a line start, at most CHECK_OUTPUT_CHARS long. */
+function outputTail(output: string): string {
+  const trimmed = output.trimEnd();
+  if (trimmed.length <= CHECK_OUTPUT_CHARS) return trimmed;
+  const end = trimmed.slice(-CHECK_OUTPUT_CHARS);
+  const newline = end.indexOf("\n");
+  return newline === -1 ? end : end.slice(newline + 1);
+}
+
+/** A failed check of an Onboarding: what failed, in a sentence, and the end of its output. */
+interface CheckFailure {
+  readonly what: string;
+  readonly output: string;
+}
+
+/** `text` ending as a sentence does. */
+function sentence(text: string): string {
+  return /[.!?]$/.test(text.trimEnd()) ? text.trimEnd() : `${text.trimEnd()}.`;
+}
+
+/** `what`, then the end of the output in a code block, if there is any. */
+function failureText({ what, output }: CheckFailure): string {
+  const tail = outputTail(output);
+  return tail === "" ? what : `${what}\n\nThe end of its output:\n\n\`\`\`\n${tail}\n\`\`\``;
+}
+
+/** The prompt that resumes an Onboarding Run whose check failed, the `retry`th time. */
+function checkFailedPrompt(failure: CheckFailure, retry: number): string {
+  return [
+    `The factory checked your Onboarding before opening its pull request, and it failed (${retry} of ${MAX_ONBOARDING_CHECK_RETRIES}): ${failureText(failure)}`,
+    "",
+    `Fix it on the same branch and commit. If the repo needs something the base image doesn't have, add it to \`${ONBOARDING_FILES.sandboxImage}\` in the short form; if it doesn't, leave that file out. Then end with your summary as before, saying whether you wrote \`${ONBOARDING_FILES.sandboxImage}\` and why. The factory checks again; after ${plural(MAX_ONBOARDING_CHECK_RETRIES, "try", "tries")} the Onboarding fails.`,
+  ].join("\n");
+}
 
 /**
  * The Onboarding Run's summary, without its no-tests mark, and with a note
@@ -152,16 +142,16 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     "- If neither CLAUDE.md nor AGENTS.md exists, create CLAUDE.md.",
     "",
     "Then also write:",
-    `1. \`${ONBOARDING_FILES.sandboxImage}\`, the sandbox image definition every Run of this repo works in. Start from the template below and add only what this repo needs to build and test it (language runtimes, system packages). Keep the Claude Code and skills plugin steps: every Run starts with a \`/${SKILLS_PLUGIN}:\` prompt, which fails without the plugin. Keep the finish-check steps (its hook and managed settings) and the supply-chain guards block exactly as they are. Add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
+    `1. \`${ONBOARDING_FILES.sandboxImage}\`, only if this repo needs something to build or test it that the factory's sandbox base image doesn't have. Every Run of the repo works in the base image, or in the image built on it from this file. The base image is Debian bookworm (\`node:22-bookworm\`) with Node 22 and npm, git, curl, jq, the GitHub CLI, Playwright with Chromium, Debian's Python 3.11 and the usual build tools (gcc, make). If the base image has everything the repo needs, write no \`${ONBOARDING_FILES.sandboxImage}\`. Otherwise write it in the short form below and add only what the repo needs: system packages after \`USER root\`, tools the agent installs for itself (uv and its Pythons, rustup) after \`USER agent\`; replace the commented-out placeholders and drop a section the repo doesn't need. Keep the first two lines as they are, with no \`# syntax=\` or other parser directive above them and no second \`FROM\`. Nothing else from the factory goes in it (no hardening, finish check, npm config, Claude Code, skills plugin, \`agent\` user or \`ENTRYPOINT\`: the base image has them), and nothing is copied from the repo (the build sees only the Dockerfile). No \`|| true\` on an install: a package that doesn't exist must fail the build. If you write it, add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
     `2. \`${ONBOARDING_FILES.agentMap}\`, a short agent map (under 60 lines): what the repo is, where its main code, tests and docs live, the commands to install, build, test and lint it, and anything an agent must not touch.`,
     `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails. If the repo has no tests yet, leave \`## Test\` out and end your final message with \`${NO_TESTS_MARK}\` on a line of its own: the factory tells the owner, and proposes a Test section once an Order adds tests).`,
     "   Installing packages in Boot and Test: the image's npm runs no dependency's install scripts and installs no version published under 3 days ago. If the repo needs a package's install script (a native module, say), run `npm rebuild --ignore-scripts=false <package>` after installing, for that package only, and say why in the Run Recipe; never turn install scripts back on for every package. For Python, use `pip install --only-binary :all:` (wheels only, so no package's build script runs at install); a package with no wheel gets `--no-binary <package>` and a line saying why.",
     "4. Link the agent map and the Run Recipe from the `## Agent skills` block.",
     "",
-    "Commit everything on the current branch. Don't push and don't open a pull request: the factory does both. If the repo already has all of this, change nothing.",
-    "End with a short summary of what you found and what you wrote; it becomes the pull request's description.",
+    `Commit everything on the current branch. Don't push and don't open a pull request: the factory does both. Before it opens the pull request, the factory builds your \`${ONBOARDING_FILES.sandboxImage}\` on its base image (or takes the base image when you wrote none) and runs the Run Recipe's Test command in that image, from a fresh clone of your branch; if either fails, you get the end of its output to fix it. If the repo already has all of this, change nothing.`,
+    `End with a short summary of what you found and what you wrote; it becomes the pull request's description. In it, say whether you wrote \`${ONBOARDING_FILES.sandboxImage}\` and why: what the repo needs that the base image doesn't have, or that the base image has everything it needs.`,
     "",
-    "The sandbox image template:",
+    `The short form of \`${ONBOARDING_FILES.sandboxImage}\`, for when the repo needs one:`,
     "```dockerfile",
     SANDBOX_DOCKERFILE.trimEnd(),
     "```",
@@ -194,6 +184,8 @@ export interface OnboardingRecord {
   readonly approval: InboxResolution;
   /** The merged Onboarding PR or Delivered branch; none when the repo already had everything. */
   readonly pullRequest?: RepoPullRequest;
+  /** Whether the repo has a `.sandcastle/Dockerfile`; without one it runs on the Base image. Default: it has. */
+  readonly sandboxImage?: boolean;
 }
 
 /**
@@ -203,7 +195,7 @@ export interface OnboardingRecord {
  * are appended at the end of the page. A repeat Onboarding replaces the section.
  */
 export function recordOnboarding(existing: string | undefined, record: OnboardingRecord): BrainPage {
-  const { targetRepo, approval, pullRequest } = record;
+  const { targetRepo, approval, pullRequest, sandboxImage = true } = record;
   const local = isLocalRepo(targetRepo);
   const file = (label: string, path: string, kind = "blob") =>
     local ? `\`${path}\`` : `[${label}](https://github.com/${targetRepo}/${kind}/HEAD/${path})`;
@@ -215,7 +207,9 @@ export function recordOnboarding(existing: string | undefined, record: Onboardin
     `Onboarded ${approval.at.slice(0, 10)} ${how}, ${by}.`,
     "",
     `- Skills config: ${file("docs/agents/", "docs/agents", "tree")}`,
-    `- Sandbox image definition: ${file(ONBOARDING_FILES.sandboxImage, ONBOARDING_FILES.sandboxImage)}`,
+    sandboxImage
+      ? `- Sandbox image definition: ${file(ONBOARDING_FILES.sandboxImage, ONBOARDING_FILES.sandboxImage)}`
+      : `- Sandbox image: the base image (no \`${ONBOARDING_FILES.sandboxImage}\`)`,
     `- Agent map: ${file(ONBOARDING_FILES.agentMap, ONBOARDING_FILES.agentMap)}`,
     `- Run Recipe: ${file(ONBOARDING_FILES.runRecipe, ONBOARDING_FILES.runRecipe)}`,
     "",
@@ -233,23 +227,75 @@ export function recordOnboarding(existing: string | undefined, record: Onboardin
   return { path: repoPagePath(targetRepo), content: lines.join("\n") };
 }
 
-/** The Onboarding PR's description: what it adds, then what the Run said about it. */
-function pullRequestBody(targetRepo: string, summary: string): string {
+/** The sandbox image an Onboarding's Test command ran in before its PR. */
+interface CheckedImage {
+  /** The base image (no `.sandcastle/Dockerfile`), the one built from it, or FACTORY_SANDBOX_IMAGE. */
+  readonly kind: "base" | "built" | "override";
+  readonly image: string;
+}
+
+/** What the Foreman checked before opening the Onboarding PR: the image built (or taken), and the Test command that passed in it, if any. */
+interface OnboardingCheck {
+  /** Whether the Onboarding branch has a `.sandcastle/Dockerfile`. */
+  readonly dockerfile: boolean;
+  readonly image: CheckedImage;
+  readonly test?: FinishCheckRequest;
+}
+
+/** The image, as the conversation and the agent are told where the tests ran. */
+function imageName(image: CheckedImage): string {
+  switch (image.kind) {
+    case "base":
+      return "the base image";
+    case "built":
+      return `\`${image.image}\``;
+    case "override":
+      return `\`${image.image}\` (FACTORY_SANDBOX_IMAGE)`;
+  }
+}
+
+/** The PR description's lines on the image and the tests. */
+function checkLines(check: OnboardingCheck): string[] {
+  const image =
+    check.image.kind === "base"
+      ? `- Sandbox image: the base image (no \`${ONBOARDING_FILES.sandboxImage}\`).`
+      : check.image.kind === "built"
+        ? `- Sandbox image: built \`${check.image.image}\` from \`${ONBOARDING_FILES.sandboxImage}\` on the base image, with the factory's last stage.`
+        : `- Sandbox image: \`${check.image.image}\` (FACTORY_SANDBOX_IMAGE is set, so nothing was built).`;
+  const tests = check.test ? `- Tests: \`${check.test.command}\` passed in it.` : "- Tests: none ran, as the Run Recipe has no Test section.";
+  return [image, tests];
+}
+
+/** The Onboarding PR's description: what it adds, what the factory checked before opening it, then what the Run said about it. */
+function pullRequestBody(targetRepo: string, summary: string, check?: OnboardingCheck): string {
   return [
     `Onboards ${targetRepo} as a Target Repo of the Software Factory. Approving it in the factory's Inbox merges it, and the repo's waiting Orders go on to grilling.`,
     "",
     `- Skills config for Matt Pocock's skills (GitHub tracker, default triage labels, single-context docs)`,
-    `- Sandbox image definition: \`${ONBOARDING_FILES.sandboxImage}\``,
+    ...(check === undefined || check.dockerfile
+      ? [`- Sandbox image definition: \`${ONBOARDING_FILES.sandboxImage}\``]
+      : []),
     `- Agent map: \`${ONBOARDING_FILES.agentMap}\``,
     `- Run Recipe: \`${ONBOARDING_FILES.runRecipe}\``,
+    ...(check === undefined ? [] : ["", "## Checked before this PR", "", ...checkLines(check)]),
     ...(summary === "" ? [] : ["", "## What the Onboarding Run says", "", summary]),
   ].join("\n");
 }
 
 /** What the Onboarding needs from the Foreman. Everything it changes goes through these. */
 export interface OnboardingContext
-  extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
+  extends Pick<ForemanContext, "now" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox" | "serially"> {
   readonly ports: ForemanPorts;
+  /**
+   * What an Onboarding branch's `.sandcastle/Dockerfile` is built on: the
+   * Base image's tag, or FACTORY_SANDBOX_IMAGE (`override`), which every Run
+   * uses and nothing is built on. Undefined while there is no Base image.
+   */
+  sandboxBase(): { readonly image: string; readonly override?: true } | undefined;
+  /** Continues the Order's finished Onboarding Run in its same session with `prompt`. False if it couldn't, and the Run failed. */
+  continueRun(order: OrderView, runId: string, prompt: string): Promise<boolean>;
+  /** Fails the Run with `reason`: for an Onboarding Run, its Run failed item with Retry. */
+  failRun(runId: string, reason: string): Promise<void>;
   order(id: string): OrderView | undefined;
   orders(): readonly OrderView[];
   /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
@@ -258,6 +304,8 @@ export interface OnboardingContext
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
   /** Onboarding is over for this Order: on to grilling. */
   startGrilling(order: OrderView): Promise<void>;
+  /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
+  later(delayMs: number, task: () => Promise<void>): void;
 }
 
 /**
@@ -265,8 +313,8 @@ export interface OnboardingContext
  *
  * A Target Repo counts as onboarded when its Brain page records an Onboarding
  * (`## Onboarding`), or when its default branch already has the skills config,
- * the sandbox image definition, the agent map and the Run Recipe (a repo
- * onboarded by hand). Otherwise a new Order waits in the Onboarding phase while
+ * the agent map and the Run Recipe (a repo onboarded by hand; its
+ * `.sandcastle/Dockerfile` only if the Base image lacks something it needs). Otherwise a new Order waits in the Onboarding phase while
  * one Onboarding Run prepares the repo; its work becomes one pull request that
  * waits in the Inbox. Approving merges it, records it on the Brain page, and
  * sends every Order waiting on the repo on to grilling. Rejecting closes the
@@ -315,12 +363,13 @@ export interface OnboardingState {
 
 /**
  * True when the Target Repo's Brain page records an Onboarding, or its default
- * branch already has every file Onboarding adds (a repo onboarded by hand).
+ * branch already has every file Onboarding must add (a repo onboarded by
+ * hand), with or without a `.sandcastle/Dockerfile`.
  */
 export async function repoIsOnboarded(ports: Pick<ForemanPorts, "brainStore" | "repoHost">, targetRepo: string): Promise<boolean> {
   const page = await ports.brainStore.read(repoPagePath(targetRepo));
   if (page !== undefined && recordsOnboarding(page)) return true;
-  return ports.repoHost.hasFiles(targetRepo, Object.values(ONBOARDING_FILES));
+  return ports.repoHost.hasFiles(targetRepo, REQUIRED_ONBOARDING_FILES);
 }
 
 export function createOnboarding(context: OnboardingContext): Onboarding {
@@ -330,6 +379,12 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   const pullRequests = new Map<string, RepoPullRequest>();
   /** Orders whose Onboarding Run waits to start until the Order may start Runs (its cap, the monthly ceiling). */
   const held = new Set<string>();
+  /** Orders whose finished Onboarding Run is being checked before its PR (its image built, its tests run): the Run, by Order. */
+  const checking = new Map<string, string>();
+  /** How many times each Onboarding Run was resumed because its check failed. Not kept across a restart, which starts a fresh Onboarding. */
+  const retries = new Map<string, number>();
+  /** How many times in a row each Onboarding Run's check couldn't run (Docker down, no Base image): not the agent's tries. */
+  const infrastructureFailures = new Map<string, number>();
 
   const isOnboarded = (targetRepo: string) => repoIsOnboarded(ports, targetRepo);
 
@@ -351,6 +406,16 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     }
   }
 
+  /** Whether the repo's default branch has a `.sandcastle/Dockerfile`, as its Brain page records it; when that can't be told, it has. */
+  async function hasSandboxDockerfile(targetRepo: string): Promise<boolean> {
+    try {
+      return await ports.repoHost.hasFiles(targetRepo, [ONBOARDING_FILES.sandboxImage]);
+    } catch (error) {
+      console.error(`Foreman could not tell whether ${targetRepo} has a ${ONBOARDING_FILES.sandboxImage}`, error);
+      return true;
+    }
+  }
+
   /** True while an Order is onboarding the repo: its Onboarding Run waits to start or is working, or its PR waits in the Inbox. */
   function inProgress(targetRepo: string): boolean {
     return context.orders().some(
@@ -358,6 +423,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         order.targetRepo === targetRepo &&
         order.phase === "Onboarding" &&
         (held.has(order.id) ||
+          checking.has(order.id) ||
           order.runs.some((run) => runs.has(run.id) && (run.status === "Running" || run.status === "WaitingOnOwner")) ||
           context.inbox().some((item) => item.kind === "Onboarding" && item.orderId === order.id)),
     );
@@ -384,6 +450,229 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     const runId = started.runs.at(-1)!.id;
     runs.add(runId);
     await context.emit({ type: "RunStarted", at: context.now(), order: started, runId });
+  }
+
+  /**
+   * Opens the Onboarding PR for the Run's branch (or, with no branch, asks the
+   * owner to confirm the repo as it is), and puts it in the Inbox.
+   */
+  async function propose(order: OrderView, proposal: { readonly branch: string; readonly check: OnboardingCheck } | undefined, summary: string): Promise<void> {
+    let pullRequest: RepoPullRequest | undefined;
+    if (proposal !== undefined) {
+      try {
+        pullRequest = await ports.repoHost.proposeBranch({
+          targetRepo: order.targetRepo,
+          branch: proposal.branch,
+          title: `Onboard ${order.targetRepo} to the Software Factory`,
+          body: pullRequestBody(order.targetRepo, summary, proposal.check),
+          deliverAs: ONBOARDING_DELIVERED_BRANCH,
+        });
+      } catch (error) {
+        const what = isLocalRepo(order.targetRepo) ? "deliver the Onboarding of" : "open the Onboarding PR for";
+        await context.post(order, { author: "Factory", text: `Couldn't ${what} ${order.targetRepo}: ${errorText(error)}` });
+        return;
+      }
+      pullRequests.set(order.id, pullRequest);
+    }
+    const posted = await context.post(order, {
+      author: "Factory",
+      text: !pullRequest
+        ? `The Onboarding Run found nothing to change in ${order.targetRepo}.`
+        : isDelivered(pullRequest)
+          ? deliveredText(`the Onboarding of ${order.targetRepo}`, pullRequest.delivered)
+          : `Onboarding PR for ${order.targetRepo}: ${pullRequest.url}`,
+    });
+    await context.openInboxItem({
+      kind: "Onboarding",
+      orderId: posted.id,
+      title: !pullRequest
+        ? `Confirm ${order.targetRepo} is onboarded as it is`
+        : isDelivered(pullRequest)
+          ? `Merge the Onboarding of ${order.targetRepo} (${pullRequestName(pullRequest)}) into ${pullRequest.delivered.defaultBranch}`
+          : `Approve onboarding ${order.targetRepo} (merges ${pullRequestName(pullRequest)})`,
+      targetRepo: order.targetRepo,
+      summary,
+      ...(pullRequest && { pullRequest }),
+    });
+  }
+
+  /** The finished Onboarding Run whose branch is being checked before its PR. */
+  interface Checked {
+    readonly orderId: string;
+    readonly runId: string;
+    readonly branch: string;
+    readonly summary: string;
+  }
+
+  /** The check still counts: its Order still onboards, with this Run, and wasn't abandoned meanwhile. */
+  function current(checked: Checked): OrderView | undefined {
+    const order = context.order(checked.orderId);
+    return order?.phase === "Onboarding" && checking.get(checked.orderId) === checked.runId ? order : undefined;
+  }
+
+  async function say(order: OrderView, text: string): Promise<void> {
+    await context.post(order, { author: "Factory", text });
+  }
+
+  /**
+   * Before the Onboarding PR opens, the Foreman proves its sandbox image: it
+   * builds the branch's `.sandcastle/Dockerfile` (if any) on the Base image,
+   * with the factory's last stage, then runs the branch's Run Recipe Test
+   * command in that image through the runner, as the local tests run. The
+   * build is the branch's, never the default branch's, and its image is its
+   * own (its own tag and log, never the repo's), given to no Run and removed
+   * once checked. A build or tests that ran and failed resume the Run with
+   * the end of the output, up to MAX_ONBOARDING_CHECK_RETRIES times; then
+   * the Run fails with it. A check that couldn't run (`couldNotRun`) is
+   * tried again instead, without the agent.
+   */
+  async function check(checked: Checked): Promise<void> {
+    const order = context.order(checked.orderId)!;
+    const { targetRepo } = order;
+    checking.set(checked.orderId, checked.runId);
+    let dockerfile: string | undefined;
+    let recipe: string | undefined;
+    try {
+      [dockerfile, recipe] = await Promise.all([
+        ports.repo.readFile(targetRepo, checked.branch, SANDBOX_DOCKERFILE_PATH),
+        ports.repo.readFile(targetRepo, checked.branch, ONBOARDING_FILES.runRecipe),
+      ]);
+    } catch (error) {
+      checking.delete(checked.orderId);
+      await context.failRun(checked.runId, `Couldn't read the Onboarding branch to check it before its PR: ${errorText(error)}`);
+      return;
+    }
+    const test = recipe === undefined ? undefined : testCommand(recipe);
+    const hasDockerfile = dockerfile !== undefined && dockerfile.trim() !== "";
+    const base = context.sandboxBase();
+    if (base === undefined) return couldNotRun(checked, "the sandbox base image isn't built yet");
+    if (base.override) return runTests(checked, { dockerfile: hasDockerfile, image: { kind: "override", image: base.image }, ...(test && { test }) });
+    if (!hasDockerfile) return runTests(checked, { dockerfile: false, image: { kind: "base", image: base.image }, ...(test && { test }) });
+    const problem = shortFormProblem(dockerfile!);
+    if (problem !== undefined) {
+      return failed(checked, { what: `Its \`${SANDBOX_DOCKERFILE_PATH}\` isn't in the short form: ${problem}.`, output: "" });
+    }
+    await say(order, `Checking the Onboarding of ${targetRepo} before its PR: building its \`${SANDBOX_DOCKERFILE_PATH}\` on the base image.`);
+    void ports.sandboxImages
+      .ensureRepo({ targetRepo, dockerfile: dockerfile!, baseImage: base.image }, { onboarding: true })
+      .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: targetRepo, error: errorText(error), logTail: "" }))
+      .then((result) => context.serially(() => built(checked, result, test)))
+      .catch((error: unknown) => console.error(`Foreman could not take the build of ${targetRepo}'s Onboarding image`, error));
+  }
+
+  /** Onboarding's proof image is its own (`sandcastle-onboarding:…`), given to no Run: removed once its check is over, whatever the outcome. */
+  function discard(image: CheckedImage): void {
+    if (image.kind !== "built") return;
+    ports.sandboxImages.removeImage(image.image).catch((error: unknown) => console.error(`Foreman could not remove the Onboarding's image ${image.image}`, error));
+  }
+
+  async function built(checked: Checked, result: SandboxImageBuild, test: FinishCheckRequest | undefined): Promise<void> {
+    if (!current(checked)) {
+      if (result.ok) discard({ kind: "built", image: result.image });
+      return;
+    }
+    if (!result.ok && result.notStarted === true) return couldNotRun(checked, `its image's build couldn't start: ${result.error}`);
+    if (!result.ok) {
+      const how = result.timedOut === true ? `didn't build on the base image within ${duration(SANDBOX_BUILD_TIMEOUT_MS)}` : "didn't build on the base image";
+      await failed(checked, { what: `Its \`${SANDBOX_DOCKERFILE_PATH}\` ${how}: ${result.error}`, output: result.logTail });
+      return;
+    }
+    await runTests(checked, { dockerfile: true, image: { kind: "built", image: result.image }, ...(test && { test }) });
+  }
+
+  /** Runs the branch's Test command in the checked image; with none, the PR opens at once. */
+  async function runTests(checked: Checked, proof: OnboardingCheck): Promise<void> {
+    const order = current(checked);
+    if (!order) return discard(proof.image);
+    const { test } = proof;
+    if (test === undefined) {
+      discard(proof.image);
+      return passed(checked, proof);
+    }
+    await say(order, `Checking the Onboarding of ${order.targetRepo} before its PR: running its Test command (\`${test.command}\`) in ${imageName(proof.image)}.`);
+    const ended = (result: TestRunResult) => context.serially(() => tested(checked, proof, result));
+    try {
+      await ports.agentRunner.runTests(
+        { orderId: order.id, targetRepo: order.targetRepo, branch: checked.branch, testBranch: onboardingTestsBranch(order.id), test, image: proof.image.image },
+        ended,
+      );
+    } catch (error) {
+      await tested(checked, proof, { outcome: "failed", error: errorText(error), sandbox: true });
+    }
+  }
+
+  async function tested(checked: Checked, proof: OnboardingCheck, result: TestRunResult): Promise<void> {
+    discard(proof.image);
+    if (!current(checked)) return;
+    if (result.outcome === "passed") return passed(checked, proof);
+    if (result.sandbox === true) return couldNotRun(checked, `its Test command's sandbox couldn't start: ${result.error ?? "no reason given."}`);
+    const tests = `Its Test command (\`${proof.test!.command}\`)`;
+    const where = imageName(proof.image);
+    const what =
+      result.error !== undefined
+        ? `${tests} couldn't run in ${where}: ${result.error}`
+        : result.timedOut === true
+          ? `${tests} ran past its time limit in ${where}, which counts as failing.`
+          : `${tests} failed in ${where}.`;
+    await failed(checked, { what, output: result.output ?? "" });
+  }
+
+  /**
+   * The check couldn't run, which isn't the Onboarding's doing (Docker down,
+   * a test sandbox that couldn't start, no Base image yet): it runs again
+   * after SANDBOX_RETRY_BACKOFF_MS, as the local tests do, without using one
+   * of the agent's tries. After MAX_SANDBOX_FAILURES in a row the Onboarding
+   * Run fails with the reason (its Run failed item).
+   */
+  async function couldNotRun(checked: Checked, reason: string): Promise<void> {
+    const order = current(checked);
+    if (!order) return;
+    const failures = (infrastructureFailures.get(checked.runId) ?? 0) + 1;
+    if (failures >= MAX_SANDBOX_FAILURES) {
+      checking.delete(checked.orderId);
+      infrastructureFailures.delete(checked.runId);
+      retries.delete(checked.runId);
+      await context.failRun(checked.runId, `The Onboarding's check before its PR couldn't run ${plural(failures, "time")} in a row, which isn't the Onboarding's doing: ${reason}`);
+      return;
+    }
+    infrastructureFailures.set(checked.runId, failures);
+    context.later(SANDBOX_RETRY_BACKOFF_MS, async () => {
+      if (current(checked)) await check(checked);
+    });
+    await say(
+      order,
+      `The Onboarding's check before its PR couldn't run, which isn't the Onboarding's doing: ${sentence(reason)} It is tried again in ${plural(SANDBOX_RETRY_BACKOFF_MS / 1000, "second")} (${failures} of ${MAX_SANDBOX_FAILURES}).`,
+    );
+  }
+
+  async function passed(checked: Checked, proof: OnboardingCheck): Promise<void> {
+    const order = current(checked);
+    if (!order) return;
+    checking.delete(checked.orderId);
+    retries.delete(checked.runId);
+    infrastructureFailures.delete(checked.runId);
+    await propose(order, { branch: checked.branch, check: proof }, checked.summary);
+  }
+
+  /** The check failed: the Run goes on to fix it, in its same session, or, out of tries, fails with the output. */
+  async function failed(checked: Checked, failure: CheckFailure): Promise<void> {
+    const order = current(checked);
+    if (!order) return;
+    checking.delete(checked.orderId);
+    infrastructureFailures.delete(checked.runId);
+    const done = retries.get(checked.runId) ?? 0;
+    if (done >= MAX_ONBOARDING_CHECK_RETRIES) {
+      retries.delete(checked.runId);
+      await context.failRun(
+        checked.runId,
+        `The Onboarding's check before its PR still failed after ${plural(MAX_ONBOARDING_CHECK_RETRIES, "try", "tries")}: ${failureText(failure)}`,
+      );
+      return;
+    }
+    const retry = done + 1;
+    retries.set(checked.runId, retry);
+    if (!(await context.continueRun(order, checked.runId, checkFailedPrompt(failure, retry)))) return;
+    await say(context.order(order.id)!, `The Onboarding's check before its PR failed: ${sentence(failure.what)} The Onboarding Run goes on to fix it (${retry} of ${MAX_ONBOARDING_CHECK_RETRIES}).`);
   }
 
   return {
@@ -429,43 +718,12 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
     async runFinished(order, event) {
       const summary = withTestsNote(event.summary?.trim() ?? "", await hasRunnableTest(order.targetRepo, event));
-      let pullRequest: RepoPullRequest | undefined;
-      if (event.branch !== undefined && (event.commits?.length ?? 0) > 0) {
-        try {
-          pullRequest = await ports.repoHost.proposeBranch({
-            targetRepo: order.targetRepo,
-            branch: event.branch,
-            title: `Onboard ${order.targetRepo} to the Software Factory`,
-            body: pullRequestBody(order.targetRepo, summary),
-            deliverAs: ONBOARDING_DELIVERED_BRANCH,
-          });
-        } catch (error) {
-          const what = isLocalRepo(order.targetRepo) ? "deliver the Onboarding of" : "open the Onboarding PR for";
-          await context.post(order, { author: "Factory", text: `Couldn't ${what} ${order.targetRepo}: ${errorText(error)}` });
-          return;
-        }
-        pullRequests.set(order.id, pullRequest);
+      // A resumed Run's branch has the commits of its earlier turns, whether or not this one added any.
+      if (event.branch !== undefined && ((event.commits?.length ?? 0) > 0 || retries.has(event.runId))) {
+        await check({ orderId: order.id, runId: event.runId, branch: event.branch, summary });
+        return;
       }
-      const posted = await context.post(order, {
-        author: "Factory",
-        text: !pullRequest
-          ? `The Onboarding Run found nothing to change in ${order.targetRepo}.`
-          : isDelivered(pullRequest)
-            ? deliveredText(`the Onboarding of ${order.targetRepo}`, pullRequest.delivered)
-            : `Onboarding PR for ${order.targetRepo}: ${pullRequest.url}`,
-      });
-      await context.openInboxItem({
-        kind: "Onboarding",
-        orderId: posted.id,
-        title: !pullRequest
-          ? `Confirm ${order.targetRepo} is onboarded as it is`
-          : isDelivered(pullRequest)
-            ? `Merge the Onboarding of ${order.targetRepo} (${pullRequestName(pullRequest)}) into ${pullRequest.delivered.defaultBranch}`
-            : `Approve onboarding ${order.targetRepo} (merges ${pullRequestName(pullRequest)})`,
-        targetRepo: order.targetRepo,
-        summary,
-        ...(pullRequest && { pullRequest }),
-      });
+      await propose(order, undefined, summary);
     },
 
     async resolve(item, { approve, from, comment }) {
@@ -511,6 +769,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
           targetRepo: item.targetRepo,
           approval,
           ...(item.pullRequest && { pullRequest: item.pullRequest }),
+          sandboxImage: await hasSandboxDockerfile(item.targetRepo),
         });
         await ports.brainStore.commit({ message: `Record the Onboarding of ${item.targetRepo}`, pages: [page] });
       } catch (error) {
@@ -553,6 +812,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
     async abandoned(order) {
       held.delete(order.id);
+      checking.delete(order.id);
       const pullRequest = pullRequests.get(order.id);
       if (pullRequest) {
         pullRequests.delete(order.id);

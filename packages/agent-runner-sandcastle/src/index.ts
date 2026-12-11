@@ -13,7 +13,9 @@ export {
   claudeCredentialNotice,
   evidenceStoreFromEnv,
   localClones,
+  RELAY_IMAGE,
   sandboxEgressFromEnv,
+  sandboxImageOverrideFromEnv,
   sandboxNetworkFromEnv,
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
@@ -24,3 +26,5 @@ export type { SandboxGateway, SandboxGatewayOptions, GatewayCredentials, Gateway
 export { GATEWAY_URL, lockedSandboxNetwork, SANDBOX_NETWORK } from "./sandbox-network.ts";
 export type { LockedSandboxNetwork, LockedSandboxNetworkOptions } from "./sandbox-network.ts";
 export { SandboxGatewayDown } from "./sandbox.ts";
+export { baseDockerfile, buildEnv, DockerSandboxImages, dockerSandboxImagesFromEnv } from "./sandbox-images.ts";
+export type { DockerSandboxImagesOptions } from "./sandbox-images.ts";

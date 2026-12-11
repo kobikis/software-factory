@@ -45,6 +45,7 @@ const REQUEST: RunRequest = {
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   ticketId: "7",
   targetRepo: "kobikis/example-app",
+  image: "software-factory-sandbox:0123456789ab",
   skills: [REVIEW, TRIP],
 };
 
@@ -164,6 +165,31 @@ describe("a Run's library Skills in its sandbox", () => {
     await vi.waitFor(() => expect(existsSync(stopped.invocation.pluginDir!)).toBe(false));
   });
 
+  it("are handed again to a finished Run the Foreman continues (an Onboarding whose check failed), at the versions it started with", async () => {
+    const sandbox = new ScriptedSandbox();
+    const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
+    const { onEvent, reported, events } = recorder();
+    const { runId } = await runner.startRun(REQUEST, onEvent);
+    const first = await sandbox.next();
+    first.stream(line.init("s1"), line.result({ text: DONE, sessionId: "s1" })).exit();
+    await reported("RunFinished");
+    await vi.waitFor(() => expect(existsSync(first.invocation.pluginDir!)).toBe(false));
+
+    await runner.continueRun(runId, "The image didn't build: fix it.");
+
+    const second = await sandbox.next();
+    const plugin = second.invocation.pluginDir!;
+    expect(plugin).toContain(runId);
+    expect(readdirSync(join(plugin, "skills")).sort()).toEqual(["review-checklist", "trip-planner"]);
+    expect(readFileSync(join(plugin, "skills", "trip-planner", "SKILL.md"), "utf8")).toContain("# Trip planner");
+
+    // The library-plugin check holds for the continued turn too.
+    second.stream({ ...line.init("s1"), plugins: [{ name: "mattpocock-skills", path: "/home/agent/.claude/plugins/mattpocock-skills" }] }, line.result({ text: DONE, sessionId: "s1" })).exit();
+    expect((await reported("RunFailed")).reason).toMatch(/didn't load the library plugin/);
+    expect(events.filter((event) => event.type === "RunFinished")).toHaveLength(1);
+    await vi.waitFor(() => expect(existsSync(plugin)).toBe(false));
+  });
+
   it("fails the Run when Claude Code in the sandbox didn't load the library plugin, rather than run without its Skills", async () => {
     const sandbox = new ScriptedSandbox();
     const runner = new SandcastleAgentRunner({ sandbox, skillsDir: skillsRoot() });
@@ -219,6 +245,31 @@ describe("a Run's library Skills in its sandbox", () => {
     const turn = await sandboxAfter.next();
     expect(turn.invocation.pluginDir).toBe(first.invocation.pluginDir);
     expect(readFileSync(join(turn.invocation.pluginDir!, "skills", "trip-planner", "SKILL.md"), "utf8")).toContain("# Trip planner");
+  });
+
+  it("are kept on the host for a Run that finished after a restart, so continuing it hands them again", async () => {
+    const store = new InMemoryStateStore();
+    const sandbox = new ScriptedSandbox();
+    const root = skillsRoot();
+    const before = recorder();
+    const { runId } = await new SandcastleAgentRunner({ sandbox, store, skillsDir: root }).startRun(REQUEST, before.onEvent);
+    const first = await sandbox.next();
+    first.stream(line.init("s9"), line.result({ text: "Follow the OS setting?", sessionId: "s9" })).exit();
+    await before.reported("RunAsked");
+    await vi.waitFor(() => expect(store.text).toContain("s9"));
+
+    const sandboxAfter = new ScriptedSandbox();
+    const restarted = new SandcastleAgentRunner({ sandbox: sandboxAfter, store, skillsDir: root });
+    const after = recorder();
+    await restarted.reattach(runId, after.onEvent);
+    await restarted.resumeRun(runId, "Yes.");
+    (await sandboxAfter.next()).stream(line.init("s9"), line.result({ text: DONE, sessionId: "s9" })).exit();
+    await after.reported("RunFinished");
+    await restarted.continueRun(runId, "The tests failed: fix them.");
+
+    const continued = await sandboxAfter.next();
+    expect(continued.invocation.pluginDir).toBe(first.invocation.pluginDir);
+    expect(readFileSync(join(continued.invocation.pluginDir!, "skills", "trip-planner", "SKILL.md"), "utf8")).toContain("# Trip planner");
   });
 });
 

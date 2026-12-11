@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
@@ -46,6 +46,7 @@ describe("writing the spec", () => {
         role: "pm",
         orderId,
         targetRepo: "kobikis/example-app",
+        image: FAKE_BASE_IMAGE,
         prompt: expect.stringMatching(/^\/mattpocock-skills:to-spec /),
         model: "claude-opus-5-5",
         budgetUsd: 5,

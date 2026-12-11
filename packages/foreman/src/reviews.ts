@@ -83,7 +83,7 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
    * Starts a read-only Reviewer Run of the Order, with its model and budget from Settings, and records it with these view fields.
    * Returns the Run's id, or undefined if it couldn't start.
    */
-  readonly startReviewer: (order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd">, view: Partial<RunView>) => Promise<string | undefined>;
+  readonly startReviewer: (order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd" | "image">, view: Partial<RunView>) => Promise<string | undefined>;
   /** Starts another Implementer pass of the Ticket's current attempt for this reason (its prompt built by the Foreman), Diff-checked like every pass. Returns its Run's id, or undefined. */
   readonly startPass: (order: OrderView, ticket: Ticket, pass: ImplementerPass) => Promise<string | undefined>;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;

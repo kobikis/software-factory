@@ -12,6 +12,7 @@ import type { OAuthHttp } from "./oauth-http.ts";
 import type { RepoDocs } from "./repo-docs.ts";
 import type { Repo } from "./repo.ts";
 import type { RepoHost } from "./repo-host.ts";
+import type { SandboxImages } from "./sandbox-images.ts";
 import type { SecretStore } from "./secret-store.ts";
 import type { SkillSource } from "./skill-source.ts";
 import type { StateStore } from "./state-store.ts";
@@ -31,6 +32,7 @@ export type * from "./oauth-http.ts";
 export type * from "./repo-docs.ts";
 export type * from "./repo.ts";
 export type * from "./repo-host.ts";
+export type * from "./sandbox-images.ts";
 export type * from "./secret-store.ts";
 export type * from "./skill-source.ts";
 export type * from "./connection-secrets.ts";
@@ -84,4 +86,9 @@ export interface ForemanPorts {
   readonly oauthHttp: OAuthHttp;
   /** Checks the factory's Claude credential with Claude before Resume lifts a Claude account hold. */
   readonly claudeAccountCheck: ClaudeAccountCheck;
+  /**
+   * Builds and finds the sandbox images Runs work in (ADR-0018): the Base
+   * image now, each Target Repo's own once the factory builds them.
+   */
+  readonly sandboxImages: SandboxImages;
 }
