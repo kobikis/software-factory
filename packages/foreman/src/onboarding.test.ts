@@ -518,8 +518,16 @@ describe("proving the Onboarding's sandbox image before its PR", () => {
 
     const run = await testRun(context);
     const [build] = context.ports.sandboxImages.repoBuilds;
-    expect(build).toEqual({ targetRepo: NEW_REPO, dockerfile: CANNED_REPO_DOCKERFILE, baseImage: FAKE_BASE_IMAGE, image: expect.stringMatching(/^sandcastle:kobikis-new-app-/) });
+    // Its own image, under a tag and a log of its own: never the repo's.
+    expect(build).toEqual({
+      targetRepo: NEW_REPO,
+      dockerfile: CANNED_REPO_DOCKERFILE,
+      baseImage: FAKE_BASE_IMAGE,
+      image: expect.stringMatching(/^sandcastle-onboarding:kobikis-new-app-[0-9a-f]+$/),
+      onboarding: true,
+    });
     expect(run.request.image).toBe(build!.image);
+    expect(await context.ports.sandboxImages.buildLog(NEW_REPO)).toBeUndefined();
 
     await context.ports.agentRunner.finishTests({ outcome: "passed" });
 
@@ -527,6 +535,35 @@ describe("proving the Onboarding's sandbox image before its PR", () => {
     expect(body).toContain("- Sandbox image definition: `.sandcastle/Dockerfile`");
     expect(body).toContain(`- Sandbox image: built \`${build!.image}\` from \`.sandcastle/Dockerfile\` on the base image`);
     expect(body).toContain("- Tests: `npm test` passed in it.");
+    // Removed once checked.
+    expect(context.ports.sandboxImages.removed).toEqual([build!.image]);
+  });
+
+  it("leaves the repo's own image to its first Run after the merge, which builds it as the repo's", async () => {
+    const context = factory();
+    const orderId = await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE, ".sandcastle/Dockerfile": CANNED_REPO_DOCKERFILE });
+    await testRun(context);
+    await context.ports.agentRunner.finishTests({ outcome: "passed" });
+
+    context.ports.repoHost.writeFile(NEW_REPO, ".sandcastle/Dockerfile", CANNED_REPO_DOCKERFILE);
+    await context.foreman.execute({ type: "ResolveInboxItem", itemId: context.foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+
+    const image = context.ports.sandboxImages.repoImage({ targetRepo: NEW_REPO, dockerfile: CANNED_REPO_DOCKERFILE, baseImage: FAKE_BASE_IMAGE });
+    await vi.waitFor(() => expect(context.order(orderId).runs.at(-1)).toMatchObject({ role: "pm", image }));
+    expect(context.ports.sandboxImages.repoBuilds.map((build) => build.image)).toEqual([expect.stringMatching(/^sandcastle-onboarding:/), image]);
+    expect(await context.ports.sandboxImages.buildLog(NEW_REPO)).toContain(image);
+  });
+
+  it("removes its image when its tests fail too", async () => {
+    const context = factory();
+    await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE, ".sandcastle/Dockerfile": CANNED_REPO_DOCKERFILE });
+    await testRun(context);
+
+    await context.ports.agentRunner.finishTests({ outcome: "failed", output: "1 failing" });
+
+    expect(context.ports.sandboxImages.removed).toEqual([context.ports.sandboxImages.repoBuilds[0]!.image]);
   });
 
   it("opens the PR at once when the Run Recipe has no Test section and the base image will do, and says no tests ran", async () => {

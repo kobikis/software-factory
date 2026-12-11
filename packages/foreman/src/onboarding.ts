@@ -513,8 +513,9 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
    * builds the branch's `.sandcastle/Dockerfile` (if any) on the Base image,
    * with the factory's last stage, then runs the branch's Run Recipe Test
    * command in that image through the runner, as the local tests run. The
-   * build is the branch's, never the default branch's, and its image is
-   * given to no Run. A failure resumes the Run with the end of the output, up
+   * build is the branch's, never the default branch's, and its image is its
+   * own (its own tag and log, never the repo's), given to no Run and removed
+   * once checked. A failure resumes the Run with the end of the output, up
    * to MAX_ONBOARDING_CHECK_RETRIES times; then the Run fails with it.
    */
   async function check(checked: Checked): Promise<void> {
@@ -549,14 +550,23 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     }
     await say(order, `Checking the Onboarding of ${targetRepo} before its PR: building its \`${SANDBOX_DOCKERFILE_PATH}\` on the base image.`);
     void ports.sandboxImages
-      .ensureRepo({ targetRepo, dockerfile: dockerfile!, baseImage: base.image })
+      .ensureRepo({ targetRepo, dockerfile: dockerfile!, baseImage: base.image }, { onboarding: true })
       .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: targetRepo, error: errorText(error), logTail: "" }))
       .then((result) => context.serially(() => built(checked, result, test)))
       .catch((error: unknown) => console.error(`Foreman could not take the build of ${targetRepo}'s Onboarding image`, error));
   }
 
+  /** Onboarding's proof image is its own (`sandcastle-onboarding:…`), given to no Run: removed once its check is over, whatever the outcome. */
+  function discard(image: CheckedImage): void {
+    if (image.kind !== "built") return;
+    ports.sandboxImages.removeImage(image.image).catch((error: unknown) => console.error(`Foreman could not remove the Onboarding's image ${image.image}`, error));
+  }
+
   async function built(checked: Checked, result: SandboxImageBuild, test: FinishCheckRequest | undefined): Promise<void> {
-    if (!current(checked)) return;
+    if (!current(checked)) {
+      if (result.ok) discard({ kind: "built", image: result.image });
+      return;
+    }
     if (!result.ok) {
       const how = result.timedOut === true ? "didn't build on the base image within 20 minutes" : "didn't build on the base image";
       await failed(checked, { what: `Its \`${SANDBOX_DOCKERFILE_PATH}\` ${how}: ${result.error}`, output: result.logTail });
@@ -568,9 +578,12 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   /** Runs the branch's Test command in the checked image; with none, the PR opens at once. */
   async function runTests(checked: Checked, proof: OnboardingCheck): Promise<void> {
     const order = current(checked);
-    if (!order) return;
+    if (!order) return discard(proof.image);
     const { test } = proof;
-    if (test === undefined) return passed(checked, proof);
+    if (test === undefined) {
+      discard(proof.image);
+      return passed(checked, proof);
+    }
     await say(order, `Checking the Onboarding of ${order.targetRepo} before its PR: running its Test command (\`${test.command}\`) in ${imageName(proof.image)}.`);
     const ended = (result: TestRunResult) => context.serially(() => tested(checked, proof, result));
     try {
@@ -584,6 +597,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   }
 
   async function tested(checked: Checked, proof: OnboardingCheck, result: TestRunResult): Promise<void> {
+    discard(proof.image);
     if (!current(checked)) return;
     if (result.outcome === "passed") return passed(checked, proof);
     const tests = `Its Test command (\`${proof.test!.command}\`)`;

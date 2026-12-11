@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BASE_IMAGE_REPOSITORY,
+  ONBOARDING_IMAGE_REPOSITORY,
   REPO_IMAGE_REPOSITORY,
   type PruneImagesRequest,
   type RepoImageBuildOptions,
@@ -193,7 +194,7 @@ export class DockerSandboxImages implements SandboxImages {
    * (its id, so a Base image built again is a new tag), or undefined when the
    * Base image isn't there.
    */
-  async repoImage(request: RepoImageRequest): Promise<string | undefined> {
+  async repoImage(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<string | undefined> {
     const baseId = await this.#imageId(request.baseImage);
     if (baseId === undefined) return undefined;
     // What is built, the factory's last stage too, so a change to that stage rebuilds every repo's image.
@@ -202,7 +203,7 @@ export class DockerSandboxImages implements SandboxImages {
     const hash = createHash("sha256")
       .update(`${withFactoryLastStage(request.dockerfile, request.baseImage)}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n${revision}`)
       .digest("hex");
-    return `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${hash.slice(0, 12)}`;
+    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${hash.slice(0, 12)}`;
   }
 
   async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
@@ -212,15 +213,16 @@ export class DockerSandboxImages implements SandboxImages {
 
   ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
     return this.#serially(async () => {
-      let image = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}`;
+      let image = `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}`;
       const problem = shortFormProblem(request.dockerfile);
       if (problem !== undefined) return { ok: false, image, error: `Its ${SANDBOX_DOCKERFILE_PATH} isn't in the short form: ${problem}.`, logTail: "" };
       try {
-        const tag = await this.repoImage(request);
+        const tag = await this.repoImage(request, options);
         if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "" };
         image = tag;
         if (!options.rebuild && (await this.#exists(image))) return { ok: true, image };
-        return await this.#build(image, withFactoryLastStage(request.dockerfile, request.baseImage), repoImageSlug(request.targetRepo), [
+        const log = options.onboarding ? join("onboarding", repoImageSlug(request.targetRepo)) : repoImageSlug(request.targetRepo);
+        return await this.#build(image, withFactoryLastStage(request.dockerfile, request.baseImage), log, [
           "--build-arg",
           `FACTORY_BASE_IMAGE=${request.baseImage}`,
           ...(options.rebuild ? ["--no-cache"] : []),
@@ -267,6 +269,17 @@ export class DockerSandboxImages implements SandboxImages {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
+  }
+
+  /** Removes an image the factory built (Onboarding's proof, once checked), through the build queue; never rejects. */
+  removeImage(image: string): Promise<void> {
+    return this.#serially(async () => {
+      try {
+        await this.#remove(image);
+      } catch (error) {
+        console.error(`Couldn't remove the sandbox image ${image}`, error);
+      }
+    });
   }
 
   /** Removes an image (a tag, or an id), saying so in the log when docker won't. */
@@ -322,8 +335,9 @@ export class DockerSandboxImages implements SandboxImages {
         ],
         this.#options.timeoutMs ?? SANDBOX_BUILD_TIMEOUT_MS,
       );
-      await mkdir(this.logsDir, { recursive: true });
-      await writeFile(join(this.logsDir, `${name}.log`), ran.output);
+      const log = join(this.logsDir, `${name}.log`);
+      await mkdir(dirname(log), { recursive: true });
+      await writeFile(log, ran.output);
       if (ran.code === 0 && !ran.timedOut) return { ok: true, image };
       const logTail = ran.output.trimEnd().split("\n").slice(-SANDBOX_BUILD_LOG_LINES).join("\n");
       if (ran.timedOut) return { ok: false, image, error: `The build ran past its time limit (${limitWords(this.#options.timeoutMs ?? SANDBOX_BUILD_TIMEOUT_MS)}) and was stopped.`, logTail, timedOut: true };

@@ -90,7 +90,7 @@ import type {
   SandboxImageBuild,
   SandboxImages,
 } from "../ports/index.ts";
-import { REPO_IMAGE_REPOSITORY, repoImageSlug } from "../ports/sandbox-images.ts";
+import { ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug } from "../ports/sandbox-images.ts";
 import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { DiffCheckResult } from "../diff-check.ts";
@@ -2347,14 +2347,16 @@ export class FakeSandboxImages implements SandboxImages {
   /** The Repo images that exist, by tag. */
   readonly repoImages = new Set<string>();
   /** Every Repo image build, oldest first: what it was asked to build. */
-  readonly repoBuilds: (RepoImageRequest & { readonly image: string; readonly rebuild?: true })[] = [];
+  readonly repoBuilds: (RepoImageRequest & { readonly image: string; readonly rebuild?: true; readonly onboarding?: true })[] = [];
+  /** Every image removed (Onboarding's proofs), oldest first. */
+  readonly removed: string[] = [];
   /** How each next Repo image build goes, oldest first; it succeeds when there is none left. */
   readonly repoOutcomes: ((image: string) => SandboxImageBuild | Promise<SandboxImageBuild>)[] = [];
 
   /** The Repo image's tag: `sandcastle:<owner>-<name>-<hash of the Dockerfile, the Base image and a Rebuild's revision>`, as the real one makes it. */
-  repoImage(request: RepoImageRequest): string {
+  repoImage(request: RepoImageRequest, options: RepoImageBuildOptions = {}): string {
     const revision = request.revision === undefined ? "" : `\n${request.revision}`;
-    return `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}`)}`;
+    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}`)}`;
   }
 
   async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
@@ -2363,9 +2365,9 @@ export class FakeSandboxImages implements SandboxImages {
   }
 
   async ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
-    const image = this.repoImage(request);
+    const image = this.repoImage(request, options);
     if (this.repoImages.has(image) && !options.rebuild) return { ok: true, image };
-    this.repoBuilds.push({ ...request, image, ...(options.rebuild && { rebuild: true }) });
+    this.repoBuilds.push({ ...request, image, ...(options.rebuild && { rebuild: true }), ...(options.onboarding && { onboarding: true }) });
     const next = this.repoOutcomes.shift();
     const result =
       next !== undefined
@@ -2374,8 +2376,13 @@ export class FakeSandboxImages implements SandboxImages {
           ? await new Promise<SandboxImageBuild>((resolve) => setTimeout(() => resolve({ ok: true, image }), this.repoBuildMs))
           : { ok: true as const, image };
     if (result.ok) this.repoImages.add(image);
-    this.#logs.set(request.targetRepo, result.ok ? cannedBuiltLog(result.image) : result.logTail);
+    this.#logs.set(options.onboarding ? `onboarding ${request.targetRepo}` : request.targetRepo, result.ok ? cannedBuiltLog(result.image) : result.logTail);
     return result;
+  }
+
+  async removeImage(image: string): Promise<void> {
+    this.removed.push(image);
+    this.repoImages.delete(image);
   }
 
   /** How long a Repo image build with no outcome set takes (0: at once), as a real build takes a while. */

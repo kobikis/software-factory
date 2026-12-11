@@ -50,6 +50,8 @@ export interface SandboxImages {
   pruneImages(request: PruneImagesRequest): Promise<void>;
   /** The last build log of the repo's image (no `targetRepo`: the Base image's), or undefined when none was kept. */
   buildLog(targetRepo?: string): Promise<string | undefined>;
+  /** Removes an image the factory built, through the same queue: Onboarding's proof once it is checked. Never rejects; what couldn't be removed is only logged. */
+  removeImage(image: string): Promise<void>;
 }
 
 /** How a Repo image build goes. */
@@ -60,6 +62,13 @@ export interface RepoImageBuildOptions {
    * `revision`, so it is a new tag and the image Runs still use stays.
    */
   readonly rebuild?: boolean;
+  /**
+   * Onboarding's proof of a branch's Dockerfile, before its PR: tagged
+   * `sandcastle-onboarding:<owner>-<name>-<hash>` with its log at
+   * `onboarding/<owner>-<name>.log`, so the repo's own tag, its log and its
+   * clean-up are never touched. The Foreman removes it after the check.
+   */
+  readonly onboarding?: boolean;
 }
 
 /** Which images to clean up: the Base image's, or a repo's, all but the ones kept. */
@@ -116,6 +125,9 @@ export const SANDBOX_DOCKERFILE_PATH = ".sandcastle/Dockerfile";
 
 /** The repository Repo images are tagged in: `sandcastle:<owner>-<name>-<hash>`. */
 export const REPO_IMAGE_REPOSITORY = "sandcastle";
+
+/** The repository Onboarding's proof images are tagged in, apart from the repos' own: `sandcastle-onboarding:<owner>-<name>-<hash>`. */
+export const ONBOARDING_IMAGE_REPOSITORY = "sandcastle-onboarding";
 
 /**
  * A Target Repo's name as one Docker-tag-safe word, `<owner>-<name>` (lower

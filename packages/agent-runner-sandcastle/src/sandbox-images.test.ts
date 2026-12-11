@@ -536,6 +536,26 @@ describe("DockerSandboxImages, Rebuild and the last build log", () => {
     expect(await adapter.builtRepo(revised)).toBe(tag);
   });
 
+  it("builds Onboarding's proof under its own tag and log, which the repo's tag, log and clean-up never touch, and removes it after", async () => {
+    const { adapter, docker, dataDir, request } = await withBase();
+    const repo = await adapter.ensureRepo(request);
+
+    const proof = await adapter.ensureRepo(request, { onboarding: true });
+
+    expect(proof).toEqual({ ok: true, image: expect.stringMatching(/^sandcastle-onboarding:kobikis-turncall-[0-9a-f]{12}$/) });
+    const image = proof.ok ? proof.image : "";
+    expect(image.slice(image.indexOf(":"))).toBe((repo.ok ? repo.image : "").slice("sandcastle".length));
+    expect(readFileSync(join(dataDir, "sandbox-images", "onboarding", "kobikis-turncall.log"), "utf8")).toContain(`#1 building ${image}`);
+    expect(await adapter.buildLog(REPO)).toContain(`#1 building ${repo.ok ? repo.image : ""}`);
+
+    await adapter.pruneImages({ targetRepo: REPO, keep: [] });
+    expect(docker.tags()).toContain(image);
+
+    await adapter.removeImage(image);
+    expect(docker.tags()).not.toContain(image);
+    expect(docker.calls().at(-1)!.args).toEqual(["image", "rm", image]);
+  });
+
   it("keeps the last build log of each image to read: the base's and each repo's, none before a build", async () => {
     const docker = fakeDocker();
     const { adapter } = images(docker);
