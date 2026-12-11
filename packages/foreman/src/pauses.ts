@@ -1,6 +1,7 @@
 import type { ForemanContext } from "./context.ts";
 import { codingHoursEnd } from "./coding-hours.ts";
 import type { ClaudeAccountItem, InboxDecision, InboxItem, InboxResolution, PlanLimitItem } from "./inbox.ts";
+import { claudeAccountStopOrders } from "./inbox-view.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { ClaudeAccountCheckRefusal, ClaudeAccountCheckResult, ClaudeAccountRefusal, PlanLimit, Timer } from "./ports/index.ts";
 import { plural } from "./text.ts";
@@ -323,16 +324,14 @@ export function createPauses(host: PausesHost) {
     },
 
     /**
-     * The owner's Stop on a Claude account item: abandons each held Order
-     * that is still open, then lets anything else start as the other holds allow.
+     * The owner's Stop on a Claude account item: abandons the Orders it
+     * stops (claudeAccountStopOrders), then lets anything else start as the
+     * other holds allow.
      */
     async stopClaudeAccount(item: ClaudeAccountItem, from: Surface): Promise<void> {
+      const stopped = claudeAccountStopOrders(item, host.orders());
       await host.closeInboxItem(item, { outcome: "Rejected", from });
-      for (const orderId of item.orderIds) {
-        const order = host.orders().find((candidate) => candidate.id === orderId);
-        // A merged Order's Retro isn't abandoned; it carries on once the hold is gone.
-        if (order && isOpen(order) && order.phase !== "Retro") await host.abandon(order, from);
-      }
+      for (const order of stopped) await host.abandon(order, from);
       await releaseClaudeAccountHolds();
       await host.resume();
     },

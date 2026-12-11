@@ -1,5 +1,13 @@
 import { BRAIN_PATHS } from "./brain.ts";
-import { INBOX_OUTCOME_WORDS, isDeliveredItem, type ApprovableBrainProposal, type InboxItem, type InboxItemKind, type MergeGateItem } from "./inbox.ts";
+import {
+  INBOX_OUTCOME_WORDS,
+  isDeliveredItem,
+  type ApprovableBrainProposal,
+  type ClaudeAccountItem,
+  type InboxItem,
+  type InboxItemKind,
+  type MergeGateItem,
+} from "./inbox.ts";
 import { surfacePlace, type OrderView, type VerifyingRound } from "./orders.ts";
 import type { ChangeSize, Check } from "./ports/index.ts";
 
@@ -75,12 +83,8 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
     case "PlanLimit":
       return `${plural(item.orderIds.length, "Order")} paused`;
     case "ClaudeAccount": {
-      // The Orders Stop would abandon: those still open, not merged.
-      const held = item.orderIds.flatMap((orderId) => {
-        const order = orders.find((candidate) => candidate.id === orderId);
-        return order && !["Retro", "Closed", "Abandoned"].includes(order.phase) ? [order.request] : [];
-      });
-      return held.length === 0 ? "No open Orders" : held.join("; ");
+      const held = claudeAccountStopOrders(item, orders);
+      return held.length === 0 ? "No open Orders" : held.map((order) => order.request).join("; ");
     }
     case "MonthlyCeiling":
       return "Every Order";
@@ -94,6 +98,19 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
   }
   const order = orders.find((candidate) => candidate.id === item.orderId);
   return order?.request ?? `Order ${item.orderId}`;
+}
+
+/**
+ * The Orders Stop on a Claude account item abandons, as they are now: each
+ * open Order the item names or the hold holds, except one already merged
+ * (in Retro), whose Retro carries on once the hold is gone. Stop's
+ * confirmation names these, and Stop abandons these.
+ */
+export function claudeAccountStopOrders(item: Pick<ClaudeAccountItem, "orderIds">, orders: readonly OrderView[]): OrderView[] {
+  return orders.filter(
+    (order) =>
+      (item.orderIds.includes(order.id) || order.hold?.reason === "ClaudeAccount") && !["Retro", "Closed", "Abandoned"].includes(order.phase),
+  );
 }
 
 /** The Order's open Inbox items, oldest first, including a plan-limit pause or a Claude account hold that holds it. Resolved items in `inbox` are left out. */
