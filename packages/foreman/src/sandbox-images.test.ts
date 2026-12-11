@@ -551,6 +551,7 @@ describe("the Target Repo page's sandbox image", () => {
 });
 
 describe("Rebuild, from the Target Repo page", () => {
+  const images = (ports: FakePorts) => ports.agentRunner.runs.map((run) => run.request.image);
   const imageOf = (ports: FakePorts, dockerfile = DOCKERFILE) => ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile, baseImage: FAKE_BASE_IMAGE });
   const rebuild = (foreman: Awaited<ReturnType<typeof started>>["foreman"]) => foreman.execute({ type: "RebuildSandboxImage", targetRepo: REPO, from: "ui" });
 
@@ -565,13 +566,64 @@ describe("Rebuild, from the Target Repo page", () => {
 
     expect(await rebuild(foreman)).toEqual({ ok: true });
 
-    expect(ports.sandboxImages.repoBuilds.at(-1)).toEqual({ targetRepo: REPO, dockerfile: DOCKERFILE, baseImage: FAKE_BASE_IMAGE, image: imageOf(ports), rebuild: true });
+    // A new tag: the Rebuild's revision is part of its hash.
+    const rebuilt = ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile: DOCKERFILE, baseImage: FAKE_BASE_IMAGE, revision: "2026-12-11T11:30:00.000Z" });
+    expect(rebuilt).not.toBe(imageOf(ports));
+    expect(ports.sandboxImages.repoBuilds.at(-1)).toEqual({
+      targetRepo: REPO,
+      dockerfile: DOCKERFILE,
+      baseImage: FAKE_BASE_IMAGE,
+      revision: "2026-12-11T11:30:00.000Z",
+      image: rebuilt,
+      rebuild: true,
+    });
     expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "building", image: imageOf(ports), builtAt: "2026-12-11T10:00:00.000Z" });
     // A second Rebuild while it builds is refused.
     expect(await rebuild(foreman)).toEqual({ ok: false, error: "kobikis/example-app's sandbox image is already building." });
 
     build.finish();
-    await vi.waitFor(async () => expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "own", image: imageOf(ports), builtAt: "2026-12-11T11:30:00.000Z" }));
+    await vi.waitFor(async () => expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "own", image: rebuilt, builtAt: "2026-12-11T11:30:00.000Z" }));
+    await startOrder("Add a footer");
+    expect(images(ports)).toEqual([imageOf(ports), rebuilt]);
+  });
+
+  it("gives a new tag, so a Run waiting on the owner keeps its image for its later turns, and cleanup leaves it", async () => {
+    const ports = fakeWorld();
+    writeDockerfile(ports, DOCKERFILE);
+    const { foreman, startOrder } = await started(ports);
+    await startOrder();
+    await vi.waitFor(() => expect(images(ports)).toEqual([imageOf(ports)]));
+    await ports.agentRunner.ask(ports.agentRunner.runs[0]!.runId, [{ question: "Which pages?" }]);
+
+    for (const at of ["2026-12-11T11:00:00Z", "2026-12-11T12:00:00Z"]) {
+      ports.clock.set(new Date(at));
+      expect(await rebuild(foreman)).toEqual({ ok: true });
+      await vi.waitFor(async () => expect((await foreman.sandboxImage(REPO)).state).toBe("own"));
+    }
+
+    const [second, third] = ports.sandboxImages.repoBuilds.slice(-2).map((build) => build.image);
+    expect(new Set([imageOf(ports), second, third]).size).toBe(3);
+    expect(ports.sandboxImages.prunes.at(-1)).toEqual({ targetRepo: REPO, keep: [third, second], inUse: [imageOf(ports)] });
+    expect([...ports.sandboxImages.repoImages]).toEqual(expect.arrayContaining([imageOf(ports), second, third]));
+    expect(foreman.orders()[0]!.runs[0]).toMatchObject({ status: "WaitingOnOwner", image: imageOf(ports) });
+  });
+
+  it("keeps the rebuilt image across a restart: the repo's next Run finds it, with no build", async () => {
+    const ports = fakeWorld();
+    writeDockerfile(ports, DOCKERFILE);
+    const first = await started(ports);
+    await first.startOrder();
+    await vi.waitFor(() => expect(images(ports)).toHaveLength(1));
+    expect(await rebuild(first.foreman)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect((await first.foreman.sandboxImage(REPO)).state).toBe("own"));
+    const rebuilt = ports.sandboxImages.repoBuilds.at(-1)!.image;
+    const builds = ports.sandboxImages.repoBuilds.length;
+
+    const after = await restart(ports);
+    await after.startOrder("Add a footer");
+
+    expect(images(ports).at(-1)).toBe(rebuilt);
+    expect(ports.sandboxImages.repoBuilds).toHaveLength(builds);
   });
 
   it("reads the Dockerfile afresh, and on a failed build closes its item and builds again", async () => {
@@ -587,7 +639,8 @@ describe("Rebuild, from the Target Repo page", () => {
     expect(await rebuild(foreman)).toEqual({ ok: true });
 
     expect(foreman.resolvedInbox()[0]).toMatchObject({ kind: "SandboxBuildFailed", resolution: { outcome: "Approved", from: "ui", comment: "Rebuilt from the Target Repo page." } });
-    await vi.waitFor(() => expect(ports.agentRunner.runs.map((run) => run.request.image)).toEqual([imageOf(ports, fixed)]));
+    expect(ports.sandboxImages.repoBuilds.at(-1)).toMatchObject({ dockerfile: fixed, rebuild: true });
+    await vi.waitFor(() => expect(ports.agentRunner.runs.map((run) => run.request.image)).toEqual([ports.sandboxImages.repoBuilds.at(-1)!.image]));
   });
 
   it("ends Use the base image: the repo's own image is built and its Runs use it", async () => {
@@ -601,9 +654,10 @@ describe("Rebuild, from the Target Repo page", () => {
 
     expect(await rebuild(foreman)).toEqual({ ok: true });
 
-    await vi.waitFor(async () => expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "own", image: imageOf(ports) }));
+    const rebuilt = ports.sandboxImages.repoBuilds.at(-1)!.image;
+    await vi.waitFor(async () => expect(await foreman.sandboxImage(REPO)).toMatchObject({ state: "own", image: rebuilt }));
     await startOrder("Add a footer");
-    expect(ports.agentRunner.runs.map((run) => run.request.image)).toEqual([FAKE_BASE_IMAGE, imageOf(ports)]);
+    expect(ports.agentRunner.runs.map((run) => run.request.image)).toEqual([FAKE_BASE_IMAGE, rebuilt]);
   });
 
   it("is refused for a repo without a Dockerfile, which has no image of its own", async () => {
@@ -620,7 +674,7 @@ describe("Rebuild, from the Target Repo page", () => {
 describe("old sandbox images", () => {
   const imageOf = (ports: FakePorts, dockerfile: string, baseImage = FAKE_BASE_IMAGE) => ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile, baseImage });
 
-  it("after each build, only the repo's current and previous images are kept", async () => {
+  it("after each build, the repo's current and previous images are kept, and any a working Run still uses", async () => {
     const ports = fakeWorld();
     const versions = [DOCKERFILE, `${DOCKERFILE}\nRUN true`, `${DOCKERFILE}\nRUN false || true`];
     const { startOrder } = await started(ports);
@@ -631,12 +685,22 @@ describe("old sandbox images", () => {
     }
     const [first, second, third] = versions.map((dockerfile) => imageOf(ports, dockerfile));
 
+    // The first Order's Run still works in the first image.
     expect(ports.sandboxImages.prunes).toEqual([
       { targetRepo: REPO, keep: [first] },
       { targetRepo: REPO, keep: [second, first] },
-      { targetRepo: REPO, keep: [third, second] },
+      { targetRepo: REPO, keep: [third, second], inUse: [first] },
     ]);
-    expect([...ports.sandboxImages.repoImages]).toEqual([second, third]);
+    expect([...ports.sandboxImages.repoImages]).toEqual([first, second, third]);
+
+    // Once it finishes, the next build's cleanup removes it.
+    await ports.agentRunner.finish(ports.agentRunner.runs[0]!.runId);
+    writeDockerfile(ports, `${DOCKERFILE}\nRUN echo fourth`);
+    await startOrder("Order 3");
+    await vi.waitFor(() => expect(ports.sandboxImages.prunes).toHaveLength(4));
+    const fourth = imageOf(ports, `${DOCKERFILE}\nRUN echo fourth`);
+    expect(ports.sandboxImages.prunes.at(-1)).toEqual({ targetRepo: REPO, keep: [fourth, third], inUse: [second] });
+    expect([...ports.sandboxImages.repoImages]).toEqual([second, third, fourth]);
   });
 
   it("keeps the base image's current and previous too, and both survive a restart", async () => {
@@ -656,7 +720,8 @@ describe("old sandbox images", () => {
 
     expect(ports.sandboxImages.prunes).toEqual([
       { targetRepo: REPO, keep: [imageOf(ports, DOCKERFILE)] },
-      { keep: [NEW_BASE, FAKE_BASE_IMAGE] },
+      // The first Run still works in the repo's image it started in, which the Base image's cleanup leaves alone too.
+      { keep: [NEW_BASE, FAKE_BASE_IMAGE], inUse: [imageOf(ports, DOCKERFILE)] },
       { targetRepo: REPO, keep: [imageOf(ports, DOCKERFILE, NEW_BASE), imageOf(ports, DOCKERFILE)] },
     ]);
     expect(await after.foreman.sandboxImage(REPO)).toMatchObject({ state: "own", image: imageOf(ports, DOCKERFILE, NEW_BASE), builtAt: "2026-12-11T10:00:00.000Z" });
@@ -815,7 +880,7 @@ describe("the Target Repo page, for a Dockerfile in the old form", () => {
     expect(await foreman.execute({ type: "RebuildSandboxImage", targetRepo: REPO, from: "ui" })).toEqual({ ok: true });
 
     expect(oldFormItems(foreman)).toEqual([]);
-    const image = ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile: DOCKERFILE, baseImage: FAKE_BASE_IMAGE });
-    await vi.waitFor(() => expect(ports.agentRunner.runs.map((run) => run.request.image)).toEqual([image]));
+    expect(ports.sandboxImages.repoBuilds).toEqual([expect.objectContaining({ dockerfile: DOCKERFILE, rebuild: true })]);
+    await vi.waitFor(() => expect(ports.agentRunner.runs.map((run) => run.request.image)).toEqual([ports.sandboxImages.repoBuilds[0]!.image]));
   });
 });

@@ -450,6 +450,16 @@ describe("DockerSandboxImages, cleaning up old images", () => {
     expect(docker.calls().filter((call) => call.args[1] === "rm").map((call) => call.args)).toEqual([["image", "rm", tag("a")]]);
   });
 
+  it("leaves the images the Foreman says a Run or a test run still uses, though no container holds them now", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+    for (const hex of ["a", "b", "c", "d"]) docker.hasImage(tag(hex), hex);
+
+    await adapter.pruneImages({ targetRepo: REPO, keep: [tag("d"), tag("c")], inUse: [tag("a")] });
+
+    expect(docker.tags()).toEqual([tag("a"), tag("c"), tag("d")]);
+  });
+
   it("removes the Base image's older tags, never one it didn't tag by hash", async () => {
     const docker = fakeDocker();
     const { adapter } = images(docker);
@@ -504,23 +514,26 @@ describe("DockerSandboxImages, Rebuild and the last build log", () => {
     return { ...made, docker, request: { targetRepo: REPO, dockerfile: REPO_DOCKERFILE, baseImage: base.image } };
   }
 
-  it("Rebuild builds the image again without the layer cache, though its tag exists, and removes the image it replaced", async () => {
+  it("Rebuild builds a new tag (its revision is in the hash) without the layer cache, and leaves the image it replaces", async () => {
     const { adapter, docker, request } = await withBase();
     const first = await adapter.ensureRepo(request);
     const image = first.ok ? first.image : "";
     const before = docker.calls().find((call) => call.args[0] === "build" && call.args.includes(image));
     expect(before?.args).not.toContain("--no-cache");
 
-    expect(await adapter.ensureRepo(request, { rebuild: true })).toEqual({ ok: true, image });
+    const revised = { ...request, revision: "2026-12-11T11:30:00.000Z" };
+    const rebuilt = await adapter.ensureRepo(revised, { rebuild: true });
 
-    const rebuilt = docker.builds().at(-1)!;
-    expect(rebuilt.args.slice(0, 4)).toEqual(["build", "--progress=plain", "-t", image]);
-    expect(rebuilt.args).toContain("--no-cache");
-    // The old image, now without its tag, goes by its id.
-    const removed = docker.calls().filter((call) => call.args[1] === "rm").map((call) => call.args);
-    expect(removed).toHaveLength(1);
-    expect(removed[0]).toEqual(["image", "rm", expect.stringMatching(/^sha256:id\d+$/)]);
+    expect(rebuilt).toEqual({ ok: true, image: expect.stringMatching(REPO_TAG) });
+    const tag = rebuilt.ok ? rebuilt.image : "";
+    expect(tag).not.toBe(image);
+    const build = docker.builds().at(-1)!;
+    expect(build.args.slice(0, 4)).toEqual(["build", "--progress=plain", "-t", tag]);
+    expect(build.args).toContain("--no-cache");
+    // The image a waiting Run may still need is left for the clean-up, which the Foreman tells what is in use.
+    expect(docker.calls().filter((call) => call.args[1] === "rm")).toEqual([]);
     expect(await adapter.builtRepo(request)).toBe(image);
+    expect(await adapter.builtRepo(revised)).toBe(tag);
   });
 
   it("keeps the last build log of each image to read: the base's and each repo's, none before a build", async () => {

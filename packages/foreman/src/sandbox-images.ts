@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { CommandResult, RebuildSandboxImage, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import type { SandboxBuildFailedItem, SandboxDockerfileOldFormItem } from "./inbox.ts";
-import type { RepoHost, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
+import type { RepoHost, RepoImageBuildOptions, RepoImageRequest, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
 import { BASE_IMAGE_REPOSITORY, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
 import { errorText } from "./text.ts";
 
@@ -15,6 +15,12 @@ export interface SandboxImagesHost extends Pick<ForemanContext, "serially" | "op
   readonly override?: string;
   /** New Runs may start again: start the Runs that waited, and dispatch every Frontier. */
   resume(): Promise<void>;
+  /**
+   * The images a Run working or waiting on the owner, or the local tests,
+   * still use: cleaning up old images leaves them, as a waiting Run's next
+   * turn and its finish check start in its image.
+   */
+  imagesInUse(): readonly string[];
 }
 
 /** Why a Run waits while the Base image builds, as an Order's conversation says it. */
@@ -45,6 +51,13 @@ export interface SandboxImageOverride {
   readonly dockerfileHash: string;
 }
 
+/** A Rebuild of a repo's image: the Dockerfile it rebuilt (by hash), and its revision, which the Repo image's tag hashes. */
+export interface SandboxImageRebuild {
+  readonly targetRepo: string;
+  readonly dockerfileHash: string;
+  readonly revision: string;
+}
+
 /** An image's current tag (the latest the factory built or found), the one before it, and when the current one was built, if the factory built it. */
 export interface SandboxImageRecord {
   readonly current: string;
@@ -62,6 +75,8 @@ export interface SandboxImagesState {
   /** Missing from a checkpoint saved before images were kept. */
   readonly base?: SandboxImageRecord;
   readonly repos?: readonly (SandboxImageRecord & { readonly targetRepo: string })[];
+  /** Each repo's last Rebuild, for as long as its Dockerfile is the one rebuilt, so its rebuilt image is found again after a restart. */
+  readonly rebuilds?: readonly SandboxImageRebuild[];
 }
 
 /**
@@ -107,7 +122,7 @@ type RepoState =
   | { readonly state: "base" }
   /** The owner chose Use the base image for this Dockerfile. */
   | { readonly state: "overridden" }
-  /** Its image for `key` (the Dockerfile's hash and the Base image) is being looked for or built. */
+  /** Its image for `key` (the Dockerfile's hash, the Base image and a Rebuild's revision) is being looked for or built. */
   | { readonly state: "building"; readonly key: string }
   | { readonly state: "ready"; readonly key: string; readonly image: string }
   /** Its build failed: its item is open, and its Runs wait. */
@@ -155,6 +170,8 @@ export function createSandboxImages(host: SandboxImagesHost) {
   const records = new Map<string, SandboxImageRecord>();
   /** Use the base image, by repo: the hash of the Dockerfile that failed. */
   const overrides = new Map<string, string>();
+  /** Each repo's last Rebuild: the hash of the Dockerfile rebuilt, and the revision its tag hashes. */
+  const rebuilds = new Map<string, { readonly dockerfileHash: string; readonly revision: string }>();
   /** Work waiting for a repo's image (the local tests), run once the repo may start Runs again. */
   const waiters = new Map<string, (() => Promise<void>)[]>();
 
@@ -196,8 +213,9 @@ export function createSandboxImages(host: SandboxImagesHost) {
     else records.set(targetRepo, record);
     if (!built) return;
     const keep = previous === undefined ? [image] : [image, previous];
+    const inUse = [...new Set(host.imagesInUse())].filter((used) => !keep.includes(used));
     host.images
-      .pruneImages({ ...(targetRepo !== undefined && { targetRepo }), keep })
+      .pruneImages({ ...(targetRepo !== undefined && { targetRepo }), keep, ...(inUse.length > 0 && { inUse }) })
       .catch((error: unknown) => console.error(`Foreman could not clean up ${targetRepo ?? "the base"}'s old sandbox images`, error));
   }
 
@@ -236,13 +254,20 @@ export function createSandboxImages(host: SandboxImagesHost) {
     });
   }
 
+  /** What a repo's image is known by in its state: its Dockerfile, the Base image, and a Rebuild's revision. */
+  function keyOf(request: RepoImageRequest): string {
+    return [dockerfileHash(request.dockerfile), request.baseImage, request.revision ?? ""].join(" ");
+  }
+
   /** Builds the repo's image in the background, through the image builder's queue; its Runs wait meanwhile. */
-  function buildRepo(targetRepo: string, dockerfile: string, baseImage: string, hash: string, key: string, rebuild = false): void {
+  function buildRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): void {
+    const { targetRepo } = request;
+    const key = keyOf(request);
     repos.set(targetRepo, { state: "building", key });
     void host.images
-      .ensureRepo({ targetRepo, dockerfile, baseImage }, ...(rebuild ? [{ rebuild: true }] : []))
+      .ensureRepo(request, ...(options.rebuild ? [{ rebuild: true }] : []))
       .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: targetRepo, error: errorText(error), logTail: "" }))
-      .then((result) => host.serially(() => repoBuilt(targetRepo, hash, key, result)))
+      .then((result) => host.serially(() => repoBuilt(targetRepo, dockerfileHash(request.dockerfile), key, result)))
       .catch((error: unknown) => console.error(`Foreman could not take ${targetRepo}'s sandbox image build`, error));
   }
 
@@ -321,6 +346,9 @@ export function createSandboxImages(host: SandboxImagesHost) {
       return;
     }
     const hash = dockerfileHash(dockerfile);
+    // A Rebuild's revision lasts as long as the Dockerfile it rebuilt; Rebuild makes a new one.
+    if (options.rebuild) rebuilds.set(targetRepo, { dockerfileHash: hash, revision: host.now() });
+    else if (rebuilds.get(targetRepo)?.dockerfileHash !== hash) rebuilds.delete(targetRepo);
     const chosen = overrides.get(targetRepo);
     if (chosen === hash) {
       repos.set(targetRepo, { state: "overridden" });
@@ -333,19 +361,21 @@ export function createSandboxImages(host: SandboxImagesHost) {
       await refuseOldForm(targetRepo, hash, problem);
       return;
     }
-    const key = `${hash} ${baseImage}`;
+    const revision = rebuilds.get(targetRepo)?.revision;
+    const request: RepoImageRequest = { targetRepo, dockerfile, baseImage, ...(revision !== undefined && { revision }) };
+    const key = keyOf(request);
     const current = repos.get(targetRepo);
     if ((current?.state === "ready" || current?.state === "building") && current.key === key) return;
     let found: string | undefined;
     try {
-      if (!options.rebuild) found = await host.images.builtRepo({ targetRepo, dockerfile, baseImage });
+      if (!options.rebuild) found = await host.images.builtRepo(request);
     } catch (error) {
       console.error(`Foreman could not look for ${targetRepo}'s sandbox image; it builds it`, error);
     }
     if (found !== undefined) {
       remember(targetRepo, found, false);
       repos.set(targetRepo, { state: "ready", key, image: found });
-    } else buildRepo(targetRepo, dockerfile, baseImage, hash, key, options.rebuild);
+    } else buildRepo(request, options);
   }
 
   /** The repo's Dockerfile isn't in the short form (`problem` says why): refused before any build, with one item for the repo, and its Runs wait. */
@@ -586,6 +616,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
         overrides: [...overrides].map(([targetRepo, hash]) => ({ targetRepo, dockerfileHash: hash })),
         ...(baseRecord !== undefined && { base: baseRecord }),
         repos: [...records].map(([targetRepo, record]) => ({ targetRepo, ...record })),
+        ...(rebuilds.size > 0 && { rebuilds: [...rebuilds].map(([targetRepo, rebuilt]) => ({ targetRepo, ...rebuilt })) }),
       };
     },
 
@@ -595,6 +626,8 @@ export function createSandboxImages(host: SandboxImagesHost) {
       baseRecord = state?.base;
       records.clear();
       for (const { targetRepo, ...record } of state?.repos ?? []) records.set(targetRepo, record);
+      rebuilds.clear();
+      for (const { targetRepo, ...rebuilt } of state?.rebuilds ?? []) rebuilds.set(targetRepo, rebuilt);
     },
   };
 }

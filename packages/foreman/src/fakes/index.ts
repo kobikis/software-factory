@@ -2351,9 +2351,10 @@ export class FakeSandboxImages implements SandboxImages {
   /** How each next Repo image build goes, oldest first; it succeeds when there is none left. */
   readonly repoOutcomes: ((image: string) => SandboxImageBuild | Promise<SandboxImageBuild>)[] = [];
 
-  /** The Repo image's tag: `sandcastle:<owner>-<name>-<hash of the Dockerfile and the Base image>`, as the real one makes it. */
+  /** The Repo image's tag: `sandcastle:<owner>-<name>-<hash of the Dockerfile, the Base image and a Rebuild's revision>`, as the real one makes it. */
   repoImage(request: RepoImageRequest): string {
-    return `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}`)}`;
+    const revision = request.revision === undefined ? "" : `\n${request.revision}`;
+    return `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}`)}`;
   }
 
   async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
@@ -2389,7 +2390,8 @@ export class FakeSandboxImages implements SandboxImages {
     if (request.targetRepo === undefined) return;
     const prefix = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-`;
     for (const image of [...this.repoImages]) {
-      if (image.startsWith(prefix) && /^[0-9a-f]+$/.test(image.slice(prefix.length)) && !request.keep.includes(image)) this.repoImages.delete(image);
+      const kept = request.keep.includes(image) || request.inUse?.includes(image);
+      if (image.startsWith(prefix) && /^[0-9a-f]+$/.test(image.slice(prefix.length)) && !kept) this.repoImages.delete(image);
     }
   }
 

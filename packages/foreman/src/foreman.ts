@@ -509,6 +509,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     repoHost: ports.repoHost,
     ...(options.sandboxImage !== undefined && { override: options.sandboxImage }),
     resume: () => budget.releaseHeld(),
+    imagesInUse: () => [
+      ...[...orders.values()].flatMap((order) =>
+        order.runs.flatMap((run) => ((run.status === "Running" || run.status === "WaitingOnOwner") && run.image !== undefined ? [run.image] : [])),
+      ),
+      ...mergeGate.imagesInUse(),
+    ],
   });
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
   const pauses = createPauses({
@@ -681,7 +687,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const versions = delivered.map(({ name, version }) => ({ name, version }));
     return save({
       ...current,
-      runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now(), ...(versions.length > 0 && { skills: versions }) }],
+      runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now(), image, ...(versions.length > 0 && { skills: versions }) }],
     });
   }
 

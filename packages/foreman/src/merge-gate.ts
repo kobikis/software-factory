@@ -137,6 +137,8 @@ export function createMergeGate(deps: MergeGateDeps) {
   const startedChecking = new Map<string, number>();
   /** Each Order's local tests' sandbox failures in a row, while they run again. */
   const testSandboxFailures = new Map<string, number>();
+  /** The image each local tests run is running in, by Order and Gate generation, until it ends: old images in use aren't cleaned up. */
+  const testImages = new Map<string, string>();
 
   /**
    * Why the Gate couldn't be prepared. It is tried again after a restart, and
@@ -243,13 +245,19 @@ export function createMergeGate(deps: MergeGateDeps) {
     // No image to run them in: not the tests' doing, so they run again after a backoff, as when the sandbox fails to start.
     if ("unavailable" in chosen) return ended({ outcome: "failed", error: chosen.unavailable, sandbox: true });
     const { image } = chosen;
+    const running = `${orderId} ${generation}`;
+    testImages.set(running, image);
+    const over = (result: TestRunResult) => {
+      testImages.delete(running);
+      return ended(result);
+    };
     try {
       await ports.agentRunner.runTests(
         { orderId, targetRepo: order.targetRepo, branch: order.integrationBranch!, testBranch: localTestsBranch(orderId), test, image },
-        (result) => deps.serially(() => ended(result)),
+        (result) => deps.serially(() => over(result)),
       );
     } catch (error) {
-      await ended({ outcome: "failed", error: errorText(error) });
+      await over({ outcome: "failed", error: errorText(error) });
     }
   }
 
@@ -582,6 +590,10 @@ export function createMergeGate(deps: MergeGateDeps) {
     prepare,
     resolve,
     approved,
+    /** The sandbox images the local tests run in now. */
+    imagesInUse(): readonly string[] {
+      return [...testImages.values()];
+    },
     retryDeliveries,
     resolveDeliveryRefused,
     abandoned,

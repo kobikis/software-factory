@@ -339,6 +339,8 @@ export interface RunView {
   readonly activity?: readonly RunActivityEntry[];
   /** ISO-8601, when the Run started. */
   readonly startedAt?: string;
+  /** The sandbox image the Run started in, which it keeps for all its turns (ADR-0018); old images in use by a Run working or waiting on the owner aren't cleaned up. */
+  readonly image?: string;
   /** What the Supervisor made of the Run while it worked, once it assessed it. */
   readonly supervision?: RunSupervision;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */

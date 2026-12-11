@@ -33,9 +33,9 @@ export interface SandboxImages {
    * Builds the Repo image unless an image with its tag exists, through the
    * same one-at-a-time queue as the Base image: the Dockerfile alone in its
    * build context, with `--build-arg FACTORY_BASE_IMAGE=<baseImage>`. Its tag
-   * is `sandcastle:<owner>-<name>-<hash>`, the hash of the Dockerfile and the
-   * Base image's id, so a changed Dockerfile or a new Base image is a new
-   * tag. The factory's last stage is added after the repo's own steps (setuid
+   * is `sandcastle:<owner>-<name>-<hash>`, the hash of the Dockerfile, the
+   * Base image's id and the Rebuild's `revision`, so a changed Dockerfile, a
+   * new Base image or a Rebuild is a new tag. The factory's last stage is added after the repo's own steps (setuid
    * bits stripped, the hook and managed settings checked, `USER agent`), and
    * a Dockerfile not in the short form is refused without building. The last
    * build's log is kept per repo. Never rejects for a failed build.
@@ -55,8 +55,9 @@ export interface SandboxImages {
 /** How a Repo image build goes. */
 export interface RepoImageBuildOptions {
   /**
-   * Build it again even when its tag exists, without Docker's layer cache, as
-   * the Target Repo page's Rebuild asks: the image the tag named before is removed.
+   * Build it without Docker's layer cache, even when its tag exists, as the
+   * Target Repo page's Rebuild asks. A Rebuild also gives the request a new
+   * `revision`, so it is a new tag and the image Runs still use stays.
    */
   readonly rebuild?: boolean;
 }
@@ -67,6 +68,12 @@ export interface PruneImagesRequest {
   readonly targetRepo?: string;
   /** The tags that stay: the current and the previous one. */
   readonly keep: readonly string[];
+  /**
+   * The images a Run working or waiting on the owner, or a test run, still
+   * uses, which stay too: a waiting Run has no container holding its image,
+   * and its next turn starts in it.
+   */
+  readonly inUse?: readonly string[];
 }
 
 /** A Target Repo's image to find or build: its `.sandcastle/Dockerfile`, read from its default branch, on the Base image. */
@@ -76,6 +83,8 @@ export interface RepoImageRequest {
   readonly dockerfile: string;
   /** The Base image's tag, the build's FACTORY_BASE_IMAGE. */
   readonly baseImage: string;
+  /** A Rebuild's mark (when it was asked), part of the tag's hash, so the rebuilt image is a new tag. None until the repo is rebuilt. */
+  readonly revision?: string;
 }
 
 /** How ensuring an image went. */

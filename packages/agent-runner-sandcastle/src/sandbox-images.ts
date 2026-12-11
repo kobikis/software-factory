@@ -197,7 +197,11 @@ export class DockerSandboxImages implements SandboxImages {
     const baseId = await this.#imageId(request.baseImage);
     if (baseId === undefined) return undefined;
     // What is built, the factory's last stage too, so a change to that stage rebuilds every repo's image.
-    const hash = createHash("sha256").update(`${withFactoryLastStage(request.dockerfile, request.baseImage)}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n`).digest("hex");
+    // A Rebuild's revision too, so the rebuilt image is a new tag and the one a waiting Run still uses stays.
+    const revision = request.revision === undefined ? "" : `REVISION=${request.revision}\n`;
+    const hash = createHash("sha256")
+      .update(`${withFactoryLastStage(request.dockerfile, request.baseImage)}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n${revision}`)
+      .digest("hex");
     return `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${hash.slice(0, 12)}`;
   }
 
@@ -215,16 +219,12 @@ export class DockerSandboxImages implements SandboxImages {
         const tag = await this.repoImage(request);
         if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "" };
         image = tag;
-        // Rebuild builds it again under the same tag, so the image it replaces is removed by its id.
-        const replaced = options.rebuild ? await this.#imageId(image) : undefined;
         if (!options.rebuild && (await this.#exists(image))) return { ok: true, image };
-        const built = await this.#build(image, withFactoryLastStage(request.dockerfile, request.baseImage), repoImageSlug(request.targetRepo), [
+        return await this.#build(image, withFactoryLastStage(request.dockerfile, request.baseImage), repoImageSlug(request.targetRepo), [
           "--build-arg",
           `FACTORY_BASE_IMAGE=${request.baseImage}`,
           ...(options.rebuild ? ["--no-cache"] : []),
         ]);
-        if (built.ok && replaced !== undefined && (await this.#imageId(image)) !== replaced) await this.#remove(replaced);
-        return built;
       } catch (error) {
         return { ok: false, image, error: couldNotStart(error), logTail: "" };
       }
@@ -233,9 +233,10 @@ export class DockerSandboxImages implements SandboxImages {
 
   /**
    * Removes the Base image's tags (`software-factory-sandbox:<hash>`) or the
-   * repo's (`sandcastle:<owner>-<name>-<hash>`), all but `keep`, through the
-   * build queue. Tags of another shape (`:latest`, another repo's) stay, and
-   * so does an image a container still uses: docker refuses, which is logged.
+   * repo's (`sandcastle:<owner>-<name>-<hash>`), all but `keep` and `inUse`,
+   * through the build queue. Tags of another shape (`:latest`, another
+   * repo's) stay, and so does an image a container still uses: docker
+   * refuses, which is logged.
    */
   pruneImages(request: PruneImagesRequest): Promise<void> {
     return this.#serially(async () => {
@@ -248,7 +249,8 @@ export class DockerSandboxImages implements SandboxImages {
           return;
         }
         for (const image of new Set(listed.output.split("\n").map((line) => line.trim()))) {
-          if (!image.startsWith(`${repository}:`) || !ours.test(image.slice(repository.length + 1)) || request.keep.includes(image)) continue;
+          if (!image.startsWith(`${repository}:`) || !ours.test(image.slice(repository.length + 1))) continue;
+          if (request.keep.includes(image) || request.inUse?.includes(image)) continue;
           await this.#remove(image);
         }
       } catch (error) {
