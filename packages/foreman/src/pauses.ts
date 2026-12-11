@@ -2,7 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { codingHoursEnd } from "./coding-hours.ts";
 import { CLAUDE_ACCOUNT_REFUSAL_WORDS, type ClaudeAccountItem, type InboxDecision, type InboxItem, type InboxResolution, type PlanLimitItem } from "./inbox.ts";
 import { claudeAccountStopOrders } from "./inbox-view.ts";
-import type { OrderView, Surface } from "./orders.ts";
+import type { OrderHold, OrderView, Surface } from "./orders.ts";
 import type { ClaudeAccountCheckRefusal, ClaudeAccountCheckResult, ClaudeAccountRefusal, PlanLimit, Timer } from "./ports/index.ts";
 import { plural } from "./text.ts";
 import type { Settings } from "./settings.ts";
@@ -106,38 +106,46 @@ export function createPauses(host: PausesHost) {
     return endsAt;
   }
 
-  /** Puts every open Order not already held at its cap on a PlanLimit hold until `until`. Returns the Orders the limit holds. */
-  async function holdOpenOrders(until: Date): Promise<OrderView[]> {
+  /**
+   * Puts every open Order not held at its cap on the hold `hold` makes (from
+   * when the Order was first held), unless `stays` says its hold stays as it
+   * is. Returns the Orders now held.
+   */
+  async function holdEveryOpenOrder(hold: (since: string) => OrderHold, stays: (current: OrderHold) => boolean): Promise<OrderView[]> {
     const held: OrderView[] = [];
     for (const order of host.orders().filter(isOpen)) {
       if (order.hold?.reason === "OrderCap") continue;
-      // Claude's account holds it already, until the owner resumes: the plan limit is waited for then.
-      if (order.hold?.reason === "ClaudeAccount" || (order.hold?.reason === "PlanLimit" && order.hold.until === until.toISOString())) {
+      if (order.hold && stays(order.hold)) {
         held.push(order);
         continue;
       }
-      const holding = host.save({ ...order, hold: { reason: "PlanLimit", since: order.hold?.since ?? at(), until: until.toISOString() } });
+      const holding = host.save({ ...order, hold: hold(order.hold?.since ?? at()) });
       await host.emit({ type: "OrderHeld", at: at(), order: holding });
       held.push(holding);
     }
     return held;
   }
 
-  /** Puts every open Order not held at its cap on a ClaudeAccount hold. Returns the Orders the hold holds. */
-  async function holdForClaudeAccount(): Promise<OrderView[]> {
-    const held: OrderView[] = [];
-    for (const order of host.orders().filter(isOpen)) {
-      if (order.hold?.reason === "OrderCap") continue;
-      if (order.hold?.reason === "ClaudeAccount") {
-        held.push(order);
-        continue;
-      }
-      // A plan-limit hold gives way: the plan limit is waited for again when the owner resumes, if it still holds.
-      const holding = host.save({ ...order, hold: { reason: "ClaudeAccount", since: order.hold?.since ?? at() } });
-      await host.emit({ type: "OrderHeld", at: at(), order: holding });
-      held.push(holding);
-    }
-    return held;
+  /** Puts every open Order not already held at its cap on a PlanLimit hold until `until`. Returns the Orders the limit holds. */
+  function holdOpenOrders(until: Date): Promise<OrderView[]> {
+    const reset = until.toISOString();
+    return holdEveryOpenOrder(
+      (since) => ({ reason: "PlanLimit", since, until: reset }),
+      // Claude's account holds it already, until the owner resumes: the plan limit is waited for then.
+      (current) => current.reason === "ClaudeAccount" || (current.reason === "PlanLimit" && current.until === reset),
+    );
+  }
+
+  /**
+   * Puts every open Order not held at its cap on a ClaudeAccount hold. A
+   * plan-limit hold gives way: the plan limit is waited for again when the
+   * owner resumes, if it still holds. Returns the Orders the hold holds.
+   */
+  function holdForClaudeAccount(): Promise<OrderView[]> {
+    return holdEveryOpenOrder(
+      (since) => ({ reason: "ClaudeAccount", since }),
+      (current) => current.reason === "ClaudeAccount",
+    );
   }
 
   /**
