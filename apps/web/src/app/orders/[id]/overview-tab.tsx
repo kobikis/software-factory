@@ -2,12 +2,13 @@
 
 import type { Check, ConversationMessage, OrderView, SeamCheckItem } from "@software-factory/foreman";
 import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, ORIGIN_NAMES, orderWaitingOn, pullRequestName, specSummary } from "@software-factory/foreman/client";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Markdown, webLink } from "@/components/markdown";
+import { SendKeysHint } from "@/components/send-keys-hint";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
-import { submitOnModEnter } from "@/lib/field-submit";
+import { submitOnEnter } from "@/lib/field-submit";
 import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../../inbox-words";
@@ -229,9 +230,12 @@ function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: stri
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const hint = useId();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // ↵ in an empty box sends nothing, as the disabled button doesn't.
+    if (sending || text.trim() === "") return;
     setSending(true);
     setError(null);
     const result = await sendCommand({ type: "Answer", orderId, text, from: "ui" });
@@ -250,15 +254,17 @@ function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: stri
           id="reply-text"
           value={text}
           onChange={(event) => setText(event.target.value)}
-          onKeyDown={submitOnModEnter}
+          onKeyDown={submitOnEnter}
           rows={2}
           placeholder={placeholder}
+          aria-describedby={hint}
           className="min-h-[34px] grow resize-y py-2 text-sm"
         />
         <Button type="submit" variant="secondary" size="sm" disabled={sending || text.trim() === ""}>
           Send answer
         </Button>
       </div>
+      <SendKeysHint id={hint} />
       {error && (
         <p role="alert" className="m-0 text-xs text-failed">
           {error}

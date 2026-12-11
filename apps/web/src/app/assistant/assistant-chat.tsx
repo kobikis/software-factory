@@ -7,12 +7,12 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eyebrow } from "@/components/eyebrow";
 import { Markdown, webLink } from "@/components/markdown";
+import { SendKeysHint } from "@/components/send-keys-hint";
 import { SkillsUsed } from "@/components/skills-used";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { submitOnEnter } from "@/lib/field-submit";
-import { keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
@@ -102,10 +102,7 @@ export function AssistantChat() {
           <Button type="submit" disabled={sending}>
             Ask
           </Button>
-          <span id="assistant-ask-hint" className="text-xs text-muted-foreground">
-            <kbd className="rounded-sm border border-input px-1 py-px">{keyHints(SHORTCUTS.chatSend.keys)}</kbd> to send ·{" "}
-            <kbd className="rounded-sm border border-input px-1 py-px">⇧↵</kbd> or <kbd className="rounded-sm border border-input px-1 py-px">Ctrl ↵</kbd> new line
-          </span>
+          <SendKeysHint id="assistant-ask-hint" />
         </div>
       </form>
       <div ref={end} aria-hidden />

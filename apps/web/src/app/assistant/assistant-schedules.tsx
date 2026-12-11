@@ -4,14 +4,16 @@ import type { ScheduleChange, ScheduleRule, ScheduleView, Weekday } from "@softw
 import { scheduleLastResult, scheduleNextRun, scheduleWhen, WEEKDAYS } from "@software-factory/foreman/client";
 import { CalendarClock, CircleAlert } from "lucide-react";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Eyebrow } from "@/components/eyebrow";
 import { Markdown, webLink } from "@/components/markdown";
+import { SendKeysHint } from "@/components/send-keys-hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { submitOnEnter } from "@/lib/field-submit";
 import { inboxItemHref } from "@/lib/inbox-href";
 import { EMPTY_SCHEDULE_DRAFT, scheduleCommand, type ScheduleDraft } from "@/lib/schedule-draft";
 import { cn } from "@/lib/utils";
@@ -133,6 +135,7 @@ function NewScheduleForm() {
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const edit = (change: Partial<ScheduleDraft>) => setDraft((current) => ({ ...current, ...change }));
+  const hint = useId();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -155,11 +158,14 @@ function NewScheduleForm() {
         <Textarea
           value={draft.text}
           onChange={(e) => edit({ text: e.target.value })}
+          onKeyDown={submitOnEnter}
           rows={2}
           placeholder="Summarise unread mail from my manager"
+          aria-describedby={hint}
           className="resize-y text-sm"
         />
       </Label>
+      <SendKeysHint id={hint} className="-mt-1.5" />
       <div className="grid grid-cols-2 gap-2">
         <Label>
           Repeat

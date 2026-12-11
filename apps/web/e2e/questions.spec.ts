@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { expectAccessibleInBothThemes } from "./axe";
 import { inboxRows, openInboxItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
 
@@ -95,11 +96,21 @@ test("a Question answered in the UI Inbox resumes the Run, unpauses the Order an
   const question = await openInboxItem(page, request, { kind: "Question" });
   await expect(question).toContainText("Where should the choice be saved?");
   await expect(question).toContainText("Recommended: In the browser's local storage.");
-  // E goes to the answer box.
+  // E goes to the answer box, where ⇧↵ and Ctrl+↵ start a new line and ↵ sends the answer, as in the Assistant chat.
   await page.keyboard.press("e");
-  await expect(question.getByLabel("Your answer")).toBeFocused();
+  const answer = question.getByLabel("Your answer");
+  await expect(answer).toBeFocused();
+  await expect(answer).toHaveAccessibleDescription("↵ to send · ⇧↵ or Ctrl ↵ new line");
+  await expect(question.getByRole("button", { name: "Send answer" }).locator("kbd")).toHaveText("↵");
   await page.keyboard.type("Local storage is fine.");
-  await question.getByRole("button", { name: "Send answer" }).click();
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("Per browser");
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.type("is enough.");
+  await expect(answer).toHaveValue("Local storage is fine.\nPer browser\nis enough.");
+  await expect(inboxRows(page, request)).toHaveCount(1);
+  await expectAccessibleInBothThemes(page);
+  await page.keyboard.press("Enter");
   await expect(inboxRows(page, request)).toHaveCount(0);
 
   await expect.poll(async () => (await currentMessage(api, slackQuestion.ts))?.text).toContain("*Answered* via UI: Local storage is fine.");
