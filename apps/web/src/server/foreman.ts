@@ -28,6 +28,7 @@ import {
 } from "@software-factory/foreman";
 import {
   CANNED_REFUSALS,
+  CANNED_OLD_FORM_DOCKERFILE,
   CANNED_REPO_DOCKERFILE,
   CannedAgentRunner,
   CannedSupervisor,
@@ -218,6 +219,10 @@ function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
   // Comma-separated repos the fake world gives a short .sandcastle/Dockerfile on main, so a Repo image can be tried without Docker.
   for (const withToolchain of (process.env.FACTORY_FAKE_REPO_DOCKERFILES ?? "").split(",").map((name) => name.trim())) {
     if (withToolchain !== "") host.writeFile(withToolchain, ONBOARDING_FILES.sandboxImage, CANNED_REPO_DOCKERFILE);
+  }
+  // Comma-separated repos the fake world gives a .sandcastle/Dockerfile still in the old full-template form, which the factory refuses.
+  for (const oldForm of (process.env.FACTORY_FAKE_OLD_FORM_DOCKERFILES ?? "").split(",").map((name) => name.trim())) {
+    if (oldForm !== "") host.writeFile(oldForm, ONBOARDING_FILES.sandboxImage, CANNED_OLD_FORM_DOCKERFILE);
   }
   // Comma-separated owner/name repos (or `owner/prefix*`) the fake world treats as not on GitHub until the owner says Create.
   for (const missing of (process.env.FACTORY_FAKE_MISSING_REPOS ?? "").split(",").map((name) => name.trim())) {

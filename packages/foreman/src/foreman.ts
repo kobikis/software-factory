@@ -2372,6 +2372,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
     SandboxBuildFailed: (item, command) => sandboxImages.resolve(item, command),
+    SandboxDockerfileOldForm: (item, command) => sandboxImages.resolve(item, command),
     RunFailed: (item, command) => resolveRunFailed(item, command),
     Schedule: (item, command) => schedules.resolve(item, command),
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),

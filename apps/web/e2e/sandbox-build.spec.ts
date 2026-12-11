@@ -134,3 +134,69 @@ test("a repo's failed image build waits in the Inbox with its log, Retry and Use
     factory.stop();
   }
 });
+
+// A .sandcastle/Dockerfile still in the old full-template form (ADR-0018): FACTORY_FAKE_OLD_FORM_DOCKERFILES gives
+// kobikis/example-app one on main. The factory refuses it before any build.
+const OLD_FORM_TITLE = "kobikis/example-app's .sandcastle/Dockerfile needs converting to the short form. Its Runs wait until you convert it or use the base image.";
+
+test("an old-form Dockerfile is refused into the Inbox with the short form, a docs link, Check again and Use the base image; Use the base image starts its Runs", async ({
+  page,
+  request: api,
+}) => {
+  test.slow();
+  const factory = await startOwnFactory({ FACTORY_FAKE_OLD_FORM_DOCKERFILES: "kobikis/example-app", FACTORY_FAKE_SLACK: "1" });
+  try {
+    // The Order's first Run waits, and nothing is built.
+    await page.goto(factory.url);
+    await startOrderFromDialog(page, "Add a dark mode toggle on an old Dockerfile");
+    const orderUrl = page.url();
+    const conversation = page.getByRole("list", { name: "Conversation" });
+    await expect(conversation).toContainText(
+      "kobikis/example-app's .sandcastle/Dockerfile is in the old full-template form, so the Order's next Run waits until you convert it or use the base image from the Inbox.",
+    );
+
+    await page.goto(`${factory.url}/inbox`);
+    const card = await openInboxItem(page, OLD_FORM_TITLE, { kind: "Sandbox Dockerfile needs converting" });
+    await expect(card.getByTestId("sandbox-dockerfile-old-form")).toContainText(
+      "The factory won't build .sandcastle/Dockerfile on kobikis/example-app's default branch: it doesn't start with ARG FACTORY_BASE_IMAGE and FROM ${FACTORY_BASE_IMAGE}",
+    );
+    const shortForm = card.getByRole("region", { name: "The short form" });
+    await expect(shortForm).toContainText("ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}");
+    await expect(shortForm).toContainText("USER root");
+    await expect(card.getByRole("link", { name: /How to write \.sandcastle\/Dockerfile/ })).toHaveAttribute(
+      "href",
+      "https://github.com/kobikis/software-factory/blob/main/docs/reference.md#sandbox-images",
+    );
+    await expect(card).toContainText("Use the base image runs the repo's Runs on the base image until that file changes.");
+    await expect(card.getByRole("button", { name: "Check again" })).toBeVisible();
+    await expect(card.getByRole("button", { name: /^Use the base image/ })).toBeVisible();
+    await expectAccessibleInBothThemes(page);
+
+    // Slack has it too, with both buttons.
+    let posted: PostedMessage | undefined;
+    await expect
+      .poll(async () => {
+        posted = (await slackMessages(api, factory.url)).find((message) => message.text.includes(OLD_FORM_TITLE));
+        return posted;
+      })
+      .toBeDefined();
+    expect(JSON.stringify(posted!.blocks)).toContain("ARG FACTORY_BASE_IMAGE");
+    expect(posted!.blocks!.find((block) => block.type === "actions")!.elements!.map((element) => element.text.text)).toEqual(["Check again", "Use the base image"]);
+
+    // Check again reads the file again: still the old form, so the item is back.
+    await card.getByRole("button", { name: "Check again" }).click();
+    const again = await openInboxItem(page, OLD_FORM_TITLE, { kind: "Sandbox Dockerfile needs converting" });
+
+    // Use the base image asks first, then the repo's Runs start on the base image.
+    await again.getByRole("button", { name: /^Use the base image/ }).click();
+    await expect(again).toContainText("Use the base image: kobikis/example-app?");
+    await again.getByRole("button", { name: "Use the base image", exact: true }).click();
+    await expect(inboxRows(page, OLD_FORM_TITLE)).toHaveCount(0);
+
+    await page.goto(orderUrl);
+    await expect(conversation).toContainText("Before I write the spec, a few questions.");
+    await expect(page.getByTestId("order-phase")).toHaveText("Grilling");
+  } finally {
+    factory.stop();
+  }
+});

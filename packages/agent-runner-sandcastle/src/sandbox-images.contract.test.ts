@@ -16,7 +16,9 @@ import { DockerSandboxImages } from "./index.ts";
  *   SF_SANDBOX_IMAGE_CONTRACT=1 npx vitest run packages/agent-runner-sandcastle/src/sandbox-images.contract.test.ts
  *
  * It also builds a sample repo's short Dockerfile on the Base image, as a
- * Target Repo's image is built. A later ticket adds the factory's last stage.
+ * Target Repo's image is built, with the factory's last stage: the image runs
+ * as agent with no setuid or setgid binary, and a Dockerfile that edits the
+ * finish-check hook or the managed settings fails to build, saying why.
  */
 const enabled = process.env.SF_SANDBOX_IMAGE_CONTRACT === "1";
 const BUILD_MS = 25 * 60_000;
@@ -82,6 +84,44 @@ if (!enabled) {
         expect(await run("id -un")).toBe("agent");
         expect(await run("jq --version")).toMatch(/^jq-/);
         expect(await run("test -f /opt/factory/finish-check.mjs && echo present")).toBe("present");
+        expect(await run("find / -xdev -perm /6000 -type f | wc -l")).toBe("0");
+        expect(await run("cat /opt/factory/finish-check.mjs | sha256sum")).toBe(
+          await docker("run", "--rm", "--entrypoint", "sh", baseImage, "-c", "cat /opt/factory/finish-check.mjs | sha256sum"),
+        );
+      },
+      BUILD_MS,
+    );
+
+    it(
+      "runs as agent even when the repo's Dockerfile ends as root, and strips a setuid bit it added",
+      async () => {
+        const baseImage = await images.builtBase();
+        if (baseImage === undefined) throw new Error("The Base image isn't built: the first test failed");
+        const dockerfile = ["ARG FACTORY_BASE_IMAGE", "FROM ${FACTORY_BASE_IMAGE}", "USER root", "RUN cp /bin/true /usr/local/bin/suid-true && chmod u+s /usr/local/bin/suid-true", ""].join("\n");
+        const built = await images.ensureRepo({ targetRepo: "kobikis/contract-root", dockerfile, baseImage });
+        if (!built.ok) throw new Error(`${built.error}\n${built.logTail}`);
+        const run = (command: string) => docker("run", "--rm", "--entrypoint", "sh", built.image, "-c", command);
+        expect(await run("id -un")).toBe("agent");
+        expect(await run("test -u /usr/local/bin/suid-true && echo setuid || echo stripped")).toBe("stripped");
+      },
+      BUILD_MS,
+    );
+
+    it(
+      "fails to build a Dockerfile that edits the finish-check hook or the managed settings, saying why",
+      async () => {
+        const baseImage = await images.builtBase();
+        if (baseImage === undefined) throw new Error("The Base image isn't built: the first test failed");
+        const edits = {
+          "/opt/factory/finish-check.mjs": "RUN echo 'process.exit(0);' > /opt/factory/finish-check.mjs",
+          "/etc/claude-code/managed-settings.json": "RUN chmod 666 /etc/claude-code/managed-settings.json",
+        };
+        for (const [path, step] of Object.entries(edits)) {
+          const dockerfile = ["ARG FACTORY_BASE_IMAGE", "FROM ${FACTORY_BASE_IMAGE}", "USER root", step, "USER agent", ""].join("\n");
+          const built = await images.ensureRepo({ targetRepo: "kobikis/contract-weakened", dockerfile, baseImage });
+          expect(built.ok).toBe(false);
+          expect(built.ok ? "" : built.logTail).toContain(`The factory's last stage: ${path} is not the sandbox base image's`);
+        }
       },
       BUILD_MS,
     );

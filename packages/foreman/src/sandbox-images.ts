@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import type { CommandResult, RebuildSandboxImage, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
-import type { SandboxBuildFailedItem } from "./inbox.ts";
+import type { SandboxBuildFailedItem, SandboxDockerfileOldFormItem } from "./inbox.ts";
 import type { RepoHost, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
-import { BASE_IMAGE_REPOSITORY, SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
+import { BASE_IMAGE_REPOSITORY, isShortFormDockerfile, SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import { errorText } from "./text.ts";
 
 /** What the sandbox images need from the Foreman that hosts them. */
@@ -32,6 +32,11 @@ export function repoImageBuilding(targetRepo: string): string {
 /** Why a Run waits while its repo's image build has failed, as an Order's conversation says it. */
 export function repoImageFailed(targetRepo: string): string {
   return `${targetRepo}'s sandbox image failed to build, so the Order's next Run waits until you retry it or use the base image from the Inbox.`;
+}
+
+/** Why a Run waits while its repo's Dockerfile is in the old full-template form, as an Order's conversation says it. */
+export function repoDockerfileOldForm(targetRepo: string): string {
+  return `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} is in the old full-template form, so the Order's next Run waits until you convert it or use the base image from the Inbox.`;
 }
 
 /** A repo the owner chose to run on the Base image while its Dockerfile is the one that failed (by hash). */
@@ -90,6 +95,7 @@ export const SANDBOX_IMAGE_SUMMARIES = {
   override: `You chose Use the base image for its current ${SANDBOX_DOCKERFILE_PATH}, so its Runs use the base image until the file changes. Rebuild tries its own image again.`,
   building: `Its image is building from its ${SANDBOX_DOCKERFILE_PATH}. Its Runs wait until it's built.`,
   failed: "Its image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
+  oldForm: `Its ${SANDBOX_DOCKERFILE_PATH} is in the old full-template form, so the factory won't build it. Its Runs wait until you convert it to the short form and rebuild, or use the base image from the Inbox.`,
   baseBuilding: "The factory is building its sandbox base image. Every Run waits until it's built.",
   baseFailed: "The sandbox base image failed to build. Every Run waits until you retry it from the Inbox.",
   unchecked: `Not looked at since the factory started: its ${SANDBOX_DOCKERFILE_PATH} is read before its next Run.`,
@@ -106,6 +112,8 @@ type RepoState =
   | { readonly state: "ready"; readonly key: string; readonly image: string }
   /** Its build failed: its item is open, and its Runs wait. */
   | { readonly state: "failed" }
+  /** Its Dockerfile is in the old full-template form: its item is open, and its Runs wait. */
+  | { readonly state: "oldForm" }
   /** Its Dockerfile couldn't be read, so its Runs fail to start as a sandbox that won't start does, and start again later. */
   | { readonly state: "unreadable"; readonly reason: string };
 
@@ -129,8 +137,11 @@ export function dockerfileHash(dockerfile: string): string {
  * the Base image is used, or built in the background while the repo's Runs
  * wait. A repo without one runs on the Base image. A failed repo build opens
  * one item for the repo, with Retry and Use the base image; the latter runs
- * the repo on the Base image until its Dockerfile changes. Runs that are
- * already working keep the image they started in.
+ * the repo on the Base image until its Dockerfile changes. A Dockerfile not
+ * in the short form (the old full-template form) is refused before any
+ * build: one SandboxDockerfileOldForm item for the repo, with Check again and
+ * the same Use the base image, and its Runs wait. Runs that are already
+ * working keep the image they started in.
  *
  * FACTORY_SANDBOX_IMAGE (`override`) wins for every Run and nothing is built.
  */
@@ -155,8 +166,13 @@ export function createSandboxImages(host: SandboxImagesHost) {
     return buildItems().find((item) => item.targetRepo === undefined);
   }
 
-  function repoItem(targetRepo: string): SandboxBuildFailedItem | undefined {
-    return buildItems().find((item) => item.targetRepo === targetRepo);
+  function oldFormItems(): SandboxDockerfileOldFormItem[] {
+    return host.inbox().filter((item): item is SandboxDockerfileOldFormItem => item.kind === "SandboxDockerfileOldForm");
+  }
+
+  /** The repo's open item, if any: its failed build, or its Dockerfile in the old form. */
+  function repoItem(targetRepo: string): SandboxBuildFailedItem | SandboxDockerfileOldFormItem | undefined {
+    return buildItems().find((item) => item.targetRepo === targetRepo) ?? oldFormItems().find((item) => item.targetRepo === targetRepo);
   }
 
   /** Tells the Surfaces a repo's image (or, without one, the Base image, so every repo's) may look different now. */
@@ -283,8 +299,9 @@ export function createSandboxImages(host: SandboxImagesHost) {
   async function prepare(targetRepo: string, options: { readonly rebuild?: boolean } = {}): Promise<void> {
     if (host.override !== undefined || base.state !== "ready") return;
     const baseImage = base.image;
-    if (repoItem(targetRepo) !== undefined) {
-      repos.set(targetRepo, { state: "failed" });
+    const open = repoItem(targetRepo);
+    if (open !== undefined) {
+      repos.set(targetRepo, { state: open.kind === "SandboxDockerfileOldForm" ? "oldForm" : "failed" });
       return;
     }
     let dockerfile: string | undefined;
@@ -311,6 +328,10 @@ export function createSandboxImages(host: SandboxImagesHost) {
     }
     // The Dockerfile changed on the default branch: Use the base image ended by itself.
     if (chosen !== undefined) overrides.delete(targetRepo);
+    if (!isShortFormDockerfile(dockerfile)) {
+      await refuseOldForm(targetRepo, hash);
+      return;
+    }
     const key = `${hash} ${baseImage}`;
     const current = repos.get(targetRepo);
     if ((current?.state === "ready" || current?.state === "building") && current.key === key) return;
@@ -326,6 +347,18 @@ export function createSandboxImages(host: SandboxImagesHost) {
     } else buildRepo(targetRepo, dockerfile, baseImage, hash, key, options.rebuild);
   }
 
+  /** The repo's Dockerfile is in the old full-template form: refused before any build, with one item for the repo, and its Runs wait. */
+  async function refuseOldForm(targetRepo: string, hash: string): Promise<void> {
+    repos.set(targetRepo, { state: "oldForm" });
+    console.error(`${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} is in the old full-template form; the factory won't build it`);
+    await host.openInboxItem({
+      kind: "SandboxDockerfileOldForm",
+      title: `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} needs converting to the short form. Its Runs wait until you convert it or use the base image.`,
+      targetRepo,
+      dockerfileHash: hash,
+    });
+  }
+
   /** Why no new Run may start (anywhere, or on `targetRepo`) for want of an image, or undefined when they may. */
   function newRunsWait(targetRepo?: string): string | undefined {
     if (host.override !== undefined) return undefined;
@@ -334,6 +367,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     const repo = repos.get(targetRepo);
     if (repo?.state === "building") return repoImageBuilding(targetRepo);
     if (repo?.state === "failed") return repoImageFailed(targetRepo);
+    if (repo?.state === "oldForm") return repoDockerfileOldForm(targetRepo);
     return undefined;
   }
 
@@ -381,6 +415,8 @@ export function createSandboxImages(host: SandboxImagesHost) {
         return { targetRepo, state: "building", ...shown(record?.current, record), ...repoLog, canRebuild: false, summary: SANDBOX_IMAGE_SUMMARIES.building };
       case "failed":
         return { targetRepo, state: "failed", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.failed };
+      case "oldForm":
+        return { targetRepo, state: "failed", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.oldForm };
       case "unreadable":
         return { targetRepo, state: "unchecked", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: repo.reason };
       default:
@@ -410,6 +446,9 @@ export function createSandboxImages(host: SandboxImagesHost) {
     if (base.state !== "ready") return { ok: false, error: "The sandbox base image is still building: every repo's image waits for it." };
     if (repos.get(targetRepo)?.state === "building") return { ok: false, error: `${targetRepo}'s sandbox image is already building.` };
     const item = repoItem(targetRepo);
+    if (item?.kind === "SandboxDockerfileOldForm" && (await stillOldForm(targetRepo))) {
+      return { ok: false, error: `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} is still in the old full-template form: convert it to the short form first.` };
+    }
     if (item !== undefined) await host.closeInboxItem(item, { outcome: "Approved", from: command.from, comment: "Rebuilt from the Target Repo page." });
     overrides.delete(targetRepo);
     repos.delete(targetRepo);
@@ -421,6 +460,16 @@ export function createSandboxImages(host: SandboxImagesHost) {
     if (now?.state === "base") return { ok: false, error: `${targetRepo} has no ${SANDBOX_DOCKERFILE_PATH} on its default branch, so its Runs use the base image: it has no image of its own to build.` };
     if (now?.state === "unreadable") return { ok: false, error: now.reason };
     return { ok: true };
+  }
+
+  /** Whether the repo's Dockerfile on its default branch is still in the old form (one that can't be read counts as not: the fresh look says why). */
+  async function stillOldForm(targetRepo: string): Promise<boolean> {
+    try {
+      const dockerfile = await host.repoHost.readFile(targetRepo, SANDBOX_DOCKERFILE_PATH);
+      return dockerfile !== undefined && dockerfile.trim() !== "" && !isShortFormDockerfile(dockerfile);
+    } catch {
+      return false;
+    }
   }
 
   /** Why a Run of `targetRepo` has no image to start in, as the Run's failure says it. */
@@ -440,7 +489,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     async start(): Promise<void> {
       if (host.override !== undefined) {
         base = { state: "ready", image: host.override };
-        for (const failed of buildItems()) {
+        for (const failed of [...buildItems(), ...oldFormItems()]) {
           await host.closeInboxItem(failed, { outcome: "Withdrawn", comment: `FACTORY_SANDBOX_IMAGE is set, so every Run uses ${host.override}.` });
         }
         return;
@@ -492,10 +541,11 @@ export function createSandboxImages(host: SandboxImagesHost) {
 
     /**
      * Retry builds the image again (the repo's, read afresh from its default
-     * branch). On a repo's item, the reject is Use the base image: its Runs
-     * run on the Base image until its Dockerfile changes.
+     * branch), and Check again on an old-form item reads the file afresh. On
+     * a repo's item, the reject is Use the base image: its Runs run on the
+     * Base image until its Dockerfile changes.
      */
-    async resolve(item: SandboxBuildFailedItem, command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
+    async resolve(item: SandboxBuildFailedItem | SandboxDockerfileOldFormItem, command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
       const { targetRepo } = item;
       if (targetRepo === undefined) {
         if (command.decision !== "approve") return { ok: false, error: "A failed sandbox image build can only be retried." };

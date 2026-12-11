@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BASE_IMAGE_REPOSITORY,
+  isShortFormDockerfile,
   REPO_IMAGE_REPOSITORY,
   type PruneImagesRequest,
   type RepoImageBuildOptions,
@@ -27,6 +28,49 @@ type Env = Readonly<Record<string, string | undefined>>;
  */
 export function baseDockerfile(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "sandbox", "Dockerfile");
+}
+
+/**
+ * The factory's last stage (ADR-0018): the steps it adds after a Target
+ * Repo's own `.sandcastle/Dockerfile`, so a repo can add tools but never
+ * weaken the sandbox. As root, it strips every setuid and setgid bit again
+ * (the build fails if one is left), checks that the finish-check hook and
+ * the managed settings, and their folders, are the Base image's (by hash,
+ * owner and mode; the Base image is mounted for that one step, never copied
+ * in) and that `agent` is still the factory's uid and gid, then ends as that
+ * user. Any of these failing fails the build, as any failed build does.
+ *
+ * It opens with a LABEL, so a repo's last line ending in a `\` continuation
+ * swallows only that, never a check.
+ */
+export function factoryLastStage(baseImage: string): string {
+  return [
+    "# --- The Software Factory's last stage (ADR-0018): added to every repo's image, so its .sandcastle/Dockerfile can't weaken the sandbox. ---",
+    'LABEL software-factory.last-stage="1"',
+    "USER root",
+    "ARG AGENT_UID",
+    "ARG AGENT_GID",
+    "# No setuid or setgid binaries, whatever the repo installed.",
+    "RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \\",
+    '  && test -z "$(find / -xdev -perm /6000 -type f)"',
+    "# The finish-check hook and the managed settings are the base image's: contents, owner and mode, and their folders'.",
+    `RUN --mount=type=bind,from=${baseImage},source=/,target=/tmp/factory-base \\`,
+    "  sig() { stat -c '%F %u:%g %a' \"$1\" && if [ -f \"$1\" ]; then sha256sum < \"$1\"; fi; }; \\",
+    "  for path in /opt/factory /opt/factory/finish-check.mjs /etc/claude-code /etc/claude-code/managed-settings.json; do \\",
+    '    if [ "$(sig "$path" 2>&1)" != "$(sig "/tmp/factory-base$path")" ]; then \\',
+    '      echo "The factory\'s last stage: $path is not the sandbox base image\'s (its contents, owner or mode differ). A repo\'s .sandcastle/Dockerfile may not change the finish-check hook or the managed settings." >&2; exit 1; \\',
+    "    fi; \\",
+    "  done; \\",
+    '  test "$(id -u agent):$(id -g agent)" = "$AGENT_UID:$AGENT_GID" \\',
+    '  || { echo "The factory\'s last stage: the user agent is not uid $AGENT_UID, gid $AGENT_GID, as in the sandbox base image. A repo\'s .sandcastle/Dockerfile may not change it." >&2; exit 1; }',
+    "USER ${AGENT_UID}:${AGENT_GID}",
+    "",
+  ].join("\n");
+}
+
+/** What a Target Repo's image is built from: its own Dockerfile, then the factory's last stage on lines of their own. */
+export function withFactoryLastStage(dockerfile: string, baseImage: string): string {
+  return `${dockerfile.trimEnd()}\n\n${factoryLastStage(baseImage)}`;
 }
 
 /**
@@ -119,7 +163,8 @@ export class DockerSandboxImages implements SandboxImages {
   async repoImage(request: RepoImageRequest): Promise<string | undefined> {
     const baseId = await this.#imageId(request.baseImage);
     if (baseId === undefined) return undefined;
-    const hash = createHash("sha256").update(`${request.dockerfile}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n`).digest("hex");
+    // What is built, the factory's last stage too, so a change to that stage rebuilds every repo's image.
+    const hash = createHash("sha256").update(`${withFactoryLastStage(request.dockerfile, request.baseImage)}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n`).digest("hex");
     return `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${hash.slice(0, 12)}`;
   }
 
@@ -131,6 +176,9 @@ export class DockerSandboxImages implements SandboxImages {
   ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
     return this.#serially(async () => {
       let image = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}`;
+      if (!isShortFormDockerfile(request.dockerfile)) {
+        return { ok: false, image, error: "Its .sandcastle/Dockerfile is in the old full-template form: its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE.", logTail: "" };
+      }
       try {
         const tag = await this.repoImage(request);
         if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "" };
@@ -138,7 +186,11 @@ export class DockerSandboxImages implements SandboxImages {
         // Rebuild builds it again under the same tag, so the image it replaces is removed by its id.
         const replaced = options.rebuild ? await this.#imageId(image) : undefined;
         if (!options.rebuild && (await this.#exists(image))) return { ok: true, image };
-        const built = await this.#build(image, request.dockerfile, repoImageSlug(request.targetRepo), ["--build-arg", `FACTORY_BASE_IMAGE=${request.baseImage}`, ...(options.rebuild ? ["--no-cache"] : [])]);
+        const built = await this.#build(image, withFactoryLastStage(request.dockerfile, request.baseImage), repoImageSlug(request.targetRepo), [
+          "--build-arg",
+          `FACTORY_BASE_IMAGE=${request.baseImage}`,
+          ...(options.rebuild ? ["--no-cache"] : []),
+        ]);
         if (built.ok && replaced !== undefined && (await this.#imageId(image)) !== replaced) await this.#remove(replaced);
         return built;
       } catch (error) {

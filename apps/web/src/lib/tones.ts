@@ -147,6 +147,7 @@ export const INBOX_KIND_TONES: Readonly<Record<InboxItemKind, Tone>> = {
   DeliveryRefused: "failed",
   SandboxGatewayDown: "failed",
   SandboxBuildFailed: "failed",
+  SandboxDockerfileOldForm: "needsYou",
   Schedule: "needsYou",
   UnknownSender: "needsYou",
 };
