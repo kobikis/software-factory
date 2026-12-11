@@ -673,27 +673,36 @@ export type SandboxImageChoice = ReturnType<typeof createSandboxImages>;
  * The repos' states, saying which repo's changed on every set or delete that
  * changes it, except a first look that finds nothing to wait for (the Base
  * image, or its image already built): the start of every repo's first Run
- * stays quiet, and its page reads it when opened.
+ * stays quiet, and its page reads it when opened. It wraps a Map rather than
+ * extending one, so `set` and `delete` are its only ways to change a state
+ * and none skips telling the Surfaces.
  */
-class RepoStates extends Map<string, RepoState> {
-  readonly #changed: ((targetRepo: string) => void) | undefined;
+class RepoStates {
+  readonly #states = new Map<string, RepoState>();
+  readonly #changed: (targetRepo: string) => void;
 
   constructor(changed: (targetRepo: string) => void) {
-    super();
     this.#changed = changed;
   }
 
-  override set(targetRepo: string, state: RepoState): this {
-    const before = this.get(targetRepo);
-    super.set(targetRepo, state);
-    const quiet = before === undefined && (state.state === "base" || state.state === "own");
-    if (!quiet && JSON.stringify(before) !== JSON.stringify(state)) this.#changed?.(targetRepo);
-    return this;
+  get(targetRepo: string): RepoState | undefined {
+    return this.#states.get(targetRepo);
   }
 
-  override delete(targetRepo: string): boolean {
-    const had = super.delete(targetRepo);
-    if (had) this.#changed?.(targetRepo);
-    return had;
+  has(targetRepo: string): boolean {
+    return this.#states.has(targetRepo);
+  }
+
+  /** Sets the repo's state, telling the Surfaces unless nothing changed or it is a first look that found nothing to wait for. */
+  set(targetRepo: string, state: RepoState): void {
+    const before = this.#states.get(targetRepo);
+    this.#states.set(targetRepo, state);
+    const quiet = before === undefined && (state.state === "base" || state.state === "own");
+    if (!quiet && JSON.stringify(before) !== JSON.stringify(state)) this.#changed(targetRepo);
+  }
+
+  /** Forgets the repo's state, so it is looked at afresh, telling the Surfaces if it had one. */
+  delete(targetRepo: string): void {
+    if (this.#states.delete(targetRepo)) this.#changed(targetRepo);
   }
 }
