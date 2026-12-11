@@ -1,13 +1,16 @@
+import { createHash } from "node:crypto";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import type { SandboxBuildFailedItem } from "./inbox.ts";
-import type { SandboxImageBuild, SandboxImages } from "./ports/index.ts";
-import { BASE_IMAGE_REPOSITORY } from "./ports/sandbox-images.ts";
+import type { RepoHost, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
+import { BASE_IMAGE_REPOSITORY, SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import { errorText } from "./text.ts";
 
 /** What the sandbox images need from the Foreman that hosts them. */
 export interface SandboxImagesHost extends Pick<ForemanContext, "serially" | "openInboxItem" | "closeInboxItem" | "inbox"> {
   readonly images: SandboxImages;
+  /** Where each repo's `.sandcastle/Dockerfile` is read from: its default branch (a Local repo's, the owner's folder's). */
+  readonly repoHost: Pick<RepoHost, "readFile">;
   /** FACTORY_SANDBOX_IMAGE: when set, every Run uses it and the factory builds nothing. */
   readonly override?: string;
   /** New Runs may start again: start the Runs that waited, and dispatch every Frontier. */
@@ -21,25 +24,85 @@ export const BASE_IMAGE_BUILDING =
 /** Why a Run waits while the Base image's build has failed, as an Order's conversation says it. */
 export const BASE_IMAGE_FAILED = "The sandbox base image failed to build, so the Order's next Run waits until you retry it from the Inbox.";
 
+/** Why a Run waits while its repo's image builds, as an Order's conversation says it. */
+export function repoImageBuilding(targetRepo: string): string {
+  return `The factory is building ${targetRepo}'s sandbox image from its ${SANDBOX_DOCKERFILE_PATH}, so the Order's next Run waits until it's built.`;
+}
+
+/** Why a Run waits while its repo's image build has failed, as an Order's conversation says it. */
+export function repoImageFailed(targetRepo: string): string {
+  return `${targetRepo}'s sandbox image failed to build, so the Order's next Run waits until you retry it or use the base image from the Inbox.`;
+}
+
+/** A repo the owner chose to run on the Base image while its Dockerfile is the one that failed (by hash). */
+export interface SandboxImageOverride {
+  readonly targetRepo: string;
+  readonly dockerfileHash: string;
+}
+
+/** The sandbox images' part of the factory's checkpoint: the owner's Use the base image choices. Build items are in the Inbox. */
+export interface SandboxImagesState {
+  readonly overrides: readonly SandboxImageOverride[];
+}
+
+/** Where a repo's image is, as last looked at just before one of its Runs. */
+type RepoState =
+  /** No `.sandcastle/Dockerfile` on its default branch (or an empty one): it runs on the Base image. */
+  | { readonly state: "base" }
+  /** The owner chose Use the base image for this Dockerfile. */
+  | { readonly state: "overridden" }
+  /** Its image for `key` (the Dockerfile's hash and the Base image) is being looked for or built. */
+  | { readonly state: "building"; readonly key: string }
+  | { readonly state: "ready"; readonly key: string; readonly image: string }
+  /** Its build failed: its item is open, and its Runs wait. */
+  | { readonly state: "failed" }
+  /** Its Dockerfile couldn't be read, so its Runs fail to start as a sandbox that won't start does, and start again later. */
+  | { readonly state: "unreadable"; readonly reason: string };
+
+/** A Dockerfile's hash, the key a Use the base image choice ends with. */
+export function dockerfileHash(dockerfile: string): string {
+  return createHash("sha256").update(dockerfile).digest("hex").slice(0, 16);
+}
+
 /**
- * Which sandbox image each Run starts in (ADR-0018). For now that is the
- * Base image for every Target Repo: ensured when the Foreman starts (reused
- * when its hash has an image, built otherwise), and every new Run waits,
- * factory-wide, until it exists. A failed or timed-out build opens one
- * SandboxBuildFailed item, with Retry only; while it is open every Run still
- * waits, no attempt is counted, and a restart keeps it (and builds nothing
- * until Retry). FACTORY_SANDBOX_IMAGE (`override`) wins for every Run and
- * nothing is built.
+ * Which sandbox image each Run starts in (ADR-0018).
  *
- * `imageFor(targetRepo)` is where each repo's own image will be chosen: the
- * Repo image, built on the Base image, from the repo's `.sandcastle/Dockerfile`.
+ * The Base image is ensured when the Foreman starts (reused when its hash has
+ * an image, built otherwise), and every new Run waits, factory-wide, until it
+ * exists. A failed or timed-out build opens one SandboxBuildFailed item with
+ * Retry only; while it is open every Run still waits, no attempt is counted,
+ * and a restart keeps it (and builds nothing until Retry).
+ *
+ * Each Target Repo runs in its own image when its default branch has a
+ * `.sandcastle/Dockerfile`: just before each of its Runs (`prepare`) the file
+ * is read there, never from a Ticket's branch, and the Repo image for it and
+ * the Base image is used, or built in the background while the repo's Runs
+ * wait. A repo without one runs on the Base image. A failed repo build opens
+ * one item for the repo, with Retry and Use the base image; the latter runs
+ * the repo on the Base image until its Dockerfile changes. Runs that are
+ * already working keep the image they started in.
+ *
+ * FACTORY_SANDBOX_IMAGE (`override`) wins for every Run and nothing is built.
  */
 export function createSandboxImages(host: SandboxImagesHost) {
   /** Where the Base image is: being looked for or built, built (its tag), or failed (its item is open). */
   let base: { readonly state: "building" } | { readonly state: "ready"; readonly image: string } | { readonly state: "failed" } = { state: "building" };
+  const repos = new Map<string, RepoState>();
+  /** Use the base image, by repo: the hash of the Dockerfile that failed. */
+  const overrides = new Map<string, string>();
+  /** Work waiting for a repo's image (the local tests), run once the repo may start Runs again. */
+  const waiters = new Map<string, (() => Promise<void>)[]>();
 
-  function failedItem(): SandboxBuildFailedItem | undefined {
-    return host.inbox().find((item): item is SandboxBuildFailedItem => item.kind === "SandboxBuildFailed");
+  function buildItems(): SandboxBuildFailedItem[] {
+    return host.inbox().filter((item): item is SandboxBuildFailedItem => item.kind === "SandboxBuildFailed");
+  }
+
+  function baseItem(): SandboxBuildFailedItem | undefined {
+    return buildItems().find((item) => item.targetRepo === undefined);
+  }
+
+  function repoItem(targetRepo: string): SandboxBuildFailedItem | undefined {
+    return buildItems().find((item) => item.targetRepo === targetRepo);
   }
 
   /** Builds the Base image in the background; its outcome is handled in turn with the Foreman's commands and Run events. */
@@ -55,12 +118,12 @@ export function createSandboxImages(host: SandboxImagesHost) {
   async function built(result: SandboxImageBuild): Promise<void> {
     if (result.ok) {
       base = { state: "ready", image: result.image };
-      await host.resume();
+      await ready();
       return;
     }
     base = { state: "failed" };
     console.error(`The sandbox base image ${result.image} failed to build: ${result.error}`);
-    if (failedItem() !== undefined) return;
+    if (baseItem() !== undefined) return;
     await host.openInboxItem({
       kind: "SandboxBuildFailed",
       title: result.timedOut
@@ -73,6 +136,136 @@ export function createSandboxImages(host: SandboxImagesHost) {
     });
   }
 
+  /** Builds the repo's image in the background, through the image builder's queue; its Runs wait meanwhile. */
+  function buildRepo(targetRepo: string, dockerfile: string, baseImage: string, hash: string, key: string): void {
+    repos.set(targetRepo, { state: "building", key });
+    void host.images
+      .ensureRepo({ targetRepo, dockerfile, baseImage })
+      .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: targetRepo, error: errorText(error), logTail: "" }))
+      .then((result) => host.serially(() => repoBuilt(targetRepo, hash, key, result)))
+      .catch((error: unknown) => console.error(`Foreman could not take ${targetRepo}'s sandbox image build`, error));
+  }
+
+  async function repoBuilt(targetRepo: string, hash: string, key: string, result: SandboxImageBuild): Promise<void> {
+    const current = repos.get(targetRepo);
+    // A newer look at the repo started another build, whose outcome counts instead.
+    if (current?.state !== "building" || current.key !== key) return;
+    if (result.ok) {
+      repos.set(targetRepo, { state: "ready", key, image: result.image });
+      await ready(targetRepo);
+      return;
+    }
+    repos.set(targetRepo, { state: "failed" });
+    console.error(`${targetRepo}'s sandbox image ${result.image} failed to build: ${result.error}`);
+    if (repoItem(targetRepo) !== undefined) return;
+    await host.openInboxItem({
+      kind: "SandboxBuildFailed",
+      title: result.timedOut
+        ? `${targetRepo}'s sandbox image didn't build within 20 minutes. Its Runs wait until you retry or use the base image.`
+        : `${targetRepo}'s sandbox image failed to build. Its Runs wait until you retry or use the base image.`,
+      targetRepo,
+      dockerfileHash: hash,
+      image: result.image,
+      error: result.error,
+      logTail: result.logTail,
+      ...(result.timedOut && { timedOut: true }),
+    });
+  }
+
+  /** New Runs may start again (on one repo, or, without one, anywhere): the work that waited for an image goes, then the held Runs. */
+  async function ready(targetRepo?: string): Promise<void> {
+    for (const [repo, tasks] of [...waiters]) {
+      if (targetRepo !== undefined && repo !== targetRepo) continue;
+      if (newRunsWait(repo) !== undefined) continue;
+      waiters.delete(repo);
+      for (const task of tasks) {
+        try {
+          await task();
+        } catch (error) {
+          console.error(`Foreman could not take up what waited for ${repo}'s sandbox image`, error);
+        }
+      }
+    }
+    await host.resume();
+  }
+
+  /**
+   * Looks at the repo's `.sandcastle/Dockerfile` on its default branch, just
+   * before one of its Runs, and makes sure its image is there: the Base image
+   * when it has none or the owner chose it, its Repo image when built, else
+   * a build in the background (the repo's Runs wait). Never throws.
+   */
+  async function prepare(targetRepo: string): Promise<void> {
+    if (host.override !== undefined || base.state !== "ready") return;
+    const baseImage = base.image;
+    if (repoItem(targetRepo) !== undefined) {
+      repos.set(targetRepo, { state: "failed" });
+      return;
+    }
+    let dockerfile: string | undefined;
+    try {
+      dockerfile = await host.repoHost.readFile(targetRepo, SANDBOX_DOCKERFILE_PATH);
+    } catch (error) {
+      const reason = `Couldn't read ${SANDBOX_DOCKERFILE_PATH} from ${targetRepo}'s default branch: ${errorText(error)}`;
+      // The host blinked: the image the repo's last Run was given still stands; with none, its Runs start again later.
+      const known = repos.get(targetRepo);
+      if (known?.state === "base" || known?.state === "overridden" || known?.state === "ready") console.error(`${reason}; its Runs keep the image they had`);
+      else repos.set(targetRepo, { state: "unreadable", reason });
+      return;
+    }
+    if (dockerfile === undefined || dockerfile.trim() === "") {
+      overrides.delete(targetRepo);
+      repos.set(targetRepo, { state: "base" });
+      return;
+    }
+    const hash = dockerfileHash(dockerfile);
+    const chosen = overrides.get(targetRepo);
+    if (chosen === hash) {
+      repos.set(targetRepo, { state: "overridden" });
+      return;
+    }
+    // The Dockerfile changed on the default branch: Use the base image ended by itself.
+    if (chosen !== undefined) overrides.delete(targetRepo);
+    const key = `${hash} ${baseImage}`;
+    const current = repos.get(targetRepo);
+    if ((current?.state === "ready" || current?.state === "building") && current.key === key) return;
+    let found: string | undefined;
+    try {
+      found = await host.images.builtRepo({ targetRepo, dockerfile, baseImage });
+    } catch (error) {
+      console.error(`Foreman could not look for ${targetRepo}'s sandbox image; it builds it`, error);
+    }
+    if (found !== undefined) repos.set(targetRepo, { state: "ready", key, image: found });
+    else buildRepo(targetRepo, dockerfile, baseImage, hash, key);
+  }
+
+  /** Why no new Run may start (anywhere, or on `targetRepo`) for want of an image, or undefined when they may. */
+  function newRunsWait(targetRepo?: string): string | undefined {
+    if (host.override !== undefined) return undefined;
+    if (base.state !== "ready") return base.state === "failed" ? BASE_IMAGE_FAILED : BASE_IMAGE_BUILDING;
+    if (targetRepo === undefined) return undefined;
+    const repo = repos.get(targetRepo);
+    if (repo?.state === "building") return repoImageBuilding(targetRepo);
+    if (repo?.state === "failed") return repoImageFailed(targetRepo);
+    return undefined;
+  }
+
+  /** The image a new Run (or test run) on `targetRepo` starts in, as last prepared, or undefined while there is none to start in. */
+  function imageFor(targetRepo: string): string | undefined {
+    if (host.override !== undefined) return host.override;
+    if (base.state !== "ready") return undefined;
+    const repo = repos.get(targetRepo);
+    if (repo === undefined || repo.state === "base" || repo.state === "overridden") return base.image;
+    return repo.state === "ready" ? repo.image : undefined;
+  }
+
+  /** Why a Run of `targetRepo` has no image to start in, as the Run's failure says it. */
+  function noImageReason(targetRepo: string): string {
+    const repo = repos.get(targetRepo);
+    if (repo?.state === "unreadable") return repo.reason;
+    return newRunsWait(targetRepo) ?? "The Run has no sandbox image to start in.";
+  }
+
   return {
     /**
      * At the Foreman's start (in recovery, before any Run starts): with
@@ -83,11 +276,12 @@ export function createSandboxImages(host: SandboxImagesHost) {
     async start(): Promise<void> {
       if (host.override !== undefined) {
         base = { state: "ready", image: host.override };
-        const failed = failedItem();
-        if (failed !== undefined) await host.closeInboxItem(failed, { outcome: "Withdrawn", comment: `FACTORY_SANDBOX_IMAGE is set, so every Run uses ${host.override}.` });
+        for (const failed of buildItems()) {
+          await host.closeInboxItem(failed, { outcome: "Withdrawn", comment: `FACTORY_SANDBOX_IMAGE is set, so every Run uses ${host.override}.` });
+        }
         return;
       }
-      if (failedItem() !== undefined) {
+      if (baseItem() !== undefined) {
         base = { state: "failed" };
         return;
       }
@@ -101,23 +295,69 @@ export function createSandboxImages(host: SandboxImagesHost) {
       else build();
     },
 
-    /** Why no new Run may start anywhere for want of the Base image, or undefined when it is built. */
-    newRunsWait(): string | undefined {
-      if (base.state === "ready") return undefined;
-      return base.state === "failed" ? BASE_IMAGE_FAILED : BASE_IMAGE_BUILDING;
+    prepare,
+    newRunsWait,
+    imageFor,
+
+    /**
+     * The image a Run of `targetRepo` starts in now, looking at the repo
+     * first if no Run of it was prepared yet; undefined while there is none.
+     */
+    async imageForRun(targetRepo: string): Promise<string | undefined> {
+      if (!repos.has(targetRepo)) await prepare(targetRepo);
+      return imageFor(targetRepo);
     },
 
-    /** The image a new Run (or test run) on `targetRepo` starts in, or undefined while there is none to start in. */
-    imageFor(_targetRepo: string): string | undefined {
-      return base.state === "ready" ? base.image : undefined;
+    /** The image the repo's local tests run in, looked at just before: or why they wait for it, or why there is none. */
+    async testImage(targetRepo: string): Promise<{ readonly image: string } | { readonly wait: string } | { readonly unavailable: string }> {
+      await prepare(targetRepo);
+      const wait = newRunsWait(targetRepo);
+      if (wait !== undefined) return { wait };
+      const image = imageFor(targetRepo);
+      return image === undefined ? { unavailable: noImageReason(targetRepo) } : { image };
     },
 
-    /** Retry builds the Base image again; there is nothing to reject. */
+    noImageReason,
+
+    /** Runs `task` (in the Foreman's turn) once Runs of `targetRepo` may start again for want of no image. */
+    whenReady(targetRepo: string, task: () => Promise<void>): void {
+      waiters.set(targetRepo, [...(waiters.get(targetRepo) ?? []), task]);
+    },
+
+    /**
+     * Retry builds the image again (the repo's, read afresh from its default
+     * branch). On a repo's item, the reject is Use the base image: its Runs
+     * run on the Base image until its Dockerfile changes.
+     */
     async resolve(item: SandboxBuildFailedItem, command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
-      if (command.decision !== "approve") return { ok: false, error: "A failed sandbox image build can only be retried." };
-      await host.closeInboxItem(item, { outcome: "Approved", from: command.from });
-      build();
+      const { targetRepo } = item;
+      if (targetRepo === undefined) {
+        if (command.decision !== "approve") return { ok: false, error: "A failed sandbox image build can only be retried." };
+        await host.closeInboxItem(item, { outcome: "Approved", from: command.from });
+        build();
+        return { ok: true };
+      }
+      if (command.decision === "approve") {
+        await host.closeInboxItem(item, { outcome: "Approved", from: command.from });
+        repos.delete(targetRepo);
+        await prepare(targetRepo);
+        if (newRunsWait(targetRepo) === undefined) await ready(targetRepo);
+        return { ok: true };
+      }
+      if (item.dockerfileHash !== undefined) overrides.set(targetRepo, item.dockerfileHash);
+      await host.closeInboxItem(item, { outcome: "Rejected", from: command.from });
+      repos.set(targetRepo, { state: "overridden" });
+      await ready(targetRepo);
       return { ok: true };
+    },
+
+    snapshot(): SandboxImagesState {
+      return { overrides: [...overrides].map(([targetRepo, hash]) => ({ targetRepo, dockerfileHash: hash })) };
+    },
+
+    restore(state: SandboxImagesState | undefined): void {
+      overrides.clear();
+      for (const { targetRepo, dockerfileHash: hash } of state?.overrides ?? []) overrides.set(targetRepo, hash);
     },
   };
 }

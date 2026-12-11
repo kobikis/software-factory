@@ -12,7 +12,7 @@ Until now every Run, for every Target Repo, ran in one sandbox image: `software-
 
 **Builds are the factory's, one at a time, with no secrets.** `docker build` with BuildKit, in a context folder holding only the Dockerfile, with an environment that holds none of the factory's secrets (no Claude credential, GitHub or Slack token, owner token). One build at a time; one past 20 minutes is stopped and failed. The last build log is kept under `FACTORY_DATA_DIR/sandbox-images/`.
 
-**A failed build waits in the Inbox, and costs no attempt.** A failed or timed-out build opens a Sandbox image failed item with the last 60 lines of its log. For the Base image it offers Retry only, and every Run waits meanwhile. Runs that wait for an image never count as failed attempts.
+**A failed build waits in the Inbox, and costs no attempt.** A failed or timed-out build opens a Sandbox image failed item with the last 60 lines of its log. For the Base image it offers Retry only, and every Run waits meanwhile. For a repo's image it offers Retry and Use the base image, which runs that repo on the Base image until its Dockerfile changes on the default branch; only that repo's Runs wait meanwhile. Runs that wait for an image never count as failed attempts.
 
 ## Considered Options
 
@@ -23,4 +23,4 @@ Until now every Run, for every Target Repo, ran in one sandbox image: `software-
 
 ## Building it
 
-Spec #159 builds this in steps. The first (#163) adds the `SandboxImages` port and its docker adapter, the Base image built at start with a queue, the 20-minute limit and the kept log, `RunRequest.image`, the fixed relay image, the retired image Setting, and the Base image's Sandbox image failed item, with Retry only. Every Target Repo runs on the Base image until Repo images come (#164); the Foreman's `imageFor(targetRepo)` is where they will be chosen.
+Spec #159 builds this in steps. The first (#163) adds the `SandboxImages` port and its docker adapter, the Base image built at start with a queue, the 20-minute limit and the kept log, `RunRequest.image`, the fixed relay image, the retired image Setting, and the Base image's Sandbox image failed item, with Retry only. The second (#164) gives each Target Repo its Repo image: its `.sandcastle/Dockerfile` read from the default branch just before each of its Runs, built on the Base image through the same queue, tagged by the Dockerfile and the Base image's id, and its own Sandbox image failed item with Retry and Use the base image.

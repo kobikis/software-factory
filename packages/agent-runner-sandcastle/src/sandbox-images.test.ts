@@ -37,14 +37,15 @@ function fakeDocker() {
       'env > "$dir/calls/$n.env"',
       'for last; do :; done',
       'key=$(printf %s "$last" | tr ":/" "__")',
-      'if [ "$1" = image ]; then [ -f "$dir/images/$key" ] && echo sha256:abc && exit 0; echo "Error: No such image: $last" >&2; exit 1; fi',
+      'if [ "$1" = image ]; then [ -f "$dir/images/$key" ] && echo "sha256:$(cat "$dir/images/$key")" && exit 0; echo "Error: No such image: $last" >&2; exit 1; fi',
       'if [ "$1" = build ]; then',
       '  ls -A "$last" > "$dir/calls/$n.context"',
+      '  cp "$last/Dockerfile" "$dir/calls/$n.dockerfile"',
       '  [ -f "$dir/hang" ] && exec sleep 30',
       '  if [ -f "$dir/fail-build" ]; then i=1; while [ $i -le 80 ]; do echo "#$i step $i"; i=$((i+1)); done; exit 1; fi',
       '  tag=""; prev=""; for arg; do [ "$prev" = -t ] && tag=$arg; prev=$arg; done',
       '  echo "#1 building $tag"; echo "#2 DONE" >&2',
-      '  touch "$dir/images/$(printf %s "$tag" | tr ":/" "__")"',
+      '  echo "id$n" > "$dir/images/$(printf %s "$tag" | tr ":/" "__")"',
       "  exit 0",
       "fi",
       "exit 2",
@@ -58,7 +59,9 @@ function fakeDocker() {
       .map((name) => {
         const n = name.slice(0, -".args".length);
         const context = join(dir, "calls", `${n}.context`);
+        const dockerfile = join(dir, "calls", `${n}.dockerfile`);
         return {
+          dockerfile: existsSync(dockerfile) ? readFileSync(dockerfile, "utf8") : undefined,
           args: readFileSync(join(dir, "calls", name), "utf8").trimEnd().split("\n"),
           env: readFileSync(join(dir, "calls", `${n}.env`), "utf8"),
           context: existsSync(context) ? readFileSync(context, "utf8").trimEnd().split("\n") : undefined,
@@ -70,6 +73,8 @@ function fakeDocker() {
     builds: () => calls().filter((call) => call.args[0] === "build"),
     failBuilds: () => writeFileSync(join(dir, "fail-build"), ""),
     hang: () => writeFileSync(join(dir, "hang"), ""),
+    /** Makes an image with this tag exist, as another build of it would have, with `id` as its id. */
+    hasImage: (tag: string, id: string) => writeFileSync(join(dir, "images", tag.replace(/[:/]/g, "_")), `${id}\n`),
   };
 }
 
@@ -201,5 +206,110 @@ describe("DockerSandboxImages, the Base image", () => {
 
     expect(result.ok).toBe(false);
     expect(result.ok ? "" : result.error).toContain("couldn't run docker");
+  });
+});
+
+const REPO = "kobikis/turncall";
+const REPO_DOCKERFILE = "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\nRUN apt-get update && apt-get install -y --no-install-recommends redis-server\n";
+const REPO_TAG = /^sandcastle:kobikis-turncall-[0-9a-f]{12}$/;
+
+describe("DockerSandboxImages, a Target Repo's image", () => {
+  /** The adapter with its Base image built, as the Foreman has it before any repo build. */
+  async function withBase(docker = fakeDocker()) {
+    const made = images(docker);
+    const base = (await made.adapter.ensureBase()) as { image: string };
+    return { ...made, docker, base: base.image, request: { targetRepo: REPO, dockerfile: REPO_DOCKERFILE, baseImage: base.image } };
+  }
+
+  it("is built from the Dockerfile alone, on the Base image (FACTORY_BASE_IMAGE), tagged sandcastle:<owner>-<name>-<hash>", async () => {
+    const { adapter, docker, base, request } = await withBase();
+
+    expect(await adapter.builtRepo(request)).toBeUndefined();
+    const result = await adapter.ensureRepo(request);
+
+    expect(result).toEqual({ ok: true, image: expect.stringMatching(REPO_TAG) });
+    const build = docker.builds().at(-1)!;
+    const tag = result.ok ? result.image : "";
+    expect(build.args).toEqual([
+      "build", "--progress=plain", "-t", tag,
+      "--build-arg", "AGENT_UID=501", "--build-arg", "AGENT_GID=20",
+      "--build-arg", `FACTORY_BASE_IMAGE=${base}`,
+      "-f", expect.stringMatching(/Dockerfile$/), expect.any(String),
+    ]);
+    expect(build.context).toEqual(["Dockerfile"]);
+    expect(build.dockerfile).toBe(REPO_DOCKERFILE);
+    expect(build.env).toMatch(/^DOCKER_BUILDKIT=1$/m);
+    expect(await adapter.builtRepo(request)).toBe(tag);
+  });
+
+  it("reuses an image with its tag; a changed Dockerfile or a new Base image id is a new tag", async () => {
+    const { adapter, docker, base, request } = await withBase();
+    const first = await adapter.ensureRepo(request);
+    expect(await adapter.ensureRepo(request)).toEqual(first);
+    expect(docker.builds()).toHaveLength(2);
+
+    const changed = await adapter.ensureRepo({ ...request, dockerfile: `${REPO_DOCKERFILE}RUN true\n` });
+    expect(changed.ok && first.ok && changed.image !== first.image).toBe(true);
+
+    // The Base image built again under the same tag has a new id: the repo's tag changes with it.
+    docker.hasImage(base, "rebuilt");
+    const rebased = await adapter.ensureRepo(request);
+    expect(rebased.ok && first.ok && rebased.image !== first.image).toBe(true);
+    expect(docker.builds()).toHaveLength(4);
+  });
+
+  it("names a Local repo's image and log after its name", async () => {
+    const { adapter, dataDir, request } = await withBase();
+
+    const result = await adapter.ensureRepo({ ...request, targetRepo: "local/Tools/Offline" });
+
+    expect(result).toEqual({ ok: true, image: expect.stringMatching(/^sandcastle:local-tools-offline-[0-9a-f]{12}$/) });
+    expect(existsSync(join(dataDir, "sandbox-images", "local-tools-offline.log"))).toBe(true);
+  });
+
+  it("goes through the same one-at-a-time queue as the Base image", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+    const baseImage = await adapter.baseImage();
+
+    await Promise.all([adapter.ensureBase(), adapter.ensureRepo({ targetRepo: REPO, dockerfile: REPO_DOCKERFILE, baseImage })]);
+
+    expect(docker.calls().map((call) => call.args[0])).toEqual(["image", "build", "image", "image", "build"]);
+  });
+
+  it("keeps the repo's last build log, and reports a failed build with its last 60 lines", async () => {
+    const { adapter, docker, dataDir, request } = await withBase();
+    docker.failBuilds();
+
+    const result = await adapter.ensureRepo(request);
+
+    expect(result).toMatchObject({ ok: false, image: expect.stringMatching(REPO_TAG), error: "docker build exited with code 1." });
+    expect(result.ok ? [] : result.logTail.split("\n")).toHaveLength(60);
+    expect(adapter.repoLogPath(REPO)).toBe(join(dataDir, "sandbox-images", "kobikis-turncall.log"));
+    expect(readFileSync(adapter.repoLogPath(REPO), "utf8")).toContain("#1 step 1\n");
+    expect(await adapter.builtRepo(request)).toBeUndefined();
+  });
+
+  it("gives docker an environment with none of the factory's secrets", async () => {
+    const { adapter, docker, request } = await withBase();
+
+    await adapter.ensureRepo(request);
+
+    for (const call of docker.calls()) {
+      for (const value of Object.values(PLANTED)) {
+        expect(call.env).not.toContain(value);
+        expect(call.args.join(" ")).not.toContain(value);
+      }
+    }
+  });
+
+  it("fails without building when the Base image isn't there", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+
+    const result = await adapter.ensureRepo({ targetRepo: REPO, dockerfile: REPO_DOCKERFILE, baseImage: await adapter.baseImage() });
+
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("base image") });
+    expect(docker.builds()).toEqual([]);
   });
 });

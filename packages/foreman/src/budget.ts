@@ -24,8 +24,13 @@ export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit"
   abandon(order: OrderView, from: Surface): Promise<void>;
   /** Dispatches every Order's Frontier that may start Runs. */
   reconcile(): Promise<void>;
-  /** Why no new Run may start anywhere now (Coding Hours, the plan limit), or undefined when they may. */
-  newRunsWait(): string | undefined;
+  /**
+   * Why no new Run may start now (Coding Hours, the plan limit, the sandbox
+   * images), anywhere or for `order`'s Target Repo, or undefined when they may.
+   */
+  newRunsWait(order?: OrderView): string | undefined;
+  /** Just before a Run of the Order would start: makes sure its Target Repo's sandbox image is there, or being built. */
+  prepareRun(order: OrderView): Promise<void>;
   /** The Settings changed. */
   settingsChanged(): void;
   /** The Order's cap no longer holds it: a hold on every Order (Claude's account refusing the work) may take it in. */
@@ -74,7 +79,8 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   function mayStartRuns(orderId: string): boolean {
-    return !newRunsPaused() && !host.order(orderId)?.hold && host.newRunsWait() === undefined;
+    const order = host.order(orderId);
+    return !newRunsPaused() && !order?.hold && host.newRunsWait(order) === undefined;
   }
 
   function openCeilingItem(): MonthlyCeilingItem | undefined {
@@ -157,7 +163,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     if (order.hold?.reason === "OrderCap") {
       return `The Order is on hold at its ${usd(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
     }
-    const wait = host.newRunsWait();
+    const wait = host.newRunsWait(order);
     if (wait !== undefined) return wait;
     return `New Runs are paused at the ${usd(settings.monthlyCeilingUsd)} monthly ceiling, so the Order's next Run waits.`;
   }
@@ -230,6 +236,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
     /** Starts a Run for the Order now, or holds it until the Order may start Runs again, and tells the owner. */
     async startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void> {
+      await host.prepareRun(order);
       if (mayStartRuns(order.id)) {
         await start();
         return;

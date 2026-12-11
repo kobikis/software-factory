@@ -76,3 +76,61 @@ test("a failed base image build waits in the Inbox with its log and Retry only; 
     factory.stop();
   }
 });
+
+// A Target Repo's own image (ADR-0018): FACTORY_FAKE_REPO_DOCKERFILES gives kobikis/example-app a short
+// .sandcastle/Dockerfile on main, and FACTORY_FAKE_SANDBOX_BUILD=fail-repo-twice fails its first two builds.
+const REPO_TITLE = "kobikis/example-app's sandbox image failed to build. Its Runs wait until you retry or use the base image.";
+
+test("a repo's failed image build waits in the Inbox with its log, Retry and Use the base image; Use the base image starts its Runs", async ({ page, request: api }) => {
+  test.slow();
+  const factory = await startOwnFactory({ FACTORY_FAKE_REPO_DOCKERFILES: "kobikis/example-app", FACTORY_FAKE_SANDBOX_BUILD: "fail-repo-twice", FACTORY_FAKE_SLACK: "1" });
+  try {
+    // The Order's first Run waits while the repo's image builds.
+    await page.goto(factory.url);
+    await startOrderFromDialog(page, "Add a dark mode toggle in the repo's own image");
+    const orderUrl = page.url();
+    const conversation = page.getByRole("list", { name: "Conversation" });
+    await expect(conversation).toContainText(
+      "The factory is building kobikis/example-app's sandbox image from its .sandcastle/Dockerfile, so the Order's next Run waits until it's built.",
+    );
+
+    await page.goto(`${factory.url}/inbox`);
+    const card = await openInboxItem(page, REPO_TITLE, { kind: "Sandbox image failed", timeout: 30_000 });
+    await expect(card.getByTestId("sandbox-build-failed")).toHaveText(
+      /^The factory couldn't build kobikis\/example-app's sandbox image sandcastle:kobikis-example-app-[0-9a-f]+ from \.sandcastle\/Dockerfile on its default branch: docker build exited with code 1\. Its Runs wait until it's built, and none counts as a failed attempt\.$/,
+    );
+    await expect(card.getByRole("region", { name: "End of the build log" })).toContainText("E: Unable to locate package postgresql-15-pgvector");
+    await expect(card).toContainText("Use the base image runs the repo's Runs on the base image until that file changes.");
+    await expect(card.getByRole("button", { name: "Retry" })).toBeVisible();
+    await expect(card.getByRole("button", { name: /^Use the base image/ })).toBeVisible();
+    await expectAccessibleInBothThemes(page);
+
+    // Slack has it too, with both buttons.
+    let posted: PostedMessage | undefined;
+    await expect
+      .poll(async () => {
+        posted = (await slackMessages(api, factory.url)).find((message) => message.text.includes(REPO_TITLE));
+        return posted;
+      })
+      .toBeDefined();
+    expect(posted!.blocks!.find((block) => block.type === "actions")!.elements!.map((element) => element.text.text)).toEqual(["Retry", "Use the base image"]);
+
+    // Retry builds it again; this build fails too, and the item is back.
+    await card.getByRole("button", { name: "Retry" }).click();
+    await expect(inboxRows(page, REPO_TITLE)).toHaveCount(0);
+    const again = await openInboxItem(page, REPO_TITLE, { kind: "Sandbox image failed", timeout: 30_000 });
+
+    // Use the base image asks first, then the repo's Runs start on the base image.
+    await again.getByRole("button", { name: /^Use the base image/ }).click();
+    await expect(again).toContainText("Use the base image: kobikis/example-app?");
+    await expectAccessibleInBothThemes(page);
+    await again.getByRole("button", { name: "Use the base image", exact: true }).click();
+    await expect(inboxRows(page, REPO_TITLE)).toHaveCount(0);
+
+    await page.goto(orderUrl);
+    await expect(conversation).toContainText("Before I write the spec, a few questions.");
+    await expect(page.getByTestId("order-phase")).toHaveText("Grilling");
+  } finally {
+    factory.stop();
+  }
+});

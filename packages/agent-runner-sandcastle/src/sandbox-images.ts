@@ -1,11 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BASE_IMAGE_REPOSITORY,
+  REPO_IMAGE_REPOSITORY,
+  repoImageSlug,
+  type RepoImageRequest,
   SANDBOX_BUILD_LOG_LINES,
   SANDBOX_BUILD_TIMEOUT_MS,
   type SandboxImageBuild,
@@ -53,8 +56,11 @@ export interface DockerSandboxImagesOptions {
  * and gid as build args and an environment with none of the factory's
  * secrets. The Base image is `software-factory-sandbox:<hash>`, the hash of
  * its Dockerfile and the uid and gid, so an unchanged definition reuses its
- * image and a changed one builds a new one. The last build log is kept at
- * `<dataDir>/sandbox-images/base.log`.
+ * image and a changed one builds a new one. A Target Repo's image is
+ * `sandcastle:<owner>-<name>-<hash>`, the hash of its Dockerfile and the Base
+ * image's id, built with `--build-arg FACTORY_BASE_IMAGE=<base tag>`. The
+ * last build log is kept at `<dataDir>/sandbox-images/base.log`, and each
+ * repo's at `<owner>-<name>.log` beside it (`repoLogPath`).
  */
 export class DockerSandboxImages implements SandboxImages {
   readonly #options: DockerSandboxImagesOptions;
@@ -90,9 +96,46 @@ export class DockerSandboxImages implements SandboxImages {
       try {
         image = await this.baseImage();
         if (await this.#exists(image)) return { ok: true, image };
-        return await this.#build(image, this.#dockerfile(), "base");
+        return await this.#build(image, await readFile(this.#dockerfile(), "utf8"), "base");
       } catch (error) {
-        return { ok: false, image, error: `The build couldn't start: ${error instanceof Error ? error.message : String(error)}`, logTail: "" };
+        return { ok: false, image, error: couldNotStart(error), logTail: "" };
+      }
+    });
+  }
+
+  /** Where the repo's last image build log is kept. */
+  repoLogPath(targetRepo: string): string {
+    return join(this.logsDir, `${repoImageSlug(targetRepo)}.log`);
+  }
+
+  /**
+   * The repo's image tag for this Dockerfile on the Base image as it is now
+   * (its id, so a Base image built again is a new tag), or undefined when the
+   * Base image isn't there.
+   */
+  async repoImage(request: RepoImageRequest): Promise<string | undefined> {
+    const baseId = await this.#imageId(request.baseImage);
+    if (baseId === undefined) return undefined;
+    const hash = createHash("sha256").update(`${request.dockerfile}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n`).digest("hex");
+    return `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${hash.slice(0, 12)}`;
+  }
+
+  async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
+    const image = await this.repoImage(request);
+    return image !== undefined && (await this.#exists(image)) ? image : undefined;
+  }
+
+  ensureRepo(request: RepoImageRequest): Promise<SandboxImageBuild> {
+    return this.#serially(async () => {
+      let image = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}`;
+      try {
+        const tag = await this.repoImage(request);
+        if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "" };
+        image = tag;
+        if (await this.#exists(image)) return { ok: true, image };
+        return await this.#build(image, request.dockerfile, repoImageSlug(request.targetRepo), ["--build-arg", `FACTORY_BASE_IMAGE=${request.baseImage}`]);
+      } catch (error) {
+        return { ok: false, image, error: couldNotStart(error), logTail: "" };
       }
     });
   }
@@ -108,14 +151,25 @@ export class DockerSandboxImages implements SandboxImages {
   }
 
   async #exists(image: string): Promise<boolean> {
-    return (await this.#docker(["image", "inspect", "--format", "{{.Id}}", image], 30_000)).code === 0;
+    return (await this.#imageId(image)) !== undefined;
   }
 
-  /** Builds `image` from `dockerfile` in a context folder holding only it, keeping the log as `<name>.log`. */
-  async #build(image: string, dockerfile: string, name: string): Promise<SandboxImageBuild> {
+  /** The image's id (`sha256:…`), or undefined when there is no such image. */
+  async #imageId(image: string): Promise<string | undefined> {
+    const ran = await this.#docker(["image", "inspect", "--format", "{{.Id}}", image], 30_000);
+    const id = ran.output.trim();
+    return ran.code === 0 && id !== "" ? id : undefined;
+  }
+
+  /**
+   * Builds `image` from the Dockerfile text `dockerfile` in a context folder
+   * holding only it, with `buildArgs` after the agent's uid and gid, keeping
+   * the log as `<name>.log`.
+   */
+  async #build(image: string, dockerfile: string, name: string, buildArgs: readonly string[] = []): Promise<SandboxImageBuild> {
     const context = await mkdtemp(join(tmpdir(), "sf-image-build-"));
     try {
-      await copyFile(dockerfile, join(context, "Dockerfile"));
+      await writeFile(join(context, "Dockerfile"), dockerfile);
       const ran = await this.#docker(
         [
           "build",
@@ -126,6 +180,7 @@ export class DockerSandboxImages implements SandboxImages {
           `AGENT_UID=${this.#user.uid}`,
           "--build-arg",
           `AGENT_GID=${this.#user.gid}`,
+          ...buildArgs,
           "-f",
           join(context, "Dockerfile"),
           context,
@@ -175,6 +230,10 @@ export function buildEnv(env: Env): Record<string, string> {
     if (value !== undefined && value !== "") kept[name] = value;
   }
   return { ...kept, DOCKER_BUILDKIT: "1" };
+}
+
+function couldNotStart(error: unknown): string {
+  return `The build couldn't start: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 function limitWords(ms: number): string {

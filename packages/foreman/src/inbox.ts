@@ -545,14 +545,22 @@ export interface SandboxGatewayDownItem extends InboxItemBase {
 
 /**
  * A sandbox image failed to build, or ran past its 20-minute limit
- * (ADR-0018). So far only the Base image, which every Run needs: every Run
- * waits while the item is open, and none counts as a failed attempt.
- * Approving (Retry) builds it again; there is nothing to reject. It belongs
- * to no Order and survives a restart, which builds nothing until Retry.
+ * (ADR-0018): the Base image, which every Run needs, or one Target Repo's
+ * image (`targetRepo`), which that repo's Runs need. Those Runs wait while
+ * the item is open, and none counts as a failed attempt. Approving (Retry)
+ * builds it again. The Base image's has nothing to reject; a repo's reject
+ * is Use the base image, which runs the repo on the Base image until its
+ * Dockerfile (`dockerfileHash`) changes. It belongs to no Order, there is
+ * one per image at most, and it survives a restart, which builds nothing
+ * until Retry.
  */
 export interface SandboxBuildFailedItem extends InboxItemBase {
   readonly kind: "SandboxBuildFailed";
-  /** The tag the build was making, e.g. `software-factory-sandbox:3f2a…`. */
+  /** The Target Repo whose image it is; none for the Base image. */
+  readonly targetRepo?: string;
+  /** The hash of the repo's `.sandcastle/Dockerfile` that failed, which Use the base image is kept for. */
+  readonly dockerfileHash?: string;
+  /** The tag the build was making, e.g. `software-factory-sandbox:3f2a…` or `sandcastle:kobikis-turncall-…`. */
   readonly image: string;
   /** Why, in a line: docker's exit, the time limit, or Docker not running. */
   readonly error: string;
@@ -563,7 +571,10 @@ export interface SandboxBuildFailedItem extends InboxItemBase {
 }
 
 /** What a sandbox image build failure means while its item is open, in the words every Surface shows. */
-export function sandboxBuildFailedText(item: Pick<SandboxBuildFailedItem, "image" | "error">): string {
+export function sandboxBuildFailedText(item: Pick<SandboxBuildFailedItem, "image" | "error" | "targetRepo">): string {
+  if (item.targetRepo !== undefined) {
+    return `The factory couldn't build ${item.targetRepo}'s sandbox image ${item.image} from .sandcastle/Dockerfile on its default branch: ${item.error} Its Runs wait until it's built, and none counts as a failed attempt.`;
+  }
   return `The factory couldn't build its sandbox base image ${item.image}: ${item.error} Every Run waits until it's built, and none counts as a failed attempt.`;
 }
 
@@ -649,8 +660,8 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
   SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
-  // Retry only (INBOX_RESOLUTION "approveOnly"): no Surface offers the reject.
-  SandboxBuildFailed: { approve: "Retry", reject: "Dismiss" },
+  // A repo's: Retry or Use the base image. The Base image's has Retry only (offersReject): no Surface offers its reject.
+  SandboxBuildFailed: { approve: "Retry", reject: "Use the base image" },
   Schedule: { approve: "Approve", reject: "Reject" },
   UnknownSender: { approve: "Got it", reject: "Dismiss" },
 };
@@ -685,7 +696,8 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   CreateRepo: "choose",
   DeliveryRefused: "choose",
   SandboxGatewayDown: "choose",
-  SandboxBuildFailed: "approveOnly",
+  // A repo's has its two choices; the Base image's Retry only (offersReject).
+  SandboxBuildFailed: "choose",
   Schedule: "choose",
   UnknownSender: "choose",
 };
@@ -716,6 +728,10 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   Schedule: "Approve lets it run on its schedule; Reject drops it. It never runs before you approve.",
   UnknownSender: "They were refused and nothing ran. Got it or Dismiss closes this; neither lets them use the factory.",
 };
+
+/** What a repo's failed sandbox image build's two choices do (the Base image's has Retry only, INBOX_CHOICE_TEXT). */
+export const REPO_BUILD_FAILED_CHOICE_TEXT =
+  "Retry reads .sandcastle/Dockerfile from the default branch again and builds it, once you have fixed it; Use the base image runs the repo's Runs on the base image until that file changes.";
 
 /**
  * Words an Inbox item shows on every Surface, kept here once so they say the
@@ -821,13 +837,19 @@ export function decisionLabels(item: InboxItem & { readonly kind: DecisionItemKi
   return isDeliveredItem(item) ? { ...labels, approve: "Done" } : labels;
 }
 
-/** Whether a Surface offers this item's reject at all: not for an item with only its approve (`approveOnly`). */
+/**
+ * Whether a Surface offers this item's reject at all: not for an item with
+ * only its approve (`approveOnly`), nor for the Base image's failed build
+ * (Retry only; a repo's has Use the base image).
+ */
 export function offersReject(item: InboxItem): boolean {
+  if (item.kind === "SandboxBuildFailed") return item.targetRepo !== undefined;
   return INBOX_RESOLUTION[item.kind] !== "approveOnly";
 }
 
 /** What each choice on this item does, in the words every Surface shows next to its controls. */
 export function choiceText(item: InboxItem): string {
+  if (item.kind === "SandboxBuildFailed" && item.targetRepo !== undefined) return REPO_BUILD_FAILED_CHOICE_TEXT;
   if (!isDeliveredItem(item)) return INBOX_CHOICE_TEXT[item.kind];
   const merge = `Merge the branch in your repo yourself; the factory notices, or press Done once you have.`;
   return item.kind === "MergeGate"
@@ -902,7 +924,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
   SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
-  SandboxBuildFailed: { Approved: "Retried", Rejected: "Dismissed" },
+  SandboxBuildFailed: { Approved: "Retried", Rejected: "Using the base image" },
   Schedule: { Approved: "Approved", Rejected: "Rejected" },
   UnknownSender: { Approved: "Noted", Rejected: "Dismissed" },
 };

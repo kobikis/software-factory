@@ -15,10 +15,22 @@ import { DockerSandboxImages } from "./index.ts";
  *
  *   SF_SANDBOX_IMAGE_CONTRACT=1 npx vitest run packages/agent-runner-sandcastle/src/sandbox-images.contract.test.ts
  *
- * Later tickets add a sample repo's short Dockerfile and the factory's last stage.
+ * It also builds a sample repo's short Dockerfile on the Base image, as a
+ * Target Repo's image is built. A later ticket adds the factory's last stage.
  */
 const enabled = process.env.SF_SANDBOX_IMAGE_CONTRACT === "1";
 const BUILD_MS = 25 * 60_000;
+
+/** A sample Target Repo's toolchain, in the short form: the Base image plus one package. */
+const SAMPLE_REPO = "kobikis/contract-sample";
+const SAMPLE_DOCKERFILE = [
+  "ARG FACTORY_BASE_IMAGE",
+  "FROM ${FACTORY_BASE_IMAGE}",
+  "USER root",
+  "RUN apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*",
+  "USER agent",
+  "",
+].join("\n");
 
 const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout.trim();
 
@@ -53,6 +65,25 @@ if (!enabled) {
         expect(await run("claude --version")).toMatch(/\d+\.\d+/);
       },
       5 * 60_000,
+    );
+
+    it(
+      "builds a sample repo's short Dockerfile on it, tagged sandcastle:<owner>-<name>-<hash>, and reuses it after",
+      async () => {
+        const baseImage = await images.builtBase();
+        if (baseImage === undefined) throw new Error("The Base image isn't built: the test before this one failed");
+        const request = { targetRepo: SAMPLE_REPO, dockerfile: SAMPLE_DOCKERFILE, baseImage };
+        const built = await images.ensureRepo(request);
+        if (!built.ok) throw new Error(`${built.error}\n${built.logTail}`);
+        expect(built.image).toMatch(/^sandcastle:kobikis-contract-sample-[0-9a-f]{12}$/);
+        expect(await images.builtRepo(request)).toBe(built.image);
+        expect(await images.ensureRepo(request)).toEqual(built);
+        const run = (command: string) => docker("run", "--rm", "--entrypoint", "sh", built.image, "-c", command);
+        expect(await run("id -un")).toBe("agent");
+        expect(await run("jq --version")).toMatch(/^jq-/);
+        expect(await run("test -f /opt/factory/finish-check.mjs && echo present")).toBe("present");
+      },
+      BUILD_MS,
     );
   });
 }

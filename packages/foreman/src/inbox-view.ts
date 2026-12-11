@@ -96,6 +96,8 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
       return "An Assistant schedule";
     case "UnknownSender":
       return `${item.senderLabel} on ${SENDER_CHANNEL_TITLES[item.channel]}`;
+    case "SandboxBuildFailed":
+      return item.targetRepo ?? "The sandbox base image";
   }
   const order = orders.find((candidate) => candidate.id === item.orderId);
   return order?.request ?? `Order ${item.orderId}`;

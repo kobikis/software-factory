@@ -464,7 +464,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       failRun,
       abandon,
       reconcile,
-      newRunsWait: () => pauses.newRunsWait() ?? sandboxImages.newRunsWait(),
+      newRunsWait: (order) => pauses.newRunsWait() ?? sandboxImages.newRunsWait(order?.targetRepo),
+      prepareRun: (order) => sandboxImages.prepare(order.targetRepo),
       settingsChanged: () => pauses.settingsChanged(),
       released: (order) => pauses.joinClaudeAccountHold(order),
     },
@@ -493,10 +494,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     openInboxItem: (fields) => openInboxItem(fields),
     closeInboxItem: (item, fields) => closeInboxItem(item, fields),
   });
-  /** The sandbox image each Run starts in: the Base image, which every Run waits for (ADR-0018). */
+  /** The sandbox image each Run starts in: its Target Repo's, on the Base image, which every Run waits for (ADR-0018). */
   const sandboxImages = createSandboxImages({
     ...context,
     images: ports.sandboxImages,
+    repoHost: ports.repoHost,
     ...(options.sandboxImage !== undefined && { override: options.sandboxImage }),
     resume: () => budget.releaseHeld(),
   });
@@ -561,6 +563,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }),
       deletedOrders: orderDeletion.snapshot(),
       mcpConnections: mcpConnections.snapshot(),
+      sandboxImages: sandboxImages.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -645,7 +648,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const delivered = await deliveredSkills(reader.audiences);
     if (delivered instanceof Error) return unreadableLibrary(order, request.role, view, delivered);
     // Chosen just before it starts; a Run that is working keeps the image it started in.
-    const image = sandboxImages.imageFor(order.targetRepo);
+    const image = await sandboxImages.imageForRun(order.targetRepo);
     if (image === undefined) return withoutImage(order, request.role, view);
     try {
       ({ runId } = await ports.agentRunner.startRun(
@@ -708,7 +711,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const runId = randomUUID();
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    const reason = sandboxImages.newRunsWait() ?? "The Run has no sandbox image to start in.";
+    const reason = sandboxImages.noImageReason(order.targetRepo);
     void serially(() => onRunEvent({ type: "RunFailed", runId, reason, sandbox: true })).catch((failure: unknown) =>
       console.error(`Foreman could not fail the ${role} Run ${runId}`, failure),
     );
@@ -1071,7 +1074,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const mergeGate = createMergeGate({
     ...context,
     ports,
-    imageFor: (targetRepo) => sandboxImages.imageFor(targetRepo),
+    testImage: (targetRepo) => sandboxImages.testImage(targetRepo),
+    whenImageReady: (targetRepo, task) => sandboxImages.whenReady(targetRepo, task),
     orders: () => [...orders.values()],
     reconcile: () => reconcile(),
     later: (delayMs, task) => {
@@ -1768,6 +1772,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await changeTicket(orders.get(id)!, ticket.id, { state: "Ready" });
         }
       }
+      // Just before a Ticket Run of the repo: its sandbox image is there, or is built while its Tickets wait.
+      const readyTickets = orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready");
+      if (readyTickets.length > 0 && activeTicketRuns() < budget.settings().maxConcurrentRuns) await sandboxImages.prepare(targetRepo);
       // While a cap holds the Order's new Runs, its Tickets stay Ready.
       const ready = budget.mayStartRuns(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
       for (const ticket of ready) {
@@ -1888,6 +1895,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await mcpConnections.restore(checkpoint.mcpConnections);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
+    sandboxImages.restore(checkpoint.sandboxImages);
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();
 

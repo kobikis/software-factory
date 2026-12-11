@@ -392,7 +392,8 @@ function ConfirmReject({
       <ErrorLine error={error} />
       <div className="flex flex-wrap gap-2.5">
         {/* R opens this to be confirmed straight away: Enter confirms, Esc or Not now cancels. */}
-        <Button type="submit" variant="destructive" disabled={sending} autoFocus>
+        {/* Use the base image on a repo's failed image build is a way on, not a refusal. */}
+        <Button type="submit" variant={item.kind === "SandboxBuildFailed" ? "default" : "destructive"} disabled={sending} autoFocus>
           {action}
         </Button>
         <Button type="button" variant="ghost" onClick={onCancel}>

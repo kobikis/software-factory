@@ -23,7 +23,9 @@ const holdout = { passed: 3, scenarioCount: 3, results: [{ scenarioId: "H1", pas
 const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 4.1 };
 
 /** For each kind: a sample item, text its detail must show, and its controls' labels. */
-const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", { item: InboxItem; shows: string[]; controls: string[] }>> = {
+const SAMPLES: Readonly<
+  Record<InboxItemKind | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)", { item: InboxItem; shows: string[]; controls: string[] }>
+> = {
   SpecGate: {
     item: { ...base, id: "i1", kind: "SpecGate", title: "Approve the spec: Dark mode", spec: { ticketId: "7", url: "https://example.com/7", title: "Dark mode", body: "## Acceptance criteria" } },
     shows: ["Spec (Ticket #7)", "Acceptance criteria"],
@@ -158,6 +160,27 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
       "Retry builds the base image again",
     ],
     controls: ["Retry"],
+  },
+  "SandboxBuildFailed (a repo's image)": {
+    item: {
+      id: "i24",
+      openedAt: base.openedAt,
+      kind: "SandboxBuildFailed",
+      title: "kobikis/turncall's sandbox image failed to build. Its Runs wait until you retry or use the base image.",
+      targetRepo: "kobikis/turncall",
+      dockerfileHash: "0123456789abcdef",
+      image: "sandcastle:kobikis-turncall-0123456789ab",
+      error: "docker build exited with code 1.",
+      logTail: "#6 9.87 E: Unable to locate package postgresql-15-pgvector",
+    },
+    shows: [
+      "The factory couldn't build kobikis/turncall's sandbox image sandcastle:kobikis-turncall-0123456789ab from .sandcastle/Dockerfile on its default branch: docker build exited with code 1.",
+      "Its Runs wait until it's built",
+      "End of the build log",
+      "E: Unable to locate package postgresql-15-pgvector",
+      "Use the base image runs the repo's Runs on the base image until that file changes.",
+    ],
+    controls: ["Retry", "Use the base image…"],
   },
   RunFailed: {
     item: {

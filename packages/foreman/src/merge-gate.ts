@@ -14,12 +14,21 @@ import type { ChangeSize, Check, FinishCheckRequest, ForemanPorts, RepoPullReque
 import { orderLabel, roleLabel } from "./tickets.ts";
 import { errorText, plural, usd } from "./text.ts";
 
+/** The image the local tests run in, or why they wait for one, or why there is none. */
+export type TestImage = { readonly image: string } | { readonly wait: string } | { readonly unavailable: string };
+
 /** What the merge Gate needs from the Foreman it runs in. */
 export interface MergeGateDeps extends Pick<ForemanContext, "now" | "order" | "save" | "serially" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
   readonly ports: ForemanPorts;
   orders(): readonly OrderView[];
-  /** The sandbox image the Target Repo's tests run in now, or undefined while there is none (the Base image isn't built). */
-  imageFor(targetRepo: string): string | undefined;
+  /**
+   * The sandbox image the Target Repo's tests run in now (its Repo image, or
+   * the Base image), looked at just before; or why they wait for it to be
+   * built, or why there is none to run in.
+   */
+  testImage(targetRepo: string): Promise<TestImage>;
+  /** Runs `task`, in the Foreman's turn, once the Target Repo's image is there to run in. */
+  whenImageReady(targetRepo: string, task: () => Promise<void>): void;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
   /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
@@ -220,9 +229,20 @@ export function createMergeGate(deps: MergeGateDeps) {
   async function runLocalTests(orderId: string, generation: number, test: FinishCheckRequest): Promise<void> {
     const order = deps.order(orderId);
     const ended = (result: TestRunResult) => localTestsEnded(orderId, generation, test, result);
-    const image = deps.imageFor(order.targetRepo);
-    // No image to run them in yet: not the tests' doing, so they run again after a backoff, as when the sandbox fails to start.
-    if (image === undefined) return ended({ outcome: "failed", error: "The sandbox base image isn't built yet.", sandbox: true });
+    const chosen = await deps.testImage(order.targetRepo);
+    if ("wait" in chosen) {
+      // The repo's image is being built, or its build failed: the tests stay pending until it's there.
+      await showLocalTests(orderId, { name: LOCAL_TESTS, state: "pending", reason: chosen.wait });
+      deps.whenImageReady(order.targetRepo, async () => {
+        if (generations.get(orderId) === generation && deps.order(orderId).phase === "MergeGate" && deps.order(orderId).mergeGate) {
+          await runLocalTests(orderId, generation, test);
+        }
+      });
+      return;
+    }
+    // No image to run them in: not the tests' doing, so they run again after a backoff, as when the sandbox fails to start.
+    if ("unavailable" in chosen) return ended({ outcome: "failed", error: chosen.unavailable, sandbox: true });
+    const { image } = chosen;
     try {
       await ports.agentRunner.runTests(
         { orderId, targetRepo: order.targetRepo, branch: order.integrationBranch!, testBranch: localTestsBranch(orderId), test, image },

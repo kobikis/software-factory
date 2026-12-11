@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForeman, DEFAULT_RECONCILE_EVERY_MS, MAX_SANDBOX_FAILURES, ONBOARDING_FILES, SANDBOX_RETRY_BACKOFF_MS, type ForemanEvent, type MergeGateItem } from "./index.ts";
 import { CANNED_RUN_RECIPE, cannedCost, cannedVerdict, createFakePorts, FAKE_BASE_IMAGE, FakeClock, InMemoryTracker, ScriptedAgentRunner } from "./fakes/index.ts";
 
@@ -218,7 +218,7 @@ async function toMergeGate(context: Factory) {
 }
 
 /** Takes the started Order through grilling, the spec Gate, one Ticket and Verifying to its merge Gate. */
-async function toMergeGateFrom(context: Factory, orderId: string) {
+async function toMergeGateFrom(context: Factory, orderId: string, beforeVerdict?: () => void) {
   const { ports, foreman } = context;
   const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
   await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
@@ -234,6 +234,7 @@ async function toMergeGateFrom(context: Factory, orderId: string) {
   }
   const verifier = lastRunOf(context, orderId);
   expect(verifier.request.role).toBe("verifier");
+  beforeVerdict?.();
   await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
   return order;
 }
@@ -580,5 +581,50 @@ describe("the merge Gate's local tests on a Local repo", () => {
     expect(runner.testRuns.map((run) => run.request.orderId)).toEqual([order().id]);
     await runner.finishTests({ outcome: "passed", output: "ok" });
     expect(again.inbox().find((item) => item.kind === "MergeGate")).toMatchObject({ checks: [{ state: "passed" }] });
+  });
+});
+
+describe("a Local repo's own sandbox image", () => {
+  const DOCKERFILE = "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\nRUN apt-get update && apt-get install -y --no-install-recommends redis-server\n";
+
+  it("is read from the owner's folder's default branch, and every kind of Run, and the local tests, run in it", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, ONBOARDING_FILES.sandboxImage, DOCKERFILE);
+    const image = ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile: DOCKERFILE, baseImage: FAKE_BASE_IMAGE });
+    // Built by an earlier Run of the repo: reused, not built again.
+    ports.sandboxImages.repoImages.add(image);
+
+    const order = await toMergeGate(context);
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await ports.agentRunner.finishTests({ outcome: "passed", output: "ok" });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+
+    expect(order().phase).toBe("Retro");
+    const roles = new Set(ports.agentRunner.runs.map((run) => run.request.role));
+    expect([...roles]).toEqual(expect.arrayContaining(["pm", "frontend", "verifier", "retro"]));
+    expect(new Set(ports.agentRunner.runs.map((run) => run.request.image))).toEqual(new Set([image]));
+    expect(ports.agentRunner.testRuns.map((run) => run.request.image)).toEqual([image]);
+    expect(ports.sandboxImages.repoBuilds).toEqual([]);
+  });
+  it("the local tests wait while the repo's image builds, pending and saying why, then run in it", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, ONBOARDING_FILES.sandboxImage, DOCKERFILE);
+    ports.sandboxImages.repoImages.add(ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile: DOCKERFILE, baseImage: FAKE_BASE_IMAGE }));
+    const changed = `${DOCKERFILE}RUN apt-get install -y --no-install-recommends postgresql\n`;
+    const build = ports.sandboxImages.holdNextRepo();
+
+    // The owner pushes a toolchain change while the Order is verified.
+    await toMergeGateFrom(context, await start(context, REPO), () => ports.repoHost.writeFile(REPO, ONBOARDING_FILES.sandboxImage, changed));
+
+    const gate = () => foreman.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate")!;
+    expect(ports.agentRunner.testRuns).toEqual([]);
+    expect(gate().checks).toEqual([{ name: "local tests", state: "pending", reason: expect.stringContaining("building local/tools/offline's sandbox image") }]);
+
+    build.finish();
+
+    const image = ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile: changed, baseImage: FAKE_BASE_IMAGE });
+    await vi.waitFor(() => expect(ports.agentRunner.testRuns.map((run) => run.request.image)).toEqual([image]));
   });
 });

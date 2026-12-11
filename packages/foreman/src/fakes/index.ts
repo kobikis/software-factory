@@ -84,9 +84,11 @@ import type {
   SkillFetch,
   SkillFile,
   SkillSource,
+  RepoImageRequest,
   SandboxImageBuild,
   SandboxImages,
 } from "../ports/index.ts";
+import { REPO_IMAGE_REPOSITORY, repoImageSlug } from "../ports/sandbox-images.ts";
 import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { DiffCheckResult } from "../diff-check.ts";
@@ -2330,6 +2332,81 @@ export class FakeSandboxImages implements SandboxImages {
     this.outcomes.push(() => done);
     return { finish: (result) => finish(result ?? { ok: true, image: this.baseImage }) };
   }
+
+  /** The Repo images that exist, by tag. */
+  readonly repoImages = new Set<string>();
+  /** Every Repo image build, oldest first: what it was asked to build. */
+  readonly repoBuilds: (RepoImageRequest & { readonly image: string })[] = [];
+  /** How each next Repo image build goes, oldest first; it succeeds when there is none left. */
+  readonly repoOutcomes: ((image: string) => SandboxImageBuild | Promise<SandboxImageBuild>)[] = [];
+
+  /** The Repo image's tag: `sandcastle:<owner>-<name>-<hash of the Dockerfile and the Base image>`, as the real one makes it. */
+  repoImage(request: RepoImageRequest): string {
+    return `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}`)}`;
+  }
+
+  async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
+    const image = this.repoImage(request);
+    return this.repoImages.has(image) ? image : undefined;
+  }
+
+  async ensureRepo(request: RepoImageRequest): Promise<SandboxImageBuild> {
+    const image = this.repoImage(request);
+    if (this.repoImages.has(image)) return { ok: true, image };
+    this.repoBuilds.push({ ...request, image });
+    const next = this.repoOutcomes.shift();
+    const result = next === undefined ? { ok: true as const, image } : await next(image);
+    if (result.ok) this.repoImages.add(image);
+    return result;
+  }
+
+  /** The next Repo image build fails, with `log` as its log's end, after `afterMs` when given. */
+  failNextRepo(options: { readonly log?: string; readonly timedOut?: boolean; readonly afterMs?: number } = {}): void {
+    const failed = (image: string): SandboxImageBuild => ({
+      ok: false,
+      image,
+      error: options.timedOut ? "The build ran past its 20-minute limit and was stopped." : "docker build exited with code 1.",
+      logTail: options.log ?? CANNED_REPO_BUILD_LOG,
+      ...(options.timedOut && { timedOut: true }),
+    });
+    const { afterMs } = options;
+    this.repoOutcomes.push((image) => (afterMs === undefined ? failed(image) : new Promise((resolve) => setTimeout(() => resolve(failed(image)), afterMs))));
+  }
+
+  /** The next Repo image build waits until the test calls `finish`, which it does with success unless told otherwise. */
+  holdNextRepo(): { finish(result?: SandboxImageBuild): void } {
+    let finish!: (result: SandboxImageBuild | undefined) => void;
+    const done = new Promise<SandboxImageBuild | undefined>((resolve) => (finish = resolve));
+    this.repoOutcomes.push(async (image) => (await done) ?? { ok: true, image });
+    return { finish: (result) => finish(result) };
+  }
+}
+
+/** A Target Repo's short `.sandcastle/Dockerfile`, its toolchain on the Base image, as the fake world gives one. */
+export const CANNED_REPO_DOCKERFILE = [
+  "ARG FACTORY_BASE_IMAGE",
+  "FROM ${FACTORY_BASE_IMAGE}",
+  "USER root",
+  "RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector redis-server",
+  "USER agent",
+  "",
+].join("\n");
+
+/** The log a canned failed Repo image build ends with, as `FakeSandboxImages.failNextRepo` and the e2e's failing build give it. */
+export const CANNED_REPO_BUILD_LOG = [
+  "#6 [stage-0 2/3] RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector",
+  "#6 9.87 E: Unable to locate package postgresql-15-pgvector",
+  "#6 ERROR: process \"/bin/sh -c apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector\" did not complete successfully: exit code: 100",
+].join("\n");
+
+/** A short, steady hex hash for the fake's tags (FNV-1a), so the fake needs no crypto. */
+function fakeHash(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
 }
 
 /** A fake that can be saved as plain JSON and put back. */

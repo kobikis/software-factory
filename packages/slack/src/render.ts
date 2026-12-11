@@ -652,8 +652,10 @@ function inboxActions(item: InboxItem, orders: readonly OrderView[]): { prompt: 
       ),
     };
   }
-  // Retry only (a failed sandbox image build): there is nothing to reject.
+  // Retry only (a failed sandbox base image build): there is nothing to reject.
   if (!offersReject(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary")) };
+  // A repo's failed image build: Use the base image is a way on, not a refusal.
+  if (item.kind === "SandboxBuildFailed") return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject)) };
   // Stop on a Claude account hold abandons Orders, so Slack asks first, naming them, as the UI does.
   const confirm = item.kind === "ClaudeAccount" ? rejectConfirmDialog(item, inboxItemSubject(item, orders)) : undefined;
   return {

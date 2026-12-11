@@ -23,6 +23,30 @@ export interface SandboxImages {
    * never rejects for a failed build.
    */
   ensureBase(): Promise<SandboxImageBuild>;
+  /**
+   * The Repo image's tag when it is already built for this Dockerfile on this
+   * Base image, else undefined. Quick (a look at Docker's images, not through
+   * the queue), never builds: the Foreman asks it just before a Run of the repo.
+   */
+  builtRepo(request: RepoImageRequest): Promise<string | undefined>;
+  /**
+   * Builds the Repo image unless an image with its tag exists, through the
+   * same one-at-a-time queue as the Base image: the Dockerfile alone in its
+   * build context, with `--build-arg FACTORY_BASE_IMAGE=<baseImage>`. Its tag
+   * is `sandcastle:<owner>-<name>-<hash>`, the hash of the Dockerfile and the
+   * Base image's id, so a changed Dockerfile or a new Base image is a new
+   * tag. The last build's log is kept per repo. Never rejects for a failed build.
+   */
+  ensureRepo(request: RepoImageRequest): Promise<SandboxImageBuild>;
+}
+
+/** A Target Repo's image to find or build: its `.sandcastle/Dockerfile`, read from its default branch, on the Base image. */
+export interface RepoImageRequest {
+  readonly targetRepo: string;
+  /** The text of `.sandcastle/Dockerfile` on the repo's default branch. */
+  readonly dockerfile: string;
+  /** The Base image's tag, the build's FACTORY_BASE_IMAGE. */
+  readonly baseImage: string;
 }
 
 /** How ensuring an image went. */
@@ -48,3 +72,23 @@ export const SANDBOX_BUILD_TIMEOUT_MS = 20 * 60_000;
 
 /** The repository the Base image is tagged in: `software-factory-sandbox:<hash>`. */
 export const BASE_IMAGE_REPOSITORY = "software-factory-sandbox";
+
+/** Where a Target Repo keeps its toolchain's Dockerfile, read from its default branch only. */
+export const SANDBOX_DOCKERFILE_PATH = ".sandcastle/Dockerfile";
+
+/** The repository Repo images are tagged in: `sandcastle:<owner>-<name>-<hash>`. */
+export const REPO_IMAGE_REPOSITORY = "sandcastle";
+
+/**
+ * A Target Repo's name as one Docker-tag-safe word, `<owner>-<name>` (lower
+ * case, anything but letters, digits, `.`, `_` and `-` made `-`): the start
+ * of its Repo image's tag and the name of its build log.
+ */
+export function repoImageSlug(targetRepo: string): string {
+  const slug = targetRepo
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "");
+  return (slug === "" ? "repo" : slug).slice(0, 100);
+}
