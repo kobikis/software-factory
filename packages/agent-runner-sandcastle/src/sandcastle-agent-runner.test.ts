@@ -110,6 +110,47 @@ describe("SandcastleAgentRunner", () => {
     });
   });
 
+  it("continues a finished Run in its same session with the Foreman's prompt, on its branch, then finishes with all its commits", async () => {
+    const { sandbox, runner, onEvent, events, reported } = harness();
+    const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+    const first = await sandbox.next();
+    first.stream(line.init("session-abc"), line.result({ text: "Onboarded.\n<promise>COMPLETE</promise>", sessionId: "session-abc" })).exit({ commits: ["a1"] });
+    await reported("RunFinished");
+
+    await runner.continueRun(runId, "The image didn't build: fix it.");
+
+    const second = await sandbox.next();
+    expect(second.invocation).toMatchObject({
+      prompt: "The image didn't build: fix it.",
+      resumeSession: "session-abc",
+      branch: first.invocation.branch,
+      image: PM_REQUEST.image,
+    });
+    second
+      .stream(line.init("session-abc"), line.result({ text: "Fixed.\n<promise>COMPLETE</promise>", sessionId: "session-abc" }))
+      .exit({ commits: ["b2"] });
+    await vi.waitFor(() => expect(events.filter((event) => event.type === "RunFinished")).toHaveLength(2));
+    expect(events.findLast((event) => event.type === "RunFinished")).toEqual({
+      type: "RunFinished",
+      runId,
+      summary: "Fixed.",
+      branch: first.invocation.branch,
+      commits: ["a1", "b2"],
+    });
+  });
+
+  it("only continues a Run that finished", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+    const turn = await sandbox.next();
+
+    await expect(runner.continueRun(runId, "too early")).rejects.toThrow(/not finished/);
+    turn.stream(line.init("s"), line.result({ text: "Who?", sessionId: "s" })).exit();
+    await reported("RunAsked");
+    await expect(runner.continueRun(runId, "an answer")).rejects.toThrow(/not finished/);
+    await expect(runner.continueRun("no-such-run", "hi")).rejects.toThrow(/No Run/);
+  });
+
   it("treats a turn that ends in plain words as one question to the owner", async () => {
     const { sandbox, runner, onEvent, reported } = harness();
     const { runId } = await runner.startRun(PM_REQUEST, onEvent);

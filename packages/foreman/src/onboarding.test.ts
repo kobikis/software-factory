@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { createForeman, DEFAULT_SETTINGS, repoPagePath, type ForemanEvent, type ForemanOptions } from "./index.ts";
-import { CANNED_RUN_RECIPE, cannedCost, createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
+import { describe, expect, it, vi } from "vitest";
+import { createForeman, DEFAULT_SETTINGS, repoPagePath, SANDBOX_DOCKERFILE, type ForemanEvent, type ForemanOptions } from "./index.ts";
+import {
+  CANNED_OLD_FORM_DOCKERFILE,
+  CANNED_REPO_BUILD_LOG,
+  CANNED_REPO_DOCKERFILE,
+  CANNED_RUN_RECIPE,
+  cannedCost,
+  createFakePorts,
+  FAKE_BASE_IMAGE,
+} from "./fakes/index.ts";
 
 const NEW_REPO = "kobikis/new-app";
 
@@ -62,6 +70,15 @@ describe("Onboarding a Target Repo", () => {
     expect(order(orderId)).toMatchObject({ phase: "Grilling", runs: [{ role: "pm" }] });
   });
 
+  it("goes straight to grilling when the repo has the skills config, agent map and Run Recipe but no sandbox Dockerfile: it runs on the base image", async () => {
+    const { ports, start, order } = factory();
+    ports.repoHost.setFiles("kobikis/plain-app", ["docs/agents/issue-tracker.md", "docs/agents/agent-map.md", "docs/agents/run-recipe.md"]);
+
+    const orderId = await start("Add a dark mode toggle", "kobikis/plain-app");
+
+    expect(order(orderId)).toMatchObject({ phase: "Grilling", runs: [{ role: "pm" }] });
+  });
+
   it("onboards a repo that has the skills config but no Run Recipe", async () => {
     const { ports, start, order } = factory();
     ports.repoHost.setFiles("kobikis/half-app", ["docs/agents/issue-tracker.md", "docs/agents/domain.md"]);
@@ -83,17 +100,45 @@ describe("Onboarding a Target Repo", () => {
     expect(order(orderId).phase).toBe("Grilling");
   });
 
-  it("tells the Onboarding Run what to write: skills config, sandbox image with the skills plugin, agent map and Run Recipe", async () => {
+  it("tells the Onboarding Run what to write: skills config, agent map and Run Recipe, and a sandbox Dockerfile only when the repo needs one", async () => {
     const { ports, start } = factory();
     await start();
 
     const prompt = ports.agentRunner.runs[0]!.request.prompt;
     expect(prompt).toContain("GitHub");
     expect(prompt).toContain("single-context");
-    expect(prompt).toContain(".sandcastle/Dockerfile");
-    expect(prompt).toContain("claude plugin install mattpocock-skills@mattpocock");
     expect(prompt).toContain("docs/agents/agent-map.md");
     expect(prompt).toMatch(/docs\/agents\/run-recipe\.md.*## Boot.*## Seed.*## Health check.*## Required secrets/s);
+    expect(prompt).toMatch(/`\.sandcastle\/Dockerfile`, only if this repo needs something .* the factory's sandbox base image doesn't have/);
+    expect(prompt).toContain("If the base image has everything the repo needs, write no `.sandcastle/Dockerfile`");
+  });
+
+  it("gives the Onboarding Run the short form as its template, with none of the factory's machinery to keep", async () => {
+    const { ports, start } = factory();
+    await start();
+
+    const prompt = ports.agentRunner.runs[0]!.request.prompt;
+    expect(prompt).toContain(`\`\`\`dockerfile\n${SANDBOX_DOCKERFILE.trimEnd()}\n\`\`\``);
+    expect(prompt).toContain("ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}");
+    expect(prompt).not.toContain("claude plugin install");
+    expect(prompt).not.toContain("Keep the finish-check steps");
+    expect(prompt).toContain("No `|| true`");
+  });
+
+  it("asks the Onboarding Run's summary to say whether it wrote a sandbox Dockerfile, and why", async () => {
+    const { ports, start } = factory();
+    await start();
+
+    const prompt = ports.agentRunner.runs[0]!.request.prompt;
+    expect(prompt).toMatch(/summary.*say whether you wrote `\.sandcastle\/Dockerfile` and why/s);
+  });
+
+  it("tells the Onboarding Run the factory builds its image and runs its Test command before opening the pull request", async () => {
+    const { ports, start } = factory();
+    await start();
+
+    const prompt = ports.agentRunner.runs[0]!.request.prompt;
+    expect(prompt).toContain("Before it opens the pull request, the factory builds");
   });
 
   it("tells the Onboarding Run never to create .sandcastle/.env, since secrets go in the Run Recipe (ADR-0007)", async () => {
@@ -111,7 +156,6 @@ describe("Onboarding a Target Repo", () => {
 
     const prompt = ports.agentRunner.runs[0]!.request.prompt;
     expect(prompt).toMatch(/## Test` \(the one command that runs the repo's tests[^)]*code block[^)]*Time limit: <n> minutes/);
-    expect(prompt).toContain("Keep the finish-check steps");
   });
 
   it("tells the Onboarding Run how the Run Recipe installs packages without running their install scripts", async () => {
@@ -132,6 +176,9 @@ describe("Onboarding a Target Repo", () => {
       branch: "factory/order-1/devops-1",
       commits: [sha],
     });
+    // Its Run Recipe has a Test section, which runs in the base image before the PR opens.
+    await vi.waitFor(() => expect(ports.agentRunner.testRuns).toHaveLength(1));
+    await ports.agentRunner.finishTests({ outcome: "passed" });
 
     expect(ports.repoHost.pullRequests).toEqual([
       expect.objectContaining({
@@ -180,11 +227,13 @@ describe("Onboarding a Target Repo", () => {
     expect(ports.repoHost.pullRequests[0]!.body).not.toContain("<no-tests/>");
   });
 
-  /** The Onboarding Run commits a Run Recipe on its branch, then finishes saying `summary`. */
-  async function onboardWithRecipe({ ports }: ReturnType<typeof factory>, recipe: string, summary: string) {
+  /** The Onboarding Run commits a Run Recipe on its branch, then finishes saying `summary`; its tests, if it has any, pass. */
+  async function onboardWithRecipe({ ports, foreman }: ReturnType<typeof factory>, recipe: string, summary: string) {
     const branch = "factory/order-1/devops-1";
     const sha = await ports.repo.commit(NEW_REPO, branch, "Onboard", { "docs/agents/run-recipe.md": recipe });
     await ports.agentRunner.finish("run-1", summary, { branch, commits: [sha] });
+    await vi.waitFor(() => expect(foreman.inbox().length + ports.agentRunner.testRuns.length).toBeGreaterThan(0));
+    if (ports.agentRunner.testRuns.length > 0) await ports.agentRunner.finishTests({ outcome: "passed" });
   }
 
   const WITH_TESTS = "# Run Recipe\n\n## Boot\n\n```sh\nnpm start\n```\n\n## Test\n\n```sh\nnpm test\n```\n";
@@ -246,6 +295,27 @@ describe("approving an Onboarding", () => {
     expect(page).toContain(`[PR #1](memory://${NEW_REPO}/pull/1)`);
     expect(page).toContain("approved via Slack");
     expect(page).toContain("docs/agents/run-recipe.md");
+  });
+
+  it("records the repo as running on the base image when its default branch has no sandbox Dockerfile", async () => {
+    const { ports, foreman, item } = await onboardingAwaitingApproval();
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    const page = await ports.brainStore.read("repos/kobikis/new-app.md");
+    expect(page).toContain("- Sandbox image: the base image (no `.sandcastle/Dockerfile`)");
+    expect(page).not.toContain("Sandbox image definition");
+  });
+
+  it("links the sandbox Dockerfile from the Brain page when the default branch has one", async () => {
+    const { ports, foreman, item } = await onboardingAwaitingApproval();
+    ports.repoHost.writeFile(NEW_REPO, ".sandcastle/Dockerfile", CANNED_REPO_DOCKERFILE);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    expect(await ports.brainStore.read("repos/kobikis/new-app.md")).toContain(
+      `- Sandbox image definition: [.sandcastle/Dockerfile](https://github.com/${NEW_REPO}/blob/HEAD/.sandcastle/Dockerfile)`,
+    );
   });
 
   it("counts the repo as onboarded for its next Order", async () => {
@@ -390,5 +460,195 @@ describe("Onboarding and the budget", () => {
 
     expect(ports.agentRunner.runs[1]!.request).toMatchObject({ role: "devops", orderId: held, targetRepo: other });
     expect(order(held)).toMatchObject({ phase: "Onboarding", runs: [{ role: "devops", status: "Running" }] });
+  });
+});
+
+describe("proving the Onboarding's sandbox image before its PR", () => {
+  const BRANCH = "factory/order-1/devops-1";
+  const RECIPE = "# Run Recipe\n\n## Boot\n\n```sh\nnpm start\n```\n\n## Test\n\n```sh\nnpm test\n```\n";
+
+  /** The Onboarding Run commits `files` on its branch, then finishes. */
+  async function onboard(context: ReturnType<typeof factory>, files: Record<string, string>, summary = "Onboarded.") {
+    const sha = await context.ports.repo.commit(NEW_REPO, BRANCH, "Onboard", files);
+    await context.ports.agentRunner.finish("run-1", summary, { branch: BRANCH, commits: [sha] });
+  }
+
+  /** Waits for the Onboarding's test run number `index` (from 0) to start. */
+  async function testRun(context: ReturnType<typeof factory>, index = 0) {
+    await vi.waitFor(() => expect(context.ports.agentRunner.testRuns.length).toBeGreaterThan(index));
+    return context.ports.agentRunner.testRuns[index]!;
+  }
+
+  it("runs the Test command in the base image when the Onboarding wrote no Dockerfile, and opens the PR only once it passes, saying so", async () => {
+    const context = factory();
+    const orderId = await context.start();
+
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE }, "The base image has Node, which is all it needs.");
+
+    const run = await testRun(context);
+    expect(run.request).toEqual({
+      orderId,
+      targetRepo: NEW_REPO,
+      branch: BRANCH,
+      testBranch: expect.stringMatching(new RegExp(`^factory/order-${orderId.slice(0, 8)}/onboarding-tests-`)),
+      test: { command: "npm test", timeoutSeconds: 600 },
+      image: FAKE_BASE_IMAGE,
+    });
+    expect(context.ports.sandboxImages.repoBuilds).toEqual([]);
+    expect(context.ports.repoHost.pullRequests).toEqual([]);
+    expect(context.foreman.inbox()).toEqual([]);
+    expect(context.order(orderId).conversation.at(-1)?.text).toBe(
+      `Checking the Onboarding of ${NEW_REPO} before its PR: running its Test command (\`npm test\`) in the base image.`,
+    );
+
+    await context.ports.agentRunner.finishTests({ outcome: "passed", output: "12 passing" });
+
+    const body = context.ports.repoHost.pullRequests[0]!.body;
+    expect(body).toContain("- Sandbox image: the base image (no `.sandcastle/Dockerfile`)");
+    expect(body).toContain("- Tests: `npm test` passed in it.");
+    expect(body).not.toContain("Sandbox image definition");
+    expect(context.foreman.inbox()).toEqual([expect.objectContaining({ kind: "Onboarding", orderId })]);
+  });
+
+  it("builds the Onboarding branch's short Dockerfile on the base image, runs the tests in that image, and says so in the PR", async () => {
+    const context = factory();
+    await context.start();
+
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE, ".sandcastle/Dockerfile": CANNED_REPO_DOCKERFILE });
+
+    const run = await testRun(context);
+    const [build] = context.ports.sandboxImages.repoBuilds;
+    expect(build).toEqual({ targetRepo: NEW_REPO, dockerfile: CANNED_REPO_DOCKERFILE, baseImage: FAKE_BASE_IMAGE, image: expect.stringMatching(/^sandcastle:kobikis-new-app-/) });
+    expect(run.request.image).toBe(build!.image);
+
+    await context.ports.agentRunner.finishTests({ outcome: "passed" });
+
+    const body = context.ports.repoHost.pullRequests[0]!.body;
+    expect(body).toContain("- Sandbox image definition: `.sandcastle/Dockerfile`");
+    expect(body).toContain(`- Sandbox image: built \`${build!.image}\` from \`.sandcastle/Dockerfile\` on the base image`);
+    expect(body).toContain("- Tests: `npm test` passed in it.");
+  });
+
+  it("opens the PR at once when the Run Recipe has no Test section and the base image will do, and says no tests ran", async () => {
+    const context = factory();
+    await context.start();
+
+    await onboard(context, { "docs/agents/run-recipe.md": "# Run Recipe\n\n## Boot\n\n```sh\nnpm start\n```\n" }, "Drafted it.\n\n<no-tests/>");
+
+    expect(context.ports.agentRunner.testRuns).toEqual([]);
+    expect(context.ports.repoHost.pullRequests[0]!.body).toContain("- Tests: none ran, as the Run Recipe has no Test section.");
+  });
+
+  it("resumes the Onboarding Run with the end of the build log when its image fails to build, and checks again when it finishes", async () => {
+    const context = factory();
+    const orderId = await context.start();
+    context.ports.sandboxImages.failNextRepo();
+
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE, ".sandcastle/Dockerfile": CANNED_REPO_DOCKERFILE });
+
+    await vi.waitFor(() => expect(context.ports.agentRunner.continued).toHaveLength(1));
+    const [continued] = context.ports.agentRunner.continued;
+    expect(continued!.runId).toBe("run-1");
+    expect(continued!.prompt).toContain("`.sandcastle/Dockerfile` didn't build on the base image");
+    expect(continued!.prompt).toContain("docker build exited with code 1.");
+    expect(continued!.prompt).toContain(CANNED_REPO_BUILD_LOG);
+    expect(continued!.prompt).toContain("(1 of 2)");
+    expect(context.ports.agentRunner.testRuns).toEqual([]);
+    expect(context.ports.repoHost.pullRequests).toEqual([]);
+    expect(context.order(orderId).runs).toEqual([expect.objectContaining({ id: "run-1", status: "Running" })]);
+
+    const fixed = CANNED_REPO_DOCKERFILE.replace("postgresql-15-pgvector", "postgresql-15");
+    await onboard(context, { ".sandcastle/Dockerfile": fixed });
+    await testRun(context);
+    await context.ports.agentRunner.finishTests({ outcome: "passed" });
+
+    expect(context.ports.sandboxImages.repoBuilds.map((build) => build.dockerfile)).toEqual([CANNED_REPO_DOCKERFILE, fixed]);
+    expect(context.ports.repoHost.pullRequests).toHaveLength(1);
+  });
+
+  it("resumes the Onboarding Run with the end of the failing tests' output at most twice, then fails it with the output", async () => {
+    const context = factory();
+    const orderId = await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE });
+
+    for (const attempt of [0, 1]) {
+      await testRun(context, attempt);
+      await context.ports.agentRunner.finishTests({ outcome: "failed", output: `uv: not found (${attempt})` });
+      expect(context.ports.agentRunner.continued).toHaveLength(attempt + 1);
+      expect(context.ports.agentRunner.continued[attempt]!.prompt).toContain("Test command (`npm test`) failed in the base image");
+      expect(context.ports.agentRunner.continued[attempt]!.prompt).toContain(`uv: not found (${attempt})`);
+      await context.ports.agentRunner.finish("run-1", "Fixed it.", { branch: BRANCH, commits: [] });
+    }
+    await testRun(context, 2);
+    await context.ports.agentRunner.finishTests({ outcome: "failed", output: "uv: not found (2)" });
+
+    expect(context.ports.agentRunner.continued).toHaveLength(2);
+    expect(context.ports.repoHost.pullRequests).toEqual([]);
+    const [run] = context.order(orderId).runs;
+    expect(run).toMatchObject({ id: "run-1", status: "Failed" });
+    expect(run!.failure).toContain("still failed after 2 tries");
+    expect(run!.failure).toContain("uv: not found (2)");
+    expect(context.foreman.inbox()).toEqual([expect.objectContaining({ kind: "RunFailed", step: "onboarding" })]);
+  });
+
+  it("refuses an Onboarding Dockerfile in the old full-template form without building it, and resumes the Run to convert it", async () => {
+    const context = factory();
+    await context.start();
+
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE, ".sandcastle/Dockerfile": CANNED_OLD_FORM_DOCKERFILE });
+
+    expect(context.ports.sandboxImages.repoBuilds).toEqual([]);
+    expect(context.ports.agentRunner.continued).toEqual([
+      { runId: "run-1", prompt: expect.stringContaining("isn't in the short form") },
+    ]);
+  });
+
+  it("uses the Onboarding branch's image for nothing else: a fresh Onboarding Run after a reject starts in the base image", async () => {
+    const context = factory();
+    await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE, ".sandcastle/Dockerfile": CANNED_REPO_DOCKERFILE });
+    await testRun(context);
+    await context.ports.agentRunner.finishTests({ outcome: "passed" });
+
+    await context.foreman.execute({ type: "ResolveInboxItem", itemId: context.foreman.inbox()[0]!.id, decision: "reject", comment: "Use Postgres 16.", from: "ui" });
+
+    expect(context.ports.agentRunner.runs.map((run) => run.request.image)).toEqual([FAKE_BASE_IMAGE, FAKE_BASE_IMAGE]);
+  });
+
+  it("drops the check of an abandoned Order's Onboarding: no PR opens when its tests pass", async () => {
+    const context = factory();
+    const orderId = await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE });
+    await testRun(context);
+
+    await context.foreman.execute({ type: "AbandonOrder", orderId, from: "ui" });
+    await context.ports.agentRunner.finishTests({ outcome: "passed" });
+
+    expect(context.ports.repoHost.pullRequests).toEqual([]);
+  });
+
+  it("holds a second Order on the repo while the Onboarding is being checked", async () => {
+    const context = factory();
+    await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE });
+    await testRun(context);
+
+    const second = await context.start("Add a settings page");
+
+    expect(context.ports.agentRunner.runs).toHaveLength(1);
+    expect(context.order(second).conversation.at(-1)?.text).toContain("Waiting for");
+  });
+
+  it("with FACTORY_SANDBOX_IMAGE, builds nothing and runs the tests in that image", async () => {
+    const context = factory({ sandboxImage: "my-debug-image:1" });
+    await context.start();
+
+    await onboard(context, { "docs/agents/run-recipe.md": RECIPE, ".sandcastle/Dockerfile": CANNED_REPO_DOCKERFILE });
+
+    const run = await testRun(context);
+    expect(context.ports.sandboxImages.repoBuilds).toEqual([]);
+    expect(run.request.image).toBe("my-debug-image:1");
+    await context.ports.agentRunner.finishTests({ outcome: "passed" });
+    expect(context.ports.repoHost.pullRequests[0]!.body).toContain("- Sandbox image: `my-debug-image:1` (FACTORY_SANDBOX_IMAGE is set, so nothing was built)");
   });
 });

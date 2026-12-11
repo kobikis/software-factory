@@ -982,7 +982,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startRun: startPhaseRun,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     startGrilling: (order) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order))),
+    sandboxBase: () => sandboxImages.buildBase(),
+    continueRun: continueFinishedRun,
+    failRun: (runId, reason) => failRun(runId, reason),
   });
+
+  /** A finished Run works again in its same session with `prompt` (an Onboarding whose check failed). False if the runner couldn't, and the Run failed. */
+  async function continueFinishedRun(order: OrderView, runId: string, prompt: string): Promise<boolean> {
+    save(withRun(orders.get(order.id)!, runId, { status: "Running" }));
+    try {
+      await ports.agentRunner.continueRun(runId, prompt);
+      return true;
+    } catch (error) {
+      await failRun(runId, `Could not resume the Run: ${errorText(error)}`);
+      return false;
+    }
+  }
 
   const runSecrets = createRunSecrets({
     ports,

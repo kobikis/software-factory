@@ -333,6 +333,16 @@ export function createSandboxImages(host: SandboxImagesHost) {
     imageFor,
 
     /**
+     * What an Onboarding branch's Dockerfile is built on now: the Base image,
+     * or FACTORY_SANDBOX_IMAGE, on which nothing is built. Undefined while
+     * there is no Base image.
+     */
+    buildBase(): { readonly image: string; readonly override?: true } | undefined {
+      if (host.override !== undefined) return { image: host.override, override: true };
+      return base.state === "ready" ? { image: base.image } : undefined;
+    },
+
+    /**
      * The image a Run of `targetRepo` starts in now, looking at the repo
      * first if no Run of it was prepared yet; undefined while there is none.
      */

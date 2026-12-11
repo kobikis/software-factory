@@ -19,6 +19,14 @@ export interface AgentRunner {
    * one resumed turn only; the runner keeps nothing of them afterwards.
    */
   resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void>;
+  /**
+   * Continues a Run that finished, in its same agent session, with `prompt`:
+   * the Foreman found its work not done yet (an Onboarding whose sandbox
+   * image didn't build, or whose tests failed in it). The Run works again on
+   * the same branch and reports as before. Refused for a Run that hasn't
+   * finished, or whose session the runner no longer has (e.g. after a restart).
+   */
+  continueRun(runId: string, prompt: string): Promise<void>;
   /** Stops a Run, working or waiting. A stopped Run reports nothing more. */
   stopRun(runId: string): Promise<void>;
   /**

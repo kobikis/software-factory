@@ -1097,6 +1097,14 @@ export class ScriptedAgentRunner implements AgentRunner {
     this.replies.push({ runId, reply });
     if (turn.secrets !== undefined) this.turnSecrets.push({ runId, secrets: { ...turn.secrets } });
   }
+  /** Every finished Run the Foreman continued, in order, with the prompt it continued with. */
+  readonly continued: { readonly runId: string; readonly prompt: string }[] = [];
+  async continueRun(runId: string, prompt: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Finished") throw new Error(`Run ${runId} is ${run.state}, not finished`);
+    run.state = "Running";
+    this.continued.push({ runId, prompt });
+  }
   async stopRun(runId: string): Promise<void> {
     const run = this.#require(runId);
     if (run.state === "Running" || run.state === "WaitingOnOwner") run.state = "Stopped";

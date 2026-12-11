@@ -317,6 +317,20 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#turn(run, reply, run.sessionId, turn.secrets);
   }
 
+  /**
+   * The Foreman sends a finished Run's work back (an Onboarding whose image
+   * didn't build, or whose tests failed in it): the same session goes on, on
+   * the same branch and in the same image, with `prompt`. Only while this
+   * runner still has the Run: a finished Run isn't kept across a restart.
+   */
+  async continueRun(runId: string, prompt: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Finished") throw new Error(`Run ${runId} is ${run.state}, not finished`);
+    if (run.sessionId === undefined) throw new Error(`Run ${runId}'s session was not captured, so it can't be continued`);
+    run.state = "Running";
+    this.#turn(run, prompt, run.sessionId);
+  }
+
   /** The factory's Claude credential the Run started with, for the Supervisor's assessments of it; undefined for a Run it doesn't know or that has none. */
   claudeCredentialOf(runId: string): ClaudeCredential | undefined {
     return this.#runs.get(runId)?.claude;
