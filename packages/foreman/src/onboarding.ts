@@ -287,6 +287,13 @@ export interface Onboarding {
   resolve(item: OnboardingItem, decision: { approve: boolean; from?: Surface; comment: string }): Promise<{ error?: string }>;
   /** The Order's Onboarding Run was cut off (by the plan's usage limit): a fresh one starts once the Order may start Runs. */
   restart(order: OrderView): Promise<void>;
+  /**
+   * The owner's Retry of the Order's failed Onboarding Run: a fresh one starts
+   * once the Order may start Runs, unless another Order onboards the repo
+   * meanwhile, which this one then waits for. An Order no longer onboarding
+   * has nothing to retry.
+   */
+  retry(order: OrderView): Promise<void>;
   /** The Order was abandoned: its PR closes, and another Order waiting on the repo takes the Onboarding over. */
   abandoned(order: OrderView): Promise<void>;
   /**
@@ -411,6 +418,15 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       return startOnboardingRunWhenAllowed(order);
     },
 
+    async retry(order) {
+      if (order.phase !== "Onboarding") return;
+      if (inProgress(order.targetRepo)) {
+        await context.post(order, { author: "Factory", text: `Waiting for ${order.targetRepo}'s Onboarding, which another Order started.` });
+        return;
+      }
+      await startOnboardingRunWhenAllowed(order);
+    },
+
     async runFinished(order, event) {
       const summary = withTestsNote(event.summary?.trim() ?? "", await hasRunnableTest(order.targetRepo, event));
       let pullRequest: RepoPullRequest | undefined;
@@ -507,6 +523,10 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         .orders()
         .filter((candidate) => candidate.targetRepo === item.targetRepo && candidate.phase === "Onboarding");
       for (const { id } of waiting) {
+        // A failed Onboarding Run's Retry is moot once the repo is onboarded.
+        for (const failed of context.inbox().filter((candidate) => candidate.kind === "RunFailed" && candidate.orderId === id && candidate.step === "onboarding")) {
+          await context.closeInboxItem(failed, { outcome: "Withdrawn", comment: `${item.targetRepo} is onboarded.` });
+        }
         const posted = await context.post(context.order(id)!, {
           author: "Factory",
           text: `${item.targetRepo} is onboarded.`,

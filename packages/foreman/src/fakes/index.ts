@@ -1504,6 +1504,16 @@ export function cannedRunRecipe(targetRepo: string): string {
 /** What canned tests print when they pass. */
 export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 passed (12)";
 
+/**
+ * Words in an Order's request that make its first canned grilling Run fail,
+ * after one bit of activity, so a Run failed item can be seen end to end. Its
+ * Retry grills as any Order does.
+ */
+export const CANNED_FAILING_PM = "(the canned PM fails once)";
+
+/** Why that canned grilling Run fails. */
+export const CANNED_PM_FAILURE = "claude-code exited with code 1: the canned PM failed on purpose";
+
 /** What the canned Onboarding Run says it did. */
 export const CANNED_ONBOARDING_SUMMARY =
   "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
@@ -1591,6 +1601,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
   readonly #pmTurns = new Map<string, number>();
+  /** Orders whose first grilling Run failed on purpose (CANNED_FAILING_PM). */
+  readonly #failedPms = new Set<string>();
   /** Ticket Runs that asked their Question; each finishes once resumed. */
   readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
   /** The refusals still to come, one per Run started. */
@@ -1685,6 +1697,10 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       this.#laterPmTurn(runId, () => this.finish(runId, CANNED_SPEC));
     } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
       this.#laterPmTurn(runId, () => this.finish(runId, CANNED_TICKETS_MESSAGE));
+    } else if (request.prompt.includes(CANNED_FAILING_PM) && !this.#failedPms.has(request.orderId)) {
+      this.#failedPms.add(request.orderId);
+      this.#later(runId, () => this.progress(runId, { kind: "text", text: "Reading the repo before the first round." }));
+      this.#later(runId, () => this.fail(runId, CANNED_PM_FAILURE));
     } else {
       this.#next(runId);
     }

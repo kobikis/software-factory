@@ -96,6 +96,15 @@ describe("Claude's account refusing a Run", () => {
     expect(foreman.inbox().filter((item) => item.kind === "FailedTicket")).toEqual([]);
   });
 
+  it("opens no Run failed item for a refused PM or Onboarding Run: one cause, one item", async () => {
+    const { ports, foreman, startOrder } = await factory();
+    await startOrder();
+
+    await ports.agentRunner.refuse("run-1", CREDIT);
+
+    expect(foreman.inbox().map((item) => item.kind)).toEqual(["ClaudeAccount"]);
+  });
+
   it("lets Runs already working carry on, and starts no new Run, ever, until the owner resumes", async () => {
     const { ports, startOrder, latestRun } = await building();
     const second = await startOrder("Add a changelog page");

@@ -38,6 +38,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   FailedTicket: AlertTriangle,
   VerifyingEscalation: RotateCcw,
   VerifierFailed: ShieldAlert,
+  RunFailed: AlertTriangle,
   CredentialRequest: KeyRound,
   PlanLimit: CirclePause,
   ClaudeAccount: KeyRound,

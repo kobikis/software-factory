@@ -25,6 +25,8 @@ import {
   claudeAccountText,
   inboxItemSubject,
   rejectionConfirmation,
+  runActivityLine,
+  runFailedRetryText,
   githubActionText,
   mcpActionText,
   isGitHubLink,
@@ -435,6 +437,7 @@ function inboxHeadline(item: InboxItem): string {
     case "SeamCheck":
     case "VerifyingEscalation":
     case "VerifierFailed":
+    case "RunFailed":
     case "Onboarding":
     case "OrderCap":
     case "MonthlyCeiling":
@@ -565,6 +568,16 @@ function inboxDetail(item: InboxItem): string {
       );
     case "SandboxGatewayDown":
       return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
+    case "RunFailed": {
+      const lines = [`*Why:* ${escapeMrkdwn(item.reason)}`];
+      if (item.lastActivity.length > 0) {
+        lines.push("*Last activity:*", ...item.lastActivity.map((entry) => `• ${escapeMrkdwn(runActivityLine(entry))}`));
+      } else {
+        lines.push("_The Run reported no activity before it failed._");
+      }
+      lines.push(escapeMrkdwn(runFailedRetryText(item.step)));
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
   }
 }
 

@@ -17,6 +17,8 @@ import {
   lessonTagsText,
   plural,
   resolutionSummary,
+  runActivityLine,
+  runFailedRetryText,
   scheduleWhen,
   usd,
   SETTINGS_PAGES,
@@ -377,5 +379,31 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
       );
     case "SandboxGatewayDown":
       return <Para testId="gateway-down">{item.reason}</Para>;
+    case "RunFailed":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="run-failed-reason">{item.reason}</Para>
+          <section aria-labelledby={`run-failed-activity-${item.id}`} className="flex flex-col gap-1.5">
+            <h3 id={`run-failed-activity-${item.id}`} className="m-0 text-sm font-medium text-muted-foreground">
+              Last activity
+            </h3>
+            {item.lastActivity.length === 0 ? (
+              <Para>The Run reported no activity before it failed.</Para>
+            ) : (
+              <ol className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0" data-testid="run-failed-activity">
+                {item.lastActivity.map((entry, index) => (
+                  <li key={index} className="flex gap-3 border-b border-border-subtle px-4 py-2 font-mono text-sm break-words last:border-b-0">
+                    <time dateTime={entry.at} className="shrink-0 text-muted-foreground">
+                      {new Date(entry.at).toLocaleTimeString()}
+                    </time>
+                    <span className="min-w-0">{runActivityLine(entry)}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
+          <Para>{runFailedRetryText(item.step)}</Para>
+        </div>
+      );
   }
 }

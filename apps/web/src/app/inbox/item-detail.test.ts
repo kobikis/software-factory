@@ -140,6 +140,24 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["The sandbox gateway isn't running, so the Run was not started: Docker is down."],
     controls: ["Retry", "Stop…"],
   },
+  RunFailed: {
+    item: {
+      ...base,
+      id: "i22",
+      kind: "RunFailed",
+      title: "The PM Run failed while grilling: Add a dark mode toggle",
+      step: "grilling",
+      runId: "r10",
+      role: "pm",
+      reason: "claude-code exited with code 1: the agent crashed",
+      lastActivity: [
+        { kind: "text", text: "Reading the header.", at: "2026-12-04T09:59:00.000Z" },
+        { kind: "toolCall", name: "Read", args: "src/header.tsx", at: "2026-12-04T09:59:30.000Z" },
+      ],
+    },
+    shows: ["claude-code exited with code 1: the agent crashed", "Last activity", "Said: Reading the header.", "Read src/header.tsx", "grilling carries on from its conversation"],
+    controls: ["Retry", "Abandon…"],
+  },
   Schedule: {
     item: { id: "i20", openedAt: base.openedAt, kind: "Schedule", title: "Approve a schedule: every Monday at 08:00", scheduleId: "s1", text: "Summarise my mail", rule: { kind: "weekly", days: ["mon"], time: "08:00" }, timeZone: "Asia/Jerusalem", from: "slack" },
     shows: ["Summarise my mail", "every Monday at 08:00 (Asia/Jerusalem)", "Asked for in Slack", "It never runs until you approve"],
