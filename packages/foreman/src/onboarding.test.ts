@@ -599,7 +599,7 @@ describe("proving the Onboarding's sandbox image before its PR", () => {
 
     expect(context.ports.sandboxImages.repoBuilds).toEqual([]);
     expect(context.ports.agentRunner.continued).toEqual([
-      { runId: "run-1", prompt: expect.stringContaining("isn't in the short form") },
+      { runId: "run-1", prompt: expect.stringContaining("Its `.sandcastle/Dockerfile` isn't in the short form: its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE.") },
     ]);
   });
 

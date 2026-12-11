@@ -152,13 +152,13 @@ test("an old-form Dockerfile is refused into the Inbox with the short form, a do
     const orderUrl = page.url();
     const conversation = page.getByRole("list", { name: "Conversation" });
     await expect(conversation).toContainText(
-      "kobikis/example-app's .sandcastle/Dockerfile is in the old full-template form, so the Order's next Run waits until you convert it or use the base image from the Inbox.",
+      "kobikis/example-app's .sandcastle/Dockerfile isn't in the short form, so the Order's next Run waits until you convert it or use the base image from the Inbox.",
     );
 
     await page.goto(`${factory.url}/inbox`);
     const card = await openInboxItem(page, OLD_FORM_TITLE, { kind: "Sandbox Dockerfile needs converting" });
     await expect(card.getByTestId("sandbox-dockerfile-old-form")).toContainText(
-      "The factory won't build .sandcastle/Dockerfile on kobikis/example-app's default branch: it doesn't start with ARG FACTORY_BASE_IMAGE and FROM ${FACTORY_BASE_IMAGE}",
+      "The factory won't build .sandcastle/Dockerfile on kobikis/example-app's default branch: it isn't in the short form (its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE).",
     );
     const shortForm = card.getByRole("region", { name: "The short form" });
     await expect(shortForm).toContainText("ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}");

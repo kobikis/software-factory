@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BASE_IMAGE_REPOSITORY,
-  isShortFormDockerfile,
   REPO_IMAGE_REPOSITORY,
   type PruneImagesRequest,
   type RepoImageBuildOptions,
@@ -16,6 +15,8 @@ import {
   SANDBOX_BUILD_TIMEOUT_MS,
   type SandboxImageBuild,
   type SandboxImages,
+  SANDBOX_DOCKERFILE_PATH,
+  shortFormProblem,
 } from "@software-factory/foreman";
 import { hostAgentUser, type AgentUser } from "./sandbox-hardening.ts";
 
@@ -68,9 +69,16 @@ export function factoryLastStage(baseImage: string): string {
   ].join("\n");
 }
 
-/** What a Target Repo's image is built from: its own Dockerfile, then the factory's last stage on lines of their own. */
+/**
+ * The factory's first line of every Repo image's Dockerfile: the syntax
+ * BuildKit reads it with, then a blank line, after which no comment is read
+ * as a parser directive (a repo's own directive is refused, `shortFormProblem`).
+ */
+export const FACTORY_SYNTAX_LINE = "# syntax=docker/dockerfile:1";
+
+/** What a Target Repo's image is built from: the factory's syntax line, its own Dockerfile, then the factory's last stage on lines of their own. */
 export function withFactoryLastStage(dockerfile: string, baseImage: string): string {
-  return `${dockerfile.trimEnd()}\n\n${factoryLastStage(baseImage)}`;
+  return `${FACTORY_SYNTAX_LINE}\n\n${dockerfile.trimEnd()}\n\n${factoryLastStage(baseImage)}`;
 }
 
 /**
@@ -176,9 +184,8 @@ export class DockerSandboxImages implements SandboxImages {
   ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
     return this.#serially(async () => {
       let image = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}`;
-      if (!isShortFormDockerfile(request.dockerfile)) {
-        return { ok: false, image, error: "Its .sandcastle/Dockerfile is in the old full-template form: its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE.", logTail: "" };
-      }
+      const problem = shortFormProblem(request.dockerfile);
+      if (problem !== undefined) return { ok: false, image, error: `Its ${SANDBOX_DOCKERFILE_PATH} isn't in the short form: ${problem}.`, logTail: "" };
       try {
         const tag = await this.repoImage(request);
         if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "" };

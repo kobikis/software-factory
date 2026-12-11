@@ -695,6 +695,7 @@ describe("a .sandcastle/Dockerfile in the old full-template form", () => {
       kind: "SandboxDockerfileOldForm",
       title: "kobikis/example-app's .sandcastle/Dockerfile needs converting to the short form. Its Runs wait until you convert it or use the base image.",
       targetRepo: REPO,
+      problem: "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE",
     });
     expect(oldFormItems()[0]!.orderId).toBeUndefined();
     expect(ports.sandboxImages.repoBuilds).toEqual([]);
@@ -702,7 +703,7 @@ describe("a .sandcastle/Dockerfile in the old full-template form", () => {
     expect(foreman.orders()[0]!.runs).toEqual([]);
     expect(foreman.orders()[0]!.conversation.at(-1)?.text).toBe(repoDockerfileOldForm(REPO));
     expect(repoDockerfileOldForm(REPO)).toBe(
-      "kobikis/example-app's .sandcastle/Dockerfile is in the old full-template form, so the Order's next Run waits until you convert it or use the base image from the Inbox.",
+      "kobikis/example-app's .sandcastle/Dockerfile isn't in the short form, so the Order's next Run waits until you convert it or use the base image from the Inbox.",
     );
 
     // A second Order of the repo waits too, with no second item.
@@ -800,13 +801,13 @@ describe("the Target Repo page, for a Dockerfile in the old form", () => {
       targetRepo: REPO,
       state: "failed",
       canRebuild: true,
-      summary: "Its .sandcastle/Dockerfile is in the old full-template form, so the factory won't build it. Its Runs wait until you convert it to the short form and rebuild, or use the base image from the Inbox.",
+      summary: "Its .sandcastle/Dockerfile isn't in the short form, so the factory won't build it. Its Runs wait until you convert it to the short form and rebuild, or use the base image from the Inbox.",
     });
 
     // Rebuild before converting it: refused, and the item stays.
     expect(await foreman.execute({ type: "RebuildSandboxImage", targetRepo: REPO, from: "ui" })).toEqual({
       ok: false,
-      error: "kobikis/example-app's .sandcastle/Dockerfile is still in the old full-template form: convert it to the short form first.",
+      error: "kobikis/example-app's .sandcastle/Dockerfile still isn't in the short form (its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE): convert it first.",
     });
     expect(oldFormItems(foreman)).toHaveLength(1);
 

@@ -125,28 +125,79 @@ export function repoImageSlug(targetRepo: string): string {
 /** The first `FROM` of a short-form Dockerfile: the Base image, by its build arg, optionally named as a stage. */
 const FROM_BASE_IMAGE = /^(?:\$\{FACTORY_BASE_IMAGE\}|\$FACTORY_BASE_IMAGE)(?:\s+[Aa][Ss]\s+\S+)?$/;
 
+/** A comment BuildKit could read as a parser directive (`# syntax=…`, `# escape=…`, `# check=…`): `# key=value`. */
+const PARSER_DIRECTIVE = /^#\s*[A-Za-z][A-Za-z0-9]*\s*=/;
+
+/** A line Docker continues onto the next one: it ends in `\` (the default escape), perhaps with blanks after it. */
+const CONTINUED = /\\[ \t]*$/;
+
 /**
- * Whether a `.sandcastle/Dockerfile` is in the short form (ADR-0018): its
- * first `FROM` is `${FACTORY_BASE_IMAGE}`, after `ARG FACTORY_BASE_IMAGE`,
- * with only comments, parser directives and other `ARG`s before it. Anything
- * else (the old full-template form's `FROM node:22-bookworm`, or no `FROM`)
- * is refused before any build.
+ * The Dockerfile's instructions, each continued line joined onto the one it
+ * continues, as Docker reads them (comments and blank lines dropped, also
+ * inside a continuation); and the comments that came before the first one.
  */
-export function isShortFormDockerfile(dockerfile: string): boolean {
-  let declared = false;
-  for (const raw of dockerfile.split("\n")) {
+function instructions(dockerfile: string): { readonly leadingComments: readonly string[]; readonly lines: readonly string[] } {
+  const leadingComments: string[] = [];
+  const lines: string[] = [];
+  let current: string | undefined;
+  for (const raw of dockerfile.split(/\r?\n/)) {
     const line = raw.trim();
-    if (line === "" || line.startsWith("#")) continue;
-    const [instruction = "", ...rest] = line.split(/\s+/);
-    switch (instruction.toUpperCase()) {
-      case "ARG":
-        if (rest.some((name) => name === "FACTORY_BASE_IMAGE" || name.startsWith("FACTORY_BASE_IMAGE="))) declared = true;
-        continue;
-      case "FROM":
-        return declared && FROM_BASE_IMAGE.test(rest.join(" "));
-      default:
-        return false;
+    if (line.startsWith("#")) {
+      if (current === undefined && lines.length === 0) leadingComments.push(line);
+      continue;
     }
+    if (line === "") continue;
+    const text = line.replace(CONTINUED, "");
+    current = current === undefined ? text : `${current}${text}`;
+    if (CONTINUED.test(line)) continue;
+    lines.push(current);
+    current = undefined;
   }
-  return false;
+  if (current !== undefined) lines.push(current);
+  return { leadingComments, lines };
+}
+
+/** Whether a line starts a FROM instruction. */
+const isFrom = (line: string) => /^from(?:\s|$)/i.test(line.trim());
+
+/**
+ * Why a `.sandcastle/Dockerfile` isn't in the short form (ADR-0018), as a
+ * clause ("its first FROM isn't …"), or undefined when it is. The short form
+ * is one stage: its only `FROM` is `${FACTORY_BASE_IMAGE}`, after
+ * `ARG FACTORY_BASE_IMAGE`, with only comments and other `ARG`s before it,
+ * and no parser directive. The factory puts its own `# syntax=` line first in
+ * what it builds; a repo's directive could choose another BuildKit frontend,
+ * which could leave the factory's last stage out, and a second stage could
+ * copy the Base image's hook and settings into an image of its own. The old
+ * full-template form (its own `FROM node:22-bookworm`) is refused the same
+ * way. Every refusal says this, in these words: the docker adapter's error,
+ * Onboarding's check and the needs-converting item.
+ */
+export function shortFormProblem(dockerfile: string): string | undefined {
+  const { leadingComments, lines } = instructions(dockerfile);
+  const notFirst = "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE";
+  let declared = false;
+  let from = -1;
+  for (const [index, line] of lines.entries()) {
+    const [instruction = "", ...rest] = line.split(/\s+/);
+    if (instruction.toUpperCase() === "FROM") {
+      from = index;
+      if (!declared || !FROM_BASE_IMAGE.test(rest.join(" "))) return notFirst;
+      break;
+    }
+    if (instruction.toUpperCase() !== "ARG") return notFirst;
+    if (rest.some((name) => name === "FACTORY_BASE_IMAGE" || name.startsWith("FACTORY_BASE_IMAGE="))) declared = true;
+  }
+  if (from === -1) return notFirst;
+  const directive = leadingComments.find((comment) => PARSER_DIRECTIVE.test(comment));
+  if (directive !== undefined) return `it has a parser directive (${directive}): the factory chooses how the file is read`;
+  // Docker's reading of the lines, and, to be sure, every line as written: one FROM in each.
+  const physical = dockerfile.split(/\r?\n/).filter(isFrom).length;
+  if (lines.slice(from + 1).some(isFrom) || physical > 1) return "it has more than one FROM: the short form is one stage, on the base image";
+  return undefined;
+}
+
+/** Whether a `.sandcastle/Dockerfile` is in the short form (`shortFormProblem` says why not). */
+export function isShortFormDockerfile(dockerfile: string): boolean {
+  return shortFormProblem(dockerfile) === undefined;
 }

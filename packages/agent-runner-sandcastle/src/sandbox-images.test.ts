@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { shortFormProblem } from "@software-factory/foreman";
 import { DockerSandboxImages } from "./sandbox-images.ts";
 
 /** Built at run time, so no secret-shaped literal sits in the source. */
@@ -224,6 +225,8 @@ describe("DockerSandboxImages, the Base image", () => {
 const REPO = "kobikis/turncall";
 const REPO_DOCKERFILE = "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\nRUN apt-get update && apt-get install -y --no-install-recommends redis-server\n";
 const REPO_TAG = /^sandcastle:kobikis-turncall-[0-9a-f]{12}$/;
+/** The factory's own first line of every Repo image's Dockerfile, then a blank line, so no repo line can be read as a parser directive. */
+const FACTORY_SYNTAX = "# syntax=docker/dockerfile:1\n\n";
 
 describe("DockerSandboxImages, a Target Repo's image", () => {
   /** The adapter with its Base image built, as the Foreman has it before any repo build. */
@@ -249,7 +252,7 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
       "-f", expect.stringMatching(/Dockerfile$/), expect.any(String),
     ]);
     expect(build.context).toEqual(["Dockerfile"]);
-    expect(build.dockerfile!.startsWith(REPO_DOCKERFILE)).toBe(true);
+    expect(build.dockerfile!.startsWith(`${FACTORY_SYNTAX}${REPO_DOCKERFILE}`)).toBe(true);
     expect(build.env).toMatch(/^DOCKER_BUILDKIT=1$/m);
     expect(await adapter.builtRepo(request)).toBe(tag);
   });
@@ -260,7 +263,7 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
     await adapter.ensureRepo(request);
 
     const built = docker.builds().at(-1)!.dockerfile!;
-    const added = built.slice(REPO_DOCKERFILE.length).split("\n");
+    const added = built.slice(FACTORY_SYNTAX.length + REPO_DOCKERFILE.length).split("\n");
     const instructions = added.filter((line) => /^[A-Z]+ /.test(line));
     expect(instructions.map((line) => line.split(" ")[0])).toEqual(["LABEL", "USER", "ARG", "ARG", "RUN", "RUN", "USER"]);
     expect(instructions[1]).toBe("USER root");
@@ -282,7 +285,7 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
     expect(docker.builds().at(-1)!.dockerfile).toContain("redis-server\n\n# --- The Software Factory's last stage");
   });
 
-  it("refuses a Dockerfile in the old full-template form without building it", async () => {
+  it("refuses a Dockerfile in the old full-template form without building it, saying why", async () => {
     const { adapter, docker, request } = await withBase();
     const builds = docker.builds().length;
 
@@ -291,30 +294,57 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
     expect(result).toEqual({
       ok: false,
       image: "sandcastle:kobikis-turncall",
-      error: "Its .sandcastle/Dockerfile is in the old full-template form: its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE.",
+      error: "Its .sandcastle/Dockerfile isn't in the short form: its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE.",
       logTail: "",
     });
     expect(docker.builds()).toHaveLength(builds);
   });
 
-  it("knows the short form by its first FROM: the Base image's build arg, after ARG FACTORY_BASE_IMAGE", async () => {
+  it("knows the short form: one stage, FROM the Base image's build arg after ARG FACTORY_BASE_IMAGE, and no parser directive", async () => {
     const short = [
       "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n",
-      "# syntax=docker/dockerfile:1\n# Our toolchain.\n\nARG PYTHON=3.12\nARG FACTORY_BASE_IMAGE\r\nfrom $FACTORY_BASE_IMAGE AS tools\r\nUSER root\n",
+      "# Our toolchain.\n\nARG PYTHON=3.12\nARG FACTORY_BASE_IMAGE\r\nfrom $FACTORY_BASE_IMAGE AS tools\r\nUSER root\n",
       "ARG FACTORY_BASE_IMAGE=node:22-bookworm\nFROM ${FACTORY_BASE_IMAGE}\n",
+      // A comment that isn't key=value is only a comment.
+      "# Python 3.12 = what the tests need\nARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n",
+      "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\nRUN apt-get update \\\n  && apt-get install -y --no-install-recommends python3-venv\n",
     ];
-    const old = [
-      "FROM node:22-bookworm\nARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n",
-      "FROM ${FACTORY_BASE_IMAGE}\n",
-      "ARG FACTORY_BASE_IMAGE\nRUN echo hi\nFROM ${FACTORY_BASE_IMAGE}\n",
-      "ARG FACTORY_BASE_IMAGE\nFROM --platform=linux/amd64 ${FACTORY_BASE_IMAGE}\n",
-      "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}-slim\n",
-      "# Nothing but a comment\n",
+    const refused: [string, string][] = [
+      ["FROM node:22-bookworm\nARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE"],
+      ["FROM ${FACTORY_BASE_IMAGE}\n", "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE"],
+      ["ARG FACTORY_BASE_IMAGE\nRUN echo hi\nFROM ${FACTORY_BASE_IMAGE}\n", "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE"],
+      ["ARG FACTORY_BASE_IMAGE\nFROM --platform=linux/amd64 ${FACTORY_BASE_IMAGE}\n", "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE"],
+      ["ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}-slim\n", "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE"],
+      ["# Nothing but a comment\n", "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE"],
+      // A parser directive would choose BuildKit's frontend, or how the file is read, before the factory's last stage.
+      ["# syntax=docker/dockerfile:1\nARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", "it has a parser directive (# syntax=docker/dockerfile:1): the factory chooses how the file is read"],
+      ["#syntax=example.com/frontend\nARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", "it has a parser directive (#syntax=example.com/frontend): the factory chooses how the file is read"],
+      ["# escape=`\nARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", "it has a parser directive (# escape=`): the factory chooses how the file is read"],
+      ["# Toolchain\n\n# check=skip=all\nARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", "it has a parser directive (# check=skip=all): the factory chooses how the file is read"],
+      // One stage only: a later stage could copy the hook and settings back and make another agent.
+      [
+        "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE} AS tools\nRUN echo hi\nFROM ${FACTORY_BASE_IMAGE}\nCOPY --from=tools /opt/factory /opt/factory\n",
+        "it has more than one FROM: the short form is one stage, on the base image",
+      ],
+      ["ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\nRUN echo hi\nFR\\\nOM debian:bookworm\n", "it has more than one FROM: the short form is one stage, on the base image"],
+      ["ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n  from debian:bookworm\n", "it has more than one FROM: the short form is one stage, on the base image"],
     ];
     const { adapter, request } = await withBase();
 
+    for (const dockerfile of short) expect(shortFormProblem(dockerfile), dockerfile).toBeUndefined();
     for (const dockerfile of short) expect(await adapter.ensureRepo({ ...request, dockerfile }), dockerfile).toMatchObject({ ok: true });
-    for (const dockerfile of old) expect(await adapter.ensureRepo({ ...request, dockerfile }), dockerfile).toMatchObject({ ok: false, error: expect.stringContaining("old full-template form") });
+    for (const [dockerfile, why] of refused) expect(shortFormProblem(dockerfile), dockerfile).toBe(why);
+    for (const [dockerfile, why] of refused) {
+      expect(await adapter.ensureRepo({ ...request, dockerfile }), dockerfile).toMatchObject({ ok: false, error: `Its .sandcastle/Dockerfile isn't in the short form: ${why}.` });
+    }
+  });
+
+  it("puts the factory's own syntax line first, so BuildKit reads every repo's file the same way", async () => {
+    const { adapter, docker, request } = await withBase();
+
+    await adapter.ensureRepo(request);
+
+    expect(docker.builds().at(-1)!.dockerfile!.startsWith(`${FACTORY_SYNTAX}${REPO_DOCKERFILE}`)).toBe(true);
   });
 
   it("reuses an image with its tag; a changed Dockerfile or a new Base image id is a new tag", async () => {

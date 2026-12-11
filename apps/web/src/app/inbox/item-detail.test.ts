@@ -190,9 +190,10 @@ const SAMPLES: Readonly<
       title: "kobikis/turncall's .sandcastle/Dockerfile needs converting to the short form. Its Runs wait until you convert it or use the base image.",
       targetRepo: "kobikis/turncall",
       dockerfileHash: "0123456789abcdef",
+      problem: "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE",
     },
     shows: [
-      "The factory won't build .sandcastle/Dockerfile on kobikis/turncall's default branch: it doesn't start with ARG FACTORY_BASE_IMAGE and FROM ${FACTORY_BASE_IMAGE}",
+      "The factory won't build .sandcastle/Dockerfile on kobikis/turncall's default branch: it isn't in the short form (its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE).",
       "Its Runs wait until then, and none counts as a failed attempt.",
       "The short form ARG FACTORY_BASE_IMAGE FROM ${FACTORY_BASE_IMAGE}",
       "USER root RUN apt-get update",

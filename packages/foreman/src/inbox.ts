@@ -1,6 +1,7 @@
 import type { DiffLine } from "./line-diff.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
+import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
@@ -581,10 +582,9 @@ export function sandboxBuildFailedText(item: Pick<SandboxBuildFailedItem, "image
 }
 
 /**
- * A Target Repo's `.sandcastle/Dockerfile` on its default branch is still in
- * the old full-template form (its first `FROM` isn't `${FACTORY_BASE_IMAGE}`
- * after `ARG FACTORY_BASE_IMAGE`), so the factory refused it before any
- * build (ADR-0018). The repo's Runs wait while it is open, and none counts as
+ * A Target Repo's `.sandcastle/Dockerfile` on its default branch isn't in the
+ * short form (`problem`, from `shortFormProblem`: most often it is still the
+ * old full-template form), so the factory refused it before any build (ADR-0018). The repo's Runs wait while it is open, and none counts as
  * a failed attempt. Approving (Check again) reads the file again, once the
  * owner has pushed the short form; rejecting is Use the base image, the same
  * choice as on a failed repo build, kept until the file (`dockerfileHash`)
@@ -596,6 +596,8 @@ export interface SandboxDockerfileOldFormItem extends InboxItemBase {
   readonly targetRepo: string;
   /** The hash of the refused `.sandcastle/Dockerfile`, which Use the base image is kept for. */
   readonly dockerfileHash: string;
+  /** Why it isn't in the short form, as `shortFormProblem` says it. */
+  readonly problem: string;
 }
 
 /** Where the factory's docs say how a repo's `.sandcastle/Dockerfile` is written: docs/reference.md, "Sandbox images". */
@@ -623,16 +625,12 @@ export const SHORT_FORM_DOCKERFILE_EXAMPLE = [
   "",
 ].join("\n");
 
-/** What a Dockerfile still in the old form means while its item is open, in the words every Surface shows above the short form's example. */
-export function sandboxDockerfileOldFormText(item: Pick<SandboxDockerfileOldFormItem, "targetRepo">): InboxText {
+/** What a Dockerfile not in the short form means while its item is open, in the words every Surface shows above the short form's example. */
+export function sandboxDockerfileOldFormText(item: Pick<SandboxDockerfileOldFormItem, "targetRepo" | "problem">): InboxText {
   return [
     "The factory won't build ",
-    { code: ".sandcastle/Dockerfile" },
-    ` on ${item.targetRepo}'s default branch: it doesn't start with `,
-    { code: "ARG FACTORY_BASE_IMAGE" },
-    " and ",
-    { code: "FROM ${FACTORY_BASE_IMAGE}" },
-    ", so it is still the old full-template form, its own copy of the factory's machinery. The factory now keeps that machinery in its base image, and adds its own last stage to every repo's image. Rewrite the file in the short form below, keeping only the repo's own toolchain (no hardening block, finish check, Claude Code or skills), push it to the default branch, then Check again. Its Runs wait until then, and none counts as a failed attempt.",
+    { code: SANDBOX_DOCKERFILE_PATH },
+    ` on ${item.targetRepo}'s default branch: it isn't in the short form (${item.problem}). The old full-template form had its own copy of the factory's machinery; the factory now keeps that machinery in its base image, and adds its own last stage to every repo's image. Rewrite the file in the short form below, keeping only the repo's own toolchain (no hardening block, finish check, Claude Code or skills), push it to the default branch, then Check again. Its Runs wait until then, and none counts as a failed attempt.`,
   ];
 }
 

@@ -3,7 +3,7 @@ import type { CommandResult, RebuildSandboxImage, ResolveInboxItem } from "./com
 import type { ForemanContext } from "./context.ts";
 import type { SandboxBuildFailedItem, SandboxDockerfileOldFormItem } from "./inbox.ts";
 import type { RepoHost, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
-import { BASE_IMAGE_REPOSITORY, isShortFormDockerfile, SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
+import { BASE_IMAGE_REPOSITORY, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
 import { errorText } from "./text.ts";
 
 /** What the sandbox images need from the Foreman that hosts them. */
@@ -34,9 +34,9 @@ export function repoImageFailed(targetRepo: string): string {
   return `${targetRepo}'s sandbox image failed to build, so the Order's next Run waits until you retry it or use the base image from the Inbox.`;
 }
 
-/** Why a Run waits while its repo's Dockerfile is in the old full-template form, as an Order's conversation says it. */
+/** Why a Run waits while its repo's Dockerfile isn't in the short form (the old full-template form, say), as an Order's conversation says it. */
 export function repoDockerfileOldForm(targetRepo: string): string {
-  return `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} is in the old full-template form, so the Order's next Run waits until you convert it or use the base image from the Inbox.`;
+  return `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} isn't in the short form, so the Order's next Run waits until you convert it or use the base image from the Inbox.`;
 }
 
 /** A repo the owner chose to run on the Base image while its Dockerfile is the one that failed (by hash). */
@@ -95,7 +95,7 @@ export const SANDBOX_IMAGE_SUMMARIES = {
   override: `You chose Use the base image for its current ${SANDBOX_DOCKERFILE_PATH}, so its Runs use the base image until the file changes. Rebuild tries its own image again.`,
   building: `Its image is building from its ${SANDBOX_DOCKERFILE_PATH}. Its Runs wait until it's built.`,
   failed: "Its image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
-  oldForm: `Its ${SANDBOX_DOCKERFILE_PATH} is in the old full-template form, so the factory won't build it. Its Runs wait until you convert it to the short form and rebuild, or use the base image from the Inbox.`,
+  oldForm: `Its ${SANDBOX_DOCKERFILE_PATH} isn't in the short form, so the factory won't build it. Its Runs wait until you convert it to the short form and rebuild, or use the base image from the Inbox.`,
   baseBuilding: "The factory is building its sandbox base image. Every Run waits until it's built.",
   baseFailed: "The sandbox base image failed to build. Every Run waits until you retry it from the Inbox.",
   unchecked: `Not looked at since the factory started: its ${SANDBOX_DOCKERFILE_PATH} is read before its next Run.`,
@@ -328,8 +328,9 @@ export function createSandboxImages(host: SandboxImagesHost) {
     }
     // The Dockerfile changed on the default branch: Use the base image ended by itself.
     if (chosen !== undefined) overrides.delete(targetRepo);
-    if (!isShortFormDockerfile(dockerfile)) {
-      await refuseOldForm(targetRepo, hash);
+    const problem = shortFormProblem(dockerfile);
+    if (problem !== undefined) {
+      await refuseOldForm(targetRepo, hash, problem);
       return;
     }
     const key = `${hash} ${baseImage}`;
@@ -347,15 +348,16 @@ export function createSandboxImages(host: SandboxImagesHost) {
     } else buildRepo(targetRepo, dockerfile, baseImage, hash, key, options.rebuild);
   }
 
-  /** The repo's Dockerfile is in the old full-template form: refused before any build, with one item for the repo, and its Runs wait. */
-  async function refuseOldForm(targetRepo: string, hash: string): Promise<void> {
+  /** The repo's Dockerfile isn't in the short form (`problem` says why): refused before any build, with one item for the repo, and its Runs wait. */
+  async function refuseOldForm(targetRepo: string, hash: string, problem: string): Promise<void> {
     repos.set(targetRepo, { state: "oldForm" });
-    console.error(`${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} is in the old full-template form; the factory won't build it`);
+    console.error(`${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} isn't in the short form (${problem}); the factory won't build it`);
     await host.openInboxItem({
       kind: "SandboxDockerfileOldForm",
       title: `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} needs converting to the short form. Its Runs wait until you convert it or use the base image.`,
       targetRepo,
       dockerfileHash: hash,
+      problem,
     });
   }
 
@@ -446,9 +448,8 @@ export function createSandboxImages(host: SandboxImagesHost) {
     if (base.state !== "ready") return { ok: false, error: "The sandbox base image is still building: every repo's image waits for it." };
     if (repos.get(targetRepo)?.state === "building") return { ok: false, error: `${targetRepo}'s sandbox image is already building.` };
     const item = repoItem(targetRepo);
-    if (item?.kind === "SandboxDockerfileOldForm" && (await stillOldForm(targetRepo))) {
-      return { ok: false, error: `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} is still in the old full-template form: convert it to the short form first.` };
-    }
+    const stillRefused = item?.kind === "SandboxDockerfileOldForm" ? await stillOldForm(targetRepo) : undefined;
+    if (stillRefused !== undefined) return { ok: false, error: `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} still isn't in the short form (${stillRefused}): convert it first.` };
     if (item !== undefined) await host.closeInboxItem(item, { outcome: "Approved", from: command.from, comment: "Rebuilt from the Target Repo page." });
     overrides.delete(targetRepo);
     repos.delete(targetRepo);
@@ -462,13 +463,13 @@ export function createSandboxImages(host: SandboxImagesHost) {
     return { ok: true };
   }
 
-  /** Whether the repo's Dockerfile on its default branch is still in the old form (one that can't be read counts as not: the fresh look says why). */
-  async function stillOldForm(targetRepo: string): Promise<boolean> {
+  /** Why the repo's Dockerfile on its default branch still isn't in the short form, or undefined when it is (or can't be read: the fresh look says why). */
+  async function stillOldForm(targetRepo: string): Promise<string | undefined> {
     try {
       const dockerfile = await host.repoHost.readFile(targetRepo, SANDBOX_DOCKERFILE_PATH);
-      return dockerfile !== undefined && dockerfile.trim() !== "" && !isShortFormDockerfile(dockerfile);
+      return dockerfile === undefined || dockerfile.trim() === "" ? undefined : shortFormProblem(dockerfile);
     } catch {
-      return false;
+      return undefined;
     }
   }
 

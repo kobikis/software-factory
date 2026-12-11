@@ -6,7 +6,7 @@ import type { InboxResolution, OnboardingItem } from "./inbox.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import { ORIGIN_NAMES, type OrderView, type Surface } from "./orders.ts";
 import type { BrainPage, FinishCheckRequest, ForemanPorts, RepoPullRequest, RunEvent, SandboxImageBuild, TestRunResult } from "./ports/index.ts";
-import { isShortFormDockerfile, SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
+import { SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
 import { testCommand } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { errorText, plural } from "./text.ts";
@@ -22,7 +22,7 @@ export { ONBOARDING_ROLE };
  */
 export const ONBOARDING_FILES = {
   skillsConfig: "docs/agents/issue-tracker.md",
-  sandboxImage: ".sandcastle/Dockerfile",
+  sandboxImage: SANDBOX_DOCKERFILE_PATH,
   agentMap: "docs/agents/agent-map.md",
   runRecipe: "docs/agents/run-recipe.md",
 } as const;
@@ -140,7 +140,7 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     "- If neither CLAUDE.md nor AGENTS.md exists, create CLAUDE.md.",
     "",
     "Then also write:",
-    `1. \`${ONBOARDING_FILES.sandboxImage}\`, only if this repo needs something to build or test it that the factory's sandbox base image doesn't have. Every Run of the repo works in the base image, or in the image built on it from this file. The base image is Debian bookworm (\`node:22-bookworm\`) with Node 22 and npm, git, curl, jq, the GitHub CLI, Playwright with Chromium, Debian's Python 3.11 and the usual build tools (gcc, make). If the base image has everything the repo needs, write no \`${ONBOARDING_FILES.sandboxImage}\`. Otherwise write it in the short form below and add only what the repo needs: system packages after \`USER root\`, tools the agent installs for itself (uv and its Pythons, rustup) after \`USER agent\`; replace the commented-out placeholders and drop a section the repo doesn't need. Keep the first two lines as they are. Nothing else from the factory goes in it (no hardening, finish check, npm config, Claude Code, skills plugin, \`agent\` user or \`ENTRYPOINT\`: the base image has them), and nothing is copied from the repo (the build sees only the Dockerfile). No \`|| true\` on an install: a package that doesn't exist must fail the build. If you write it, add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
+    `1. \`${ONBOARDING_FILES.sandboxImage}\`, only if this repo needs something to build or test it that the factory's sandbox base image doesn't have. Every Run of the repo works in the base image, or in the image built on it from this file. The base image is Debian bookworm (\`node:22-bookworm\`) with Node 22 and npm, git, curl, jq, the GitHub CLI, Playwright with Chromium, Debian's Python 3.11 and the usual build tools (gcc, make). If the base image has everything the repo needs, write no \`${ONBOARDING_FILES.sandboxImage}\`. Otherwise write it in the short form below and add only what the repo needs: system packages after \`USER root\`, tools the agent installs for itself (uv and its Pythons, rustup) after \`USER agent\`; replace the commented-out placeholders and drop a section the repo doesn't need. Keep the first two lines as they are, with no \`# syntax=\` or other parser directive above them and no second \`FROM\`. Nothing else from the factory goes in it (no hardening, finish check, npm config, Claude Code, skills plugin, \`agent\` user or \`ENTRYPOINT\`: the base image has them), and nothing is copied from the repo (the build sees only the Dockerfile). No \`|| true\` on an install: a package that doesn't exist must fail the build. If you write it, add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
     `2. \`${ONBOARDING_FILES.agentMap}\`, a short agent map (under 60 lines): what the repo is, where its main code, tests and docs live, the commands to install, build, test and lint it, and anything an agent must not touch.`,
     `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails. If the repo has no tests yet, leave \`## Test\` out and end your final message with \`${NO_TESTS_MARK}\` on a line of its own: the factory tells the owner, and proposes a Test section once an Order adds tests).`,
     "   Installing packages in Boot and Test: the image's npm runs no dependency's install scripts and installs no version published under 3 days ago. If the repo needs a package's install script (a native module, say), run `npm rebuild --ignore-scripts=false <package>` after installing, for that package only, and say why in the Run Recipe; never turn install scripts back on for every package. For Python, use `pip install --only-binary :all:` (wheels only, so no package's build script runs at install); a package with no wheel gets `--no-binary <package>` and a line saying why.",
@@ -543,11 +543,9 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     }
     if (base.override) return runTests(checked, { dockerfile: hasDockerfile, image: { kind: "override", image: base.image }, ...(test && { test }) });
     if (!hasDockerfile) return runTests(checked, { dockerfile: false, image: { kind: "base", image: base.image }, ...(test && { test }) });
-    if (!isShortFormDockerfile(dockerfile!)) {
-      return failed(checked, {
-        what: `Its \`${SANDBOX_DOCKERFILE_PATH}\` isn't in the short form: it must start with \`ARG FACTORY_BASE_IMAGE\` and \`FROM \${FACTORY_BASE_IMAGE}\`, with only comments and other ARGs before them, and hold only the repo's own toolchain.`,
-        output: "",
-      });
+    const problem = shortFormProblem(dockerfile!);
+    if (problem !== undefined) {
+      return failed(checked, { what: `Its \`${SANDBOX_DOCKERFILE_PATH}\` isn't in the short form: ${problem}.`, output: "" });
     }
     await say(order, `Checking the Onboarding of ${targetRepo} before its PR: building its \`${SANDBOX_DOCKERFILE_PATH}\` on the base image.`);
     void ports.sandboxImages

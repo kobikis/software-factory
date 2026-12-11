@@ -133,7 +133,7 @@ describe("a repo's old-form sandbox Dockerfile in Slack", () => {
     const { item, message } = await oldForm();
 
     const blocks = JSON.stringify(message()!.blocks);
-    expect(blocks).toContain("on kobikis/turncall's default branch: it doesn't start with `ARG FACTORY_BASE_IMAGE` and `FROM ${FACTORY_BASE_IMAGE}`");
+    expect(blocks).toContain("on kobikis/turncall's default branch: it isn't in the short form (its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE).");
     expect(blocks).toContain("```ARG FACTORY_BASE_IMAGE\\nFROM ${FACTORY_BASE_IMAGE}\\n");
     expect(blocks).toContain(`<${SANDBOX_IMAGES_DOCS_URL}|`);
     expect(blocks).toContain(INBOX_CHOICE_TEXT.SandboxDockerfileOldForm);
