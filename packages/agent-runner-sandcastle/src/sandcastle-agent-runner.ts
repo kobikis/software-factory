@@ -123,6 +123,12 @@ interface Run {
   evidenceDir?: string;
   /** The host folder holding its Skills from the Skill Library as the `library` plugin, for a Run that has any. */
   pluginDir?: string;
+  /**
+   * Its Skills as it started with them, kept in memory (never saved) while it
+   * works or once it finished, so a finished Run the Foreman continues gets
+   * them again in a new folder: every turn has the same Skills.
+   */
+  skills?: NonNullable<RunRequest["skills"]>;
   controller?: AbortController;
   /** Events reach the Foreman one at a time, in order. */
   reports: Promise<void>;
@@ -278,7 +284,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       cost: NO_COST,
       commits: [],
       ...(evidenceDir !== undefined && { evidenceDir }),
-      ...(pluginDir !== undefined && { pluginDir }),
+      ...(pluginDir !== undefined && { pluginDir, skills }),
       reports: Promise.resolve(),
     };
     this.#runs.set(id, run);
@@ -327,6 +333,8 @@ export class SandcastleAgentRunner implements AgentRunner {
     const run = this.#require(runId);
     if (run.state !== "Finished") throw new Error(`Run ${runId} is ${run.state}, not finished`);
     if (run.sessionId === undefined) throw new Error(`Run ${runId}'s session was not captured, so it can't be continued`);
+    // Its Skills went with its last turn: written again, as they were when it started, and checked as on every turn.
+    if (run.skills !== undefined && run.pluginDir === undefined) run.pluginDir = await this.#libraryPlugin(run.id, run.skills);
     run.state = "Running";
     this.#turn(run, prompt, run.sessionId);
   }
@@ -350,6 +358,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     run.state = "Stopped";
     run.controller?.abort(new Error(`Run ${runId} was stopped`));
     this.#removeLibraryPlugin(run);
+    delete run.skills;
     if (waiting) this.#save();
   }
 
@@ -717,7 +726,10 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#report(run, event);
     run.state = state;
     delete run.controller;
-    if (state !== "WaitingOnOwner") this.#removeLibraryPlugin(run);
+    // Only a finished Run may be continued: any other end needs its Skills no more. A finished Run without them in
+    // memory (it waited across a restart) keeps its folder, the only copy, until the runner's next start sweeps it.
+    if (state !== "WaitingOnOwner" && !(state === "Finished" && run.skills === undefined)) this.#removeLibraryPlugin(run);
+    if (state !== "WaitingOnOwner" && state !== "Finished") delete run.skills;
     this.#save();
   }
 
