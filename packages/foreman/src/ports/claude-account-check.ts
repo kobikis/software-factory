@@ -1,8 +1,10 @@
+import type { ClaudeAccountRefusalKind } from "./agent-runner.ts";
+
 /**
  * Why Claude still won't take the factory's work: its credit ran out, it
  * refused the credential, or the check couldn't reach Claude at all.
  */
-export type ClaudeAccountCheckRefusal = "credit" | "credential" | "unreachable";
+export type ClaudeAccountCheckRefusal = ClaudeAccountRefusalKind | "unreachable";
 
 /** What a check of the factory's Claude credential found. Never holds the credential. */
 export type ClaudeAccountCheckResult =

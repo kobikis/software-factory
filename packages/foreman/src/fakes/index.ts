@@ -52,6 +52,7 @@ import type {
   NewTicket,
   PlanLimit,
   ClaudeAccountRefusal,
+  ClaudeAccountRefusalKind,
   NewRepo,
   ProposedBranch,
   PullRequest,
@@ -1562,11 +1563,11 @@ export interface CannedAgentRunnerOptions {
    * order: each fails at once with CANNED_REFUSALS' words for that kind. The
    * Runs after them work as usual. None by default.
    */
-  readonly refusals?: readonly ClaudeAccountRefusal["kind"][];
+  readonly refusals?: readonly ClaudeAccountRefusalKind[];
 }
 
 /** What a canned agent reports when Claude's account refuses it, by kind, as Claude Code words it. */
-export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusal["kind"], string>> = {
+export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>> = {
   credit: "claude-code exited with code 1: Credit balance is too low",
   credential: 'claude-code exited with code 1: API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}',
 };
@@ -1608,7 +1609,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   /** Ticket Runs that asked their Question; each finishes once resumed. */
   readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
   /** The refusals still to come, one per Run started. */
-  readonly #refusals: ClaudeAccountRefusal["kind"][];
+  readonly #refusals: ClaudeAccountRefusalKind[];
 
   constructor({
     rounds = CANNED_GRILLING,

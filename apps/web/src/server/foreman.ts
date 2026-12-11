@@ -12,6 +12,7 @@ import {
   systemClock,
   type AgentRunner,
   type BrainStore,
+  type ClaudeAccountRefusalKind,
   type Foreman,
   type ForemanOptions,
   type Repo,
@@ -24,6 +25,7 @@ import {
   type Tracker,
 } from "@software-factory/foreman";
 import {
+  CANNED_REFUSALS,
   CannedAgentRunner,
   CannedSupervisor,
   createFakePorts,
@@ -178,11 +180,11 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
  * per canned Run Claude's account refuses, the first Runs started; to try the
  * Claude account hold without spending anything. Anything else is ignored.
  */
-function cannedRefusals(value: string | undefined): ("credit" | "credential")[] {
+function cannedRefusals(value: string | undefined): ClaudeAccountRefusalKind[] {
   return (value ?? "")
     .split(",")
     .map((kind) => kind.trim())
-    .filter((kind): kind is "credit" | "credential" => kind === "credit" || kind === "credential");
+    .filter((kind): kind is ClaudeAccountRefusalKind => Object.hasOwn(CANNED_REFUSALS, kind));
 }
 
 /**

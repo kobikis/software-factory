@@ -263,13 +263,16 @@ export interface PlanLimit {
   readonly message: string;
 }
 
+/** Why Claude's account refused the work: its credit ran out, or it refused the credential. */
+export type ClaudeAccountRefusalKind = "credit" | "credential";
+
 /**
  * Claude's account refused the work: its credit ran out ("Credit balance is
  * too low"), or Claude refused the credential (401, an invalid or revoked
  * key, an expired subscription token). No retry fixes it until the owner does.
  */
 export interface ClaudeAccountRefusal {
-  readonly kind: "credit" | "credential";
+  readonly kind: ClaudeAccountRefusalKind;
   /** What the agent reported, with anything shaped like a credential redacted. */
   readonly message: string;
 }
