@@ -5,6 +5,8 @@ import type {
   AssistantMcpSignInRefused,
   AssistantMcpToolsResult,
   HostResolver,
+  ClaudeAccountCheck,
+  ClaudeAccountCheckResult,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
   AssistantActionDecision,
@@ -1953,6 +1955,7 @@ export interface FakePorts extends ForemanPorts {
   readonly hostResolver: FakeHostResolver;
   readonly connectionSecrets: InMemoryConnectionSecrets;
   readonly oauthHttp: FakeOAuthHttp;
+  readonly claudeAccountCheck: FakeClaudeAccountCheck;
 }
 
 /** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
@@ -2247,6 +2250,21 @@ export class FakeHostResolver implements HostResolver {
   }
 }
 
+/**
+ * The check of the factory's Claude credential, as a test scripts it: Claude
+ * takes the credential unless `answer` says otherwise, or answers when the
+ * test's own promise does.
+ */
+export class FakeClaudeAccountCheck implements ClaudeAccountCheck {
+  answer: ClaudeAccountCheckResult | (() => Promise<ClaudeAccountCheckResult>) = { ok: true };
+  /** How many times the check was asked. */
+  checks = 0;
+  async check(): Promise<ClaudeAccountCheckResult> {
+    this.checks += 1;
+    return typeof this.answer === "function" ? this.answer() : this.answer;
+  }
+}
+
 /** A fake that can be saved as plain JSON and put back. */
 export interface SavableFake {
   snapshot(): unknown;
@@ -2311,5 +2329,6 @@ export function createFakePorts(
     hostResolver: new FakeHostResolver(),
     connectionSecrets: new InMemoryConnectionSecrets(),
     oauthHttp: new FakeOAuthHttp(),
+    claudeAccountCheck: new FakeClaudeAccountCheck(),
   };
 }

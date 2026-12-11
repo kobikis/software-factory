@@ -93,6 +93,7 @@ import type {
   CommitSummary,
   ForemanPorts,
   PlanLimit,
+  ClaudeAccountCheckResult,
   ClaudeAccountRefusal,
   ReattachedRun,
   RunEvent,
@@ -2270,7 +2271,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     resolvedInbox = resolvedInbox.filter((item) => item.orderId !== order.id);
   }
 
-  async function resolveInboxItem(command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
+  async function resolveInboxItem(command: ResolveInboxItem, checked?: ClaudeAccountCheckResult): Promise<CommandResult<ResolveInboxItem>> {
     if (!isSurface(command.from)) return { ok: false, error: "A decision must say which Surface it came from." };
     if (command.decision !== "approve" && command.decision !== "reject") {
       return { ok: false, error: "The decision must be approve or reject." };
@@ -2280,13 +2281,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (isAnswerItem(item)) return { ok: false, error: `A ${item.kind === "SeamCheck" ? "seam check" : "Question"} needs an answer, not a decision.` };
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     const resolve = decide[item.kind] as Decide<typeof item.kind>;
-    return resolve(item as never, command, comment);
+    return resolve(item as never, command, comment, checked);
   }
 
   type Decide<K extends DecisionItemKind> = (
     item: Extract<InboxItem, { kind: K }>,
     command: ResolveInboxItem,
     comment: string,
+    /** For Resume on a Claude account item: the check of the factory's Claude credential, made outside the queue. */
+    checked?: ClaudeAccountCheckResult,
   ) => Promise<CommandResult<ResolveInboxItem>>;
 
   /** How the Foreman carries out the owner's decision on each kind of item. */
@@ -2310,9 +2313,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await pauses.resolve(item, command.decision, command.from);
       return { ok: true };
     },
-    ClaudeAccount: async (item, command) => {
-      await pauses.resolveClaudeAccount(item, command.decision, command.from);
-      return { ok: true };
+    ClaudeAccount: async (item, command, _comment, checked) => {
+      if (command.decision === "reject") {
+        await pauses.stopClaudeAccount(item, command.from);
+        return { ok: true };
+      }
+      // Resume comes with its check (`execute` makes it outside the queue); checking here instead would hold the queue up.
+      const error = await pauses.resumeClaudeAccount(item, command.from, checked ?? (await checkClaudeAccount()));
+      return error === undefined ? { ok: true } : { ok: false, error };
     },
     OrderCap: async (item, command) => {
       await budget.resolve(item, command.decision, command.from);
@@ -2451,6 +2459,27 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
+  /** True for the owner's Resume on an open Claude account item, which a Surface may send it. */
+  function isClaudeAccountResume(command: unknown): command is ResolveInboxItem {
+    if (typeof command !== "object" || command === null) return false;
+    const { type, decision, itemId, from } = command as Partial<ResolveInboxItem>;
+    if (type !== "ResolveInboxItem" || decision !== "approve" || !isSurface(from) || typeof itemId !== "string") return false;
+    return inbox.get(itemId)?.kind === "ClaudeAccount" && telegramRefusal(command as ResolveInboxItem, (id) => inbox.get(id)) === undefined;
+  }
+
+  /**
+   * Asks Claude whether it takes the factory's credential now. A check that
+   * throws couldn't reach Claude; its error isn't kept, since it might hold
+   * something of the credential.
+   */
+  async function checkClaudeAccount(): Promise<ClaudeAccountCheckResult> {
+    try {
+      return await ports.claudeAccountCheck.check();
+    } catch {
+      return { ok: false, refusal: "unreachable", message: "The check of the factory's Claude credential failed before Claude answered." };
+    }
+  }
+
   // Recovery runs first, before any command or Run event.
   const recovered = serially(recover).catch((error: unknown) => console.error("Foreman could not recover after its restart", error));
 
@@ -2464,9 +2493,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
       // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
       if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
+      // Resume on a Claude account item asks Claude about the factory's credential first, outside the queue:
+      // a slow answer holds up nothing else, and the item is looked at afresh once it is in.
+      if (isClaudeAccountResume(command)) return recovered.then(checkClaudeAccount).then((checked) => queued(undefined, checked)) as Promise<CommandResult<C>>;
       return queued() as Promise<CommandResult<C>>;
 
-      function queued(skills?: TaskSkillsRead): Promise<CommandResult> {
+      function queued(skills?: TaskSkillsRead, checked?: ClaudeAccountCheckResult): Promise<CommandResult> {
         return serially(async (): Promise<CommandResult> => {
           const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
           if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
@@ -2482,7 +2514,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             case "DeleteOrder":
               return orderDeletion.delete(command as DeleteOrder);
             case "ResolveInboxItem":
-              return resolveInboxItem(command as ResolveInboxItem);
+              return resolveInboxItem(command as ResolveInboxItem, checked);
             case "AnswerQuestion":
               return answerQuestion(command as AnswerQuestion);
             case "SetOrderCap":

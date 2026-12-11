@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
 import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
 
@@ -178,6 +178,86 @@ describe("Resume on a Claude account item", () => {
     expect(latestRun().runId).toBe("run-3");
     expect(latestRun().request.prompt).toContain("to-spec");
     expect(order().phase).toBe("Grilling");
+  });
+});
+
+describe("Resume checks the factory's Claude credential first", () => {
+  it("asks the check once, and lifts the hold when Claude takes the credential", async () => {
+    const { ports, order, accountItems, resolve } = await building();
+    await ports.agentRunner.refuse("run-4", CREDIT);
+
+    expect(await resolve("approve")).toEqual({ ok: true });
+
+    expect(ports.claudeAccountCheck.checks).toBe(1);
+    expect(order().hold).toBeUndefined();
+    expect(accountItems()).toEqual([]);
+  });
+
+  it.each([
+    ["credit", "Your credit balance is too low to access the Anthropic API.", /credit ran out/],
+    ["credential", "Claude refused the API key: it's wrong or revoked.", /refused the factory's credential/],
+    ["unreachable", "Couldn't reach Claude: getaddrinfo ENOTFOUND api.anthropic.com", /couldn't reach Claude/],
+  ] as const)("keeps the hold when the check answers %s, shows the new reason on the item, and returns it", async (refusal, message, title) => {
+    const { ports, events, order, ticket, accountItems, resolve, latestRun } = await building();
+    await ports.agentRunner.refuse("run-4", CREDIT);
+    const item = accountItems()[0]!;
+    const runs = ports.agentRunner.runs.length;
+    ports.claudeAccountCheck.answer = { ok: false, refusal, message };
+
+    const result = await resolve("approve");
+
+    expect(result).toEqual({ ok: false, error: expect.stringContaining(message) });
+    expect(order().hold).toMatchObject({ reason: "ClaudeAccount" });
+    expect(ticket().state).toBe("Ready");
+    expect(ports.agentRunner.runs.length).toBe(runs);
+    expect(latestRun().runId).toBe("run-4");
+    expect(accountItems()).toHaveLength(1);
+    expect(accountItems()[0]).toMatchObject({ id: item.id, refusal, message: expect.stringContaining(message), orderIds: item.orderIds });
+    expect(accountItems()[0]!.title).toMatch(title);
+    expect(events).toContainEqual(expect.objectContaining({ type: "InboxItemUpdated", item: expect.objectContaining({ id: item.id, refusal }) }));
+    expect(events).not.toContainEqual(expect.objectContaining({ type: "InboxItemResolved", item: expect.objectContaining({ id: item.id }) }));
+  });
+
+  it("lifts the hold on a later Resume, once Claude takes the credential", async () => {
+    const { ports, order, ticket, accountItems, resolve } = await building();
+    await ports.agentRunner.refuse("run-4", CREDIT);
+    ports.claudeAccountCheck.answer = { ok: false, refusal: "credit", message: "Your credit balance is too low." };
+    await resolve("approve");
+
+    ports.claudeAccountCheck.answer = { ok: true };
+    expect(await resolve("approve")).toEqual({ ok: true });
+
+    expect(ports.claudeAccountCheck.checks).toBe(2);
+    expect(order().hold).toBeUndefined();
+    expect(accountItems()).toEqual([]);
+    expect(ticket().state).toBe("Running");
+  });
+
+  it("doesn't check anything for Stop", async () => {
+    const { ports, resolve } = await building();
+    await ports.agentRunner.refuse("run-4", CREDIT);
+
+    await resolve("reject");
+
+    expect(ports.claudeAccountCheck.checks).toBe(0);
+  });
+
+  it("checks outside the Foreman's queue: other commands go on while Claude answers, and a Stop meanwhile wins", async () => {
+    const { ports, foreman, order, accountItems, startOrder } = await building();
+    await ports.agentRunner.refuse("run-4", CREDIT);
+    const itemId = accountItems()[0]!.id;
+    let answer: (result: { ok: true }) => void = () => {};
+    ports.claudeAccountCheck.answer = () => new Promise((done) => (answer = done));
+
+    const resuming = foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(ports.claudeAccountCheck.checks).toBe(1));
+    const later = await startOrder("Add a changelog page");
+    expect(later.order().hold).toBeUndefined();
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "reject", from: "slack" })).toEqual({ ok: true });
+    answer({ ok: true });
+
+    expect(await resuming).toEqual({ ok: false, error: "That Inbox item is already resolved, or there is no such item." });
+    expect(order().phase).toBe("Abandoned");
   });
 });
 

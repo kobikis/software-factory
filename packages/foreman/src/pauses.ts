@@ -2,7 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { codingHoursEnd } from "./coding-hours.ts";
 import type { ClaudeAccountItem, InboxDecision, InboxItem, InboxResolution, PlanLimitItem } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
-import type { ClaudeAccountRefusal, PlanLimit, Timer } from "./ports/index.ts";
+import type { ClaudeAccountCheckRefusal, ClaudeAccountCheckResult, ClaudeAccountRefusal, PlanLimit, Timer } from "./ports/index.ts";
 import { plural } from "./text.ts";
 import type { Settings } from "./settings.ts";
 
@@ -69,6 +69,14 @@ export function ownerTime(at: Date, timeZone: string): string {
  * Both a plan limit and a Claude account hold can be open at once; new Runs
  * start only when neither holds.
  */
+/** The Claude account item's title: why Claude's account holds the Orders, and how many it holds. */
+function claudeAccountTitle(refusal: ClaudeAccountCheckRefusal, held: number): string {
+  const orders = held === 1 ? "1 Order is" : `${plural(held, "Order")} are`;
+  if (refusal === "unreachable") return `Claude's account refused the work, and Resume couldn't reach Claude to check it again. ${orders} held until you resume.`;
+  const why = refusal === "credit" ? "its credit ran out" : "it refused the factory's credential";
+  return `Claude's account refused the work: ${why}. ${orders} held until you resume.`;
+}
+
 export function createPauses(host: PausesHost) {
   let planLimit: { readonly resetsAt: Date; readonly timer: Timer } | undefined;
   let codingHoursTimer: { readonly endsAt: number; readonly timer: Timer } | undefined;
@@ -238,10 +246,8 @@ export function createPauses(host: PausesHost) {
      */
     async claudeAccountRefused(refusal: ClaudeAccountRefusal): Promise<void> {
       const held = await holdForClaudeAccount();
-      const why = refusal.kind === "credit" ? "its credit ran out" : "it refused the factory's credential";
-      const orders = held.length === 1 ? "1 Order is" : `${plural(held.length, "Order")} are`;
       const fields = {
-        title: `Claude's account refused the work: ${why}. ${orders} held until you resume.`,
+        title: claudeAccountTitle(refusal.kind, held.length),
         refusal: refusal.kind,
         message: refusal.message,
         orderIds: held.map((order) => order.id),
@@ -275,15 +281,34 @@ export function createPauses(host: PausesHost) {
     },
 
     /**
-     * The owner's choice on a Claude account item. Resume lifts the hold and
-     * what waited starts. Stop abandons each held Order that is still open,
-     * then lets anything else start as the other holds allow.
+     * The owner's Resume on a Claude account item, going by `checked`, the
+     * check of the factory's Claude credential made for it. If Claude took
+     * the credential, the hold lifts and what waited starts. If not, the hold
+     * stays, the item shows the new reason, and the reason is returned for
+     * the Surface the owner pressed Resume on.
      */
-    async resolveClaudeAccount(item: ClaudeAccountItem, decision: InboxDecision, from: Surface): Promise<void> {
-      if (decision === "approve") {
+    async resumeClaudeAccount(item: ClaudeAccountItem, from: Surface, checked: ClaudeAccountCheckResult): Promise<string | undefined> {
+      if (checked.ok) {
         await liftClaudeAccount(item, { outcome: "Approved", from });
-        return;
+        return undefined;
       }
+      const held = host.orders().filter((order) => order.hold?.reason === "ClaudeAccount").length;
+      await host.updateInboxItem({
+        ...item,
+        title: claudeAccountTitle(checked.refusal, held),
+        refusal: checked.refusal,
+        message: `Resume checked the factory's Claude credential: ${checked.message}`,
+      });
+      return checked.refusal === "unreachable"
+        ? `Resume couldn't check the factory's Claude credential, so the hold stays: ${checked.message}`
+        : `Claude still refuses the work, so the hold stays: ${checked.message}`;
+    },
+
+    /**
+     * The owner's Stop on a Claude account item: abandons each held Order
+     * that is still open, then lets anything else start as the other holds allow.
+     */
+    async stopClaudeAccount(item: ClaudeAccountItem, from: Surface): Promise<void> {
       await host.closeInboxItem(item, { outcome: "Rejected", from });
       for (const orderId of item.orderIds) {
         const order = host.orders().find((candidate) => candidate.id === orderId);

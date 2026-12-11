@@ -9,6 +9,7 @@ import type {
   AssistantOrderSuggestion,
   AssistantOutboundAction,
   BrainProposal,
+  ClaudeAccountCheckRefusal,
   ChangeSize,
   Check,
   Cost,
@@ -402,9 +403,12 @@ export interface PlanLimitItem extends InboxItemBase {
  */
 export interface ClaudeAccountItem extends InboxItemBase {
   readonly kind: "ClaudeAccount";
-  /** Which refusal it is: the credit ran out, or the credential was refused. The latest one's. */
-  readonly refusal: "credit" | "credential";
-  /** What the agent reported, credentials redacted. The latest one's. */
+  /**
+   * Which refusal it is: the credit ran out, or the credential was refused;
+   * or, after a Resume, that its check couldn't reach Claude. The latest one's.
+   */
+  readonly refusal: ClaudeAccountCheckRefusal;
+  /** What the agent reported, or Resume's check found, credentials redacted. The latest one's. */
   readonly message: string;
   /** The Orders the hold holds. */
   readonly orderIds: readonly string[];
@@ -419,6 +423,13 @@ export function claudeAccountText(refusal: ClaudeAccountItem["refusal"]): InboxT
     { code: "CLAUDE_CODE_OAUTH_TOKEN" },
     ", or Factory settings → Claude for the factory",
   ];
+  if (refusal === "unreachable") {
+    return [
+      "Resume couldn't reach Claude to check the factory's credential, so the hold stays. Check this computer's network and Claude's status, then press Resume again. If the credential needs fixing, it is set in ",
+      ...where,
+      ".",
+    ];
+  }
   return refusal === "credit"
     ? ["The API key's credit ran out. Add credit in the Claude Console's billing, or give the factory another credential: ", ...where, ". Then press Resume."]
     : [

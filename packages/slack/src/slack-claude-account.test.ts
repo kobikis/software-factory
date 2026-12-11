@@ -78,6 +78,23 @@ describe("a Claude account hold in Slack", () => {
     expect(accountMessage()!.blocks!.some((block) => block.type === "actions")).toBe(false);
   });
 
+  it("keeps the hold when Claude still refuses the credential on Resume: says why where it was pressed, and shows the new reason in place", async () => {
+    const { ports, foreman, slack, item, accountMessage } = await refused();
+    ports.claudeAccountCheck.answer = { ok: false, refusal: "credential", message: "Claude refused the API key: it's wrong or revoked." };
+
+    await slack.receive(click("inbox_approve", item.id, accountMessage()!.ts));
+
+    expect(foreman.inbox().some((candidate) => candidate.kind === "ClaudeAccount")).toBe(true);
+    await vi.waitFor(() =>
+      expect(slack.messages()).toContainEqual(
+        expect.objectContaining({ channel: "CFACTORY", text: expect.stringMatching(/^Couldn't approve: Claude still refuses the work, so the hold stays: Claude refused the API key/) }),
+      ),
+    );
+    await vi.waitFor(() => expect(accountMessage()!.text).toContain("refused the factory's credential"));
+    expect(JSON.stringify(accountMessage()!.blocks)).toContain("Claude refused the API key");
+    expect(accountMessage()!.blocks!.some((block) => block.type === "actions")).toBe(true);
+  });
+
   it("abandons the held Orders from the Stop button, and says Stopped in place", async () => {
     const { foreman, slack, item, accountMessage } = await refused();
 

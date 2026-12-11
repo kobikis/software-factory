@@ -59,6 +59,7 @@ import { mcpHostResolver } from "./mcp-connections";
 import { mcpOAuthHttp } from "./mcp-oauth-http";
 import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
+import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check";
 import { carriedAgentSettings } from "./agent-mode";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -396,6 +397,8 @@ export function getForeman(): Foreman {
       hostResolver: mcpHostResolver(process.env),
       connectionSecrets: getConnectionSecrets(),
       oauthHttp: mcpOAuthHttp(process.env),
+      // Resume on a Claude account item checks the credential a new Run would take, as the connection env has it then.
+      claudeAccountCheck: factoryClaudeAccountCheckFromEnv(process.env, connectionEnv),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
     // The owner's latest agent mode and sandbox image, saved in either agents' checkpoint (README "Agents").
