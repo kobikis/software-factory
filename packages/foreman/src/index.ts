@@ -285,7 +285,9 @@ export {
   isSkillFilePath,
   isInBrainFolder,
 } from "./brain.ts";
-export { dossierPath, repoPagePath } from "./dossier.ts";
+export { dossierPath, repoPagePath, targetRepoOfPage } from "./dossier.ts";
+export { SANDBOX_IMAGE_SUMMARIES } from "./sandbox-images.ts";
+export type { SandboxImageView } from "./sandbox-images.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
 export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_PATH } from "./sandbox-npm.ts";
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";

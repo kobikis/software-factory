@@ -7,6 +7,9 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** How long the fake's failing build takes: long enough for the server's Surfaces (Slack) to be up when it fails, as with a real build. */
 export const FAKE_FAILING_BUILD_MS = 2_000;
 
+/** How long each of the fake's Repo image builds takes with `fail-repo-once`, so a page can be seen following one. */
+export const FAKE_REPO_BUILD_MS = 1_500;
+
 /**
  * The sandbox images the Foreman's Runs start in (ADR-0018): with real agents,
  * built with docker, each build's log kept under `dataDir/sandbox-images`;
@@ -17,6 +20,8 @@ export const FAKE_FAILING_BUILD_MS = 2_000;
  * `fail-repo-twice`, the first two Repo image builds fail that way (a repo
  * gets a Dockerfile from FACTORY_FAKE_REPO_DOCKERFILES), so both of a repo's
  * item's buttons can be tried: Retry fails again, Use the base image goes on.
+ * With `fail-repo-once`, only the first fails, and each later Repo image
+ * build takes a moment, so the Target Repo page's Rebuild can be followed.
  */
 export function sandboxImagesFromEnv(env: Env, dataDir: string): SandboxImages {
   if (env.FACTORY_AGENT_RUNNER === "sandcastle") return dockerSandboxImagesFromEnv(env, dataDir);
@@ -25,6 +30,10 @@ export function sandboxImagesFromEnv(env: Env, dataDir: string): SandboxImages {
   if (build === "fail-once") {
     images.built = false;
     images.failNext({ afterMs: FAKE_FAILING_BUILD_MS });
+  }
+  if (build === "fail-repo-once") {
+    images.failNextRepo({ afterMs: FAKE_FAILING_BUILD_MS });
+    images.repoBuildMs = FAKE_REPO_BUILD_MS;
   }
   if (build === "fail-repo-twice") {
     images.failNextRepo({ afterMs: FAKE_FAILING_BUILD_MS });

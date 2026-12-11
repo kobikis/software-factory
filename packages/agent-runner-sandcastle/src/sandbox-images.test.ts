@@ -20,12 +20,15 @@ const DOCKERFILE = "FROM node:22-bookworm\nARG AGENT_UID=1000\nARG AGENT_GID=100
  * arguments, environment and build context under `dir/calls`, says an image
  * exists when `dir/images` has a file for it, makes one on a build, fails a
  * build while `dir/fail-build` exists (printing 80 numbered lines), and hangs
- * while `dir/hang` does. Nothing runs real Docker.
+ * while `dir/hang` does. `image ls` lists a repository's images and `image
+ * rm` removes one, unless `dir/in-use` has a file for it (a container uses
+ * it). Nothing runs real Docker.
  */
 function fakeDocker() {
   const dir = mkdtempSync(join(tmpdir(), "sf-fake-docker-"));
   mkdirSync(join(dir, "calls"));
   mkdirSync(join(dir, "images"));
+  mkdirSync(join(dir, "in-use"));
   const command = join(dir, "docker");
   writeFileSync(
     command,
@@ -37,6 +40,11 @@ function fakeDocker() {
       'env > "$dir/calls/$n.env"',
       'for last; do :; done',
       'key=$(printf %s "$last" | tr ":/" "__")',
+      'if [ "$1" = image ] && [ "$2" = ls ]; then for f in $(ls "$dir/images"); do t=$(printf %s "$f" | sed "s/_/:/"); case "$t" in "$last":*) echo "$t";; esac; done; exit 0; fi',
+      'if [ "$1" = image ] && [ "$2" = rm ]; then',
+      '  if [ -f "$dir/in-use/$key" ]; then echo "Error response from daemon: conflict: unable to remove repository reference \"$last\" (must force) - container 0123abc is using its referenced image" >&2; exit 1; fi',
+      '  rm -f "$dir/images/$key"; echo "Untagged: $last"; exit 0',
+      "fi",
       'if [ "$1" = image ]; then [ -f "$dir/images/$key" ] && echo "sha256:$(cat "$dir/images/$key")" && exit 0; echo "Error: No such image: $last" >&2; exit 1; fi',
       'if [ "$1" = build ]; then',
       '  ls -A "$last" > "$dir/calls/$n.context"',
@@ -75,6 +83,10 @@ function fakeDocker() {
     hang: () => writeFileSync(join(dir, "hang"), ""),
     /** Makes an image with this tag exist, as another build of it would have, with `id` as its id. */
     hasImage: (tag: string, id: string) => writeFileSync(join(dir, "images", tag.replace(/[:/]/g, "_")), `${id}\n`),
+    /** The tags of the images there are now. */
+    tags: () => readdirSync(join(dir, "images")).map((name) => name.replace("_", ":")).sort(),
+    /** A container uses the image with this tag, so docker won't remove it. */
+    inUse: (tag: string) => writeFileSync(join(dir, "in-use", tag.replace(/[:/]/g, "_")), ""),
   };
 }
 
@@ -311,5 +323,117 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
 
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining("base image") });
     expect(docker.builds()).toEqual([]);
+  });
+});
+
+describe("DockerSandboxImages, cleaning up old images", () => {
+  const tag = (hex: string) => `sandcastle:kobikis-turncall-${hex.repeat(12)}`;
+
+  it("removes the repo's images but the ones kept, and no other repo's, even one whose name starts the same", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+    for (const [image, id] of [
+      [tag("a"), "a"], [tag("b"), "b"], [tag("c"), "c"],
+      [`sandcastle:kobikis-turncall-two-${"d".repeat(12)}`, "d"],
+      ["sandcastle:kobikis-other-eeeeeeeeeeee", "e"],
+      ["sandcastle:kobikis-turncall", "f"],
+    ] as const) docker.hasImage(image, id);
+
+    await adapter.pruneImages({ targetRepo: REPO, keep: [tag("c"), tag("b")] });
+
+    expect(docker.tags()).toEqual([
+      "sandcastle:kobikis-other-eeeeeeeeeeee",
+      "sandcastle:kobikis-turncall",
+      `sandcastle:kobikis-turncall-two-${"d".repeat(12)}`,
+      tag("b"),
+      tag("c"),
+    ].sort());
+    expect(docker.calls().filter((call) => call.args[1] === "rm").map((call) => call.args)).toEqual([["image", "rm", tag("a")]]);
+  });
+
+  it("removes the Base image's older tags, never one it didn't tag by hash", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+    for (const image of ["software-factory-sandbox:111111111111", "software-factory-sandbox:222222222222", "software-factory-sandbox:333333333333", "software-factory-sandbox:latest"]) {
+      docker.hasImage(image, "x");
+    }
+
+    await adapter.pruneImages({ keep: ["software-factory-sandbox:333333333333", "software-factory-sandbox:222222222222"] });
+
+    expect(docker.tags()).toEqual(["software-factory-sandbox:222222222222", "software-factory-sandbox:333333333333", "software-factory-sandbox:latest"]);
+  });
+
+  it("leaves an image a container still uses, and goes on", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+    for (const hex of ["a", "b", "c"]) docker.hasImage(tag(hex), hex);
+    docker.inUse(tag("a"));
+
+    await expect(adapter.pruneImages({ targetRepo: REPO, keep: [tag("c")] })).resolves.toBeUndefined();
+
+    expect(docker.tags()).toEqual([tag("a"), tag("c")]);
+  });
+
+  it("goes through the build queue, after the build before it", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+
+    await Promise.all([adapter.ensureBase(), adapter.pruneImages({ keep: [] })]);
+
+    // It finds the image the build made, and (kept by nothing here) removes it.
+    expect(docker.calls().map((call) => call.args.slice(0, 2).join(" "))).toEqual(["image inspect", "build --progress=plain", "image ls", "image rm"]);
+  });
+
+  it("gives docker an environment with none of the factory's secrets", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+    docker.hasImage(tag("a"), "a");
+
+    await adapter.pruneImages({ targetRepo: REPO, keep: [] });
+
+    for (const call of docker.calls()) {
+      for (const value of Object.values(PLANTED)) expect(call.env).not.toContain(value);
+    }
+  });
+});
+
+describe("DockerSandboxImages, Rebuild and the last build log", () => {
+  async function withBase() {
+    const docker = fakeDocker();
+    const made = images(docker);
+    const base = (await made.adapter.ensureBase()) as { image: string };
+    return { ...made, docker, request: { targetRepo: REPO, dockerfile: REPO_DOCKERFILE, baseImage: base.image } };
+  }
+
+  it("Rebuild builds the image again without the layer cache, though its tag exists, and removes the image it replaced", async () => {
+    const { adapter, docker, request } = await withBase();
+    const first = await adapter.ensureRepo(request);
+    const image = first.ok ? first.image : "";
+    const before = docker.calls().find((call) => call.args[0] === "build" && call.args.includes(image));
+    expect(before?.args).not.toContain("--no-cache");
+
+    expect(await adapter.ensureRepo(request, { rebuild: true })).toEqual({ ok: true, image });
+
+    const rebuilt = docker.builds().at(-1)!;
+    expect(rebuilt.args.slice(0, 4)).toEqual(["build", "--progress=plain", "-t", image]);
+    expect(rebuilt.args).toContain("--no-cache");
+    // The old image, now without its tag, goes by its id.
+    const removed = docker.calls().filter((call) => call.args[1] === "rm").map((call) => call.args);
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toEqual(["image", "rm", expect.stringMatching(/^sha256:id\d+$/)]);
+    expect(await adapter.builtRepo(request)).toBe(image);
+  });
+
+  it("keeps the last build log of each image to read: the base's and each repo's, none before a build", async () => {
+    const docker = fakeDocker();
+    const { adapter } = images(docker);
+    expect(await adapter.buildLog()).toBeUndefined();
+    expect(await adapter.buildLog(REPO)).toBeUndefined();
+
+    const base = (await adapter.ensureBase()) as { image: string };
+    await adapter.ensureRepo({ targetRepo: REPO, dockerfile: REPO_DOCKERFILE, baseImage: base.image });
+
+    expect(await adapter.buildLog()).toContain(`#1 building ${base.image}`);
+    expect(await adapter.buildLog(REPO)).toMatch(/#1 building sandcastle:kobikis-turncall-/);
   });
 });

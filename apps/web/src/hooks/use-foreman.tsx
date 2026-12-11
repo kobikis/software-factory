@@ -10,6 +10,7 @@ import type {
   InboxItem,
   McpConnectionView,
   OrderView,
+  SandboxImageChanged,
   ScheduleView,
   Settings,
 } from "@software-factory/foreman";
@@ -61,6 +62,8 @@ export interface ForemanState {
   readonly assistantConnectors?: AssistantConnectorState;
   /** When the owner last cleared what the Assistant read, if since this page loaded: its Activity tab reads the log again. */
   readonly assistantActivityClearedAt?: string;
+  /** The latest change to a Target Repo's sandbox image (or the base image's), if since this page loaded: its page reads it again. */
+  readonly sandboxImageChanged?: SandboxImageChanged;
   /** The event stream's state, which the sidebar's connection dot shows. */
   readonly status: ConnectionStatus;
 }
@@ -184,6 +187,7 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   }
   if (event.type === "McpConnectionRemoved") change.mcpConnections = current.mcpConnections.filter((connection) => connection.name !== event.name);
   if (event.type === "AssistantActivityCleared") change.assistantActivityClearedAt = event.at;
+  if (event.type === "SandboxImageChanged") change.sandboxImageChanged = event;
   if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped") {
     const gone = event.type === "ScheduleChanged" && (event.change === "deleted" || event.change === "rejected");
     change.schedules = gone ? current.schedules.filter((schedule) => schedule.id !== event.schedule.id) : upsert(current.schedules, event.schedule);

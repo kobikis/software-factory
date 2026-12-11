@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CommandResult, ResolveInboxItem } from "./commands.ts";
+import type { CommandResult, RebuildSandboxImage, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import type { SandboxBuildFailedItem } from "./inbox.ts";
 import type { RepoHost, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
@@ -7,7 +7,7 @@ import { BASE_IMAGE_REPOSITORY, SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-
 import { errorText } from "./text.ts";
 
 /** What the sandbox images need from the Foreman that hosts them. */
-export interface SandboxImagesHost extends Pick<ForemanContext, "serially" | "openInboxItem" | "closeInboxItem" | "inbox"> {
+export interface SandboxImagesHost extends Pick<ForemanContext, "serially" | "openInboxItem" | "closeInboxItem" | "inbox" | "emit" | "now"> {
   readonly images: SandboxImages;
   /** Where each repo's `.sandcastle/Dockerfile` is read from: its default branch (a Local repo's, the owner's folder's). */
   readonly repoHost: Pick<RepoHost, "readFile">;
@@ -40,10 +40,60 @@ export interface SandboxImageOverride {
   readonly dockerfileHash: string;
 }
 
-/** The sandbox images' part of the factory's checkpoint: the owner's Use the base image choices. Build items are in the Inbox. */
+/** An image's current tag (the latest the factory built or found), the one before it, and when the current one was built, if the factory built it. */
+export interface SandboxImageRecord {
+  readonly current: string;
+  readonly previous?: string;
+  readonly builtAt?: string;
+}
+
+/**
+ * The sandbox images' part of the factory's checkpoint: the owner's Use the
+ * base image choices, and the Base image's and each repo's current and
+ * previous tags, the two kept when older ones are removed. Build items are in the Inbox.
+ */
 export interface SandboxImagesState {
   readonly overrides: readonly SandboxImageOverride[];
+  /** Missing from a checkpoint saved before images were kept. */
+  readonly base?: SandboxImageRecord;
+  readonly repos?: readonly (SandboxImageRecord & { readonly targetRepo: string })[];
 }
+
+/**
+ * A Target Repo's sandbox image as its page shows it:
+ * - `own`: its own image, built from its `.sandcastle/Dockerfile`;
+ * - `base`: it has no `.sandcastle/Dockerfile`, so it runs on the Base image;
+ * - `override`: the owner chose Use the base image for its current Dockerfile;
+ * - `building` and `failed`: its image (or the Base image, which every repo waits for) is building, or failed to;
+ * - `unchecked`: not looked at since the factory started (it is before the repo's next Run);
+ * - `forced`: FACTORY_SANDBOX_IMAGE names the image every Run uses.
+ */
+export interface SandboxImageView {
+  readonly targetRepo: string;
+  readonly state: "own" | "base" | "override" | "building" | "failed" | "unchecked" | "forced";
+  /** The image's tag: the one its Runs start in, or, while building or failed, the last one it had. */
+  readonly image?: string;
+  /** When that image was built, when the factory built it. */
+  readonly builtAt?: string;
+  /** Whose last build log there is to read: the repo's or the Base image's. */
+  readonly log?: "repo" | "base";
+  /** Whether Rebuild may be asked now. */
+  readonly canRebuild: boolean;
+  /** What the state means, in a sentence. */
+  readonly summary: string;
+}
+
+/** The Target Repo page's words for each state. */
+export const SANDBOX_IMAGE_SUMMARIES = {
+  own: `Its Runs use its own image, built from its ${SANDBOX_DOCKERFILE_PATH} on the base image.`,
+  base: `It has no ${SANDBOX_DOCKERFILE_PATH} on its default branch, so its Runs use the base image.`,
+  override: `You chose Use the base image for its current ${SANDBOX_DOCKERFILE_PATH}, so its Runs use the base image until the file changes. Rebuild tries its own image again.`,
+  building: `Its image is building from its ${SANDBOX_DOCKERFILE_PATH}. Its Runs wait until it's built.`,
+  failed: "Its image failed to build. Its Runs wait until you rebuild it, or retry or use the base image from the Inbox.",
+  baseBuilding: "The factory is building its sandbox base image. Every Run waits until it's built.",
+  baseFailed: "The sandbox base image failed to build. Every Run waits until you retry it from the Inbox.",
+  unchecked: `Not looked at since the factory started: its ${SANDBOX_DOCKERFILE_PATH} is read before its next Run.`,
+} as const;
 
 /** Where a repo's image is, as last looked at just before one of its Runs. */
 type RepoState =
@@ -87,7 +137,11 @@ export function dockerfileHash(dockerfile: string): string {
 export function createSandboxImages(host: SandboxImagesHost) {
   /** Where the Base image is: being looked for or built, built (its tag), or failed (its item is open). */
   let base: { readonly state: "building" } | { readonly state: "ready"; readonly image: string } | { readonly state: "failed" } = { state: "building" };
-  const repos = new Map<string, RepoState>();
+  /** Each repo's state; every change tells the Surfaces, so its page follows it. */
+  const repos = new RepoStates((targetRepo) => changed(targetRepo));
+  /** The Base image's and each repo's current and previous tags. */
+  let baseRecord: SandboxImageRecord | undefined;
+  const records = new Map<string, SandboxImageRecord>();
   /** Use the base image, by repo: the hash of the Dockerfile that failed. */
   const overrides = new Map<string, string>();
   /** Work waiting for a repo's image (the local tests), run once the repo may start Runs again. */
@@ -105,9 +159,36 @@ export function createSandboxImages(host: SandboxImagesHost) {
     return buildItems().find((item) => item.targetRepo === targetRepo);
   }
 
+  /** Tells the Surfaces a repo's image (or, without one, the Base image, so every repo's) may look different now. */
+  function changed(targetRepo?: string): void {
+    host.emit({ type: "SandboxImageChanged", at: host.now(), ...(targetRepo !== undefined && { targetRepo }) }).catch((error: unknown) => {
+      console.error("Foreman could not tell the Surfaces a sandbox image changed", error);
+    });
+  }
+
+  /**
+   * Keeps `image` as the current one of the repo's (or the Base image's)
+   * images, the one before it as the previous, and when it was built if
+   * `built`. After a build, every older image of it is removed.
+   */
+  function remember(targetRepo: string | undefined, image: string, built: boolean): void {
+    const known = targetRepo === undefined ? baseRecord : records.get(targetRepo);
+    const builtAt = built ? host.now() : known?.current === image ? known.builtAt : undefined;
+    const previous = known === undefined || known.current === image ? known?.previous : known.current;
+    const record: SandboxImageRecord = { current: image, ...(previous !== undefined && { previous }), ...(builtAt !== undefined && { builtAt }) };
+    if (targetRepo === undefined) baseRecord = record;
+    else records.set(targetRepo, record);
+    if (!built) return;
+    const keep = previous === undefined ? [image] : [image, previous];
+    host.images
+      .pruneImages({ ...(targetRepo !== undefined && { targetRepo }), keep })
+      .catch((error: unknown) => console.error(`Foreman could not clean up ${targetRepo ?? "the base"}'s old sandbox images`, error));
+  }
+
   /** Builds the Base image in the background; its outcome is handled in turn with the Foreman's commands and Run events. */
   function build(): void {
     base = { state: "building" };
+    changed();
     void host.images
       .ensureBase()
       .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: BASE_IMAGE_REPOSITORY, error: errorText(error), logTail: "" }))
@@ -117,11 +198,14 @@ export function createSandboxImages(host: SandboxImagesHost) {
 
   async function built(result: SandboxImageBuild): Promise<void> {
     if (result.ok) {
+      remember(undefined, result.image, true);
       base = { state: "ready", image: result.image };
+      changed();
       await ready();
       return;
     }
     base = { state: "failed" };
+    changed();
     console.error(`The sandbox base image ${result.image} failed to build: ${result.error}`);
     if (baseItem() !== undefined) return;
     await host.openInboxItem({
@@ -137,10 +221,10 @@ export function createSandboxImages(host: SandboxImagesHost) {
   }
 
   /** Builds the repo's image in the background, through the image builder's queue; its Runs wait meanwhile. */
-  function buildRepo(targetRepo: string, dockerfile: string, baseImage: string, hash: string, key: string): void {
+  function buildRepo(targetRepo: string, dockerfile: string, baseImage: string, hash: string, key: string, rebuild = false): void {
     repos.set(targetRepo, { state: "building", key });
     void host.images
-      .ensureRepo({ targetRepo, dockerfile, baseImage })
+      .ensureRepo({ targetRepo, dockerfile, baseImage }, ...(rebuild ? [{ rebuild: true }] : []))
       .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: targetRepo, error: errorText(error), logTail: "" }))
       .then((result) => host.serially(() => repoBuilt(targetRepo, hash, key, result)))
       .catch((error: unknown) => console.error(`Foreman could not take ${targetRepo}'s sandbox image build`, error));
@@ -151,6 +235,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     // A newer look at the repo started another build, whose outcome counts instead.
     if (current?.state !== "building" || current.key !== key) return;
     if (result.ok) {
+      remember(targetRepo, result.image, true);
       repos.set(targetRepo, { state: "ready", key, image: result.image });
       await ready(targetRepo);
       return;
@@ -195,7 +280,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
    * when it has none or the owner chose it, its Repo image when built, else
    * a build in the background (the repo's Runs wait). Never throws.
    */
-  async function prepare(targetRepo: string): Promise<void> {
+  async function prepare(targetRepo: string, options: { readonly rebuild?: boolean } = {}): Promise<void> {
     if (host.override !== undefined || base.state !== "ready") return;
     const baseImage = base.image;
     if (repoItem(targetRepo) !== undefined) {
@@ -231,12 +316,14 @@ export function createSandboxImages(host: SandboxImagesHost) {
     if ((current?.state === "ready" || current?.state === "building") && current.key === key) return;
     let found: string | undefined;
     try {
-      found = await host.images.builtRepo({ targetRepo, dockerfile, baseImage });
+      if (!options.rebuild) found = await host.images.builtRepo({ targetRepo, dockerfile, baseImage });
     } catch (error) {
       console.error(`Foreman could not look for ${targetRepo}'s sandbox image; it builds it`, error);
     }
-    if (found !== undefined) repos.set(targetRepo, { state: "ready", key, image: found });
-    else buildRepo(targetRepo, dockerfile, baseImage, hash, key);
+    if (found !== undefined) {
+      remember(targetRepo, found, false);
+      repos.set(targetRepo, { state: "ready", key, image: found });
+    } else buildRepo(targetRepo, dockerfile, baseImage, hash, key, options.rebuild);
   }
 
   /** Why no new Run may start (anywhere, or on `targetRepo`) for want of an image, or undefined when they may. */
@@ -257,6 +344,83 @@ export function createSandboxImages(host: SandboxImagesHost) {
     const repo = repos.get(targetRepo);
     if (repo === undefined || repo.state === "base" || repo.state === "overridden") return base.image;
     return repo.state === "ready" ? repo.image : undefined;
+  }
+
+  /** The repo's sandbox image as its Target Repo page shows it. */
+  async function view(targetRepo: string): Promise<SandboxImageView> {
+    if (host.override !== undefined) {
+      return { targetRepo, state: "forced", image: host.override, canRebuild: false, summary: `FACTORY_SANDBOX_IMAGE is set, so every Run uses ${host.override} and the factory builds no image.` };
+    }
+    const repoLog = (await logOf(targetRepo)) ? ({ log: "repo" } as const) : {};
+    const baseLog = (await logOf(undefined)) ? ({ log: "base" } as const) : {};
+    const record = records.get(targetRepo);
+    const shown = (image: string | undefined, from: SandboxImageRecord | undefined) => ({
+      ...(image !== undefined && { image }),
+      ...(image !== undefined && from?.current === image && from.builtAt !== undefined && { builtAt: from.builtAt }),
+    });
+    if (base.state !== "ready") {
+      const failed = base.state === "failed";
+      return {
+        targetRepo,
+        state: failed ? "failed" : "building",
+        ...shown(baseRecord?.current, baseRecord),
+        ...baseLog,
+        canRebuild: false,
+        summary: failed ? SANDBOX_IMAGE_SUMMARIES.baseFailed : SANDBOX_IMAGE_SUMMARIES.baseBuilding,
+      };
+    }
+    const repo = repos.get(targetRepo);
+    switch (repo?.state) {
+      case "ready":
+        return { targetRepo, state: "own", ...shown(repo.image, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.own };
+      case "base":
+        return { targetRepo, state: "base", ...shown(base.image, baseRecord), ...baseLog, canRebuild: false, summary: SANDBOX_IMAGE_SUMMARIES.base };
+      case "overridden":
+        return { targetRepo, state: "override", ...shown(base.image, baseRecord), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.override };
+      case "building":
+        return { targetRepo, state: "building", ...shown(record?.current, record), ...repoLog, canRebuild: false, summary: SANDBOX_IMAGE_SUMMARIES.building };
+      case "failed":
+        return { targetRepo, state: "failed", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.failed };
+      case "unreadable":
+        return { targetRepo, state: "unchecked", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: repo.reason };
+      default:
+        return { targetRepo, state: "unchecked", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.unchecked };
+    }
+  }
+
+  /** Whether a last build log is kept for the repo's image (or the Base image's). */
+  async function logOf(targetRepo: string | undefined): Promise<boolean> {
+    try {
+      return (await host.images.buildLog(targetRepo)) !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Rebuild, from the repo's Target Repo page: its Dockerfile is read afresh
+   * from its default branch and its image built again now, through the build
+   * queue, without the layer cache. An open build item for it is closed, and
+   * Use the base image ends: a build that fails opens a new item.
+   */
+  async function rebuild(command: RebuildSandboxImage): Promise<CommandResult<RebuildSandboxImage>> {
+    const { targetRepo } = command;
+    if (host.override !== undefined) return { ok: false, error: `FACTORY_SANDBOX_IMAGE is set, so every Run uses ${host.override} and the factory builds no image.` };
+    if (base.state === "failed") return { ok: false, error: "The sandbox base image failed to build: retry it from the Inbox first." };
+    if (base.state !== "ready") return { ok: false, error: "The sandbox base image is still building: every repo's image waits for it." };
+    if (repos.get(targetRepo)?.state === "building") return { ok: false, error: `${targetRepo}'s sandbox image is already building.` };
+    const item = repoItem(targetRepo);
+    if (item !== undefined) await host.closeInboxItem(item, { outcome: "Approved", from: command.from, comment: "Rebuilt from the Target Repo page." });
+    overrides.delete(targetRepo);
+    repos.delete(targetRepo);
+    await prepare(targetRepo, { rebuild: true });
+    // Whatever the fresh look found, even nothing to build, the page reads it again.
+    changed(targetRepo);
+    const now = repos.get(targetRepo);
+    if (newRunsWait(targetRepo) === undefined) await ready(targetRepo);
+    if (now?.state === "base") return { ok: false, error: `${targetRepo} has no ${SANDBOX_DOCKERFILE_PATH} on its default branch, so its Runs use the base image: it has no image of its own to build.` };
+    if (now?.state === "unreadable") return { ok: false, error: now.reason };
+    return { ok: true };
   }
 
   /** Why a Run of `targetRepo` has no image to start in, as the Run's failure says it. */
@@ -291,8 +455,10 @@ export function createSandboxImages(host: SandboxImagesHost) {
       } catch (error) {
         console.error("Foreman could not look for the sandbox base image; it builds it", error);
       }
-      if (found !== undefined) base = { state: "ready", image: found };
-      else build();
+      if (found !== undefined) {
+        remember(undefined, found, false);
+        base = { state: "ready", image: found };
+      } else build();
     },
 
     prepare,
@@ -351,15 +517,54 @@ export function createSandboxImages(host: SandboxImagesHost) {
       return { ok: true };
     },
 
+    view,
+    rebuild,
+
     snapshot(): SandboxImagesState {
-      return { overrides: [...overrides].map(([targetRepo, hash]) => ({ targetRepo, dockerfileHash: hash })) };
+      return {
+        overrides: [...overrides].map(([targetRepo, hash]) => ({ targetRepo, dockerfileHash: hash })),
+        ...(baseRecord !== undefined && { base: baseRecord }),
+        repos: [...records].map(([targetRepo, record]) => ({ targetRepo, ...record })),
+      };
     },
 
     restore(state: SandboxImagesState | undefined): void {
       overrides.clear();
       for (const { targetRepo, dockerfileHash: hash } of state?.overrides ?? []) overrides.set(targetRepo, hash);
+      baseRecord = state?.base;
+      records.clear();
+      for (const { targetRepo, ...record } of state?.repos ?? []) records.set(targetRepo, record);
     },
   };
 }
 
 export type SandboxImageChoice = ReturnType<typeof createSandboxImages>;
+
+/**
+ * The repos' states, saying which repo's changed on every set or delete that
+ * changes it, except a first look that finds nothing to wait for (the Base
+ * image, or its image already built): the start of every repo's first Run
+ * stays quiet, and its page reads it when opened.
+ */
+class RepoStates extends Map<string, RepoState> {
+  readonly #changed: ((targetRepo: string) => void) | undefined;
+
+  constructor(changed: (targetRepo: string) => void) {
+    super();
+    this.#changed = changed;
+  }
+
+  override set(targetRepo: string, state: RepoState): this {
+    const before = this.get(targetRepo);
+    super.set(targetRepo, state);
+    const quiet = before === undefined && (state.state === "base" || state.state === "ready");
+    if (!quiet && JSON.stringify(before) !== JSON.stringify(state)) this.#changed?.(targetRepo);
+    return this;
+  }
+
+  override delete(targetRepo: string): boolean {
+    const had = super.delete(targetRepo);
+    if (had) this.#changed?.(targetRepo);
+    return had;
+  }
+}
