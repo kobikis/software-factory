@@ -607,6 +607,26 @@ describe("a Local repo's own sandbox image", () => {
     expect(ports.agentRunner.testRuns.map((run) => run.request.image)).toEqual([image]);
     expect(ports.sandboxImages.repoBuilds).toEqual([]);
   });
+  it("cleaning up old images leaves the one the local tests still run in", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, ONBOARDING_FILES.sandboxImage, DOCKERFILE);
+    const image = ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile: DOCKERFILE, baseImage: FAKE_BASE_IMAGE });
+    ports.sandboxImages.repoImages.add(image);
+    await toMergeGate(context);
+    expect(ports.agentRunner.testRuns.map((run) => run.request.image)).toEqual([image]);
+
+    // Two Rebuilds while the tests run: the image they run in is neither the current nor the previous one.
+    for (const at of ["2026-12-04T11:00:00Z", "2026-12-04T12:00:00Z"]) {
+      ports.clock.set(new Date(at));
+      expect(await foreman.execute({ type: "RebuildSandboxImage", targetRepo: REPO, from: "ui" })).toEqual({ ok: true });
+      await vi.waitFor(async () => expect((await foreman.sandboxImage(REPO)).state).toBe("own"));
+    }
+
+    expect(ports.sandboxImages.prunes.at(-1)).toMatchObject({ targetRepo: REPO, inUse: [image] });
+    expect(ports.sandboxImages.repoImages.has(image)).toBe(true);
+  });
+
   it("the local tests wait while the repo's image builds, pending and saying why, then run in it", async () => {
     const context = factory();
     const { ports, foreman } = context;
