@@ -1,21 +1,12 @@
 import type { KeyboardEvent } from "react";
 
 /**
- * ⌘↵ (Ctrl+↵ off a Mac): sends the form being typed in (SHORTCUTS.fieldSubmit,
- * listed under "In a field"). The one field shortcut: it fires inside its own
- * field, where the app's shortcut registry never does, so each form handles it
- * with this, on the field or on the form itself.
- */
-export function submitOnModEnter(event: KeyboardEvent<HTMLFormElement | HTMLTextAreaElement | HTMLInputElement>): void {
-  if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
-  event.preventDefault();
-  const field = event.currentTarget;
-  (field instanceof HTMLFormElement ? field : field.form)?.requestSubmit();
-}
-
-/**
- * Chat-style keys, as in Slack (SHORTCUTS.chatSend): ↵ sends the form; ⇧↵,
- * Ctrl+↵, ⌘↵ or ⌥↵ start a new line. A browser adds a line itself only for ⇧↵,
+ * Chat-style keys, as in Slack (SHORTCUTS.chatSend, the one field shortcut,
+ * listed under "In a field"), for every text box in the app: ↵ sends the
+ * form; ⇧↵, Ctrl+↵, ⌘↵ or ⌥↵ start a new line. It fires inside its own field,
+ * where the app's shortcut registry never does, so each box handles it with
+ * this; the form's validation still applies (requestSubmit). SendKeysHint
+ * says so under the box. A browser adds a line itself only for ⇧↵,
  * so the others insert one at the cursor. ↵ while an input method is still
  * composing (Japanese, Chinese, Korean…) confirms the composition instead of
  * sending.

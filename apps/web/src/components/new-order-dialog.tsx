@@ -9,11 +9,12 @@ import { sendCommand } from "@/app/send-command";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SendKeysHint } from "@/components/send-keys-hint";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { useShortcut } from "@/hooks/use-shortcuts";
-import { submitOnModEnter } from "@/lib/field-submit";
+import { submitOnEnter } from "@/lib/field-submit";
 import { onNewOrderRequested, parseCostCap } from "@/lib/new-order";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
@@ -120,8 +121,8 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
 
   return (
     <DialogContent className="top-[120px] translate-y-0 gap-0 overflow-hidden rounded-[14px] border-border bg-popover p-0 sm:max-w-[560px]">
-      {/* ⌘↵ or Ctrl+↵ starts the Order from any field. */}
-      <form ref={form} onSubmit={submit} onKeyDown={submitOnModEnter} noValidate>
+      {/* ↵ starts the Order from any field; in the request, ⇧↵ or Ctrl+↵ starts a new line. */}
+      <form ref={form} onSubmit={submit} noValidate>
         <DialogHeader className="border-b border-border-subtle px-[18px] py-4">
           <DialogTitle className="text-base font-semibold">New Order</DialogTitle>
           <DialogDescription className="sr-only">Say what to build and where; the PM grills you on it before anything is built.</DialogDescription>
@@ -129,8 +130,17 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
         <div className="flex flex-col gap-3.5 p-[18px]">
           <Label className="text-xs">
             What should the factory build?
-            <Textarea rows={4} value={request} onChange={(e) => setRequest(e.target.value)} className="resize-y" autoFocus />
+            <Textarea
+              rows={4}
+              value={request}
+              onChange={(e) => setRequest(e.target.value)}
+              onKeyDown={submitOnEnter}
+              aria-describedby="new-order-request-hint"
+              className="resize-y"
+              autoFocus
+            />
           </Label>
+          <SendKeysHint id="new-order-request-hint" className="-mt-1.5" />
           <Label className="text-xs">
             Target Repo
             <Input
@@ -171,10 +181,10 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
         </div>
         <DialogFooter className="flex-row items-center justify-between border-t border-border-subtle px-[18px] py-3.5 sm:justify-between">
           <span className="text-xs text-muted-foreground">Grilling starts now. Empty cap: the default from Settings.</span>
-          <Button type="submit" disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.fieldSubmit.keys)}>
+          <Button type="submit" disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.chatSend.keys)}>
             Start Order
             <kbd aria-hidden className="font-mono text-2xs opacity-70">
-              {keyHints(SHORTCUTS.fieldSubmit.keys)}
+              {keyHints(SHORTCUTS.chatSend.keys)}
             </kbd>
           </Button>
         </DialogFooter>

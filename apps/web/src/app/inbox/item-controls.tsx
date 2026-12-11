@@ -16,11 +16,12 @@ import {
   rejectionPrompt,
 } from "@software-factory/foreman/client";
 import { useId, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
+import { SendKeysHint } from "@/components/send-keys-hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { submitOnModEnter } from "@/lib/field-submit";
+import { submitOnEnter } from "@/lib/field-submit";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
@@ -106,6 +107,7 @@ function ErrorLine({ error }: { error: string | null }) {
 function AnswerForm({ itemId, onResolved, ref }: { itemId: string; onResolved: (itemId: string) => void; ref?: Ref<ItemControlsHandle> | undefined }) {
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
+  const hint = useId();
   const { sending, error, send } = useSend(() => onResolved(itemId));
   useImperativeHandle(ref, () => ({ itemId, approve() {}, reject() {}, answer: () => box.current?.focus(), focusDecision: () => box.current?.focus() }), [itemId]);
 
@@ -123,15 +125,17 @@ function AnswerForm({ itemId, onResolved, ref }: { itemId: string; onResolved: (
         placeholder="Answer the agent…"
         value={text}
         onChange={(event) => setText(event.target.value)}
-        onKeyDown={submitOnModEnter}
+        onKeyDown={submitOnEnter}
         rows={3}
         required
+        aria-describedby={hint}
         className="resize-y"
       />
+      <SendKeysHint id={hint} className="-mt-1.5" />
       <ErrorLine error={error} />
       <div className="flex gap-2.5">
         <Button type="submit" disabled={sending}>
-          Send answer <KeyHint keys={SHORTCUTS.fieldSubmit.keys} />
+          Send answer <KeyHint keys={SHORTCUTS.chatSend.keys} />
         </Button>
       </div>
     </form>
@@ -170,6 +174,7 @@ function Decision({
   const fields = useRef<HTMLFormElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const hint = useId();
+  const requestHint = useId();
   const { sending, error, send } = useSend(() => onResolved(item.id));
 
   function approve() {
@@ -216,8 +221,17 @@ function Decision({
         >
           <Label>
             Request
-            <Textarea value={request} onChange={(event) => setRequest(event.target.value)} rows={3} required className="resize-y" />
+            <Textarea
+              value={request}
+              onChange={(event) => setRequest(event.target.value)}
+              onKeyDown={submitOnEnter}
+              rows={3}
+              required
+              aria-describedby={requestHint}
+              className="resize-y"
+            />
           </Label>
+          <SendKeysHint id={requestHint} className="-mt-1.5" />
           <Label>
             Target Repo
             <Input
@@ -310,6 +324,7 @@ function RejectForm({
   const { sending, error, reject } = useReject(item, onResolved);
   const required = rejectionComment(item.kind) === "required";
   const legend = useId();
+  const hint = useId();
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -327,13 +342,15 @@ function RejectForm({
           onChange={(event) => setComment(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") onCancel();
-            submitOnModEnter(event);
+            submitOnEnter(event);
           }}
           rows={3}
           required={required}
+          aria-describedby={hint}
           className="resize-y"
         />
       </Label>
+      <SendKeysHint id={hint} className="-mt-1.5" />
       {item.kind === "MergeGate" && (
         <fieldset aria-labelledby={legend} className="m-0 flex flex-col gap-1.5 border-0 p-0">
           <legend id={legend} className="mb-1 p-0 text-xs text-muted-foreground">

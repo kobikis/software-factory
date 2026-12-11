@@ -124,7 +124,7 @@ test("as in Slack, ↵ in the Assistant's box asks and ⇧↵ or Ctrl+↵ starts
   const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
   await expect(task).toContainText(`Canned research on "${request}`);
   await expect(box).toHaveValue("");
-  await expect(page.getByText("new line")).toBeVisible();
+  await expect(box).toHaveAccessibleDescription("↵ to send · ⇧↵ or Ctrl ↵ new line");
 });
 
 test("an Assistant Task asked in Slack is answered in its thread and shows in the UI chat", async ({ page, request: api }) => {
