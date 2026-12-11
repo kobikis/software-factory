@@ -97,11 +97,13 @@ export class GitRepo implements Repo {
     return mergeInto(dir, targetRepo, into, from, message);
   }
 
-  async log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]> {
+  async log(targetRepo: string, branch: string, base?: string): Promise<readonly CommitSummary[]> {
     const dir = await this.#repoDir(targetRepo);
+    const from = base === undefined ? (await defaultBranch(dir)).ref : await tip(dir, base);
+    if (!from) throw new Error(`There is no branch ${base} in ${targetRepo}`);
     const head = await tip(dir, branch);
     if (!head) return [];
-    return commitsBetween(dir, (await defaultBranch(dir)).ref, head);
+    return commitsBetween(dir, from, head);
   }
 
   async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {

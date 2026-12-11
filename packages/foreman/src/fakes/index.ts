@@ -359,11 +359,11 @@ export class InMemoryRepo implements Repo {
     return { merged: true, commit: merge, commits: commits.map(({ sha, subject }) => ({ sha, subject })) };
   }
 
-  async log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]> {
-    const { branches } = this.#repo(targetRepo);
-    const tip = branches.get(branch);
+  async log(targetRepo: string, branch: string, base: string = this.defaultBranch): Promise<readonly CommitSummary[]> {
+    const from = this.#tip(targetRepo, base);
+    const tip = this.#repo(targetRepo).branches.get(branch);
     if (tip === undefined) return [];
-    return this.#only(targetRepo, tip, branches.get(this.defaultBranch)!)
+    return this.#only(targetRepo, tip, from)
       .filter((commit) => commit.parents.length < 2)
       .map(({ sha, subject }) => ({ sha, subject }));
   }

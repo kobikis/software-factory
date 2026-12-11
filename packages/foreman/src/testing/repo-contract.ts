@@ -76,6 +76,27 @@ export function repoContract(
       expect(outcome).toMatchObject({ merged: true, commits: [{ sha: retry, subject: "Second pass" }] });
     });
 
+    it("logs a branch's commits that a base branch doesn't have yet, merges and the base's own commits left out", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      const ticket = "factory/order-1/ticket-1";
+      await repo.createBranch(targetRepo, integration);
+      await commit(ticket, "First pass", { "a.ts": "1\n" }, integration);
+      await merge(repo, targetRepo, ticket);
+      const second = await commit(ticket, "Second pass", { "a.ts": "2\n" }, integration);
+      const third = await commit(ticket, "Third pass", { "c.ts": "3\n" }, integration);
+      await commit("factory/order-1/ticket-2", "Another Ticket", { "b.ts": "1\n" }, integration);
+      await merge(repo, targetRepo, "factory/order-1/ticket-2");
+      // The Ticket's branch takes the Integration Branch in, as an agent may to resolve a conflict.
+      await repo.merge(targetRepo, { from: integration, into: ticket, message: "Take the Integration Branch in" });
+
+      expect(await repo.log(targetRepo, ticket, integration)).toEqual([
+        { sha: second, subject: "Second pass" },
+        { sha: third, subject: "Third pass" },
+      ]);
+      expect(await repo.log(targetRepo, "factory/no-such-branch", integration)).toEqual([]);
+      await expect(repo.log(targetRepo, ticket, "factory/no-such-base")).rejects.toThrow(/factory\/no-such-base/);
+    });
+
     it("lands nothing, and makes no commit, for a branch with nothing new", { timeout }, async () => {
       const { repo, targetRepo, commit } = await makeSubject();
       await repo.createBranch(targetRepo, integration);

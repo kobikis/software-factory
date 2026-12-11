@@ -23,8 +23,12 @@ export interface Repo {
    * `into` may not be the default branch. `commits` lists main's new commits.
    */
   mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome>;
-  /** The commits on `branch` that aren't on the default branch, oldest first. Empty if there's no such branch. */
-  log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]>;
+  /**
+   * The commits on `branch` that aren't on `base` (the default branch if not
+   * given), oldest first, merge commits left out: git's `base..branch`. Empty
+   * if there's no such branch; throws if there's no such `base`.
+   */
+  log(targetRepo: string, branch: string, base?: string): Promise<readonly CommitSummary[]>;
   /**
    * The Foreman's own small change, such as a lesson for the repo's agent
    * instructions: commits `files` (path to whole content) on `branch` in one

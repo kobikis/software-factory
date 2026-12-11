@@ -79,6 +79,28 @@ describe("an Implementer's question", () => {
   });
 });
 
+describe("a Reviewer's or Lens's question", () => {
+  it("names the Reviewer, not an Implementer, in its Inbox title", async () => {
+    const { ports, ticket, runOf, questions } = await orderBuilding();
+    await ports.agentRunner.finish(runOf("Theme tokens"), "Added the tokens.");
+    const reviewer = ports.agentRunner.runs.find((run) => run.request.readOnly === true && run.request.role === "frontend")!;
+
+    await ports.agentRunner.ask(reviewer.runId, [QUESTION]);
+
+    expect(questions().map((item) => item.title)).toEqual([`Answer the FRONTEND Reviewer on Ticket #${ticket("Theme tokens").id}: Theme tokens`]);
+  });
+
+  it("names a Lens as a Lens", async () => {
+    const { ports, ticket, runOf, questions } = await orderBuilding([{ ...DIAMOND[0], risk: "high" }]);
+    await ports.agentRunner.finish(runOf("Theme tokens"), "Added the tokens.");
+    const lens = ports.agentRunner.runs.find((run) => run.request.readOnly === true && run.request.role === "security")!;
+
+    await ports.agentRunner.ask(lens.runId, [QUESTION]);
+
+    expect(questions().map((item) => item.title)).toEqual([`Answer the SECURITY Lens on Ticket #${ticket("Theme tokens").id}: Theme tokens`]);
+  });
+});
+
 describe("answering a Question", () => {
   async function asked() {
     const context = await middleRunning();

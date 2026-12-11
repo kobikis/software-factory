@@ -1,4 +1,4 @@
-import type { AgentQuestion } from "@software-factory/foreman";
+import { parseReview, type AgentQuestion } from "@software-factory/foreman";
 
 /** Printed by the agent when its work is completely done. */
 export const COMPLETE = "<promise>COMPLETE</promise>";
@@ -69,9 +69,13 @@ export function extractBrainProposals(text: string): { readonly proposals: reado
 }
 
 /**
- * Reads the agent's final text. A questions block asks; the completion signal
- * finishes. Plain text without either is the agent talking to the owner and
- * waiting, so it becomes a single question.
+ * Reads the agent's final text. The completion signal finishes; a credentials
+ * or questions block asks. Without any of them, a Reviewer's or Lens's verdict
+ * (`<verdict>pass</verdict>` or `<verdict>changes</verdict>`) finishes too,
+ * with the whole text as the summary the review reads: a Reviewer is told to
+ * end with its verdict, and often leaves the signal out. Plain text without
+ * any of these is the agent talking to the owner and waiting, so it becomes a
+ * single question.
  */
 export function interpretReply(text: string): Reply {
   if (text.includes(COMPLETE)) {
@@ -88,6 +92,7 @@ export function interpretReply(text: string): Reply {
     return preamble ? { kind: "asked", questions: [{ question: preamble }] } : { kind: "silent" };
   }
   const plain = text.trim();
+  if (parseReview(plain) !== undefined) return { kind: "finished", summary: plain };
   return plain ? { kind: "asked", questions: [{ question: plain }] } : { kind: "silent" };
 }
 

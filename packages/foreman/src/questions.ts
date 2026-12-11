@@ -1,10 +1,12 @@
 import type { QuestionItem } from "./inbox.ts";
 import { surfacePlace, type OrderView, type Surface, type TicketView } from "./orders.ts";
 import type { AgentQuestion } from "./ports/agent-runner.ts";
+import { isLens } from "./lenses.ts";
 
-/** The Inbox headline for an Implementer's Question about a Ticket. */
-export function questionTitle(role: string, ticket: TicketView): string {
-  return `Answer the ${role.toUpperCase()} Implementer on Ticket #${ticket.id}: ${ticket.title}`;
+/** The Inbox headline for a Ticket Run's Question: its Implementer's, or a read-only Reviewer's or Lens's (`reviewer`). */
+export function questionTitle(role: string, ticket: TicketView, reviewer = false): string {
+  const who = !reviewer ? "Implementer" : isLens(role) ? "Lens" : "Reviewer";
+  return `Answer the ${role.toUpperCase()} ${who} on Ticket #${ticket.id}: ${ticket.title}`;
 }
 
 /** The Question as a tracker comment on its Ticket, so the Ticket's history holds it. */
