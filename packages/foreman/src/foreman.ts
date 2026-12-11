@@ -55,6 +55,7 @@ import {
   type SeamCheckItem,
   RUN_FAILED_ACTIVITY_KEPT,
   RUN_FAILED_STEP_WORDS,
+  CLAUDE_ACCOUNT_REFUSAL_WORDS,
 } from "./inbox.ts";
 import { landTicketRun } from "./integration.ts";
 import { createEvidenceChecks } from "./evidence-checks.ts";
@@ -1272,8 +1273,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * Run's work starts again, as after the plan limit.
    */
   async function holdAtClaudeAccount(order: OrderView, run: RunView, reason: string, refusal: ClaudeAccountRefusal): Promise<void> {
-    const why = refusal.kind === "credit" ? "its credit ran out" : "it refused the factory's credential";
-    await interruptRun(order, run, reason, `The ${run.role.toUpperCase()} Run stopped because Claude's account refused the work: ${why} (${reason}). Its work starts again once you resume from the Inbox.`);
+    const { refused } = CLAUDE_ACCOUNT_REFUSAL_WORDS[refusal.kind];
+    await interruptRun(order, run, reason, `The ${run.role.toUpperCase()} Run stopped because ${refused} (${reason}). Its work starts again once you resume from the Inbox.`);
     await pauses.claudeAccountRefused(refusal);
     await startCutOffWork(order, run);
   }

@@ -1,6 +1,6 @@
 import type { ForemanContext } from "./context.ts";
 import { codingHoursEnd } from "./coding-hours.ts";
-import type { ClaudeAccountItem, InboxDecision, InboxItem, InboxResolution, PlanLimitItem } from "./inbox.ts";
+import { CLAUDE_ACCOUNT_REFUSAL_WORDS, type ClaudeAccountItem, type InboxDecision, type InboxItem, type InboxResolution, type PlanLimitItem } from "./inbox.ts";
 import { claudeAccountStopOrders } from "./inbox-view.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { ClaudeAccountCheckRefusal, ClaudeAccountCheckResult, ClaudeAccountRefusal, PlanLimit, Timer } from "./ports/index.ts";
@@ -73,9 +73,7 @@ export function ownerTime(at: Date, timeZone: string): string {
 /** The Claude account item's title: why Claude's account holds the Orders, and how many it holds. */
 function claudeAccountTitle(refusal: ClaudeAccountCheckRefusal, held: number): string {
   const orders = held === 1 ? "1 Order is" : `${plural(held, "Order")} are`;
-  if (refusal === "unreachable") return `Claude's account refused the work, and Resume couldn't reach Claude to check it again. ${orders} held until you resume.`;
-  const why = refusal === "credit" ? "its credit ran out" : "it refused the factory's credential";
-  return `Claude's account refused the work: ${why}. ${orders} held until you resume.`;
+  return `${CLAUDE_ACCOUNT_REFUSAL_WORDS[refusal].refused}. ${orders} held until you resume.`;
 }
 
 export function createPauses(host: PausesHost) {
@@ -318,9 +316,7 @@ export function createPauses(host: PausesHost) {
         refusal: checked.refusal,
         message: `Resume checked the factory's Claude credential: ${checked.message}`,
       });
-      return checked.refusal === "unreachable"
-        ? `Resume couldn't check the factory's Claude credential, so the hold stays: ${checked.message}`
-        : `Claude still refuses the work, so the hold stays: ${checked.message}`;
+      return `${CLAUDE_ACCOUNT_REFUSAL_WORDS[checked.refusal].holdStays}: ${checked.message}`;
     },
 
     /**

@@ -414,29 +414,51 @@ export interface ClaudeAccountItem extends InboxItemBase {
   readonly orderIds: readonly string[];
 }
 
+/** Where the factory's Claude credential is set, as the Claude account item's words name it. */
+const CLAUDE_CREDENTIAL_PLACES: InboxText = [
+  "the env file's ",
+  { code: "ANTHROPIC_API_KEY" },
+  " or ",
+  { code: "CLAUDE_CODE_OAUTH_TOKEN" },
+  ", or Factory settings → Claude for the factory",
+];
+
+/**
+ * The words for each Claude account refusal, wherever the factory says them:
+ * the conversation note and the item's title (`refused`), Resume's answer
+ * when the hold stays (`holdStays`), and what the owner does about it (`fix`).
+ */
+export const CLAUDE_ACCOUNT_REFUSAL_WORDS: Readonly<
+  Record<ClaudeAccountCheckRefusal, { readonly refused: string; readonly holdStays: string; readonly fix: InboxText }>
+> = {
+  credit: {
+    refused: "Claude's account refused the work: its credit ran out",
+    holdStays: "Claude still refuses the work, so the hold stays",
+    fix: ["The API key's credit ran out. Add credit in the Claude Console's billing, or give the factory another credential: ", ...CLAUDE_CREDENTIAL_PLACES, ". Then press Resume."],
+  },
+  credential: {
+    refused: "Claude's account refused the work: it refused the factory's credential",
+    holdStays: "Claude still refuses the work, so the hold stays",
+    fix: [
+      "Claude refused the factory's credential: the key is invalid or revoked, or the subscription token expired. Set a working one in ",
+      ...CLAUDE_CREDENTIAL_PLACES,
+      ". Then press Resume.",
+    ],
+  },
+  unreachable: {
+    refused: "Claude's account refused the work, and Resume couldn't reach Claude to check it again",
+    holdStays: "Resume couldn't check the factory's Claude credential, so the hold stays",
+    fix: [
+      "Resume couldn't reach Claude to check the factory's credential, so the hold stays. Check this computer's network and Claude's status, then press Resume again. If the credential needs fixing, it is set in ",
+      ...CLAUDE_CREDENTIAL_PLACES,
+      ".",
+    ],
+  },
+};
+
 /** What the owner does about a Claude account refusal, by kind, in the words every Surface shows. */
 export function claudeAccountText(refusal: ClaudeAccountItem["refusal"]): InboxText {
-  const where: InboxText = [
-    "the env file's ",
-    { code: "ANTHROPIC_API_KEY" },
-    " or ",
-    { code: "CLAUDE_CODE_OAUTH_TOKEN" },
-    ", or Factory settings → Claude for the factory",
-  ];
-  if (refusal === "unreachable") {
-    return [
-      "Resume couldn't reach Claude to check the factory's credential, so the hold stays. Check this computer's network and Claude's status, then press Resume again. If the credential needs fixing, it is set in ",
-      ...where,
-      ".",
-    ];
-  }
-  return refusal === "credit"
-    ? ["The API key's credit ran out. Add credit in the Claude Console's billing, or give the factory another credential: ", ...where, ". Then press Resume."]
-    : [
-        "Claude refused the factory's credential: the key is invalid or revoked, or the subscription token expired. Set a working one in ",
-        ...where,
-        ". Then press Resume.",
-      ];
+  return CLAUDE_ACCOUNT_REFUSAL_WORDS[refusal].fix;
 }
 
 /**
