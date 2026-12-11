@@ -38,9 +38,22 @@ function gitResult(
   });
 }
 
+/** Locks on each clone's worktrees, such as the agent runner's `CLONE_LOCKS`, which its Runs hold to make and remove theirs. */
+export interface CloneLock {
+  /** Waits until the clone at `clone` is free, takes its lock, and resolves with the lock's release. */
+  acquire(clone: string): Promise<() => void>;
+}
+
 export interface GitRepoOptions {
   /** The host clone of a Target Repo (`owner/name`), the same one the agent runner makes Run worktrees from. */
   readonly repoDir: (targetRepo: string) => Promise<string>;
+  /**
+   * The clones' locks, held while an Order's worktrees are removed and its
+   * branches deleted, so that never overlaps a Run making or removing its
+   * worktree in the same clone (a `git worktree add` fails while another git
+   * removes a worktree). Default: none.
+   */
+  readonly locks?: CloneLock;
 }
 
 /**
@@ -51,9 +64,11 @@ export interface GitRepoOptions {
  */
 export class GitRepo implements Repo {
   readonly #repoDir: (targetRepo: string) => Promise<string>;
+  readonly #locks: CloneLock | undefined;
 
   constructor(options: GitRepoOptions) {
     this.#repoDir = options.repoDir;
+    this.#locks = options.locks;
   }
 
   async createBranch(targetRepo: string, branch: string): Promise<void> {
@@ -111,38 +126,18 @@ export class GitRepo implements Repo {
   /**
    * Local only: removes each worktree checked out on a branch under `prefix/`
    * (a Run's kept sandbox worktree), then deletes the branch. Never pushes and
-   * never touches origin's branches.
+   * never touches origin's branches. Holds the clone's lock throughout.
    */
   async deleteBranches(targetRepo: string, prefix: string): Promise<BranchDeletion> {
     const dir = await this.#repoDir(targetRepo);
     const refusal = branchPrefixRefusal(prefix, (await defaultBranch(dir)).name);
     if (refusal !== undefined) throw new Error(refusal);
-    const under = (branch: string) => branch.startsWith(`${prefix}/`);
-    const branches = (await git(dir, ["for-each-ref", "--format=%(refname)", `refs/heads/${prefix}/`]))
-      .split("\n")
-      .filter((ref) => ref.startsWith("refs/heads/"))
-      .map((ref) => ref.slice("refs/heads/".length))
-      .filter(under);
-    const worktrees = (await git(dir, ["worktree", "list", "--porcelain"]))
-      .split("\n\n")
-      .map((block) => ({ path: /^worktree (.+)$/m.exec(block)?.[1], branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] }))
-      .filter((worktree): worktree is { path: string; branch: string } => worktree.path !== undefined && worktree.branch !== undefined && under(worktree.branch));
-    const deleted: string[] = [];
-    const failed: { branch: string; error: string }[] = [];
-    for (const branch of branches) {
-      try {
-        for (const worktree of worktrees.filter((candidate) => candidate.branch === branch)) {
-          await git(dir, ["worktree", "remove", "--force", "--force", worktree.path]);
-        }
-        await git(dir, ["branch", "-D", "--", branch]);
-        deleted.push(branch);
-      } catch (error) {
-        failed.push({ branch, error: error instanceof Error ? error.message : String(error) });
-      }
+    const release = (await this.#locks?.acquire(dir)) ?? (() => {});
+    try {
+      return await deleteBranchesIn(dir, prefix);
+    } finally {
+      release();
     }
-    // A worktree folder deleted by hand leaves git a record; it would keep its branch from being deleted next time.
-    await git(dir, ["worktree", "prune"]).catch(() => {});
-    return { deleted, failed };
   }
 
   /**
@@ -177,6 +172,36 @@ export class GitRepo implements Repo {
       await rm(scratch, { recursive: true, force: true });
     }
   }
+}
+
+/** `GitRepo.deleteBranches` in the clone at `dir`, with its lock held. */
+async function deleteBranchesIn(dir: string, prefix: string): Promise<BranchDeletion> {
+  const under = (branch: string) => branch.startsWith(`${prefix}/`);
+  const branches = (await git(dir, ["for-each-ref", "--format=%(refname)", `refs/heads/${prefix}/`]))
+    .split("\n")
+    .filter((ref) => ref.startsWith("refs/heads/"))
+    .map((ref) => ref.slice("refs/heads/".length))
+    .filter(under);
+  const worktrees = (await git(dir, ["worktree", "list", "--porcelain"]))
+    .split("\n\n")
+    .map((block) => ({ path: /^worktree (.+)$/m.exec(block)?.[1], branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] }))
+    .filter((worktree): worktree is { path: string; branch: string } => worktree.path !== undefined && worktree.branch !== undefined && under(worktree.branch));
+  const deleted: string[] = [];
+  const failed: { branch: string; error: string }[] = [];
+  for (const branch of branches) {
+    try {
+      for (const worktree of worktrees.filter((candidate) => candidate.branch === branch)) {
+        await git(dir, ["worktree", "remove", "--force", "--force", worktree.path]);
+      }
+      await git(dir, ["branch", "-D", "--", branch]);
+      deleted.push(branch);
+    } catch (error) {
+      failed.push({ branch, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  // A worktree folder deleted by hand leaves git a record; it would keep its branch from being deleted next time.
+  await git(dir, ["worktree", "prune"]).catch(() => {});
+  return { deleted, failed };
 }
 
 /**

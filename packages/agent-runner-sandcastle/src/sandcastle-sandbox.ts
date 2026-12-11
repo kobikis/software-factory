@@ -107,6 +107,28 @@ async function hostGit(cwd: string, args: readonly string[]): Promise<string> {
   return stdout;
 }
 
+/**
+ * Removes a closed sandbox's worktree from the host clone, as Sandcastle's
+ * own tidy-up would: only when it's clean (Sandcastle keeps uncommitted work).
+ * Unlike Sandcastle's, it never fails. While another sandbox runs on the
+ * clone, git deletes the worktree's folder but not its git folder
+ * (`.git/worktrees/<id>`): Sandcastle 0.18.0 mounts every worktree's git
+ * folder into each sandbox it starts, and Docker Desktop won't let the host
+ * delete a folder a running container mounts ("failed to delete
+ * '…/.git/worktrees/<id>': Permission denied"). That empty folder is left for
+ * the next `git worktree prune` (Sandcastle's, at the start of every Run).
+ * Sandcastle then finds no worktree to check and leaves it be.
+ */
+async function removeCleanWorktree(cwd: string, worktree: string): Promise<void> {
+  const git = (dir: string, args: readonly string[]) => promisify(execFile)("git", [...args], { cwd: dir });
+  try {
+    if ((await git(worktree, ["status", "--porcelain"])).stdout.trim() !== "") return;
+    await git(cwd, ["worktree", "remove", "--force", worktree]);
+  } catch {
+    // Left to Sandcastle's own check, or to the next prune.
+  }
+}
+
 /** Removes a command's throwaway worktree (if kept) and branch from the host clone; whatever is already gone is fine. */
 async function discardHostBranch(cwd: string, branch: string, worktree: string | undefined): Promise<void> {
   const git = (args: readonly string[]) => promisify(execFile)("git", [...args], { cwd }).catch(() => undefined);
@@ -307,7 +329,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
    */
   async function runCommandIn(command: SandboxCommand, cwd: string): Promise<SandboxCommandResult> {
     const sandbox = await hardenedDocker(command.image);
-    const lock = cloneLock(locks, cwd);
+    const lock = cloneLock(locks, cwd, () => false);
     await lock.take();
     let preserved: string | undefined;
     try {
@@ -379,7 +401,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     });
     // The clone's lock is held from the start of run() until the Run's worktree is registered (the sandbox starts on
     // it), and again from the sandbox's close until run() is over, which covers the worktree's removal.
-    const lock = cloneLock(locks, cwd);
+    const lock = cloneLock(locks, cwd, () => invocation.signal.aborted);
     await lock.take();
     let agentStarted = false;
     // Sourcing the secrets file runs only shell builtins (`export K='v'`), so it may come before no_new_privs.
@@ -545,9 +567,14 @@ function underNoNewPrivileges(agent: AgentProvider): AgentProvider {
 interface HeldCloneLock {
   take(): Promise<void>;
   release(): void;
+  /** Counts the Run's sandbox as running on the clone until the returned function is called. */
+  sandboxStarted(): Promise<() => void>;
+  /** Tidies up after the Run's sandbox closed, with the lock held: see `removeCleanWorktree`. */
+  sandboxClosed(worktree: string | undefined): Promise<void>;
 }
 
-function cloneLock(locks: CloneLocks, cwd: string): HeldCloneLock {
+/** `aborted` says whether the Run was stopped, whose worktree Sandcastle keeps. */
+function cloneLock(locks: CloneLocks, cwd: string, aborted: () => boolean): HeldCloneLock {
   let release: (() => void) | undefined;
   return {
     async take() {
@@ -557,6 +584,12 @@ function cloneLock(locks: CloneLocks, cwd: string): HeldCloneLock {
       release?.();
       release = undefined;
     },
+    sandboxStarted: () => locks.sandboxStarted(cwd),
+    async sandboxClosed(worktree) {
+      // Alone on the clone, Sandcastle removes the worktree itself, as it always has.
+      if (worktree === undefined || aborted() || !(await locks.sandboxRunning(cwd))) return;
+      await removeCleanWorktree(cwd, worktree);
+    },
   };
 }
 
@@ -564,8 +597,10 @@ function cloneLock(locks: CloneLocks, cwd: string): HeldCloneLock {
  * The sandbox provider, letting go of the clone's lock when Sandcastle starts
  * the sandbox, which it does only once the Run's worktree is registered, and
  * taking it again before Sandcastle removes the worktree: once the sandbox has
- * closed, or failed to start. Sandcastle 0.18.0's providers carry `create`
- * at runtime though their public type hides it.
+ * closed, or failed to start. While the sandbox runs it counts as running on
+ * the clone, and once it has closed the Run's worktree is tidied up with the
+ * lock held (`HeldCloneLock.sandboxClosed`). Sandcastle 0.18.0's providers
+ * carry `create` at runtime though their public type hides it.
  */
 function holdingCloneLock(provider: SandboxProvider, lock: HeldCloneLock): SandboxProvider {
   type Handle = { close(): Promise<void> };
@@ -581,14 +616,17 @@ function holdingCloneLock(provider: SandboxProvider, lock: HeldCloneLock): Sandb
         await lock.take();
         throw error;
       }
+      const stopped = await lock.sandboxStarted();
       return {
         ...handle,
         async close() {
           try {
             await handle.close();
           } finally {
+            stopped();
             await lock.take();
           }
+          await lock.sandboxClosed((createOptions as { worktreePath?: string } | undefined)?.worktreePath);
         },
       };
     },
