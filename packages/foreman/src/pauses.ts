@@ -44,6 +44,12 @@ export function ownerTime(at: Date, timeZone: string): string {
   }).format(at);
 }
 
+/** The Claude account item's title: why Claude's account holds the Orders, and how many it holds. */
+function claudeAccountTitle(refusal: ClaudeAccountCheckRefusal, held: number): string {
+  const orders = held === 1 ? "1 Order is" : `${plural(held, "Order")} are`;
+  return `${CLAUDE_ACCOUNT_REFUSAL_WORDS[refusal].refused}. ${orders} held until you resume.`;
+}
+
 /**
  * The factory-wide pauses on new Runs, as opposed to an Order's cap.
  *
@@ -62,7 +68,8 @@ export function ownerTime(at: Date, timeZone: string): string {
  * The Claude account hold: when a Run reports that Claude's account refused
  * the work (credit ran out, or the credential was refused), every open Order
  * goes on hold (a ClaudeAccount hold) and one Inbox item says why and where
- * to fix it. There is no reset, so nothing resumes on its own: the owner's
+ * to fix it; an Order that comes into work while it holds (created, or
+ * continued past its cap) joins it. There is no reset, so nothing resumes on its own: the owner's
  * Resume lifts the holds, and Stop abandons the held Orders. The Run that
  * was refused doesn't count as a failed attempt. The hold lasts as long as
  * its item is open, so a restart keeps it with the item.
@@ -70,12 +77,6 @@ export function ownerTime(at: Date, timeZone: string): string {
  * Both a plan limit and a Claude account hold can be open at once; new Runs
  * start only when neither holds.
  */
-/** The Claude account item's title: why Claude's account holds the Orders, and how many it holds. */
-function claudeAccountTitle(refusal: ClaudeAccountCheckRefusal, held: number): string {
-  const orders = held === 1 ? "1 Order is" : `${plural(held, "Order")} are`;
-  return `${CLAUDE_ACCOUNT_REFUSAL_WORDS[refusal].refused}. ${orders} held until you resume.`;
-}
-
 export function createPauses(host: PausesHost) {
   let planLimit: { readonly resetsAt: Date; readonly timer: Timer } | undefined;
   let codingHoursTimer: { readonly endsAt: number; readonly timer: Timer } | undefined;
