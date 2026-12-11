@@ -43,6 +43,7 @@ import {
 } from "@software-factory/foreman/fakes";
 import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
+  CLONE_LOCKS,
   DirectoryEvidenceStore,
   evidenceStoreFromEnv,
   localClones,
@@ -171,7 +172,8 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
     return {
       agentRunner,
       supervisor,
-      repo: new GitRepo({ repoDir }),
+      // Deleting an Order's worktrees and branches waits for Runs making or removing theirs in the same clone.
+      repo: new GitRepo({ repoDir, locks: CLONE_LOCKS }),
       repoHost: localOrGitHubRepoHost(new GitHubRepoHost({ repoDir }), new LocalRepoHost({ repoDir, localRepos: local })),
       repoDocs: localOrGitHubRepoDocs(new GitHubRepoDocs(), new LocalRepoDocs({ repoDir, localRepos: local })),
     };
