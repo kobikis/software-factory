@@ -50,7 +50,11 @@ import {
   type NewInboxItem,
   type OwnerResolution,
   type QuestionItem,
+  type RunFailedItem,
+  type RunFailedStep,
   type SeamCheckItem,
+  RUN_FAILED_ACTIVITY_KEPT,
+  RUN_FAILED_STEP_WORDS,
 } from "./inbox.ts";
 import { landTicketRun } from "./integration.ts";
 import { createEvidenceChecks } from "./evidence-checks.ts";
@@ -1386,6 +1390,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return;
     }
     if (!ticket) {
+      const step = retro.owns(runId) ? undefined : orderRunStep(runId);
+      if (step !== undefined) {
+        await runFailed(failed, run, step, reason);
+        return;
+      }
       await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
       if (retro.owns(runId)) await retro.failed(order.id, runId, reason);
       return;
@@ -1407,6 +1416,46 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
     }
     await reconcile();
+  }
+
+  /** The Order-level step a Run of no Ticket works on, when its failure opens a Run failed item: a PM step, or Onboarding. */
+  function orderRunStep(runId: string): RunFailedStep | undefined {
+    return onboarding.owns(runId) ? "onboarding" : pmSteps.get(runId);
+  }
+
+  /**
+   * A PM or Onboarding Run failed, and its Order has no other way on: the
+   * owner is told in the conversation, and a Run failed item waits for their
+   * Retry or Abandon. Nothing retries on its own.
+   */
+  async function runFailed(order: OrderView, run: RunView, step: RunFailedStep, reason: string): Promise<void> {
+    const role = run.role.toUpperCase();
+    const posted = await post(order, { author: "Factory", text: `The ${role} Run failed: ${reason} It waits for you in the Inbox.` });
+    await openInboxItem({
+      kind: "RunFailed",
+      orderId: posted.id,
+      step,
+      runId: run.id,
+      role: run.role,
+      reason,
+      lastActivity: (run.activity ?? []).slice(-RUN_FAILED_ACTIVITY_KEPT),
+      title: `The ${role} Run failed while ${RUN_FAILED_STEP_WORDS[step]}: ${posted.request}`,
+    });
+  }
+
+  /** The owner's Retry starts the failed step again once the Order may start Runs; Abandon abandons the Order. */
+  async function resolveRunFailed(item: RunFailedItem, command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
+    if (command.decision === "reject") {
+      await closeInboxItem(item, { outcome: "Rejected", from: command.from });
+      await abandon(orders.get(item.orderId)!, command.from);
+      return { ok: true, orderId: item.orderId };
+    }
+    await closeInboxItem(item, { outcome: "Approved", from: command.from });
+    const order = orders.get(item.orderId)!;
+    const run = order.runs.find((candidate) => candidate.id === item.runId);
+    if (item.step === "onboarding") await onboarding.retry(order);
+    else if (run !== undefined) await startOrderRunAgain(item.orderId, run);
+    return { ok: true, orderId: item.orderId };
   }
 
   /** The Ticket's attempt failed: its review, if any, is over, and Reviewers still working on it stop. */
@@ -1976,6 +2025,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       "CreateRepo",
       // A Run of the Order's own the sandbox gateway kept from starting starts again only on the owner's Retry.
       "SandboxGatewayDown",
+      // So does a failed PM or Onboarding Run.
+      "RunFailed",
     ];
     return [...inbox.values()].some((item) => item.orderId === orderId && kinds.includes(item.kind));
   }
@@ -2225,6 +2276,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
+    RunFailed: (item, command) => resolveRunFailed(item, command),
     Schedule: (item, command) => schedules.resolve(item, command),
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.

@@ -231,6 +231,8 @@ describe("Retro", () => {
 
     expect(order().phase).toBe("Closed");
     expect(await ports.brainStore.read(order().dossier!)).toContain("## Retro\n\nThe Retro Run failed: The agent crashed.");
+    // A retro is never worth holding an Order open for: no Run failed item.
+    expect(context.foreman.inbox().some((item) => item.kind === "RunFailed")).toBe(false);
   });
 });
 

@@ -97,6 +97,7 @@ describe("what's happening, when the Order needs the owner", () => {
       [{ kind: "FailedTicket", ticketId: "4", attempts: [{}, {}, {}] }, "Ticket #4 · failed 3 attempts"],
       [{ kind: "VerifyingEscalation", failedRounds: 3, passed: 4, scenarioCount: 6 }, "Verifying · 3 rounds failed, 4 of 6 Holdout Scenarios passed"],
       [{ kind: "VerifierFailed", round: 2, attempts: 3, reason: "stalled" }, "Verifying · the Verifier failed round 2"],
+      [{ kind: "RunFailed", step: "spec", runId: "r", role: "pm", reason: "boom", lastActivity: [] }, "Run failed · the PM Run failed while writing the spec"],
       [
         { kind: "CredentialRequest", runId: "r", targetRepo: "kobikis/turncall", secrets: ["STRIPE_KEY", "DB_URL"], reason: "" },
         "Real credentials requested · STRIPE_KEY, DB_URL",

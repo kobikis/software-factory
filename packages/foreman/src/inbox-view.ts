@@ -33,6 +33,7 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   SeamCheck: "factory",
   VerifyingEscalation: "factory",
   VerifierFailed: "factory",
+  RunFailed: "factory",
   MergeGate: "factory",
   FailedTicket: "factory",
   Onboarding: "factory",

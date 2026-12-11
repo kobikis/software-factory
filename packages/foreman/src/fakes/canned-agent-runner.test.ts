@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "../index.ts";
 import {
+  CANNED_FAILING_PM,
+  CANNED_PM_FAILURE,
   CANNED_HOLDOUT_SCENARIOS,
   CANNED_RETRO_LESSONS,
   CANNED_TICKETS,
@@ -131,6 +133,22 @@ describe("the canned agent runner", () => {
       expect.arrayContaining(["Approve a repeat of the lesson: Name the flag in app", "Approve a Diff check rule for kobikis/app: No console.log in app"]),
     );
     expect(foreman.inbox().filter((item) => item.title.includes("another repo"))).toEqual([]);
+  });
+
+  it("fails the first grilling Run of an Order that asks for it, after some activity, and grills on Retry", async () => {
+    const agentRunner = new CannedAgentRunner();
+    const ports = createFakePorts({ agentRunner });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: `Add a dark mode toggle ${CANNED_FAILING_PM}`, targetRepo: "kobikis/app" });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+
+    await vi.waitFor(() => expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "RunFailed", step: "grilling", reason: CANNED_PM_FAILURE })]));
+    expect((foreman.inbox()[0] as { lastActivity: readonly unknown[] }).lastActivity).toEqual([expect.objectContaining({ kind: "text" })]);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
   });
 
   it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {

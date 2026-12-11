@@ -171,6 +171,9 @@ export {
   rejectionConfirmation,
   rejectionNeedsComment,
   rejectionPrompt,
+  runActivityLine,
+  runFailedRetryText,
+  RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";

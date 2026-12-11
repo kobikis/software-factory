@@ -1,7 +1,7 @@
 import type { DiffLine } from "./line-diff.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
-import type { BootResult, ScenarioResult, SpecView, Surface } from "./orders.ts";
+import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
   AssistantGitHubWrite,
@@ -27,7 +27,7 @@ import type {
  * pauses, the merge Gate, the Assistant's actions and Order suggestions, and a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
  * someone other than the owner trying to use a chat channel, a schedule asked for in chat,
- * and a Run the sandbox gateway kept from starting.
+ * a Run the sandbox gateway kept from starting, and a failed PM or Onboarding Run.
  */
 export type InboxItem =
   | SpecGateItem
@@ -40,6 +40,7 @@ export type InboxItem =
   | FailedTicketItem
   | VerifyingEscalationItem
   | VerifierFailedItem
+  | RunFailedItem
   | CredentialRequestItem
   | PlanLimitItem
   | MergeGateItem
@@ -65,6 +66,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   FailedTicket: "Failed Ticket",
   VerifyingEscalation: "Verifying",
   VerifierFailed: "Verifier failed",
+  RunFailed: "Run failed",
   CredentialRequest: "Real credentials",
   PlanLimit: "Plan limit",
   MergeGate: "Merge Gate",
@@ -175,6 +177,61 @@ export interface VerifierFailedItem extends InboxItemBase {
   readonly attempts: number;
   /** Why the last attempt failed. */
   readonly reason: string;
+}
+
+/** The Order-level steps whose failed Run opens a Run failed item: the PM's three, and Onboarding. */
+export type RunFailedStep = "grilling" | "spec" | "tickets" | "onboarding";
+
+/** What each step is called where a Surface names it, e.g. "The PM Run failed while grilling". */
+export const RUN_FAILED_STEP_WORDS: Readonly<Record<RunFailedStep, string>> = {
+  grilling: "grilling",
+  spec: "writing the spec",
+  tickets: "cutting Tickets",
+  onboarding: "onboarding the repo",
+};
+
+/**
+ * A PM Run (grilling, spec or tickets) or an Onboarding Run failed, and its
+ * Order has no other way on. Approving (Retry) starts the step again once the
+ * Order may start Runs, grilling carrying on from its conversation so far;
+ * rejecting (Abandon) abandons the Order. Nothing retries on its own.
+ */
+export interface RunFailedItem extends InboxItemBase {
+  readonly kind: "RunFailed";
+  readonly orderId: string;
+  readonly step: RunFailedStep;
+  /** The Run that failed. */
+  readonly runId: string;
+  readonly role: string;
+  /** Why it failed. */
+  readonly reason: string;
+  /** What the Run did last, oldest first: its latest few activities. */
+  readonly lastActivity: readonly RunActivityEntry[];
+}
+
+/** What Retry does for the failed step, in the words every Surface shows. */
+export function runFailedRetryText(step: RunFailedStep): string {
+  return step === "grilling"
+    ? "Retry starts the step again: the grilling carries on from its conversation so far."
+    : `Retry starts ${RUN_FAILED_STEP_WORDS[step]} again, afresh.`;
+}
+
+/** How many of the failed Run's latest activities a Run failed item keeps. */
+export const RUN_FAILED_ACTIVITY_KEPT = 3;
+
+/** How long one activity's words may be on a Run failed item before they are cut. */
+const ACTIVITY_TEXT_LIMIT = 300;
+
+/** One of a Run's activities as one line of plain text, as a Run failed item shows it on every Surface. */
+export function runActivityLine(entry: RunActivityEntry): string {
+  const text =
+    entry.kind === "text"
+      ? `Said: ${entry.text}`
+      : entry.kind === "toolCall"
+        ? `${entry.name} ${entry.args}`.trimEnd()
+        : `Finish check ${entry.check.outcome}${entry.check.command === undefined ? "" : `: ${entry.check.command}`}`;
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length <= ACTIVITY_TEXT_LIMIT ? line : `${line.slice(0, ACTIVITY_TEXT_LIMIT - 1)}…`;
 }
 
 /**
@@ -483,6 +540,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
   VerifyingEscalation: { approve: "Try again", reject: "Stop" },
   VerifierFailed: { approve: "Retry", reject: "Stop" },
+  RunFailed: { approve: "Retry", reject: "Abandon" },
   CredentialRequest: { approve: "Approve", reject: "Deny" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
   MergeGate: { approve: "Merge", reject: "Reject" },
@@ -516,6 +574,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   FailedTicket: "choose",
   VerifyingEscalation: "choose",
   VerifierFailed: "choose",
+  RunFailed: "choose",
   CredentialRequest: "choose",
   PlanLimit: "choose",
   MergeGate: "mergeGate",
@@ -540,6 +599,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   FailedTicket: "Retry it with fresh attempts, or take it over yourself.",
   VerifyingEscalation: "Try again builds the last round's fix Tickets and verifies once more; Stop abandons the Order.",
   VerifierFailed: "Retry starts the round again; Stop abandons the Order.",
+  RunFailed: "Retry starts the step again once the Order may start Runs; Abandon abandons the Order.",
   CredentialRequest: "Approve gives the production values to the Run's next turn only; Deny stops and fails the Run.",
   PlanLimit: "Resume now starts the paused Orders again at once; Keep waiting leaves them until the reset.",
   MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
@@ -720,6 +780,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
   VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
   VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
+  RunFailed: { Approved: "Retried", Rejected: "Abandoned" },
   CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
   PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },

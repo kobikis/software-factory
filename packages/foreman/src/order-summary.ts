@@ -1,4 +1,4 @@
-import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
+import { INBOX_KIND_LABELS, RUN_FAILED_STEP_WORDS, type InboxItem } from "./inbox.ts";
 import { checksSummary, orderInboxItems, verifyingRoundSummary } from "./inbox-view.ts";
 import type { OrderPhase, OrderView } from "./orders.ts";
 import { plural, usd } from "./text.ts";
@@ -210,6 +210,8 @@ function waitingOn(item: InboxItem): string {
       return "Delivery refused · trying again";
     case "SandboxGatewayDown":
       return `Sandbox gateway down · the ${item.role.toUpperCase()} Run didn't start`;
+    case "RunFailed":
+      return `Run failed · the ${item.role.toUpperCase()} Run failed while ${RUN_FAILED_STEP_WORDS[item.step]}`;
     case "MonthlyCeiling":
     case "AssistantAction":
     case "OrderSuggestion":
