@@ -8,6 +8,8 @@ import { errorText } from "./text.ts";
 
 /** What the sandbox images need from the Foreman that hosts them. */
 export interface SandboxImagesHost extends Pick<ForemanContext, "serially" | "openInboxItem" | "closeInboxItem" | "inbox" | "emit" | "now"> {
+  /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
+  later(delayMs: number, task: () => Promise<void>): void;
   readonly images: SandboxImages;
   /** Where each repo's `.sandcastle/Dockerfile` is read from: its default branch (a Local repo's, the owner's folder's). */
   readonly repoHost: Pick<RepoHost, "readFile">;
@@ -43,6 +45,14 @@ export function repoImageFailed(targetRepo: string): string {
 /** Why a Run waits while its repo's Dockerfile isn't in the short form (the old full-template form, say), as an Order's conversation says it. */
 export function repoDockerfileOldForm(targetRepo: string): string {
   return `${targetRepo}'s ${SANDBOX_DOCKERFILE_PATH} isn't in the short form, so the Order's next Run waits until you convert it or use the base image from the Inbox.`;
+}
+
+/** How often a repo's `.sandcastle/Dockerfile` that couldn't be read, with no earlier image to fall back on, is read again. */
+export const UNREADABLE_DOCKERFILE_RETRY_MS = 60_000;
+
+/** Why a Run waits while its repo's Dockerfile can't be read and it has no earlier image, as an Order's conversation says it. */
+export function repoDockerfileUnreadable(reason: string): string {
+  return `${/[.!?]$/.test(reason) ? reason : `${reason}.`} The Order's next Run waits; the factory reads it again every minute.`;
 }
 
 /** A repo the owner chose to run on the Base image while its Dockerfile is the one that failed (by hash). */
@@ -129,7 +139,7 @@ type RepoState =
   | { readonly state: "failed" }
   /** Its Dockerfile is in the old full-template form: its item is open, and its Runs wait. */
   | { readonly state: "oldForm" }
-  /** Its Dockerfile couldn't be read, so its Runs fail to start as a sandbox that won't start does, and start again later. */
+  /** Its Dockerfile couldn't be read and it had no image before: its Runs wait, and it is read again every minute. */
   | { readonly state: "unreadable"; readonly reason: string };
 
 /** A Dockerfile's hash, the key a Use the base image choice ends with. */
@@ -172,6 +182,8 @@ export function createSandboxImages(host: SandboxImagesHost) {
   const overrides = new Map<string, string>();
   /** Each repo's last Rebuild: the hash of the Dockerfile rebuilt, and the revision its tag hashes. */
   const rebuilds = new Map<string, { readonly dockerfileHash: string; readonly revision: string }>();
+  /** The repos whose Dockerfile is to be read again, having failed to be read. */
+  const rereads = new Set<string>();
   /** Work waiting for a repo's image (the local tests), run once the repo may start Runs again. */
   const waiters = new Map<string, (() => Promise<void>)[]>();
 
@@ -334,10 +346,14 @@ export function createSandboxImages(host: SandboxImagesHost) {
       dockerfile = await host.repoHost.readFile(targetRepo, SANDBOX_DOCKERFILE_PATH);
     } catch (error) {
       const reason = `Couldn't read ${SANDBOX_DOCKERFILE_PATH} from ${targetRepo}'s default branch: ${errorText(error)}`;
-      // The host blinked: the image the repo's last Run was given still stands; with none, its Runs start again later.
+      // The host blinked: the image the repo's last Run was given still stands, or the one the checkpoint remembers.
       const known = repos.get(targetRepo);
+      const remembered = records.get(targetRepo)?.current;
       if (known?.state === "base" || known?.state === "overridden" || known?.state === "ready") console.error(`${reason}; its Runs keep the image they had`);
-      else repos.set(targetRepo, { state: "unreadable", reason });
+      else if (known === undefined && remembered !== undefined) {
+        console.error(`${reason}; its Runs use the image it had before the factory restarted, ${remembered}`);
+        repos.set(targetRepo, { state: "ready", key: "", image: remembered });
+      } else unreadable(targetRepo, reason);
       return;
     }
     if (dockerfile === undefined || dockerfile.trim() === "") {
@@ -378,6 +394,20 @@ export function createSandboxImages(host: SandboxImagesHost) {
     } else buildRepo(request, options);
   }
 
+  /** The repo's Dockerfile couldn't be read and it has no image to fall back on: its Runs wait, and it is read again every minute. */
+  function unreadable(targetRepo: string, reason: string): void {
+    repos.set(targetRepo, { state: "unreadable", reason });
+    if (rereads.has(targetRepo)) return;
+    rereads.add(targetRepo);
+    host.later(UNREADABLE_DOCKERFILE_RETRY_MS, async () => {
+      rereads.delete(targetRepo);
+      if (repos.get(targetRepo)?.state !== "unreadable") return;
+      repos.delete(targetRepo);
+      await prepare(targetRepo);
+      if (newRunsWait(targetRepo) === undefined) await ready(targetRepo);
+    });
+  }
+
   /** The repo's Dockerfile isn't in the short form (`problem` says why): refused before any build, with one item for the repo, and its Runs wait. */
   async function refuseOldForm(targetRepo: string, hash: string, problem: string): Promise<void> {
     repos.set(targetRepo, { state: "oldForm" });
@@ -400,6 +430,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     if (repo?.state === "building") return repoImageBuilding(targetRepo);
     if (repo?.state === "failed") return repoImageFailed(targetRepo);
     if (repo?.state === "oldForm") return repoDockerfileOldForm(targetRepo);
+    if (repo?.state === "unreadable") return repoDockerfileUnreadable(repo.reason);
     return undefined;
   }
 

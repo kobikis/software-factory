@@ -339,6 +339,13 @@ export interface RunView {
   readonly activity?: readonly RunActivityEntry[];
   /** ISO-8601, when the Run started. */
   readonly startedAt?: string;
+  /**
+   * The Run reached its start while its repo's image was still awaited (being
+   * built, or its Dockerfile unreadable), on a path that doesn't wait for it:
+   * it shows as a sandbox start failure and starts again after the backoff,
+   * but never counts toward its slot's sandbox start failures.
+   */
+  readonly waitedForImage?: true;
   /** The sandbox image the Run started in, which it keeps for all its turns (ADR-0018); old images in use by a Run working or waiting on the owner aren't cleaned up. */
   readonly image?: string;
   /** What the Supervisor made of the Run while it worked, once it assessed it. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./index.ts";
-import { cannedVerdict, createFakePorts } from "./fakes/index.ts";
+import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant } from "./fakes/index.ts";
 
 const TARGET_REPO = "kobikis/demo-factory";
 const PASS = "No findings.\n\n<verdict>pass</verdict>";
@@ -59,6 +59,43 @@ async function building(roles: readonly string[] = ["frontend"]) {
   }
   return { foreman, ports, order, ticket, run, reviewers, implement };
 }
+
+describe("a Ticket whose repo's .sandcastle/Dockerfile can't be read after a restart", () => {
+  it("waits for it, read again every minute, and never counts a sandbox start failure", async () => {
+    const { ports, order, reviewers, implement } = await building(["frontend", "backend"]);
+    // The factory restarts while the Implementer works, and GitHub is down when it reads the repo's Dockerfile again.
+    let down = true;
+    const read = ports.repoHost.readFile.bind(ports.repoHost);
+    ports.repoHost.readFile = async (targetRepo, path) => {
+      if (down && path === ".sandcastle/Dockerfile") throw new Error("GitHub answered 503");
+      return read(targetRepo, path);
+    };
+    const clock = new FakeClock(ports.clock.now());
+    const restarted = createForeman({ ...ports, clock, eventLog: new InMemoryEventLog(), assistant: new ScriptedAssistant() });
+    await restarted.ready();
+    const now = () => restarted.orders().find((candidate) => candidate.id === order().id)!;
+
+    await implement();
+    for (let minute = 0; minute < 2 * MAX_SANDBOX_FAILURES; minute++) await clock.advance(60 * SECOND);
+
+    expect(Object.keys(reviewers())).toEqual([]);
+    expect(restarted.inbox().filter((item) => item.kind === "FailedTicket")).toEqual([]);
+    expect(now().runs.filter((run) => run.status === "SandboxFailed" && run.waitedForImage !== true)).toEqual([]);
+    expect(now().tickets[0]!.failures ?? 0).toBe(0);
+    // Said once, not at every try.
+    const said = now().conversation.filter((message) => message.text.startsWith("Couldn't read .sandcastle/Dockerfile"));
+    expect(said.map((message) => message.text)).toEqual([
+      "Couldn't read .sandcastle/Dockerfile from kobikis/demo-factory's default branch: GitHub answered 503. The Order's next Run waits; the factory reads it again every minute.",
+    ]);
+
+    down = false;
+    await clock.advance(60 * SECOND);
+    await clock.advance(SANDBOX_RETRY_BACKOFF_MS);
+
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "frontend"]);
+    expect(now().tickets[0]!.state).toBe("InReview");
+  });
+});
 
 describe("an Implementer Run that fails to start its sandbox", () => {
   it("shows as a sandbox start failure, not Failed, and isn't a failed attempt: the same attempt starts again after a short backoff", async () => {

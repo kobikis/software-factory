@@ -307,6 +307,65 @@ describe("each Target Repo's own image", () => {
   });
 });
 
+describe("a .sandcastle/Dockerfile that can't be read", () => {
+  /** The repo host fails to read the repo's Dockerfile while `down` says so, as GitHub being down would. */
+  function hostDown(ports: FakePorts) {
+    const state = { down: true, reads: 0 };
+    const read = ports.repoHost.readFile.bind(ports.repoHost);
+    ports.repoHost.readFile = async (targetRepo, path) => {
+      if (path === ".sandcastle/Dockerfile") state.reads += 1;
+      if (state.down && path === ".sandcastle/Dockerfile") throw new Error("GitHub answered 503");
+      return read(targetRepo, path);
+    };
+    return state;
+  }
+
+  it("with no earlier image for the repo, makes its Runs wait, saying why, and reads it again every minute until it can", async () => {
+    const ports = fakeWorld();
+    writeDockerfile(ports, DOCKERFILE);
+    const host = hostDown(ports);
+    const { foreman, startOrder } = await started(ports);
+
+    await startOrder();
+
+    expect(ports.agentRunner.runs).toEqual([]);
+    expect(foreman.orders()[0]!.runs).toEqual([]);
+    expect(foreman.orders()[0]!.conversation.at(-1)?.text).toBe(
+      "Couldn't read .sandcastle/Dockerfile from kobikis/example-app's default branch: GitHub answered 503. The Order's next Run waits; the factory reads it again every minute.",
+    );
+    const reads = host.reads;
+    await ports.clock.advance(60_000);
+    expect(host.reads).toBe(reads + 1);
+    expect(ports.agentRunner.runs).toEqual([]);
+
+    host.down = false;
+    await ports.clock.advance(60_000);
+
+    const image = ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile: DOCKERFILE, baseImage: FAKE_BASE_IMAGE });
+    await vi.waitFor(() => expect(ports.agentRunner.runs.map((run) => run.request.image)).toEqual([image]));
+    expect(foreman.orders()[0]!.runs.map((run) => run.status)).toEqual(["Running"]);
+    // Nothing more is read on a timer once it was read.
+    const after = host.reads;
+    await ports.clock.advance(5 * 60_000);
+    expect(host.reads).toBe(after);
+  });
+
+  it("after a restart, keeps the image the repo had before it, from the checkpoint", async () => {
+    const ports = fakeWorld();
+    writeDockerfile(ports, DOCKERFILE);
+    const first = await started(ports);
+    await first.startOrder();
+    await vi.waitFor(() => expect(ports.agentRunner.runs).toHaveLength(1));
+    hostDown(ports);
+
+    const after = await restart(ports);
+    await after.startOrder("Add a footer");
+
+    const image = ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile: DOCKERFILE, baseImage: FAKE_BASE_IMAGE });
+    expect(ports.agentRunner.runs.map((run) => run.request.image)).toEqual([image, image]);
+  });
+});
+
 describe("a failed Repo image build", () => {
   const imageOf = (ports: FakePorts, dockerfile = DOCKERFILE) => ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile, baseImage: FAKE_BASE_IMAGE });
   const images = (ports: FakePorts) => ports.agentRunner.runs.map((run) => run.request.image);

@@ -509,6 +509,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     repoHost: ports.repoHost,
     ...(options.sandboxImage !== undefined && { override: options.sandboxImage }),
     resume: () => budget.releaseHeld(),
+    later: (delayMs, task) => {
+      ports.clock.setTimer(delayMs, () => serially(task));
+    },
     imagesInUse: () => [
       ...[...orders.values()].flatMap((order) =>
         order.runs.flatMap((run) => ((run.status === "Running" || run.status === "WaitingOnOwner") && run.image !== undefined ? [run.image] : [])),
@@ -726,10 +729,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
     const reason = sandboxImages.noImageReason(order.targetRepo);
+    // Its repo's image is being built, or waited for: not even a sandbox that failed, so it never counts toward the slot's limit.
+    const waited = sandboxImages.newRunsWait(order.targetRepo) !== undefined;
     void serially(() => onRunEvent({ type: "RunFailed", runId, reason, sandbox: true })).catch((failure: unknown) =>
       console.error(`Foreman could not fail the ${role} Run ${runId}`, failure),
     );
-    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role, status: "Running", startedAt: now() }] });
+    return save({ ...current, runs: [...current.runs, { ...view, id: runId, role, status: "Running", startedAt: now(), ...(waited && { waitedForImage: true }) }] });
   }
 
   /** Moves the Order to Grilling with a new grilling PM Run. The Order stays where it was if the Run can't start. */
