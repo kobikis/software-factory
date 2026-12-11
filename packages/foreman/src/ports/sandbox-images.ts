@@ -33,12 +33,15 @@ export interface SandboxImages {
    * Builds the Repo image unless an image with its tag exists, through the
    * same one-at-a-time queue as the Base image: the Dockerfile alone in its
    * build context, with `--build-arg FACTORY_BASE_IMAGE=<baseImage>`. Its tag
-   * is `sandcastle:<owner>-<name>-<hash>`, the hash of the Dockerfile, the
-   * Base image's id and the Rebuild's `revision`, so a changed Dockerfile, a
-   * new Base image or a Rebuild is a new tag. The factory's last stage is added after the repo's own steps (setuid
-   * bits stripped, the hook and managed settings checked, `USER agent`), and
-   * a Dockerfile not in the short form is refused without building. The last
-   * build's log is kept per repo. Never rejects for a failed build.
+   * is `sandcastle:<owner>-<name>-<hash>`: the hash of what is built (the
+   * Dockerfile with the factory's last stage added), the Base image's id, the
+   * agent's uid and gid, and a Rebuild's `revision`, so a changed Dockerfile,
+   * a new Base image, a factory update that changes the last stage or the
+   * agent user, or a Rebuild, is a new tag. The factory's last stage is added
+   * after the repo's own steps (setuid bits stripped, the hook, settings and
+   * commands checked, `USER agent`), and a Dockerfile not in the short form is
+   * refused without building. The last build's log is kept per repo. Never
+   * rejects for a failed build.
    */
   ensureRepo(request: RepoImageRequest, options?: RepoImageBuildOptions): Promise<SandboxImageBuild>;
   /**
