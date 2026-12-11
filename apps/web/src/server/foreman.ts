@@ -2,6 +2,7 @@ import { assistantDataDirFromEnv, ProcessAssistant, type AssistantConnectorReaso
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  sandboxImageProblem,
   FileStateStore,
   isLocalRepo,
   ONBOARDING_FILES,
@@ -42,6 +43,7 @@ import {
   DirectoryEvidenceStore,
   evidenceStoreFromEnv,
   localClones,
+  sandboxImageOverrideFromEnv,
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
@@ -58,6 +60,7 @@ import type { AssistantRunning } from "./connections";
 import { assistantLaunchEnv } from "./assistant-launch-env";
 import { getConnectionSecrets } from "./connection-secrets";
 import { mcpHostResolver } from "./mcp-connections";
+import { sandboxImagesFromEnv } from "./sandbox-images";
 import { mcpOAuthHttp } from "./mcp-oauth-http";
 import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
@@ -359,6 +362,12 @@ function eventLog(): SqliteEventLog {
   return new SqliteEventLog({ path: join(factoryDataDirFromEnv(process.env), file) });
 }
 
+/** FACTORY_SANDBOX_IMAGE, as the start settled it: a name Docker wouldn't take is ignored (agent-mode.ts). */
+function sandboxImageOverride(): string | undefined {
+  const image = sandboxImageOverrideFromEnv(process.env);
+  return image !== undefined && sandboxImageProblem(image) === undefined ? image : undefined;
+}
+
 export function getForeman(): Foreman {
   if (holder.__softwareFactoryForeman) return holder.__softwareFactoryForeman;
   const fakes = createFakePorts();
@@ -375,6 +384,7 @@ export function getForeman(): Foreman {
   if (repoHost instanceof InMemoryRepoHost) world.repoHost = repoHost;
   if (brainStore instanceof InMemoryBrainStore) world.brain = brainStore;
   const carried = carriedAgentSettings();
+  const imageOverride = sandboxImageOverride();
   holder.__softwareFactoryForeman = createForeman(
     {
       ...fakes,
@@ -401,11 +411,15 @@ export function getForeman(): Foreman {
       oauthHttp: mcpOAuthHttp(process.env),
       // Resume on a Claude account item checks the credential a new Run would take, as the connection env has it then.
       claudeAccountCheck: factoryClaudeAccountCheckFromEnv(process.env, connectionEnv),
+      // The sandbox image each Run starts in: built by the factory with real agents (ADR-0018), the fake's otherwise.
+      sandboxImages: sandboxImagesFromEnv(process.env, factoryDataDirFromEnv(process.env)),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
-    // The owner's latest agent mode and sandbox image, saved in either agents' checkpoint (README "Agents").
+    // The owner's latest agent mode, saved in either agents' checkpoint (README "Agents").
+    // FACTORY_SANDBOX_IMAGE, when the env file sets it, is the image every Run uses instead.
     {
       settings: startingSettings(),
+      ...(imageOverride !== undefined && { sandboxImage: imageOverride }),
       ...assistantHeartbeat(),
       supervisor: supervisorOptions(),
       timeZone: hostTimeZone(),

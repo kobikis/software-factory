@@ -10,6 +10,7 @@ const REQUEST: TestRunRequest = {
   branch: "factory/order-0c9e4f7a/integration",
   testBranch: "factory/order-0c9e4f7a/local-tests-5e6f7a8b",
   test: { command: "npm ci && npm test", timeoutSeconds: 600 },
+  image: "software-factory-sandbox:0123456789ab",
 };
 
 function harness() {
@@ -39,9 +40,11 @@ describe("the runner's test runs", () => {
       baseBranch: "factory/order-0c9e4f7a/integration",
       command: "npm ci && npm test",
       timeoutSeconds: 600,
+      // In the image the Foreman chose for the repo's Runs (ADR-0018).
+      image: "software-factory-sandbox:0123456789ab",
     });
     expect(command.branch).toBe("factory/order-0c9e4f7a/local-tests-5e6f7a8b");
-    expect(Object.keys(command).sort()).toEqual(["baseBranch", "branch", "command", "targetRepo", "timeoutSeconds"]);
+    expect(Object.keys(command).sort()).toEqual(["baseBranch", "branch", "command", "image", "targetRepo", "timeoutSeconds"]);
     expect(sandbox.invocations).toEqual([]);
   });
 

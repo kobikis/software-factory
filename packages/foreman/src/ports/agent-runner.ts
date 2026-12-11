@@ -56,7 +56,7 @@ export interface AgentRunner {
   reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn?: ResumedTurn): Promise<ReattachedRun>;
   /**
    * Runs a Target Repo's test command (its Run Recipe's Test section) once,
-   * in a sandbox of the image agent Runs use (the repo's own only once the factory supports per-repo images), on a throwaway copy of `branch`'s tip:
+   * in a sandbox of `request.image`, on a throwaway copy of `branch`'s tip:
    * no agent, no tokens, and no credentials of any kind (ADR-0007). Nothing
    * is committed to `branch`. Returns once the run has started; `onResult`
    * gets its outcome, failed if the sandbox itself couldn't run it, and
@@ -78,6 +78,8 @@ export interface TestRunRequest {
   readonly testBranch: string;
   /** The test command and its time limit, from the Run Recipe on the default branch. */
   readonly test: FinishCheckRequest;
+  /** The sandbox image the tests run in: the one the Target Repo's Runs start in now (ADR-0018). */
+  readonly image: string;
 }
 
 /** How a test run went. */
@@ -119,6 +121,13 @@ export interface RunRequest {
   readonly ticketId?: string;
   /** The Order's Target Repo, as `owner/name`. A real runner works in a clone of it. */
   readonly targetRepo?: string;
+  /**
+   * The sandbox image the Run works in, every turn of it, and its finish
+   * check with it: chosen by the Foreman just before the Run starts (the
+   * Base image, or FACTORY_SANDBOX_IMAGE; ADR-0018). A Run keeps it while it
+   * works or waits, whatever is built meanwhile.
+   */
+  readonly image: string;
   /**
    * Where the Run's branch starts, if the branch doesn't exist yet: the
    * Order's Integration Branch for a Ticket Run. Otherwise the default branch.

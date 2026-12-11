@@ -10,7 +10,7 @@ import type {
 } from "./inbox.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
-import { applySettings, isPositiveAmount, mergeSettingsChanges, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
+import { applySettings, isPositiveAmount, mergeSettingsChanges, withoutRetiredSettings, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import { usd } from "./text.ts";
 import type { CarriedSettings, OwnerSettingsTimes } from "./owner-settings.ts";
 
@@ -180,11 +180,12 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
     /** Picks up where the factory left off before a restart. Owner Settings that no longer apply are dropped. */
     restore(state: BudgetState): void {
-      const applied = applySettings(initial, state.ownerSettings);
+      const ownerSettings = withoutRetiredSettings(state.ownerSettings);
+      const applied = applySettings(initial, ownerSettings);
       if ("settings" in applied) {
         settings = applied.settings;
-        ownerChanges = state.ownerSettings;
-        ownerChangedAt = state.ownerSettingsAt ?? {};
+        ownerChanges = ownerSettings;
+        ownerChangedAt = withoutRetiredSettings(state.ownerSettingsAt ?? {});
       } else {
         console.error(`Foreman dropped the owner's saved Settings: ${applied.error}`);
       }
@@ -200,7 +201,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
      */
     carry(carried: CarriedSettings): void {
       const newer = Object.fromEntries(
-        Object.entries(carried.change).filter(([name]) => {
+        Object.entries(withoutRetiredSettings(carried.change)).filter(([name]) => {
           const when = carried.at[name];
           const mine = ownerChangedAt[name];
           return when !== undefined && (mine === undefined || Date.parse(when) > Date.parse(mine));

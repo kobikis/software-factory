@@ -4,36 +4,39 @@ import { describe, expect, it } from "vitest";
 import { createAgentModeChanges, FakeDocker, FakeServiceController, isUnderService, LaunchdServiceController } from "./agent-mode-changes";
 
 // Factory settings → Agents' server side: switching to real agents checks what it can first (Docker,
-// the sandbox image, a Claude credential) behind fakes, saves only when they pass or the owner
-// saves anyway, refuses values the env file sets, and restarts only under the service.
+// the sandbox base image, a Claude credential) behind fakes, saves only when they pass or the owner
+// saves anyway, refuses a mode the env file sets, and restarts only under the service. The sandbox
+// image is no Setting (ADR-0018): the check asks for the base image, which the factory builds itself.
 
-const PRETEND: RunningAgentMode = { mode: "pretend", sandboxImage: "software-factory-sandbox", sources: { mode: "default", sandboxImage: "default" } };
+const BASE = "software-factory-sandbox:0123456789ab";
+const PRETEND: RunningAgentMode = { mode: "pretend", sources: { mode: "default" } };
 
 async function setup(options: { docker?: FakeDocker; credential?: boolean; running?: RunningAgentMode; service?: FakeServiceController } = {}) {
   const ports = createFakePorts();
   const foreman = createForeman(ports);
   await foreman.ready();
-  const docker = options.docker ?? new FakeDocker({ reachable: true, images: ["software-factory-sandbox"] });
+  const docker = options.docker ?? new FakeDocker({ reachable: true, images: [BASE] });
   const service = options.service ?? new FakeServiceController({ underService: false });
   const changes = createAgentModeChanges({
     foreman,
     docker,
     service,
     running: () => options.running ?? PRETEND,
+    baseImage: async () => BASE,
     hasClaudeCredential: () => options.credential ?? true,
   });
   return { foreman, ports, changes, docker, service };
 }
 
 describe("checking what real agents need", () => {
-  it("passes when Docker runs, the image is built and there is a Claude credential", async () => {
+  it("passes when Docker runs, the base image is built and there is a Claude credential", async () => {
     const { changes } = await setup();
-    expect(await changes.check({})).toEqual({
+    expect(await changes.check()).toEqual({
       ok: true,
       ready: true,
       prerequisites: [
         { id: "docker", ok: true, message: "Docker is running." },
-        { id: "image", ok: true, message: "The sandbox image software-factory-sandbox is built." },
+        { id: "image", ok: true, message: `The sandbox base image ${BASE} is built.` },
         { id: "claude", ok: true, message: "There is a Claude credential." },
       ],
     });
@@ -41,13 +44,12 @@ describe("checking what real agents need", () => {
 
   it("says what's missing in plain words", async () => {
     const { changes } = await setup({ docker: new FakeDocker({ reachable: false, images: [] }), credential: false });
-    const result = await changes.check({ sandboxImage: "my-image" });
-    expect(result).toEqual({
+    expect(await changes.check()).toEqual({
       ok: true,
       ready: false,
       prerequisites: [
         { id: "docker", ok: false, message: "Docker isn't running. Start Docker Desktop." },
-        { id: "image", ok: false, message: "Can't look for the sandbox image my-image until Docker is running." },
+        { id: "image", ok: false, message: "The factory builds its sandbox base image once Docker is running." },
         {
           id: "claude",
           ok: false,
@@ -57,20 +59,28 @@ describe("checking what real agents need", () => {
     });
   });
 
-  it("names the image to build when Docker runs without it", async () => {
-    const { changes } = await setup({ docker: new FakeDocker({ reachable: true, images: [] }) });
-    const result = await changes.check({});
-    expect(result).toMatchObject({ ready: false, prerequisites: [{ ok: true }, { id: "image", ok: false, message: "The sandbox image software-factory-sandbox isn't built. Run make image." }, { ok: true }] });
+  it("needs no base image built: the factory builds it when real agents start, and Runs wait for it", async () => {
+    const docker = new FakeDocker({ reachable: true, images: [] });
+    const { changes } = await setup({ docker });
+    expect(await changes.check()).toMatchObject({
+      ready: true,
+      prerequisites: [
+        { ok: true },
+        { id: "image", ok: true, message: `The factory builds its sandbox base image ${BASE} when real agents start; Runs wait for it (a few minutes the first time).` },
+        { ok: true },
+      ],
+    });
+    expect(docker.inspected).toEqual([BASE]);
   });
 
-  it("checks the env file's image when it sets one, and refuses a name that isn't one", async () => {
-    const docker = new FakeDocker({ reachable: true, images: ["env-image"] });
-    const { changes } = await setup({ docker, running: { ...PRETEND, sandboxImage: "env-image", sources: { mode: "default", sandboxImage: "env" } } });
-    expect(await changes.check({ sandboxImage: "ignored" })).toMatchObject({ ready: true });
-    expect(docker.inspected).toEqual(["env-image"]);
-
-    const { changes: other } = await setup();
-    expect(await other.check({ sandboxImage: "--rm" })).toMatchObject({ ok: false, status: 400, error: expect.stringContaining("sandbox image") });
+  it("checks FACTORY_SANDBOX_IMAGE instead when the env file sets it: that image must be on this Mac", async () => {
+    const docker = new FakeDocker({ reachable: true, images: [] });
+    const { changes } = await setup({ docker, running: { ...PRETEND, imageOverride: "env-image:1" } });
+    expect(await changes.check()).toMatchObject({
+      ready: false,
+      prerequisites: [{ ok: true }, { id: "image", ok: false, message: "The sandbox image env-image:1 (FACTORY_SANDBOX_IMAGE) isn't on this Mac. Build or pull it, or remove FACTORY_SANDBOX_IMAGE." }, { ok: true }],
+    });
+    expect(docker.inspected).toEqual(["env-image:1"]);
   });
 });
 
@@ -83,12 +93,12 @@ describe("saving the agent mode", () => {
   });
 
   it("refuses real agents while a check fails, unless the owner saves anyway", async () => {
-    const { changes, foreman } = await setup({ docker: new FakeDocker({ reachable: true, images: [] }) });
+    const { changes, foreman } = await setup({ credential: false });
     const refused = await changes.save({ agentMode: "real" });
     expect(refused).toMatchObject({
       ok: false,
       status: 409,
-      error: "Real agents aren't ready: The sandbox image software-factory-sandbox isn't built. Run make image.",
+      error: expect.stringContaining("Real agents aren't ready: There's no Claude credential."),
       prerequisites: expect.any(Array),
     });
     expect(foreman.settings().agentMode).toBe("pretend");
@@ -97,40 +107,27 @@ describe("saving the agent mode", () => {
     expect(foreman.settings().agentMode).toBe("real");
   });
 
-  it("checks the image being saved with it", async () => {
-    const docker = new FakeDocker({ reachable: true, images: ["new-image"] });
-    const { changes, foreman } = await setup({ docker });
-    expect(await changes.save({ agentMode: "real", sandboxImage: "new-image" })).toMatchObject({ ok: true });
-    expect(docker.inspected).toEqual(["new-image"]);
-    expect(foreman.settings()).toMatchObject({ agentMode: "real", sandboxImage: "new-image" });
-  });
-
-  it("saves pretend agents and a new image without checks", async () => {
+  it("saves pretend agents without checks", async () => {
     const docker = new FakeDocker({ reachable: false, images: [] });
     const { changes, foreman } = await setup({ docker });
-    expect(await changes.save({ agentMode: "pretend", sandboxImage: "other" })).toEqual({ ok: true, message: "Saved." });
-    expect(foreman.settings()).toMatchObject({ agentMode: "pretend", sandboxImage: "other" });
+    expect(await changes.save({ agentMode: "pretend" })).toEqual({ ok: true, message: "Saved." });
+    expect(foreman.settings()).toMatchObject({ agentMode: "pretend" });
     expect(docker.inspected).toEqual([]);
   });
 
-  it("refuses values the env file sets", async () => {
-    const { changes, foreman } = await setup({ running: { ...PRETEND, sources: { mode: "env", sandboxImage: "env" } } });
+  it("refuses a mode the env file sets", async () => {
+    const { changes, foreman } = await setup({ running: { ...PRETEND, sources: { mode: "env" } } });
     expect(await changes.save({ agentMode: "real", override: true })).toEqual({
       ok: false,
       status: 409,
       error: "The agent mode is set in the env file (FACTORY_AGENT_RUNNER). Change it there.",
     });
-    expect(await changes.save({ sandboxImage: "other" })).toEqual({
-      ok: false,
-      status: 409,
-      error: "The sandbox image is set in the env file (FACTORY_SANDBOX_IMAGE). Change it there.",
-    });
-    expect(foreman.settings()).toMatchObject({ agentMode: "pretend", sandboxImage: "software-factory-sandbox" });
+    expect(foreman.settings()).toMatchObject({ agentMode: "pretend" });
   });
 
   it("refuses what isn't a change", async () => {
     const { changes } = await setup();
-    expect(await changes.save({})).toEqual({ ok: false, status: 400, error: "Say which agent mode or sandbox image to save." });
+    expect(await changes.save({})).toEqual({ ok: false, status: 400, error: "Say which agent mode to save." });
     expect(await changes.save({ agentMode: "docker" })).toEqual({ ok: false, status: 400, error: "The agent mode is either pretend or real." });
   });
 });

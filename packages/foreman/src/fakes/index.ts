@@ -84,6 +84,8 @@ import type {
   SkillFetch,
   SkillFile,
   SkillSource,
+  SandboxImageBuild,
+  SandboxImages,
 } from "../ports/index.ts";
 import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
@@ -1957,6 +1959,7 @@ export interface FakePorts extends ForemanPorts {
   readonly connectionSecrets: InMemoryConnectionSecrets;
   readonly oauthHttp: FakeOAuthHttp;
   readonly claudeAccountCheck: FakeClaudeAccountCheck;
+  readonly sandboxImages: FakeSandboxImages;
 }
 
 /** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
@@ -2266,6 +2269,69 @@ export class FakeClaudeAccountCheck implements ClaudeAccountCheck {
   }
 }
 
+/** The fake Base image's tag: built from the start unless a test says otherwise. */
+export const FAKE_BASE_IMAGE = "software-factory-sandbox:fake0base0";
+
+/** The log a canned failed build ends with, as `FakeSandboxImages.failNext` and the e2e's failing build give it. */
+export const CANNED_BUILD_LOG = [
+  "#5 [ 2/14] RUN apt-get update && apt-get install -y --no-install-recommends git gh",
+  "#5 12.31 E: Unable to locate package gh",
+  "#5 ERROR: process \"/bin/sh -c apt-get update && apt-get install -y --no-install-recommends git gh\" did not complete successfully: exit code: 100",
+].join("\n");
+
+/**
+ * Sandbox images as a test scripts them: the Base image is built from the
+ * start, unless `built` is false; then each build goes as the next entry in
+ * `outcomes` says (a function answers when its own promise does), and
+ * succeeds when there is none left. Nothing runs Docker.
+ */
+export class FakeSandboxImages implements SandboxImages {
+  /** The Base image's tag for the factory's current definition. */
+  baseImage = FAKE_BASE_IMAGE;
+  /** Whether an image with that tag exists. */
+  built = true;
+  /** How each next build goes, oldest first. */
+  readonly outcomes: (SandboxImageBuild | (() => Promise<SandboxImageBuild>))[] = [];
+  /** How many times the Base image was asked to be ensured, and how many of those built it. */
+  ensured = 0;
+  builds = 0;
+
+  async builtBase(): Promise<string | undefined> {
+    return this.built ? this.baseImage : undefined;
+  }
+
+  async ensureBase(): Promise<SandboxImageBuild> {
+    this.ensured += 1;
+    if (this.built) return { ok: true, image: this.baseImage };
+    this.builds += 1;
+    const next = this.outcomes.shift();
+    const result = next === undefined ? { ok: true as const, image: this.baseImage } : typeof next === "function" ? await next() : next;
+    if (result.ok) this.built = true;
+    return result;
+  }
+
+  /** The next build fails, with `log` as its log's end, after `afterMs` when given (a real build takes a while). */
+  failNext(options: { readonly log?: string; readonly timedOut?: boolean; readonly afterMs?: number } = {}): void {
+    const failed: SandboxImageBuild = {
+      ok: false,
+      image: this.baseImage,
+      error: options.timedOut ? "The build ran past its 20-minute limit and was stopped." : "docker build exited with code 1.",
+      logTail: options.log ?? CANNED_BUILD_LOG,
+      ...(options.timedOut && { timedOut: true }),
+    };
+    const { afterMs } = options;
+    this.outcomes.push(afterMs === undefined ? failed : () => new Promise((resolve) => setTimeout(() => resolve(failed), afterMs)));
+  }
+
+  /** The next build waits until the test calls `finish`, which it does with success unless told otherwise. */
+  holdNext(): { finish(result?: SandboxImageBuild): void } {
+    let finish!: (result: SandboxImageBuild) => void;
+    const done = new Promise<SandboxImageBuild>((resolve) => (finish = resolve));
+    this.outcomes.push(() => done);
+    return { finish: (result) => finish(result ?? { ok: true, image: this.baseImage }) };
+  }
+}
+
 /** A fake that can be saved as plain JSON and put back. */
 export interface SavableFake {
   snapshot(): unknown;
@@ -2331,5 +2397,6 @@ export function createFakePorts(
     connectionSecrets: new InMemoryConnectionSecrets(),
     oauthHttp: new FakeOAuthHttp(),
     claudeAccountCheck: new FakeClaudeAccountCheck(),
+    sandboxImages: new FakeSandboxImages(),
   };
 }

@@ -45,6 +45,7 @@ const REQUEST: RunRequest = {
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   ticketId: "7",
   targetRepo: "kobikis/example-app",
+  image: "software-factory-sandbox:0123456789ab",
   skills: [REVIEW, TRIP],
 };
 

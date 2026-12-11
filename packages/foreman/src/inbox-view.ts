@@ -54,6 +54,7 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   CreateRepo: "factory",
   DeliveryRefused: "factory",
   SandboxGatewayDown: "factory",
+  SandboxBuildFailed: "factory",
   AssistantAction: "assistant",
   OrderSuggestion: "assistant",
   Schedule: "assistant",

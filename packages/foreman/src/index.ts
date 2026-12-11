@@ -114,10 +114,10 @@ export {
   slackNewAppUrl,
 } from "./slack-app.ts";
 export type * from "./costs.ts";
-export { AGENT_MODES, DEFAULT_SANDBOX_IMAGE, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
+export { AGENT_MODES, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
 export type * from "./settings.ts";
 export { latestOwnerSettings, type CarriedSettings, type OwnerSettingsTimes } from "./owner-settings.ts";
-export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, type AgentModeNotice, type AgentModeSummary, type AgentModeSource, type RunningAgentMode } from "./agent-mode-view.ts";
+export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, sandboxImageOverrideText, type AgentModeNotice, type AgentModeSummary, type AgentModeSource, type RunningAgentMode } from "./agent-mode-view.ts";
 export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./coding-hours.ts";
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";
@@ -174,6 +174,8 @@ export {
   rejectionPrompt,
   runActivityLine,
   runFailedRetryText,
+  offersReject,
+  sandboxBuildFailedText,
   RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
@@ -258,6 +260,7 @@ export { FileStateStore } from "./adapters/file-state-store.ts";
 export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 export { eventRecord } from "./ports/event-log.ts";
+export { BASE_IMAGE_REPOSITORY, SANDBOX_BUILD_LOG_LINES, SANDBOX_BUILD_TIMEOUT_MS } from "./ports/sandbox-images.ts";
 export {
   assertConnectionSecretName,
   assertConnectionSecretValue,

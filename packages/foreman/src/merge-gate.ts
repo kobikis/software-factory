@@ -18,6 +18,8 @@ import { errorText, plural, usd } from "./text.ts";
 export interface MergeGateDeps extends Pick<ForemanContext, "now" | "order" | "save" | "serially" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
   readonly ports: ForemanPorts;
   orders(): readonly OrderView[];
+  /** The sandbox image the Target Repo's tests run in now, or undefined while there is none (the Base image isn't built). */
+  imageFor(targetRepo: string): string | undefined;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
   /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
@@ -218,9 +220,12 @@ export function createMergeGate(deps: MergeGateDeps) {
   async function runLocalTests(orderId: string, generation: number, test: FinishCheckRequest): Promise<void> {
     const order = deps.order(orderId);
     const ended = (result: TestRunResult) => localTestsEnded(orderId, generation, test, result);
+    const image = deps.imageFor(order.targetRepo);
+    // No image to run them in yet: not the tests' doing, so they run again after a backoff, as when the sandbox fails to start.
+    if (image === undefined) return ended({ outcome: "failed", error: "The sandbox base image isn't built yet.", sandbox: true });
     try {
       await ports.agentRunner.runTests(
-        { orderId, targetRepo: order.targetRepo, branch: order.integrationBranch!, testBranch: localTestsBranch(orderId), test },
+        { orderId, targetRepo: order.targetRepo, branch: order.integrationBranch!, testBranch: localTestsBranch(orderId), test, image },
         (result) => deps.serially(() => ended(result)),
       );
     } catch (error) {

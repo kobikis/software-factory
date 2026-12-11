@@ -8,6 +8,7 @@ import {
   isAnswerItem,
   lessonTags,
   MERGE_GATE_RETURN_LABELS,
+  offersReject,
   MERGE_GATE_RETURNS,
   rejectionComment,
   rejectionConfirmation,
@@ -189,10 +190,13 @@ function Decision({
     approveButton.current?.focus();
   }
 
+  const rejectable = offersReject(item);
+
   useImperativeHandle(ref, () => ({
     itemId: item.id,
     approve: approveFromKey,
-    reject: () => setRejecting(true),
+    // An item with its approve only (a failed sandbox image build: Retry) has no reject for R to open.
+    reject: () => rejectable && setRejecting(true),
     answer() {},
     focusDecision: () => approveButton.current?.focus(),
   }));
@@ -254,9 +258,11 @@ function Decision({
             >
               {labels.approve} <KeyHint keys={SHORTCUTS.inboxApprove.keys} />
             </Button>
-            <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxReject.keys)}>
-              {labels.reject}… <KeyHint keys={SHORTCUTS.inboxReject.keys} className="text-muted-foreground" />
-            </Button>
+            {rejectable && (
+              <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxReject.keys)}>
+                {labels.reject}… <KeyHint keys={SHORTCUTS.inboxReject.keys} className="text-muted-foreground" />
+              </Button>
+            )}
           </div>
           {armed && (
             <p id={hint} role="status" className="m-0 text-xs text-done">

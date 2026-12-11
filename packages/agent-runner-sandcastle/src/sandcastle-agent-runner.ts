@@ -81,6 +81,9 @@ export const NO_CLAUDE_CREDENTIAL =
   "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Factory settings → Claude for the factory, " +
   "or set ANTHROPIC_API_KEY in the env file, then retry.";
 
+/** Why a Run with no sandbox image (saved by a runner from before per-Run images) didn't go on. */
+export const NO_IMAGE = "The Run has no sandbox image to work in (it was saved before the factory chose one per Run), so it starts again.";
+
 /** A Run's id, as `startRun` makes it: a random UUID. */
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -389,6 +392,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       try {
         const ran = await this.#sandbox.runCommand({
           targetRepo: request.targetRepo,
+          image: request.image,
           branch: request.testBranch,
           baseBranch: request.branch,
           command: request.test.command,
@@ -437,11 +441,17 @@ export class SandcastleAgentRunner implements AgentRunner {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: NO_CLAUDE_CREDENTIAL, retry: false });
       return;
     }
+    // Only a Run a runner from before per-Run images saved has none: never its agent's doing, so the Foreman starts it again.
+    if (typeof run.request.image !== "string" || run.request.image === "") {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: NO_IMAGE, sandbox: true });
+      return;
+    }
     let result: SandboxResult | undefined;
     let failure: unknown;
     try {
       result = await this.#sandbox.invoke({
         targetRepo: run.request.targetRepo,
+        image: run.request.image,
         branch: run.branch,
         ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
         ...(run.request.readOnly === true && { readOnly: true }),

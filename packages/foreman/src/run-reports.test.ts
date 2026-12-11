@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, skillPrompt, type ForemanEvent } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
 
 async function grillingOrder() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
@@ -27,6 +27,7 @@ describe("skills", () => {
       role: "pm",
       orderId,
       targetRepo: "kobikis/example-app",
+      image: FAKE_BASE_IMAGE,
       prompt: expect.stringMatching(/^\/mattpocock-skills:grill-with-docs Add a dark mode toggle\n/),
       model: "claude-opus-5-5",
       budgetUsd: 5,

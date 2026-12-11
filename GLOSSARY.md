@@ -72,6 +72,14 @@ _Avoid_: Proof list, test matrix, traceability matrix
 The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012). Not the Assistant gateway, which holds the Assistant's own credentials, apart (ADR-0004).
 _Avoid_: Credential gateway, proxy, egress proxy
 
+**Base image**:
+The sandbox image the factory builds itself from its own definition, holding all its machinery (the finish-check hook, Claude Code and its managed settings, the hardening), tagged `software-factory-sandbox:<hash>` of that definition. Built at start when no image has its hash; Runs wait until it exists, and a failed build waits in the Inbox with Retry only (ADR-0018).
+_Avoid_: Default image, sandbox image (alone), `make image`
+
+**Repo image**:
+A Target Repo's own sandbox image: the Base image plus only the toolchain its `.sandcastle/Dockerfile` (read from the default branch) adds, with the factory's own last stage on top. Every Run of that repo, its finish check and its `local tests` Check run in it; a repo without the file runs on the Base image (ADR-0018).
+_Avoid_: Custom image, project image
+
 **Integration Branch**:
 The single branch where all of an Order's Ticket Runs land. The merge Gate approves it into main as one change.
 _Avoid_: Feature branch, Order branch

@@ -9,6 +9,7 @@ const PM_REQUEST: RunRequest = {
   prompt: "/mattpocock-skills:grill-with-docs Add a dark mode toggle",
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   targetRepo: "kobikis/example-app",
+  image: "software-factory-sandbox:0123456789ab",
 };
 
 function harness() {
@@ -41,6 +42,19 @@ describe("SandcastleAgentRunner", () => {
       targetRepo: "kobikis/example-app",
     });
     expect(turn.invocation.resumeSession).toBeUndefined();
+  });
+
+  it("works every turn in the sandbox image the Run's request names", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+    const first = await sandbox.next();
+    expect(first.invocation.image).toBe("software-factory-sandbox:0123456789ab");
+    first.stream(line.init("session-1"), line.result({ text: "<questions>[{\"question\":\"Who?\"}]</questions>", sessionId: "session-1" })).exit();
+    await reported("RunAsked");
+
+    await runner.resumeRun(runId, "Everyone.");
+
+    expect((await sandbox.next()).invocation.image).toBe("software-factory-sandbox:0123456789ab");
   });
 
   it("turns a questions block at the end of the agent's turn into RunAsked", async () => {

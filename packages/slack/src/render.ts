@@ -39,6 +39,8 @@ import {
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
+  offersReject,
+  sandboxBuildFailedText,
   isAimedLesson,
   isAnswerItem,
   isDeliveredItem,
@@ -451,6 +453,7 @@ function inboxHeadline(item: InboxItem): string {
     case "CreateRepo":
     case "DeliveryRefused":
     case "SandboxGatewayDown":
+    case "SandboxBuildFailed":
     case "Schedule":
     case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
@@ -568,6 +571,11 @@ function inboxDetail(item: InboxItem): string {
       );
     case "SandboxGatewayDown":
       return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
+    case "SandboxBuildFailed":
+      return truncate(
+        `${escapeMrkdwn(sandboxBuildFailedText(item))}\n*End of the build log:*\n${item.logTail === "" ? "_The build wrote nothing before it stopped._" : codeBlock(item.logTail, SECTION_LIMIT - 400, "end")}`,
+        SECTION_LIMIT,
+      );
     case "RunFailed": {
       const lines = [`*Why:* ${escapeMrkdwn(item.reason)}`];
       if (item.lastActivity.length > 0) {
@@ -644,6 +652,8 @@ function inboxActions(item: InboxItem, orders: readonly OrderView[]): { prompt: 
       ),
     };
   }
+  // Retry only (a failed sandbox image build): there is nothing to reject.
+  if (!offersReject(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary")) };
   // Stop on a Claude account hold abandons Orders, so Slack asks first, naming them, as the UI does.
   const confirm = item.kind === "ClaudeAccount" ? rejectConfirmDialog(item, inboxItemSubject(item, orders)) : undefined;
   return {

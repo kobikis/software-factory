@@ -43,8 +43,6 @@ import {
 export interface SandcastleSandboxOptions {
   /** The host clone of a Target Repo (`owner/name`). Sandcastle makes each Run's worktree from it. */
   readonly repoDir: (targetRepo: string) => Promise<string>;
-  /** The Docker image with git, gh, Claude Code and Matt Pocock's skills. Default: Sandcastle's `sandcastle:<repo-dir-name>`. */
-  readonly imageName?: string;
   /** How many processes, how much memory and how many CPUs each sandbox may use. Default: `DEFAULT_SANDBOX_LIMITS`. */
   readonly limits?: SandboxLimits;
   /** The uid:gid the agent runs as in the sandbox, never root. Default: the factory's own user. */
@@ -227,7 +225,7 @@ export const FORBIDDEN_TO_READ_ONLY_RUNS = [
 
 /**
  * The real Sandbox: each invocation is one Sandcastle `run()` of Claude Code
- * in Docker, with one iteration, on the Run's named branch (never `head`, which
+ * in Docker, in the invocation's image (chosen per Run, ADR-0018), with one iteration, on the Run's named branch (never `head`, which
  * would write to the owner's working copy). Sessions are captured to the host
  * by default, which `resumeSession` needs.
  */
@@ -242,7 +240,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
    * the owner's home, credentials or the Docker socket, and when it starts if
    * Sandcastle's own mounts would. `refusal` is that refusal, however Sandcastle reports it.
    */
-  async function hardenedDocker(mounts: NonNullable<DockerOptions["mounts"]> = []) {
+  async function hardenedDocker(imageName: string, mounts: NonNullable<DockerOptions["mounts"]> = []) {
     const hardening = hardenedDockerOptions(options.limits ?? DEFAULT_SANDBOX_LIMITS, options.agentUser ?? hostAgentUser());
     await refuseForbiddenMounts(
       mounts.map((mount) => mount.hostPath),
@@ -250,7 +248,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     );
     let refusal: SandboxRefused | undefined;
     const provider = dockerProvider({
-      ...(options.imageName !== undefined && { imageName: options.imageName }),
+      imageName,
       ...(mounts.length > 0 && { mounts }),
       ...hardening,
       // Locked: the internal network, and where each tool reaches the outside (nothing secret: `docker inspect` shows it).
@@ -303,12 +301,12 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   };
 
   /**
-   * One command in a sandbox of the image agent Runs use (FACTORY_SANDBOX_IMAGE), with no agent and none of
+   * One command in a sandbox of `command.image` (the one the repo's Runs start in), with no agent and none of
    * the factory's or a Run's secrets: `exec` gets no environment, and the
    * sandbox no mounts. Its worktree is on a throwaway branch, removed after.
    */
   async function runCommandIn(command: SandboxCommand, cwd: string): Promise<SandboxCommandResult> {
-    const sandbox = await hardenedDocker();
+    const sandbox = await hardenedDocker(command.image);
     const lock = cloneLock(locks, cwd);
     await lock.take();
     let preserved: string | undefined;
@@ -358,7 +356,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
       ...(invocation.pluginDir !== undefined ? [{ hostPath: invocation.pluginDir, sandboxPath: SANDBOX_LIBRARY_DIR, readonly: true }] : []),
     ];
-    const sandbox = await hardenedDocker(mounts);
+    const sandbox = await hardenedDocker(invocation.image, mounts);
     const claude = claudeCode(invocation.model, {
       ...(Object.keys(env).length > 0 && { env }),
       ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),

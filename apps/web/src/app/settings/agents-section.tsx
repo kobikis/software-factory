@@ -9,7 +9,7 @@ import {
   agentModeNotice,
   agentModeSourceLabel,
   agentModeSummary,
-  DEFAULT_SANDBOX_IMAGE,
+  sandboxImageOverrideText,
 } from "@software-factory/foreman/client";
 import { Check, CircleAlert, CircleCheck, CircleHelp, CircleX, FlaskConical, RotateCw } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
@@ -17,8 +17,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ForTestingFold } from "@/components/ui/for-testing-fold";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { showToast } from "@/lib/show-toast";
@@ -48,19 +46,20 @@ export interface AgentsSectionProps {
 /** What real agents need, in the order the confirmation lists them; `gh` is the one the factory can't check from here. */
 const NEEDS: readonly { readonly id: Prerequisite["id"] | "gh"; readonly need: string }[] = [
   { id: "docker", need: "Docker running" },
-  { id: "image", need: "The sandbox image built (make image)" },
+  { id: "image", need: "The sandbox base image, which the factory builds itself" },
   { id: "claude", need: "A Claude API key, on the Claude for the factory card or in the env file" },
   { id: "gh", need: "gh signed in to GitHub" },
 ];
 
 /**
- * Factory settings → Agents (README "Agents"): pretend or real agents, and the
- * sandbox image real agents run in, saved like the other Settings and used
- * from the next start. The env file wins: a value it sets is read-only here.
- * Switching to real agents asks first, checking Docker, the image and a
- * Claude credential, and saves only when they pass or the owner saves
- * anyway. While the running mode isn't the saved one, it says a restart is
- * needed, with Restart now under the always-on service.
+ * Factory settings → Agents (README "Agents"): pretend or real agents, saved
+ * like the other Settings and used from the next start. The env file wins: a
+ * mode it sets is read-only here. Switching to real agents asks first,
+ * checking Docker, the sandbox base image and a Claude credential, and saves
+ * only when they pass or the owner saves anyway. While the running mode isn't
+ * the saved one, it says a restart is needed, with Restart now under the
+ * always-on service. The sandbox image is no field (ADR-0018): the factory
+ * builds it, and only FACTORY_SANDBOX_IMAGE overrides it, which this says.
  */
 export function AgentsSection({ running, underService }: AgentsSectionProps) {
   const { settings, status } = useForemanOrders();
@@ -85,10 +84,8 @@ export function AgentsSection({ running, underService }: AgentsSectionProps) {
 export function AgentsForm({ settings, running, underService }: AgentsSectionProps & { settings: Settings }) {
   const id = useId();
   const modeFromEnv = running.sources.mode === "env";
-  const imageFromEnv = running.sources.sandboxImage === "env";
   const [mode, setMode] = useState<AgentMode>(modeFromEnv ? running.mode : settings.agentMode);
-  const [image, setImage] = useState(imageFromEnv ? running.sandboxImage : settings.sandboxImage);
-  const [base, setBase] = useState({ mode: settings.agentMode, image: settings.sandboxImage });
+  const [base, setBase] = useState(settings.agentMode);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [saved, setSaved] = useState<string | undefined>();
@@ -96,16 +93,12 @@ export function AgentsForm({ settings, running, underService }: AgentsSectionPro
 
   // A change saved elsewhere (another tab) moves the fields only while the owner hasn't edited them.
   useEffect(() => {
-    if (base.mode === settings.agentMode && base.image === settings.sandboxImage) return;
-    if (!modeFromEnv && mode === base.mode) setMode(settings.agentMode);
-    if (!imageFromEnv && image === base.image) setImage(settings.sandboxImage);
-    setBase({ mode: settings.agentMode, image: settings.sandboxImage });
-  }, [settings.agentMode, settings.sandboxImage, base, mode, image, modeFromEnv, imageFromEnv]);
+    if (base === settings.agentMode) return;
+    if (!modeFromEnv && mode === base) setMode(settings.agentMode);
+    setBase(settings.agentMode);
+  }, [settings.agentMode, base, mode, modeFromEnv]);
 
-  const change = {
-    ...(!modeFromEnv && mode !== settings.agentMode && { agentMode: mode }),
-    ...(!imageFromEnv && image.trim() !== settings.sandboxImage && { sandboxImage: image.trim() }),
-  };
+  const change = { ...(!modeFromEnv && mode !== settings.agentMode && { agentMode: mode }) };
   const unsaved = Object.keys(change).length > 0;
   const notice = agentModeNotice({ running, saved: settings, underService });
   const summary = agentModeSummary({ running, saved: settings });
@@ -193,41 +186,25 @@ export function AgentsForm({ settings, running, underService }: AgentsSectionPro
         </ForTestingFold>
       </div>
 
-      <div className="flex max-w-[480px] flex-col gap-1.5">
-        <Label>
-          <span className="flex items-center gap-2">
-            Sandbox image
-            <SourceBadge label={source(imageFromEnv, settings.sandboxImage, DEFAULT_SANDBOX_IMAGE, running.sources.sandboxImage)} />
-          </span>
-          <Input
-            value={image}
-            disabled={imageFromEnv}
-            autoComplete="off"
-            spellCheck={false}
-            className="font-mono text-xs"
-            aria-describedby={`${id}-image-hint`}
-            onChange={(event) => {
-              setImage(event.target.value);
-              setSaved(undefined);
-              setError(undefined);
-            }}
-          />
-        </Label>
-        <p id={`${id}-image-hint`} className="m-0 text-xs leading-relaxed text-muted-foreground">
-          {imageFromEnv ? (
-            <>
-              Set in the env file (<code className="font-mono">FACTORY_SANDBOX_IMAGE</code>). Change it there, or remove it to choose here.
-            </>
+      <div role="group" aria-labelledby={`${id}-image-label`} className="flex max-w-[560px] flex-col gap-1.5">
+        <p id={`${id}-image-label`} className="m-0 flex items-center gap-2 text-sm font-medium">
+          Sandbox image
+          <SourceBadge label={running.imageOverride !== undefined ? agentModeSourceLabel("env") : "Built by the factory"} />
+        </p>
+        <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+          {running.imageOverride !== undefined ? (
+            sandboxImageOverrideText(running.imageOverride)
           ) : (
             <>
-              The Docker image real agents&apos; Runs use, from the next start. Build the factory&apos;s own with <code className="font-mono">make image</code>.
+              The factory builds the sandbox image each Run uses, on a base image it owns, and Runs wait while it builds. If a build fails, it
+              asks you to retry in the Inbox.
             </>
           )}
         </p>
       </div>
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Button type="submit" variant="outline" disabled={sending || !unsaved || (modeFromEnv && imageFromEnv)}>
+        <Button type="submit" variant="outline" disabled={sending || !unsaved || modeFromEnv}>
           {sending ? "Saving…" : "Save agent settings"}
         </Button>
         {error !== undefined ? (
@@ -247,7 +224,6 @@ export function AgentsForm({ settings, running, underService }: AgentsSectionPro
 
       <SwitchToRealDialog
         open={confirming}
-        sandboxImage={change.sandboxImage}
         onOpenChange={setConfirming}
         onSave={async (override) => {
           if (await save(override)) setConfirming(false);
@@ -310,19 +286,17 @@ function AgentsNotice({ notice }: { notice: NonNullable<ReturnType<typeof agentM
 
 /**
  * The confirmation before switching to real agents: what they need, each
- * checked where the factory can (Docker, the image, a Claude credential).
+ * checked where the factory can (Docker, the sandbox base image, a Claude credential).
  * Switching needs every check to pass; Save anyway is the owner's override.
  */
 function SwitchToRealDialog({
   open,
-  sandboxImage,
   onOpenChange,
   onSave,
   saving,
   error,
 }: {
   open: boolean;
-  sandboxImage: string | undefined;
   onOpenChange: (open: boolean) => void;
   onSave: (override: boolean) => Promise<void>;
   saving: boolean;
@@ -338,7 +312,7 @@ function SwitchToRealDialog({
     setChecked(undefined);
     setCheckError(undefined);
     setChecking(true);
-    void connectionRequest<CheckFields>("POST", "/api/agent-mode/check", sandboxImage === undefined ? {} : { sandboxImage }).then((answer) => {
+    void connectionRequest<CheckFields>("POST", "/api/agent-mode/check", {}).then((answer) => {
       if (!current) return;
       setChecking(false);
       if (!answer.ok) setCheckError(answer.error);
@@ -347,7 +321,7 @@ function SwitchToRealDialog({
     return () => {
       current = false;
     };
-  }, [open, sandboxImage]);
+  }, [open]);
 
   const ready = checked?.ready === true;
   return (

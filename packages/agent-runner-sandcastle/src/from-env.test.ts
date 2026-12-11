@@ -92,7 +92,7 @@ describe("sandcastleConfigFromEnv", () => {
     );
   });
 
-  it("reads the repos directory, evidence directory, Runs' Skills directory, image, model per Role and the subscription token", () => {
+  it("reads the repos directory, evidence directory, Runs' Skills directory, model per Role and the subscription token, and no image: the Foreman picks one per Run", () => {
     expect(
       sandcastleConfigFromEnv(
         {
@@ -111,7 +111,6 @@ describe("sandcastleConfigFromEnv", () => {
       reposDir: "/srv/repos",
       evidenceDir: "/srv/evidence",
       skillsDir: "/srv/run-skills",
-      imageName: "sandcastle:factory",
       models: { pm: "claude-opus-5-5", backend: "claude-sonnet-5-5" },
       agentEnv: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-test" },
       brainMcpUrl: "http://host.docker.internal:3000/api/mcp",
@@ -219,6 +218,11 @@ describe("sandboxNetworkFromEnv", () => {
     const { agentEnv } = sandboxNetworkFromEnv({ ...ENV, ANTHROPIC_API_KEY: API_KEY, FACTORY_SANDBOX_EGRESS: "open" }, { uid: 501, gid: 20 });
 
     expect(agentEnv).toEqual({ ANTHROPIC_API_KEY: API_KEY });
+  });
+
+  it("runs the gateway's relay on plain node:22-bookworm, whatever image the Runs use, so a new image never needs a restart", () => {
+    expect(sandboxNetworkFromEnv(ENV, { uid: 501, gid: 20 }).relayImage).toBe("node:22-bookworm");
+    expect(sandboxNetworkFromEnv({ GH_TOKEN: "ghp_PLANTED" }, { uid: 501, gid: 20 }).relayImage).toBe("node:22-bookworm");
   });
 
   it("takes GITHUB_TOKEN when GH_TOKEN isn't set", () => {

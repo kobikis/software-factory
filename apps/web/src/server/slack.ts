@@ -11,8 +11,8 @@ import { runningAgentMode } from "./agent-mode";
 
 /** How the factory runs its agents since it started, for Slack's `settings` reply. */
 function runningAgents() {
-  const { mode, sandboxImage, sources } = runningAgentMode();
-  return { mode, sandboxImage, sources };
+  const { mode, sources, imageOverride } = runningAgentMode();
+  return { mode, sources, ...(imageOverride !== undefined && { imageOverride }) };
 }
 
 /**

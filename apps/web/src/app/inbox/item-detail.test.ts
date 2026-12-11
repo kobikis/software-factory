@@ -140,6 +140,25 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["The sandbox gateway isn't running, so the Run was not started: Docker is down."],
     controls: ["Retry", "Stop…"],
   },
+  SandboxBuildFailed: {
+    item: {
+      id: "i23",
+      openedAt: base.openedAt,
+      kind: "SandboxBuildFailed",
+      title: "The sandbox base image failed to build. Every Run waits until you retry.",
+      image: "software-factory-sandbox:0123456789ab",
+      error: "docker build exited with code 1.",
+      logTail: "#7 [4/9] RUN apt-get install -y gh\n#7 ERROR: process did not complete successfully: exit code: 100",
+    },
+    shows: [
+      "The factory couldn't build its sandbox base image software-factory-sandbox:0123456789ab: docker build exited with code 1.",
+      "Every Run waits until it's built",
+      "End of the build log",
+      "#7 ERROR: process did not complete successfully: exit code: 100",
+      "Retry builds the base image again",
+    ],
+    controls: ["Retry"],
+  },
   RunFailed: {
     item: {
       ...base,

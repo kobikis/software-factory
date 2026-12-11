@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, DEFAULT_SETTINGS, repoPagePath, type ForemanEvent, type ForemanOptions } from "./index.ts";
-import { CANNED_RUN_RECIPE, cannedCost, createFakePorts } from "./fakes/index.ts";
+import { CANNED_RUN_RECIPE, cannedCost, createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
 
 const NEW_REPO = "kobikis/new-app";
 
@@ -33,6 +33,7 @@ describe("Onboarding a Target Repo", () => {
           role: "devops",
           orderId,
           targetRepo: NEW_REPO,
+          image: FAKE_BASE_IMAGE,
           prompt: expect.stringMatching(/^\/mattpocock-skills:setup-matt-pocock-skills /),
           // Onboarding builds, so it runs on the implementer model, within the per-Run budget.
           model: DEFAULT_SETTINGS.models.implementer,

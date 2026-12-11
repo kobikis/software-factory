@@ -28,7 +28,8 @@ import type {
  * pauses, Claude's account refusing the work, the merge Gate, the Assistant's actions and Order suggestions, and a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
  * someone other than the owner trying to use a chat channel, a schedule asked for in chat,
- * a Run the sandbox gateway kept from starting, and a failed PM or Onboarding Run.
+ * a Run the sandbox gateway kept from starting, a failed PM or Onboarding Run, and a sandbox image
+ * that failed to build.
  */
 export type InboxItem =
   | SpecGateItem
@@ -51,6 +52,7 @@ export type InboxItem =
   | CreateRepoItem
   | DeliveryRefusedItem
   | SandboxGatewayDownItem
+  | SandboxBuildFailedItem
   | ScheduleItem
   | UnknownSenderItem;
 
@@ -78,6 +80,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
   SandboxGatewayDown: "Sandbox gateway down",
+  SandboxBuildFailed: "Sandbox image failed",
   Schedule: "Schedule",
   UnknownSender: "Unknown sender",
 };
@@ -541,6 +544,30 @@ export interface SandboxGatewayDownItem extends InboxItemBase {
 }
 
 /**
+ * A sandbox image failed to build, or ran past its 20-minute limit
+ * (ADR-0018). So far only the Base image, which every Run needs: every Run
+ * waits while the item is open, and none counts as a failed attempt.
+ * Approving (Retry) builds it again; there is nothing to reject. It belongs
+ * to no Order and survives a restart, which builds nothing until Retry.
+ */
+export interface SandboxBuildFailedItem extends InboxItemBase {
+  readonly kind: "SandboxBuildFailed";
+  /** The tag the build was making, e.g. `software-factory-sandbox:3f2a…`. */
+  readonly image: string;
+  /** Why, in a line: docker's exit, the time limit, or Docker not running. */
+  readonly error: string;
+  /** The build log's last lines (SANDBOX_BUILD_LOG_LINES at most). */
+  readonly logTail: string;
+  /** It ran past its time limit and was stopped. */
+  readonly timedOut?: boolean;
+}
+
+/** What a sandbox image build failure means while its item is open, in the words every Surface shows. */
+export function sandboxBuildFailedText(item: Pick<SandboxBuildFailedItem, "image" | "error">): string {
+  return `The factory couldn't build its sandbox base image ${item.image}: ${item.error} Every Run waits until it's built, and none counts as a failed attempt.`;
+}
+
+/**
  * The owner asked for a schedule in chat (Slack, or the Assistant chat), or
  * on a Surface other than the Assistant page's form. It runs only once the
  * owner approves it here; rejecting drops it. Nothing the Assistant says or
@@ -622,6 +649,8 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
   SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
+  // Retry only (INBOX_RESOLUTION "approveOnly"): no Surface offers the reject.
+  SandboxBuildFailed: { approve: "Retry", reject: "Dismiss" },
   Schedule: { approve: "Approve", reject: "Reject" },
   UnknownSender: { approve: "Got it", reject: "Dismiss" },
 };
@@ -630,10 +659,10 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
  * How the owner resolves each kind of item, so every Surface shows the same
  * controls: an answer in words (a Question, or the seam check), one of two
  * choices, approve or reject with a comment, the merge Gate's merge or reject
- * back to Building or Grilling, or an Order suggestion's start, rewrite or
- * dismiss.
+ * back to Building or Grilling, an Order suggestion's start, rewrite or
+ * dismiss, or the one approve (a failed sandbox image build's Retry).
  */
-export type InboxControl = "answer" | "seamCheck" | "choose" | "decideWithComment" | "mergeGate" | "suggestion";
+export type InboxControl = "answer" | "seamCheck" | "choose" | "approveOnly" | "decideWithComment" | "mergeGate" | "suggestion";
 
 export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   SpecGate: "decideWithComment",
@@ -656,6 +685,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   CreateRepo: "choose",
   DeliveryRefused: "choose",
   SandboxGatewayDown: "choose",
+  SandboxBuildFailed: "approveOnly",
   Schedule: "choose",
   UnknownSender: "choose",
 };
@@ -682,6 +712,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
   SandboxGatewayDown: "Retry starts the Run again once you have fixed the gateway; Stop fails the Run as a failed attempt would.",
+  SandboxBuildFailed: "Retry builds the base image again, once you have fixed what stopped it; Runs start once it's built.",
   Schedule: "Approve lets it run on its schedule; Reject drops it. It never runs before you approve.",
   UnknownSender: "They were refused and nothing ran. Got it or Dismiss closes this; neither lets them use the factory.",
 };
@@ -790,6 +821,11 @@ export function decisionLabels(item: InboxItem & { readonly kind: DecisionItemKi
   return isDeliveredItem(item) ? { ...labels, approve: "Done" } : labels;
 }
 
+/** Whether a Surface offers this item's reject at all: not for an item with only its approve (`approveOnly`). */
+export function offersReject(item: InboxItem): boolean {
+  return INBOX_RESOLUTION[item.kind] !== "approveOnly";
+}
+
 /** What each choice on this item does, in the words every Surface shows next to its controls. */
 export function choiceText(item: InboxItem): string {
   if (!isDeliveredItem(item)) return INBOX_CHOICE_TEXT[item.kind];
@@ -866,6 +902,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
   SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
+  SandboxBuildFailed: { Approved: "Retried", Rejected: "Dismissed" },
   Schedule: { Approved: "Approved", Rejected: "Rejected" },
   UnknownSender: { Approved: "Noted", Rejected: "Dismissed" },
 };

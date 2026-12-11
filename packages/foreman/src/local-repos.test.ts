@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, DEFAULT_RECONCILE_EVERY_MS, MAX_SANDBOX_FAILURES, ONBOARDING_FILES, SANDBOX_RETRY_BACKOFF_MS, type ForemanEvent, type MergeGateItem } from "./index.ts";
-import { CANNED_RUN_RECIPE, cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryTracker, ScriptedAgentRunner } from "./fakes/index.ts";
+import { CANNED_RUN_RECIPE, cannedCost, cannedVerdict, createFakePorts, FAKE_BASE_IMAGE, FakeClock, InMemoryTracker, ScriptedAgentRunner } from "./fakes/index.ts";
 
 /** The owner's repos folder, as FACTORY_LOCAL_REPOS_ROOT would name it. */
 const ROOT = "/Users/owner/PycharmProjects";
@@ -445,6 +445,7 @@ describe("the merge Gate's local tests on a Local repo", () => {
       {
         orderId: order().id,
         targetRepo: REPO,
+        image: FAKE_BASE_IMAGE,
         branch: order().integrationBranch,
         testBranch: expect.stringMatching(new RegExp(`^factory/order-${order().id.slice(0, 8)}/local-tests-[0-9a-f]{8}$`)),
         test: { command: "npm ci && npm test", timeoutSeconds: 600 },

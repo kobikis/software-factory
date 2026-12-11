@@ -20,6 +20,7 @@ const CLONE = `${HOME}/.local/share/software-factory/repos/kobikis/example-app`;
 function invocation(overrides: Partial<SandboxInvocation> = {}): SandboxInvocation {
   return {
     targetRepo: "kobikis/example-app",
+    image: "software-factory-sandbox",
     branch: "factory/order-1/ticket-3",
     model: "claude-opus-5-5",
     prompt: "/mattpocock-skills:tdd Implement Ticket #3",
@@ -36,6 +37,7 @@ const COMMAND: SandboxCommand = {
   baseBranch: "factory/order-1/integration",
   command: "npm ci && npm test",
   timeoutSeconds: 600,
+  image: "software-factory-sandbox",
 };
 
 interface Mount {
@@ -106,7 +108,6 @@ function recorded(options: Partial<SandcastleSandboxOptions> = {}) {
   };
   const sandbox = sandcastleSandbox({
     repoDir: async () => CLONE,
-    imageName: "software-factory-sandbox",
     agentUser: { uid: 501, gid: 20 },
     home: HOME,
     secretsDir,

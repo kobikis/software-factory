@@ -6,8 +6,6 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 ENV_FILE      ?= $(HOME)/.config/software-factory/env
-SANDBOX_IMAGE ?= software-factory-sandbox
-SANDBOX_DOCKERFILE := packages/agent-runner-sandcastle/sandbox/Dockerfile
 WEB           := @software-factory/web
 SERVICE_LABEL := gui/$(shell id -u)/local.software-factory
 SERVICE_LOG   := $(HOME)/Library/Logs/software-factory/service.log
@@ -40,10 +38,11 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	umask 077; \
 	printf '%s\n' \
 	  '# Software Factory settings (KEY=value). Keep this file private (mode 600).' \
-	  '# Pretend or real agents, and the sandbox image: choose them on Factory settings → Agents.' \
-	  '# Set here, they win and Settings shows them read-only. make real always runs real agents.' \
+	  '# Pretend or real agents: choose on Factory settings → Agents. Set here, it wins and Settings shows it read-only.' \
+	  '# make real always runs real agents.' \
 	  '# FACTORY_AGENT_RUNNER=sandcastle' \
-	  '# FACTORY_SANDBOX_IMAGE=$(SANDBOX_IMAGE)' \
+	  '# The factory builds the sandbox image every Run uses itself. To force one image for every Run instead (debugging):' \
+	  '# FACTORY_SANDBOX_IMAGE=my-sandbox:1' \
 	  '# Claude for the coding agents and the Supervisor: an Anthropic API key.' \
 	  '# Make one in the Claude Console: https://platform.claude.com/settings/keys' \
 	  '# Leave it empty to paste it on Factory settings → Claude for the factory instead; set here, it wins.' \
@@ -70,13 +69,11 @@ env-file: ## Create the env file template (never overwrites an existing one)
 	chmod 600 "$(ENV_FILE)"; \
 	echo "Created $(ENV_FILE) — fill in ANTHROPIC_API_KEY (from the Claude Console) and the rest"
 
-# Same build as 'sandcastle docker build-image' (incl. UID/GID args); that command only works inside a .sandcastle/ folder.
+# Gone: the factory builds its sandbox images itself (ADR-0018). Kept so an old habit says so instead of failing.
 .PHONY: image
-image: ## Build the sandbox Docker image for real agent Runs
-	@docker info >/dev/null 2>&1 || { echo "Docker isn't running: start Docker Desktop first"; exit 1; }
-	docker build -t $(SANDBOX_IMAGE) \
-	  --build-arg AGENT_UID=$$(id -u) --build-arg AGENT_GID=$$(id -g) \
-	  -f $(SANDBOX_DOCKERFILE) $(dir $(SANDBOX_DOCKERFILE))
+image: ## Nothing to do: the factory builds its sandbox images itself
+	@echo "Nothing to build: the factory builds its sandbox base image itself when real agents start (software-factory-sandbox:<hash>),"; \
+	echo "and Runs wait until it's built. A failed build shows in the Inbox with its log and a Retry button."
 
 # The Assistant's locked-down container (Assistant settings → the Assistant's model → Run the Assistant in).
 # Built from the repo root, which it needs for the lockfile; packages/assistant/Dockerfile.dockerignore keeps the
@@ -107,11 +104,9 @@ real: deps ## Run the UI with real agents, using ~/.config/software-factory/env 
 	[ -n "$$ANTHROPIC_API_KEY$$CLAUDE_CODE_OAUTH_TOKEN" ] || \
 	  echo "No ANTHROPIC_API_KEY in $(ENV_FILE): paste an API key on Factory settings → Claude for the factory before starting real Runs (README \"Quick start\")"; \
 	export FACTORY_AGENT_RUNNER=sandcastle; \
-	export FACTORY_SANDBOX_IMAGE="$${FACTORY_SANDBOX_IMAGE:-$(SANDBOX_IMAGE)}"; \
-	docker image inspect "$$FACTORY_SANDBOX_IMAGE" >/dev/null 2>&1 || \
-	  { echo "Sandbox image $$FACTORY_SANDBOX_IMAGE not found: run 'make image' first"; exit 1; }; \
 	[ -n "$$FACTORY_BRAIN_PATH" ] || echo "Note: FACTORY_BRAIN_PATH is unset, so the Brain lives in memory"; \
-	echo "Real agents on $$FACTORY_SANDBOX_IMAGE. Use a throwaway Target Repo."; \
+	if [ -n "$$FACTORY_SANDBOX_IMAGE" ]; then echo "Real agents on $$FACTORY_SANDBOX_IMAGE (FACTORY_SANDBOX_IMAGE) for every Run. Use a throwaway Target Repo."; \
+	else echo "Real agents, in sandbox images the factory builds (Runs wait for the first build). Use a throwaway Target Repo."; fi; \
 	npm run dev
 
 .PHONY: build

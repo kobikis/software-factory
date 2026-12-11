@@ -99,20 +99,19 @@ You need Docker Desktop running, the GitHub CLI signed in (`gh auth login`), and
    make env-file          # creates ~/.config/software-factory/env (only you can read it)
    ```
    It holds `FACTORY_OWNER_TOKEN`, your password for the web page, and `FACTORY_BRAIN_PATH`, the Brain's folder (`~/factory-brain`; change it if you like). Everything else is set on the page.
-2. Build the agents' container, make a playground repo, and start the factory as an always-on service:
+2. Make a playground repo and start the factory as an always-on service (it builds the agents' container itself, a few minutes the first time real agents start):
    ```sh
-   make image             # builds the sandbox (a few minutes the first time)
    gh repo create <you>/sf-playground --private --add-readme
    make service-install   # starts at login, restarts if it crashes
    ```
 3. On the page (http://127.0.0.1:3000):
    - **Factory settings → Claude for the factory:** paste the API key. It's checked with Claude, kept in the macOS Keychain, and used from the next Run on, with no restart.
-   - **Factory settings → Agents:** open **For testing** (open already while pretend agents are on) and choose **Real agents**. It checks that Docker is running, the image is built and the key is set, then offers **Restart now**.
+   - **Factory settings → Agents:** open **For testing** (open already while pretend agents are on) and choose **Real agents**. It checks that Docker is running and the key is set, then offers **Restart now**. Runs wait while the factory builds the agents' container.
 4. Start an Order on `<you>/sf-playground`. The first Order on a repo sets it up first (**Onboarding**): it adds a few files the agents need, as a PR for you to approve.
 
-Prefer the terminal? `make real` starts the factory with real agents in the foreground instead, and anything the page sets can go in the settings file (`ANTHROPIC_API_KEY`, `FACTORY_AGENT_RUNNER`, `FACTORY_SANDBOX_IMAGE`; see [docs/reference.md](docs/reference.md)). The settings file wins over the page, and the page shows **Set in the env file** for anything set there.
+Prefer the terminal? `make real` starts the factory with real agents in the foreground instead, and anything the page sets can go in the settings file (`ANTHROPIC_API_KEY`, `FACTORY_AGENT_RUNNER`; see [docs/reference.md](docs/reference.md)). The settings file wins over the page, and the page shows **Set in the env file** for anything set there.
 
-`make dev` and `make demo` always use pretend agents, whatever is saved, so they never spend money. Rebuild the container (`make image`) after you update the factory.
+`make dev` and `make demo` always use pretend agents, whatever is saved, so they never spend money. After you update the factory, it rebuilds the agents' container itself when it needs to; if a build fails, the Inbox shows its log and a **Retry** button.
 
 ### Part 3: the always-on service
 

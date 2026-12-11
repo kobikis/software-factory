@@ -9,6 +9,7 @@ const TICKET_REQUEST: RunRequest = {
   prompt: "/mattpocock-skills:tdd Implement Ticket #34: Theme tokens",
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   targetRepo: "kobikis/example-app",
+  image: "software-factory-sandbox:0123456789ab",
   ticketId: "34",
   baseBranch: "factory/order-0c9e4f7a/integration",
 };

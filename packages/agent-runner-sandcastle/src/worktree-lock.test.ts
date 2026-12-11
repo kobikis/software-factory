@@ -135,6 +135,7 @@ function fakeSandcastle(
 function invocation(branch: string, targetRepo = "kobikis/demo-factory"): SandboxInvocation {
   return {
     targetRepo,
+    image: "software-factory-sandbox",
     branch,
     model: "claude-sonnet-5-5",
     prompt: "/mattpocock-skills:code-review the work",

@@ -1,8 +1,9 @@
-import { claudeCredentialFromEnv } from "@software-factory/agent-runner-sandcastle";
+import { claudeCredentialFromEnv, DockerSandboxImages } from "@software-factory/agent-runner-sandcastle";
 import type { RunningAgentMode } from "@software-factory/foreman";
 import { runningAgentMode } from "./agent-mode";
 import { createAgentModeChanges, dockerFromEnv, serviceControllerFromEnv, type AgentModeChanges } from "./agent-mode-changes";
 import { connectionEnv } from "./connection-env";
+import { factoryDataDirFromEnv } from "./data-dir";
 import { getForeman } from "./foreman";
 
 // One per server, on globalThis like the Foreman.
@@ -20,6 +21,8 @@ export function getAgentModeChanges(): AgentModeChanges {
     docker: dockerFromEnv(process.env),
     service: serviceControllerFromEnv(process.env),
     running: runningAgentMode,
+    // The tag only, from the factory's own definition: nothing is built here.
+    baseImage: () => new DockerSandboxImages({ dataDir: factoryDataDirFromEnv(process.env) }).baseImage(),
     hasClaudeCredential: () => claudeCredentialFromEnv(connectionEnv()) !== undefined,
   });
   return holder.__softwareFactoryAgentModeChanges;
@@ -32,6 +35,6 @@ export interface AgentModeView {
 }
 
 export function agentModeView(): AgentModeView {
-  const { mode, sandboxImage, sources } = runningAgentMode();
-  return { running: { mode, sandboxImage, sources }, underService: serviceControllerFromEnv(process.env).underService };
+  const { mode, sources, imageOverride } = runningAgentMode();
+  return { running: { mode, sources, ...(imageOverride !== undefined && { imageOverride }) }, underService: serviceControllerFromEnv(process.env).underService };
 }

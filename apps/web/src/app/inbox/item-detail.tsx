@@ -19,6 +19,7 @@ import {
   resolutionSummary,
   runActivityLine,
   runFailedRetryText,
+  sandboxBuildFailedText,
   scheduleWhen,
   usd,
   SETTINGS_PAGES,
@@ -379,6 +380,29 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
       );
     case "SandboxGatewayDown":
       return <Para testId="gateway-down">{item.reason}</Para>;
+    case "SandboxBuildFailed":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="sandbox-build-failed">{sandboxBuildFailedText(item)}</Para>
+          <section aria-labelledby={`sandbox-build-log-${item.id}`} className="flex flex-col gap-1.5">
+            <h3 id={`sandbox-build-log-${item.id}`} className="m-0 text-sm font-medium text-muted-foreground">
+              End of the build log
+            </h3>
+            {item.logTail === "" ? (
+              <Para>The build wrote nothing before it stopped.</Para>
+            ) : (
+              <pre
+                tabIndex={0}
+                aria-label="End of the build log"
+                data-testid="sandbox-build-log"
+                className="m-0 max-h-80 overflow-auto rounded-xl border border-border-subtle bg-card p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words"
+              >
+                {item.logTail}
+              </pre>
+            )}
+          </section>
+        </div>
+      );
     case "RunFailed":
       return (
         <div className="flex flex-col gap-3">

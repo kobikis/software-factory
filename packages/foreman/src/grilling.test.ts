@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -30,6 +30,7 @@ describe("grilling", () => {
           role: "pm",
           orderId,
           targetRepo: "kobikis/example-app",
+          image: FAKE_BASE_IMAGE,
           prompt: expect.stringContaining("Add a dark mode toggle"),
           model: "claude-opus-5-5",
           budgetUsd: 5,

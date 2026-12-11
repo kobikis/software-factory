@@ -162,7 +162,7 @@ export function sandboxLimitsFromEnv(env: Readonly<Record<string, string | undef
   };
 }
 
-/** The host user the agent runs as inside the sandbox. The image's `agent` user is built with the same uid:gid (`make image`). */
+/** The host user the agent runs as inside the sandbox. The Base image's `agent` user is built with the same uid:gid (DockerSandboxImages). */
 export interface AgentUser {
   readonly uid: number;
   readonly gid: number;
