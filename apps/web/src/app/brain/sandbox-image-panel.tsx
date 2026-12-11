@@ -17,6 +17,8 @@ const STATES: Readonly<Record<SandboxImageView["state"], { readonly label: strin
   override: { label: "Base image by your choice", tone: "needsYou" },
   building: { label: "Building…", tone: "working" },
   failed: { label: "Failed", tone: "failed" },
+  oldForm: { label: "Needs converting", tone: "needsYou" },
+  unreadable: { label: "Can't read its Dockerfile", tone: "failed" },
   unchecked: { label: "Not looked at yet", tone: "muted" },
   forced: { label: "FACTORY_SANDBOX_IMAGE", tone: "needsYou" },
 };

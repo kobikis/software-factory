@@ -91,17 +91,15 @@ export interface SandboxImagesState {
 }
 
 /**
- * A Target Repo's sandbox image as its page shows it:
- * - `own`: its own image, built from its `.sandcastle/Dockerfile`;
- * - `base`: it has no `.sandcastle/Dockerfile`, so it runs on the Base image;
- * - `override`: the owner chose Use the base image for its current Dockerfile;
- * - `building` and `failed`: its image (or the Base image, which every repo waits for) is building, or failed to;
+ * A Target Repo's sandbox image as its page shows it: the Foreman's own
+ * word for the repo's image (`RepoImageState`; `building` and `failed` also
+ * while the Base image, which every repo waits for, builds or failed), or
  * - `unchecked`: not looked at since the factory started (it is before the repo's next Run);
  * - `forced`: FACTORY_SANDBOX_IMAGE names the image every Run uses.
  */
 export interface SandboxImageView {
   readonly targetRepo: string;
-  readonly state: "own" | "base" | "override" | "building" | "failed" | "unchecked" | "forced";
+  readonly state: RepoImageState | "unchecked" | "forced";
   /** The image's tag: the one its Runs start in, or, while building or failed, the last one it had. */
   readonly image?: string;
   /** When that image was built, when the factory built it. */
@@ -127,21 +125,29 @@ export const SANDBOX_IMAGE_SUMMARIES = {
   unchecked: `Not looked at since the factory started: its ${SANDBOX_DOCKERFILE_PATH} is read before its next Run.`,
 } as const;
 
-/** Where a repo's image is, as last looked at just before one of its Runs. */
+/**
+ * Where a repo's image is, as last looked at just before one of its Runs.
+ * Its `state` is the one word for it that the Target Repo page shows too
+ * (`RepoImageState`).
+ */
 type RepoState =
   /** No `.sandcastle/Dockerfile` on its default branch (or an empty one): it runs on the Base image. */
   | { readonly state: "base" }
   /** The owner chose Use the base image for this Dockerfile. */
-  | { readonly state: "overridden" }
+  | { readonly state: "override" }
   /** Its image for `key` (the Dockerfile's hash, the Base image and a Rebuild's revision) is being looked for or built. */
   | { readonly state: "building"; readonly key: string }
-  | { readonly state: "ready"; readonly key: string; readonly image: string }
+  /** Its own Repo image, built (or found) for `key`. */
+  | { readonly state: "own"; readonly key: string; readonly image: string }
   /** Its build failed: its item is open, and its Runs wait. */
   | { readonly state: "failed" }
   /** Its Dockerfile is in the old full-template form: its item is open, and its Runs wait. */
   | { readonly state: "oldForm" }
   /** Its Dockerfile couldn't be read and it had no image before: its Runs wait, and it is read again every minute. */
   | { readonly state: "unreadable"; readonly reason: string };
+
+/** A repo's image state: the Foreman's word for it, which its Target Repo page shows too. */
+export type RepoImageState = RepoState["state"];
 
 /** A Dockerfile's hash, the key a Use the base image choice ends with. */
 export function dockerfileHash(dockerfile: string): string {
@@ -300,7 +306,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     if (current?.state !== "building" || current.key !== key) return;
     if (result.ok) {
       remember(targetRepo, result.image, true);
-      repos.set(targetRepo, { state: "ready", key, image: result.image });
+      repos.set(targetRepo, { state: "own", key, image: result.image });
       await ready(targetRepo);
       return;
     }
@@ -347,10 +353,10 @@ export function createSandboxImages(host: SandboxImagesHost) {
       // The host blinked: the image the repo's last Run was given still stands, or the one the checkpoint remembers.
       const known = repos.get(targetRepo);
       const remembered = records.get(targetRepo)?.current;
-      if (known?.state === "base" || known?.state === "overridden" || known?.state === "ready") console.error(`${reason}; its Runs keep the image they had`);
+      if (known?.state === "base" || known?.state === "override" || known?.state === "own") console.error(`${reason}; its Runs keep the image they had`);
       else if (known === undefined && remembered !== undefined) {
         console.error(`${reason}; its Runs use the image it had before the factory restarted, ${remembered}`);
-        repos.set(targetRepo, { state: "ready", key: "", image: remembered });
+        repos.set(targetRepo, { state: "own", key: "", image: remembered });
       } else unreadable(targetRepo, reason);
       return;
     }
@@ -365,7 +371,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     else if (rebuilds.get(targetRepo)?.dockerfileHash !== hash) rebuilds.delete(targetRepo);
     const chosen = overrides.get(targetRepo);
     if (chosen === hash) {
-      repos.set(targetRepo, { state: "overridden" });
+      repos.set(targetRepo, { state: "override" });
       return;
     }
     // The Dockerfile changed on the default branch: Use the base image ended by itself.
@@ -379,7 +385,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     const request: RepoImageRequest = { targetRepo, dockerfile, baseImage, ...(revision !== undefined && { revision }) };
     const key = keyOf(request);
     const current = repos.get(targetRepo);
-    if ((current?.state === "ready" || current?.state === "building") && current.key === key) return;
+    if ((current?.state === "own" || current?.state === "building") && current.key === key) return;
     let found: string | undefined;
     try {
       if (!options.rebuild) found = await host.images.builtRepo(request);
@@ -388,7 +394,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
     }
     if (found !== undefined) {
       remember(targetRepo, found, false);
-      repos.set(targetRepo, { state: "ready", key, image: found });
+      repos.set(targetRepo, { state: "own", key, image: found });
     } else buildRepo(request, options);
   }
 
@@ -437,8 +443,8 @@ export function createSandboxImages(host: SandboxImagesHost) {
     if (host.override !== undefined) return host.override;
     if (base.state !== "ready") return undefined;
     const repo = repos.get(targetRepo);
-    if (repo === undefined || repo.state === "base" || repo.state === "overridden") return base.image;
-    return repo.state === "ready" ? repo.image : undefined;
+    if (repo === undefined || repo.state === "base" || repo.state === "override") return base.image;
+    return repo.state === "own" ? repo.image : undefined;
   }
 
   /** The repo's sandbox image as its Target Repo page shows it. */
@@ -466,20 +472,20 @@ export function createSandboxImages(host: SandboxImagesHost) {
     }
     const repo = repos.get(targetRepo);
     switch (repo?.state) {
-      case "ready":
+      case "own":
         return { targetRepo, state: "own", ...shown(repo.image, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.own };
       case "base":
         return { targetRepo, state: "base", ...shown(base.image, baseRecord), ...baseLog, canRebuild: false, summary: SANDBOX_IMAGE_SUMMARIES.base };
-      case "overridden":
+      case "override":
         return { targetRepo, state: "override", ...shown(base.image, baseRecord), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.override };
       case "building":
         return { targetRepo, state: "building", ...shown(record?.current, record), ...repoLog, canRebuild: false, summary: SANDBOX_IMAGE_SUMMARIES.building };
       case "failed":
         return { targetRepo, state: "failed", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.failed };
       case "oldForm":
-        return { targetRepo, state: "failed", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.oldForm };
+        return { targetRepo, state: "oldForm", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.oldForm };
       case "unreadable":
-        return { targetRepo, state: "unchecked", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: repo.reason };
+        return { targetRepo, state: "unreadable", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: repoDockerfileUnreadable(repo.reason) };
       default:
         return { targetRepo, state: "unchecked", ...shown(record?.current, record), ...repoLog, canRebuild: true, summary: SANDBOX_IMAGE_SUMMARIES.unchecked };
     }
@@ -632,7 +638,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
       }
       if (item.dockerfileHash !== undefined) overrides.set(targetRepo, item.dockerfileHash);
       await host.closeInboxItem(item, { outcome: "Rejected", from: command.from });
-      repos.set(targetRepo, { state: "overridden" });
+      repos.set(targetRepo, { state: "override" });
       await ready(targetRepo);
       return { ok: true };
     },
@@ -680,7 +686,7 @@ class RepoStates extends Map<string, RepoState> {
   override set(targetRepo: string, state: RepoState): this {
     const before = this.get(targetRepo);
     super.set(targetRepo, state);
-    const quiet = before === undefined && (state.state === "base" || state.state === "ready");
+    const quiet = before === undefined && (state.state === "base" || state.state === "own");
     if (!quiet && JSON.stringify(before) !== JSON.stringify(state)) this.#changed?.(targetRepo);
     return this;
   }

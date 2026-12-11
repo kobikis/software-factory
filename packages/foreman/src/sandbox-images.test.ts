@@ -333,6 +333,10 @@ describe("a .sandcastle/Dockerfile that can't be read", () => {
     expect(foreman.orders()[0]!.conversation.at(-1)?.text).toBe(
       "Couldn't read .sandcastle/Dockerfile from kobikis/example-app's default branch: GitHub answered 503. The Order's next Run waits; the factory reads it again every minute.",
     );
+    expect(await foreman.sandboxImage(REPO)).toMatchObject({
+      state: "unreadable",
+      summary: "Couldn't read .sandcastle/Dockerfile from kobikis/example-app's default branch: GitHub answered 503. The Order's next Run waits; the factory reads it again every minute.",
+    });
     const reads = host.reads;
     await ports.clock.advance(60_000);
     expect(host.reads).toBe(reads + 1);
@@ -923,7 +927,7 @@ describe("the Target Repo page, for a Dockerfile in the old form", () => {
 
     expect(await foreman.sandboxImage(REPO)).toEqual({
       targetRepo: REPO,
-      state: "failed",
+      state: "oldForm",
       canRebuild: true,
       summary: "Its .sandcastle/Dockerfile isn't in the short form, so the factory won't build it. Its Runs wait until you convert it to the short form and rebuild, or use the base image from the Inbox.",
     });
