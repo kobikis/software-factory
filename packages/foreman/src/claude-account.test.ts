@@ -402,6 +402,42 @@ describe("a Claude account hold across a restart", () => {
     expect(restarted.latestRun().request).toMatchObject({ orderId, role: "pm" });
     expect(restarted.latestRun().request.prompt).toContain("Only settings");
   });
+
+  it("writes the spec afresh after a restart when the spec step was refused, rather than grilling again", async () => {
+    const { ports, startOrder } = await factory();
+    const { orderId } = await startOrder();
+    await ports.agentRunner.finish("run-1");
+    await ports.agentRunner.refuse("run-2", CREDIT);
+
+    const restarted = await restart(ports);
+    expect(restarted.latestRun().runId).toBe("run-2");
+
+    await restarted.resolve("approve");
+
+    expect(restarted.latestRun().runId).toBe("run-3");
+    expect(restarted.latestRun().request).toMatchObject({ orderId, role: "pm" });
+    expect(restarted.latestRun().request.prompt).toContain("to-spec");
+    expect(restarted.latestRun().request.prompt).not.toContain("grill-with-docs");
+  });
+
+  it("cuts the Tickets afresh after a restart when the tickets step was refused", async () => {
+    const { ports, foreman, startOrder } = await factory();
+    const { orderId, order } = await startOrder();
+    await ports.agentRunner.finish("run-1");
+    await ports.agentRunner.finish("run-2", SPEC);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    expect(order().phase).toBe("Ticketing");
+    await ports.agentRunner.refuse("run-3", CREDIT);
+
+    const restarted = await restart(ports);
+    expect(restarted.latestRun().runId).toBe("run-3");
+
+    await restarted.resolve("approve");
+
+    expect(restarted.latestRun().runId).toBe("run-4");
+    expect(restarted.latestRun().request).toMatchObject({ orderId, role: "pm" });
+    expect(restarted.latestRun().request.prompt).toContain("to-tickets");
+  });
 });
 
 describe("work cut off by a Claude account refusal", () => {

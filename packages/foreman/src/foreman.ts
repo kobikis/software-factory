@@ -2077,8 +2077,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "Grilling": {
         if (hasActiveRun(order) || order.awaitingAnswer) return;
         const last = order.runs.filter((run) => run.role === PM_ROLE).at(-1);
-        const grilled = last !== undefined && pmSteps.get(last.id) === "grilling" && last.status === "Finished";
-        if (grilled) await budget.startWhenAllowed(order, () => startSpec(orders.get(orderId)!));
+        const step = last === undefined ? undefined : pmSteps.get(last.id);
+        // A finished grilling goes on to the spec; a spec Run cut off (the plan limit, Claude's account) writes it afresh.
+        const specNext = step === "spec" || (step === "grilling" && last!.status === "Finished");
+        if (specNext) await budget.startWhenAllowed(order, () => startSpec(orders.get(orderId)!));
         else await budget.startWhenAllowed(order, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(order)));
         return;
       }
