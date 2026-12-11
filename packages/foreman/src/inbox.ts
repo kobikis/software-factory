@@ -716,7 +716,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
   SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
-  // A repo's: Retry or Use the base image. The Base image's has Retry only (offersReject): no Surface offers its reject.
+  // A repo's: Retry or Use the base image. The Base image's has Retry only (isBaseImageBuildItem): no Surface offers its reject.
   SandboxBuildFailed: { approve: "Retry", reject: "Use the base image" },
   SandboxDockerfileOldForm: { approve: "Check again", reject: "Use the base image" },
   Schedule: { approve: "Approve", reject: "Reject" },
@@ -728,9 +728,10 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
  * controls: an answer in words (a Question, or the seam check), one of two
  * choices, approve or reject with a comment, the merge Gate's merge or reject
  * back to Building or Grilling, an Order suggestion's start, rewrite or
- * dismiss, or the one approve (a failed sandbox image build's Retry).
+ * dismiss. (The Base image's failed build is a `choose` whose reject no
+ * Surface offers: see `offersReject`.)
  */
-export type InboxControl = "answer" | "seamCheck" | "choose" | "approveOnly" | "decideWithComment" | "mergeGate" | "suggestion";
+export type InboxControl = "answer" | "seamCheck" | "choose" | "decideWithComment" | "mergeGate" | "suggestion";
 
 export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   SpecGate: "decideWithComment",
@@ -753,7 +754,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   CreateRepo: "choose",
   DeliveryRefused: "choose",
   SandboxGatewayDown: "choose",
-  // A repo's has its two choices; the Base image's Retry only (offersReject).
+  // A repo's has its two choices; the Base image's Retry only (isBaseImageBuildItem).
   SandboxBuildFailed: "choose",
   SandboxDockerfileOldForm: "choose",
   Schedule: "choose",
@@ -897,19 +898,32 @@ export function decisionLabels(item: InboxItem & { readonly kind: DecisionItemKi
   return isDeliveredItem(item) ? { ...labels, approve: "Done" } : labels;
 }
 
+/** Whether this is the Base image's failed build item (no `targetRepo`), which every Run waits on, rather than a repo's. */
+export function isBaseImageBuildItem(item: InboxItem): item is SandboxBuildFailedItem & { readonly targetRepo?: undefined } {
+  return item.kind === "SandboxBuildFailed" && item.targetRepo === undefined;
+}
+
 /**
- * Whether a Surface offers this item's reject at all: not for an item with
- * only its approve (`approveOnly`), nor for the Base image's failed build
- * (Retry only; a repo's has Use the base image).
+ * Whether a Surface offers this item's reject at all: every item but the
+ * Base image's failed build, which has Retry only (a repo's has Use the
+ * base image).
  */
 export function offersReject(item: InboxItem): boolean {
-  if (item.kind === "SandboxBuildFailed") return item.targetRepo !== undefined;
-  return INBOX_RESOLUTION[item.kind] !== "approveOnly";
+  return !isBaseImageBuildItem(item);
+}
+
+/**
+ * Whether this item's reject is a way on rather than a refusal, so every
+ * Surface shows it plainly, not as a danger: Use the base image on a repo's
+ * failed image build or its Dockerfile not in the short form.
+ */
+export function rejectIsAWayOn(item: InboxItem): boolean {
+  return (item.kind === "SandboxBuildFailed" && !isBaseImageBuildItem(item)) || item.kind === "SandboxDockerfileOldForm";
 }
 
 /** What each choice on this item does, in the words every Surface shows next to its controls. */
 export function choiceText(item: InboxItem): string {
-  if (item.kind === "SandboxBuildFailed" && item.targetRepo !== undefined) return REPO_BUILD_FAILED_CHOICE_TEXT;
+  if (item.kind === "SandboxBuildFailed" && !isBaseImageBuildItem(item)) return REPO_BUILD_FAILED_CHOICE_TEXT;
   if (!isDeliveredItem(item)) return INBOX_CHOICE_TEXT[item.kind];
   const merge = `Merge the branch in your repo yourself; the factory notices, or press Done once you have.`;
   return item.kind === "MergeGate"

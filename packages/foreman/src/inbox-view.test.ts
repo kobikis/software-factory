@@ -15,7 +15,7 @@ import {
   newestFirst,
   resolutionSummary,
 } from "./inbox-view.ts";
-import { INBOX_OUTCOME_WORDS, MERGE_GATE_RETURN_LABELS, rejectionComment, rejectionConfirmation, rejectionPrompt } from "./inbox.ts";
+import { choiceText, INBOX_OUTCOME_WORDS, isBaseImageBuildItem, MERGE_GATE_RETURN_LABELS, offersReject, rejectIsAWayOn, rejectionComment, rejectionConfirmation, rejectionPrompt } from "./inbox.ts";
 
 const item = (fields: Partial<InboxItem> & Pick<InboxItem, "id">): InboxItem =>
   ({ kind: "PlanLimit", title: "t", openedAt: "2026-12-04T10:00:00Z", resetsAt: "", resetKnown: true, message: "", orderIds: [], ...fields }) as InboxItem;
@@ -226,6 +226,32 @@ describe("what a rejection asks the owner", () => {
       Building: "Back to Building: your comment becomes Tickets",
       Grilling: "Back to Grilling: the spec was wrong",
     });
+  });
+});
+
+describe("a sandbox image item's choices", () => {
+  const at = "2026-12-11T10:00:00.000Z";
+  const build = { kind: "SandboxBuildFailed", title: "Failed", openedAt: at, image: "sandcastle:x", error: "exit 1", logTail: "" } as const;
+  const baseBuild = { ...build, id: "base" } as InboxItem;
+  const repoBuild = { ...build, id: "repo", targetRepo: "kobikis/app", dockerfileHash: "abc" } as InboxItem;
+  const oldForm = { kind: "SandboxDockerfileOldForm", id: "old", title: "Old", openedAt: at, targetRepo: "kobikis/app", dockerfileHash: "abc", problem: "two FROMs" } as InboxItem;
+  const failedTicket = { kind: "FailedTicket", id: "ticket", title: "Failed", openedAt: at } as InboxItem;
+
+  it("tells the Base image's build item from a repo's", () => {
+    expect([baseBuild, repoBuild, oldForm, failedTicket].map(isBaseImageBuildItem)).toEqual([true, false, false, false]);
+  });
+
+  it("offers no reject on the Base image's build item, which has Retry only", () => {
+    expect([baseBuild, repoBuild, oldForm, failedTicket].map(offersReject)).toEqual([false, true, true, true]);
+  });
+
+  it("makes a repo's Use the base image a way on, not a refusal", () => {
+    expect([baseBuild, repoBuild, oldForm, failedTicket].map(rejectIsAWayOn)).toEqual([false, true, true, false]);
+  });
+
+  it("says what a repo's build item's two choices do, and the Base image's Retry", () => {
+    expect(choiceText(repoBuild)).toContain("Use the base image runs the repo's Runs on the base image");
+    expect(choiceText(baseBuild)).toBe("Retry builds the base image again, once you have fixed what stopped it; Runs start once it's built.");
   });
 });
 

@@ -40,6 +40,7 @@ import {
   MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
   offersReject,
+  rejectIsAWayOn,
   sandboxBuildFailedText,
   sandboxDockerfileOldFormText,
   SANDBOX_IMAGES_DOCS_URL,
@@ -664,7 +665,7 @@ function inboxActions(item: InboxItem, orders: readonly OrderView[]): { prompt: 
   // Retry only (a failed sandbox base image build): there is nothing to reject.
   if (!offersReject(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary")) };
   // A repo's failed image build or old-form Dockerfile: Use the base image is a way on, not a refusal.
-  if (item.kind === "SandboxBuildFailed" || item.kind === "SandboxDockerfileOldForm") return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject)) };
+  if (rejectIsAWayOn(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject)) };
   // Stop on a Claude account hold abandons Orders, so Slack asks first, naming them, as the UI does.
   const confirm = item.kind === "ClaudeAccount" ? rejectConfirmDialog(item, inboxItemSubject(item, orders)) : undefined;
   return {

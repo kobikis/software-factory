@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CommandResult, RebuildSandboxImage, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
-import type { SandboxBuildFailedItem, SandboxDockerfileOldFormItem } from "./inbox.ts";
+import { isBaseImageBuildItem, type SandboxBuildFailedItem, type SandboxDockerfileOldFormItem } from "./inbox.ts";
 import type { RepoHost, RepoImageBuildOptions, RepoImageRequest, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
 import { BASE_IMAGE_REPOSITORY, SANDBOX_BUILD_TIMEOUT_MS, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
 import { duration } from "./retries.ts";
@@ -193,7 +193,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
   }
 
   function baseItem(): SandboxBuildFailedItem | undefined {
-    return buildItems().find((item) => item.targetRepo === undefined);
+    return buildItems().find(isBaseImageBuildItem);
   }
 
   function oldFormItems(): SandboxDockerfileOldFormItem[] {
