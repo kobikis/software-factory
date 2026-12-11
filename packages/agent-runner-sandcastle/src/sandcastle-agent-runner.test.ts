@@ -344,13 +344,37 @@ describe("SandcastleAgentRunner", () => {
       await runner.startRun(PM_REQUEST, onEvent);
       const planted = ["sk", "ant", "api03", "Zq9".repeat(12)].join("-");
 
-      (await sandbox.next()).crash(new Error(`claude-code exited with code 1: 401 Invalid bearer token: Bearer ${planted}`));
+      (await sandbox.next()).crash(new Error(`claude-code exited with code 1: API Error: 401 Invalid bearer token: Bearer ${planted}`));
 
       const failed = await reported("RunFailed");
       expect(failed.account?.kind).toBe("credential");
       expect(JSON.stringify(failed)).not.toContain(planted);
       expect(JSON.stringify(failed)).not.toContain("Zq9Zq9");
       expect(failed.account?.message).toContain("Invalid bearer token");
+    });
+
+    it.each([
+      "The app's login test fails: its API answers 401 Unauthorized for an expired token.",
+      'Tests fail: POST /api/session returned 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}',
+      "I couldn't finish: the app's own client got authentication_error from its backend (invalid x-api-key).",
+    ])("gives no account refusal for the agent quoting a Target Repo's own 401: %s", async (text) => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next()).stream(line.init("s"), line.result({ text, isError: true })).exit();
+
+      const failed = await reported("RunFailed");
+      expect(failed.reason).toBe(text);
+      expect(failed.account).toBeUndefined();
+    });
+
+    it("gives no account refusal for a Target Repo's 401 in the agent's error output", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next()).crash(new Error("claude-code exited with code 1: npm test: GET /me answered 401: authentication_error, bad token"));
+
+      expect((await reported("RunFailed")).account).toBeUndefined();
     });
 
     it("gives an ordinary failure no account refusal", async () => {

@@ -21,11 +21,27 @@ export const NO_COST: Cost = {
 
 const LIMIT_TEXT = /hit your (?:[\w-]+ )?limit/i;
 
-/** Anthropic refusing an API key whose Console balance is empty. */
-const CREDIT_TEXT = /credit balance is too low/i;
-/** Anthropic refusing the credential: a 401, an invalid or revoked key, an expired subscription token. */
-const CREDENTIAL_TEXT =
-  /API Error: 401\b|\b401\b[^\n]*(?:authenticat|unauthori[sz]ed|bearer|api[ -]key|token)|authentication_error|invalid bearer token|invalid x-api-key|invalid api key|oauth token (?:has )?expired|token (?:has been )?revoked|api key (?:has been )?(?:revoked|disabled)/i;
+/**
+ * Claude Code's own report of Anthropic refusing the account, never words an
+ * agent wrote (e.g. quoting a Target Repo's own 401): each pattern matches at
+ * the very start of the error result's text, or of the process's error output
+ * after Claude Code's exit prefix.
+ */
+const EXIT_PREFIX = /^claude-code exited with code \d+:\s*/;
+/** An API key whose Console balance is empty: Claude Code's words, or the API error it passes on. */
+const CREDIT_TEXT = /^(?:Credit balance is too low|API Error: 400\b.*credit balance is too low)/i;
+/**
+ * The credential refused: Claude Code's API error for Anthropic's 401 (its
+ * `authentication_error`: an invalid bearer token or x-api-key, an expired
+ * OAuth token), a 403 for a revoked or disabled one, or Claude Code's own
+ * words for an invalid key or an expired subscription token.
+ */
+const CREDENTIAL_TEXT = /^(?:API Error: 401\b|API Error: 403\b.*\b(?:revoked|disabled)\b|Invalid API key\b|Invalid bearer token\b|OAuth token (?:has )?expired)/i;
+
+/** Whether Claude Code's own error starts `text`, once its exit prefix is off. */
+function claudeCodeSays(pattern: RegExp, text: string): boolean {
+  return pattern.test(text.trim().replace(EXIT_PREFIX, ""));
+}
 
 /** Anything shaped like a credential in text the agent reported: a known key's shape, a bearer value, a long token. */
 const REDACTED_SHAPES: readonly RegExp[] = [
@@ -124,14 +140,15 @@ export class Transcript {
 
   /**
    * Set when Claude's account refused the invocation: its credit ran out, or
-   * Claude refused the credential. Read from the error result's text, or the
-   * process's error output, with any credential in it redacted.
+   * Claude refused the credential. Read from Claude Code's own error at the
+   * start of the error result's text, or of the process's error output (see
+   * CREDIT_TEXT and CREDENTIAL_TEXT), with any credential in it redacted.
    */
   claudeAccount(errorText = ""): ClaudeAccountRefusal | undefined {
     const texts = [this.result?.isError ? this.result.text : "", errorText];
-    const credit = texts.find((candidate) => CREDIT_TEXT.test(candidate));
+    const credit = texts.find((candidate) => claudeCodeSays(CREDIT_TEXT, candidate));
     if (credit !== undefined) return { kind: "credit", message: redactCredentials(credit.trim()) };
-    const credential = texts.find((candidate) => CREDENTIAL_TEXT.test(candidate));
+    const credential = texts.find((candidate) => claudeCodeSays(CREDENTIAL_TEXT, candidate));
     if (credential !== undefined) return { kind: "credential", message: redactCredentials(credential.trim()) };
     return undefined;
   }
