@@ -231,6 +231,7 @@ describe("an Order's phases as steps", () => {
     const capped = order({ phase: "Grilling", hold: { reason: "OrderCap", since: "2026-12-04T10:00:00.000Z" } });
     expect(steps(capped)[1]).toBe("Grilling:current/On hold at its cap");
     expect(steps(order({ hold: { reason: "PlanLimit", since: "2026-12-04T10:00:00.000Z" } }))[3]).toBe("Building:current/On hold: plan limit");
+    expect(steps(order({ hold: { reason: "ClaudeAccount", since: "2026-12-04T10:00:00.000Z" } }))[3]).toBe("Building:current/On hold: Claude account");
     expect(steps(order(), { state: "CodingHours", text: "Coding Hours until 19:00" })[3]).toBe("Building:current/Coding Hours until 19:00");
     expect(steps(order(), { state: "Open", text: "Runs may start" })[3]).toBe("Building:current");
     expect(steps(order({ phase: "Intake", queued: { since: "2026-12-04T10:00:00.000Z" } }))[0]).toBe("Intake:current/Queued behind the repo's other Orders");
@@ -413,6 +414,20 @@ describe("what an Order waits on", () => {
     });
   });
 
+  it("is the Claude account item for an Order it holds, even before the PM's grilling round", () => {
+    const account: InboxItem = {
+      kind: "ClaudeAccount",
+      id: "item-account",
+      openedAt: "2026-12-04T10:00:00.000Z",
+      title: "Claude's account refused the work: its credit ran out. 1 Order is held until you resume.",
+      refusal: "credit",
+      message: "Credit balance is too low",
+      orderIds: ["order-1"],
+    };
+    const held = order({ phase: "Grilling", awaitingAnswer: true, hold: { reason: "ClaudeAccount", since: "2026-12-04T10:00:00.000Z" } });
+    expect(orderWaitingOn(held, [account])).toMatchObject({ on: "owner", title: account.title, item: account, answerHere: false });
+  });
+
   it("is the item that lifts a hold before the PM's grilling round, which can't go on while the Order is held", () => {
     const capItem: InboxItem = {
       kind: "OrderCap",
@@ -458,6 +473,12 @@ describe("what an Order waits on", () => {
   it("says a plan-limit hold lifts on its own when no Inbox item is left to act on", () => {
     expect(orderWaitingOn(order({ hold: { reason: "PlanLimit", since: "2026-12-04T10:00:00.000Z" } }), []).reason).toBe(
       "Claude's plan limit was reached. It starts no new Runs until the limit resets, then resumes on its own.",
+    );
+  });
+
+  it("says Claude's account holds the Order until the owner resumes", () => {
+    expect(orderWaitingOn(order({ hold: { reason: "ClaudeAccount", since: "2026-12-04T10:00:00.000Z" } }), []).reason).toBe(
+      "Claude's account refused the work. It starts no new Runs until you fix the account and resume from the Inbox.",
     );
   });
 

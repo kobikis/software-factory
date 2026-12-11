@@ -186,6 +186,10 @@ _Avoid_: Channel, client, frontend
 The human's protected time for their own interactive work. During Coding Hours the factory starts no new Runs.
 _Avoid_: Quiet hours, office hours
 
+**Claude account hold**:
+What the factory does when Claude's account refuses a Run's work: the API key's credit ran out, or Claude refused the factory's credential (a 401, an invalid or revoked key, an expired subscription token). Every open Order goes on hold, one Claude account item in the Inbox says why and where to fix it, and the refused Run isn't a failed attempt. Nothing resumes on its own: Resume first checks the factory's Claude credential with one cheap call, and only if Claude takes it does the hold lift and every cut-off step start again (otherwise the item shows the new reason); Stop abandons the held Orders. Not the plan limit, which lifts on its own at its reset.
+_Avoid_: Billing pause, credit hold, auth failure
+
 **Agent mode**:
 Whether the factory runs pretend agents (canned, free, nothing leaves the Mac) or real agents (Claude Code in Docker, which spend real money). A Setting, read when the factory starts; the env file's FACTORY_AGENT_RUNNER wins, and dev runs are always pretend.
 _Avoid_: Runner mode, demo mode

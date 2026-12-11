@@ -177,10 +177,13 @@ export interface BootResult {
 export interface OrderHold {
   /**
    * OrderCap: the Order's Cost reached its cap, until the owner continues it.
-   * PlanLimit: Claude's plan hit its usage limit, until it resets. A cap
-   * outranks a plan limit, since only the owner can lift it.
+   * PlanLimit: Claude's plan hit its usage limit, until it resets.
+   * ClaudeAccount: Claude's account refused the work (credit ran out, or the
+   * credential was refused), until the owner resumes. A cap outranks both,
+   * and a Claude account hold outranks a plan limit, since only the owner
+   * can lift them; Runs start only once nothing holds them.
    */
-  readonly reason: "OrderCap" | "PlanLimit";
+  readonly reason: "OrderCap" | "PlanLimit" | "ClaudeAccount";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly since: string;
   /** ISO-8601, when a plan-limit hold lifts on its own. */

@@ -6,6 +6,7 @@
 export {
   choiceText,
   createRepoText,
+  claudeAccountText,
   githubActionText,
   mcpActionText,
   unknownSenderText,
@@ -26,6 +27,9 @@ export {
   rejectionConfirmation,
   rejectionNeedsComment,
   rejectionPrompt,
+  runActivityLine,
+  runFailedRetryText,
+  RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORIGIN_NAMES } from "./orders.ts";

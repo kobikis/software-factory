@@ -28,6 +28,8 @@ export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit"
   newRunsWait(): string | undefined;
   /** The Settings changed. */
   settingsChanged(): void;
+  /** The Order's cap no longer holds it: a hold on every Order (Claude's account refusing the work) may take it in. */
+  released(order: OrderView): Promise<void>;
 }
 
 
@@ -137,6 +139,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     const { hold: _hold, ...order } = host.order(orderId)!;
     const resumed = host.save(order);
     await host.emit({ type: "OrderReleased", at: at(), order: resumed });
+    await host.released(resumed);
     await releaseHeld();
   }
 

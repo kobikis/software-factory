@@ -22,6 +22,11 @@ import {
   type SkillListing,
   choiceText,
   createRepoText,
+  claudeAccountText,
+  inboxItemSubject,
+  rejectionConfirmation,
+  runActivityLine,
+  runFailedRetryText,
   githubActionText,
   mcpActionText,
   isGitHubLink,
@@ -73,6 +78,7 @@ import {
   type ScheduleView,
   type ScheduleChange,
 } from "@software-factory/foreman";
+import type { types } from "@slack/bolt";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
 
 /** Slack mrkdwn treats these three characters as control characters. */
@@ -431,6 +437,7 @@ function inboxHeadline(item: InboxItem): string {
     case "SeamCheck":
     case "VerifyingEscalation":
     case "VerifierFailed":
+    case "RunFailed":
     case "Onboarding":
     case "OrderCap":
     case "MonthlyCeiling":
@@ -438,6 +445,7 @@ function inboxHeadline(item: InboxItem): string {
     case "FailedTicket":
     case "MergeGate":
     case "PlanLimit":
+    case "ClaudeAccount":
     case "AssistantAction":
     case "OrderSuggestion":
     case "CreateRepo":
@@ -490,6 +498,8 @@ function inboxDetail(item: InboxItem): string {
       return `Cost ${usd(item.costUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
     case "PlanLimit":
       return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.`;
+    case "ClaudeAccount":
+      return truncate(`_${escapeMrkdwn(item.message)}_\n${mrkdwnOf(claudeAccountText(item.refusal))}`, SECTION_LIMIT);
     case "Question":
     case "SeamCheck": {
       const lines = [
@@ -558,6 +568,16 @@ function inboxDetail(item: InboxItem): string {
       );
     case "SandboxGatewayDown":
       return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
+    case "RunFailed": {
+      const lines = [`*Why:* ${escapeMrkdwn(item.reason)}`];
+      if (item.lastActivity.length > 0) {
+        lines.push("*Last activity:*", ...item.lastActivity.map((entry) => `• ${escapeMrkdwn(runActivityLine(entry))}`));
+      } else {
+        lines.push("_The Run reported no activity before it failed._");
+      }
+      lines.push(escapeMrkdwn(runFailedRetryText(item.step)));
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
   }
 }
 
@@ -607,9 +627,9 @@ function mergeGateDetail(item: MergeGateItem): string {
 }
 
 /** What the owner can do about an open item, and the buttons to do it. */
-function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & { type: "actions" } } {
-  const button = (action_id: string, text: string, style?: "primary" | "danger") =>
-    ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text } }) as const;
+function inboxActions(item: InboxItem, orders: readonly OrderView[]): { prompt: string; buttons: SlackBlock & { type: "actions" } } {
+  const button = (action_id: string, text: string, style?: "primary" | "danger", confirm?: types.ConfirmationDialog) =>
+    ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text }, ...(confirm && { confirm }) }) as const;
   const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
   const prompt = choiceText(item);
   if (isAnswerItem(item)) return { prompt, buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
@@ -624,9 +644,23 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
       ),
     };
   }
+  // Stop on a Claude account hold abandons Orders, so Slack asks first, naming them, as the UI does.
+  const confirm = item.kind === "ClaudeAccount" ? rejectConfirmDialog(item, inboxItemSubject(item, orders)) : undefined;
   return {
     prompt,
-    buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject, "danger")),
+    buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject, "danger", confirm)),
+  };
+}
+
+/** Slack's own confirmation before a rejection acts: the question every Surface asks (rejectionConfirmation). */
+function rejectConfirmDialog(item: InboxItem & { readonly kind: DecisionItemKind }, subject: string): types.ConfirmationDialog {
+  const { question, action } = rejectionConfirmation(item, subject);
+  return {
+    title: { type: "plain_text", text: truncate(action, 100) },
+    text: { type: "plain_text", text: truncate(question, 300) },
+    confirm: { type: "plain_text", text: action },
+    deny: { type: "plain_text", text: "Not now" },
+    style: "danger",
   };
 }
 
@@ -677,10 +711,10 @@ function textBlocks(body: string): SlackBlock[] {
   return chunks.map((text) => section(codeBlock(text, CODE_CHUNK + 50)));
 }
 
-/** An open Inbox item, with the buttons that resolve it. */
-export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackBlock[] } {
+/** An open Inbox item, with the buttons that resolve it. `orders` names the Orders an item about several holds. */
+export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = []): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
-  const { prompt, buttons } = inboxActions(item);
+  const { prompt, buttons } = inboxActions(item, orders);
   return {
     text: `${headline}\n${prompt}`,
     blocks: [
@@ -875,6 +909,8 @@ export function answerModal(context: AnswerContext): SlackModal {
   };
 }
 
-export function renderDecisionRefusal(decision: InboxDecision, error: string): string {
-  return `Couldn't ${decision}: ${escapeMrkdwn(error)}`;
+/** "Couldn't approve: …"; on a Claude account item, in its buttons' words ("Couldn't resume: …", "Couldn't stop: …"). */
+export function renderDecisionRefusal(decision: InboxDecision, error: string, kind?: InboxItemKind): string {
+  const verb = kind === "ClaudeAccount" ? INBOX_DECISION_LABELS.ClaudeAccount[decision].toLowerCase() : decision;
+  return `Couldn't ${verb}: ${escapeMrkdwn(error)}`;
 }

@@ -1,4 +1,4 @@
-import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
+import { INBOX_KIND_LABELS, RUN_FAILED_STEP_WORDS, type InboxItem } from "./inbox.ts";
 import { checksSummary, orderInboxItems, verifyingRoundSummary } from "./inbox-view.ts";
 import type { OrderPhase, OrderView } from "./orders.ts";
 import { plural, usd } from "./text.ts";
@@ -109,12 +109,25 @@ export function summarizeOrder(order: OrderView, inbox: readonly InboxItem[]): O
     : order.awaitingAnswer
       ? `Waiting on your answer to round ${latestRound(order)}`
       : order.hold && isOpenOrder(order)
-        ? order.hold.reason === "OrderCap"
-          ? `On hold · reached its ${usd(order.costCapUsd)} cap`
-          : "On hold · plan limit"
+        ? holdDetail(order)
         : phaseActivity(order);
   return { order, group, detail, phaseLabel: ORDER_PHASE_LABELS[order.phase] };
 }
+
+/** Why the Order is on hold, in a few words. */
+function holdDetail(order: OrderView): string {
+  switch (order.hold?.reason) {
+    case "OrderCap":
+      return `On hold · reached its ${usd(order.costCapUsd)} cap`;
+    case "ClaudeAccount":
+      return CLAUDE_ACCOUNT_HOLD;
+    default:
+      return "On hold · plan limit";
+  }
+}
+
+/** A Claude account hold, as a list row or board card says it. */
+const CLAUDE_ACCOUNT_HOLD = "On hold · Claude's account refused the work";
 
 /** What the Order's phase is doing when nothing waits on the owner. */
 function phaseActivity(order: OrderView): string {
@@ -196,6 +209,8 @@ function waitingOn(item: InboxItem): string {
       return `On hold · reached its ${usd(item.capUsd)} cap`;
     case "PlanLimit":
       return "On hold · plan limit";
+    case "ClaudeAccount":
+      return CLAUDE_ACCOUNT_HOLD;
     case "FailedTicket":
       return `Ticket #${item.ticketId} · failed ${plural(item.attempts.length, "attempt")}`;
     case "VerifyingEscalation":
@@ -210,6 +225,8 @@ function waitingOn(item: InboxItem): string {
       return "Delivery refused · trying again";
     case "SandboxGatewayDown":
       return `Sandbox gateway down · the ${item.role.toUpperCase()} Run didn't start`;
+    case "RunFailed":
+      return `Run failed · the ${item.role.toUpperCase()} Run failed while ${RUN_FAILED_STEP_WORDS[item.step]}`;
     case "MonthlyCeiling":
     case "AssistantAction":
     case "OrderSuggestion":

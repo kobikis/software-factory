@@ -84,6 +84,19 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["You've hit your limit", "a guess"],
     controls: ["Resume now", "Keep waiting…"],
   },
+  ClaudeAccount: {
+    item: {
+      id: "i22",
+      openedAt: base.openedAt,
+      kind: "ClaudeAccount",
+      title: "Claude's account refused the work: its credit ran out. 1 Order is held until you resume.",
+      refusal: "credit",
+      message: "Credit balance is too low",
+      orderIds: ["o1"],
+    },
+    shows: ["Credit balance is too low", "credit ran out", "Claude Console", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "Factory settings → Claude for the factory", "Opened"],
+    controls: ["Resume", "Stop…"],
+  },
   MergeGate: {
     item: { ...base, id: "i13", kind: "MergeGate", title: "Merge Dark mode into main", pullRequest: { number: "18", url: "https://example.com/pr/18" }, changeSize: { files: 4, insertions: 120, deletions: 14 }, checks: [{ name: "CI / e2e", state: "passed" }], holdout, cost },
     shows: ["Checks", "1 of 1 Check passed", "Holdout Scenarios", "3 of 3 Holdout Scenarios passed", "Change", "+120 −14 · 4 files", "CI / e2e", "Saw the toggle.", "PR #18", "Cost: $4.10 estimated"],
@@ -126,6 +139,24 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     },
     shows: ["The sandbox gateway isn't running, so the Run was not started: Docker is down."],
     controls: ["Retry", "Stop…"],
+  },
+  RunFailed: {
+    item: {
+      ...base,
+      id: "i22",
+      kind: "RunFailed",
+      title: "The PM Run failed while grilling: Add a dark mode toggle",
+      step: "grilling",
+      runId: "r10",
+      role: "pm",
+      reason: "claude-code exited with code 1: the agent crashed",
+      lastActivity: [
+        { kind: "text", text: "Reading the header.", at: "2026-12-04T09:59:00.000Z" },
+        { kind: "toolCall", name: "Read", args: "src/header.tsx", at: "2026-12-04T09:59:30.000Z" },
+      ],
+    },
+    shows: ["claude-code exited with code 1: the agent crashed", "Last activity", "Said: Reading the header.", "Read src/header.tsx", "grilling carries on from its conversation"],
+    controls: ["Retry", "Abandon…"],
   },
   Schedule: {
     item: { id: "i20", openedAt: base.openedAt, kind: "Schedule", title: "Approve a schedule: every Monday at 08:00", scheduleId: "s1", text: "Summarise my mail", rule: { kind: "weekly", days: ["mon"], time: "08:00" }, timeZone: "Asia/Jerusalem", from: "slack" },

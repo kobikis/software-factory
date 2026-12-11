@@ -186,9 +186,11 @@ describe("grilling", () => {
       runs: [{ id: "run-1", status: "Failed" }],
       conversation: [{ author: "Factory", text: expect.stringContaining("sandbox crashed") }],
     });
-    expect(events.slice(-2)).toEqual([
+    expect(events.slice(-3)).toEqual([
       expect.objectContaining({ type: "RunFailed", runId: "run-1", reason: "sandbox crashed" }),
       expect.objectContaining({ type: "MessagePosted" }),
+      // The Order has no other way on: a Run failed item waits for the owner (run-failed.test.ts).
+      expect.objectContaining({ type: "InboxItemOpened", item: expect.objectContaining({ kind: "RunFailed" }) }),
     ]);
   });
 });

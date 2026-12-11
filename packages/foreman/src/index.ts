@@ -151,6 +151,7 @@ export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
+  claudeAccountText,
   githubActionText,
   mcpActionText,
   unknownSenderText,
@@ -171,6 +172,9 @@ export {
   rejectionConfirmation,
   rejectionNeedsComment,
   rejectionPrompt,
+  runActivityLine,
+  runFailedRetryText,
+  RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
 export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";

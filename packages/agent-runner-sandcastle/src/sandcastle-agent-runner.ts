@@ -534,8 +534,9 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (failure !== undefined || transcript.result?.isError) {
       const failureText = failure === undefined ? "" : errorText(failure);
       const planLimit = transcript.planLimit(failureText);
-      const reason = planLimit?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }) });
+      const account = planLimit ? undefined : transcript.claudeAccount(failureText);
+      const reason = planLimit?.message ?? account?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }), ...(account && { account }) });
       return;
     }
 

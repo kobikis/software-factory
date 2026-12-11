@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "../index.ts";
 import {
+  CANNED_FAILING_PM,
+  CANNED_PM_FAILURE,
   CANNED_HOLDOUT_SCENARIOS,
+  CANNED_REFUSALS,
   CANNED_RETRO_LESSONS,
   CANNED_TICKETS,
   CannedAgentRunner,
@@ -133,6 +136,22 @@ describe("the canned agent runner", () => {
     expect(foreman.inbox().filter((item) => item.title.includes("another repo"))).toEqual([]);
   });
 
+  it("fails the first grilling Run of an Order that asks for it, after some activity, and grills on Retry", async () => {
+    const agentRunner = new CannedAgentRunner();
+    const ports = createFakePorts({ agentRunner });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: `Add a dark mode toggle ${CANNED_FAILING_PM}`, targetRepo: "kobikis/app" });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+
+    await vi.waitFor(() => expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "RunFailed", step: "grilling", reason: CANNED_PM_FAILURE })]));
+    expect((foreman.inbox()[0] as { lastActivity: readonly unknown[] }).lastActivity).toEqual([expect.objectContaining({ kind: "text" })]);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
+  });
+
   it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {
     const agentRunner = new CannedAgentRunner({ ticketRunMs: 0 });
     const ports = createFakePorts({ agentRunner });
@@ -176,5 +195,21 @@ describe("the canned agent runner", () => {
         { files: 1 + manifest, findings: [] },
       ]);
     }
+  });
+
+  it("is refused by Claude's account on the Runs it was scripted to refuse, then works again once resumed", async () => {
+    const agentRunner = new CannedAgentRunner({ refusals: ["credit"] });
+    const ports = createFakePorts({ agentRunner });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+
+    await vi.waitFor(() => expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "ClaudeAccount", refusal: "credit" })]));
+    expect(order().runs[0]).toMatchObject({ status: "Interrupted", failure: CANNED_REFUSALS.credit });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+
+    // The grilling starts again, and this time the canned PM asks its first round.
+    await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
   });
 });

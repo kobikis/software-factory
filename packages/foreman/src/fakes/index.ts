@@ -5,6 +5,8 @@ import type {
   AssistantMcpSignInRefused,
   AssistantMcpToolsResult,
   HostResolver,
+  ClaudeAccountCheck,
+  ClaudeAccountCheckResult,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
   AssistantActionDecision,
@@ -49,6 +51,8 @@ import type {
   NewPullRequest,
   NewTicket,
   PlanLimit,
+  ClaudeAccountRefusal,
+  ClaudeAccountRefusalKind,
   NewRepo,
   ProposedBranch,
   PullRequest,
@@ -1201,6 +1205,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
   }
+  /** Claude's account refuses the Run's work (credit ran out, or the credential was refused): it fails with `account`. */
+  refuse(runId: string, account: ClaudeAccountRefusal): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason: account.message, account }, "Failed");
+  }
   /** The runner fails the Run for a reason a retry can't fix (`retry: false`). */
   failWithoutRetry(runId: string, reason: string): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, retry: false }, "Failed");
@@ -1499,6 +1507,16 @@ export function cannedRunRecipe(targetRepo: string): string {
 /** What canned tests print when they pass. */
 export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 passed (12)";
 
+/**
+ * Words in an Order's request that make its first canned grilling Run fail,
+ * after one bit of activity, so a Run failed item can be seen end to end. Its
+ * Retry grills as any Order does.
+ */
+export const CANNED_FAILING_PM = "(the canned PM fails once)";
+
+/** Why that canned grilling Run fails. */
+export const CANNED_PM_FAILURE = "claude-code exited with code 1: the canned PM failed on purpose";
+
 /** What the canned Onboarding Run says it did. */
 export const CANNED_ONBOARDING_SUMMARY =
   "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
@@ -1540,7 +1558,19 @@ export interface CannedAgentRunnerOptions {
   readonly evidenceStore?: InMemoryEvidenceStore;
   /** Names Runs `<runIdPrefix>-1`, … (default "run"), so Runs started after a restart don't take an earlier Run's name. */
   readonly runIdPrefix?: string;
+  /**
+   * Claude's account refuses the first Runs started, one per entry, in
+   * order: each fails at once with CANNED_REFUSALS' words for that kind. The
+   * Runs after them work as usual. None by default.
+   */
+  readonly refusals?: readonly ClaudeAccountRefusalKind[];
 }
+
+/** What a canned agent reports when Claude's account refuses it, by kind, as Claude Code words it. */
+export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>> = {
+  credit: "claude-code exited with code 1: Credit balance is too low",
+  credential: 'claude-code exited with code 1: API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}',
+};
 
 /**
  * A fake PM and fake Implementers, for running the UI without a real agent:
@@ -1561,6 +1591,7 @@ export interface CannedAgentRunnerOptions {
  * real agent, each Run reports its Cost before it speaks: every PM turn adds
  * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
  * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
+ * Scripted `refusals` fail the first Runs as Claude's account refusing them would.
  */
 export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
@@ -1573,8 +1604,12 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
   readonly #pmTurns = new Map<string, number>();
+  /** Orders whose first grilling Run failed on purpose (CANNED_FAILING_PM). */
+  readonly #failedPms = new Set<string>();
   /** Ticket Runs that asked their Question; each finishes once resumed. */
   readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
+  /** The refusals still to come, one per Run started. */
+  readonly #refusals: ClaudeAccountRefusalKind[];
 
   constructor({
     rounds = CANNED_GRILLING,
@@ -1586,8 +1621,10 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     repo,
     evidenceStore,
     runIdPrefix,
+    refusals = [],
   }: CannedAgentRunnerOptions = {}) {
     super(runIdPrefix === undefined ? {} : { runIdPrefix });
+    this.#refusals = [...refusals];
     this.#evidenceStore = evidenceStore;
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
@@ -1600,6 +1637,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
+    const refusal = this.#refusals.shift();
+    if (refusal !== undefined) {
+      this.#later(runId, () => this.refuse(runId, { kind: refusal, message: CANNED_REFUSALS[refusal] }));
+      return handle;
+    }
     // The canned agent loads every library Skill it was given, first thing, so a Run's Skills used can be seen end to end.
     for (const skill of request.skills ?? []) this.#later(runId, () => this.progress(runId, { kind: "skillLoaded", name: skill.name }));
     if (request.prompt.startsWith("/mattpocock-skills:retro")) {
@@ -1658,6 +1700,10 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       this.#laterPmTurn(runId, () => this.finish(runId, CANNED_SPEC));
     } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
       this.#laterPmTurn(runId, () => this.finish(runId, CANNED_TICKETS_MESSAGE));
+    } else if (request.prompt.includes(CANNED_FAILING_PM) && !this.#failedPms.has(request.orderId)) {
+      this.#failedPms.add(request.orderId);
+      this.#later(runId, () => this.progress(runId, { kind: "text", text: "Reading the repo before the first round." }));
+      this.#later(runId, () => this.fail(runId, CANNED_PM_FAILURE));
     } else {
       this.#next(runId);
     }
@@ -1910,6 +1956,7 @@ export interface FakePorts extends ForemanPorts {
   readonly hostResolver: FakeHostResolver;
   readonly connectionSecrets: InMemoryConnectionSecrets;
   readonly oauthHttp: FakeOAuthHttp;
+  readonly claudeAccountCheck: FakeClaudeAccountCheck;
 }
 
 /** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
@@ -2204,6 +2251,21 @@ export class FakeHostResolver implements HostResolver {
   }
 }
 
+/**
+ * The check of the factory's Claude credential, as a test scripts it: Claude
+ * takes the credential unless `answer` says otherwise, or answers when the
+ * test's own promise does.
+ */
+export class FakeClaudeAccountCheck implements ClaudeAccountCheck {
+  answer: ClaudeAccountCheckResult | (() => Promise<ClaudeAccountCheckResult>) = { ok: true };
+  /** How many times the check was asked. */
+  checks = 0;
+  async check(): Promise<ClaudeAccountCheckResult> {
+    this.checks += 1;
+    return typeof this.answer === "function" ? this.answer() : this.answer;
+  }
+}
+
 /** A fake that can be saved as plain JSON and put back. */
 export interface SavableFake {
   snapshot(): unknown;
@@ -2268,5 +2330,6 @@ export function createFakePorts(
     hostResolver: new FakeHostResolver(),
     connectionSecrets: new InMemoryConnectionSecrets(),
     oauthHttp: new FakeOAuthHttp(),
+    claudeAccountCheck: new FakeClaudeAccountCheck(),
   };
 }

@@ -1,6 +1,7 @@
 import type { AgentRunner } from "./agent-runner.ts";
 import type { AssistantPort } from "./assistant.ts";
 import type { BrainStore } from "./brain-store.ts";
+import type { ClaudeAccountCheck } from "./claude-account-check.ts";
 import type { ConnectionSecrets } from "./connection-secrets.ts";
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
@@ -20,6 +21,7 @@ import type { Tracker } from "./tracker.ts";
 export type * from "./agent-runner.ts";
 export type * from "./assistant.ts";
 export type * from "./brain-store.ts";
+export type * from "./claude-account-check.ts";
 export type * from "./clock.ts";
 export type * from "./event-log.ts";
 export type * from "./evidence-store.ts";
@@ -80,4 +82,6 @@ export interface ForemanPorts {
    * registration and the code exchange, never a call to the MCP server.
    */
   readonly oauthHttp: OAuthHttp;
+  /** Checks the factory's Claude credential with Claude before Resume lifts a Claude account hold. */
+  readonly claudeAccountCheck: ClaudeAccountCheck;
 }

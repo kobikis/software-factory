@@ -12,6 +12,7 @@ import {
   systemClock,
   type AgentRunner,
   type BrainStore,
+  type ClaudeAccountRefusalKind,
   type Foreman,
   type ForemanOptions,
   type Repo,
@@ -24,6 +25,7 @@ import {
   type Tracker,
 } from "@software-factory/foreman";
 import {
+  CANNED_REFUSALS,
   CannedAgentRunner,
   CannedSupervisor,
   createFakePorts,
@@ -59,6 +61,7 @@ import { mcpHostResolver } from "./mcp-connections";
 import { mcpOAuthHttp } from "./mcp-oauth-http";
 import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
+import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check";
 import { carriedAgentSettings } from "./agent-mode";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -165,10 +168,23 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
       ...(evidence instanceof InMemoryEvidenceStore && { evidenceStore: evidence }),
       // Canned Runs die with the server, so the ones started after a restart need names of their own.
       runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
+      refusals: cannedRefusals(process.env.FACTORY_FAKE_CLAUDE_REFUSALS),
     }),
     repo,
     repoHost: fakeRepoHost(repo, local),
   };
+}
+
+/**
+ * FACTORY_FAKE_CLAUDE_REFUSALS: comma-separated `credit` or `credential`, one
+ * per canned Run Claude's account refuses, the first Runs started; to try the
+ * Claude account hold without spending anything. Anything else is ignored.
+ */
+function cannedRefusals(value: string | undefined): ClaudeAccountRefusalKind[] {
+  return (value ?? "")
+    .split(",")
+    .map((kind) => kind.trim())
+    .filter((kind): kind is ClaudeAccountRefusalKind => Object.hasOwn(CANNED_REFUSALS, kind));
 }
 
 /**
@@ -383,6 +399,8 @@ export function getForeman(): Foreman {
       hostResolver: mcpHostResolver(process.env),
       connectionSecrets: getConnectionSecrets(),
       oauthHttp: mcpOAuthHttp(process.env),
+      // Resume on a Claude account item checks the credential a new Run would take, as the connection env has it then.
+      claudeAccountCheck: factoryClaudeAccountCheckFromEnv(process.env, connectionEnv),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
     // The owner's latest agent mode and sandbox image, saved in either agents' checkpoint (README "Agents").

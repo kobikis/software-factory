@@ -50,7 +50,12 @@ import {
   type NewInboxItem,
   type OwnerResolution,
   type QuestionItem,
+  type RunFailedItem,
+  type RunFailedStep,
   type SeamCheckItem,
+  RUN_FAILED_ACTIVITY_KEPT,
+  RUN_FAILED_STEP_WORDS,
+  CLAUDE_ACCOUNT_REFUSAL_WORDS,
 } from "./inbox.ts";
 import { landTicketRun } from "./integration.ts";
 import { createEvidenceChecks } from "./evidence-checks.ts";
@@ -89,6 +94,8 @@ import type {
   CommitSummary,
   ForemanPorts,
   PlanLimit,
+  ClaudeAccountCheckResult,
+  ClaudeAccountRefusal,
   ReattachedRun,
   RunEvent,
   RunRequest,
@@ -452,6 +459,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       reconcile,
       newRunsWait: () => pauses.newRunsWait(),
       settingsChanged: () => pauses.settingsChanged(),
+      released: (order) => pauses.joinClaudeAccountHold(order),
     },
     initial.settings,
   );
@@ -485,6 +493,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     setTimer: (delayMs, task) => ports.clock.setTimer(delayMs, () => serially(task)),
     settings: () => budget.settings(),
     orders: () => [...orders.values()],
+    updateInboxItem: (item) => updateInboxItem(item),
+    abandon: (order, from) => abandon(order, from),
     resume: () => budget.releaseHeld(),
   });
 
@@ -1200,6 +1210,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "RunFailed":
         if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
+        else if (event.account) await holdAtClaudeAccount(order, run, event.reason, event.account);
         else if (event.sandbox) await sandboxFailures.failed(order, run, event.reason);
         else if (event.gatewayDown) await sandboxGateway.down(order, run, event.reason);
         else await failRun(run.id, event.reason, event.retry === false ? { retry: false } : {});
@@ -1250,13 +1261,33 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * step starts afresh.
    */
   async function pauseAtPlanLimit(order: OrderView, run: RunView, reason: string, limit: PlanLimit): Promise<void> {
+    await interruptRun(order, run, reason, `The ${run.role.toUpperCase()} Run stopped at Claude's plan limit (${reason}). Its work starts again after the reset.`);
+    await pauses.planLimitHit(limit);
+    await startCutOffWork(order, run);
+  }
+
+  /**
+   * Claude's account refused a Run's work (credit ran out, or the credential
+   * was refused). That isn't the Run's fault either, so it isn't a failed
+   * attempt: every open Order holds until the owner resumes, and then the
+   * Run's work starts again, as after the plan limit.
+   */
+  async function holdAtClaudeAccount(order: OrderView, run: RunView, reason: string, refusal: ClaudeAccountRefusal): Promise<void> {
+    const { refused } = CLAUDE_ACCOUNT_REFUSAL_WORDS[refusal.kind];
+    await interruptRun(order, run, reason, `The ${run.role.toUpperCase()} Run stopped because ${refused} (${reason}). Its work starts again once you resume from the Inbox.`);
+    await pauses.claudeAccountRefused(refusal);
+    await startCutOffWork(order, run);
+  }
+
+  /** The Run was cut off through no fault of its own: it is Interrupted, not Failed, and the owner is told why. */
+  async function interruptRun(order: OrderView, run: RunView, reason: string, text: string): Promise<void> {
     const failed = save(withRun({ ...order, awaitingAnswer: false }, run.id, { status: "Interrupted", failure: reason }));
     await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
-    await post(failed, {
-      author: "Factory",
-      text: `The ${run.role.toUpperCase()} Run stopped at Claude's plan limit (${reason}). Its work starts again after the reset.`,
-    });
-    await pauses.planLimitHit(limit);
+    await post(failed, { author: "Factory", text });
+  }
+
+  /** An interrupted Run's work starts again once the Order may start Runs: a Verifier's round from scratch, anything else as startWorkAgain does. */
+  async function startCutOffWork(order: OrderView, run: RunView): Promise<void> {
     if (holdout.verifies(orders.get(order.id)!, run.id)) {
       holdout.dropRound(order.id, run.id);
       await budget.startWhenAllowed(orders.get(order.id)!, () => holdout.startRound(order.id));
@@ -1288,17 +1319,26 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await retro.restart(orderId, run.id);
     } else {
       const step = pmSteps.get(run.id);
-      const comment = feedback.get(run.id);
-      // The step's phase is over, e.g. its Tickets were found on the tracker after a restart.
-      if (current.phase !== (step === "tickets" ? "Ticketing" : "Grilling")) return;
-      if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(current)));
-      if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(orderId)!));
-      if (step === "tickets" && comment !== undefined) {
-        await budget.startWhenAllowed(current, () => startFeedbackTicketing(orders.get(orderId)!, comment));
-      } else if (step === "tickets" && current.spec) {
-        const spec = current.spec;
-        await budget.startWhenAllowed(current, () => startTicketing(orders.get(orderId)!, spec));
-      }
+      if (step !== undefined) await startPmStepAgain(orderId, step, feedback.get(run.id));
+    }
+  }
+
+  /**
+   * A PM step starts again once the Order may start Runs: grilling carries on
+   * from its conversation; the spec, or the Tickets (from the owner's merge
+   * Gate feedback, if that was what they were cut from), start afresh.
+   */
+  async function startPmStepAgain(orderId: string, step: PmStep, comment: string | undefined): Promise<void> {
+    const current = orders.get(orderId)!;
+    // The step's phase is over, e.g. its Tickets were found on the tracker after a restart.
+    if (current.phase !== (step === "tickets" ? "Ticketing" : "Grilling")) return;
+    if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(current)));
+    if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(orderId)!));
+    if (step === "tickets" && comment !== undefined) {
+      await budget.startWhenAllowed(current, () => startFeedbackTicketing(orders.get(orderId)!, comment));
+    } else if (step === "tickets" && current.spec) {
+      const spec = current.spec;
+      await budget.startWhenAllowed(current, () => startTicketing(orders.get(orderId)!, spec));
     }
   }
 
@@ -1386,6 +1426,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return;
     }
     if (!ticket) {
+      const step = retro.owns(runId) ? undefined : orderRunStep(runId);
+      if (step !== undefined) {
+        await runFailed(failed, run, step, reason);
+        return;
+      }
       await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason}` });
       if (retro.owns(runId)) await retro.failed(order.id, runId, reason);
       return;
@@ -1407,6 +1452,46 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
     }
     await reconcile();
+  }
+
+  /** The Order-level step a Run of no Ticket works on, when its failure opens a Run failed item: a PM step, or Onboarding. */
+  function orderRunStep(runId: string): RunFailedStep | undefined {
+    return onboarding.owns(runId) ? "onboarding" : pmSteps.get(runId);
+  }
+
+  /**
+   * A PM or Onboarding Run failed, and its Order has no other way on: the
+   * owner is told in the conversation, and a Run failed item waits for their
+   * Retry or Abandon. Nothing retries on its own.
+   */
+  async function runFailed(order: OrderView, run: RunView, step: RunFailedStep, reason: string): Promise<void> {
+    const role = run.role.toUpperCase();
+    const posted = await post(order, { author: "Factory", text: `The ${role} Run failed: ${reason} It waits for you in the Inbox.` });
+    await openInboxItem({
+      kind: "RunFailed",
+      orderId: posted.id,
+      step,
+      runId: run.id,
+      role: run.role,
+      reason,
+      lastActivity: (run.activity ?? []).slice(-RUN_FAILED_ACTIVITY_KEPT),
+      title: `The ${role} Run failed while ${RUN_FAILED_STEP_WORDS[step]}: ${posted.request}`,
+    });
+  }
+
+  /** The owner's Retry starts the failed step again once the Order may start Runs; Abandon abandons the Order. */
+  async function resolveRunFailed(item: RunFailedItem, command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
+    if (command.decision === "reject") {
+      await closeInboxItem(item, { outcome: "Rejected", from: command.from });
+      await abandon(orders.get(item.orderId)!, command.from);
+      return { ok: true, orderId: item.orderId };
+    }
+    await closeInboxItem(item, { outcome: "Approved", from: command.from });
+    const order = orders.get(item.orderId)!;
+    // The item carries its step, so Retry starts it even if its Run is no longer known.
+    if (item.step === "onboarding") await onboarding.retry(order);
+    else await startPmStepAgain(item.orderId, item.step, feedback.get(item.runId));
+    return { ok: true, orderId: item.orderId };
   }
 
   /** The Ticket's attempt failed: its review, if any, is over, and Reviewers still working on it stop. */
@@ -1976,6 +2061,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       "CreateRepo",
       // A Run of the Order's own the sandbox gateway kept from starting starts again only on the owner's Retry.
       "SandboxGatewayDown",
+      // So does a failed PM or Onboarding Run.
+      "RunFailed",
     ];
     return [...inbox.values()].some((item) => item.orderId === orderId && kinds.includes(item.kind));
   }
@@ -2000,8 +2087,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "Grilling": {
         if (hasActiveRun(order) || order.awaitingAnswer) return;
         const last = order.runs.filter((run) => run.role === PM_ROLE).at(-1);
-        const grilled = last !== undefined && pmSteps.get(last.id) === "grilling" && last.status === "Finished";
-        if (grilled) await budget.startWhenAllowed(order, () => startSpec(orders.get(orderId)!));
+        const step = last === undefined ? undefined : pmSteps.get(last.id);
+        // A finished grilling goes on to the spec; a spec Run cut off (the plan limit, Claude's account) writes it afresh.
+        const specNext = step === "spec" || (step === "grilling" && last!.status === "Finished");
+        if (specNext) await budget.startWhenAllowed(order, () => startSpec(orders.get(orderId)!));
         else await budget.startWhenAllowed(order, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(order)));
         return;
       }
@@ -2094,6 +2183,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       costCapUsd: budget.settings().orderCapUsd,
     });
     await emit({ type: "OrderCreated", at, order });
+    await pauses.joinClaudeAccountHold(order);
     if (standing.missing) await repoCreation.ask(order);
     else if (!(await repoQueue.waits(order))) await admit(order);
     return { ok: true, orderId: order.id };
@@ -2225,6 +2315,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
+    RunFailed: (item, command) => resolveRunFailed(item, command),
     Schedule: (item, command) => schedules.resolve(item, command),
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.
@@ -2232,6 +2323,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
     PlanLimit: async (item, command) => {
       await pauses.resolve(item, command.decision, command.from);
+      return { ok: true };
+    },
+    ClaudeAccount: async (item, command) => {
+      // Resume never comes this way: `execute` checks Claude first, outside the queue, then resumes (resumeClaudeAccount).
+      if (command.decision === "approve") return { ok: false, error: "Resume checks the factory's Claude credential first; press Resume again." };
+      await pauses.stopClaudeAccount(item, command.from);
       return { ok: true };
     },
     OrderCap: async (item, command) => {
@@ -2371,71 +2468,123 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
+  /** True for any approving ResolveInboxItem, whatever its item. */
+  function isApproval(command: unknown): boolean {
+    return typeof command === "object" && command !== null && (command as Partial<ResolveInboxItem>).type === "ResolveInboxItem" && (command as Partial<ResolveInboxItem>).decision === "approve";
+  }
+
+  /** True for the owner's Resume on an open Claude account item, which a Surface may send it. */
+  function isClaudeAccountResume(command: unknown): command is ResolveInboxItem {
+    if (typeof command !== "object" || command === null) return false;
+    const { type, decision, itemId, from } = command as Partial<ResolveInboxItem>;
+    if (type !== "ResolveInboxItem" || decision !== "approve" || !isSurface(from) || typeof itemId !== "string") return false;
+    return inbox.get(itemId)?.kind === "ClaudeAccount" && telegramRefusal(command as ResolveInboxItem, (id) => inbox.get(id)) === undefined;
+  }
+
+  /**
+   * The owner's Resume on a Claude account item, once Claude was asked about
+   * the factory's credential (`checked`). The item is looked at afresh: a
+   * Stop that came in while Claude answered wins.
+   */
+  async function resumeClaudeAccount(command: ResolveInboxItem, checked: ClaudeAccountCheckResult): Promise<CommandResult<ResolveInboxItem>> {
+    const item = inbox.get(command.itemId);
+    if (item?.kind !== "ClaudeAccount") return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    const error = await pauses.resumeClaudeAccount(item, command.from, checked);
+    return error === undefined ? { ok: true } : { ok: false, error };
+  }
+
+  /**
+   * Asks Claude whether it takes the factory's credential now. A check that
+   * throws couldn't reach Claude; its error isn't kept, since it might hold
+   * something of the credential.
+   */
+  async function checkClaudeAccount(): Promise<ClaudeAccountCheckResult> {
+    try {
+      return await ports.claudeAccountCheck.check();
+    } catch {
+      return { ok: false, refusal: "unreachable", message: "The check of the factory's Claude credential failed before Claude answered." };
+    }
+  }
+
   // Recovery runs first, before any command or Run event.
-  const recovered = serially(recover).catch((error: unknown) => console.error("Foreman could not recover after its restart", error));
+  let hasRecovered = false;
+  const recovered = serially(recover)
+    .catch((error: unknown) => console.error("Foreman could not recover after its restart", error))
+    .finally(() => {
+      hasRecovered = true;
+    });
+
+  // Commands may arrive as untyped JSON from a Surface, so nothing about
+  // their shape is trusted here.
+  function execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
+    // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
+    if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
+    // An MCP connection's URL is looked up and its tools listed by the gateway outside the queue: a slow server holds up nothing else.
+    if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
+    // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
+    if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
+    // Until recovery restored the Inbox, a Resume on a Claude account item can't be told from another decision.
+    if (!hasRecovered && isApproval(command)) return recovered.then(() => execute(command));
+    // Resume on a Claude account item asks Claude about the factory's credential first, outside the queue:
+    // a slow answer holds up nothing else, and the item is looked at afresh once it is in.
+    if (isClaudeAccountResume(command)) {
+      return checkClaudeAccount().then((checked) => serially(() => resumeClaudeAccount(command, checked))) as Promise<CommandResult<C>>;
+    }
+    return queued() as Promise<CommandResult<C>>;
+
+    function queued(skills?: TaskSkillsRead): Promise<CommandResult> {
+      return serially(async (): Promise<CommandResult> => {
+        const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
+        if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
+        switch (typeof command === "object" && command !== null ? command.type : undefined) {
+          case "StartOrder":
+            return startOrder(command as StartOrder);
+          case "LinkSlackThread":
+            return linkSlackThread(command as LinkSlackThread);
+          case "Answer":
+            return answer(command as Answer);
+          case "AbandonOrder":
+            return abandonOrder(command as AbandonOrder);
+          case "DeleteOrder":
+            return orderDeletion.delete(command as DeleteOrder);
+          case "ResolveInboxItem":
+            return resolveInboxItem(command as ResolveInboxItem);
+          case "AnswerQuestion":
+            return answerQuestion(command as AnswerQuestion);
+          case "SetOrderCap":
+            if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
+            return budget.setOrderCap(command as SetOrderCap);
+          case "UpdateSettings":
+            if (!isSurface((command as UpdateSettings).from)) {
+              return { ok: false, error: "Settings must say which Surface they came from." };
+            }
+            return budget.updateSettings(command as UpdateSettings).then(async (result) => {
+              // A higher open-Order limit lets waiting Orders start.
+              if (result.ok) await repoQueue.releaseAll();
+              return result;
+            });
+          case "StartAssistantTask":
+            return assistantTasks.start(command as StartAssistantTask, skills);
+          case "CreateSchedule":
+            return schedules.create(command as CreateSchedule);
+          case "ScheduleFromChat":
+            return schedules.fromChat(command as ScheduleFromChat);
+          case "ChangeSchedule":
+            return schedules.change(command as ChangeSchedule);
+          case "ClearAssistantActivity":
+            if (!isSurface((command as ClearAssistantActivity).from)) {
+              return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
+            }
+            return assistantActivity.clear(command as ClearAssistantActivity);
+          default:
+            return { ok: false, error: "Unknown command." };
+        }
+      });
+    }
+  }
 
   return {
-    // Commands may arrive as untyped JSON from a Surface, so nothing about
-    // their shape is trusted here.
-    execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
-      // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
-      if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
-      // An MCP connection's URL is looked up and its tools listed by the gateway outside the queue: a slow server holds up nothing else.
-      if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
-      // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
-      if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
-      return queued() as Promise<CommandResult<C>>;
-
-      function queued(skills?: TaskSkillsRead): Promise<CommandResult> {
-        return serially(async (): Promise<CommandResult> => {
-          const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
-          if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
-          switch (typeof command === "object" && command !== null ? command.type : undefined) {
-            case "StartOrder":
-              return startOrder(command as StartOrder);
-            case "LinkSlackThread":
-              return linkSlackThread(command as LinkSlackThread);
-            case "Answer":
-              return answer(command as Answer);
-            case "AbandonOrder":
-              return abandonOrder(command as AbandonOrder);
-            case "DeleteOrder":
-              return orderDeletion.delete(command as DeleteOrder);
-            case "ResolveInboxItem":
-              return resolveInboxItem(command as ResolveInboxItem);
-            case "AnswerQuestion":
-              return answerQuestion(command as AnswerQuestion);
-            case "SetOrderCap":
-              if (!isSurface((command as SetOrderCap).from)) return { ok: false, error: "A cap must say which Surface it came from." };
-              return budget.setOrderCap(command as SetOrderCap);
-            case "UpdateSettings":
-              if (!isSurface((command as UpdateSettings).from)) {
-                return { ok: false, error: "Settings must say which Surface they came from." };
-              }
-              return budget.updateSettings(command as UpdateSettings).then(async (result) => {
-                // A higher open-Order limit lets waiting Orders start.
-                if (result.ok) await repoQueue.releaseAll();
-                return result;
-              });
-            case "StartAssistantTask":
-              return assistantTasks.start(command as StartAssistantTask, skills);
-            case "CreateSchedule":
-              return schedules.create(command as CreateSchedule);
-            case "ScheduleFromChat":
-              return schedules.fromChat(command as ScheduleFromChat);
-            case "ChangeSchedule":
-              return schedules.change(command as ChangeSchedule);
-            case "ClearAssistantActivity":
-              if (!isSurface((command as ClearAssistantActivity).from)) {
-                return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
-              }
-              return assistantActivity.clear(command as ClearAssistantActivity);
-            default:
-              return { ok: false, error: "Unknown command." };
-          }
-        });
-      }
-    },
+    execute,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

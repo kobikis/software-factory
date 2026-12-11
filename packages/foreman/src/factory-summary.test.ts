@@ -89,6 +89,13 @@ describe("whether new Runs may start", () => {
     expect(status).toEqual({ state: "PlanLimit", text: "Plan limit until 15:45" });
   });
 
+  it("says Claude's account holds the Runs, before a plan limit", () => {
+    const planLimited = order({ hold: { reason: "PlanLimit", since: "2026-12-04T11:00:00.000Z", until: "2026-12-04T15:45:00.000Z" } });
+    const held = order({ hold: { reason: "ClaudeAccount", since: "2026-12-04T11:00:00.000Z" } });
+    const status = newRunsStatus({ settings: settings({ codingHours: defaultCodingHours("UTC") }), orders: [planLimited, held], costs: costs(1), now: FRIDAY_NOON_UTC });
+    expect(status).toEqual({ state: "ClaudeAccount", text: "Held: Claude's account refused the work" });
+  });
+
   it("ignores an Order's own cap, which holds only that Order", () => {
     const capped = order({ hold: { reason: "OrderCap", since: "2026-12-04T11:00:00.000Z" } });
     expect(newRunsStatus({ settings: settings(), orders: [capped], costs: costs(1), now: FRIDAY_NIGHT_UTC }).state).toBe("Open");

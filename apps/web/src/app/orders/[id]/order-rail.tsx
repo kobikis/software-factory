@@ -105,22 +105,33 @@ function WaitingOn({ order }: { order: OrderView }) {
  */
 const INLINE_DECISIONS: ReadonlySet<string> = new Set(["choose", "decideWithComment"]);
 
+/** Approves the item from the rail; a refusal (a Resume Claude still refuses, say) shows under it, where it was pressed. */
 function ApproveButton({ item }: { item: InboxItem }) {
   const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   if (item.kind === "Question" || item.kind === "SeamCheck") return null;
   const label = decisionLabels(item).approve;
   return (
-    <Button
-      size="sm"
-      disabled={sending}
-      onClick={async () => {
-        setSending(true);
-        await sendCommand({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
-        setSending(false);
-      }}
-    >
-      {label}
-    </Button>
+    <>
+      <Button
+        size="sm"
+        disabled={sending}
+        onClick={async () => {
+          setSending(true);
+          setError(null);
+          const result = await sendCommand({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+          setSending(false);
+          if (!result.ok) setError(result.error);
+        }}
+      >
+        {label}
+      </Button>
+      {error !== null && (
+        <p role="alert" className="m-0 basis-full text-xs leading-normal text-failed">
+          {error}
+        </p>
+      )}
+    </>
   );
 }
 

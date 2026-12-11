@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import type { ClaudeAccountCheckResult } from "@software-factory/foreman";
 
 /**
  * One of the Assistant's Claude credentials: a Console API key (the
@@ -62,6 +63,12 @@ const CHECK_MODEL = "claude-haiku-5-5";
 export async function checkClaudeCredential(credential: ClaudeCredential, { fetch }: { readonly fetch?: Fetch } = {}): Promise<ClaudeCredentialCheckResult> {
   const wrongKind = credentialKindProblem(credential);
   if (wrongKind !== undefined) return { ok: false, message: wrongKind };
+  const refused = await askClaude(credential, fetch);
+  return refused === undefined ? { ok: true, message: `Claude took ${NAMED[credential.kind]}.` } : failure(refused.error, credential);
+}
+
+/** One minimal request to Claude with the credential: nothing when Claude answered, else what it threw. */
+async function askClaude(credential: ClaudeCredential, fetch: Fetch | undefined): Promise<{ readonly error: unknown } | undefined> {
   const apiKey = credential.kind === "api-key";
   const client = new Anthropic({
     // An API key goes as Anthropic documents it, x-api-key, whatever this SDK's version would do with `apiKey`.
@@ -70,6 +77,8 @@ export async function checkClaudeCredential(credential: ClaudeCredential, { fetc
     baseURL: "https://api.anthropic.com",
     maxRetries: 0,
     timeout: 30_000,
+    // The SDK logs nothing of its own: its log lines could carry a request.
+    logLevel: "off",
     ...(fetch !== undefined && { fetch }),
   });
   try {
@@ -79,15 +88,56 @@ export async function checkClaudeCredential(credential: ClaudeCredential, { fetc
       messages: [{ role: "user", content: "Hi" }],
       ...(!apiKey && { betas: ["oauth-2025-04-20"] }),
     });
-    return { ok: true, message: `Claude took ${NAMED[credential.kind]}.` };
+    return undefined;
   } catch (error) {
-    return failure(error, credential);
+    return { error };
   }
+}
+
+/**
+ * Whether Claude takes the factory's Claude credential now, the one a new
+ * Run would take, for Resume on a Claude account item: the same minimal
+ * request as the card's Check, sorted into the account hold's reasons. A
+ * rate limit counts as a yes (Claude knew the credential); an answer Claude
+ * couldn't give, or a request that didn't reach it, is `unreachable`. The
+ * words never repeat the credential.
+ */
+export async function checkClaudeAccount(credential: ClaudeCredential | undefined, { fetch }: { readonly fetch?: Fetch } = {}): Promise<ClaudeAccountCheckResult> {
+  if (credential === undefined) {
+    return {
+      ok: false,
+      refusal: "credential",
+      message:
+        "The factory has no Claude credential. Set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in the env file, or paste an API key on Factory settings → Claude for the factory.",
+    };
+  }
+  const wrongKind = credentialKindProblem(credential);
+  if (wrongKind !== undefined) return { ok: false, refusal: "credential", message: wrongKind };
+  const refused = await askClaude(credential, fetch);
+  if (refused === undefined || refused.error instanceof Anthropic.RateLimitError) return { ok: true };
+  const { error } = refused;
+  const { message } = failure(error, credential);
+  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) return { ok: false, refusal: "credential", message };
+  if (error instanceof Anthropic.APIError && isCreditError(error)) {
+    return { ok: false, refusal: "credit", message: scrubbed(`Claude says the credit ran out: ${apiMessage(error)}`, credential) };
+  }
+  return { ok: false, refusal: "unreachable", message };
+}
+
+/** Claude's answer when the account has no credit left: "Your credit balance is too low…", or a billing error. */
+function isCreditError(error: InstanceType<typeof Anthropic.APIError>): boolean {
+  const body = error.error as { error?: { type?: unknown } } | undefined;
+  return error.status === 402 || body?.error?.type === "billing_error" || /credit balance/i.test(apiMessage(error));
+}
+
+/** `text` without the credential, cut short. */
+function scrubbed(text: string, credential: ClaudeCredential): string {
+  return text.split(credential.value).join(`[${NAMED[credential.kind]}]`).slice(0, 200);
 }
 
 function failure(error: unknown, credential: ClaudeCredential): ClaudeCredentialCheckResult {
   const named = NAMED[credential.kind];
-  const scrub = (text: string) => text.split(credential.value).join(`[${named}]`).slice(0, 200);
+  const scrub = (text: string) => scrubbed(text, credential);
   const apiKey = credential.kind === "api-key";
   if (error instanceof Anthropic.RateLimitError) return { ok: true, message: `Claude took ${named}, but is rate-limiting it right now.` };
   if (error instanceof Anthropic.AuthenticationError) {
@@ -128,8 +178,9 @@ function apiMessage(error: InstanceType<typeof Anthropic.APIError>): string {
 /**
  * A stand-in for Claude's Messages API, for FACTORY_FAKE_CLAUDE_CHECK=1 (the
  * end-to-end tests): it reaches nothing, refuses a credential (bearer token
- * or API key) with "refused" in it as Claude refuses a revoked one, and takes
- * any other. It answers only a check on the cheapest model, so a check that
+ * or API key) with "refused" in it as Claude refuses a revoked one, answers
+ * one with "no-credit" in it as Claude answers an account out of credit, and
+ * takes any other. It answers only a check on the cheapest model, so a check that
  * used the Assistant's own model would fail.
  */
 export async function fakeClaudeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
@@ -139,8 +190,15 @@ export async function fakeClaudeFetch(input: string | URL | Request, init?: Requ
   if (model !== CHECK_MODEL) {
     return json(400, { type: "error", error: { type: "invalid_request_error", message: `The fake Claude answers only checks on ${CHECK_MODEL}.` } });
   }
-  if (request.headers.get("authorization")?.includes("refused") || request.headers.get("x-api-key")?.includes("refused")) {
+  const credential = `${request.headers.get("authorization") ?? ""} ${request.headers.get("x-api-key") ?? ""}`;
+  if (credential.includes("refused")) {
     return json(401, { type: "error", error: { type: "authentication_error", message: "Invalid credential" } });
+  }
+  if (credential.includes("no-credit")) {
+    return json(400, {
+      type: "error",
+      error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits." },
+    });
   }
   return json(200, {
     id: "msg_fake",

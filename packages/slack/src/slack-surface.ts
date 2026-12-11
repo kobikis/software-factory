@@ -283,7 +283,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "InboxItemUpdated": {
         // The item's message changes in place, buttons and all, e.g. when a merge Gate's local tests end.
         const posted = inboxMessages.get(event.item.id);
-        if (posted) await slack.updateMessage({ ...posted, ...renderInboxItem(event.item) });
+        if (posted) await slack.updateMessage({ ...posted, ...renderInboxItem(event.item, foreman.orders()) });
         return;
       }
       case "InboxItemResolved": {
@@ -363,7 +363,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     // An Order without a thread yet gets the item when its thread is linked.
     if (order && !order.slackThread) return;
     const where = order?.slackThread ?? assistantThread(item) ?? { channel: factoryChannel };
-    const { ts } = await slack.postMessage({ ...where, ...renderInboxItem(item) });
+    const { ts } = await slack.postMessage({ ...where, ...renderInboxItem(item, foreman.orders()) });
     inboxMessages.set(item.id, { channel: where.channel, ts });
     await saveInboxMessages();
   }
@@ -376,6 +376,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     backTo?: string,
     rewrite?: { readonly request: string; readonly targetRepo: string },
   ): Promise<void> {
+    const kind = [...foreman.inbox(), ...foreman.resolvedInbox()].find((item) => item.id === itemId)?.kind;
     const result = await foreman.execute({
       type: "ResolveInboxItem",
       itemId,
@@ -390,7 +391,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     await slack.postMessage({
       channel: where.channel,
       ...(where.threadTs !== undefined && { threadTs: where.threadTs }),
-      text: renderDecisionRefusal(decision, result.error),
+      text: renderDecisionRefusal(decision, result.error, kind),
     });
   }
 
