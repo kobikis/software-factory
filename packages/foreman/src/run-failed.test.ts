@@ -9,6 +9,12 @@ const QUESTIONS = [{ question: "Should the toggle remember the choice?", recomme
 
 type RunFailedItem = Extract<InboxItem, { kind: "RunFailed" }>;
 
+/** What a test changes of the saved checkpoint. */
+interface SavedCheckpoint {
+  readonly orders: readonly { readonly runs: readonly { readonly id: string }[] }[];
+  readonly pmSteps: readonly (readonly [string, unknown])[];
+}
+
 /** A Foreman in the fake world, with what the tests below read of it. */
 function factory(options: ForemanOptions = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-11T10:00:00Z") });
@@ -271,6 +277,24 @@ describe("across a restart", () => {
     await restarted.decide(restarted.runFailedItems()[0]!, "approve");
     expect(ports.agentRunner.runs.map((run) => run.request.role)).toEqual(["pm", "pm"]);
     expect(restarted.latest().request.prompt).toContain("Carry on from where it stopped");
+  });
+
+  it.each([
+    ["the Order's Runs", (checkpoint: SavedCheckpoint, runId: string) => ({ ...checkpoint, orders: checkpoint.orders.map((order) => ({ ...order, runs: order.runs.filter((run) => run.id !== runId) })) })],
+    ["the PM steps", (checkpoint: SavedCheckpoint, runId: string) => ({ ...checkpoint, pmSteps: checkpoint.pmSteps.filter(([id]) => id !== runId) })],
+  ] as const)("Retry starts the item's own step even when %s no longer know its Run", async (_where, forget) => {
+    const { ports, latest, writingSpec } = factory();
+    await writingSpec();
+    const failed = latest().runId;
+    await ports.agentRunner.fail(failed, "Crashed.");
+    await ports.stateStore.save(forget((await ports.stateStore.load()) as SavedCheckpoint, failed));
+
+    const restarted = await restart(ports);
+    await restarted.decide(restarted.runFailedItems()[0]!, "approve");
+
+    expect(restarted.latest().runId).not.toBe(failed);
+    expect(restarted.latest().request).toMatchObject({ role: "pm" });
+    expect(restarted.latest().request.prompt).toMatch(/^\/mattpocock-skills:to-spec/);
   });
 
   it("keeps an Onboarding item, starting no Onboarding by itself", async () => {

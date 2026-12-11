@@ -1318,17 +1318,26 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await retro.restart(orderId, run.id);
     } else {
       const step = pmSteps.get(run.id);
-      const comment = feedback.get(run.id);
-      // The step's phase is over, e.g. its Tickets were found on the tracker after a restart.
-      if (current.phase !== (step === "tickets" ? "Ticketing" : "Grilling")) return;
-      if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(current)));
-      if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(orderId)!));
-      if (step === "tickets" && comment !== undefined) {
-        await budget.startWhenAllowed(current, () => startFeedbackTicketing(orders.get(orderId)!, comment));
-      } else if (step === "tickets" && current.spec) {
-        const spec = current.spec;
-        await budget.startWhenAllowed(current, () => startTicketing(orders.get(orderId)!, spec));
-      }
+      if (step !== undefined) await startPmStepAgain(orderId, step, feedback.get(run.id));
+    }
+  }
+
+  /**
+   * A PM step starts again once the Order may start Runs: grilling carries on
+   * from its conversation; the spec, or the Tickets (from the owner's merge
+   * Gate feedback, if that was what they were cut from), start afresh.
+   */
+  async function startPmStepAgain(orderId: string, step: PmStep, comment: string | undefined): Promise<void> {
+    const current = orders.get(orderId)!;
+    // The step's phase is over, e.g. its Tickets were found on the tracker after a restart.
+    if (current.phase !== (step === "tickets" ? "Ticketing" : "Grilling")) return;
+    if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(current)));
+    if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(orderId)!));
+    if (step === "tickets" && comment !== undefined) {
+      await budget.startWhenAllowed(current, () => startFeedbackTicketing(orders.get(orderId)!, comment));
+    } else if (step === "tickets" && current.spec) {
+      const spec = current.spec;
+      await budget.startWhenAllowed(current, () => startTicketing(orders.get(orderId)!, spec));
     }
   }
 
@@ -1478,9 +1487,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     await closeInboxItem(item, { outcome: "Approved", from: command.from });
     const order = orders.get(item.orderId)!;
-    const run = order.runs.find((candidate) => candidate.id === item.runId);
+    // The item carries its step, so Retry starts it even if its Run is no longer known.
     if (item.step === "onboarding") await onboarding.retry(order);
-    else if (run !== undefined) await startOrderRunAgain(item.orderId, run);
+    else await startPmStepAgain(item.orderId, item.step, feedback.get(item.runId));
     return { ok: true, orderId: item.orderId };
   }
 
