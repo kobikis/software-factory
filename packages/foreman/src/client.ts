@@ -31,6 +31,9 @@ export {
   runFailedRetryText,
   offersReject,
   sandboxBuildFailedText,
+  sandboxDockerfileOldFormText,
+  SANDBOX_IMAGES_DOCS_URL,
+  SHORT_FORM_DOCKERFILE_EXAMPLE,
   RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";

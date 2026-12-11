@@ -35,7 +35,10 @@ export interface SandboxImages {
    * build context, with `--build-arg FACTORY_BASE_IMAGE=<baseImage>`. Its tag
    * is `sandcastle:<owner>-<name>-<hash>`, the hash of the Dockerfile and the
    * Base image's id, so a changed Dockerfile or a new Base image is a new
-   * tag. The last build's log is kept per repo. Never rejects for a failed build.
+   * tag. The factory's last stage is added after the repo's own steps (setuid
+   * bits stripped, the hook and managed settings checked, `USER agent`), and
+   * a Dockerfile not in the short form is refused without building. The last
+   * build's log is kept per repo. Never rejects for a failed build.
    */
   ensureRepo(request: RepoImageRequest): Promise<SandboxImageBuild>;
 }
@@ -91,4 +94,33 @@ export function repoImageSlug(targetRepo: string): string {
     .replace(/-+/g, "-")
     .replace(/^[-.]+|[-.]+$/g, "");
   return (slug === "" ? "repo" : slug).slice(0, 100);
+}
+
+/** The first `FROM` of a short-form Dockerfile: the Base image, by its build arg, optionally named as a stage. */
+const FROM_BASE_IMAGE = /^(?:\$\{FACTORY_BASE_IMAGE\}|\$FACTORY_BASE_IMAGE)(?:\s+[Aa][Ss]\s+\S+)?$/;
+
+/**
+ * Whether a `.sandcastle/Dockerfile` is in the short form (ADR-0018): its
+ * first `FROM` is `${FACTORY_BASE_IMAGE}`, after `ARG FACTORY_BASE_IMAGE`,
+ * with only comments, parser directives and other `ARG`s before it. Anything
+ * else (the old full-template form's `FROM node:22-bookworm`, or no `FROM`)
+ * is refused before any build.
+ */
+export function isShortFormDockerfile(dockerfile: string): boolean {
+  let declared = false;
+  for (const raw of dockerfile.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const [instruction = "", ...rest] = line.split(/\s+/);
+    switch (instruction.toUpperCase()) {
+      case "ARG":
+        if (rest.some((name) => name === "FACTORY_BASE_IMAGE" || name.startsWith("FACTORY_BASE_IMAGE="))) declared = true;
+        continue;
+      case "FROM":
+        return declared && FROM_BASE_IMAGE.test(rest.join(" "));
+      default:
+        return false;
+    }
+  }
+  return false;
 }

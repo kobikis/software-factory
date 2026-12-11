@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, type ForemanOptions, type InboxItem } from "./index.ts";
 import { CANNED_BUILD_LOG, CANNED_REPO_BUILD_LOG, createFakePorts, FAKE_BASE_IMAGE, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
-import { BASE_IMAGE_BUILDING, BASE_IMAGE_FAILED, repoImageBuilding, repoImageFailed } from "./sandbox-images.ts";
+import { BASE_IMAGE_BUILDING, BASE_IMAGE_FAILED, repoDockerfileOldForm, repoImageBuilding, repoImageFailed } from "./sandbox-images.ts";
 
 const REPO = "kobikis/example-app";
 const NEW_BASE = "software-factory-sandbox:0123456789ab";
@@ -441,5 +441,129 @@ describe("a failed Repo image build", () => {
     expect(after.foreman.resolvedInbox()[0]).toMatchObject({ kind: "SandboxBuildFailed", targetRepo: REPO, resolution: { outcome: "Withdrawn" } });
     await after.startOrder("Add a footer");
     expect(images(first.ports)).toContain("my-debug-image:1");
+  });
+});
+
+/** An old full-template `.sandcastle/Dockerfile`, as Onboarding wrote them before the factory owned the Base image. */
+const OLD_FORM = [
+  "# syntax=docker/dockerfile:1",
+  "FROM node:22-bookworm",
+  "RUN apt-get update && apt-get install -y git curl jq && rm -rf /var/lib/apt/lists/*",
+  "ARG AGENT_UID=1000",
+  "ARG AGENT_GID=1000",
+  "USER ${AGENT_UID}:${AGENT_GID}",
+].join("\n");
+
+describe("a .sandcastle/Dockerfile in the old full-template form", () => {
+  type OldFormItem = Extract<InboxItem, { kind: "SandboxDockerfileOldForm" }>;
+  const images = (ports: FakePorts) => ports.agentRunner.runs.map((run) => run.request.image);
+  const imageOf = (ports: FakePorts, dockerfile: string) => ports.sandboxImages.repoImage({ targetRepo: REPO, dockerfile, baseImage: FAKE_BASE_IMAGE });
+
+  async function refused(options: ForemanOptions = {}) {
+    const ports = fakeWorld();
+    writeDockerfile(ports, OLD_FORM);
+    const factory = await started(ports, options);
+    const oldFormItems = () => factory.foreman.inbox().filter((item): item is OldFormItem => item.kind === "SandboxDockerfileOldForm");
+    const order = await factory.startOrder();
+    return { ...factory, oldFormItems, order };
+  }
+
+  it("is refused without a build: one item for the repo, its Runs wait, and no attempt is counted", async () => {
+    const { ports, foreman, oldFormItems, startOrder } = await refused();
+
+    expect(oldFormItems()).toHaveLength(1);
+    expect(oldFormItems()[0]).toMatchObject({
+      kind: "SandboxDockerfileOldForm",
+      title: "kobikis/example-app's .sandcastle/Dockerfile needs converting to the short form. Its Runs wait until you convert it or use the base image.",
+      targetRepo: REPO,
+    });
+    expect(oldFormItems()[0]!.orderId).toBeUndefined();
+    expect(ports.sandboxImages.repoBuilds).toEqual([]);
+    expect(ports.agentRunner.runs).toEqual([]);
+    expect(foreman.orders()[0]!.runs).toEqual([]);
+    expect(foreman.orders()[0]!.conversation.at(-1)?.text).toBe(repoDockerfileOldForm(REPO));
+    expect(repoDockerfileOldForm(REPO)).toBe(
+      "kobikis/example-app's .sandcastle/Dockerfile is in the old full-template form, so the Order's next Run waits until you convert it or use the base image from the Inbox.",
+    );
+
+    // A second Order of the repo waits too, with no second item.
+    await startOrder("Add a footer");
+    expect(oldFormItems()).toHaveLength(1);
+    expect(ports.sandboxImages.repoBuilds).toEqual([]);
+    expect(ports.agentRunner.runs).toEqual([]);
+  });
+
+  it("Use the base image runs the repo on the Base image until its Dockerfile changes, and the new one is checked again", async () => {
+    const { ports, foreman, oldFormItems, decide, startOrder } = await refused();
+
+    expect(await decide(oldFormItems()[0]!, "reject")).toEqual({ ok: true });
+
+    expect(oldFormItems()).toEqual([]);
+    expect(foreman.resolvedInbox()[0]).toMatchObject({ kind: "SandboxDockerfileOldForm", resolution: { outcome: "Rejected", from: "ui" } });
+    await vi.waitFor(() => expect(images(ports)).toEqual([FAKE_BASE_IMAGE]));
+    await startOrder("Add a footer");
+    expect(images(ports)).toEqual([FAKE_BASE_IMAGE, FAKE_BASE_IMAGE]);
+
+    // Another old-form file is refused again.
+    const stillOld = `${OLD_FORM}\nRUN true`;
+    writeDockerfile(ports, stillOld);
+    await startOrder("Add a header");
+    expect(oldFormItems()).toHaveLength(1);
+    expect(images(ports)).toHaveLength(2);
+
+    // The short form is built.
+    await decide(oldFormItems()[0]!, "reject");
+    await vi.waitFor(() => expect(images(ports)).toHaveLength(3));
+    writeDockerfile(ports, DOCKERFILE);
+    await startOrder("Add a sidebar");
+    await vi.waitFor(() => expect(images(ports)).toEqual([FAKE_BASE_IMAGE, FAKE_BASE_IMAGE, FAKE_BASE_IMAGE, imageOf(ports, DOCKERFILE)]));
+    expect(ports.sandboxImages.repoBuilds.map((build) => build.dockerfile)).toEqual([DOCKERFILE]);
+  });
+
+  it("Check again reads the Dockerfile afresh: once it is in the short form it is built, and the Runs that waited start in it", async () => {
+    const { ports, foreman, oldFormItems, decide } = await refused();
+    writeDockerfile(ports, DOCKERFILE);
+
+    expect(await decide(oldFormItems()[0]!, "approve")).toEqual({ ok: true });
+
+    expect(oldFormItems()).toEqual([]);
+    expect(foreman.resolvedInbox()[0]).toMatchObject({ kind: "SandboxDockerfileOldForm", resolution: { outcome: "Approved", from: "ui" } });
+    await vi.waitFor(() => expect(images(ports)).toEqual([imageOf(ports, DOCKERFILE)]));
+  });
+
+  it("Check again on a file still in the old form opens the item again", async () => {
+    const { ports, oldFormItems, decide } = await refused();
+
+    await decide(oldFormItems()[0]!, "approve");
+
+    expect(oldFormItems()).toHaveLength(1);
+    expect(ports.agentRunner.runs).toEqual([]);
+  });
+
+  it("the item and Use the base image survive a restart", async () => {
+    const first = await refused();
+    const oldFormItems = () => after.foreman.inbox().filter((item) => item.kind === "SandboxDockerfileOldForm");
+    let after = await restart(first.ports);
+
+    expect(oldFormItems()).toEqual(first.oldFormItems());
+    await after.startOrder("Add a footer");
+    expect(oldFormItems()).toHaveLength(1);
+    expect(first.ports.agentRunner.runs).toEqual([]);
+
+    await after.decide(oldFormItems()[0]!, "reject");
+    await vi.waitFor(() => expect(images(first.ports)).toHaveLength(2));
+    after = await restart(first.ports);
+    await after.startOrder("Add a header");
+    expect(images(first.ports)).toEqual([FAKE_BASE_IMAGE, FAKE_BASE_IMAGE, FAKE_BASE_IMAGE]);
+    expect(oldFormItems()).toEqual([]);
+  });
+
+  it("is withdrawn when the factory restarts with FACTORY_SANDBOX_IMAGE", async () => {
+    const first = await refused();
+
+    const after = await restart(first.ports, { sandboxImage: "my-debug-image:1" });
+
+    expect(after.foreman.inbox().filter((item) => item.kind === "SandboxDockerfileOldForm")).toEqual([]);
+    expect(after.foreman.resolvedInbox()[0]).toMatchObject({ kind: "SandboxDockerfileOldForm", targetRepo: REPO, resolution: { outcome: "Withdrawn" } });
   });
 });

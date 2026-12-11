@@ -182,6 +182,25 @@ const SAMPLES: Readonly<
     ],
     controls: ["Retry", "Use the base image…"],
   },
+  SandboxDockerfileOldForm: {
+    item: {
+      id: "i25",
+      openedAt: base.openedAt,
+      kind: "SandboxDockerfileOldForm",
+      title: "kobikis/turncall's .sandcastle/Dockerfile needs converting to the short form. Its Runs wait until you convert it or use the base image.",
+      targetRepo: "kobikis/turncall",
+      dockerfileHash: "0123456789abcdef",
+    },
+    shows: [
+      "The factory won't build .sandcastle/Dockerfile on kobikis/turncall's default branch: it doesn't start with ARG FACTORY_BASE_IMAGE and FROM ${FACTORY_BASE_IMAGE}",
+      "Its Runs wait until then, and none counts as a failed attempt.",
+      "The short form ARG FACTORY_BASE_IMAGE FROM ${FACTORY_BASE_IMAGE}",
+      "USER root RUN apt-get update",
+      "How to write .sandcastle/Dockerfile (docs: Sandbox images)",
+      "Check again reads .sandcastle/Dockerfile from the default branch again",
+    ],
+    controls: ["Check again", "Use the base image…"],
+  },
   RunFailed: {
     item: {
       ...base,

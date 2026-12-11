@@ -53,6 +53,7 @@ export type InboxItem =
   | DeliveryRefusedItem
   | SandboxGatewayDownItem
   | SandboxBuildFailedItem
+  | SandboxDockerfileOldFormItem
   | ScheduleItem
   | UnknownSenderItem;
 
@@ -81,6 +82,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   DeliveryRefused: "Delivery refused",
   SandboxGatewayDown: "Sandbox gateway down",
   SandboxBuildFailed: "Sandbox image failed",
+  SandboxDockerfileOldForm: "Sandbox Dockerfile needs converting",
   Schedule: "Schedule",
   UnknownSender: "Unknown sender",
 };
@@ -579,6 +581,62 @@ export function sandboxBuildFailedText(item: Pick<SandboxBuildFailedItem, "image
 }
 
 /**
+ * A Target Repo's `.sandcastle/Dockerfile` on its default branch is still in
+ * the old full-template form (its first `FROM` isn't `${FACTORY_BASE_IMAGE}`
+ * after `ARG FACTORY_BASE_IMAGE`), so the factory refused it before any
+ * build (ADR-0018). The repo's Runs wait while it is open, and none counts as
+ * a failed attempt. Approving (Check again) reads the file again, once the
+ * owner has pushed the short form; rejecting is Use the base image, the same
+ * choice as on a failed repo build, kept until the file (`dockerfileHash`)
+ * changes. It belongs to no Order, there is one per repo at most, and it
+ * survives a restart.
+ */
+export interface SandboxDockerfileOldFormItem extends InboxItemBase {
+  readonly kind: "SandboxDockerfileOldForm";
+  readonly targetRepo: string;
+  /** The hash of the refused `.sandcastle/Dockerfile`, which Use the base image is kept for. */
+  readonly dockerfileHash: string;
+}
+
+/** Where the factory's docs say how a repo's `.sandcastle/Dockerfile` is written: docs/reference.md, "Sandbox images". */
+export const SANDBOX_IMAGES_DOCS_URL = "https://github.com/kobikis/software-factory/blob/main/docs/reference.md#sandbox-images";
+
+/**
+ * The short form of a `.sandcastle/Dockerfile`, as the old-form item shows it
+ * (and docs/reference.md, "Sandbox images"): the Base image by its build arg,
+ * `USER root` for system packages (the Base image ends as `agent`), and back
+ * to `USER agent` for anything the agent installs for itself.
+ */
+export const SHORT_FORM_DOCKERFILE_EXAMPLE = [
+  "ARG FACTORY_BASE_IMAGE",
+  "FROM ${FACTORY_BASE_IMAGE}",
+  "",
+  "# System packages, as root (the base image ends as agent).",
+  "USER root",
+  "RUN apt-get update \\",
+  "  && apt-get install -y --no-install-recommends postgresql redis-server \\",
+  "  && rm -rf /var/lib/apt/lists/*",
+  "",
+  "# Tools the agent installs for itself, as agent.",
+  "USER agent",
+  "RUN curl -LsSf https://astral.sh/uv/install.sh | sh && uv python install 3.12",
+  "",
+].join("\n");
+
+/** What a Dockerfile still in the old form means while its item is open, in the words every Surface shows above the short form's example. */
+export function sandboxDockerfileOldFormText(item: Pick<SandboxDockerfileOldFormItem, "targetRepo">): InboxText {
+  return [
+    "The factory won't build ",
+    { code: ".sandcastle/Dockerfile" },
+    ` on ${item.targetRepo}'s default branch: it doesn't start with `,
+    { code: "ARG FACTORY_BASE_IMAGE" },
+    " and ",
+    { code: "FROM ${FACTORY_BASE_IMAGE}" },
+    ", so it is still the old full-template form, its own copy of the factory's machinery. The factory now keeps that machinery in its base image, and adds its own last stage to every repo's image. Rewrite the file in the short form below, keeping only the repo's own toolchain (no hardening block, finish check, Claude Code or skills), push it to the default branch, then Check again. Its Runs wait until then, and none counts as a failed attempt.",
+  ];
+}
+
+/**
  * The owner asked for a schedule in chat (Slack, or the Assistant chat), or
  * on a Surface other than the Assistant page's form. It runs only once the
  * owner approves it here; rejecting drops it. Nothing the Assistant says or
@@ -662,6 +720,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
   // A repo's: Retry or Use the base image. The Base image's has Retry only (offersReject): no Surface offers its reject.
   SandboxBuildFailed: { approve: "Retry", reject: "Use the base image" },
+  SandboxDockerfileOldForm: { approve: "Check again", reject: "Use the base image" },
   Schedule: { approve: "Approve", reject: "Reject" },
   UnknownSender: { approve: "Got it", reject: "Dismiss" },
 };
@@ -698,6 +757,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   SandboxGatewayDown: "choose",
   // A repo's has its two choices; the Base image's Retry only (offersReject).
   SandboxBuildFailed: "choose",
+  SandboxDockerfileOldForm: "choose",
   Schedule: "choose",
   UnknownSender: "choose",
 };
@@ -725,6 +785,8 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
   SandboxGatewayDown: "Retry starts the Run again once you have fixed the gateway; Stop fails the Run as a failed attempt would.",
   SandboxBuildFailed: "Retry builds the base image again, once you have fixed what stopped it; Runs start once it's built.",
+  SandboxDockerfileOldForm:
+    "Check again reads .sandcastle/Dockerfile from the default branch again, once you have pushed the short form; Use the base image runs the repo's Runs on the base image until that file changes.",
   Schedule: "Approve lets it run on its schedule; Reject drops it. It never runs before you approve.",
   UnknownSender: "They were refused and nothing ran. Got it or Dismiss closes this; neither lets them use the factory.",
 };
@@ -925,6 +987,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
   SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
   SandboxBuildFailed: { Approved: "Retried", Rejected: "Using the base image" },
+  SandboxDockerfileOldForm: { Approved: "Checked again", Rejected: "Using the base image" },
   Schedule: { Approved: "Approved", Rejected: "Rejected" },
   UnknownSender: { Approved: "Noted", Rejected: "Dismissed" },
 };

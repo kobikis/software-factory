@@ -237,9 +237,72 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
       "-f", expect.stringMatching(/Dockerfile$/), expect.any(String),
     ]);
     expect(build.context).toEqual(["Dockerfile"]);
-    expect(build.dockerfile).toBe(REPO_DOCKERFILE);
+    expect(build.dockerfile!.startsWith(REPO_DOCKERFILE)).toBe(true);
     expect(build.env).toMatch(/^DOCKER_BUILDKIT=1$/m);
     expect(await adapter.builtRepo(request)).toBe(tag);
+  });
+
+  it("ends with the factory's last stage: setuid and setgid bits stripped, the hook and managed settings checked against the Base image's, user agent", async () => {
+    const { adapter, docker, base, request } = await withBase();
+
+    await adapter.ensureRepo(request);
+
+    const built = docker.builds().at(-1)!.dockerfile!;
+    const added = built.slice(REPO_DOCKERFILE.length).split("\n");
+    const instructions = added.filter((line) => /^[A-Z]+ /.test(line));
+    expect(instructions.map((line) => line.split(" ")[0])).toEqual(["LABEL", "USER", "ARG", "ARG", "RUN", "RUN", "USER"]);
+    expect(instructions[1]).toBe("USER root");
+    expect(instructions[4]).toBe("RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \\");
+    expect(added).toContain('  && test -z "$(find / -xdev -perm /6000 -type f)"');
+    // Checked against the Base image it was built on, mounted for the one step and never copied in.
+    expect(instructions[5]).toBe(`RUN --mount=type=bind,from=${base},source=/,target=/tmp/factory-base \\`);
+    expect(built).toContain("for path in /opt/factory /opt/factory/finish-check.mjs /etc/claude-code /etc/claude-code/managed-settings.json; do");
+    expect(built).toContain("sha256sum");
+    expect(built).toContain('test "$(id -u agent):$(id -g agent)" = "$AGENT_UID:$AGENT_GID"');
+    expect(built.endsWith("USER ${AGENT_UID}:${AGENT_GID}\n")).toBe(true);
+  });
+
+  it("starts the last stage on a line of its own after a Dockerfile with no final newline", async () => {
+    const { adapter, docker, request } = await withBase();
+
+    await adapter.ensureRepo({ ...request, dockerfile: REPO_DOCKERFILE.trimEnd() });
+
+    expect(docker.builds().at(-1)!.dockerfile).toContain("redis-server\n\n# --- The Software Factory's last stage");
+  });
+
+  it("refuses a Dockerfile in the old full-template form without building it", async () => {
+    const { adapter, docker, request } = await withBase();
+    const builds = docker.builds().length;
+
+    const result = await adapter.ensureRepo({ ...request, dockerfile: "FROM node:22-bookworm\nRUN echo hi\n" });
+
+    expect(result).toEqual({
+      ok: false,
+      image: "sandcastle:kobikis-turncall",
+      error: "Its .sandcastle/Dockerfile is in the old full-template form: its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE.",
+      logTail: "",
+    });
+    expect(docker.builds()).toHaveLength(builds);
+  });
+
+  it("knows the short form by its first FROM: the Base image's build arg, after ARG FACTORY_BASE_IMAGE", async () => {
+    const short = [
+      "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n",
+      "# syntax=docker/dockerfile:1\n# Our toolchain.\n\nARG PYTHON=3.12\nARG FACTORY_BASE_IMAGE\r\nfrom $FACTORY_BASE_IMAGE AS tools\r\nUSER root\n",
+      "ARG FACTORY_BASE_IMAGE=node:22-bookworm\nFROM ${FACTORY_BASE_IMAGE}\n",
+    ];
+    const old = [
+      "FROM node:22-bookworm\nARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n",
+      "FROM ${FACTORY_BASE_IMAGE}\n",
+      "ARG FACTORY_BASE_IMAGE\nRUN echo hi\nFROM ${FACTORY_BASE_IMAGE}\n",
+      "ARG FACTORY_BASE_IMAGE\nFROM --platform=linux/amd64 ${FACTORY_BASE_IMAGE}\n",
+      "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}-slim\n",
+      "# Nothing but a comment\n",
+    ];
+    const { adapter, request } = await withBase();
+
+    for (const dockerfile of short) expect(await adapter.ensureRepo({ ...request, dockerfile }), dockerfile).toMatchObject({ ok: true });
+    for (const dockerfile of old) expect(await adapter.ensureRepo({ ...request, dockerfile }), dockerfile).toMatchObject({ ok: false, error: expect.stringContaining("old full-template form") });
   });
 
   it("reuses an image with its tag; a changed Dockerfile or a new Base image id is a new tag", async () => {

@@ -2392,6 +2392,18 @@ export const CANNED_REPO_DOCKERFILE = [
   "",
 ].join("\n");
 
+/** A Target Repo's `.sandcastle/Dockerfile` still in the old full-template form (its own `FROM node:22-bookworm`), which the factory refuses. */
+export const CANNED_OLD_FORM_DOCKERFILE = [
+  "# syntax=docker/dockerfile:1",
+  "FROM node:22-bookworm",
+  "RUN apt-get update && apt-get install -y git curl jq && rm -rf /var/lib/apt/lists/*",
+  "ARG AGENT_UID=1000",
+  "ARG AGENT_GID=1000",
+  "RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent node",
+  "USER ${AGENT_UID}:${AGENT_GID}",
+  "",
+].join("\n");
+
 /** The log a canned failed Repo image build ends with, as `FakeSandboxImages.failNextRepo` and the e2e's failing build give it. */
 export const CANNED_REPO_BUILD_LOG = [
   "#6 [stage-0 2/3] RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector",
