@@ -205,7 +205,7 @@ export function evidenceMapInstructions(ticket: Ticket): readonly string[] {
   if (criteria.length === 0) return [];
   return [
     "",
-    `End your final message with an evidence map: a fenced \`\`\`${EVIDENCE_MAP_FENCE} block with one line per proof, "<criterion>. <file> @ <commit> — what it shows", where <criterion> numbers the Ticket's acceptance criteria from 1 (${criteria.length} here), <file> is a committed test (or other file) your commits on this branch changed, and <commit> is the sha it is in. Every criterion needs at least one line; give a criterion more lines for more proofs. For example:`,
+    `End your final message with an evidence map: a fenced \`\`\`${EVIDENCE_MAP_FENCE} block with one line per proof, "<criterion>. <file> @ <commit> — what it shows", where <criterion> numbers the Ticket's acceptance criteria from 1 (${criteria.length} here), <file> is a committed test (or other file) changed on this branch since the Integration Branch, and <commit> is the sha of a commit on this branch that changed it (yours, or an earlier attempt's still on the branch). Every criterion needs at least one line; give a criterion more lines for more proofs. For example:`,
     "",
     `\`\`\`${EVIDENCE_MAP_FENCE}`,
     "1. src/theme.test.ts @ 1a2b3c4 — saving on change",

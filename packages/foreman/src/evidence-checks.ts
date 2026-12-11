@@ -1,3 +1,4 @@
+import { integrationBranchOf, runBranch } from "./branches.ts";
 import type { ForemanContext } from "./context.ts";
 import { acceptanceCriteria, checkEvidenceMap } from "./evidence-map.ts";
 import { attemptPasses, withRun, type OrderView, type TicketView } from "./orders.ts";
@@ -20,13 +21,15 @@ export interface EvidenceChecksDeps extends Pick<ForemanContext, "order" | "save
 /**
  * Evidence maps (see evidence-map.ts): when a Ticket's Implementer pass
  * finishes, its evidence map is checked against the Ticket's acceptance
- * criteria and what the attempt's commits changed, before any Reviewer runs.
- * A good map is kept on the Ticket; a bad one sends the work back to one more
- * Implementer pass with what's wrong, and a second bad map in the same
- * attempt fails it. A Ticket without acceptance criteria has nothing to prove.
+ * criteria and the Ticket branch's work, before any Reviewer runs. A good map
+ * is kept on the Ticket; a bad one sends the work back to one more Implementer
+ * pass with what's wrong, and a second bad map in the same attempt fails it.
+ * A Ticket without acceptance criteria has nothing to prove.
  *
- * A send-back pass may cite files an earlier pass of the same attempt
- * committed: they are all on the Ticket's branch, and the work is judged whole.
+ * The work is what the Reviewers and the Diff check judge: every commit on the
+ * Ticket's branch that the Integration Branch doesn't have yet. Every pass and
+ * every attempt of a Ticket works on the same branch, so a map may cite a
+ * commit an earlier pass or an earlier, failed attempt made there.
  */
 export function createEvidenceChecks(deps: EvidenceChecksDeps) {
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
@@ -73,12 +76,15 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
 
       const run = order.runs.find((candidate) => candidate.id === runId)!;
       const passes = attemptPasses(order, run);
-      const commits = [...new Set(passes.flatMap((pass) => pass.commits ?? []))];
+      const branch = run.branch ?? runBranch({ orderId: order.id, ticketId, role: run.role }, runId);
+      const integrationBranch = order.integrationBranch ?? integrationBranchOf(order.id);
+      let commits: readonly string[];
       let changedFiles: readonly string[];
       try {
+        commits = (await deps.repo.log(order.targetRepo, branch, integrationBranch)).map((commit) => commit.sha);
         changedFiles = await deps.repo.changedFiles(order.targetRepo, commits);
       } catch (error) {
-        await deps.failRun(runId, `Couldn't read what this attempt's commits changed to check its evidence map: ${errorText(error)}`);
+        await deps.failRun(runId, `Couldn't read what the commits on ${branch} changed to check its evidence map: ${errorText(error)}`);
         return undefined;
       }
 

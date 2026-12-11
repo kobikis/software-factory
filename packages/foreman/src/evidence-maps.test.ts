@@ -49,7 +49,7 @@ async function building() {
   }
   const reviewers = () => ports.agentRunner.runs.filter((run) => run.request.readOnly === true && ports.agentRunner.state(run.runId) === "Running");
   const comments = async () => (await ports.tracker.listComments(ticket().id)).map((comment) => comment.body);
-  return { foreman, ports, order, ticket, implement, reviewers, comments };
+  return { foreman, ports, order, ticket, implement, reviewers, comments, branch, integrationBranch };
 }
 
 describe("Evidence maps", () => {
@@ -107,10 +107,10 @@ describe("Evidence maps", () => {
     expect(request).toMatchObject({ role: "backend", ticketId: ticket().id });
     expect(request.readOnly).toBeUndefined();
     expect(request.prompt).toMatch(/^\/mattpocock-skills:tdd /);
-    expect(request.prompt).toContain("src/never.ts (criterion 2) isn't a file this attempt's commits changed.");
+    expect(request.prompt).toContain("src/never.ts (criterion 2) isn't a file this Ticket's branch changed.");
     expect(order().runs.find((run) => run.id === first.runId)).toMatchObject({
       status: "Finished",
-      evidenceProblems: ["src/never.ts (criterion 2) isn't a file this attempt's commits changed."],
+      evidenceProblems: ["src/never.ts (criterion 2) isn't a file this Ticket's branch changed."],
     });
     expect(order().runs.find((run) => run.id === second)?.attempt).toBe(order().runs.find((run) => run.id === first.runId)?.attempt);
     expect(await comments()).toContainEqual(expect.stringContaining("The evidence map doesn't hold up, so the work goes back to the Implementer once"));
@@ -123,6 +123,38 @@ describe("Evidence maps", () => {
     expect(order().runs.find((run) => run.id === second)?.failure).toContain("A second bad evidence map");
     expect(order().runs.find((run) => run.id === second)?.failure).toContain('Acceptance criterion 2 ("A reload shows the saved theme") has no proof');
     expect(ticket().state).toBe("Retrying");
+  });
+
+  it("a later attempt on the same branch may cite an earlier attempt's commits, which are still on it", async () => {
+    const { ports, order, ticket, implement, reviewers, branch, integrationBranch } = await building();
+    // Attempt 1 commits the work on the Ticket's branch, then fails.
+    const earlier = await ports.repo.commit(TARGET_REPO, branch, "Save and reload the theme", { "src/store.test.ts": "test", "e2e/theme.spec.ts": "reload" }, integrationBranch);
+    await ports.agentRunner.fail(ticket().runId!, "The finish check timed out.");
+    await ports.clock.advance(60_000);
+    expect(order().runs.find((run) => run.id === ticket().runId)?.attempt).toBe(2);
+
+    // Attempt 2 continues the branch, adds nothing, and proves the criteria with attempt 1's commit.
+    await implement(() => withMap("The work was already there.", [`1. src/store.test.ts @ ${earlier.slice(0, 7)}`, `2. e2e/theme.spec.ts @ ${earlier}`]));
+
+    expect(order().runs.find((run) => run.id === ticket().runId)?.evidenceProblems).toBeUndefined();
+    expect(reviewers()).toHaveLength(1);
+    expect(ticket().state).toBe("InReview");
+  });
+
+  it("refuses a commit that isn't on the Ticket's branch, or is already on the Integration Branch", async () => {
+    const { ports, ticket, implement, branch, integrationBranch } = await building();
+    const landed = await ports.repo.commit(TARGET_REPO, integrationBranch, "Another Ticket landed", { "src/landed.test.ts": "x" });
+    const elsewhere = await ports.repo.commit(TARGET_REPO, "factory/somewhere-else", "Off the branch", { "src/other.test.ts": "y" }, integrationBranch);
+    await ports.repo.commit(TARGET_REPO, branch, "Save the theme", { "src/store.test.ts": "test" }, integrationBranch);
+
+    const { runId } = await implement(() => withMap("Saved the theme.", [`1. src/landed.test.ts @ ${landed}`, `2. src/other.test.ts @ ${elsewhere}`]));
+
+    const run = ports.agentRunner.runs.find((candidate) => candidate.runId === ticket().runId)!;
+    expect(run.runId).not.toBe(runId);
+    expect(run.request.prompt).toContain(`Commit ${landed} (criterion 1) isn't on this Ticket's branch, or is already on the Integration Branch.`);
+    expect(run.request.prompt).toContain("src/landed.test.ts (criterion 1) isn't a file this Ticket's branch changed.");
+    expect(run.request.prompt).toContain(`Commit ${elsewhere} (criterion 2) isn't on this Ticket's branch, or is already on the Integration Branch.`);
+    expect(run.request.prompt).toContain("src/other.test.ts (criterion 2) isn't a file this Ticket's branch changed.");
   });
 
   it("a send-back pass with a good map goes on to review", async () => {

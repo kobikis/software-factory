@@ -1643,7 +1643,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await changeTicket(waiting, ticketId, { state: "NeedsInfo" });
     await openInboxItem({
       kind: "Question",
-      title: questionTitle(run.role, ticket),
+      title: questionTitle(run.role, ticket, run.reviewer === true),
       orderId: order.id,
       ticketId,
       runId: run.id,

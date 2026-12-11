@@ -93,8 +93,8 @@ describe("checkEvidenceMap", () => {
     );
 
     expect(check.ok === false && check.problems).toEqual([
-      "src/old.test.ts (criterion 1) isn't a file this attempt's commits changed.",
-      "Commit 9999999 (criterion 2) isn't one of this attempt's commits.",
+      "src/old.test.ts (criterion 1) isn't a file this Ticket's branch changed.",
+      "Commit 9999999 (criterion 2) isn't on this Ticket's branch, or is already on the Integration Branch.",
     ]);
   });
 
