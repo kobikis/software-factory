@@ -27,6 +27,9 @@ export function retryBackoffMs(failures: number): number {
 /** Why a stalled Run failed. */
 export const STALLED_REASON = `No activity for ${STALL_TIMEOUT_MS / 60_000} minutes, so the Run was stopped.`;
 
+/** Why a Reviewer's Question or credential request left the Inbox: another Run of its attempt failed first. */
+export const REVIEW_ENDED_REASON = "The Ticket's attempt failed, so this Reviewer was stopped and its review ended.";
+
 /** What the owner is told in the Order's conversation when a Ticket's Run failed. */
 export function failureMessage(run: RunView, reason: string, ticket: TicketView, retryInMs?: number): string {
   const failed = `The ${run.role.toUpperCase()} Run failed: ${reason}`;
@@ -48,10 +51,18 @@ export function failedTicketTitle(ticket: TicketView): string {
   return `Retry or take over Ticket #${ticket.id}: ${ticket.title} (failed ${MAX_ATTEMPTS} times)`;
 }
 
-/** Each failed attempt of the latest round, oldest first, as the Inbox item lists them. */
+/**
+ * Each failed attempt of the latest round, oldest first, as the Inbox item
+ * lists them: the Run that failed each attempt first, one per attempt, however
+ * many of its Runs (a review round's Reviewers, say) failed.
+ */
 export function failedAttempts(runs: readonly RunView[], ticketId: string): FailedTicketItem["attempts"] {
-  return runs
-    .filter((run) => run.ticketId === ticketId && run.status === "Failed")
+  const firstFailures = new Map<number, RunView>();
+  for (const run of runs) {
+    if (run.ticketId !== ticketId || run.status !== "Failed") continue;
+    if (!firstFailures.has(run.attempt ?? 1)) firstFailures.set(run.attempt ?? 1, run);
+  }
+  return [...firstFailures.values()]
     .slice(-MAX_ATTEMPTS)
     .map((run) => ({ runId: run.id, attempt: run.attempt ?? 1, reason: run.failure ?? "Unknown" }));
 }
