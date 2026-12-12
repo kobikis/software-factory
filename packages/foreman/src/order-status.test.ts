@@ -89,8 +89,25 @@ describe("an Order's status at a glance", () => {
           forMs: 12 * MINUTE,
         },
       ],
-      next: [{ ticketId: t2, title: "Persist the choice", state: "Ready", blockedOn: "Held: the Order is on hold at its cap" }],
+      next: [{ ticketId: t2, title: "Persist the choice", state: "Ready", blockedOn: "On hold at its cap" }],
     });
+  });
+
+  it("for a Ticket whose conflict pass is due: it is next, saying so and what holds it", async () => {
+    const { ports, order, t1, t2, status } = await building(SIDE_BY_SIDE, { settings: { runBudgetUsd: 1000 } });
+    const integration = order().integrationBranch!;
+    const branchOf = (ticketId: string) => `factory/order-${order().id.slice(0, 8)}/ticket-${ticketId}`;
+    const runOf = (ticketId: string) => order().tickets.find((ticket) => ticket.id === ticketId)!.runId!;
+    const persist = await ports.repo.commit("kobikis/example-app", branchOf(t2), "Persist", { "CLAUDE.md": "persist\n" }, integration);
+    const theme = await ports.repo.commit("kobikis/example-app", branchOf(t1), "Theme", { "CLAUDE.md": "theme\n" }, integration);
+    await ports.agentRunner.finish(runOf(t1), "Did the tokens.", { branch: branchOf(t1), commits: [theme] });
+    await ports.agentRunner.passReviews(t1);
+    // T2's Run takes the Order to its cap, then finishes: its branch conflicts with T1's landed work.
+    await ports.agentRunner.reportCost(runOf(t2), { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 20 });
+    await ports.agentRunner.finish(runOf(t2), "Persisted it.", { branch: branchOf(t2), commits: [persist] });
+
+    expect(order().tickets.find((ticket) => ticket.id === t2)!.conflict).toBeDefined();
+    expect(status().next).toEqual([expect.objectContaining({ ticketId: t2, blockedOn: "Conflict pass due on CLAUDE.md · On hold at its cap" })]);
   });
 
   it("for an Order with a FailedTicket: the item waits on the owner, nothing works, and the Ticket after it waits for it", async () => {
@@ -187,6 +204,6 @@ describe("the Assistant's order_status", () => {
     const { ports, foreman, t2 } = await building(SIDE_BY_SIDE, { settings: { maxConcurrentRuns: 1 }, exitForRestart: () => {} });
     await foreman.execute({ type: "Drain", from: "ui" });
 
-    expect(ports.assistant.askOrderStatus()).toContain(`- #${t2} Persist the choice: Held: Draining: restarts when idle`);
+    expect(ports.assistant.askOrderStatus()).toContain(`- #${t2} Persist the choice: Draining: restarts when idle`);
   });
 });

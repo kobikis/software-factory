@@ -89,7 +89,8 @@ function furthestStep(order: OrderView): Step {
   return "Intake";
 }
 
-function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
+/** What keeps the Order from going on, in a few words, as its phase stepper says it (and Order status's Next). */
+export function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
   if (order.phase === "Retro") return "Retro";
   // The factory restarts when idle: every Order says so first, whatever else holds it.
   if (newRuns?.state === "Draining") return newRuns.text;

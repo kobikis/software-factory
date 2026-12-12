@@ -2,8 +2,8 @@ import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
 import { orderBlockedNotice } from "./order-blocked.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
-import { ORDER_PHASE_LABELS } from "./order-summary.ts";
-import { durationText, orderRuns } from "./order-page.ts";
+import { isOpenOrder, ORDER_PHASE_LABELS } from "./order-summary.ts";
+import { durationText, holdNote, orderRuns } from "./order-page.ts";
 import type { OrderView, TicketProgress, TicketView } from "./orders.ts";
 
 /**
@@ -55,7 +55,10 @@ export interface StatusTicket {
   readonly ticketId: string;
   readonly title: string;
   readonly state: TicketProgress;
-  /** One line, e.g. "Waits for #3 (working)", "Waits for #3 (working; both touch CLAUDE.md)", "Waiting for a free Run", "Held: the Order is on hold at its cap". */
+  /**
+   * One line, e.g. "Waits for #3 (working)", "Waits for #3 (working; both touch CLAUDE.md)", "Waiting for a free Run",
+   * "On hold at its cap", "Conflict pass due on CLAUDE.md · On hold at its cap".
+   */
   readonly blockedOn: string;
 }
 
@@ -81,7 +84,7 @@ const BLOCKER_WORDS: Readonly<Record<TicketProgress, string>> = {
  * own holds count.
  */
 export function orderStatus(order: OrderView, inbox: readonly InboxItem[], now: Date, newRuns?: NewRunsStatus): OrderStatus {
-  if (order.phase === "Closed" || order.phase === "Abandoned") return { now: [], waitingOnYou: [], next: [] };
+  if (!isOpenOrder(order)) return { now: [], waitingOnYou: [], next: [] };
   const since = (at: string) => ({ since: at, forMs: Math.max(0, now.getTime() - Date.parse(at)) });
   const working = orderRuns(order, now)
     .filter(({ run }) => run.status === "Running")
@@ -106,7 +109,8 @@ export function orderStatus(order: OrderView, inbox: readonly InboxItem[], now: 
     waits.push({ itemId: item.id, kind: INBOX_KIND_LABELS[item.kind], title: item.title, ...(blocks !== undefined && { blocks }), ...since(item.openedAt) });
   }
   const next = order.tickets
-    .filter((ticket) => QUEUED.has(ticket.state))
+    // A Ticket whose conflict pass is due (landing.ts) waits to start that pass, whatever its state says.
+    .filter((ticket) => QUEUED.has(ticket.state) || ticket.conflict !== undefined)
     .map((ticket): StatusTicket => ({ ticketId: ticket.id, title: ticket.title, state: ticket.state, blockedOn: blockedOn(order, ticket, now, newRuns) }));
   return { now: working, waitingOnYou: waits.toSorted((a, b) => a.since.localeCompare(b.since)), next };
 }
@@ -124,30 +128,14 @@ function blockedOn(order: OrderView, ticket: TicketView, now: Date, newRuns: New
     });
     return open.length === 0 ? "Its blockers are done; it starts soon" : `Waits for ${open.join(", ")}`;
   }
-  const held = orderHold(order, newRuns);
-  if (held !== undefined) return `Held: ${held}`;
+  const held = holdNote(order, newRuns);
+  if (ticket.conflict !== undefined) return `Conflict pass due on ${ticket.conflict.paths.join(", ")} · ${held ?? "Waiting for a free Run"}`;
+  if (held !== undefined) return held;
   if (ticket.state === "Retrying") {
     const inMs = ticket.retryAt === undefined ? 0 : Math.max(0, Date.parse(ticket.retryAt) - now.getTime());
     return `Next attempt ${inMs === 0 ? "now" : `in ${durationText(inMs)}`}, after a failed attempt`;
   }
   return "Waiting for a free Run";
-}
-
-/** What keeps the Order from starting Runs, if anything: its own hold, its pause, or what holds every new Run. */
-function orderHold(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
-  // The factory restarts when idle: that holds every Order first, as the stepper says (order-page.ts).
-  if (newRuns?.state === "Draining") return newRuns.text;
-  switch (order.hold?.reason) {
-    case "OrderCap":
-      return "the Order is on hold at its cap";
-    case "PlanLimit":
-      return "Claude's plan limit was reached";
-    case "ClaudeAccount":
-      return "Claude's account refused the work";
-  }
-  if (order.phase === "Paused") return "the Order is paused for your answers";
-  if (newRuns && newRuns.state !== "Open") return newRuns.text;
-  return undefined;
 }
 
 /**
@@ -178,7 +166,7 @@ function listed(lines: readonly string[], none: string): string[] {
 
 /** The Orders the Assistant may ask about: those open, else every one; the newest first. */
 function newestFirst(orders: readonly OrderView[]): OrderView[] {
-  const open = orders.filter((order) => order.phase !== "Closed" && order.phase !== "Abandoned");
+  const open = orders.filter(isOpenOrder);
   return (open.length > 0 ? open : orders).toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
