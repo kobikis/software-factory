@@ -33,9 +33,9 @@ export default async function FactorySettingsPage() {
     <Page title={SETTINGS_PAGES.factory.title} summary="Saved for the whole factory" className="redesigned">
       <div className="flex max-w-[880px] flex-col gap-5">
         <AgentsSection {...agentMode} />
-        <RestartWhenIdle underService={agentMode.underService} />
         <SecretsNote />
         <Connections on="factory" />
+        <RestartWhenIdle underService={agentMode.underService} />
         <SettingsForm />
         <SettingsSection
           id="sandboxes"
