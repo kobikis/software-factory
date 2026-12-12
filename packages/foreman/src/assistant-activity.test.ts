@@ -138,6 +138,7 @@ describe("the summary both Surfaces show", () => {
       "Web page",
       "Web search",
       "Memory recall",
+      "Order status",
       "MCP: notes",
       "MCP: tasks",
       "MCP: old-crm",
