@@ -97,6 +97,14 @@ export class GitRepo implements Repo {
     return mergeInto(dir, targetRepo, into, from, message);
   }
 
+  async refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome> {
+    const dir = await this.#repoDir(targetRepo);
+    refuseDefault(branch, (await defaultBranch(dir)).name);
+    const from = await tip(dir, onto);
+    if (!from) throw new Error(`There is no branch ${onto} in ${targetRepo}`);
+    return mergeInto(dir, targetRepo, branch, from, message);
+  }
+
   async log(targetRepo: string, branch: string, base?: string): Promise<readonly CommitSummary[]> {
     const dir = await this.#repoDir(targetRepo);
     const from = base === undefined ? (await defaultBranch(dir)).ref : await tip(dir, base);

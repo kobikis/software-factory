@@ -503,6 +503,8 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(run.pluginDir !== undefined && { pluginDir: run.pluginDir }),
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
+        // A conflict pass's merge starts its first turn; later turns find it resolved, or still in progress in a kept worktree.
+        ...(resumeSession === undefined && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
         signal: controller.signal,
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
       });

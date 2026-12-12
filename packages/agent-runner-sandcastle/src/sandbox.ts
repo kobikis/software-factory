@@ -145,6 +145,13 @@ export interface SandboxInvocation {
    * Claude Code with `--plugin-dir`. None: the Run has no library Skills.
    */
   readonly pluginDir?: string;
+  /**
+   * A conflict pass's first turn: the branch merged into the Run's branch with
+   * `git merge --no-commit` once the worktree is made, before the agent
+   * starts, conflicts left in place. Commits only that branch brings aren't
+   * reported as the turn's.
+   */
+  readonly mergeAtStart?: string;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
