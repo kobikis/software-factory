@@ -62,6 +62,7 @@ import type {
   RepoHost,
   TestRunRequest,
   TestRunResult,
+  RepoFileEntry,
   RepoPullRequest,
   ReattachedRun,
   ResumedTurn,
@@ -743,6 +744,11 @@ export class InMemoryRepoHost implements RepoHost {
     // An onboarded repo's Run Recipe says how to boot its app, as Onboarding asks.
     return path === ONBOARDING_FILES.runRecipe ? cannedRunRecipe(targetRepo) : "";
   }
+  async listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]> {
+    const files = [...(this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES)))];
+    const listed = files.filter((file) => paths.some((path) => file === path || file.startsWith(`${path.replace(/\/+$/, "")}/`))).sort();
+    return Promise.all(listed.map(async (path) => ({ path, blob: fakeHash((await this.readFile(targetRepo, path)) ?? "") })));
+  }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
     this.#unmergeable.set(number, reason);
@@ -1409,7 +1415,7 @@ export const CANNED_SPEC = [
   "- [ ] An end-to-end test covers the main path",
 ].join("\n");
 
-/** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
+/** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out; one of its edges comes from touches. */
 export const CANNED_TICKETS = [
   {
     key: "T1",
@@ -1418,6 +1424,7 @@ export const CANNED_TICKETS = [
     roles: ["backend"],
     risk: "low",
     areas: ["api"],
+    touches: ["src/server/**"],
     blockedBy: [],
   },
   {
@@ -1427,6 +1434,7 @@ export const CANNED_TICKETS = [
     roles: ["frontend"],
     risk: "low",
     areas: ["ui"],
+    touches: ["src/screens/main/**"],
     blockedBy: ["T1"],
   },
   {
@@ -1436,6 +1444,7 @@ export const CANNED_TICKETS = [
     roles: ["backend", "data"],
     risk: "low",
     areas: ["data"],
+    touches: ["src/settings/**", "CLAUDE.md"],
     blockedBy: ["T1"],
   },
   {
@@ -1445,7 +1454,9 @@ export const CANNED_TICKETS = [
     roles: ["frontend"],
     risk: "low",
     areas: ["ui"],
-    blockedBy: ["T2", "T3"],
+    // It waits for "Saved settings" because both touch CLAUDE.md, an edge the Foreman adds.
+    touches: ["e2e/**", "CLAUDE.md"],
+    blockedBy: ["T2"],
   },
 ] as const;
 
@@ -2365,7 +2376,9 @@ export class FakeSandboxImages implements SandboxImages {
   /** The Repo image's tag: `sandcastle:<owner>-<name>-<hash of the Dockerfile, the Base image and a Rebuild's revision>`, as the real one makes it. */
   repoImage(request: RepoImageRequest, options: RepoImageBuildOptions = {}): string {
     const revision = request.revision === undefined ? "" : `\n${request.revision}`;
-    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}`)}`;
+    // A Warm step's script and inputs too, as the real one hashes them; none leaves the tag as it was.
+    const warm = request.warm === undefined ? "" : `\n${JSON.stringify(request.warm)}`;
+    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}${warm}`)}`;
   }
 
   async builtRepo(request: RepoImageRequest): Promise<string | undefined> {

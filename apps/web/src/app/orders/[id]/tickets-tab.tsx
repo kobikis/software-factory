@@ -7,6 +7,7 @@ import {
   plural,
   ticketAttempts,
   ticketRating,
+  ticketSequence,
   ticketWaves,
   tokenBreakdown,
   tokenCount,
@@ -60,6 +61,7 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
   const commits = ticket.commits?.length ?? 0;
   const { risk, areas } = ticketRating(ticket);
   const lenses = lensVerdicts(order, ticket);
+  const sequence = ticketSequence(ticket);
   return (
     <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", OUTLINED.has(ticket.state) ? tone.border : "border-border-subtle")}>
       <span className="flex justify-between gap-2 text-xs text-muted-foreground">
@@ -117,9 +119,19 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
           Next attempt at <time dateTime={ticket.retryAt}>{clockTime(ticket.retryAt)}</time>
         </span>
       )}
-      {ticket.blockedBy.length > 0 && (
-        <span className="text-xs text-muted-foreground">Blocked by {ticket.blockedBy.map((id) => `#${id}`).join(", ")}</span>
+      {sequence.touches.length > 0 && (
+        <span data-testid="ticket-touches" className="text-xs break-all text-muted-foreground">
+          Touches <span className="font-mono">{sequence.touches.join(", ")}</span>
+        </span>
       )}
+      {sequence.blockedBy.length > 0 && (
+        <span className="text-xs text-muted-foreground">Blocked by {sequence.blockedBy.map((id) => `#${id}`).join(", ")}</span>
+      )}
+      {sequence.after.map((line) => (
+        <span key={line} data-testid="ticket-sequenced-after" className="text-xs text-muted-foreground">
+          {line}
+        </span>
+      ))}
     </li>
   );
 }

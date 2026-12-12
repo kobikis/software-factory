@@ -1,6 +1,6 @@
 import type { OrderCost } from "./costs.ts";
 import type { DiffCheckResult } from "./diff-check.ts";
-import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
+import type { Cost, FinishCheck, PassedTree, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { EvidenceMap } from "./evidence-map.ts";
 import type { CommitSummary } from "./ports/repo.ts";
@@ -227,8 +227,12 @@ export interface TicketView {
   readonly areas?: readonly TicketArea[];
   /** The Lenses its work goes through, and why, once it was first reviewed (see lenses.ts). */
   readonly lenses?: readonly RoutedLens[];
-  /** Ids of the Tickets that block this one. */
+  /** Repo-relative paths or globs the PM expects it to touch (see touches.ts). */
+  readonly touches?: readonly string[];
+  /** Ids of the Tickets that block this one: the PM's blockers and the ones its touches added. */
   readonly blockedBy: readonly string[];
+  /** The blockers its touches added, each with why, e.g. "both touch CLAUDE.md". */
+  readonly sequencedAfter?: readonly { readonly ticketId: string; readonly reason: string }[];
   readonly state: TicketProgress;
   /**
    * The Ticket's latest Implementer Run, once it has been dispatched. Each
@@ -352,6 +356,8 @@ export interface RunView {
   readonly supervision?: RunSupervision;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
   readonly finishCheck?: FinishCheck;
+  /** The tree an Implementer Run's tests passed on, which the Ticket's next pass gets (`FinishCheckRequest.passedTree`). */
+  readonly passedTree?: PassedTree;
   /** A finished Implementer Run's Diff check: its findings by file and line, never what matched. */
   readonly diffCheck?: DiffCheckResult;
   /** Why an Implementer pass was checked with the default Diff check: its Run Recipe's Diff check section, or the recipe, couldn't be read. */

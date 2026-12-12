@@ -35,6 +35,30 @@ describe("GitHubRepoHost", () => {
     expect(await host.readFile(REPO, "docs/agents/missing.md")).toBeUndefined();
   });
 
+  it("reads a file over GitHub's 1 MB contents limit as raw text", async () => {
+    const { github, host } = setup();
+    const lockfile = `${"a".repeat(1_100_000)}\n`;
+    github.addFile("package-lock.json", lockfile);
+
+    expect(await host.readFile(REPO, "package-lock.json")).toBe(lockfile);
+  });
+
+  it("lists the files at or under each path on the default branch, with git's blob ids, from one tree", async () => {
+    const { github, host } = setup();
+    github.addFile("uv.lock", "version = 1\n");
+    github.addFile("migrations/0002_more.py", "ALTER TABLE calls;\n");
+    github.addFile("migrations/0001_init.py", "CREATE TABLE calls ();\n");
+    github.addFile("migrations-old/0000.py", "");
+    github.addFile("app/main.py", "print('hi')\n");
+
+    expect(await host.listFiles(REPO, ["uv.lock", "migrations/", "missing.txt"])).toEqual([
+      // git hash-object of each file's content
+      { path: "migrations/0001_init.py", blob: "0463671b1190817e581d12f72f0e3bcd61a8d6d8" },
+      { path: "migrations/0002_more.py", blob: expect.stringMatching(/^[0-9a-f]{40}$/) },
+      { path: "uv.lock", blob: expect.stringMatching(/^[0-9a-f]{40}$/) },
+    ]);
+  });
+
   it("reports a GitHub failure rather than calling a file missing", async () => {
     const host = new GitHubRepoHost({
       gh: async () => ({ code: 4, stdout: "", stderr: "gh: To get started with GitHub CLI, please run:  gh auth login" }),
