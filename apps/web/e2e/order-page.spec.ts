@@ -72,6 +72,34 @@ test("the header, stepper and rail follow the Order, and the reply box answers t
   await expect(page.getByRole("region", { name: "Progress" })).toContainText(/of 4 done/);
 });
 
+test("the status at the top says what works now, what waits on you and what is next, each waiting item linked", async ({ page }) => {
+  const request = `Add a status bar ${randomUUID()}`;
+  await openNewOrder(page, request);
+  const status = page.getByRole("region", { name: "Status" });
+
+  // Grilling: the round waits on the owner, and its link goes to the reply box.
+  const waiting = status.getByRole("list", { name: "Waiting on you" });
+  await expect(waiting).toContainText("Grilling: Answer the PM's grilling round 1");
+  await expect(waiting.getByRole("link")).toHaveAttribute("href", /\?tab=overview#reply$/);
+  await expect(waiting).toContainText(/waiting \d+s/);
+  await page.getByLabel("Your answer").fill("1 yes, 2 yes");
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await expect(waiting).toContainText("Answer the PM's grilling round 2");
+  await page.getByLabel("Your answer").fill("1 an e2e test");
+  await page.getByRole("button", { name: "Send answer" }).click();
+
+  // The spec Gate waits on the owner, linked to its Inbox item.
+  await expect(waiting).toContainText("Spec Gate: Approve the spec: Canned spec");
+  await expect(waiting.getByRole("link", { name: /^Spec Gate/ })).toHaveAttribute("href", /^\/inbox\?item=/);
+  await waitingOn(page).getByRole("button", { name: "Approve" }).click();
+
+  // Building: a Ticket Run works now, the Tickets after it wait for their blockers, and a Ticket's Question waits on the owner.
+  await expect(status.getByRole("list", { name: "Now" })).toContainText(/Ticket #\d+ · \w+/);
+  await expect(status.getByRole("list", { name: "Next" })).toContainText(/#\d+ .+ · Waits for #\d+ \(/);
+  await expect(waiting.getByRole("link", { name: /^Question: / })).toHaveAttribute("href", /^\/inbox\?item=/);
+  await expectAccessibleInBothThemes(page);
+});
+
 test("the selected tab lives in the URL and survives a reload, and the Runs tab streams the selected Run's log live, its agent's words as Markdown", async ({ page }) => {
   const request = `Add a footer ${randomUUID()}`;
   await openNewOrder(page, request);

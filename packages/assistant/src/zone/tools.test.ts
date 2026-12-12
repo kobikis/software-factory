@@ -135,6 +135,8 @@ describe("the one table of the Assistant's lookups", () => {
       web_search: { external: true, private: false, runtime: true },
       // The owner's own; external only when a memory it recalls was (assistant.ts).
       memory_recall: { external: false, private: true },
+      // The factory's own words about an Order, which may be on a private repo.
+      order_status: { external: false, private: true },
       // A third party's server answers it; whether it closes other connections is per connection (ADR-0017).
       mcp_call: { external: true, private: true, mcp: true },
     });
@@ -143,7 +145,7 @@ describe("the one table of the Assistant's lookups", () => {
   });
 
   it("has a row for every tool the model is given", () => {
-    const given = assistantTools({ connectors, github: NO_GITHUB, githubNotifications: NO_GITHUB_NOTIFICATIONS, recall: async () => [], web: async (url) => ({ url, status: 200, text: "", truncated: false }) }).map((tool) => tool.name);
+    const given = assistantTools({ connectors, github: NO_GITHUB, githubNotifications: NO_GITHUB_NOTIFICATIONS, recall: async () => [], web: async (url) => ({ url, status: 200, text: "", truncated: false }), orderStatus: async () => "" }).map((tool) => tool.name);
     for (const name of given) expect(Object.keys(LOOKUP_TOOLS)).toContain(name);
   });
 });

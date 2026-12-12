@@ -19,7 +19,11 @@
  * that ask, and the factory keeps none of them.
  * On request it hands over its access log: the shape of each lookup it
  * made, never what the lookup read.
- * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
+ * While it works on a Task, it may ask for an Order's status (its
+ * `order_status` lookup, spec #175): it names an Order or none, and the
+ * factory answers with the status as text only. Nothing it sends can
+ * decide or change anything in the factory.
+ * Nothing else crosses: no Order views, no Brain, no Target Repo, no credentials.
  * The Assistant's own tokens never reach it either: its Assistant gateway
  * holds them (gateway-protocol.ts).
  *
@@ -189,6 +193,8 @@ export const LOOKUP_TOOLS = {
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },
+  // An Order's status, as the factory tells it (spec #175): the factory's own words about the owner's work, which may be on a private repo.
+  order_status: { external: false, private: true },
   // A call to one of the owner's MCP connections' On tools (ADR-0017): its answer comes from a third party's server.
   // Private as far as a local model goes (it never gets one); which connections close after which reads is per connection.
   mcp_call: { external: true, private: true, mcp: true },
@@ -290,8 +296,19 @@ export interface CountUnreadMailMessage {
   readonly matching?: string;
 }
 
+/**
+ * The factory's answer to an `OrderStatusAsked`: the status as text
+ * (Now, Waiting on you, Next), or why there is none. Text only.
+ */
+export interface OrderStatusAnsweredMessage {
+  readonly type: "OrderStatusAnswered";
+  readonly requestId: string;
+  readonly text: string;
+}
+
 export type ToAssistant =
   | StartTaskMessage
+  | OrderStatusAnsweredMessage
   | HeartbeatMessage
   | DecideActionMessage
   | RecordApprovedMcpCallMessage
@@ -454,7 +471,12 @@ export type FromAssistant =
   | { readonly type: "MemoryListed"; readonly requestId: string; readonly entries: readonly MemoryEntry[]; readonly total: number; readonly paused: boolean }
   /** A forget or pause is done: how many entries were forgotten, and whether memory is paused now. */
   | { readonly type: "MemoryChanged"; readonly requestId: string; readonly forgotten: number; readonly paused: boolean }
-  | { readonly type: "MemoryRequestFailed"; readonly requestId: string; readonly reason: string };
+  | { readonly type: "MemoryRequestFailed"; readonly requestId: string; readonly reason: string }
+  /**
+   * The Task's model asked for an Order's status (`order_status`): the Order's id, or its first characters,
+   * or none for the latest open Order. The factory answers with OrderStatusAnswered; it only reads.
+   */
+  | { readonly type: "OrderStatusAsked"; readonly taskId: string; readonly requestId: string; readonly orderId?: string };
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
@@ -464,6 +486,10 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   const memoryRequest = parseMemoryRequest(message as Record<string, unknown>);
   if (memoryRequest) return memoryRequest;
   const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
+  if (type === "OrderStatusAnswered") {
+    if (typeof requestId !== "string" || requestId === "" || typeof text !== "string") return undefined;
+    return { type, requestId, text };
+  }
   if (type === "ReadAccessLog" || type === "ClearAccessLog") {
     if (typeof requestId !== "string" || requestId === "") return undefined;
     return type === "ReadAccessLog" ? { type, requestId } : { type, requestId };

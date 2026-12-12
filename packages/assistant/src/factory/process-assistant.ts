@@ -359,6 +359,8 @@ type AccessLogAnswer = { readonly entries: readonly AssistantAccessEntry[] } | {
 const ACCESS_LOG_TIMEOUT_MS = 15_000;
 /** The most entries the factory takes from one read: a month of lookups, with room to spare. */
 const MAX_ACCESS_ENTRIES = 20_000;
+/** The longest Order status text the factory hands the Assistant. */
+const ORDER_STATUS_TEXT_LIMIT = 20_000;
 
 /** Why a Task in flight fails when the Assistant restarts with changed connections. */
 const RESTARTED = "The Assistant restarted with its new connections, so it stopped this Task.";
@@ -398,6 +400,8 @@ export class ProcessAssistant implements AssistantPort {
   #counts = 0;
   #memoryRequests = 0;
   readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
+  /** The Foreman's read-only answer to a Task's `order_status` (spec #175). */
+  #orderStatus: ((orderId: string | undefined) => string) | undefined;
   /** The connector state last heard from any of its processes, so a replacement that says otherwise is passed on. */
   #lastConnectors: AssistantConnectorState | undefined;
   readonly #githubListeners: ((state: AssistantGitHubState) => void)[] = [];
@@ -781,6 +785,15 @@ export class ProcessAssistant implements AssistantPort {
     });
   }
 
+  /**
+   * Answers a working Task's `order_status` with `answer` (the Foreman's
+   * status text), which only reads: nothing the Assistant sends can decide or
+   * change anything. Only an Order id, checked, crosses in; only text crosses back.
+   */
+  onOrderStatusAsked(answer: (orderId: string | undefined) => string): void {
+    this.#orderStatus = answer;
+  }
+
   /** Hears the running process say its connector state changed (Google refused its token, its gateway went down). */
   onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void {
     this.#connectorListeners.push(listener);
@@ -1026,6 +1039,20 @@ export class ProcessAssistant implements AssistantPort {
           const sent: unknown[] = Array.isArray(message.entries) ? message.entries.slice(0, MAX_ACCESS_ENTRIES) : [];
           request.resolve({ entries: sent.map(parseAccessEntry).filter((entry): entry is AssistantAccessEntry => entry !== undefined) });
         }
+        return;
+      }
+      if (message.type === "OrderStatusAsked") {
+        // Only for a Task the process is working on, and only an id-shaped Order id: nothing else it says is read.
+        const { requestId, taskId, orderId } = message as { requestId?: unknown; taskId?: unknown; orderId?: unknown };
+        if (typeof requestId !== "string" || requestId === "" || requestId.length > 200 || typeof taskId !== "string" || !reporters.has(taskId)) return;
+        const wanted = typeof orderId === "string" && /^#?[A-Za-z0-9-]{1,64}$/.test(orderId.trim()) ? orderId.trim() : undefined;
+        let text: string;
+        try {
+          text = this.#orderStatus === undefined ? "The factory can't tell an Order's status here." : this.#orderStatus(wanted);
+        } catch (error) {
+          text = `The factory couldn't read the Order's status: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        child.send({ type: "OrderStatusAnswered", requestId, text: text.slice(0, ORDER_STATUS_TEXT_LIMIT) });
         return;
       }
       if (message.type === "Ready") {

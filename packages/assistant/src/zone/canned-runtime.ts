@@ -67,6 +67,9 @@ const USE_SKILL = /\buse the ([a-z0-9]+(?:-[a-z0-9]+)*) skill\b/i;
 /** "call mcp <connection> <tool>: <JSON arguments>" makes the canned Assistant call one of the Task's MCP tools, as the model would: an Ask tool's call is proposed. */
 const CALL_MCP = /^\s*call mcp\s+([a-z0-9-]+)\s+(\S+)\s*(?::\s*([\s\S]*))?$/i;
 
+/** "order status" (or "order status <id>") makes the canned Assistant read an Order's status from the factory, as the model would with order_status. */
+const ORDER_STATUS = /^\s*order status\s*(?::?\s*(\S+))?\s*$/i;
+
 /** "look up github notifications" makes the canned Assistant list them. */
 const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
 
@@ -198,6 +201,8 @@ export class CannedResearchRuntime implements AssistantRuntime {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     reportCost(CANNED_TASK_COST);
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
+    const orderStatus = ORDER_STATUS.exec(text);
+    if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);
     const callMcp = CALL_MCP.exec(text);
     if (callMcp) return this.#callMcp(lookups, callMcp[1]!.toLowerCase(), callMcp[2]!, callMcp[3] ?? "");
     const read = GITHUB_READ.exec(text);
