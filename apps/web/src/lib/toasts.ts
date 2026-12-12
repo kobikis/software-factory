@@ -16,6 +16,7 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   Answer: { done: "Answer sent", doing: "send the answer" },
   AnswerQuestion: { done: "Answer sent", doing: "send the answer" },
   ResolveInboxItem: { done: "Decision sent", doing: "send the decision" },
+  ResolveConflict: { done: "Conflict pass started", doing: "resolve the conflict" },
   SetOrderCap: { done: "Cap changed", doing: "change the cap" },
   UpdateSettings: { done: "Settings saved", doing: "save the Settings" },
   StartAssistantTask: { done: "Sent to the Assistant", doing: "send it to the Assistant" },

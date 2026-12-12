@@ -236,10 +236,10 @@ describe("Resolve the conflict on a Ticket stopped on a repeated conflict", () =
     const { foreman, ports, ticket, integration, item, passId, request } = await stoppedOnAConflict();
     const runs = ports.agentRunner.runs.length;
 
-    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "ui" });
-    const again = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "slack" });
+    const result = await foreman.execute({ type: "ResolveConflict", itemId: item.id, from: "ui" });
+    const again = await foreman.execute({ type: "ResolveConflict", itemId: item.id, from: "slack" });
 
-    expect(result.ok).toBe(true);
+    expect(result).toEqual({ ok: true, orderId: item.orderId });
     expect(again.ok).toBe(false);
     expect(ports.agentRunner.runs).toHaveLength(runs + 1);
     const next = ticket("Persist the choice").runId!;
@@ -255,7 +255,7 @@ describe("Resolve the conflict on a Ticket stopped on a repeated conflict", () =
 
   it("stops the Ticket again, with a new item, if that pass leaves the same conflict too", async () => {
     const { foreman, ports, ticket, branchOf, item } = await stoppedOnAConflict();
-    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "ui" });
+    await foreman.execute({ type: "ResolveConflict", itemId: item.id, from: "ui" });
     const runs = ports.agentRunner.runs.length;
 
     await ports.agentRunner.finish(ticket("Persist the choice").runId!, "Still stuck.", { branch: branchOf("Persist the choice"), commits: [] });

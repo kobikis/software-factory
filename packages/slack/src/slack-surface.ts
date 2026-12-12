@@ -49,6 +49,7 @@ import {
   REJECT_ACTION,
   rejectModal,
   renderDecisionRefusal,
+  renderResolveConflictRefusal,
   renderInboxItem,
   renderResolvedInboxItem,
   type RejectContext,
@@ -369,14 +370,18 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     await saveInboxMessages();
   }
 
+  /** What the owner added to a decision in a modal: a comment, where a rejected merge Gate goes back to, or a rewritten Order suggestion. */
+  interface DecisionDetails {
+    readonly comment?: string;
+    readonly backTo?: string;
+    readonly rewrite?: { readonly request: string; readonly targetRepo: string };
+  }
+
   async function decide(
     decision: InboxDecision,
     itemId: string,
     where: { channel?: string | undefined; threadTs?: string | undefined },
-    comment?: string,
-    backTo?: string,
-    rewrite?: { readonly request: string; readonly targetRepo: string },
-    resolveConflict = false,
+    { comment, backTo, rewrite }: DecisionDetails = {},
   ): Promise<void> {
     const kind = [...foreman.inbox(), ...foreman.resolvedInbox()].find((item) => item.id === itemId)?.kind;
     const result = await foreman.execute({
@@ -387,15 +392,21 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       // The Foreman judges the choice; Slack passes on whatever the owner picked.
       ...(backTo !== undefined && { backTo: backTo as MergeGateReturn }),
       ...rewrite,
-      ...(resolveConflict && { resolveConflict: true }),
       from: "slack",
     });
-    if (result.ok || where.channel === undefined) return;
-    await slack.postMessage({
-      channel: where.channel,
-      ...(where.threadTs !== undefined && { threadTs: where.threadTs }),
-      text: renderDecisionRefusal(decision, result.error, kind),
-    });
+    if (!result.ok) await refused(where, renderDecisionRefusal(decision, result.error, kind));
+  }
+
+  /** Resolve the conflict: its own command, which the Foreman takes only on a Ticket stopped on a repeated conflict. */
+  async function resolveConflict(itemId: string, where: { channel?: string | undefined; threadTs?: string | undefined }): Promise<void> {
+    const result = await foreman.execute({ type: "ResolveConflict", itemId, from: "slack" });
+    if (!result.ok) await refused(where, renderResolveConflictRefusal(result.error));
+  }
+
+  /** Says in the item's channel (and thread) why the Foreman refused the owner's choice. */
+  async function refused(where: { channel?: string | undefined; threadTs?: string | undefined }, text: string): Promise<void> {
+    if (where.channel === undefined) return;
+    await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text });
   }
 
   async function postToThread(order: OrderView, message: ConversationMessage): Promise<void> {
@@ -704,7 +715,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       if (click.actionId === RESOLVE_CONFLICT_ACTION) {
-        await decide("approve", click.value, click, undefined, undefined, undefined, true);
+        await resolveConflict(click.value, click);
         return;
       }
       const context: RejectContext = {
@@ -749,7 +760,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       if (!(await fromOwner(userId, "change", context))) return;
-      await decide("reject", context.itemId, context, comment, backTo);
+      await decide("reject", context.itemId, context, { comment, ...(backTo !== undefined && { backTo }) });
     },
     async onAnswerSubmitted({ privateMetadata, answer, userId }) {
       let context: AnswerContext;
@@ -777,7 +788,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       if (!(await fromOwner(userId, "change", context))) return;
-      await decide("approve", context.itemId, context, undefined, undefined, { request, targetRepo });
+      await decide("approve", context.itemId, context, { rewrite: { request, targetRepo } });
     },
     stop: unsubscribe,
   };

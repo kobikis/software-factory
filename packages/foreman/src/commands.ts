@@ -17,6 +17,7 @@ export type ForemanCommand =
   | AbandonOrder
   | DeleteOrder
   | ResolveInboxItem
+  | ResolveConflict
   | AnswerQuestion
   | SetOrderCap
   | UpdateSettings
@@ -254,6 +255,19 @@ export interface AnswerQuestion {
 }
 
 /**
+ * "Resolve the conflict", the owner's third choice on a FailedTicket item
+ * whose Ticket stopped because conflict passes kept leaving the same
+ * conflict: one more conflict pass, with a fresh prompt, instead of a fresh
+ * round of attempts (Retry anyway) or taking it over. Refused on any other
+ * item, and from Telegram.
+ */
+export interface ResolveConflict {
+  readonly type: "ResolveConflict";
+  readonly itemId: string;
+  readonly from: Surface;
+}
+
+/**
  * The owner's decision on an open Inbox item. Approving the spec Gate moves the
  * Order to Ticketing; rejecting it needs a comment and resumes grilling with it.
  * For a cap item, approve means continue and reject means stop.
@@ -266,12 +280,6 @@ export interface ResolveInboxItem {
   readonly comment?: string;
   /** Required to reject the merge Gate: back to Building (the comment becomes Tickets) or to Grilling. */
   readonly backTo?: MergeGateReturn;
-  /**
-   * Approving a FailedTicket item that stopped on a repeated conflict only
-   * ("Resolve the conflict"): one more conflict pass, with a fresh prompt,
-   * instead of a fresh round of attempts.
-   */
-  readonly resolveConflict?: boolean;
   /** Approving an Order suggestion only: the owner's rewrite of its request, used instead of the Assistant's. */
   readonly request?: string;
   /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */
@@ -395,6 +403,8 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
         ? { readonly ok: true; readonly drain: DrainView }
       : C extends ResolveInboxItem
         ? { readonly ok: true; readonly orderId?: string }
+      : C extends ResolveConflict
+        ? { readonly ok: true; readonly orderId: string }
         : C extends StartAssistantTask
           ? { readonly ok: true; readonly taskId: string }
           : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule

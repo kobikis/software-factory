@@ -944,6 +944,11 @@ export function answerModal(context: AnswerContext): SlackModal {
 }
 
 /** "Couldn't approve: …"; on a Claude account item, in its buttons' words ("Couldn't resume: …", "Couldn't stop: …"). */
+/** What Slack says when the Foreman refuses Resolve the conflict. */
+export function renderResolveConflictRefusal(error: string): string {
+  return `Couldn't resolve the conflict: ${escapeMrkdwn(error)}`;
+}
+
 export function renderDecisionRefusal(decision: InboxDecision, error: string, kind?: InboxItemKind): string {
   const verb = kind === "ClaudeAccount" ? INBOX_DECISION_LABELS.ClaudeAccount[decision].toLowerCase() : decision;
   return `Couldn't ${verb}: ${escapeMrkdwn(error)}`;

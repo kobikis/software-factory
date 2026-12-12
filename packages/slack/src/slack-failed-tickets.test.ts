@@ -181,7 +181,7 @@ describe("a Ticket stopped on the same conflict twice in a row, in the Order's S
 
     await slack.receive(click("inbox_resolve_conflict", item.id, stoppedMessage()!.ts));
 
-    expect(commands.at(-1)).toEqual({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "slack" });
+    expect(commands.at(-1)).toEqual({ type: "ResolveConflict", itemId: item.id, from: "slack" });
     expect(ports.agentRunner.runs).toHaveLength(runs + 1);
     expect(ports.agentRunner.runs.at(-1)!.request.mergeAtStart).toBeDefined();
     await vi.waitFor(() => expect(stoppedMessage()?.text).toContain("via Slack"));

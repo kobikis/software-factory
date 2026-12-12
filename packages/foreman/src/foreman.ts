@@ -20,6 +20,7 @@ import type {
   DeleteOrder,
   ForemanCommand,
   LinkSlackThread,
+  ResolveConflict,
   ResolveInboxItem,
   SetOrderCap,
   StartAssistantTask,
@@ -2543,7 +2544,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
-    FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from, command.resolveConflict === true),
+    FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
     PlanLimit: async (item, command) => {
       await pauses.resolve(item, command.decision, command.from);
       return { ok: true };
@@ -2581,27 +2582,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * FailedTicket items, if any, are withdrawn. An item whose Ticket is no
    * longer Failed, or has a Run in flight (it was already retried), is
    * withdrawn and starts nothing: at most one attempt of a Ticket runs at a time.
-   * Approving with `resolveConflict`, on a Ticket stopped on a repeated
-   * conflict only, starts one more conflict pass with a fresh prompt instead.
    */
-  async function resolveFailedTicket(
-    item: FailedTicketItem,
-    decision: InboxDecision,
-    comment: string,
-    from: Surface,
-    resolveConflict = false,
-  ): Promise<CommandResult> {
-    if (resolveConflict && (decision !== "approve" || !offersConflictResolution(item))) {
-      return { ok: false, error: `Ticket #${item.ticketId} didn't stop on a repeated conflict, so there is no conflict to resolve: Retry or take it over.` };
-    }
-    const stale = staleFailedTicket(item);
-    if (stale !== undefined) {
-      await closeInboxItem(item, { outcome: "Withdrawn", from, comment: stale });
-      return { ok: false, error: stale };
-    }
-    for (const other of openFailedTicketItems(item.orderId, item.ticketId)) {
-      if (other.id !== item.id) await closeInboxItem(other, { outcome: "Withdrawn", from, comment: `Ticket #${item.ticketId} was decided in another item.` });
-    }
+  async function resolveFailedTicket(item: FailedTicketItem, decision: InboxDecision, comment: string, from: Surface): Promise<CommandResult> {
+    const stale = await decidingFailedTicket(item, from);
+    if (stale !== undefined) return { ok: false, error: stale };
     if (decision === "reject") {
       await closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
       if (comment !== "") {
@@ -2613,20 +2597,59 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       return { ok: true, orderId: item.orderId };
     }
-    await closeInboxItem(item, { outcome: "Approved", from, ...(resolveConflict && { comment: RESOLVE_CONFLICT_COMMENT }) });
+    await closeInboxItem(item, { outcome: "Approved", from });
+    await readyForAgentAgain(item);
+    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
+    await reconcile();
+    return { ok: true, orderId: item.orderId };
+  }
+
+  /**
+   * Resolve the conflict, on a Ticket stopped because conflict passes kept
+   * leaving the same conflict: the Ticket is ready-for-agent again and gets
+   * one more conflict pass, with a fresh prompt, instead of a fresh round of
+   * attempts. Refused on any other item.
+   */
+  async function resolveConflict(command: ResolveConflict): Promise<CommandResult<ResolveConflict>> {
+    if (!isSurface(command.from)) return { ok: false, error: "A decision must say which Surface it came from." };
+    const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
+    if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (!offersConflictResolution(item)) {
+      const ticket = item.kind === "FailedTicket" ? `Ticket #${item.ticketId}` : "This item";
+      return { ok: false, error: `${ticket} didn't stop on a repeated conflict, so there is no conflict to resolve: Retry or take it over.` };
+    }
+    const stale = await decidingFailedTicket(item, command.from);
+    if (stale !== undefined) return { ok: false, error: stale };
+    await closeInboxItem(item, { outcome: "Approved", from: command.from, comment: RESOLVE_CONFLICT_COMMENT });
+    await readyForAgentAgain(item);
+    await landing.resolveAgain(item.orderId, item.ticketId);
+    return { ok: true, orderId: item.orderId };
+  }
+
+  /**
+   * The first steps of any decision on a FailedTicket item: a stale item is
+   * withdrawn (and why is returned), else the Ticket's other open items are.
+   */
+  async function decidingFailedTicket(item: FailedTicketItem, from: Surface): Promise<string | undefined> {
+    const stale = staleFailedTicket(item);
+    if (stale !== undefined) {
+      await closeInboxItem(item, { outcome: "Withdrawn", from, comment: stale });
+      return stale;
+    }
+    for (const other of openFailedTicketItems(item.orderId, item.ticketId)) {
+      if (other.id !== item.id) await closeInboxItem(other, { outcome: "Withdrawn", from, comment: `Ticket #${item.ticketId} was decided in another item.` });
+    }
+    return undefined;
+  }
+
+  /** Marks a failed Ticket ready-for-agent again on its tracker. */
+  async function readyForAgentAgain(item: FailedTicketItem): Promise<void> {
     try {
       await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [READY_FOR_HUMAN]);
       await trackerOf(orders.get(item.orderId)!).addLabels(item.ticketId, [READY_FOR_AGENT]);
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
     }
-    if (resolveConflict) {
-      await landing.resolveAgain(item.orderId, item.ticketId);
-      return { ok: true, orderId: item.orderId };
-    }
-    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
-    await reconcile();
-    return { ok: true, orderId: item.orderId };
   }
 
   /** Why a FailedTicket item no longer stands, if it doesn't: its Ticket isn't Failed any more, or has a Run in flight. */
@@ -2810,6 +2833,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return orderDeletion.delete(command as DeleteOrder);
           case "ResolveInboxItem":
             return resolveInboxItem(command as ResolveInboxItem);
+          case "ResolveConflict":
+            return resolveConflict(command as ResolveConflict);
           case "AnswerQuestion":
             return answerQuestion(command as AnswerQuestion);
           case "SetOrderCap":

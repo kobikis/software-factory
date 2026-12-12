@@ -205,7 +205,7 @@ function Decision({
   /** Resolve the conflict, on a Ticket stopped because its conflict pass left the same conflict: one more conflict pass. */
   function resolveConflict() {
     if (sending) return;
-    void send({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "ui" });
+    void send({ type: "ResolveConflict", itemId: item.id, from: "ui" });
   }
 
   function approveFromKey() {

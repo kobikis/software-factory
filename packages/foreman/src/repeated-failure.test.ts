@@ -147,11 +147,23 @@ describe("a Ticket whose attempts fail the same way twice in a row", () => {
     await nextAttempt(1);
     await ports.agentRunner.fail(ticket().runId!, "The sandbox ran out of disk.");
 
-    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: failedTicketItems()[0]!.id, decision: "approve", resolveConflict: true, from: "ui" });
+    const result = await foreman.execute({ type: "ResolveConflict", itemId: failedTicketItems()[0]!.id, from: "ui" });
 
     expect(result).toMatchObject({ ok: false });
     expect(failedTicketItems()).toHaveLength(1);
     expect(implementers()).toHaveLength(2);
+  });
+
+  it("takes Resolve the conflict only as its own decision, and never from Telegram", async () => {
+    const { foreman, ports, ticket, failedTicketItems, nextAttempt } = await building();
+    await ports.agentRunner.fail(ticket().runId!, "The sandbox ran out of disk.");
+    await nextAttempt(1);
+    await ports.agentRunner.fail(ticket().runId!, "The sandbox ran out of disk.");
+    const itemId = failedTicketItems()[0]!.id;
+
+    expect(await foreman.execute({ type: "ResolveConflict", itemId, from: "telegram" })).toMatchObject({ ok: false });
+    expect(await foreman.execute({ type: "ResolveConflict", itemId, from: "fax" as never })).toEqual({ ok: false, error: "A decision must say which Surface it came from." });
+    expect(failedTicketItems()).toHaveLength(1);
   });
 });
 

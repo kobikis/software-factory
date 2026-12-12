@@ -298,7 +298,7 @@ export interface FailedTicketItem extends InboxItemBase {
    * Set when the Ticket stopped early because two attempts in a row failed
    * with the same signature (failure-signatures.ts): what repeated. Retry is
    * then "Retry anyway", and a repeated conflict also offers "Resolve the
-   * conflict" (`ResolveInboxItem.resolveConflict`).
+   * conflict" (the `ResolveConflict` command).
    */
   readonly repeated?: RepeatedFailure;
 }
@@ -914,7 +914,7 @@ export function decisionLabels(item: InboxItem & { readonly kind: DecisionItemKi
   return isDeliveredItem(item) ? { ...labels, approve: "Done" } : labels;
 }
 
-/** The third choice on a FailedTicket item that stopped on a repeated conflict: approve with `ResolveInboxItem.resolveConflict`. */
+/** The third choice on a FailedTicket item that stopped on a repeated conflict: the `ResolveConflict` command. */
 export const RESOLVE_CONFLICT_LABEL = "Resolve the conflict";
 
 /** How the item reads once the owner chose Resolve the conflict. */
