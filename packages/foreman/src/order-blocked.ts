@@ -1,4 +1,6 @@
+import type { OrderBlocked } from "./events.ts";
 import type { InboxItem } from "./inbox.ts";
+import type { Clock, Timer } from "./ports/index.ts";
 import { FAILURE_KIND_WORDS, timesInARow } from "./failure-signatures.ts";
 import { plural, usd } from "./text.ts";
 
@@ -43,4 +45,68 @@ function blockingReason(item: InboxItem): string | undefined {
     default:
       return undefined;
   }
+}
+
+/** Which open items' notices went out, so each goes out once, also across a restart. */
+export type OrderBlockedState = readonly string[];
+
+export interface OrderBlockedDeps {
+  readonly clock: Clock;
+  /** The item, while it is still open. */
+  readonly openItem: (itemId: string) => InboxItem | undefined;
+  /** Runs a timer's work as one Foreman step, so the checkpoint follows it. */
+  readonly serially: (task: () => Promise<void>) => Promise<void>;
+  readonly emit: (event: OrderBlocked) => Promise<void>;
+}
+
+/**
+ * The Foreman's watch on items that stop an Order (spec #175, change 8): one
+ * still open a minute after it opened is announced once, by an `OrderBlocked`
+ * event, which a Surface (Telegram) only renders and sends. Which items were
+ * announced is in the checkpoint, so after a restart (a drain, say) an item
+ * whose minute ran out while the factory was down is announced at once, and
+ * one already announced isn't again.
+ */
+export function createOrderBlockedNotices(deps: OrderBlockedDeps) {
+  const announced = new Set<string>();
+  /** Items waiting out their minute. */
+  const waiting = new Map<string, Timer>();
+
+  function watch(item: InboxItem): void {
+    if (announced.has(item.id) || waiting.has(item.id) || orderBlockedNotice(item) === undefined) return;
+    const due = Date.parse(item.openedAt) + ORDER_BLOCKED_DELAY_MS - deps.clock.now().getTime();
+    waiting.set(
+      item.id,
+      deps.clock.setTimer(Math.max(0, due), () => deps.serially(() => announce(item.id))),
+    );
+  }
+
+  async function announce(itemId: string): Promise<void> {
+    waiting.delete(itemId);
+    const item = deps.openItem(itemId);
+    const notice = item === undefined ? undefined : orderBlockedNotice(item);
+    if (notice === undefined || announced.has(itemId)) return;
+    announced.add(itemId);
+    await deps.emit({ type: "OrderBlocked", at: deps.clock.now().toISOString(), notice });
+  }
+
+  return {
+    /** An item opened: one that stops an Order starts its minute. */
+    opened: watch,
+    /** An item closed: nothing is announced for it any more. */
+    resolved(itemId: string): void {
+      waiting.get(itemId)?.cancel();
+      waiting.delete(itemId);
+      announced.delete(itemId);
+    },
+    snapshot(): OrderBlockedState {
+      return [...announced];
+    },
+    /** After a restart: which items were announced, and a minute (or what is left of it) for every other open one. */
+    restore(state: OrderBlockedState | undefined, open: Iterable<InboxItem>): void {
+      const items = [...open];
+      for (const itemId of state ?? []) if (items.some((item) => item.id === itemId)) announced.add(itemId);
+      for (const item of items) watch(item);
+    },
+  };
 }

@@ -3,6 +3,7 @@ import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { ConnectionChangeReason, ConnectionView } from "./connections.ts";
 import type { CostReport } from "./costs.ts";
 import type { DrainView } from "./drain.ts";
+import type { OrderBlockedNotice } from "./order-blocked.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
@@ -55,7 +56,8 @@ export type ForemanEvent =
   | McpConnectionChanged
   | McpConnectionRemoved
   | SandboxImageChanged
-  | DrainChanged;
+  | DrainChanged
+  | OrderBlocked;
 
 /**
  * What changed an MCP connection: the owner added, edited, turned on or off, switched or reviewed a tool, or changed
@@ -118,6 +120,19 @@ export interface SandboxImageChanged {
   readonly at: string;
   /** The repo whose image changed; none when it was the Base image. */
   readonly targetRepo?: string;
+  readonly order?: undefined;
+}
+
+/**
+ * An item that stops an Order (a Question, an OrderCap or a FailedTicket) is
+ * still open a minute after it opened: the owner's phone hears of it, once
+ * (order-blocked.ts). A notice only; the item is decided where it always is.
+ */
+export interface OrderBlocked {
+  readonly type: "OrderBlocked";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly notice: OrderBlockedNotice;
   readonly order?: undefined;
 }
 

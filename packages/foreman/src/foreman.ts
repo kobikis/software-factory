@@ -32,6 +32,7 @@ import type {
   CancelDrain,
 } from "./commands.ts";
 import { createDrain, DRAIN_TASK_REFUSAL, type DrainView } from "./drain.ts";
+import { createOrderBlockedNotices } from "./order-blocked.ts";
 import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
@@ -486,6 +487,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const watchdog = new RunWatchdog(ports.clock, (runId) => serially(() => stallRun(runId)));
 
+  /** Items that stop an Order and are still open a minute later are announced once (OrderBlocked). */
+  const orderBlocked = createOrderBlockedNotices({
+    clock: ports.clock,
+    openItem: (itemId) => inbox.get(itemId),
+    serially: (task) => serially(task),
+    emit: (event) => emit(event),
+  });
+
   /** Restart when idle: no new Run or Assistant Task starts, and the factory exits once nothing is at work. */
   const drain = createDrain({
     now: () => now(),
@@ -622,6 +631,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       deletedOrders: orderDeletion.snapshot(),
       mcpConnections: mcpConnections.snapshot(),
       sandboxImages: sandboxImages.snapshot(),
+      orderBlocked: orderBlocked.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -820,12 +830,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox.set(item.id, item);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
+    orderBlocked.opened(item);
     return item;
   }
 
   async function closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }> {
     const at = now();
     inbox.delete(item.id);
+    orderBlocked.resolved(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     const resolution = { ...fields, at };
     resolvedInbox = withRecentlyResolved(resolvedInbox, { ...item, resolution });
@@ -2051,6 +2063,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
     sandboxImages.restore(checkpoint.sandboxImages);
+    orderBlocked.restore(checkpoint.orderBlocked, inbox.values());
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();
 

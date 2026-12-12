@@ -35,7 +35,6 @@ async function building({ paired = true, knowsUiUrl = true } = {}) {
     api: telegram,
     token: FAKE_TELEGRAM_TOKENS.bot,
     retryDelayMs: 0,
-    clock: ports.clock,
     ...(knowsUiUrl && { uiUrl: UI_URL }),
     log: (line) => logged.push(line),
     owner: () => (paired ? String(OWNER.id) : undefined),
@@ -144,7 +143,7 @@ describe("an Inbox item that stops an Order sends the owner one Telegram notice"
     const foreman = createForeman(ports, { reconcileEveryMs: 0 });
     await foreman.ready();
     const telegram = new FakeTelegram();
-    bots.push(startTelegramBot({ foreman, api: telegram, token: FAKE_TELEGRAM_TOKENS.bot, retryDelayMs: 0, clock: ports.clock, uiUrl: UI_URL, owner: () => String(OWNER.id), pair: async () => false }));
+    bots.push(startTelegramBot({ foreman, api: telegram, token: FAKE_TELEGRAM_TOKENS.bot, retryDelayMs: 0, uiUrl: UI_URL, owner: () => String(OWNER.id), pair: async () => false }));
     telegram.message(OWNER, "/help");
     await vi.waitFor(() => expect(telegram.messages(OWNER.id)).toHaveLength(HELP_REPLY));
     const started = await foreman.execute({ type: "StartOrder", request: "Adopt pipecat 1.18", targetRepo: TARGET_REPO });

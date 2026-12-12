@@ -13,6 +13,7 @@ import type { ReviewsState } from "./reviews.ts";
 import type { SchedulesState } from "./schedules.ts";
 import type { McpConnectionsState } from "./mcp-connections.ts";
 import type { SandboxImagesState } from "./sandbox-images.ts";
+import type { OrderBlockedState } from "./order-blocked.ts";
 import { TICKET_ROLES } from "./tickets.ts";
 
 /**
@@ -59,6 +60,8 @@ export interface Checkpoint {
   readonly mcpConnections?: McpConnectionsState;
   /** The owner's Use the base image choices, by repo. Checkpoints from before per-repo images have none. */
   readonly sandboxImages?: SandboxImagesState;
+  /** The open items whose OrderBlocked notice went out. Missing from checkpoints saved before the Foreman sent them. */
+  readonly orderBlocked?: OrderBlockedState;
 }
 
 /** The checkpoint in `saved`, or undefined if there is none or it is from another version or isn't one. */
