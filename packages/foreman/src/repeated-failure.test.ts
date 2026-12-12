@@ -64,7 +64,7 @@ describe("a Ticket whose attempts fail the same way twice in a row", () => {
     expect(comments.at(-1)?.body).toContain("**The factory stopped this Ticket early.** Two attempts in a row ended with the same tests failing");
   });
 
-  it("stops after the second attempt on the same Diff-check finding, even on another line", async () => {
+  it("stops after the second attempt on the same Diff check finding, even on another line", async () => {
     const { ticket, branch, ports, failedTicketItems, implementers, nextAttempt } = await building();
     const failing = (line: number): DiffCheckResult => ({ files: 1, findings: [{ rule: "suppression", severity: "fail", path: "src/theme.ts", line, detail: "# noqa" }] });
     /** The pass comes back with the same finding twice, which fails its attempt as not converging. */

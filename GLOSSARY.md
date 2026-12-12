@@ -8,9 +8,17 @@ A personal system that turns a request into merged code. A request gets grilled 
 One request to change a target repo, followed from intake through grilling, spec, tickets and building to merged code. Its status is what the UI shows.
 _Avoid_: Build, job, project, request
 
+**Order status**:
+An open Order at a glance, as its page shows it under the phase stepper and the Assistant's `order_status` reads it: Now (the Runs at work), Waiting on you (the Order's open Inbox items and an unanswered grilling round) and Next (the Tickets still to start, each with what it waits for, and a Ticket whose conflict pass is due). Read-only; not the Order's phase, which is one step of it.
+_Avoid_: Dashboard, progress, Order summary
+
 **Ticket**:
 A vertical slice of an Order, small enough for one agent context, that declares which other Tickets block it.
 _Avoid_: Task, story, subtask
+
+**Touches**:
+The repo paths or globs a Ticket expects to change, named by the to-tickets PM. Two Tickets whose touches overlap are built one after another, never side by side: the later one is blocked on the earlier, with the shared path as the reason. Shared files (CLAUDE.md, a docs or ADR index) overlap only when both Tickets list the same file.
+_Avoid_: Footprint, file list, scope
 
 **Frontier**:
 The Tickets of an Order whose blockers are all done, so they can be worked now.
@@ -19,6 +27,10 @@ _Avoid_: Ready queue, backlog
 **Run**:
 One agent working one Ticket (or one Order phase) in its own isolated workspace, start to finish.
 _Avoid_: Job, session, execution, build
+
+**Failure signature**:
+What a failed attempt failed on, reduced so the same failure reads the same twice: the failing test ids, the conflicted paths, the Diff check findings (rule and path) or the reason. Two attempts in a row with the same signature stop the Ticket at once, its remaining attempts unused, since a Retry wouldn't help; a stall never counts as a repeat.
+_Avoid_: Error fingerprint, failure hash
 
 **Check**:
 An automated verification result on code, such as CI. A Local repo has no CI, so its merge Gate's one Check is `local tests`: the Run Recipe's Test command, run by the factory in a sandbox on the Integration Branch.
@@ -53,12 +65,16 @@ The one-time preparation that makes a repo a Target Repo. It is approved by the 
 _Avoid_: Setup, init, bootstrap
 
 **Run Recipe**:
-A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests. It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths; like the Test section, it is read from the default branch, so a Ticket can't loosen its own checks.
+A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests (its Test section, with an optional Test (failed first)). It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths, and its optional Warm and Warm inputs sections build the repo's dependencies into its Repo image. Like the Test section, every section is read from the default branch, so a Ticket can't loosen its own checks.
 _Avoid_: Start script, dev setup
 
 **Finish check**:
 The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done, after the Diff check and the evidence map check, which the hook makes first so a finding is fixed in the same turn. While a check finds something or the tests fail, the agent keeps working, up to twice per turn; then the attempt fails if the tests still fail.
 _Avoid_: Completion gate, pre-commit check
+
+**Test (failed first)**:
+An optional Run Recipe section naming a command that reruns only the tests that failed last time. After a failing finish check, the hook runs it first and the full Test command only once it passes, within the Test section's one time limit.
+_Avoid_: Quick test, retest, smoke test
 
 **Diff check**:
 A deterministic scan of each Implementer pass's changes against the Integration Branch it started from, run by code before any Reviewer: new suppressions, skipped or focused tests, deleted test files, anything shaped like a credential, and oversized files and changes. A failing pass goes back to the Implementer with each finding's file and line (ADR-0014). A Target Repo tunes it in its Run Recipe's Diff check section; nothing turns off the credential rule.
@@ -77,12 +93,20 @@ The sandbox image the factory builds itself from its own definition, holding all
 _Avoid_: Default image, sandbox image (alone), `make image`
 
 **Repo image**:
-A Target Repo's own sandbox image: the Base image plus only the toolchain its `.sandcastle/Dockerfile` (read from the default branch) adds, with the factory's own last stage on top. Every Run of that repo, its finish check and its `local tests` Check run in it; a repo without the file runs on the Base image (ADR-0018).
+A Target Repo's own sandbox image: the Base image plus only the toolchain its `.sandcastle/Dockerfile` (read from the default branch) adds, then its Warm step if its Run Recipe has one, with the factory's own last stage on top. Every Run of that repo, its finish check and its `local tests` Check run in it; a repo without the file runs on the Base image (ADR-0018).
 _Avoid_: Custom image, project image
+
+**Warm**:
+A Run Recipe's optional script that builds a repo's dependencies and template data (installed packages, a migrated template database) into its Repo image, once per image build instead of in every finish check. It runs after the repo's toolchain and before the factory's last stage, and only from its listed Warm inputs, whose contents are part of the image's tag, so changing a lockfile or a migration builds the image again.
+_Avoid_: Prebuild, cache step, bootstrap
 
 **Integration Branch**:
 The single branch where all of an Order's Ticket Runs land. The merge Gate approves it into main as one change.
 _Avoid_: Feature branch, Order branch
+
+**Conflict pass**:
+An Implementer pass that resolves a merge conflict between a Ticket's branch and the Integration Branch, started on the same branch with the merge already in progress. A conflict is never a failed attempt and a conflict pass never counts toward one; a pass that leaves the same conflict, or the third in a row on the same paths, stops the Ticket for the owner to decide.
+_Avoid_: Rebase, merge fix, conflict retry
 
 ## Actors
 
@@ -187,7 +211,7 @@ _Avoid_: Default skills, core skills, system skills
 ## Interaction
 
 **Surface**:
-A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, aiming a lesson (editing its audience and areas before approving it; Slack approves it as proposed), Forget, Forget everything, Pause memory, Clear log and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant, never Orders or Gates (ADR-0005).
+A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, aiming a lesson (editing its audience and areas before approving it; Slack approves it as proposed), Forget, Forget everything, Pause memory, Clear log and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant and never decides an Order's items or Gates; it only sends a notice, with a link to the item, when a Question, a cap hold or a Failed Ticket has stopped an Order for a minute (ADR-0005).
 _Avoid_: Channel, client, frontend
 
 **Coding Hours**:
@@ -201,6 +225,10 @@ _Avoid_: Billing pause, credit hold, auth failure
 **Agent mode**:
 Whether the factory runs pretend agents (canned, free, nothing leaves the Mac) or real agents (Claude Code in Docker, which spend real money). A Setting, read when the factory starts; the env file's FACTORY_AGENT_RUNNER wins, and dev runs are always pretend.
 _Avoid_: Runner mode, demo mode
+
+**Drain**:
+Restart when idle: the factory starts no new Run or Assistant Task, waits for the work in flight (Runs, Assistant Tasks, local tests, image builds and approved Assistant actions), then exits for launchd to start it again. Asked for from the web UI or `npm run restart:drain` on the Mac; cancelled the same ways until it restarts.
+_Avoid_: Graceful shutdown, maintenance mode, Restart now (which doesn't wait)
 
 **Inbox**:
 Everything currently waiting on the human: open Gates, agent questions, and Assistant actions awaiting approval.

@@ -80,11 +80,11 @@ describe("the cap estimate at the spec Gate", () => {
 
   it("says what it's based on", () => {
     expect(capEstimateText({ targetRepo: REPO, perLandedTicketUsd: 11.5, orders: 5, defaultCapUsd: 20 })).toBe(
-      "Estimate: $11.50 per landed Ticket, the median over the last 5 closed Orders of kobikis/turncall. Without a ceiling, the cap becomes 1.5 × the Ticket count × $11.50 when the Tickets are cut.",
+      "Estimate: $11.50 per landed Ticket, the median over the last 5 closed Orders of kobikis/turncall. Without a cap of your own, the cap becomes 1.5 × the Ticket count × $11.50 when the Tickets are cut.",
     );
     expect(capEstimateText({ targetRepo: REPO, perLandedTicketUsd: 8, orders: 1, defaultCapUsd: 20 })).toContain("over the last closed Order of kobikis/turncall");
     expect(capEstimateText({ targetRepo: REPO, orders: 0, defaultCapUsd: 20 })).toBe(
-      "Estimate: none yet, kobikis/turncall has no closed Order that landed a Ticket. Without a ceiling, the Settings default cap of $20.00 applies.",
+      "Estimate: none yet, kobikis/turncall has no closed Order that landed a Ticket. Without a cap of your own, the Settings default cap of $20.00 applies.",
     );
   });
 });

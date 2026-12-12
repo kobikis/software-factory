@@ -267,7 +267,7 @@ function done(map: readonly string[] | undefined): string {
 const checked = (options: StopOptions) => stop({ command: TESTS, base: BASE, rules: DEFAULT_DIFF_CHECK_RULES, ...options });
 
 describe("the finish-check hook's cheap checks, before the tests", { timeout: 30_000 }, () => {
-  it("continues the turn with a new `# noqa`'s Diff-check finding at its file and line, without running the tests", () => {
+  it("continues the turn with a new `# noqa`'s Diff check finding at its file and line, without running the tests", () => {
     ticketBranch();
     commit({ "app/main.py": "import os\nimport sys  # noqa\n" });
 

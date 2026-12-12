@@ -172,9 +172,9 @@ function Decision({
   const brainLesson = item.kind === "BrainChange" && isAimedLesson(item.proposal) ? item.proposal : undefined;
   const [tags, setTags] = useState<LessonTags>(lessonTags(brainLesson ?? {}));
   const specGate = item.kind === "SpecGate";
-  /** The spec Gate's optional ceiling, as typed: empty leaves the cap to the estimate. */
-  const [ceiling, setCeiling] = useState("");
-  const [ceilingError, setCeilingError] = useState<string | null>(null);
+  /** The spec Gate's optional Order cap, as typed: empty leaves the cap to the estimate. */
+  const [capInput, setCapInput] = useState("");
+  const [capError, setCapError] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
   /** A was pressed once: the approve-type button waits for A again or Enter. */
   const [armed, setArmed] = useState(false);
@@ -182,14 +182,14 @@ function Decision({
   const approveButton = useRef<HTMLButtonElement>(null);
   const hint = useId();
   const requestHint = useId();
-  const ceilingHint = useId();
+  const capHint = useId();
   const { sending, error, send } = useSend(() => onResolved(item.id));
 
   function approve() {
     if (sending) return;
     if (fields.current && !fields.current.reportValidity()) return;
-    const cap = specGate ? parseCostCap(ceiling) : { ok: true as const, capUsd: undefined };
-    setCeilingError(cap.ok ? null : cap.error);
+    const cap = specGate ? parseCostCap(capInput) : { ok: true as const, capUsd: undefined };
+    setCapError(cap.ok ? null : cap.error);
     if (!cap.ok) return;
     void send({
       type: "ResolveInboxItem",
@@ -274,21 +274,21 @@ function Decision({
           }}
         >
           <Label>
-            Ceiling (optional)
+            Cap (optional)
             <Input
-              value={ceiling}
-              onChange={(event) => setCeiling(event.target.value)}
+              value={capInput}
+              onChange={(event) => setCapInput(event.target.value)}
               inputMode="decimal"
               placeholder="e.g. $40"
-              aria-describedby={ceilingHint}
-              aria-invalid={ceilingError !== null || undefined}
+              aria-describedby={capHint}
+              aria-invalid={capError !== null || undefined}
               className="max-w-40 tabular-nums"
             />
           </Label>
-          <p id={ceilingHint} className="m-0 text-xs text-muted-foreground">
+          <p id={capHint} className="m-0 text-xs text-muted-foreground">
             The Order&apos;s cap from approval on. Leave it empty to set the cap from the estimate when the Tickets are cut.
           </p>
-          <ErrorLine error={ceilingError} />
+          <ErrorLine error={capError} />
         </form>
       )}
       {rejecting ? (

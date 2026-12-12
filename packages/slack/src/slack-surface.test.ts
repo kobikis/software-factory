@@ -584,7 +584,7 @@ describe("the spec Gate in the Order's Slack thread", () => {
     const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
     const detail = sections.find((text) => text.includes("A toggle in the header."));
     expect(detail).toContain(
-      "_Estimate: none yet, kobikis/example-app has no closed Order that landed a Ticket. Without a ceiling, the Settings default cap of $20.00 applies._",
+      "_Estimate: none yet, kobikis/example-app has no closed Order that landed a Ticket. Without a cap of your own, the Settings default cap of $20.00 applies._",
     );
     expect(detail!.indexOf("Estimate:")).toBeLessThan(detail!.indexOf("A toggle in the header."));
   });

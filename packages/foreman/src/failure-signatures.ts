@@ -4,7 +4,7 @@ import type { RunView } from "./orders.ts";
 /**
  * What kind of failure ended an attempt (spec #175, change 2): a conflict
  * with the Integration Branch a conflict pass didn't resolve, failing tests
- * at the finish check, a Diff-check finding, or anything else (its reason).
+ * at the finish check, a Diff check finding, or anything else (its reason).
  */
 export type FailureKind = "conflict" | "tests" | "diffCheck" | "reason";
 
@@ -111,7 +111,7 @@ export function failingTestIds(output: string): string[] {
 export const FAILURE_KIND_WORDS: Readonly<Record<FailureKind, string>> = {
   conflict: "conflict",
   tests: "failing tests",
-  diffCheck: "Diff-check finding",
+  diffCheck: "Diff check finding",
   reason: "failure",
 };
 

@@ -59,10 +59,10 @@ export function ticketsCap(perLandedTicketUsd: number, ticketCount: number): num
 export function capEstimateText(estimate: CapEstimate): string {
   const { targetRepo } = estimate;
   if (estimate.perLandedTicketUsd === undefined) {
-    return `Estimate: none yet, ${targetRepo} has no closed Order that landed a Ticket. Without a ceiling, the Settings default cap of ${usd(estimate.defaultCapUsd)} applies.`;
+    return `Estimate: none yet, ${targetRepo} has no closed Order that landed a Ticket. Without a cap of your own, the Settings default cap of ${usd(estimate.defaultCapUsd)} applies.`;
   }
   const per = usd(estimate.perLandedTicketUsd);
-  return `Estimate: ${per} per landed Ticket, the median over ${lastClosedOrders(estimate.orders)} of ${targetRepo}. Without a ceiling, the cap becomes ${CAP_ESTIMATE_FACTOR} × the Ticket count × ${per} when the Tickets are cut.`;
+  return `Estimate: ${per} per landed Ticket, the median over ${lastClosedOrders(estimate.orders)} of ${targetRepo}. Without a cap of your own, the cap becomes ${CAP_ESTIMATE_FACTOR} × the Ticket count × ${per} when the Tickets are cut.`;
 }
 
 /** "the last closed Order", "the last 3 closed Orders". */
