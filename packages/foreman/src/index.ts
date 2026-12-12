@@ -403,6 +403,8 @@ export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export { isTelegramDecidable, TELEGRAM_ASSISTANT_ONLY } from "./telegram-scope.ts";
+export { ORDER_BLOCKED_DELAY_MS, orderBlockedNotice } from "./order-blocked.ts";
+export type { OrderBlockedNotice } from "./order-blocked.ts";
 export {
   isTelegramBotToken,
   isTelegramUserId,

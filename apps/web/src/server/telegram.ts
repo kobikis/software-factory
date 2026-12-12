@@ -19,6 +19,15 @@ function fakeTelegram(): boolean {
   return process.env.FACTORY_FAKE_TELEGRAM === "1";
 }
 
+/**
+ * Where the owner opens the UI, for the link in an Order-blocked notice:
+ * `FACTORY_UI_URL` (the tailnet address a phone can open), else this Mac's
+ * own address on `FACTORY_PORT`.
+ */
+export function telegramUiUrl(env: Readonly<Record<string, string | undefined>>): string {
+  return env.FACTORY_UI_URL?.trim() || `http://localhost:${env.FACTORY_PORT?.trim() || "3000"}`;
+}
+
 /** Whether the env file sets Telegram's token: it wins over the Connections page. */
 function telegramFromEnv(): boolean {
   return Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim());
@@ -40,6 +49,7 @@ export async function attachTelegram(foreman: Foreman, env: Readonly<Record<stri
     fromEnv: telegramFromEnv,
     now: () => new Date(),
     fake: fake !== undefined,
+    uiUrl: telegramUiUrl(env),
   });
   holder.__softwareFactoryTelegram = { connector, ...(fake !== undefined && { fake }) };
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
