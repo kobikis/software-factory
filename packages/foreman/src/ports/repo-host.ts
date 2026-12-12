@@ -38,9 +38,10 @@ export interface RepoHost {
   isMerged(targetRepo: string, number: string): Promise<boolean>;
   /**
    * The Checks (CI and the like) on the pull request's latest push, in the
-   * host's order. A repo without CI has none, which is not the same as pending.
+   * host's order, with the commit they were read on when the host says. A
+   * repo without CI has none, which is not the same as pending.
    */
-  checks(targetRepo: string, number: string): Promise<readonly Check[]>;
+  checks(targetRepo: string, number: string): Promise<PullRequestChecks>;
   /**
    * How big the pull request is: files changed, lines added and removed (on
    * GitHub, the PR's `changed_files`, `additions` and `deletions`). None where
@@ -135,6 +136,19 @@ export interface DeliveredBranch {
   readonly patch: string;
   /** True when `patch` was cut short. */
   readonly patchTruncated: boolean;
+}
+
+/** What the host reads of a pull request's Checks. */
+export interface PullRequestChecks {
+  /**
+   * The commit they were read on (GitHub's `headRefOid`), when the host says.
+   * A host that says registers a push's CI some time after the push, so until
+   * it reports the pushed commit, or soon after, the set may be empty or hold
+   * only Checks that don't depend on the commit: the merge Gate waits out a
+   * settle window. A host that doesn't say has the push's Checks at once.
+   */
+  readonly head?: string;
+  readonly checks: readonly Check[];
 }
 
 /** One Check on a pull request's latest push, such as a CI job. */

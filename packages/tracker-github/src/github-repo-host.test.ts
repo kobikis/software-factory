@@ -138,7 +138,7 @@ describe("GitHubRepoHost", () => {
       { __typename: "StatusContext", context: "security", state: "ERROR", targetUrl: "" },
     ]);
 
-    expect(await host.checks(REPO, "1")).toEqual([
+    expect((await host.checks(REPO, "1")).checks).toEqual([
       { name: "test", state: "passed", url: "https://ci/test" },
       { name: "lint", state: "passed" },
       { name: "e2e", state: "pending", url: "https://ci/e2e" },
@@ -147,6 +147,16 @@ describe("GitHubRepoHost", () => {
       { name: "license", state: "passed" },
       { name: "security", state: "failed" },
     ]);
+  });
+
+  it("says which commit it read a PR's Checks on: the PR's head", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    const head = "9f".repeat(20);
+    github.setHead(1, head);
+    github.setStatusCheckRollup(1, [{ __typename: "StatusContext", context: "Mintlify Deployment", state: "SUCCESS", targetUrl: "" }]);
+
+    expect(await host.checks(REPO, "1")).toEqual({ head, checks: [{ name: "Mintlify Deployment", state: "passed" }] });
   });
 
   it("reads a PR's change size from GitHub: files changed, lines added and removed", async () => {
@@ -161,7 +171,7 @@ describe("GitHubRepoHost", () => {
     const { host } = setup();
     await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
 
-    expect(await host.checks(REPO, "1")).toEqual([]);
+    expect((await host.checks(REPO, "1")).checks).toEqual([]);
   });
 
   it("closes a PR with a comment saying why", async () => {

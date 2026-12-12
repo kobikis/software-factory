@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
 import { cannedCost, cannedVerdict, createFakePorts, type FakePorts } from "./fakes/index.ts";
+import { CHECKS_POLL_MS, CHECKS_SETTLE_MS } from "./merge-gate.ts";
 
 const REPO = "kobikis/example-app";
 const SCENARIOS = [
@@ -88,7 +89,7 @@ describe("The merge Gate", () => {
     const pr = ports.repoHost.pullRequests[0]!;
     expect(pr.body).toContain(order().spec!.url);
     expect(pr.body).toContain("3 of 3 Holdout Scenarios pass");
-    expect(order().mergeGate).toEqual({ pullRequest: { number: pr.number, url: pr.url }, checks: [], checking: false });
+    expect(order().mergeGate).toEqual({ pullRequest: { number: pr.number, url: pr.url }, checks: [], checking: false, head: expect.any(String) });
 
     const gate = gateOf(context, orderId)!;
     expect(gate).toMatchObject({
@@ -124,6 +125,66 @@ describe("The merge Gate", () => {
     expect(order().mergeGate).toMatchObject({ checks: [{ name: "test", state: "failed" }], checking: false });
     expect(gateOf(context, orderId)?.checks).toEqual([{ name: "test", state: "failed", url: "https://ci/1" }]);
     expect(order().conversation.at(-1)!.text).toBe("The merge Gate is open: PR #1 has 0 of 1 Checks pass, 1 failed.");
+  });
+
+  it("waits out a settle window after the push, so an early rollup with an unrelated status doesn't open it (turncall#576)", async () => {
+    const context = factory();
+    const { ports } = context;
+    // Right after the push GitHub holds only a docs deployment's status; the commit's own CI isn't registered yet.
+    ports.repoHost.reportHeads(REPO);
+    ports.repoHost.setCi(REPO, [{ name: "Mintlify Deployment", state: "passed" }]);
+    const { orderId, order } = await atMergeGate(context);
+
+    expect(gateOf(context, orderId)).toBeUndefined();
+    expect(order().mergeGate).toMatchObject({ checking: true, head: expect.any(String) });
+
+    ports.repoHost.setChecks(REPO, "1", [
+      { name: "Mintlify Deployment", state: "passed" },
+      { name: "test", state: "failed", url: "https://ci/test" },
+      { name: "dco", state: "failed", url: "https://ci/dco" },
+    ]);
+    await ports.clock.advance(CHECKS_SETTLE_MS - 1);
+    expect(gateOf(context, orderId)).toBeUndefined();
+    await ports.clock.advance(1);
+
+    expect(gateOf(context, orderId)?.checks.map((check) => [check.name, check.state])).toEqual([
+      ["Mintlify Deployment", "passed"],
+      ["test", "failed"],
+      ["dco", "failed"],
+    ]);
+    expect(order().conversation.at(-1)!.text).toBe("The merge Gate is open: PR #1 has 1 of 3 Checks pass, 2 failed.");
+  });
+
+  it("waits out the settle window on an empty rollup, then opens showing no Checks", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.reportHeads(REPO);
+    const { orderId, order } = await atMergeGate(context);
+
+    expect(gateOf(context, orderId)).toBeUndefined();
+    await ports.clock.advance(CHECKS_SETTLE_MS - 1);
+    expect(gateOf(context, orderId)).toBeUndefined();
+    await ports.clock.advance(1);
+
+    expect(gateOf(context, orderId)?.checks).toEqual([]);
+    expect(order().conversation.at(-1)!.text).toBe("The merge Gate is open: PR #1 has no Checks.");
+  });
+
+  it("keeps waiting while the host still reads Checks on the commit before the push", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.reportHeads(REPO);
+    const { orderId, order } = await atMergeGate(context);
+
+    // The PR's head hasn't moved to the pushed commit yet: what the host reads belongs to the old one.
+    ports.repoHost.setChecks(REPO, "1", [{ name: "test", state: "passed" }], "0ld0ld0");
+    await ports.clock.advance(CHECKS_SETTLE_MS + CHECKS_POLL_MS);
+    expect(gateOf(context, orderId)).toBeUndefined();
+    expect(order().mergeGate).toMatchObject({ checks: [], checking: true });
+
+    ports.repoHost.setChecks(REPO, "1", [{ name: "test", state: "failed" }]);
+    await ports.clock.advance(CHECKS_POLL_MS);
+    expect(gateOf(context, orderId)?.checks).toEqual([{ name: "test", state: "failed" }]);
   });
 
   it("merges the PR into main when the owner approves, and the Order moves on to Retro", async () => {

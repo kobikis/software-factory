@@ -31,6 +31,8 @@ interface FakePull {
   readonly base: string;
   state: "open" | "closed" | "merged";
   comments: string[];
+  /** The head commit's sha, as `gh pr view --json headRefOid` gives it. */
+  headRefOid: string;
   /** As `gh pr view --json statusCheckRollup` gives it: check runs and commit statuses mixed. */
   statusCheckRollup: Record<string, unknown>[];
   /** The REST pull request's size fields. */
@@ -70,6 +72,13 @@ export class FakeGitHub {
     const pull = this.#pulls.get(number);
     if (!pull) throw new Error(`No pull request #${number}`);
     pull.statusCheckRollup = rollup;
+  }
+
+  /** Moves the pull request's head to `sha`, as a push to its branch does once GitHub has taken it in. */
+  setHead(number: number, sha: string): void {
+    const pull = this.#pulls.get(number);
+    if (!pull) throw new Error(`No pull request #${number}`);
+    pull.headRefOid = sha;
   }
 
   /** Sets the size GitHub reports for the pull request. */
@@ -252,6 +261,7 @@ export class FakeGitHub {
         base,
         state: "open",
         comments: [],
+        headRefOid: "0".repeat(40),
         statusCheckRollup: [],
         size: { additions: 0, deletions: 0, changed_files: 0 },
       };
@@ -368,6 +378,7 @@ export class FakeGitHub {
       headRefName: pull.head,
       baseRefName: pull.base,
       state: pull.state.toUpperCase(),
+      headRefOid: pull.headRefOid,
       statusCheckRollup: pull.statusCheckRollup,
     };
   }

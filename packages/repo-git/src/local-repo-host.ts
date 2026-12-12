@@ -4,11 +4,11 @@ import { pathToFileURL } from "node:url";
 import { deliveredBranchFor } from "@software-factory/foreman";
 import type {
   ChangeSize,
-  Check,
   DeliveredBranch,
   LocalRepos,
   NewRepo,
   ProposedBranch,
+  PullRequestChecks,
   RepoDoc,
   RepoDocs,
   RepoFileEntry,
@@ -268,8 +268,8 @@ export class LocalRepoHost implements RepoHost {
    * A Local repo has no host CI. Its merge Gate's one Check, `local tests`, is
    * run by the Foreman itself through the agent runner (see local-tests.ts).
    */
-  async checks(_targetRepo: string, _number: string): Promise<readonly Check[]> {
-    return [];
+  async checks(_targetRepo: string, _number: string): Promise<PullRequestChecks> {
+    return { checks: [] };
   }
 
   /** A Delivered branch's size is in its `stat`, which the merge Gate reads; there is no host to ask. */

@@ -56,6 +56,7 @@ import type {
   NewRepo,
   ProposedBranch,
   PullRequest,
+  PullRequestChecks,
   RepoDoc,
   RepoDocs,
   Repo,
@@ -410,6 +411,11 @@ export class InMemoryRepo implements Repo {
     return { deleted, failed: [] };
   }
 
+  /** The branch's tip sha, or undefined if there's no such branch. */
+  tipOf(targetRepo: string, branch: string): string | undefined {
+    return this.#repo(targetRepo).branches.get(branch);
+  }
+
   /** Every branch the Target Repo has, sorted, for tests to look at. */
   branches(targetRepo: string): readonly string[] {
     return [...this.#repo(targetRepo).branches.keys()].sort();
@@ -623,6 +629,10 @@ export class InMemoryRepoHost implements RepoHost {
   readonly #unmergeable = new Map<string, string>();
   readonly #checks = new Map<string, readonly Check[]>();
   readonly #ci = new Map<string, readonly Check[]>();
+  /** Repos whose host says which commit it read the Checks on, as GitHub does. */
+  readonly #reportsHeads = new Set<string>();
+  /** The commit each pull request's Checks are read on, by `repo#number`, where its host says. */
+  readonly #heads = new Map<string, string>();
   readonly #repo: InMemoryRepo | undefined;
   readonly pullRequests: FakePullRequest[] = [];
   /** Repos that don't exist on the host until created, by name or by `prefix*`. Every other repo exists. */
@@ -776,14 +786,37 @@ export class InMemoryRepoHost implements RepoHost {
   setCi(targetRepo: string, checks: readonly Check[]): void {
     this.#ci.set(targetRepo, checks);
   }
-  /** Sets the Checks the host reports on the pull request's latest push, e.g. once CI has finished. */
-  setChecks(targetRepo: string, number: string, checks: readonly Check[]): void {
-    this.#require(targetRepo, number);
-    this.#checks.set(`${targetRepo}#${number}`, checks);
+  /**
+   * Makes the repo's host say which commit it read a pull request's Checks
+   * on, as GitHub does: the branch's tip at the latest push, unless
+   * `setChecks` says otherwise. The merge Gate then gives each push a settle
+   * window, since such a host registers CI late.
+   */
+  reportHeads(targetRepo: string): void {
+    this.#reportsHeads.add(targetRepo);
   }
-  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+  /**
+   * Sets the Checks the host reports on the pull request's latest push, e.g.
+   * once CI has finished; with `head`, as read on that commit instead (say,
+   * the one before the push, when the host hasn't caught up with it yet).
+   */
+  setChecks(targetRepo: string, number: string, checks: readonly Check[], head?: string): void {
+    const pr = this.#require(targetRepo, number);
+    this.#checks.set(`${targetRepo}#${number}`, checks);
+    this.#setHead(targetRepo, number, head ?? this.#tipOf(targetRepo, pr.branch));
+  }
+  async checks(targetRepo: string, number: string): Promise<PullRequestChecks> {
     this.#require(targetRepo, number);
-    return this.#checks.get(`${targetRepo}#${number}`) ?? [];
+    const head = this.#heads.get(`${targetRepo}#${number}`);
+    return { checks: this.#checks.get(`${targetRepo}#${number}`) ?? [], ...(head !== undefined && { head }) };
+  }
+  #tipOf(targetRepo: string, branch: string): string | undefined {
+    return this.#repo?.tipOf(targetRepo, branch);
+  }
+  #setHead(targetRepo: string, number: string, head: string | undefined): void {
+    const key = `${targetRepo}#${number}`;
+    if (this.#reportsHeads.has(targetRepo) && head !== undefined) this.#heads.set(key, head);
+    else this.#heads.delete(key);
   }
   /**
    * A pull request's size, as GitHub counts it: what its branch changed since
@@ -812,12 +845,14 @@ export class InMemoryRepoHost implements RepoHost {
       open.pushes += 1;
       open.body = input.body;
       this.#checks.set(`${input.targetRepo}#${open.number}`, ci);
+      this.#setHead(input.targetRepo, open.number, this.#tipOf(input.targetRepo, input.branch));
       return { number: open.number, url: open.url };
     }
     const number = String(this.pullRequests.length + 1);
     const url = `memory://${input.targetRepo}/pull/${number}`;
     this.pullRequests.push({ ...input, number, url, state: "open", pushes: 1 });
     this.#checks.set(`${input.targetRepo}#${number}`, ci);
+    this.#setHead(input.targetRepo, number, this.#tipOf(input.targetRepo, input.branch));
     return { number, url };
   }
   async mergePullRequest(targetRepo: string, number: string): Promise<void> {
