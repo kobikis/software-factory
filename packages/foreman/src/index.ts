@@ -313,8 +313,10 @@ export { readDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-
 export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
 export type { CredentialShape } from "./secret-shapes.ts";
 export {
+  FINISH_CHECK_BASE_BRANCH_VAR,
   FINISH_CHECK_COMMAND_VAR,
-  FINISH_CHECK_HOOK,
+  FINISH_CHECK_CRITERIA_VAR,
+  FINISH_CHECK_DIFF_RULES_VAR,
   FINISH_CHECK_HOOK_PATH,
   FINISH_CHECK_SETTINGS,
   FINISH_CHECK_SETTINGS_PATH,
@@ -322,6 +324,7 @@ export {
   MAX_FINISH_CHECK_CONTINUATIONS,
   parseFinishCheckReport,
 } from "./finish-check-hook.ts";
+export { passDiffArgs, passHistoryArgs, type PassBranches } from "./pass-diff.ts";
 export type { BootSteps } from "./run-recipe.ts";
 export {
   evidenceByScenario,

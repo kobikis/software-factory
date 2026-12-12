@@ -491,6 +491,8 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(run.request.readOnly === true && { readOnly: true }),
         ...(run.request.editablePaths !== undefined && { editablePaths: run.request.editablePaths }),
         ...(run.request.finishCheck !== undefined && { finishCheck: run.request.finishCheck }),
+        ...(run.request.diffCheck !== undefined && { diffCheck: run.request.diffCheck }),
+        ...(run.request.criteriaCount !== undefined && { criteriaCount: run.request.criteriaCount }),
         model: run.model,
         prompt,
         appendSystemPrompt:
