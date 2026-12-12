@@ -314,7 +314,7 @@ export {
   type DiffCheckSettingsView,
 } from "./diff-check-settings.ts";
 export { readDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
-export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
+export { CREDENTIAL_SHAPES, TELEGRAM_TOKEN_PATTERN } from "./secret-shapes.ts";
 export type { CredentialShape } from "./secret-shapes.ts";
 export {
   FINISH_CHECK_BASE_BRANCH_VAR,
@@ -427,7 +427,6 @@ export {
   TELEGRAM_BOTFATHER_URL,
   TELEGRAM_PAIRING_MINUTES,
   TELEGRAM_PRIVACY_NOTE,
-  TELEGRAM_TOKEN_PATTERN,
   telegramPairCommand,
 } from "./telegram-bot.ts";
 export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";

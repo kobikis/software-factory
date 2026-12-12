@@ -100,6 +100,16 @@ function stop(options: StopOptions = {}) {
   return { status: result.status, decision, report: report as FinishCheck, durationMs: durationMs! };
 }
 
+describe("the finish-check hook's bundle", () => {
+  it("holds only the modules its checks need: nothing of the Telegram bot, the Surfaces or the Foreman's state", () => {
+    const modules = [...HOOK.matchAll(/^\/\/ --- (\S+) ---$/gm)].map((match) => match[1]);
+
+    expect(modules).toContain("secret-shapes.ts");
+    expect(modules).not.toContain("telegram-bot.ts");
+    expect(HOOK).not.toContain("BotFather");
+  });
+});
+
 describe("the finish-check Stop hook", { timeout: 30_000 }, () => {
   it("lets the Implementer finish when the tests pass, and reports the pass", () => {
     const outcome = stop({ command: "echo all 12 tests passed" });
