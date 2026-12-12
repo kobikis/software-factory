@@ -771,7 +771,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
     startTicketing: (order, spec) => budget.startWhenAllowed(order, () => startTicketing(order, spec)),
     estimateCap: (order) => capEstimate(orders.values(), order.targetRepo, budget.settings().orderCapUsd),
-    approveBudget: (order, estimate, capUsd) => budget.approveSpec(order, estimate, capUsd, "ui"),
+    approveBudget: (order, estimate, capUsd, from) => budget.approveSpec(order, estimate, capUsd, from),
     regrill: (order, rejection) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, rejection))),
   });
 

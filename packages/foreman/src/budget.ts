@@ -339,6 +339,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       const { capFromTickets: basis, ...rest } = order;
       const capUsd = ticketsCap(basis.perLandedTicketUsd, ticketCount);
       const noted = await host.post(rest, { author: "Factory", text: ticketsCapText(capUsd, ticketCount, basis) });
+      // No owner acts here; "ui" only names where a lifted cap hold was resolved, should there be one.
       await changeCap(noted, capUsd, "ui");
     },
 

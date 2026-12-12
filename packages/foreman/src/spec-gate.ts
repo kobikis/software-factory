@@ -18,7 +18,7 @@ export interface SpecGateDeps extends ForemanContext {
   /** What the Order's budget will be, from its Target Repo's closed Orders. */
   estimateCap(order: OrderView): CapEstimate;
   /** The spec was approved, with the owner's ceiling or without: the budget's part (budget.ts `approveSpec`). */
-  approveBudget(order: OrderView, estimate: CapEstimate, capUsd: number | undefined): Promise<void>;
+  approveBudget(order: OrderView, estimate: CapEstimate, capUsd: number | undefined, from: ResolveInboxItem["from"]): Promise<void>;
   /** A rejected spec sends the Order back to grilling with the owner's comment, when it may start a Run. */
   regrill(order: OrderView, rejection: { comment: string; spec: SpecView }): Promise<void>;
 }
@@ -71,7 +71,7 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
       if (command.decision === "approve") {
         if (command.capUsd !== undefined && !isPositiveAmount(command.capUsd)) return { ok: false, error: "An Order's cap must be a positive dollar amount." };
         const approval = await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
-        await deps.approveBudget(deps.order(order.id), item.estimate ?? deps.estimateCap(order), command.capUsd);
+        await deps.approveBudget(deps.order(order.id), item.estimate ?? deps.estimateCap(order), command.capUsd, command.from);
         await deps.writeDossier(deps.order(order.id), item.spec, approval);
         const ticketing = deps.save({ ...deps.order(order.id), phase: "Ticketing" });
         await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: ticketing });
