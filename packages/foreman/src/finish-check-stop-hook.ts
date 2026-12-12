@@ -24,6 +24,7 @@ import {
 } from "./finish-check-hook.ts";
 import { passDiffArgs, passHistoryArgs } from "./pass-diff.ts";
 import type { FinishCheck, FinishCheckStage } from "./ports/agent-runner.ts";
+import { timeLimitWords } from "./text.ts";
 
 /**
  * The hook reads Claude Code's Stop input on stdin. It acts only when the
@@ -102,14 +103,6 @@ function report(check: FinishCheck): void {
 
 function block(reason: string): void {
   process.stdout.write(JSON.stringify({ decision: "block", reason }) + "\n");
-}
-
-function plural(count: number, noun: string): string {
-  return count + " " + noun + (count === 1 ? "" : "s");
-}
-
-function duration(seconds: number): string {
-  return seconds % 60 === 0 ? plural(seconds / 60, "minute") : plural(seconds, "second");
 }
 
 /** The end of the output, from a line start, at most TAIL_CHARS long. */
@@ -453,7 +446,7 @@ async function main(): Promise<void> {
     return;
   }
   report({ ...failed, continuation });
-  const why = result.timedOut ? "ran past their time limit of " + duration(timeoutSeconds) + ", which counts as failing" : failedFirst ? "still fail" : "fail";
+  const why = result.timedOut ? "ran past their time limit of " + timeLimitWords(timeoutSeconds) + ", which counts as failing" : failedFirst ? "still fail" : "fail";
   block(
     [
       "Finish check: " +

@@ -5,7 +5,7 @@ import type { OrderView, RunView } from "./orders.ts";
 import type { FinishCheck, FinishCheckRequest, ForemanPorts, PassedTree, RepoHost, Tracker } from "./ports/index.ts";
 import { withActivity } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
-import { clockTime, errorText, plural } from "./text.ts";
+import { clockTime, errorText, timeLimitWords } from "./text.ts";
 
 /** What the finish checks need from the Foreman. */
 export interface FinishChecksContext extends Pick<ForemanContext, "now" | "save" | "emit"> {
@@ -23,7 +23,7 @@ const NO_TEST_SECTION = `The Run Recipe (${ONBOARDING_FILES.runRecipe}) on the d
 /** " of 10 minutes", or nothing without a time limit. */
 export function timeLimit(seconds: number | undefined): string {
   if (seconds === undefined) return "";
-  return ` of ${seconds % 60 === 0 ? plural(seconds / 60, "minute") : plural(seconds, "second")}`;
+  return ` of ${timeLimitWords(seconds)}`;
 }
 
 /** One line on how a finish check went, for a Ticket comment or a Reviewer's prompt. */

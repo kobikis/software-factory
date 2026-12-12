@@ -8,7 +8,7 @@ import {
   errorText,
   runBranch,
   MAX_FINISH_CHECK_CONTINUATIONS,
-  plural,
+  timeLimitWords,
   pathMatchesAny,
   usd,
   LIBRARY_PLUGIN,
@@ -778,7 +778,7 @@ function stillFailing(check: FinishCheck): string {
   const limit = check.timeLimitSeconds;
   const how =
     check.timedOut === true
-      ? `ran past their time limit${limit === undefined ? "" : ` of ${limit % 60 === 0 ? plural(limit / 60, "minute") : plural(limit, "second")}`}`
+      ? `ran past their time limit${limit === undefined ? "" : ` of ${timeLimitWords(limit)}`}`
       : "fail";
   const command = check.command === undefined ? "" : ` (\`${check.command}\`)`;
   const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n${check.output}`;

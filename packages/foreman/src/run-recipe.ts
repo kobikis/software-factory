@@ -117,17 +117,22 @@ const TIME_LIMIT = /time limit\W*(\d+)\s*(minutes?|mins?|m|seconds?|secs?|s)\b/i
 
 /** A section's command: its first code block, else its first inline code, else its first line. Undefined if empty or None. */
 function sectionCommand(text: string): string | undefined {
+  const command = codeBlock(text) ?? (/`([^`]+)`/.exec(text)?.[1] ?? text.split("\n").find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
+  return saysNone(command) ? undefined : command;
+}
+
+/** A section's first fenced code block (``` or ~~~), trimmed; undefined when it has none. */
+function codeBlock(text: string): string | undefined {
   const lines = text.split("\n");
   const fence = lines.findIndex((line) => /^\s*(```|~~~)/.test(line));
-  let command: string | undefined;
-  if (fence !== -1) {
-    const close = lines.findIndex((line, index) => index > fence && /^\s*(```|~~~)/.test(line));
-    command = lines.slice(fence + 1, close === -1 ? undefined : close).join("\n").trim();
-  } else {
-    const inline = /`([^`]+)`/.exec(text)?.[1];
-    command = (inline ?? lines.find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
-  }
-  return command === "" || /^none\.?$/i.test(command) ? undefined : command;
+  if (fence === -1) return undefined;
+  const close = lines.findIndex((line, index) => index > fence && /^\s*(```|~~~)/.test(line));
+  return lines.slice(fence + 1, close === -1 ? undefined : close).join("\n").trim();
+}
+
+/** Whether a section's command or script is empty, or says None. */
+function saysNone(command: string): boolean {
+  return command === "" || /^none\.?$/i.test(command);
 }
 
 /**
@@ -186,14 +191,8 @@ export function warmInputPath(raw: string): string | undefined {
 export function warmStep(recipe: string): WarmStep | undefined {
   const text = section(recipe, "Warm");
   if (text === undefined) return undefined;
-  const lines = text.split("\n");
-  const fence = lines.findIndex((line) => /^\s*(```|~~~)/.test(line));
-  let script = text;
-  if (fence !== -1) {
-    const close = lines.findIndex((line, index) => index > fence && /^\s*(```|~~~)/.test(line));
-    script = lines.slice(fence + 1, close === -1 ? undefined : close).join("\n").trim();
-  }
-  if (script === "" || /^none\.?$/i.test(script)) return undefined;
+  const script = codeBlock(text) ?? text;
+  if (saysNone(script)) return undefined;
   const inputs: string[] = [];
   for (const line of (section(recipe, "Warm inputs") ?? "").split("\n")) {
     const raw = INPUT_ITEM.exec(line)?.[1];
