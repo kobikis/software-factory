@@ -198,6 +198,7 @@ describe("Retro", () => {
       "Run outcomes",
       "Verifying rounds",
       "Cost",
+      "Where the time went",
       "Retro",
       "Retro",
       "Closed",
@@ -210,6 +211,9 @@ describe("Retro", () => {
     expect(dossier).toContain("### Round 1: 3 of 3 Holdout Scenarios passed");
     expect(dossier).toContain("- H1: passed. Canned check: exercised H1 against the Integration Branch and it behaved as described (see H1/screenshot.png).");
     expect(dossier).toContain(`- Total: $${order().cost.total.estimatedUsd.toFixed(2)} estimated`);
+    expect(dossier).toContain("| The Order, start to close |");
+    expect(dossier).toContain("| Runs: frontend |");
+    expect(dossier).toContain("| Waiting on you |");
     expect(dossier).toContain("The Implementer spent long finding the theme tokens.");
     expect(dossier).toContain("Merged into main from PR #1 (memory://kobikis/example-app/pull/1); closed 2026-12-04");
     for (const scenario of SCENARIOS) expect(dossier).not.toContain(scenario);

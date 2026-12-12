@@ -18,6 +18,7 @@ import { OverviewTab } from "./overview-tab";
 import { PhaseBadge, useNow, whenText } from "./parts";
 import { RunsTab } from "./runs-tab";
 import { SetCapButton } from "./set-cap";
+import { StatusHeader } from "./status-header";
 import { TicketsTab } from "./tickets-tab";
 
 /**
@@ -69,6 +70,7 @@ function OrderPage({ order }: { order: OrderView }) {
         <header className="flex flex-col gap-3.5 border-b border-border-subtle px-4 pt-4 md:px-gutter">
           <OrderHeader order={order} />
           <PhaseStepper order={order} />
+          <StatusHeader order={order} />
           <TabsList variant="line" aria-label="Order sections" className="-mb-px h-9 gap-1 overflow-x-auto p-0">
             {ORDER_TABS.map(({ id, label }) => (
               <TabsTrigger

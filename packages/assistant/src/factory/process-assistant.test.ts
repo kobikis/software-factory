@@ -68,6 +68,21 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     expect((reports[0] as { digest?: string }).digest).not.toContain("No unread mail.");
   });
 
+  it("answers a Task's order_status from the factory's answer, which gets only the Order id it asked about", async () => {
+    const { instance } = assistant({}, mode);
+    const asked: (string | undefined)[] = [];
+    instance.onOrderStatusAsked((orderId) => {
+      asked.push(orderId);
+      return `Order ${orderId ?? "latest"}: Building.`;
+    });
+    const { reports, onReport } = collect();
+
+    await instance.startTask({ taskId: "t1", text: "order status 0f3a6976" }, onReport);
+
+    await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1", result: "Order 0f3a6976: Building." }));
+    expect(asked).toEqual(["0f3a6976"]);
+  });
+
   it("keeps its memory in its own data folder", async () => {
     const { instance, dataDir } = assistant({}, mode);
     const { reports, onReport } = collect();

@@ -283,6 +283,9 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
           ),
       },
     }),
+    ...(lookups.orderStatus !== undefined && {
+      orderStatus: (orderId?: string) => watched("order_status", orderId ?? "latest open Order", () => lookups.orderStatus!(orderId), one),
+    }),
     recall: (query, limit) => watched("memory_recall", described(query, limit !== undefined && `limit ${limit}`), () => lookups.recall(query, limit), length),
     ...(web !== undefined && { web: (url: string) => watched("web_fetch", url, () => web(url), one) }),
     searchedWeb: ({ query, results, failed }) => {

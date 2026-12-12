@@ -2129,6 +2129,16 @@ export class ScriptedAssistant implements AssistantPort {
     settle(outcome);
   }
 
+  #orderStatus: ((orderId: string | undefined) => string) | undefined;
+  onOrderStatusAsked(answer: (orderId: string | undefined) => string): void {
+    this.#orderStatus = answer;
+  }
+  /** A Task's model calls `order_status`: what the factory answers, as text. */
+  askOrderStatus(orderId?: string): string {
+    if (this.#orderStatus === undefined) throw new Error("Nothing answers order_status.");
+    return this.#orderStatus(orderId);
+  }
+
   #sayConnectors: { resolve(state: AssistantConnectorState): void; reject(error: Error): void } | undefined;
   #connectors = new Promise<AssistantConnectorState>((resolve, reject) => (this.#sayConnectors = { resolve, reject }));
   readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];

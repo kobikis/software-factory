@@ -32,7 +32,7 @@ export function privateReads(lookups: Lookups, connections: readonly TaskMcpConn
       return found;
     };
   const { mail, calendar, drive } = lookups.connectors;
-  const { github, githubNotifications, recall, callMcp } = lookups;
+  const { github, githubNotifications, recall, callMcp, orderStatus } = lookups;
   const watched: Lookups = {
     ...lookups,
     connectors: {
@@ -51,6 +51,7 @@ export function privateReads(lookups: Lookups, connections: readonly TaskMcpConn
           },
     githubNotifications: githubNotifications === undefined ? undefined : { unread: reading((limit?: number) => githubNotifications.unread(limit)) },
     recall: reading((query: string, limit?: number) => recall(query, limit)),
+    orderStatus: orderStatus === undefined ? undefined : reading((orderId?: string) => orderStatus(orderId)),
     callMcp:
       callMcp === undefined
         ? undefined
