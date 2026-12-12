@@ -28,6 +28,8 @@ RUN npm install -g playwright@1.65.2 \
 # repo's tests fail. Root-owned managed settings, which a repo's own .claude/settings.json can't disable.
 # finish-check.mjs isn't kept in this folder: the factory bundles it from packages/foreman/src into the
 # build context each time it builds this image (finishCheckHookScript), and its contents are in the image's tag.
+# The folder is made first: COPY --chmod would create it with the file's 644, which agent can't enter.
+RUN install -d -m 755 /opt/factory
 COPY --chmod=644 finish-check.mjs /opt/factory/finish-check.mjs
 COPY <<'FINISH_CHECK_SETTINGS' /etc/claude-code/managed-settings.json
 {

@@ -216,4 +216,14 @@ describe("the factory's sandbox base image", () => {
     expect(settings.start).toBeGreaterThan(-1);
     expect(settings.start).toBeLessThan(user);
   });
+
+  it("makes the hook's folder traversable before copying the hook in, since COPY --chmod gives the folders it creates the file's mode", () => {
+    const lines = BASE.split("\n");
+    const folder = FINISH_CHECK_HOOK_PATH.slice(0, FINISH_CHECK_HOOK_PATH.lastIndexOf("/"));
+    const made = lines.findIndex((line) => line.startsWith("RUN ") && line.includes(`install -d -m 755 ${folder}`));
+    const hook = lines.findIndex((line) => line === `COPY --chmod=644 ${BASE_CONTEXT_HOOK} ${FINISH_CHECK_HOOK_PATH}`);
+
+    expect(made).toBeGreaterThan(-1);
+    expect(made).toBeLessThan(hook);
+  });
 });
