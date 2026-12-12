@@ -141,3 +141,10 @@ describe("returnPath: where a login may send the owner afterwards", () => {
     expect(returnPath(42)).toBe("/");
   });
 });
+
+describe("the owner session npm run restart:drain sends", () => {
+  it("is the cookie this server takes as the owner's", async () => {
+    const { ownerSessionCookie } = await import("../../../../packages/service/src/restart-drain.ts");
+    expect(isOwnerSession(ownerSessionCookie(TOKEN), TOKEN)).toBe(true);
+  });
+});

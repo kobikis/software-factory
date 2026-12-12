@@ -191,9 +191,9 @@ const STEP_WORDS = { done: "done", current: "now", waiting: "to come", skipped: 
 
 /** Intake to Done (or Abandoned), each step done, current, waiting or skipped; the current one says what holds the Order. */
 function PhaseStepper({ order }: { order: OrderView }) {
-  const { orders, costs, settings } = useForemanOrders();
+  const { orders, costs, settings, drain } = useForemanOrders();
   const now = useNow(30_000);
-  const newRuns = costs && settings && isOpenOrder(order) ? newRunsStatus({ settings, orders, costs, now }) : undefined;
+  const newRuns = costs && settings && isOpenOrder(order) ? newRunsStatus({ settings, orders, costs, now, drain }) : undefined;
   const steps = orderPhaseSteps(order, newRuns);
   return (
     <ol aria-label="Phases" className="m-0 mt-1 flex list-none flex-wrap items-center gap-1.5 p-0">
