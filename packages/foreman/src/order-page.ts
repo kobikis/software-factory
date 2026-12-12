@@ -1,5 +1,6 @@
 import { diffCheckFailed, diffCheckText } from "./diff-check.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
+import { foundBeforeTestsText } from "./finish-check-hook.ts";
 import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
 import { ORDER_PHASE_LABELS } from "./order-summary.ts";
@@ -270,9 +271,12 @@ export function finishCheckText(check: FinishCheck): string {
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
     case "failed": {
-      const how = check.timedOut === true ? "ran past their time limit" : "fail";
       const next =
         check.continuation === undefined ? "The tests are still failing." : `The agent keeps working (continuation ${check.continuation} of 2).`;
+      if (check.foundBeforeTests !== undefined && check.foundBeforeTests.length > 0) {
+        return `Finish check: ${foundBeforeTestsText(check.foundBeforeTests)} found problems, so the tests didn't run. ${next}`;
+      }
+      const how = check.timedOut === true ? "ran past their time limit" : "fail";
       return `Finish check failed: the tests ${how}${command}. ${next}`;
     }
   }

@@ -1,4 +1,4 @@
-import type { FinishCheckRequest } from "@software-factory/foreman";
+import type { DiffCheckRules, FinishCheckRequest } from "@software-factory/foreman";
 
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
@@ -126,6 +126,14 @@ export interface SandboxInvocation {
    * sandbox image's Stop hook runs before the agent may finish. None: no check.
    */
   readonly finishCheck?: FinishCheckRequest;
+  /**
+   * An Implementer's Diff check rules, which the Stop hook checks the branch
+   * against `baseBranch` with before the tests, as the runner does after the
+   * turn. None: the hook makes no checks before the tests.
+   */
+  readonly diffCheck?: DiffCheckRules;
+  /** How many acceptance criteria the Ticket has: the hook checks the evidence map covers them. None or 0: no evidence check. */
+  readonly criteriaCount?: number;
   /**
    * The host folder where the agent keeps evidence files, e.g. a Verifier's
    * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.

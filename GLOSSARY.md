@@ -57,7 +57,7 @@ A Target Repo's approved instructions for booting, seeding and health-checking i
 _Avoid_: Start script, dev setup
 
 **Finish check**:
-The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done. While they fail, the agent keeps working, up to twice per turn; then the attempt fails.
+The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done, after the Diff check and the evidence map check, which the hook makes first so a finding is fixed in the same turn. While a check finds something or the tests fail, the agent keeps working, up to twice per turn; then the attempt fails if the tests still fail.
 _Avoid_: Completion gate, pre-commit check
 
 **Diff check**:

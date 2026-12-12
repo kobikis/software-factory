@@ -185,6 +185,12 @@ export interface RunRequest {
    */
   readonly diffCheck?: DiffCheckRules;
   /**
+   * An Implementer Run's Ticket's acceptance criteria, counted. The sandbox's
+   * Stop hook checks the agent's evidence map covers them before the tests,
+   * as the Foreman checks it after the Run. None or 0: nothing to prove.
+   */
+  readonly criteriaCount?: number;
+  /**
    * Environment variables for this Run's agent process only, by name: the dev
    * and test values of the Run Recipe's Required secrets. A runner passes them
    * to the sandbox at run time and never logs, persists or bakes them into an
@@ -268,9 +274,18 @@ export interface FinishCheck {
    * working, on this continuation (1 or 2). A check without one is the turn's last.
    */
   readonly continuation?: number;
+  /**
+   * The cheap checks that found something before the tests, which then didn't
+   * run: the Diff check, the evidence map, or both. `output` has what they
+   * found. Always a continuation: once those are spent, the tests run as before.
+   */
+  readonly foundBeforeTests?: readonly FinishCheckStage[];
   /** Why a check was skipped. */
   readonly reason?: string;
 }
+
+/** A check the finish-check hook makes before the tests (finish-check-stop-hook.ts). */
+export type FinishCheckStage = "diffCheck" | "evidenceMap";
 
 /** How an Implementer Run's finish check runs its Target Repo's tests, from the Run Recipe's Test section. */
 export interface FinishCheckRequest {

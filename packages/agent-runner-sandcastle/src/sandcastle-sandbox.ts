@@ -15,7 +15,17 @@ import {
   type SandboxProvider,
 } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
-import { errorText, EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR } from "@software-factory/foreman";
+import {
+  errorText,
+  EVIDENCE_DIR_VAR,
+  FINISH_CHECK_BASE_BRANCH_VAR,
+  FINISH_CHECK_COMMAND_VAR,
+  FINISH_CHECK_CRITERIA_VAR,
+  FINISH_CHECK_DIFF_RULES_VAR,
+  FINISH_CHECK_TIMEOUT_VAR,
+  passDiffArgs,
+  passHistoryArgs,
+} from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import type { FactorySandboxes } from "./factory-sandboxes.ts";
 import {
@@ -173,31 +183,26 @@ export async function inspectBranch(
 }
 
 /**
- * The git arguments for a pass's diff, which the Diff check scans: its
- * branch's commits since it left `baseBranch` (three dots: what the base did
- * since isn't the pass's), renames detected, no context lines, paths as
- * they are, and no diff drivers or text filters a repo could configure.
+ * What the image's finish-check Stop hook reads from Claude Code's
+ * environment, none of it secret: an Implementer's test command and time
+ * limit, and for its checks before the tests, the Integration Branch, the
+ * Diff check's rules and the Ticket's acceptance criteria count.
  */
-export function passDiffArgs(work: { readonly branch: string; readonly baseBranch: string }): string[] {
-  return ["-c", "core.quotePath=false", "diff", "-M", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", `${work.baseBranch}...${work.branch}`, "--"];
-}
-
-/** The git arguments for each of a pass's commits' own diffs, after a `commit <sha>` line each, where the Diff check looks for credentials. */
-export function passHistoryArgs(work: { readonly branch: string; readonly baseBranch: string }): string[] {
-  return [
-    "-c",
-    "core.quotePath=false",
-    "log",
-    "-p",
-    "-M",
-    "-U0",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--format=commit %H",
-    `${work.baseBranch}..${work.branch}`,
-    "--",
-  ];
+export function finishCheckEnv(
+  invocation: Pick<SandboxInvocation, "finishCheck" | "baseBranch" | "diffCheck" | "criteriaCount">,
+): Record<string, string> {
+  return {
+    ...(invocation.finishCheck !== undefined && {
+      [FINISH_CHECK_COMMAND_VAR]: invocation.finishCheck.command,
+      [FINISH_CHECK_TIMEOUT_VAR]: String(invocation.finishCheck.timeoutSeconds),
+    }),
+    ...(invocation.diffCheck !== undefined &&
+      invocation.baseBranch !== undefined && {
+        [FINISH_CHECK_BASE_BRANCH_VAR]: invocation.baseBranch,
+        [FINISH_CHECK_DIFF_RULES_VAR]: JSON.stringify(invocation.diffCheck),
+        ...(invocation.criteriaCount !== undefined && invocation.criteriaCount > 0 && { [FINISH_CHECK_CRITERIA_VAR]: String(invocation.criteriaCount) }),
+      }),
+  };
 }
 
 /**
@@ -386,11 +391,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   async function turn(invocation: SandboxInvocation, cwd: string, secretsFolder: string | undefined) {
     const env = {
       ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
-      // Not secret: the image's finish-check Stop hook reads the Implementer's test command from Claude Code's environment.
-      ...(invocation.finishCheck !== undefined && {
-        [FINISH_CHECK_COMMAND_VAR]: invocation.finishCheck.command,
-        [FINISH_CHECK_TIMEOUT_VAR]: String(invocation.finishCheck.timeoutSeconds),
-      }),
+      ...finishCheckEnv(invocation),
     };
     const mounts = [
       ...(invocation.evidenceDir !== undefined ? [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }] : []),
