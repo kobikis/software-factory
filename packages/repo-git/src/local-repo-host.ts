@@ -11,6 +11,7 @@ import type {
   ProposedBranch,
   RepoDoc,
   RepoDocs,
+  RepoFileEntry,
   RepoHost,
   RepoPullRequest,
 } from "@software-factory/foreman";
@@ -197,6 +198,18 @@ export class LocalRepoHost implements RepoHost {
   async readFile(targetRepo: string, path: string): Promise<string | undefined> {
     await this.#folder(targetRepo);
     return read(await this.#repoDir(targetRepo), ["cat-file", "blob", `${DEFAULT_BRANCH}:${path}`]);
+  }
+
+  async listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]> {
+    await this.#folder(targetRepo);
+    if (paths.length === 0) return [];
+    const listed = await must(await this.#repoDir(targetRepo), ["ls-tree", "-r", "-z", "--full-tree", DEFAULT_BRANCH, "--", ...paths]);
+    const files = new Map<string, string>();
+    for (const entry of listed.split("\0")) {
+      const match = /^\d+ blob ([0-9a-f]+)\t(.+)$/s.exec(entry);
+      if (match) files.set(match[2]!, match[1]!);
+    }
+    return [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, blob]) => ({ path, blob }));
   }
 
   async repoExists(targetRepo: string): Promise<boolean> {
