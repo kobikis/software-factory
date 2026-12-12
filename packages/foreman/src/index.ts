@@ -298,6 +298,8 @@ export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_P
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
 export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, orderBranchPrefix, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
+export { warmInputPath, warmStep } from "./run-recipe.ts";
+export type { WarmStep } from "./run-recipe.ts";
 export { checkDiffWith, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, MAX_SCANNED_LINE, testsToRemove } from "./diff-check.ts";
 export { checkDiff, PATTERN_SCAN_TIMEOUT_MS, scanPatternsOffThread } from "./diff-check-patterns.ts";
 export type * from "./diff-check.ts";
@@ -383,6 +385,8 @@ export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";
 export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 export type { MonthCost, NewRunsStatus, NewRunsToggle, TargetRepoSummary } from "./factory-summary.ts";
+export { DRAIN_TASK_REFUSAL, DRAIN_UNAVAILABLE, DRAIN_WAIT, drainText } from "./drain.ts";
+export type { DrainView } from "./drain.ts";
 export {
   brainChangeDestination,
   changeSize,

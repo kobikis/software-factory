@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import type { CommandResult, RebuildSandboxImage, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import { isBaseImageBuildItem, type SandboxBuildFailedItem, type SandboxDockerfileOldFormItem } from "./inbox.ts";
-import type { RepoHost, RepoImageBuildOptions, RepoImageRequest, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
+import type { RepoHost, RepoImageBuildOptions, RepoImageRequest, RepoImageWarm, SandboxImageBuild, SandboxImages } from "./ports/index.ts";
 import { BASE_IMAGE_REPOSITORY, SANDBOX_BUILD_TIMEOUT_MS, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
 import { duration } from "./retries.ts";
+import { warmStep } from "./run-recipe.ts";
 import { errorText } from "./text.ts";
 
 /** What the sandbox images need from the Foreman that hosts them. */
@@ -12,8 +14,8 @@ export interface SandboxImagesHost extends Pick<ForemanContext, "serially" | "op
   /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
   later(delayMs: number, task: () => Promise<void>): void;
   readonly images: SandboxImages;
-  /** Where each repo's `.sandcastle/Dockerfile` is read from: its default branch (a Local repo's, the owner's folder's). */
-  readonly repoHost: Pick<RepoHost, "readFile">;
+  /** Where each repo's `.sandcastle/Dockerfile`, and its Run Recipe's Warm step and inputs, are read from: its default branch (a Local repo's, the owner's folder's). */
+  readonly repoHost: Pick<RepoHost, "readFile" | "listFiles">;
   /** FACTORY_SANDBOX_IMAGE: when set, every Run uses it and the factory builds nothing. */
   readonly override?: string;
   /** New Runs may start again: start the Runs that waited, and dispatch every Frontier. */
@@ -193,6 +195,8 @@ export function createSandboxImages(host: SandboxImagesHost) {
   const rereads = new Set<string>();
   /** Work waiting for a repo's image (the local tests), run once the repo may start Runs again. */
   const waiters = new Map<string, (() => Promise<void>)[]>();
+  /** Each repo's Warm inputs' contents as last read, by blob id, so an unchanged input isn't read again before every Run. */
+  const warmContents = new Map<string, Map<string, string>>();
 
   function buildItems(): SandboxBuildFailedItem[] {
     return host.inbox().filter((item): item is SandboxBuildFailedItem => item.kind === "SandboxBuildFailed");
@@ -283,9 +287,46 @@ export function createSandboxImages(host: SandboxImagesHost) {
     await openBuildFailed(result);
   }
 
-  /** What a repo's image is known by in its state: its Dockerfile, the Base image, and a Rebuild's revision. */
+  /** What a repo's image is known by in its state: its Dockerfile, the Base image, a Rebuild's revision, and its Warm step. */
   function keyOf(request: RepoImageRequest): string {
-    return [dockerfileHash(request.dockerfile), request.baseImage, request.revision ?? ""].join(" ");
+    const warm = request.warm === undefined ? [] : [createHash("sha256").update(JSON.stringify(request.warm)).digest("hex").slice(0, 16)];
+    return [dockerfileHash(request.dockerfile), request.baseImage, request.revision ?? "", ...warm].join(" ");
+  }
+
+  /**
+   * The repo's Run Recipe's Warm step on its default branch, with its inputs'
+   * files and their contents (an input read again only when its blob changed),
+   * or undefined without one. Rejects when the recipe or an input can't be
+   * read, naming which.
+   */
+  async function warmOf(targetRepo: string): Promise<RepoImageWarm | undefined> {
+    const recipe = await reading(targetRepo, ONBOARDING_FILES.runRecipe, () => host.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe));
+    const step = recipe === undefined ? undefined : warmStep(recipe);
+    if (step === undefined) {
+      warmContents.delete(targetRepo);
+      return undefined;
+    }
+    const files = step.inputs.length === 0 ? [] : await reading(targetRepo, "the Run Recipe's Warm inputs", () => host.repoHost.listFiles(targetRepo, step.inputs));
+    const known = warmContents.get(targetRepo) ?? new Map<string, string>();
+    const kept = new Map<string, string>();
+    const inputs: { path: string; content: string }[] = [];
+    for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+      const content = known.get(file.blob) ?? (await reading(targetRepo, file.path, () => host.repoHost.readFile(targetRepo, file.path)));
+      if (content === undefined) throw new Error(`Couldn't read ${file.path} from ${targetRepo}'s default branch: it is listed but has no content`);
+      kept.set(file.blob, content);
+      inputs.push({ path: file.path, content });
+    }
+    warmContents.set(targetRepo, kept);
+    return { script: step.script, inputs };
+  }
+
+  /** Runs a read of `what` from the repo's default branch, saying which on failure. */
+  async function reading<T>(targetRepo: string, what: string, read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      throw new Error(`Couldn't read ${what} from ${targetRepo}'s default branch: ${errorText(error)}`, { cause: error });
+    }
   }
 
   /** Builds the repo's image in the background, through the image builder's queue; its Runs wait meanwhile. */
@@ -346,10 +387,13 @@ export function createSandboxImages(host: SandboxImagesHost) {
       return;
     }
     let dockerfile: string | undefined;
+    let warm: RepoImageWarm | undefined;
     try {
-      dockerfile = await host.repoHost.readFile(targetRepo, SANDBOX_DOCKERFILE_PATH);
+      dockerfile = await reading(targetRepo, SANDBOX_DOCKERFILE_PATH, () => host.repoHost.readFile(targetRepo, SANDBOX_DOCKERFILE_PATH));
+      // The Run Recipe's Warm step is built into the repo's own image, so only a repo with a Dockerfile has one.
+      if (dockerfile !== undefined && dockerfile.trim() !== "") warm = await warmOf(targetRepo);
     } catch (error) {
-      const reason = `Couldn't read ${SANDBOX_DOCKERFILE_PATH} from ${targetRepo}'s default branch: ${errorText(error)}`;
+      const reason = errorText(error);
       // The host blinked: the image the repo's last Run was given still stands, or the one the checkpoint remembers.
       const known = repos.get(targetRepo);
       const remembered = records.get(targetRepo)?.current;
@@ -382,7 +426,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
       return;
     }
     const revision = rebuilds.get(targetRepo)?.revision;
-    const request: RepoImageRequest = { targetRepo, dockerfile, baseImage, ...(revision !== undefined && { revision }) };
+    const request: RepoImageRequest = { targetRepo, dockerfile, baseImage, ...(revision !== undefined && { revision }), ...(warm !== undefined && { warm }) };
     const key = keyOf(request);
     const current = repos.get(targetRepo);
     if ((current?.state === "own" || current?.state === "building") && current.key === key) return;

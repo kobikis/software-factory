@@ -10,6 +10,7 @@ export function localOrGitHubRepoHost(github: RepoHost, local: RepoHost): RepoHo
   return {
     hasFiles: (targetRepo, paths) => of(targetRepo).hasFiles(targetRepo, paths),
     readFile: (targetRepo, path) => of(targetRepo).readFile(targetRepo, path),
+    listFiles: (targetRepo, paths) => of(targetRepo).listFiles(targetRepo, paths),
     repoExists: (targetRepo) => of(targetRepo).repoExists(targetRepo),
     canCreateRepoIn: async (owner) => owner !== "local" && github.canCreateRepoIn(owner),
     createRepo: (input) => of(input.targetRepo).createRepo(input),

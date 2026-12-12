@@ -237,7 +237,7 @@ function useNow(everyMs = 30_000): Date {
 
 /** The month's Cost against the monthly ceiling, the Runs working, and whether new Runs may start. */
 function CostCard() {
-  const { orders, costs, settings } = useForemanOrders();
+  const { orders, costs, settings, drain } = useForemanOrders();
   const now = useNow();
   if (!costs || !settings) {
     return (
@@ -250,7 +250,7 @@ function CostCard() {
   }
   const month = monthCost(costs, settings, now);
   const working = workingRunCount(orders);
-  const newRuns = newRunsStatus({ settings, orders, costs, now });
+  const newRuns = newRunsStatus({ settings, orders, costs, now, drain });
   const percent = Math.round(month.share * 100);
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-popover p-3 sidebar-collapsed:hidden" data-testid="cost-card">

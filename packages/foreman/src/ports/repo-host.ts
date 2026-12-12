@@ -9,6 +9,13 @@ export interface RepoHost {
   /** The text of the file at `path` on the Target Repo's default branch, or undefined if there is none. */
   readFile(targetRepo: string, path: string): Promise<string | undefined>;
   /**
+   * The files on the Target Repo's default branch at or under each of
+   * `paths` (a file, or a folder and every file in it), sorted by path, each
+   * once, with its git blob id, which changes exactly when its content does.
+   * A path that isn't there gives none. A Run Recipe's Warm inputs are read so.
+   */
+  listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]>;
+  /**
    * Pushes `branch` from the factory's clone of the Target Repo and opens a pull
    * request from it into the repo's default branch, or returns the open one
    * for that branch, which the push has just updated. A Local repo gets no
@@ -60,6 +67,12 @@ export interface RepoHost {
    * the owner said Create; agents never create repos.
    */
   createRepo(input: NewRepo): Promise<void>;
+}
+
+/** A file on a Target Repo's default branch: its repo-relative path and its git blob id. */
+export interface RepoFileEntry {
+  readonly path: string;
+  readonly blob: string;
 }
 
 export interface NewRepo {

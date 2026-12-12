@@ -1,3 +1,5 @@
+import { touchProblem } from "./touches.ts";
+
 /** The Roles a Ticket can carry. The PM Role cuts Tickets; it never works one (ADR-0002). */
 export const TICKET_ROLES = ["backend", "frontend", "data", "devops"] as const;
 
@@ -38,6 +40,8 @@ export interface ProposedTicket {
   readonly risk: TicketRisk;
   /** What the PM expects it to touch; none if it didn't say. */
   readonly areas: readonly TicketArea[];
+  /** Repo-relative paths or globs the PM expects it to touch; none if it didn't say. */
+  readonly touches: readonly string[];
   /** Keys of Tickets earlier in the list. */
   readonly blockedBy: readonly string[];
 }
@@ -62,7 +66,7 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
   for (const [index, candidate] of parsed.entries()) {
     const position = `Ticket ${index + 1}`;
     if (typeof candidate !== "object" || candidate === null) return { error: `${position} isn't an object.` };
-    const { key, title, body, roles, risk = DEFAULT_TICKET_RISK, areas = [], blockedBy = [] } = candidate as Record<string, unknown>;
+    const { key, title, body, roles, risk = DEFAULT_TICKET_RISK, areas = [], touches = [], blockedBy = [] } = candidate as Record<string, unknown>;
     if (typeof key !== "string" || key.trim() === "") return { error: `${position} has no key.` };
     if (tickets.some((ticket) => ticket.key === key)) return { error: `${position} repeats the key ${key}.` };
     if (typeof title !== "string" || title.trim() === "") return { error: `${position} has no title.` };
@@ -74,6 +78,13 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
     if (!Array.isArray(areas) || !areas.every(isTicketArea)) {
       return { error: `${position} may only name areas from ${TICKET_AREAS.join(", ")}.` };
     }
+    if (!Array.isArray(touches) || !touches.every((touch) => typeof touch === "string")) {
+      return { error: `${position} needs its touches as a list of repo-relative paths or globs.` };
+    }
+    for (const touch of touches as string[]) {
+      const problem = touchProblem(touch);
+      if (problem !== undefined) return { error: `${position} touches ${JSON.stringify(touch)}, which ${problem}.` };
+    }
     if (!Array.isArray(blockedBy) || !blockedBy.every((blocker) => tickets.some((ticket) => ticket.key === blocker))) {
       return { error: `${position} is blocked by a Ticket that doesn't come before it.` };
     }
@@ -84,6 +95,7 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
       roles: [...new Set(roles)],
       risk,
       areas: [...new Set(areas)],
+      touches: [...new Set((touches as string[]).map((touch) => touch.trim()))],
       blockedBy: [...new Set(blockedBy as string[])],
     });
   }

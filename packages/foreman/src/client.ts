@@ -228,6 +228,7 @@ export type { TargetRepoDiffCheckSettings } from "./diff-checks.ts";
 export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, sandboxImageOverrideText } from "./agent-mode-view.ts";
 export type { AgentModeNotice, AgentModeSource, AgentModeSummary, RunningAgentMode } from "./agent-mode-view.ts";
 export { lensVerdicts, ticketRating } from "./lenses.ts";
+export { ticketSequence } from "./touches.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
   TELEGRAM_BOT_GUIDE_URL,
@@ -252,3 +253,5 @@ export {
   type McpToolInput,
 } from "./mcp-connection-words.ts";
 export { MCP_CONNECTION_NAME_LIMIT, MCP_HEADER_NAME_LIMIT } from "./mcp-connections.ts";
+
+export { drainText } from "./drain.ts";
