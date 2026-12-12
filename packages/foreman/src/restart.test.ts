@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type Foreman, type ForemanOptions } from "./index.ts";
+import { CHECKS_SETTLE_MS } from "./merge-gate.ts";
 import {
   cannedVerdict,
   createFakePorts,
@@ -383,6 +384,22 @@ describe("Verifying and the merge Gate across a restart", () => {
     await restarted.ports.clock.advance(30_000);
     expect(restarted.foreman.inbox().filter((item) => item.kind === "MergeGate")).toHaveLength(1);
     expect(ports.repoHost.pullRequests).toHaveLength(1);
+  });
+
+  it("keeps the settle window after a push counting from the push, not from the restart", async () => {
+    const { ports, orderId, verifier } = await orderVerifying();
+    ports.repoHost.reportHeads(REPO);
+    await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+    await ports.clock.advance(60_000);
+
+    const restarted = await restart(ports);
+
+    const gates = () => restarted.foreman.inbox().filter((item) => item.kind === "MergeGate");
+    expect(orderOf(restarted.foreman, orderId).mergeGate).toMatchObject({ checking: true });
+    await restarted.ports.clock.advance(CHECKS_SETTLE_MS - 60_000 - 1);
+    expect(gates()).toHaveLength(0);
+    await restarted.ports.clock.advance(1);
+    expect(gates()).toHaveLength(1);
   });
 });
 

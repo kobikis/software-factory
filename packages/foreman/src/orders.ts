@@ -139,6 +139,8 @@ export interface MergeGateView {
   readonly checks: readonly Check[];
   /** True while the Foreman waits for pending Checks before opening the Gate. */
   readonly checking: boolean;
+  /** The commit the factory pushed to the PR, whose Checks the Gate waits for. */
+  readonly head?: string;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ChangeSize, Check, CheckState, NewRepo, ProposedBranch, RepoFileEntry, RepoHost, RepoPullRequest } from "@software-factory/foreman";
+import type { ChangeSize, Check, CheckState, NewRepo, ProposedBranch, PullRequestChecks, RepoFileEntry, RepoHost, RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -134,18 +134,19 @@ export class GitHubRepoHost implements RepoHost {
     return state === "MERGED";
   }
 
-  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+  /** The status rollup of the PR's head commit, with that commit's sha, which the merge Gate matches against what it pushed. */
+  async checks(targetRepo: string, number: string): Promise<PullRequestChecks> {
     const repo = checkRepo(targetRepo);
-    const { statusCheckRollup } = await this.#json<{ statusCheckRollup: RollupEntry[] | null }>([
+    const { headRefOid, statusCheckRollup } = await this.#json<{ headRefOid?: string; statusCheckRollup: RollupEntry[] | null }>([
       "pr",
       "view",
       prNumber(number),
       "--repo",
       repo,
       "--json",
-      "statusCheckRollup",
+      "headRefOid,statusCheckRollup",
     ]);
-    return (statusCheckRollup ?? []).map((entry) => {
+    const checks = (statusCheckRollup ?? []).map((entry): Check => {
       const url = entry.__typename === "StatusContext" ? entry.targetUrl : entry.detailsUrl;
       return {
         name: (entry.__typename === "StatusContext" ? entry.context : entry.name) ?? "Check",
@@ -153,6 +154,7 @@ export class GitHubRepoHost implements RepoHost {
         ...(url && { url }),
       };
     });
+    return { checks, ...(headRefOid && { head: headRefOid }) };
   }
 
   /** From the pull request's REST fields: `changed_files`, `additions` and `deletions`. */

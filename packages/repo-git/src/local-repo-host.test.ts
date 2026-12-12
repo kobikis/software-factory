@@ -82,7 +82,7 @@ describe("LocalRepoHost", () => {
 
   it("never merges a Delivered branch itself, and has no Checks of its own yet", async () => {
     await expect(host().mergePullRequest(REPO, "factory/order-x")).rejects.toThrow(/owner merges Delivered branches themselves/);
-    expect(await host().checks(REPO, "factory/order-x")).toEqual([]);
+    expect(await host().checks(REPO, "factory/order-x")).toEqual({ checks: [] });
   });
 });
 
