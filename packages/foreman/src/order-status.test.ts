@@ -50,6 +50,16 @@ describe("an Order's status at a glance", () => {
     });
   });
 
+  it("says why a Ticket waits for one whose paths it shares (touches), as the Ticket card does", async () => {
+    const touching = [
+      { key: "T1", title: "Theme tokens", body: "Add tokens.", roles: ["frontend"], blockedBy: [], touches: ["CLAUDE.md", "src/theme/**"] },
+      { key: "T2", title: "Persist the choice", body: "Remember it.", roles: ["backend"], blockedBy: [], touches: ["CLAUDE.md", "src/api/**"] },
+    ];
+    const { t1, t2, status } = await building(touching);
+
+    expect(status().next).toEqual([{ ticketId: t2, title: "Persist the choice", state: "Blocked", blockedOn: `Waits for #${t1} (working; both touch CLAUDE.md)` }]);
+  });
+
   it("for a Ticket whose attempt failed: it is next, with when its next attempt starts", async () => {
     const { ports, t1, t2, status } = await building(CHAINED);
     await ports.agentRunner.fail("run-4", "Tests still failing.");

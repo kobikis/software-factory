@@ -153,7 +153,7 @@ Under the stepper, while the Order is open, its **status** at a glance, in three
 
 - **Now**: each Run at work, named as the Runs tab names it ("Ticket #12 · backend", "Ticket #12 · backend review", "PM"), with its attempt and pass ("attempt 1, pass 2") and how long it has worked.
 - **Waiting on you**: an unanswered grilling round (linked to the reply box) and each of the Order's open Inbox items (a Question, its cap, a Failed Ticket, a Gate, a plan limit or Claude account hold that holds it, …), oldest first, each with how long it has waited and a link to it in the Inbox.
-- **Next**: the Tickets still to start or to start again (Blocked, Ready, Retrying), in the order they were cut, each with what it waits for: "Waits for #12 (working), #13 (failed)", "Next attempt in 1m, after a failed attempt", "Held: the Order is on hold at its cap" (or a plan limit, a Claude account hold, a pause for answers, Coding Hours or the monthly ceiling), or "Waiting for a free Run".
+- **Next**: the Tickets still to start or to start again (Blocked, Ready, Retrying), in the order they were cut, each with what it waits for: "Waits for #12 (working), #13 (failed)" (with why, for a blocker derived from shared paths: "Waits for #12 (working; both touch CLAUDE.md)"), "Next attempt in 1m, after a failed attempt", "Held: the Order is on hold at its cap" (or a plan limit, a Claude account hold, a pause for answers, Coding Hours or the monthly ceiling), or "Waiting for a free Run".
 
 Five tabs, chosen in the URL (`?tab=overview|tickets|runs|cost|evidence`, so a reload keeps it); with none chosen the page follows the phase (Tickets while building, Evidence while verifying, Overview otherwise):
 

@@ -52,7 +52,7 @@ export interface StatusTicket {
   readonly ticketId: string;
   readonly title: string;
   readonly state: TicketProgress;
-  /** One line, e.g. "Waits for #3 (working)", "Waiting for a free Run", "Held: the Order is on hold at its cap". */
+  /** One line, e.g. "Waits for #3 (working)", "Waits for #3 (working; both touch CLAUDE.md)", "Waiting for a free Run", "Held: the Order is on hold at its cap". */
   readonly blockedOn: string;
 }
 
@@ -113,7 +113,10 @@ function blockedOn(order: OrderView, ticket: TicketView, now: Date, newRuns: New
     const open = ticket.blockedBy.flatMap((id) => {
       const blocker = byId.get(id);
       if (blocker?.state === "Done") return [];
-      return [`#${id}${blocker ? ` (${BLOCKER_WORDS[blocker.state]})` : ""}`];
+      // A blocker the Foreman derived from shared paths (touches.ts) says why, as the Ticket card does.
+      const why = ticket.sequencedAfter?.find((edge) => edge.ticketId === id)?.reason;
+      const notes = [...(blocker ? [BLOCKER_WORDS[blocker.state]] : []), ...(why !== undefined ? [why] : [])];
+      return [`#${id}${notes.length > 0 ? ` (${notes.join("; ")})` : ""}`];
     });
     return open.length === 0 ? "Its blockers are done; it starts soon" : `Waits for ${open.join(", ")}`;
   }
