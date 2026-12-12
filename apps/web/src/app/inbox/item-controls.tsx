@@ -23,6 +23,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { submitOnEnter } from "@/lib/field-submit";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
+import { parseCostCap } from "@/lib/new-order";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
 import { LessonTagsFields } from "./lesson-tags-fields";
@@ -168,6 +169,10 @@ function Decision({
   const [targetRepo, setTargetRepo] = useState(suggestion?.targetRepo ?? "");
   const brainLesson = item.kind === "BrainChange" && isAimedLesson(item.proposal) ? item.proposal : undefined;
   const [tags, setTags] = useState<LessonTags>(lessonTags(brainLesson ?? {}));
+  const specGate = item.kind === "SpecGate";
+  /** The spec Gate's optional ceiling, as typed: empty leaves the cap to the estimate. */
+  const [ceiling, setCeiling] = useState("");
+  const [ceilingError, setCeilingError] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
   /** A was pressed once: the approve-type button waits for A again or Enter. */
   const [armed, setArmed] = useState(false);
@@ -175,17 +180,22 @@ function Decision({
   const approveButton = useRef<HTMLButtonElement>(null);
   const hint = useId();
   const requestHint = useId();
+  const ceilingHint = useId();
   const { sending, error, send } = useSend(() => onResolved(item.id));
 
   function approve() {
     if (sending) return;
     if (fields.current && !fields.current.reportValidity()) return;
+    const cap = specGate ? parseCostCap(ceiling) : { ok: true as const, capUsd: undefined };
+    setCeilingError(cap.ok ? null : cap.error);
+    if (!cap.ok) return;
     void send({
       type: "ResolveInboxItem",
       itemId: item.id,
       decision: "approve",
       ...(suggestion && { request, targetRepo }),
       ...(brainLesson && { audience: tags.audience, areas: tags.areas }),
+      ...(cap.capUsd !== undefined && { capUsd: cap.capUsd }),
       from: "ui",
     });
   }
@@ -245,6 +255,34 @@ function Decision({
         </form>
       )}
       {brainLesson && <LessonTagsFields tags={tags} onChange={setTags} />}
+      {specGate && (
+        <form
+          ref={fields}
+          aria-label="The Order's budget"
+          className="flex flex-col gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            approve();
+          }}
+        >
+          <Label>
+            Ceiling (optional)
+            <Input
+              value={ceiling}
+              onChange={(event) => setCeiling(event.target.value)}
+              inputMode="decimal"
+              placeholder="e.g. $40"
+              aria-describedby={ceilingHint}
+              aria-invalid={ceilingError !== null || undefined}
+              className="max-w-40 tabular-nums"
+            />
+          </Label>
+          <p id={ceilingHint} className="m-0 text-xs text-muted-foreground">
+            The Order&apos;s cap from approval on. Leave it empty to set the cap from the estimate when the Tickets are cut.
+          </p>
+          <ErrorLine error={ceilingError} />
+        </form>
+      )}
       {rejecting ? (
         rejectionComment(item.kind) === "none" ? (
           <ConfirmReject item={item} subject={subject} onCancel={() => setRejecting(false)} onResolved={onResolved} />

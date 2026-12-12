@@ -61,6 +61,7 @@ import {
   type DecisionItemKind,
   tokenCount,
   usd,
+  capEstimateText,
   type ConversationMessage,
   type DeliveredBranch,
   type FactoryStatus,
@@ -467,8 +468,11 @@ function inboxHeadline(item: InboxItem): string {
 
 function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
-    case "SpecGate":
-      return escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT));
+    case "SpecGate": {
+      // Approve here sets no ceiling: the cap follows the estimate (the web Inbox takes one).
+      const estimate = item.estimate === undefined ? "" : `_${escapeMrkdwn(capEstimateText(item.estimate))}_\n\n`;
+      return estimate + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - estimate.length));
+    }
     case "Onboarding": {
       const lead = !item.pullRequest
         ? "The Onboarding Run found nothing to change. Approving records the repo as onboarded."

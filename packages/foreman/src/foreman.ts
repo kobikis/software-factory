@@ -127,6 +127,7 @@ import { createSandboxGateway } from "./sandbox-gateway.ts";
 import { createSandboxImages, type SandboxImageView } from "./sandbox-images.ts";
 import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
+import { capEstimate } from "./cap-estimate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { chooseTargetRepo, type TargetRepoChoice } from "./target-repos.ts";
@@ -769,6 +770,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     trackerOf: (order) => trackerOf(order),
     writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
     startTicketing: (order, spec) => budget.startWhenAllowed(order, () => startTicketing(order, spec)),
+    estimateCap: (order) => capEstimate(orders.values(), order.targetRepo, budget.settings().orderCapUsd),
+    approveBudget: (order, estimate, capUsd) => budget.approveSpec(order, estimate, capUsd, "ui"),
     regrill: (order, rejection) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, rejection))),
   });
 
@@ -1761,6 +1764,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       author: "Factory",
       text: more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`,
     });
+    await budget.ticketsCut(order.id, tickets.length);
     await reconcile();
   }
 

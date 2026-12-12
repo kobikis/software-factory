@@ -351,7 +351,7 @@ export function createRetro(deps: RetroDeps) {
         ? "Closed"
         : `Merged into main from ${pullRequestName(pullRequest, "parenthesized")}; closed`,
     );
-    const closed = deps.save({ ...deps.order(orderId), phase: "Closed" });
+    const closed = deps.save({ ...deps.order(orderId), phase: "Closed", closedAt: deps.now() });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: closed });
     const suite = joined > 0 ? ` ${plural(joined, "Holdout Scenario")} joined the Holdout Suite of ${order.targetRepo}.` : "";
     await deps.post(closed, { author: "Factory", text: `Order closed. Its Dossier is final and frozen.${suite}` });

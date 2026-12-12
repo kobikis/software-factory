@@ -175,3 +175,29 @@ test("rejecting the spec Gate in Slack with a comment resolves it in the UI and 
     .toContain("*Rejected* via Slack: Keep the old URL working.");
   expect(buttons(await currentGateMessage(api, gate.ts))).toEqual([]);
 });
+
+test("the spec Gate shows the budget estimate and takes a ceiling, which becomes the Order's cap", async ({ page }) => {
+  const request = `Add a settings export ${randomUUID()}`;
+  await startOrderInUi(page, request);
+  await grillToSpecGate(page);
+  const orderUrl = page.url();
+
+  await page.goto("/inbox");
+  const item = await openInboxItem(page, request);
+  // The estimate and its basis: this repo's cost per landed Ticket, or the default cap without history.
+  await expect(item.getByTestId("spec-gate-estimate")).toContainText(/^Estimate: (\$\d+\.\d\d per landed Ticket|none yet)/);
+  const ceiling = item.getByLabel("Ceiling (optional)");
+  await expect(ceiling).toHaveValue("");
+
+  await ceiling.fill("nope");
+  await item.getByRole("button", { name: "Approve" }).click();
+  await expect(item.getByRole("alert")).toContainText("The cost cap must be a positive dollar amount");
+  await expect(inboxRows(page, request)).toHaveCount(1);
+
+  await ceiling.fill("$45");
+  await item.getByRole("button", { name: "Approve" }).click();
+  await expect(inboxRows(page, request)).toHaveCount(0);
+
+  await page.goto(orderUrl);
+  await expect(page.getByTestId("order-cap")).toHaveText("$45.00");
+});

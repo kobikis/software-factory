@@ -1,3 +1,4 @@
+import type { CapEstimate } from "./cap-estimate.ts";
 import type { DiffLine } from "./line-diff.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
@@ -119,6 +120,8 @@ export interface SpecGateItem extends InboxItemBase {
   readonly kind: "SpecGate";
   readonly orderId: string;
   readonly spec: SpecView;
+  /** What the Order's budget will be, from the Target Repo's closed Orders (cap-estimate.ts). Items opened before it was kept have none. */
+  readonly estimate?: CapEstimate;
 }
 
 /**

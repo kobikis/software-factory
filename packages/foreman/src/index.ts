@@ -437,3 +437,5 @@ export {
   mcpToolInputs,
   type McpToolInput,
 } from "./mcp-connection-words.ts";
+export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
+export type { CapEstimate } from "./cap-estimate.ts";

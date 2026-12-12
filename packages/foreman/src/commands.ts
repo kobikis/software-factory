@@ -271,6 +271,11 @@ export interface ResolveInboxItem {
   readonly audience?: readonly LessonAudience[];
   /** Approving a Brain lesson only: the areas it applies to, instead of the ones the Retro proposed. */
   readonly areas?: readonly LessonArea[];
+  /**
+   * Approving the spec Gate only: the Order's ceiling, its cap from now on.
+   * Without one, the cap is set from the estimate when the Tickets are cut.
+   */
+  readonly capUsd?: number;
   /** The Surface the owner acted on. */
   readonly from: Surface;
 }

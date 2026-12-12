@@ -81,6 +81,16 @@ export interface OrderView {
   readonly cost: OrderCost;
   /** The Order's cap in estimated dollars. Reaching it puts the Order on hold until the owner says to continue. */
   readonly costCapUsd: number;
+  /** True once the owner set the cap themselves (SetOrderCap): the spec Gate's estimate then leaves it alone. */
+  readonly capSetByOwner?: true;
+  /**
+   * Set when the spec Gate was approved without a ceiling and the repo has
+   * history (cap-estimate.ts): when the Tickets are cut, the cap becomes
+   * 1.5 × their count × `perLandedTicketUsd`, and this goes.
+   */
+  readonly capFromTickets?: { readonly perLandedTicketUsd: number; readonly orders: number };
+  /** ISO-8601: when the Order closed. Orders closed before it was kept have none. */
+  readonly closedAt?: string;
   /**
    * Set while the Order is on hold: it starts no new Runs, in whatever phase
    * it is in, and its working Runs finish. Unlike the Paused phase (every

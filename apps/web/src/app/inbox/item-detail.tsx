@@ -2,6 +2,7 @@
 
 import type { AssistantGitHubWrite, AssistantMcpCall, InboxItem, OrderView } from "@software-factory/foreman";
 import {
+  capEstimateText,
   brainChangeDestination,
   claudeAccountText,
   createRepoText,
@@ -170,6 +171,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             </a>
             : {item.spec.title}
           </Para>
+          {item.estimate && <Para testId="spec-gate-estimate">{capEstimateText(item.estimate)}</Para>}
           <div className="max-h-[560px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
             <Markdown source={item.spec.body} renderLink={webLink} />
           </div>

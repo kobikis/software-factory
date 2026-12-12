@@ -1,4 +1,5 @@
 import type { ForemanContext } from "./context.ts";
+import { ticketsCap, ticketsCapText, type CapEstimate } from "./cap-estimate.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, SetOrderCap, UpdateSettings } from "./commands.ts";
 import { CostLedger, costSince, monthOf, NO_COST, type CostReport, type SpendEntry } from "./costs.ts";
@@ -159,6 +160,17 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     await host.reconcile();
   }
 
+  /** The Order's cap is `capUsd` now: a hold at the old cap lifts if it's under the new one, or the Order goes on hold at it. */
+  async function changeCap(order: OrderView, capUsd: number, from: Surface, fields: Partial<OrderView> = {}): Promise<void> {
+    const changed = host.save({ ...order, ...fields, costCapUsd: capUsd });
+    await host.emit({ type: "OrderCapChanged", at: at(), order: changed });
+    if (changed.hold?.reason === "OrderCap" && changed.cost.total.estimatedUsd < changed.costCapUsd) {
+      await releaseOrder(order.id, { outcome: "Withdrawn", from, comment: "The Order's cap was raised." });
+    } else {
+      await checkOrderCap(order.id);
+    }
+  }
+
   function heldNotice(order: OrderView): string {
     if (order.hold?.reason === "OrderCap") {
       return `The Order is on hold at its ${usd(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
@@ -300,14 +312,34 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       if (!isOpen(order)) return { ok: false, error: "That Order is no longer open." };
       if (!isPositiveAmount(command.capUsd)) return { ok: false, error: "An Order's cap must be a positive dollar amount." };
 
-      const changed = host.save({ ...order, costCapUsd: command.capUsd });
-      await host.emit({ type: "OrderCapChanged", at: at(), order: changed });
-      if (changed.hold?.reason === "OrderCap" && changed.cost.total.estimatedUsd < changed.costCapUsd) {
-        await releaseOrder(order.id, { outcome: "Withdrawn", from: command.from, comment: "The Order's cap was raised." });
-      } else {
-        await checkOrderCap(order.id);
-      }
+      const { capFromTickets: _estimate, ...rest } = order;
+      await changeCap(rest, command.capUsd, command.from, { capSetByOwner: true });
       return { ok: true, orderId: order.id };
+    },
+
+    /**
+     * The owner approved the Order's spec. With a ceiling, it is the Order's
+     * cap now. Without one, an Order whose repo has history gets its cap when
+     * its Tickets are cut (`ticketsCut`); a cap the owner set themselves
+     * stays, and without history so does the Settings default cap.
+     */
+    async approveSpec(order: OrderView, estimate: CapEstimate, capUsd: number | undefined, from: Surface): Promise<void> {
+      if (capUsd !== undefined) {
+        await changeCap(order, capUsd, from, { capSetByOwner: true });
+        return;
+      }
+      if (order.capSetByOwner || estimate.perLandedTicketUsd === undefined) return;
+      host.save({ ...order, capFromTickets: { perLandedTicketUsd: estimate.perLandedTicketUsd, orders: estimate.orders } });
+    },
+
+    /** The Order's Tickets were cut: one approved without a ceiling gets its cap, 1.5 × their count × its cost per landed Ticket. */
+    async ticketsCut(orderId: string, ticketCount: number): Promise<void> {
+      const order = host.order(orderId);
+      if (!order?.capFromTickets || ticketCount === 0) return;
+      const { capFromTickets: basis, ...rest } = order;
+      const capUsd = ticketsCap(basis.perLandedTicketUsd, ticketCount);
+      const noted = await host.post(rest, { author: "Factory", text: ticketsCapText(capUsd, ticketCount, basis) });
+      await changeCap(noted, capUsd, "ui");
     },
 
     async updateSettings(command: UpdateSettings): Promise<CommandResult<UpdateSettings>> {
