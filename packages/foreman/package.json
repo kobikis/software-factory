@@ -7,7 +7,8 @@
     "./client": "./src/client.ts",
     "./fakes": "./src/fakes/index.ts",
     "./fake-oauth": "./src/fakes/fake-oauth-server.ts",
-    "./testing": "./src/testing/index.ts"
+    "./testing": "./src/testing/index.ts",
+    "./finish-check-hook-script": "./src/finish-check-hook-script.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

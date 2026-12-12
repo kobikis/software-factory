@@ -60,7 +60,7 @@ import {
 } from "./inbox.ts";
 import { landTicketRun } from "./integration.ts";
 import { createEvidenceChecks } from "./evidence-checks.ts";
-import { describeEvidenceMap } from "./evidence-map.ts";
+import { acceptanceCriteria, describeEvidenceMap } from "./evidence-map.ts";
 import { integrationBranchOf } from "./branches.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
@@ -914,6 +914,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck?.request && { finishCheck: finishCheck.request }),
         ...(diffCheck !== undefined && { diffCheck: diffCheck.rules }),
+        ...(implementing !== undefined && { criteriaCount: acceptanceCriteria(implementing.body).length }),
       },
       {
         ...view,
@@ -1886,6 +1887,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
         diffCheck: diffCheck.rules,
+        criteriaCount: acceptanceCriteria(published.body).length,
       },
       { ticketId: ticket.id, attempt, ...(diffCheck.problem !== undefined && { diffCheckProblem: diffCheck.problem }) },
       "implementer",

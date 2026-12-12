@@ -1,4 +1,5 @@
 import type { ForemanContext } from "./context.ts";
+import { foundBeforeTestsText } from "./finish-check-hook.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView } from "./orders.ts";
 import type { FinishCheck, FinishCheckRequest, ForemanPorts, RepoHost, Tracker } from "./ports/index.ts";
@@ -33,6 +34,9 @@ export function describeFinishCheck(check: FinishCheck): string {
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
     case "failed": {
+      if (check.foundBeforeTests !== undefined && check.foundBeforeTests.length > 0) {
+        return `Finish check: ${foundBeforeTestsText(check.foundBeforeTests)} found problems before the tests, which didn't run:\n\n${check.output ?? ""}`.trimEnd();
+      }
       const how = check.timedOut === true ? `run past their time limit${timeLimit(check.timeLimitSeconds)}` : "fail";
       const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n\`\`\`\n${check.output}\n\`\`\``;
       return `Finish check failed: the repo's tests (\`${check.command ?? "the test command"}\`) still ${how}.${output}`;

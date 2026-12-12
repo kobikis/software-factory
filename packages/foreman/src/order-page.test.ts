@@ -149,6 +149,29 @@ describe("a Run's log", () => {
     ]);
   });
 
+  it("says when the Diff check or the evidence map stopped the agent before the tests ran", () => {
+    const found = (foundBeforeTests: readonly ("diffCheck" | "evidenceMap")[]) =>
+      runLog(
+        run({
+          status: "Running",
+          activity: [
+            {
+              at: "2026-12-04T10:00:09.000Z",
+              kind: "finishCheck",
+              check: { outcome: "failed", command: "npm test", output: "Diff check: 1 finding.", foundBeforeTests, continuation: 1 },
+            },
+          ],
+        }),
+      )[0];
+
+    expect(found(["diffCheck"])).toMatchObject({
+      kind: "Check",
+      text: "Finish check: the Diff check found problems, so the tests didn't run. The agent keeps working (continuation 1 of 2).",
+      tone: "failed",
+    });
+    expect(found(["diffCheck", "evidenceMap"])?.text).toMatch(/^Finish check: the Diff check and the evidence map check found problems/);
+  });
+
   it("ends with why the Run stopped: a sandbox or plan-limit interruption isn't a failed attempt", () => {
     const at = "2026-12-04T10:05:00.000Z";
     expect(runLog(run({ status: "SandboxFailed", failure: "git worktree add failed", lastActivityAt: at })).at(-1)).toEqual({

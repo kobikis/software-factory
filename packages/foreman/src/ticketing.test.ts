@@ -187,6 +187,8 @@ describe("dispatching the Frontier", () => {
           finishCheck: { command: "npm ci && npm test", timeoutSeconds: 600 },
           // Its changes are scanned before any Reviewer.
           diffCheck: DEFAULT_DIFF_CHECK_RULES,
+          // Its acceptance criteria, which the finish-check hook checks the evidence map against: none.
+          criteriaCount: 0,
         },
       },
     ]);
