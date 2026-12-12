@@ -892,7 +892,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       [...inbox.values()],
       ports.clock.now(),
       orderId,
-      newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now() }),
+      newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now(), drain: drain.view() }),
     ),
   );
   const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });

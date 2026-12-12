@@ -131,6 +131,8 @@ function blockedOn(order: OrderView, ticket: TicketView, now: Date, newRuns: New
 
 /** What keeps the Order from starting Runs, if anything: its own hold, its pause, or what holds every new Run. */
 function orderHold(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
+  // The factory restarts when idle: that holds every Order first, as the stepper says (order-page.ts).
+  if (newRuns?.state === "Draining") return newRuns.text;
   switch (order.hold?.reason) {
     case "OrderCap":
       return "the Order is on hold at its cap";

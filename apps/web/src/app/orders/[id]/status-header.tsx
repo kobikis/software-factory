@@ -17,10 +17,10 @@ import { useNow } from "./parts";
  * Assistant's `order_status` reads. An Order that is over has none.
  */
 export function StatusHeader({ order }: { order: OrderView }) {
-  const { inbox, orders, costs, settings } = useForemanOrders();
+  const { inbox, orders, costs, settings, drain } = useForemanOrders();
   const now = useNow(30_000);
   if (!isOpenOrder(order)) return null;
-  const newRuns = costs && settings ? newRunsStatus({ settings, orders, costs, now }) : undefined;
+  const newRuns = costs && settings ? newRunsStatus({ settings, orders, costs, now, drain }) : undefined;
   const status = orderStatus(order, inbox, now, newRuns);
   return (
     <section aria-label="Status" data-testid="order-status" className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-3">

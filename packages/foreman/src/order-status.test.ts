@@ -172,4 +172,11 @@ describe("the Assistant's order_status", () => {
     expect(JSON.stringify(foreman.inbox())).toBe(inbox);
     expect(JSON.stringify(foreman.orders())).toBe(orders);
   });
+
+  it("says a Ready Ticket is held while the factory drains for a restart", async () => {
+    const { ports, foreman, t2 } = await building(SIDE_BY_SIDE, { settings: { maxConcurrentRuns: 1 }, exitForRestart: () => {} });
+    await foreman.execute({ type: "Drain", from: "ui" });
+
+    expect(ports.assistant.askOrderStatus()).toContain(`- #${t2} Persist the choice: Held: Draining: restarts when idle`);
+  });
 });
