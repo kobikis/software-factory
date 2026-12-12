@@ -16,7 +16,7 @@ const PARALLEL = [
 ];
 
 /** An Order building `PARALLEL`, each Ticket's first Implementer Run started. */
-async function building() {
+async function building(tickets: readonly unknown[] = PARALLEL) {
   const ports = createFakePorts({ now: new Date("2026-12-12T10:00:00Z") });
   const foreman = createForeman(ports);
   const events: ForemanEvent[] = [];
@@ -27,7 +27,7 @@ async function building() {
   await ports.agentRunner.finish("run-1");
   await ports.agentRunner.finish("run-2", "# Dark mode\n\nA toggle.");
   await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
-  await ports.agentRunner.finish("run-3", ticketsMessage(PARALLEL));
+  await ports.agentRunner.finish("run-3", ticketsMessage(tickets));
   const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
   const ticket = (title: string) => order().tickets.find((candidate) => candidate.title === title)!;
   const integration = () => order().integrationBranch!;
@@ -171,6 +171,50 @@ describe("a conflict pass", () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ ticketId: ticket("Persist the choice").id, repeated: { kind: "conflict", subject: ["src/theme.ts"] } });
     expect(order().runs.find((run) => run.id === passId)).toMatchObject({ status: "Failed", failureSignature: { kind: "conflict", subject: ["src/theme.ts"] } });
+  });
+
+  it("stops the Ticket after 3 conflict passes in a row on the same paths, whichever work caused them; none counts as a failure", async () => {
+    const { foreman, ports, ticket, integration, branchOf, commitWork, implement, passReviews } = await building([
+      ...PARALLEL,
+      { key: "T4", title: "Footer note", body: "A note in the footer.", roles: ["frontend"], blockedBy: [] },
+    ]);
+    const persist = await commitWork("Persist the choice", { "CLAUDE.md": "# App\n\nPersist\n" });
+    await implement("Theme tokens", { "CLAUDE.md": "# App\n\nTheme\n" });
+    await passReviews("Theme tokens");
+    await persist.finish();
+
+    // Each pass resolves the merge, but other work on CLAUDE.md lands meanwhile: two other Tickets, then a commit of no Ticket.
+    const landMeanwhile = [
+      async () => {
+        await implement("Header toggle", { "CLAUDE.md": "# App\n\nHeader\n" });
+        await passReviews("Header toggle");
+      },
+      async () => {
+        await implement("Footer note", { "CLAUDE.md": "# App\n\nFooter\n" });
+        await passReviews("Footer note");
+      },
+      async () => {
+        await ports.repo.commit(TARGET_REPO, integration(), "Other work", { "CLAUDE.md": "# App\n\nOther\n" });
+      },
+    ];
+    const passes: string[] = [];
+    for (const land of landMeanwhile) {
+      const passId = ticket("Persist the choice").runId!;
+      passes.push(passId);
+      expect(ports.agentRunner.runs.find((run) => run.runId === passId)!.request.mergeAtStart).toBe(integration());
+      expect(ticket("Persist the choice").failures ?? 0).toBe(0);
+      const kept = ports.repo.fileAt(TARGET_REPO, integration(), "CLAUDE.md")!;
+      const sha = ports.repo.resolveMerge(TARGET_REPO, branchOf("Persist the choice"), integration(), `Merge ${integration()}`, { "CLAUDE.md": `${kept}Persist\n` });
+      await land();
+      await ports.agentRunner.finish(passId, "Resolved the conflict.", { branch: branchOf("Persist the choice"), commits: [sha] });
+    }
+
+    expect(new Set(passes).size).toBe(3);
+    expect(ticket("Persist the choice")).toMatchObject({ state: "Failed", runId: passes[2] });
+    const items = foreman.inbox().filter((item) => item.kind === "FailedTicket");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ repeated: { kind: "conflict", subject: ["CLAUDE.md"], times: 3 } });
+    expect(items[0]!.title).toContain("(the same conflict 3 times in a row)");
   });
 });
 

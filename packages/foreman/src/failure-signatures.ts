@@ -19,9 +19,19 @@ export interface FailureSignature {
   readonly subject: readonly string[];
 }
 
-/** The failure a Ticket stopped on after it happened twice in a row: its signature and the reason the second time. */
+/**
+ * The failure a Ticket stopped on after it happened twice in a row (or
+ * `times` in a row, for conflict passes on the same paths caused by different
+ * work): its signature and the reason the last time.
+ */
 export interface RepeatedFailure extends FailureSignature {
   readonly reason: string;
+  readonly times?: number;
+}
+
+/** "twice in a row", or "3 times in a row". */
+export function timesInARow(repeated: RepeatedFailure): string {
+  return repeated.times === undefined || repeated.times <= 2 ? "twice in a row" : `${repeated.times} times in a row`;
 }
 
 /** A conflict pass's signature: the sorted conflicted paths. */
@@ -113,6 +123,9 @@ export function repeatedFailureText(repeated: RepeatedFailure): string {
   const list = repeated.subject.join(", ");
   switch (repeated.kind) {
     case "conflict":
+      if (repeated.times !== undefined && repeated.times > 2) {
+        return `${repeated.times} conflict passes in a row left the branch conflicting with the Integration Branch in the same files: ${list}, though different work caused each conflict. More passes would most likely keep chasing the Integration Branch, so the factory stopped instead of retrying.`;
+      }
       return `Two conflict passes in a row left the branch conflicting with the Integration Branch in the same files: ${list}. Another pass with the same prompt would most likely end the same way, so the factory stopped instead of retrying.`;
     case "tests":
       return `Two attempts in a row ended with the same tests failing: ${list}. A Retry would start the same work against the same failing tests, so the factory stopped instead of retrying.`;

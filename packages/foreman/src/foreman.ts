@@ -1582,9 +1582,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     await endReview(order.id, ticket.id);
     const failures = (ticket.failures ?? 0) + 1;
-    const previous = (ticket.failures ?? 0) > 0 ? previousAttemptSignature(failed.runs, ticket.id, run.attempt ?? 1) : undefined;
+    // A stall is exempt (owner's decision on #177): a Ticket that stalls keeps all its attempts.
+    const previous =
+      (ticket.failures ?? 0) > 0 && reason !== STALLED_REASON ? previousAttemptSignature(failed.runs, ticket.id, run.attempt ?? 1) : undefined;
     const repeated =
-      signature !== undefined && (options.repeated === true || (previous !== undefined && sameSignature(previous, signature))) ? { ...signature, reason } : undefined;
+      signature !== undefined && (options.repeated === true || (previous !== undefined && sameSignature(previous, signature))) ? { ...signature, reason, ...(options.times !== undefined && { times: options.times }) } : undefined;
     if (options.retry === false) {
       const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} ${options.reason ?? "isn't retried"}, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
       const posted = await post(orders.get(order.id)!, { author: "Factory", text });

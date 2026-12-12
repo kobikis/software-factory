@@ -2,7 +2,7 @@ import { READY_FOR_HUMAN } from "./labels.ts";
 import type { FailedTicketItem } from "./inbox.ts";
 import type { RunView, StreamedActivity, TicketView } from "./orders.ts";
 import type { Clock, Timer } from "./ports/index.ts";
-import { FAILURE_KIND_WORDS, repeatedFailureText, type FailureSignature, type RepeatedFailure } from "./failure-signatures.ts";
+import { FAILURE_KIND_WORDS, repeatedFailureText, timesInARow, type FailureSignature, type RepeatedFailure } from "./failure-signatures.ts";
 
 /**
  * How a Run is failed: `retry: false` hands its Ticket straight to the owner
@@ -15,6 +15,8 @@ export interface FailRunOptions {
   readonly reason?: string;
   readonly signature?: FailureSignature;
   readonly repeated?: true;
+  /** How many times in a row it failed the same way, when more than twice (a conflict pass limit). */
+  readonly times?: number;
 }
 
 /**
@@ -62,13 +64,13 @@ export function duration(ms: number): string {
 
 /** The Inbox headline for a Ticket that failed every attempt, or stopped on the same failure twice in a row. */
 export function failedTicketTitle(ticket: TicketView, repeated?: RepeatedFailure): string {
-  if (repeated !== undefined) return `Ticket #${ticket.id} stopped: ${ticket.title} (the same ${FAILURE_KIND_WORDS[repeated.kind]} twice in a row)`;
+  if (repeated !== undefined) return `Ticket #${ticket.id} stopped: ${ticket.title} (the same ${FAILURE_KIND_WORDS[repeated.kind]} ${timesInARow(repeated)})`;
   return `Retry or take over Ticket #${ticket.id}: ${ticket.title} (failed ${MAX_ATTEMPTS} times)`;
 }
 
 /** What the owner is told in the Order's conversation when a Ticket stops on the same failure twice in a row. */
 export function repeatedStopText(ticketId: string, repeated: RepeatedFailure): string {
-  return `Ticket #${ticketId} hit the same ${FAILURE_KIND_WORDS[repeated.kind]} twice in a row, so a retry wouldn't help: it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+  return `Ticket #${ticketId} hit the same ${FAILURE_KIND_WORDS[repeated.kind]} ${timesInARow(repeated)}, so a retry wouldn't help: it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
 }
 
 /**

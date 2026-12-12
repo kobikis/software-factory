@@ -247,8 +247,23 @@ describe("a stalled Run", () => {
 
     await ports.clock.advance(20 * MINUTE);
     expect(ports.agentRunner.state(retry)).toBe("Stopped");
-    // Stalled twice in a row: the same failure, so the Ticket stops rather than retrying a third time.
-    expect(ticket()).toMatchObject({ state: "Failed", failures: 2 });
+    expect(ticket()).toMatchObject({ state: "Retrying", failures: 2 });
+  });
+
+  it("keeps all three attempts: stalls are exempt from the stop on the same failure twice in a row", async () => {
+    const { foreman, ports, ticket, runsOf } = await orderBuilding();
+
+    // Three stalls, each retry after its backoff (1 minute, then 2).
+    await ports.clock.advance(20 * MINUTE + MINUTE);
+    await ports.clock.advance(20 * MINUTE + 2 * MINUTE);
+    expect(runsOf().map((run) => run.status)).toEqual(["Failed", "Failed", "Running"]);
+
+    await ports.clock.advance(20 * MINUTE);
+
+    expect(ticket()).toMatchObject({ state: "Failed", failures: 3 });
+    const [item] = foreman.inbox();
+    expect(item).toMatchObject({ kind: "FailedTicket" });
+    expect(item).not.toHaveProperty("repeated");
   });
 
   it("doesn't count a Run waiting on the owner's answer, however long it waits; it is watched again once resumed", async () => {

@@ -1,5 +1,5 @@
 import type { InboxItem } from "./inbox.ts";
-import { FAILURE_KIND_WORDS } from "./failure-signatures.ts";
+import { FAILURE_KIND_WORDS, timesInARow } from "./failure-signatures.ts";
 import { plural, usd } from "./text.ts";
 
 /**
@@ -38,7 +38,7 @@ function blockingReason(item: InboxItem): string | undefined {
     case "OrderCap":
       return `Order held at its ${usd(item.capUsd)} cap`;
     case "FailedTicket":
-      if (item.repeated !== undefined) return `Ticket #${item.ticketId} stopped after the same ${FAILURE_KIND_WORDS[item.repeated.kind]} twice in a row`;
+      if (item.repeated !== undefined) return `Ticket #${item.ticketId} stopped after the same ${FAILURE_KIND_WORDS[item.repeated.kind]} ${timesInARow(item.repeated)}`;
       return `Ticket #${item.ticketId} stopped after ${plural(item.attempts.length, "attempt")}`;
     default:
       return undefined;

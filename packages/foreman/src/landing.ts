@@ -22,6 +22,12 @@ export interface LandingDeps extends Pick<ForemanContext, "order" | "post"> {
   readonly complete: (order: OrderView, ticketId: string, summary: string, commits: readonly CommitSummary[]) => Promise<void>;
 }
 
+/**
+ * A Ticket stops after this many conflict passes in a row that each ended with
+ * the same paths conflicted, even when other work caused each conflict.
+ */
+export const MAX_CONFLICT_PASSES_IN_A_ROW = 3;
+
 /** Ticket states in which a due conflict pass no longer starts: the attempt or the Ticket is over. */
 const OVER: readonly TicketView["state"][] = ["Failed", "Stopped", "Done", "Ready", "Retrying", "Blocked"];
 
@@ -95,9 +101,10 @@ export function createLanding(deps: LandingDeps) {
   async function conflictFound(order: OrderView, ticketId: string, implementerRunId: string, paths: readonly string[]): Promise<void> {
     const signature = conflictSignature(paths);
     const sorted = signature.subject;
-    if (await unresolved(order, ticketId, implementerRunId, sorted)) {
+    const inARow = conflictPassesInARow(order, ticketId, implementerRunId, sorted);
+    if (inARow >= MAX_CONFLICT_PASSES_IN_A_ROW || (await unresolved(order, ticketId, implementerRunId, sorted))) {
       const reason = `Its conflict pass ended with Ticket #${ticketId}'s branch still conflicting with the Integration Branch in ${sorted.join(", ")}.`;
-      await deps.failRun(implementerRunId, reason, { signature, repeated: true });
+      await deps.failRun(implementerRunId, reason, { signature, repeated: true, ...(inARow > 2 && { times: inARow }) });
       return;
     }
     const ticket = ticketOf(order, ticketId);
@@ -125,6 +132,23 @@ export function createLanding(deps: LandingDeps) {
     const now = run.branch === undefined ? [] : (await changedBy(order, ticketId, run.branch, into, paths)).map((other) => other.id);
     const before = run.conflictsWith ?? [];
     return now.length === before.length && now.every((id) => before.includes(id));
+  }
+
+  /**
+   * How many of the Ticket's Implementer passes in a row, up to and including
+   * `implementerRunId`, were conflict passes on these same paths, whatever
+   * work caused each (0 when that Run wasn't one).
+   */
+  function conflictPassesInARow(order: OrderView, ticketId: string, implementerRunId: string, paths: readonly string[]): number {
+    const passes = order.runs.filter((run) => run.ticketId === ticketId && run.reviewer !== true && run.lens === undefined);
+    const last = passes.findIndex((run) => run.id === implementerRunId);
+    let count = 0;
+    for (let index = last; index >= 0; index--) {
+      const conflicts = passes[index]!.conflicts;
+      if (conflicts === undefined || !sameSignature(conflictSignature(conflicts), conflictSignature(paths))) break;
+      count++;
+    }
+    return count;
   }
 
   /** The Tickets whose landed work, on the Integration Branch but not yet on `branch`, changed any of `paths`. */
