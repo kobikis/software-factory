@@ -28,6 +28,8 @@ export interface TelegramConnectorOptions {
   readonly pollSeconds?: number;
   /** Waits between failed polls; tests pass their own. */
   readonly pollWait?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** The factory UI's address, for the link in an Order-blocked notice. */
+  readonly uiUrl?: string;
 }
 
 export type TelegramCheckAnswer = { readonly ok: true; readonly bot: string; readonly name: string } | { readonly ok: false; readonly tokenProblem: string };
@@ -127,6 +129,7 @@ export function createTelegramConnector(options: TelegramConnectorOptions) {
       log,
       ...(options.pollSeconds !== undefined && { pollSeconds: options.pollSeconds }),
       ...(options.pollWait !== undefined && { pollWait: options.pollWait }),
+      ...(options.uiUrl !== undefined && { uiUrl: options.uiUrl }),
       onConflict: (problem) => {
         void inTurn(async () => {
           if (startedOn !== generation) return;
