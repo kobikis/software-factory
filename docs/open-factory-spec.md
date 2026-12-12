@@ -40,9 +40,9 @@ So the factory doesn't conform to the spec: there is no `factory.yaml` to read o
 
 ## What it would take
 
-Each of these is a choice for the owner, not a plan:
+[ADR-0019](adr/0019-the-pipeline-stays-in-code-and-is-described-in-the-open-factory-spec.md) decides the first: the pipeline stays in code, and the factory describes itself in the spec's terms rather than reading them. The rest are choices for the owner, not a plan:
 
-- **Export, read-only.** Write the factory's fixed pipeline out as an Open Factory tree: `factory.yaml`, a worker per Role, the blueprint with its two gates, the Run Recipe's runner. It describes the factory, and changes nothing about how it runs. It is the cheapest step, and it shows what the factory is in a shared vocabulary.
+- **Export, read-only (decided, #194).** Write the factory's fixed pipeline out as an Open Factory tree: `factory.yaml`, a worker per Role, the blueprint with its two gates, the Run Recipe's runner. It describes the factory, and changes nothing about how it runs. It is the cheapest step, and it shows what the factory is in a shared vocabulary.
 - **Event triggers.** Start an Order from a GitHub event (an issue labelled `ready-for-agent`, say), with the spec's filter rules. Without webhooks, it would have to poll.
 - **Benchmarks.** A suite of past Orders pinned to commit SHAs, rerun with other models per Role, and scored on cost, holdout pass rate and failed attempts.
-- **Reading a blueprint.** Letting a file reshape the pipeline is the largest change. It works against the factory's deterministic Foreman, so it would need its own ADR.
+- **Reading a blueprint.** Letting a file reshape the pipeline is the largest change. ADR-0019 rejects it for now, because every guarantee the Foreman gives would become a check on a declared graph.
