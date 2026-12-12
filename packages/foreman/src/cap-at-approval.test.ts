@@ -133,7 +133,6 @@ describe("approving the spec Gate", () => {
 
     // 1.5 × 4 × $1.50
     expect(order()).toMatchObject({ phase: "Building", costCapUsd: 9 });
-    expect(order().capFromTickets).toBeUndefined();
     expect(context.events).toContainEqual(expect.objectContaining({ type: "OrderCapChanged", order: expect.objectContaining({ costCapUsd: 9 }) }));
     expect(order().conversation.map((message) => message.text)).toContain(
       "The Order's cap is now $9.00: 1.5 × 4 Tickets × $1.50, the median cost per landed Ticket over the last 2 closed Orders of this repo.",
@@ -175,5 +174,52 @@ describe("approving the spec Gate", () => {
 
     expect(order().hold?.reason).toBe("OrderCap");
     expect(context.foreman.inbox()).toContainEqual(expect.objectContaining({ kind: "OrderCap", orderId: order().id, capUsd: 3 }));
+  });
+});
+
+describe("feedback Tickets cut after a rejected merge Gate", () => {
+  /** An Order approved without a ceiling (history: $2 per landed Ticket), its one Ticket built, at its merge Gate; `setCap` lets the owner set the cap first. */
+  async function atMergeGate(setCap?: number) {
+    const context = factory();
+    await closedOrder(context, 2);
+    const { gate, order } = await atSpecGate(context);
+    const { ports, foreman } = context;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish(lastRunOf(context, order().id).runId, ticketsJson(1));
+    expect(order().costCapUsd).toBe(3);
+    if (setCap !== undefined) await foreman.execute({ type: "SetOrderCap", orderId: order().id, capUsd: setCap, from: "ui" });
+    const ticket = order().tickets[0]!;
+    const branch = `factory/order-${order().id.slice(0, 8)}/ticket-${ticket.id}`;
+    const sha = await ports.repo.commit(REPO, branch, "Work", { "src/a.ts": "done\n" }, order().integrationBranch);
+    await ports.agentRunner.reportCost(ticket.runId!, cannedCost(1));
+    await ports.agentRunner.finishReviewed(ticket.runId!, "Built it.", { branch, commits: [sha] });
+    const verifier = lastRunOf(context, order().id);
+    await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+    const mergeGate = foreman.inbox().find((item) => item.kind === "MergeGate" && item.orderId === order().id)!;
+    return { ...context, order, mergeGate };
+  }
+
+  it("raise a cap set from the estimate by 1.5 × the new Tickets × the same median", async () => {
+    const context = await atMergeGate();
+    const { foreman, ports, order, mergeGate } = context;
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: mergeGate.id, decision: "reject", comment: "Also persist it.", backTo: "Building", from: "ui" });
+    await ports.agentRunner.finish(lastRunOf(context, order().id).runId, ticketsJson(2));
+
+    // $3.00 + 1.5 × 2 × $2.00
+    expect(order()).toMatchObject({ phase: "Building", costCapUsd: 9 });
+    expect(order().conversation.map((message) => message.text)).toContain(
+      "The Order's cap is now $9.00: $3.00 raised by 1.5 × 2 Tickets × $2.00, the median cost per landed Ticket over the last closed Order of this repo.",
+    );
+  });
+
+  it("leave a cap the owner set themselves alone", async () => {
+    const context = await atMergeGate(50);
+    const { foreman, ports, order, mergeGate } = context;
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: mergeGate.id, decision: "reject", comment: "Also persist it.", backTo: "Building", from: "ui" });
+    await ports.agentRunner.finish(lastRunOf(context, order().id).runId, ticketsJson(2));
+
+    expect(order()).toMatchObject({ phase: "Building", costCapUsd: 50 });
   });
 });

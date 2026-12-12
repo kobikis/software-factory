@@ -161,11 +161,12 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   /** The Order's cap is `capUsd` now: a hold at the old cap lifts if it's under the new one, or the Order goes on hold at it. */
-  async function changeCap(order: OrderView, capUsd: number, from: Surface, fields: Partial<OrderView> = {}): Promise<void> {
+  /** `from`: the Surface the owner changed it on; none when the factory did. */
+  async function changeCap(order: OrderView, capUsd: number, from: Surface | undefined, fields: Partial<OrderView> = {}): Promise<void> {
     const changed = host.save({ ...order, ...fields, costCapUsd: capUsd });
     await host.emit({ type: "OrderCapChanged", at: at(), order: changed });
     if (changed.hold?.reason === "OrderCap" && changed.cost.total.estimatedUsd < changed.costCapUsd) {
-      await releaseOrder(order.id, { outcome: "Withdrawn", from, comment: "The Order's cap was raised." });
+      await releaseOrder(order.id, { outcome: "Withdrawn", ...(from !== undefined && { from }), comment: "The Order's cap was raised." });
     } else {
       await checkOrderCap(order.id);
     }
@@ -332,15 +333,21 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       host.save({ ...order, capFromTickets: { perLandedTicketUsd: estimate.perLandedTicketUsd, orders: estimate.orders } });
     },
 
-    /** The Order's Tickets were cut: one approved without a ceiling gets its cap, 1.5 × their count × its cost per landed Ticket. */
+    /**
+     * The Order's Tickets were cut: one approved without a ceiling gets its
+     * cap, 1.5 × their count × its cost per landed Ticket; a later cut of
+     * feedback Tickets raises that cap by 1.5 × the new count × the same. A
+     * cap the owner set themselves has no basis, so it stays.
+     */
     async ticketsCut(orderId: string, ticketCount: number): Promise<void> {
       const order = host.order(orderId);
-      if (!order?.capFromTickets || ticketCount === 0) return;
-      const { capFromTickets: basis, ...rest } = order;
-      const capUsd = ticketsCap(basis.perLandedTicketUsd, ticketCount);
-      const noted = await host.post(rest, { author: "Factory", text: ticketsCapText(capUsd, ticketCount, basis) });
-      // No owner acts here; "ui" only names where a lifted cap hold was resolved, should there be one.
-      await changeCap(noted, capUsd, "ui");
+      const basis = order?.capFromTickets;
+      if (!order || !basis || ticketCount === 0) return;
+      const raisedFrom = basis.applied ? order.costCapUsd : undefined;
+      const capUsd = Math.round(((raisedFrom ?? 0) + ticketsCap(basis.perLandedTicketUsd, ticketCount)) * 100) / 100;
+      const noted = await host.post(order, { author: "Factory", text: ticketsCapText(capUsd, ticketCount, basis, raisedFrom) });
+      // No Surface acted: a cap hold the new cap lifts is resolved by the factory.
+      await changeCap(noted, capUsd, undefined, { capFromTickets: { ...basis, applied: true } });
     },
 
     async updateSettings(command: UpdateSettings): Promise<CommandResult<UpdateSettings>> {

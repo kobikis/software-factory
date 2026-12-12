@@ -1,5 +1,5 @@
 import type { OrderView } from "./orders.ts";
-import { usd } from "./text.ts";
+import { plural, usd } from "./text.ts";
 
 /** How many of a repo's latest closed Orders the estimate looks at. */
 export const CAP_ESTIMATE_ORDERS = 5;
@@ -61,14 +61,25 @@ export function capEstimateText(estimate: CapEstimate): string {
   if (estimate.perLandedTicketUsd === undefined) {
     return `Estimate: none yet, ${targetRepo} has no closed Order that landed a Ticket. Without a ceiling, the Settings default cap of ${usd(estimate.defaultCapUsd)} applies.`;
   }
-  const over = estimate.orders === 1 ? "the last closed Order" : `the last ${estimate.orders} closed Orders`;
   const per = usd(estimate.perLandedTicketUsd);
-  return `Estimate: ${per} per landed Ticket, the median over ${over} of ${targetRepo}. Without a ceiling, the cap becomes ${CAP_ESTIMATE_FACTOR} × the Ticket count × ${per} when the Tickets are cut.`;
+  return `Estimate: ${per} per landed Ticket, the median over ${lastClosedOrders(estimate.orders)} of ${targetRepo}. Without a ceiling, the cap becomes ${CAP_ESTIMATE_FACTOR} × the Ticket count × ${per} when the Tickets are cut.`;
 }
 
-/** The Factory's note on the Order when the cut Tickets set its cap. */
-export function ticketsCapText(capUsd: number, ticketCount: number, basis: { readonly perLandedTicketUsd: number; readonly orders: number }): string {
-  const over = basis.orders === 1 ? "the last closed Order" : `the last ${basis.orders} closed Orders`;
-  const tickets = ticketCount === 1 ? "1 Ticket" : `${ticketCount} Tickets`;
-  return `The Order's cap is now ${usd(capUsd)}: ${CAP_ESTIMATE_FACTOR} × ${tickets} × ${usd(basis.perLandedTicketUsd)}, the median cost per landed Ticket over ${over} of this repo.`;
+/** "the last closed Order", "the last 3 closed Orders". */
+function lastClosedOrders(orders: number): string {
+  return orders === 1 ? "the last closed Order" : `the last ${orders} closed Orders`;
+}
+
+/**
+ * The Factory's note on the Order when the cut Tickets set its cap, or, for
+ * feedback Tickets cut later, raised it from `raisedFrom`.
+ */
+export function ticketsCapText(
+  capUsd: number,
+  ticketCount: number,
+  basis: { readonly perLandedTicketUsd: number; readonly orders: number },
+  raisedFrom?: number,
+): string {
+  const raised = raisedFrom === undefined ? "" : `${usd(raisedFrom)} raised by `;
+  return `The Order's cap is now ${usd(capUsd)}: ${raised}${CAP_ESTIMATE_FACTOR} × ${plural(ticketCount, "Ticket")} × ${usd(basis.perLandedTicketUsd)}, the median cost per landed Ticket over ${lastClosedOrders(basis.orders)} of this repo.`;
 }

@@ -87,9 +87,11 @@ export interface OrderView {
   /**
    * Set when the spec Gate was approved without a ceiling and the repo has
    * history (cap-estimate.ts): when the Tickets are cut, the cap becomes
-   * 1.5 × their count × `perLandedTicketUsd`, and this goes.
+   * 1.5 × their count × `perLandedTicketUsd` (`applied` from then on), and
+   * each later cut of feedback Tickets raises it by 1.5 × their count × the
+   * same. The owner setting the cap themselves removes it.
    */
-  readonly capFromTickets?: { readonly perLandedTicketUsd: number; readonly orders: number };
+  readonly capFromTickets?: { readonly perLandedTicketUsd: number; readonly orders: number; readonly applied?: true };
   /** ISO-8601: when the Order closed. Orders closed before it was kept have none. */
   readonly closedAt?: string;
   /**
