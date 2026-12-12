@@ -56,6 +56,48 @@ describe("the finish check", () => {
     expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720 });
   });
 
+  it("gives an Implementer Run the Run Recipe's failed-first command too, when it has one", async () => {
+    const { request } = await building(`${WITH_TESTS}\n\n## Test (failed first)\n\n\`npm test -- --only-failures\``);
+
+    expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720, failedFirstCommand: "npm test -- --only-failures" });
+  });
+
+  it("says on the Ticket and to the Reviewers when the tests passed earlier on the same files and didn't run again", async () => {
+    const { ports, request, comments } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...PASSED, unchangedSince: "2026-12-04T09:41:00.000Z" } });
+
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    expect(await comments()).toContainEqual(expect.stringMatching(/^Finish check passed.*npm ci && npm test.*unchanged since they passed at 09:41 UTC/s));
+    expect(request("run-5").prompt).toMatch(/finish check passed.*unchanged since they passed at 09:41 UTC/is);
+  });
+
+  it("hands the Ticket's next pass the tree its tests passed on, so the hook doesn't run them again on the same tree", async () => {
+    const { ports, request, run } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...PASSED, tree: "3637603947" } });
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    await ports.agentRunner.finish("run-5", "1. The form has no labels.\n\n<verdict>changes</verdict>");
+
+    expect(request("run-4").finishCheck?.passedTree).toBeUndefined();
+    expect(run("run-4").passedTree).toEqual({ tree: "3637603947", command: "npm ci && npm test", at: "2026-12-04T10:00:00.000Z" });
+    expect(request("run-6").finishCheck).toEqual({
+      command: "npm ci && npm test",
+      timeoutSeconds: 720,
+      passedTree: { tree: "3637603947", command: "npm ci && npm test", at: "2026-12-04T10:00:00.000Z" },
+    });
+  });
+
+  it("keeps when the tests first passed on a tree that a later pass didn't test again", async () => {
+    const { ports, request } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...PASSED, tree: "3637603947", unchangedSince: "2026-12-04T09:41:00.000Z" } });
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    await ports.agentRunner.finish("run-5", "1. The form has no labels.\n\n<verdict>changes</verdict>");
+
+    expect(request("run-6").finishCheck?.passedTree?.at).toBe("2026-12-04T09:41:00.000Z");
+  });
+
   it("checks Implementers only: PM and Reviewer Runs get no test command", async () => {
     const { ports, request } = await building();
 
