@@ -96,7 +96,8 @@ describe("an Order's status at a glance", () => {
   it("for an Order with a FailedTicket: the item waits on the owner, nothing works, and the Ticket after it waits for it", async () => {
     const { ports, foreman, order, t1, t2, status } = await building(CHAINED);
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      await ports.agentRunner.fail(order().tickets[0]!.runId!, "Tests still failing.");
+      // Each attempt fails another way: the same failure twice in a row would stop the Ticket after two.
+      await ports.agentRunner.fail(order().tickets[0]!.runId!, `Tests still failing (attempt ${attempt}).`);
       await ports.clock.advance(10 * MINUTE);
     }
     const failed = foreman.inbox().find((item) => item.kind === "FailedTicket")!;

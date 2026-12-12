@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, MAX_ATTEMPTS } from "./index.ts";
+import { createForeman, MAX_ATTEMPTS, orderStatus } from "./index.ts";
 import type { FinishCheck } from "./ports/index.ts";
 import { createFakePorts } from "./fakes/index.ts";
 import type { DiffCheckResult } from "./diff-check.ts";
@@ -95,6 +95,19 @@ describe("a Ticket whose attempts fail the same way twice in a row", () => {
     expect(ticket()).toMatchObject({ state: "Failed" });
     expect(implementers()).toHaveLength(2);
     expect(failedTicketItems()[0]).toMatchObject({ repeated: { kind: "reason", subject: ["The sandbox ran out of disk."], reason: "The sandbox ran out of disk." } });
+  });
+
+  it("shows on the Order's status as waiting on you, stopped after the same failure twice in a row", async () => {
+    const { foreman, ports, order, ticket, failedTicketItems, nextAttempt } = await building();
+    await ports.agentRunner.fail(ticket().runId!, "The sandbox ran out of disk.");
+    await nextAttempt(1);
+    await ports.agentRunner.fail(ticket().runId!, "The sandbox ran out of disk.");
+
+    const status = orderStatus(order(), foreman.inbox(), ports.clock.now());
+
+    expect(status.waitingOnYou).toContainEqual(
+      expect.objectContaining({ itemId: failedTicketItems()[0]!.id, blocks: `Ticket #${ticket().id} stopped after the same failure twice in a row` }),
+    );
   });
 
   it("keeps all its attempts when each fails differently", async () => {
