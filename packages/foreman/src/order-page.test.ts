@@ -3,6 +3,7 @@ import { createForeman, type InboxItem, type OrderView, type RunView } from "./i
 import { createFakePorts } from "./fakes/index.ts";
 import {
   durationText,
+  finishCheckText,
   orderCapUse,
   orderCostByRole,
   orderOrigin,
@@ -147,6 +148,12 @@ describe("a Run's log", () => {
       { at: "2026-12-04T10:00:20.000Z", kind: "Check", text: "Finish check passed: the tests pass (npm test).", tone: "done" },
       { at: "2026-12-04T10:00:30.000Z", kind: "Check", text: "Finish check skipped: The Run Recipe has no Test section yet.", tone: "warning" },
     ]);
+  });
+
+  it("says when the tests passed earlier on the same files and didn't run again", () => {
+    expect(finishCheckText({ outcome: "passed", command: "npm test", unchangedSince: "2026-12-04T09:41:00.000Z" })).toMatch(
+      /^Finish check passed: the tests pass \(npm test\), unchanged since \d\d:\d\d\.$/,
+    );
   });
 
   it("says when the Diff check or the evidence map stopped the agent before the tests ran", () => {

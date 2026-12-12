@@ -905,7 +905,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
     const implementer = implementing !== undefined;
     const secrets = implementer ? await runSecrets.devValues(order) : {};
-    const finishCheck = implementer ? await finishChecks.plan(order) : undefined;
+    const finishCheck = implementer ? await finishChecks.plan(order, request.ticketId) : undefined;
     const diffCheck = implementer ? await diffChecks.forPass(order, implementing) : undefined;
     const started = await launchRun(
       orders.get(order.id)!,
@@ -1877,7 +1877,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const baseBranch = await ensureIntegrationBranch(order);
     if (baseBranch === undefined) return false;
     const secrets = await runSecrets.devValues(order);
-    const finishCheck = await finishChecks.plan(order);
+    const finishCheck = await finishChecks.plan(order, ticket.id);
     const diffCheck = await diffChecks.forPass(order, published);
     const attempt = nextAttempt(orders.get(order.id)!, ticket.id);
     const started = await launchRun(

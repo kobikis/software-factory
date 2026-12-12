@@ -50,6 +50,7 @@ function fakeDocker() {
       'if [ "$1" = build ]; then',
       '  ls -A "$last" > "$dir/calls/$n.context"',
       '  cp "$last/Dockerfile" "$dir/calls/$n.dockerfile"',
+      '  cp -R "$last" "$dir/calls/$n.ctx"',
       '  [ -f "$dir/hang" ] && exec sleep 30',
       '  if [ -f "$dir/fail-build" ]; then i=1; while [ $i -le 80 ]; do echo "#$i step $i"; i=$((i+1)); done; exit 1; fi',
       '  tag=""; prev=""; for arg; do [ "$prev" = -t ] && tag=$arg; prev=$arg; done',
@@ -70,6 +71,8 @@ function fakeDocker() {
         const context = join(dir, "calls", `${n}.context`);
         const dockerfile = join(dir, "calls", `${n}.dockerfile`);
         return {
+          /** The build context as docker was given it, kept whole. */
+          contextDir: join(dir, "calls", `${n}.ctx`),
           dockerfile: existsSync(dockerfile) ? readFileSync(dockerfile, "utf8") : undefined,
           args: readFileSync(join(dir, "calls", name), "utf8").trimEnd().split("\n"),
           env: readFileSync(join(dir, "calls", `${n}.env`), "utf8"),
@@ -569,5 +572,103 @@ describe("DockerSandboxImages, Rebuild and the last build log", () => {
 
     expect(await adapter.buildLog()).toContain(`#1 building ${base.image}`);
     expect(await adapter.buildLog(REPO)).toMatch(/#1 building sandcastle:kobikis-turncall-/);
+  });
+});
+
+describe("DockerSandboxImages, a repo image built warm (the Run Recipe's Warm step)", () => {
+  /** The adapter with its Base image built under a known id, so a tag can be pinned. */
+  async function withBase(docker = fakeDocker()) {
+    const made = images(docker);
+    const base = (await made.adapter.ensureBase()) as { image: string };
+    docker.hasImage(base.image, "pinned-base-id");
+    return { ...made, docker, base: base.image, request: { targetRepo: REPO, dockerfile: REPO_DOCKERFILE, baseImage: base.image } };
+  }
+  const WARM = {
+    script: "uv sync --frozen\npg_ctl start -w && createdb app_template && alembic upgrade head && pg_ctl stop -w",
+    inputs: [
+      { path: "migrations/0001_init.py", content: "CREATE TABLE calls ();\n" },
+      { path: "pyproject.toml", content: "[project]\nname = 'turncall'\n" },
+      { path: "uv.lock", content: "version = 1\n" },
+    ],
+  };
+
+  /** A file in a build's context as docker was given it, or undefined. */
+  function contextFile(build: { contextDir: string }, path: string): string | undefined {
+    const file = join(build.contextDir, path);
+    return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  }
+  function contextFiles(dir: string, prefix = ""): string[] {
+    return readdirSync(join(dir, prefix), { withFileTypes: true })
+      .flatMap((entry) => (entry.isDirectory() ? contextFiles(dir, join(prefix, entry.name)) : [join(prefix, entry.name)]))
+      .sort();
+  }
+
+  it("without a Warm step, is tagged exactly as before Warm existed", async () => {
+    const { adapter, request } = await withBase();
+    expect(await adapter.repoImage(request)).toBe("sandcastle:kobikis-turncall-9be9bb97b15b");
+  });
+
+  it("is a new tag when an input's content changes, and the same tag when nothing does", async () => {
+    const { adapter, request } = await withBase();
+    const cold = await adapter.repoImage(request);
+    const warm = await adapter.repoImage({ ...request, warm: WARM });
+    expect(warm).toMatch(REPO_TAG);
+    expect(warm).not.toBe(cold);
+    expect(await adapter.repoImage({ ...request, warm: { ...WARM, inputs: [...WARM.inputs] } })).toBe(warm);
+
+    const lockChanged = { ...WARM, inputs: WARM.inputs.map((input) => (input.path === "uv.lock" ? { ...input, content: "version = 2\n" } : input)) };
+    expect(await adapter.repoImage({ ...request, warm: lockChanged })).not.toBe(warm);
+    const migrationAdded = { ...WARM, inputs: [...WARM.inputs, { path: "migrations/0002_more.py", content: "ALTER TABLE calls;\n" }] };
+    expect(await adapter.repoImage({ ...request, warm: migrationAdded })).not.toBe(warm);
+    expect(await adapter.repoImage({ ...request, warm: { ...WARM, script: "uv sync" } })).not.toBe(warm);
+  });
+
+  it("copies only the listed inputs into the build and runs Warm after the repo's toolchain, as agent, before the factory's last stage", async () => {
+    const { adapter, docker, request } = await withBase();
+
+    const result = await adapter.ensureRepo({ ...request, warm: WARM });
+
+    expect(result).toEqual({ ok: true, image: expect.stringMatching(REPO_TAG) });
+    const build = docker.builds().at(-1)!;
+    expect(contextFiles(build.contextDir)).toEqual(["Dockerfile", "warm-inputs/migrations/0001_init.py", "warm-inputs/pyproject.toml", "warm-inputs/uv.lock", "warm.sh"]);
+    expect(contextFile(build, "warm-inputs/uv.lock")).toBe("version = 1\n");
+    expect(contextFile(build, "warm.sh")).toBe(`${WARM.script}\n`);
+
+    const built = build.dockerfile!;
+    expect(built.startsWith(`${FACTORY_SYNTAX}${REPO_DOCKERFILE}`)).toBe(true);
+    const warmAt = built.indexOf('LABEL software-factory.warm="1"');
+    const lastStageAt = built.indexOf("# --- The Software Factory's last stage");
+    expect(warmAt).toBeGreaterThan(FACTORY_SYNTAX.length + REPO_DOCKERFILE.length - 1);
+    expect(lastStageAt).toBeGreaterThan(warmAt);
+    const warmInstructions = built.slice(warmAt, lastStageAt).split("\n").filter((line) => /^[A-Z]+ /.test(line));
+    expect(warmInstructions).toEqual([
+      'LABEL software-factory.warm="1"',
+      "ARG AGENT_UID",
+      "ARG AGENT_GID",
+      "COPY --chown=${AGENT_UID}:${AGENT_GID} warm-inputs/ /home/agent/warm/",
+      "USER ${AGENT_UID}:${AGENT_GID}",
+      "RUN --mount=type=bind,source=warm.sh,target=/tmp/factory-warm.sh cd /home/agent/warm && sh -e /tmp/factory-warm.sh",
+    ]);
+  });
+
+  it("refuses an input outside the repo without building", async () => {
+    const { adapter, docker, request } = await withBase();
+    const builds = docker.builds().length;
+
+    const result = await adapter.ensureRepo({ ...request, warm: { ...WARM, inputs: [{ path: "../secrets/env", content: "x" }] } });
+
+    expect(result.ok).toBe(false);
+    expect(result.ok ? "" : result.error).toContain("../secrets/env");
+    expect(docker.builds()).toHaveLength(builds);
+  });
+
+  it("reports a failing Warm as a failed build with its log's tail", async () => {
+    const { adapter, docker, request } = await withBase();
+    docker.failBuilds();
+
+    const result = await adapter.ensureRepo({ ...request, warm: WARM });
+
+    expect(result).toMatchObject({ ok: false, error: "docker build exited with code 1." });
+    expect(result.ok ? "" : result.logTail).toContain("#80 step 80");
   });
 });

@@ -30,6 +30,7 @@ COPY <<'FINISH_CHECK_HOOK' /opt/factory/finish-check.mjs
 // The Software Factory's finish check: a Claude Code Stop hook. Installed by the sandbox image; don't edit.
 // Bundled from packages/foreman/src/finish-check-stop-hook.ts and the modules it imports; `npm run sandbox:hook` writes it again.
 import * as node_child_process from "node:child_process";
+import * as node_crypto from "node:crypto";
 import * as node_fs from "node:fs";
 import * as node_os from "node:os";
 import * as node_path from "node:path";
@@ -773,7 +774,8 @@ const module_finish_check_hook = (() => {
  * writes to the repo or commits. Before the tests it makes the cheap checks
  * the Foreman makes after the Run, the Diff check and the evidence-map check,
  * so a one-line finding is fixed in the same turn. It keeps its continuation
- * count in a temp folder outside the repo. Each result goes to stderr as one
+ * count, and the tree hash the tests last passed on (so it doesn't run them
+ * again on an unchanged tree), in a temp folder outside the repo. Each result goes to stderr as one
  * report line, which Claude Code's stream-json carries out as a
  * `hook_response` event.
  *
@@ -792,6 +794,21 @@ const FINISH_CHECK_BASE_BRANCH_VAR = "FACTORY_FINISH_CHECK_BASE_BRANCH";
 const FINISH_CHECK_DIFF_RULES_VAR = "FACTORY_FINISH_CHECK_DIFF_RULES";
 /** The environment variable that carries how many acceptance criteria the Ticket has, which its evidence map must cover. */
 const FINISH_CHECK_CRITERIA_VAR = "FACTORY_FINISH_CHECK_CRITERIA";
+/**
+ * The environment variable that carries the Run Recipe's `## Test (failed
+ * first)` command, which reruns only the tests that failed: after a failure
+ * the hook runs it first, and the full test command only once it passes.
+ */
+const FINISH_CHECK_FAILED_FIRST_VAR = "FACTORY_FINISH_CHECK_FAILED_FIRST_COMMAND";
+/**
+ * The environment variables that carry the tree an earlier pass of the Ticket
+ * passed its tests on (`git write-tree` of its worktree), with the test
+ * command it ran and when (ISO-8601). Kept by the Foreman, outside the
+ * sandbox; the hook skips the tests when the worktree's tree and the command match.
+ */
+const FINISH_CHECK_PASSED_TREE_VAR = "FACTORY_FINISH_CHECK_PASSED_TREE";
+const FINISH_CHECK_PASSED_COMMAND_VAR = "FACTORY_FINISH_CHECK_PASSED_COMMAND";
+const FINISH_CHECK_PASSED_AT_VAR = "FACTORY_FINISH_CHECK_PASSED_AT";
 /** How many times one turn may be continued because the tests fail, before the turn ends with them failing. */
 const MAX_FINISH_CHECK_CONTINUATIONS = 2;
 /** Where the sandbox image installs the hook script, root-owned, out of the agent's reach. */
@@ -834,7 +851,7 @@ function parseFinishCheckReport(stderr) {
     return undefined;
   }
 }
-return { FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR, FINISH_CHECK_BASE_BRANCH_VAR, FINISH_CHECK_DIFF_RULES_VAR, FINISH_CHECK_CRITERIA_VAR, MAX_FINISH_CHECK_CONTINUATIONS, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS_PATH, FINISH_CHECK_REPORT_PREFIX, FINISH_CHECK_SETTINGS, foundBeforeTestsText, parseFinishCheckReport };
+return { FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR, FINISH_CHECK_BASE_BRANCH_VAR, FINISH_CHECK_DIFF_RULES_VAR, FINISH_CHECK_CRITERIA_VAR, FINISH_CHECK_FAILED_FIRST_VAR, FINISH_CHECK_PASSED_TREE_VAR, FINISH_CHECK_PASSED_COMMAND_VAR, FINISH_CHECK_PASSED_AT_VAR, MAX_FINISH_CHECK_CONTINUATIONS, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS_PATH, FINISH_CHECK_REPORT_PREFIX, FINISH_CHECK_SETTINGS, foundBeforeTestsText, parseFinishCheckReport };
 })();
 
 // --- pass-diff.ts ---
@@ -882,13 +899,14 @@ return { passDiffArgs, passHistoryArgs };
 // The finish check's Stop hook. This file is the hook's source: finish-check-hook-script.ts bundles it, with the modules it imports, into the one
 // plain-Node file the Base image installs (finish-check-hook.ts says where and why). Never imported by the factory.
 const { spawn, spawnSync } = node_child_process;
-const { mkdirSync, readFileSync, writeFileSync } = node_fs;
+const { createHash } = node_crypto;
+const { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } = node_fs;
 const { tmpdir } = node_os;
-const { join } = node_path;
+const { join, resolve } = node_path;
 const { checkDiff } = module_diff_check_patterns;
 const { diffCheckFailed, diffCheckText } = module_diff_check;
 const { checkEvidenceMap } = module_evidence_map;
-const { FINISH_CHECK_BASE_BRANCH_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_CRITERIA_VAR, FINISH_CHECK_DIFF_RULES_VAR, FINISH_CHECK_REPORT_PREFIX, FINISH_CHECK_TIMEOUT_VAR, foundBeforeTestsText, MAX_FINISH_CHECK_CONTINUATIONS } = module_finish_check_hook;
+const { FINISH_CHECK_BASE_BRANCH_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_CRITERIA_VAR, FINISH_CHECK_DIFF_RULES_VAR, FINISH_CHECK_FAILED_FIRST_VAR, FINISH_CHECK_PASSED_AT_VAR, FINISH_CHECK_PASSED_COMMAND_VAR, FINISH_CHECK_PASSED_TREE_VAR, FINISH_CHECK_REPORT_PREFIX, FINISH_CHECK_TIMEOUT_VAR, foundBeforeTestsText, MAX_FINISH_CHECK_CONTINUATIONS } = module_finish_check_hook;
 const { passDiffArgs, passHistoryArgs } = module_pass_diff;
 
 /**
@@ -902,7 +920,14 @@ const { passDiffArgs, passHistoryArgs } = module_pass_diff;
  *    turn with what was found, and the tests don't run.
  * 2. The tests, when the Run has a test command: passing tests let the turn
  *    end; failing tests (or tests past their time limit) continue it with the
- *    bounded tail of their output.
+ *    bounded tail of their output. Tests that already passed on the same tree
+ *    (the worktree's tracked files and its untracked ones that aren't
+ *    ignored, by its tree hash) with the same command don't run again: the
+ *    hook reports the earlier pass. An earlier pass of the Ticket, in another
+ *    sandbox, counts too: the runner passes the tree it reported (which the
+ *    Foreman keeps) in the environment. After a failure, the Run Recipe's
+ *    `## Test (failed first)` command, if it has one, runs first, and the
+ *    full test command only once it passes.
  *
  * Every continuation counts against the same budget, at most
  * MAX_FINISH_CHECK_CONTINUATIONS per turn, counted from the first stop that
@@ -1025,9 +1050,76 @@ function takeContinuation(turn) {
 }
 
 /** A git command's output in the repo, or undefined if git failed. */
-function git(cwd, args) {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+function git(cwd, args, env) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...(env && { env }) });
   return result.status === 0 ? result.stdout : undefined;
+}
+
+/**
+ * What the hook remembers about one test command in one worktree: the trees
+ * it last passed on (before and after the run) and when, or that it last failed.
+ */
+
+/** The tests of one worktree with one test command: where their record is kept, and the record. */
+
+/** The record of `command` in the worktree, or undefined when cwd isn't a git worktree. */
+function tested(cwd, command) {
+  const top = git(cwd, ["rev-parse", "--show-toplevel"])?.trim();
+  if (!top) return undefined;
+  const file = join(STATE_DIR, "tests-" + createHash("sha256").update(top + "\0" + command).digest("hex").slice(0, 32));
+  let record = {};
+  try {
+    const read = JSON.parse(readFileSync(file + ".json", "utf8"));
+    if (read !== null && typeof read === "object") record = read;
+  } catch {}
+  return { cwd: top, file, record };
+}
+
+function writeRecord(tests, record) {
+  try {
+    mkdirSync(STATE_DIR, { recursive: true });
+    writeFileSync(tests.file + ".json", JSON.stringify(record));
+  } catch {}
+}
+
+/**
+ * When the tests last passed on `tree` with `command`, if they did: in an
+ * earlier pass of the Ticket, as the Foreman keeps it and the runner passes it
+ * in the environment, else earlier in this sandbox, as its temp folder keeps it.
+ */
+function passedOn(tree, command, record) {
+  if (process.env[FINISH_CHECK_PASSED_TREE_VAR] === tree && process.env[FINISH_CHECK_PASSED_COMMAND_VAR] === command) {
+    return process.env[FINISH_CHECK_PASSED_AT_VAR] || new Date().toISOString();
+  }
+  const passed = record?.passed;
+  return passed !== undefined && Array.isArray(passed.trees) && passed.trees.includes(tree) ? passed.at : undefined;
+}
+
+/**
+ * The tree hash of the worktree as it is: its tracked files and its untracked
+ * ones that aren't ignored. Made from a copy of the repo's index in the temp
+ * folder (`git add -A`, then `git write-tree`), with the new objects kept
+ * there too, so the repo itself is never written to. Undefined if git failed.
+ */
+function worktreeTree(tests) {
+  const at = (path) => (path?.trim() ? resolve(tests.cwd, path.trim()) : undefined);
+  const objects = at(git(tests.cwd, ["rev-parse", "--git-path", "objects"]));
+  const index = at(git(tests.cwd, ["rev-parse", "--git-path", "index"]));
+  if (objects === undefined || index === undefined) return undefined;
+  const ownObjects = join(STATE_DIR, "objects");
+  try {
+    mkdirSync(ownObjects, { recursive: true });
+    rmSync(tests.file + ".index", { force: true });
+    // Starting from the repo's index keeps tracked files that are also ignored, and git's record of which files it need not hash again.
+    try {
+      copyFileSync(index, tests.file + ".index");
+    } catch {}
+  } catch {
+    return undefined;
+  }
+  const env = { ...process.env, GIT_INDEX_FILE: tests.file + ".index", GIT_OBJECT_DIRECTORY: ownObjects, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
+  if (git(tests.cwd, ["add", "-A"], env) === undefined) return undefined;
+  return git(tests.cwd, ["write-tree"], env)?.trim() || undefined;
 }
 
 function diffRules() {
@@ -1128,6 +1220,27 @@ function runTests(command, cwd, timeoutSeconds) {
   });
 }
 
+/**
+ * The tests this stop runs. After a failure, with a Run Recipe's `## Test
+ * (failed first)` command, that runs first, and the full command only once
+ * it passes; both within the one time limit. `ran`: the command whose result
+ * this is.
+ */
+async function testsToRun(
+  command,
+  cwd,
+  timeoutSeconds,
+  failedBefore,
+) {
+  const failedFirstCommand = process.env[FINISH_CHECK_FAILED_FIRST_VAR];
+  if (!failedBefore || !failedFirstCommand) return { ran: command, failedFirst: false, result: await runTests(command, cwd, timeoutSeconds) };
+  const started = Date.now();
+  const first = await runTests(failedFirstCommand, cwd, timeoutSeconds);
+  if (!first.passed) return { ran: failedFirstCommand, failedFirst: true, result: first };
+  const left = Math.max(1, timeoutSeconds - Math.floor((Date.now() - started) / 1000));
+  return { ran: command, failedFirst: false, result: await runTests(command, cwd, left) };
+}
+
 async function main() {
   let input;
   try {
@@ -1166,26 +1279,39 @@ async function main() {
   }
   if (!command) return;
 
-  // 2. The tests.
-  const timeoutSeconds = Number(process.env[FINISH_CHECK_TIMEOUT_VAR]) || 600;
-  const result = await runTests(command, cwd, timeoutSeconds);
-  if (result.passed) {
-    report({ outcome: "passed", command });
+  // 2. The tests, unless they already passed on this very tree.
+  const tests = tested(cwd, command);
+  const before = tests === undefined ? undefined : worktreeTree(tests);
+  const unchangedSince = before === undefined ? undefined : passedOn(before, command, tests?.record);
+  if (before !== undefined && unchangedSince !== undefined) {
+    report({ outcome: "passed", command, tree: before, unchangedSince });
     return;
   }
+  const timeoutSeconds = Number(process.env[FINISH_CHECK_TIMEOUT_VAR]) || 600;
+  const { ran, failedFirst, result } = await testsToRun(command, cwd, timeoutSeconds, tests?.record.failed === true);
+  if (result.passed) {
+    // The tree as tested, and as the tests left it: what they write in the worktree (a cache, a report) changes no code.
+    const after = tests === undefined ? undefined : worktreeTree(tests);
+    const trees = [...new Set([before, after].filter((tree) => tree !== undefined))];
+    if (tests !== undefined && trees.length > 0) writeRecord(tests, { passed: { trees, at: new Date().toISOString() } });
+    report({ outcome: "passed", command, ...(before !== undefined && { tree: before }) });
+    return;
+  }
+  if (tests !== undefined) writeRecord(tests, { failed: true });
   const output = tail(result.output);
-  const failed = { outcome: "failed", command, output, ...(result.timedOut && { timedOut: true, timeLimitSeconds: timeoutSeconds }) };
+  const failed = { outcome: "failed", command: ran, output, ...(result.timedOut && { timedOut: true, timeLimitSeconds: timeoutSeconds }) };
   const continuation = takeContinuation(turn);
   if (continuation === undefined) {
     report(failed);
     return;
   }
   report({ ...failed, continuation });
-  const why = result.timedOut ? "ran past their time limit of " + duration(timeoutSeconds) + ", which counts as failing" : "fail";
+  const why = result.timedOut ? "ran past their time limit of " + duration(timeoutSeconds) + ", which counts as failing" : failedFirst ? "still fail" : "fail";
   block(
     [
-      "Finish check: the repo's tests (" +
-        JSON.stringify(command) +
+      "Finish check: " +
+        (failedFirst ? "the tests that failed before (" : "the repo's tests (") +
+        JSON.stringify(ran) +
         ") " +
         why +
         ", so you can't finish yet (continuation " +
@@ -1193,6 +1319,7 @@ async function main() {
         " of " +
         MAX_FINISH_CHECK_CONTINUATIONS +
         ").",
+      ...(failedFirst ? ["The full suite (" + JSON.stringify(command) + ") runs once they pass."] : []),
       "Fix what fails, commit, and end with " + COMPLETE + " again. If the tests still fail after this, the attempt fails as 'tests still failing'.",
       "",
       "The end of the test output:",

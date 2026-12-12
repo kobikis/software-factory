@@ -12,12 +12,14 @@ import {
   type RepoImageBuildOptions,
   repoImageSlug,
   type RepoImageRequest,
+  type RepoImageWarm,
   SANDBOX_BUILD_LOG_LINES,
   SANDBOX_BUILD_TIMEOUT_MS,
   type SandboxImageBuild,
   type SandboxImages,
   SANDBOX_DOCKERFILE_PATH,
   shortFormProblem,
+  warmInputPath,
 } from "@software-factory/foreman";
 import { hostAgentUser, type AgentUser } from "./sandbox-hardening.ts";
 
@@ -105,6 +107,52 @@ export const FACTORY_SYNTAX_LINE = "# syntax=docker/dockerfile:1";
 /** What a Target Repo's image is built from: the factory's syntax line, its own Dockerfile, then the factory's last stage on lines of their own. */
 export function withFactoryLastStage(dockerfile: string, baseImage: string): string {
   return `${FACTORY_SYNTAX_LINE}\n\n${dockerfile.trimEnd()}\n\n${factoryLastStage(baseImage)}`;
+}
+
+/** Where a Warm step's inputs are copied, at their repo paths, and where its script runs: outside any worktree, owned by agent. */
+export const WARM_DIR = "/home/agent/warm";
+
+/**
+ * The Run Recipe's Warm step (spec #175, change 6), added after a repo's own
+ * Dockerfile (its toolchain) and before the factory's last stage, which so
+ * checks what Warm did too. It copies in only the Warm inputs (the context's
+ * `warm-inputs/`, so the layers before it stay cached until an input
+ * changes), and runs the script (the context's `warm.sh`, bind-mounted for
+ * the one step, never copied in) with `sh -e` in WARM_DIR as the agent user.
+ * It opens with a LABEL, so a repo's last line ending in a `\` continuation
+ * swallows only that.
+ */
+export function warmStage(): string {
+  return [
+    "# --- The Run Recipe's Warm step: its inputs copied in, its script run as agent (spec #175, change 6). ---",
+    'LABEL software-factory.warm="1"',
+    "ARG AGENT_UID",
+    "ARG AGENT_GID",
+    `COPY --chown=\${AGENT_UID}:\${AGENT_GID} warm-inputs/ ${WARM_DIR}/`,
+    "USER ${AGENT_UID}:${AGENT_GID}",
+    `RUN --mount=type=bind,source=warm.sh,target=/tmp/factory-warm.sh cd ${WARM_DIR} && sh -e /tmp/factory-warm.sh`,
+    "",
+  ].join("\n");
+}
+
+/** What a Target Repo's image is built from with a Warm step: its Dockerfile, the Warm step, then the factory's last stage. */
+export function withWarmStage(dockerfile: string, baseImage: string, warm: RepoImageWarm | undefined): string {
+  return withFactoryLastStage(warm === undefined ? dockerfile : `${dockerfile.trimEnd()}\n\n${warmStage()}`, baseImage);
+}
+
+/** A Warm step's part of a Repo image's hash: its script and a SHA-256 of its inputs' paths and contents. */
+function warmKey(warm: RepoImageWarm): string {
+  const inputs = createHash("sha256");
+  for (const input of [...warm.inputs].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+    inputs.update(`${input.path}\0${createHash("sha256").update(input.content).digest("hex")}\0`);
+  }
+  return `WARM_SCRIPT=${createHash("sha256").update(warm.script).digest("hex")}\nWARM_INPUTS=${inputs.digest("hex")}\n`;
+}
+
+/** Why a Warm step can't be built (an input outside the repo), or undefined. */
+function warmProblem(warm: RepoImageWarm | undefined): string | undefined {
+  const outside = warm?.inputs.find((input) => warmInputPath(input.path) !== input.path);
+  return outside === undefined ? undefined : `Its Run Recipe's Warm input ${outside.path} isn't a path inside the repo.`;
 }
 
 /**
@@ -200,8 +248,10 @@ export class DockerSandboxImages implements SandboxImages {
     // What is built, the factory's last stage too, so a change to that stage rebuilds every repo's image.
     // A Rebuild's revision too, so the rebuilt image is a new tag and the one a waiting Run still uses stays.
     const revision = request.revision === undefined ? "" : `REVISION=${request.revision}\n`;
+    // A Warm step's script and inputs too, so a lockfile or migration change rebuilds it; none leaves the hash as it was.
+    const warm = request.warm === undefined ? "" : warmKey(request.warm);
     const hash = createHash("sha256")
-      .update(`${withFactoryLastStage(request.dockerfile, request.baseImage)}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n${revision}`)
+      .update(`${withWarmStage(request.dockerfile, request.baseImage, request.warm)}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n${revision}${warm}`)
       .digest("hex");
     return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${hash.slice(0, 12)}`;
   }
@@ -216,17 +266,22 @@ export class DockerSandboxImages implements SandboxImages {
       let image = `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}`;
       const problem = shortFormProblem(request.dockerfile);
       if (problem !== undefined) return { ok: false, image, error: `Its ${SANDBOX_DOCKERFILE_PATH} isn't in the short form: ${problem}.`, logTail: "" };
+      const warmRefused = warmProblem(request.warm);
+      if (warmRefused !== undefined) return { ok: false, image, error: warmRefused, logTail: "" };
       try {
         const tag = await this.repoImage(request, options);
         if (tag === undefined) return { ok: false, image, error: `The sandbox base image ${request.baseImage} isn't there to build on.`, logTail: "", notStarted: true };
         image = tag;
         if (!options.rebuild && (await this.#exists(image))) return { ok: true, image };
         const log = options.onboarding ? join("onboarding", repoImageSlug(request.targetRepo)) : repoImageSlug(request.targetRepo);
-        return await this.#build(image, withFactoryLastStage(request.dockerfile, request.baseImage), log, [
-          "--build-arg",
-          `FACTORY_BASE_IMAGE=${request.baseImage}`,
-          ...(options.rebuild ? ["--no-cache"] : []),
-        ]);
+        return await this.#build(
+          image,
+          withWarmStage(request.dockerfile, request.baseImage, request.warm),
+          log,
+          ["--build-arg", `FACTORY_BASE_IMAGE=${request.baseImage}`, ...(options.rebuild ? ["--no-cache"] : [])],
+          request.warm === undefined ? [] : [{ path: "warm.sh", content: `${request.warm.script.trimEnd()}\n` }, ...request.warm.inputs.map((input) => ({ path: `warm-inputs/${input.path}`, content: input.content }))],
+          request.warm !== undefined,
+        );
       } catch (error) {
         return { ok: false, image, error: couldNotStart(error), logTail: "", notStarted: true };
       }
@@ -311,13 +366,26 @@ export class DockerSandboxImages implements SandboxImages {
 
   /**
    * Builds `image` from the Dockerfile text `dockerfile` in a context folder
-   * holding only it, with `buildArgs` after the agent's uid and gid, keeping
-   * the log as `<name>.log`.
+   * holding only it and `files` (a Warm step's script and inputs, at their
+   * context paths; `warmInputs` makes `warm-inputs/` even with none), with
+   * `buildArgs` after the agent's uid and gid, keeping the log as `<name>.log`.
    */
-  async #build(image: string, dockerfile: string, name: string, buildArgs: readonly string[] = []): Promise<SandboxImageBuild> {
+  async #build(
+    image: string,
+    dockerfile: string,
+    name: string,
+    buildArgs: readonly string[] = [],
+    files: readonly { readonly path: string; readonly content: string }[] = [],
+    warmInputs = false,
+  ): Promise<SandboxImageBuild> {
     const context = await mkdtemp(join(tmpdir(), "sf-image-build-"));
     try {
       await writeFile(join(context, "Dockerfile"), dockerfile);
+      if (warmInputs) await mkdir(join(context, "warm-inputs"));
+      for (const file of files) {
+        await mkdir(dirname(join(context, file.path)), { recursive: true });
+        await writeFile(join(context, file.path), file.content);
+      }
       const ran = await this.#docker(
         [
           "build",
