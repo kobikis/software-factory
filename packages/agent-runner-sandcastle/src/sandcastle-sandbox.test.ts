@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
+import { DEFAULT_DIFF_CHECK_RULES } from "@software-factory/foreman";
 import { conflictMergeCommand, factorySandboxes, sandcastleSandbox } from "./index.ts";
 import type { AgentStreamEvent as RunnerStreamEvent, SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
@@ -203,6 +204,57 @@ describe("sandcastleSandbox", () => {
     for (const call of calls) {
       expect(call.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true }).command).toContain("'--include-hook-events'");
     }
+  });
+
+  it("hands the hook the Run Recipe's failed-first test command, when it has one", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ finishCheck: { command: "uv run pytest -q", timeoutSeconds: 600, failedFirstCommand: "uv run pytest -q --last-failed" } }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_FAILED_FIRST_COMMAND: "uv run pytest -q --last-failed",
+    });
+  });
+
+  it("hands the hook the tree an earlier pass of the Ticket passed its tests on, with its command and time", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+    const passedTree = { tree: "3637603947", command: "uv run pytest -q", at: "2026-12-12T09:41:00.000Z" };
+
+    await sandbox.invoke(invocation({ finishCheck: { command: "uv run pytest -q", timeoutSeconds: 600, passedTree } }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_PASSED_TREE: "3637603947",
+      FACTORY_FINISH_CHECK_PASSED_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_PASSED_AT: "2026-12-12T09:41:00.000Z",
+    });
+  });
+
+  it("hands the hook the Integration Branch, the Diff check's rules and the Ticket's criteria count, for its checks before the tests", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+    const rules = { ...DEFAULT_DIFF_CHECK_RULES, maxChangeLines: 1200 };
+    const implementer = { baseBranch: "factory/order-1/integration", diffCheck: rules, finishCheck: { command: "npm test", timeoutSeconds: 600 } };
+
+    await sandbox.invoke(invocation({ ...implementer, criteriaCount: 3 }));
+    await sandbox.invoke(invocation({ ...implementer, criteriaCount: 0 }));
+    await sandbox.invoke(invocation({ baseBranch: "factory/order-1/integration" }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "npm test",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_BASE_BRANCH: "factory/order-1/integration",
+      FACTORY_FINISH_CHECK_DIFF_RULES: JSON.stringify(rules),
+      FACTORY_FINISH_CHECK_CRITERIA: "3",
+    });
+    expect(calls[1]!.agent.env).not.toHaveProperty("FACTORY_FINISH_CHECK_CRITERIA");
+    // A Reviewer's turn starts on the same branch, but has no Diff check: nothing for the hook.
+    expect(calls[2]!.agent.env ?? {}).toEqual({});
   });
 
   it("forbids the agent to push or merge, so no Run can reach main", async () => {

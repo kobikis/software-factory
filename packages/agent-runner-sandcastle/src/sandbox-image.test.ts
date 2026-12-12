@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
-  FINISH_CHECK_HOOK,
   FINISH_CHECK_HOOK_PATH,
   FINISH_CHECK_SETTINGS,
   FINISH_CHECK_SETTINGS_PATH,
@@ -14,6 +13,7 @@ import {
   SHORT_FORM_DOCKERFILE_EXAMPLE,
   SKILLS_PLUGIN,
 } from "@software-factory/foreman";
+import { finishCheckHookScript } from "@software-factory/foreman/finish-check-hook-script";
 import { describe, expect, it } from "vitest";
 import { factoryLastStage } from "./sandbox-images.ts";
 
@@ -207,7 +207,8 @@ describe("the factory's sandbox base image", () => {
     const settings = heredoc(FINISH_CHECK_SETTINGS_PATH);
 
     expect(BASE.split("\n")[0]).toBe("# syntax=docker/dockerfile:1");
-    expect(hook.body).toBe(FINISH_CHECK_HOOK);
+    // Built from the Foreman's own source: `npm run sandbox:hook` writes it again after a change there.
+    expect(hook.body, "the Base image's finish-check hook is out of date: run `npm run sandbox:hook`").toBe(finishCheckHookScript());
     expect(settings.body).toBe(FINISH_CHECK_SETTINGS);
     expect(FINISH_CHECK_SETTINGS_PATH).toBe("/etc/claude-code/managed-settings.json");
     expect(hook.start).toBeGreaterThan(-1);

@@ -1,11 +1,13 @@
 import { diffCheckFailed, diffCheckText } from "./diff-check.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
+import { foundBeforeTestsText } from "./finish-check-hook.ts";
 import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
 import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
+import { clockTime } from "./text.ts";
 
 /**
  * One Order at a glance, as a Surface shows it on the Order's own page: where
@@ -266,13 +268,16 @@ export function finishCheckText(check: FinishCheck): string {
   const command = check.command === undefined ? "" : ` (${check.command})`;
   switch (check.outcome) {
     case "passed":
-      return `Finish check passed: the tests pass${command}.`;
+      return `Finish check passed: the tests pass${command}${check.unchangedSince === undefined ? "" : `, unchanged since ${clockTime(check.unchangedSince)}`}.`;
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
     case "failed": {
-      const how = check.timedOut === true ? "ran past their time limit" : "fail";
       const next =
         check.continuation === undefined ? "The tests are still failing." : `The agent keeps working (continuation ${check.continuation} of 2).`;
+      if (check.foundBeforeTests !== undefined && check.foundBeforeTests.length > 0) {
+        return `Finish check: ${foundBeforeTestsText(check.foundBeforeTests)} found problems, so the tests didn't run. ${next}`;
+      }
+      const how = check.timedOut === true ? "ran past their time limit" : "fail";
       return `Finish check failed: the tests ${how}${command}. ${next}`;
     }
   }

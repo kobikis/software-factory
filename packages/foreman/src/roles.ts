@@ -1,4 +1,5 @@
 import { acceptanceCriteria, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
+import { pathMatchesAny } from "./path-globs.ts";
 import type { Lens } from "./lenses.ts";
 import type { Ticket } from "./ports/index.ts";
 import { skillPrompt, SKILLS_PLUGIN } from "./skills.ts";
@@ -156,26 +157,7 @@ export function mayChange(profile: PermissionProfile, path: string): boolean {
   return profile.editablePaths === undefined || pathMatchesAny(path, profile.editablePaths);
 }
 
-/** Whether `path` matches any of the globs: a double star spans folders, a single star stays within one folder. */
-export function pathMatchesAny(path: string, globs: readonly string[]): boolean {
-  return globs.some((glob) => globPattern(glob).test(path));
-}
-
-function globPattern(glob: string): RegExp {
-  let pattern = "";
-  for (let index = 0; index < glob.length; index++) {
-    const char = glob[index]!;
-    if (glob.startsWith("**/", index)) {
-      pattern += "(?:.*/)?";
-      index += 2;
-    } else if (glob.startsWith("**", index)) {
-      pattern += ".*";
-      index += 1;
-    } else if (char === "*") pattern += "[^/]*";
-    else pattern += char.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${pattern}$`);
-}
+export { pathMatchesAny };
 
 function packOf(role: string): RolePack | undefined {
   return Object.hasOwn(ROLE_PACKS, role) ? ROLE_PACKS[role as TicketRole] : undefined;

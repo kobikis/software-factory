@@ -298,6 +298,8 @@ export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_P
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
 export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, orderBranchPrefix, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
+export { warmInputPath, warmStep } from "./run-recipe.ts";
+export type { WarmStep } from "./run-recipe.ts";
 export { checkDiffWith, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, MAX_SCANNED_LINE, testsToRemove } from "./diff-check.ts";
 export { checkDiff, PATTERN_SCAN_TIMEOUT_MS, scanPatternsOffThread } from "./diff-check-patterns.ts";
 export type * from "./diff-check.ts";
@@ -313,8 +315,14 @@ export { readDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-
 export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
 export type { CredentialShape } from "./secret-shapes.ts";
 export {
+  FINISH_CHECK_BASE_BRANCH_VAR,
   FINISH_CHECK_COMMAND_VAR,
-  FINISH_CHECK_HOOK,
+  FINISH_CHECK_CRITERIA_VAR,
+  FINISH_CHECK_DIFF_RULES_VAR,
+  FINISH_CHECK_FAILED_FIRST_VAR,
+  FINISH_CHECK_PASSED_AT_VAR,
+  FINISH_CHECK_PASSED_COMMAND_VAR,
+  FINISH_CHECK_PASSED_TREE_VAR,
   FINISH_CHECK_HOOK_PATH,
   FINISH_CHECK_SETTINGS,
   FINISH_CHECK_SETTINGS_PATH,
@@ -322,6 +330,7 @@ export {
   MAX_FINISH_CHECK_CONTINUATIONS,
   parseFinishCheckReport,
 } from "./finish-check-hook.ts";
+export { passDiffArgs, passHistoryArgs, type PassBranches } from "./pass-diff.ts";
 export type { BootSteps } from "./run-recipe.ts";
 export {
   evidenceByScenario,
