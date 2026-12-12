@@ -1158,6 +1158,14 @@ export class ScriptedAgentRunner implements AgentRunner {
   restart(): void {
     for (const run of this.#runs.values()) if (run.state === "Running") run.state = "Lost";
   }
+  /** What stopping the leftover sandboxes does, as a test sets it: by default, nothing to stop. */
+  leftoverSandboxes: () => Promise<void> = async () => {};
+  /** How many times the Foreman stopped the leftover sandboxes. */
+  leftoverStops = 0;
+  async stopLeftoverSandboxes(): Promise<void> {
+    this.leftoverStops += 1;
+    await this.leftoverSandboxes();
+  }
   /** Every test run asked for, in order; each stays running until a test ends it with `finishTests`. */
   readonly testRuns: { readonly request: TestRunRequest; ended: boolean; readonly onResult: (result: TestRunResult) => Promise<void> }[] = [];
   async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {

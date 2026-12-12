@@ -44,6 +44,24 @@ describe("SandcastleAgentRunner", () => {
     expect(turn.invocation.resumeSession).toBeUndefined();
   });
 
+  it("tells the sandbox which Run each turn is for, so its container is marked with it", async () => {
+    const { sandbox, runner, onEvent } = harness();
+
+    const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+
+    expect((await sandbox.next()).invocation.runId).toBe(runId);
+  });
+
+  it("stops the sandboxes an earlier factory process left running, through its sandbox", async () => {
+    const sandbox = new ScriptedSandbox();
+    let stopped = 0;
+    const runner = new SandcastleAgentRunner({ sandbox: Object.assign(sandbox, { stopLeftovers: async () => void stopped++ }) });
+
+    await runner.stopLeftoverSandboxes();
+
+    expect(stopped).toBe(1);
+  });
+
   it("works every turn in the sandbox image the Run's request names", async () => {
     const { sandbox, runner, onEvent, reported } = harness();
     const { runId } = await runner.startRun(PM_REQUEST, onEvent);

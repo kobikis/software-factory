@@ -1917,6 +1917,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * between steps takes its next one. Nothing is read from the event log.
    */
   async function recover(): Promise<void> {
+    // First, before any Run is reattached or its work starts again in a new sandbox (and before its worktree is
+    // reused): the sandboxes a killed factory left at work stop, so their agents don't work beside the new Runs.
+    try {
+      await ports.agentRunner.stopLeftoverSandboxes?.();
+    } catch (error) {
+      console.warn("Foreman could not stop the sandboxes an earlier factory process left running", error);
+    }
     let saved: unknown;
     try {
       saved = await ports.stateStore.load();

@@ -63,6 +63,14 @@ export interface AgentRunner {
    */
   reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn?: ResumedTurn): Promise<ReattachedRun>;
   /**
+   * After the factory restarts, first of all, before any Run is reattached or
+   * its work starts again: stops what an earlier factory process left at work
+   * (the real runner: its sandbox containers, whose agents outlive a killed
+   * factory). The Foreman goes on whether this resolves or rejects. Without
+   * it, there is nothing to stop.
+   */
+  stopLeftoverSandboxes?(): Promise<void>;
+  /**
    * Runs a Target Repo's test command (its Run Recipe's Test section) once,
    * in a sandbox of `request.image`, on a throwaway copy of `branch`'s tip:
    * no agent, no tokens, and no credentials of any kind (ADR-0007). Nothing

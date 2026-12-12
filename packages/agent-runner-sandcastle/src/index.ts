@@ -28,3 +28,5 @@ export type { LockedSandboxNetwork, LockedSandboxNetworkOptions } from "./sandbo
 export { SandboxGatewayDown } from "./sandbox.ts";
 export { baseDockerfile, buildEnv, DockerSandboxImages, dockerSandboxImagesFromEnv } from "./sandbox-images.ts";
 export type { DockerSandboxImagesOptions } from "./sandbox-images.ts";
+export { factorySandboxes, FACTORY_IMAGE_LABEL, SANDBOX_INSTANCE_VAR, SANDBOX_PROCESS_VAR, SANDBOX_RUN_VAR } from "./factory-sandboxes.ts";
+export type { FactorySandboxes, FactorySandboxesOptions } from "./factory-sandboxes.ts";
