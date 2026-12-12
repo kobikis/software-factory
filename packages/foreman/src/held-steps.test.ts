@@ -48,10 +48,32 @@ async function building(options: { readonly criteria?: boolean; readonly roles?:
   };
   const raiseCap = () => foreman.execute({ type: "SetOrderCap", orderId, capUsd: 100, from: "ui" });
   const runIds = () => ports.agentRunner.runs.map((run) => run.runId);
-  return { ports, order, ticket, request, comments, finishPass, hold, restart, raiseCap, runIds, sha };
+  return { ports, order, ticket, request, comments, finishPass, hold, restart, raiseCap, runIds, sha, integrationBranch };
 }
 
 describe("a step the Order cap held, across a restart", () => {
+  it("starts a held conflict pass once the cap is raised, when the Integration Branch moved during review", async () => {
+    const { ports, ticket, request, finishPass, restart, raiseCap, runIds, integrationBranch } = await building();
+    await finishPass(CLEAN);
+    const reviewers = ports.agentRunner.runs.filter((run) => run.request.readOnly === true).map((run) => run.runId);
+    await ports.repo.commit(REPO, integrationBranch, "Another Ticket's cart", { "src/cart.ts": "another cart" }, integrationBranch);
+    await ports.agentRunner.reportCost(reviewers[0]!, usd(20));
+    await ports.agentRunner.passReviews(ticket().id);
+    expect(ticket().conflict).toEqual({ paths: ["src/cart.ts"], implementerRunId: "run-4" });
+    const before = runIds();
+
+    await restart();
+    expect(runIds()).toEqual(before);
+    await raiseCap();
+
+    const passId = ticket().runId!;
+    expect(runIds()).toEqual([...before, passId]);
+    expect(ticket()).toMatchObject({ state: "Running" });
+    expect(ticket().conflict).toBeUndefined();
+    expect(request(passId)?.mergeAtStart).toBe(integrationBranch);
+    expect(request(passId)?.prompt).toContain("- src/cart.ts");
+  });
+
   it("starts a held Diff check send-back once the cap is raised", async () => {
     const { ticket, request, comments, finishPass, hold, restart, raiseCap, runIds } = await building();
     await hold();

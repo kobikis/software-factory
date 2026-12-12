@@ -208,6 +208,34 @@ export interface ImplementerPass {
   readonly findings?: string;
   readonly evidenceProblems?: readonly string[];
   readonly from?: "review" | "diffCheck";
+  /** A conflict pass: the Ticket's branch conflicts with the Integration Branch, whose merge the Run starts with in progress. */
+  readonly conflict?: ConflictPass;
+}
+
+/** What a conflict pass resolves (see landing.ts). */
+export interface ConflictPass {
+  /** The Integration Branch, merged into the Ticket's branch with `git merge --no-commit` before the agent starts. */
+  readonly integrationBranch: string;
+  /** The conflicted paths, sorted. */
+  readonly paths: readonly string[];
+  /** The Tickets whose landed work changed those paths, each with the conflicted paths it changed. */
+  readonly tickets: readonly { readonly id: string; readonly title: string; readonly paths: readonly string[] }[];
+}
+
+/** A conflict pass's instructions: the merge in progress, each conflicted path with the Tickets that changed it, and how to resolve. */
+export function conflictPassInstructions({ integrationBranch, paths, tickets }: ConflictPass): readonly string[] {
+  const changedBy = (path: string) => {
+    const by = tickets.filter((ticket) => ticket.paths.includes(path)).map((ticket) => `Ticket #${ticket.id}: ${ticket.title}`);
+    return by.length === 0 ? "" : ` (changed by ${by.join("; ")})`;
+  };
+  return [
+    `Your earlier work on this Ticket is already on this branch, but the Integration Branch ${integrationBranch} has moved on since and conflicts with it, so it can't land. The factory started your worktree with \`git merge --no-commit ${integrationBranch}\` in progress, the conflicts left in place in:`,
+    "",
+    ...paths.map((path) => `- ${path}${changedBy(path)}`),
+    "",
+    "Resolve every conflict so that this Ticket's intent and the other Tickets' intent both hold: keep what they landed, and fit your change around it. Don't abort the merge, rebase or reset. Run the tests, then `git add` the resolved files and `git commit` to conclude the merge.",
+    "",
+  ];
 }
 
 /**
@@ -218,11 +246,13 @@ export interface ImplementerPass {
 export function implementerPrompt(
   ticket: Ticket,
   roles: readonly string[],
-  { findings, evidenceProblems, from = "review" }: ImplementerPass = {},
+  { findings, evidenceProblems, from = "review", conflict }: ImplementerPass = {},
   disabled: ReadonlySet<string> = new Set(),
 ): string {
   const task =
-    evidenceProblems !== undefined
+    conflict !== undefined
+      ? "Resolve the merge conflict on"
+      : evidenceProblems !== undefined
       ? "Fix the evidence map of"
       : findings === undefined
         ? "Implement"
@@ -249,6 +279,7 @@ export function implementerPrompt(
           findings,
           "",
         ]),
+    ...(conflict === undefined ? [] : conflictPassInstructions(conflict)),
     ...(evidenceProblems === undefined
       ? []
       : [

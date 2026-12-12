@@ -24,6 +24,17 @@ export interface Repo {
    */
   mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome>;
   /**
+   * Refreshes a Ticket's `branch` on `onto` (the Order's Integration Branch)
+   * before it lands: brings what `onto` gained since the branch left it onto
+   * `branch`, with one merge commit by the factory. Nothing checked out is
+   * touched. A branch that already has all of `onto` gets no commit (`commit`
+   * is its tip, `commits` empty). A conflict changes nothing and names the
+   * files, for a conflict pass to resolve. `commits` lists `onto`'s commits
+   * the branch didn't have, merge commits left out. Refuses the default
+   * branch as `branch`, and a `branch` or `onto` that doesn't exist.
+   */
+  refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome>;
+  /**
    * The commits on `branch` that aren't on `base` (the default branch if not
    * given), oldest first, merge commits left out: git's `base..branch`. Empty
    * if there's no such branch; throws if there's no such `base`.

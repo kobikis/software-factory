@@ -261,6 +261,19 @@ export interface TicketView {
   readonly cost?: Cost;
   /** The latest Implementer pass's checked evidence map: each acceptance criterion and the committed files that prove it. */
   readonly evidenceMap?: EvidenceMap;
+  /**
+   * A conflict pass that is due but hasn't started (held while the Order may
+   * not start Runs): the paths where the Ticket's branch conflicts with the
+   * Integration Branch, and the Implementer Run whose work it is. Cleared when
+   * the pass starts. Kept in the checkpoint, so a restart starts it.
+   */
+  readonly conflict?: PendingConflict;
+}
+
+/** A Ticket's conflict pass, due to start (see landing.ts). */
+export interface PendingConflict {
+  readonly paths: readonly string[];
+  readonly implementerRunId: string;
 }
 
 /** A spec as published to the tracker. */
@@ -374,6 +387,8 @@ export interface RunView {
   readonly diffCheckProblem?: string;
   /** What was wrong with a finished Implementer pass's evidence map, which sent its work back or failed its attempt. */
   readonly evidenceProblems?: readonly string[];
+  /** A conflict pass's: the paths where the Ticket's branch conflicted with the Integration Branch, which it started with the merge in progress to resolve. */
+  readonly conflicts?: readonly string[];
   /**
    * The Skill Library's Skills the Run was given, by name, at the versions it
    * started with (it keeps them for all its turns), sorted by name. None: it

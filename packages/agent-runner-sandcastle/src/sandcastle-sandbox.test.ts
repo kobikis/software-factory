@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { DEFAULT_DIFF_CHECK_RULES } from "@software-factory/foreman";
-import { factorySandboxes, sandcastleSandbox } from "./index.ts";
+import { conflictMergeCommand, factorySandboxes, sandcastleSandbox } from "./index.ts";
 import type { AgentStreamEvent as RunnerStreamEvent, SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
 /** Sandcastle's `run()`, recorded instead of starting Docker. */
@@ -371,6 +371,39 @@ describe("sandcastleSandbox", () => {
     expect(asked).toEqual([{ cwd: "/repo", commits: ["a1", "b2"] }]);
     expect(result.changedFiles).toEqual(["infra/main.tf", "src/app.ts"]);
     expect((await sandbox.invoke(invocation())).changedFiles).toBeUndefined();
+  });
+});
+
+describe("sandcastleSandbox's conflict pass", () => {
+  it("starts the worktree with the branch's merge in progress, before the agent starts, and only then", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, git: async () => "abc\n" });
+
+    await sandbox.invoke(invocation({ branch: "factory/order-1/ticket-3", mergeAtStart: "factory/order-1/integration" }));
+    await sandbox.invoke(invocation({ branch: "factory/order-1/ticket-3" }));
+
+    expect(calls[0]!.hooks).toEqual({ host: { onWorktreeReady: [{ command: conflictMergeCommand("factory/order-1/integration") }] } });
+    expect(calls[1]!.hooks).toBeUndefined();
+  });
+
+  it("reports only the commits the merged branch didn't bring as the turn's", async () => {
+    const { run } = fakeRun({ commits: [{ sha: "a1" }, { sha: "i9" }, { sha: "m3" }] });
+    const asked: { cwd: string; args: readonly string[] }[] = [];
+    const changed: (readonly string[])[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      git: async (cwd, args) => (asked.push({ cwd, args }), "m3\na1\n"),
+      changedFiles: async (_cwd, commits) => (changed.push(commits), ["infra/main.tf"]),
+    });
+
+    const result = await sandbox.invoke(
+      invocation({ branch: "factory/order-1/ticket-3", mergeAtStart: "factory/order-1/integration", editablePaths: ["infra/**"] }),
+    );
+
+    expect(asked).toEqual([{ cwd: "/repo", args: ["rev-list", "refs/heads/factory/order-1/ticket-3", "--not", "refs/heads/factory/order-1/integration", "--"] }]);
+    expect(result.commits).toEqual(["a1", "m3"]);
+    expect(changed).toEqual([["a1", "m3"]]);
   });
 });
 
