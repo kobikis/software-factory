@@ -18,12 +18,18 @@ export interface DrainView {
   readonly assistantTasks: number;
   /** Merge Gate local tests still running. */
   readonly localTests: number;
+  /** Sandbox image builds (the Base image's or a repo's) still running. */
+  readonly imageBuilds: number;
+  /** Approved Assistant actions still being carried out, e.g. a GitHub write being posted. */
+  readonly assistantActions: number;
   /** Set once nothing was at work and the factory exited to restart. */
   readonly restarting?: true;
 }
 
 /** What is at work now, as the drain waits for it. */
-export type InFlight = Pick<DrainView, "runs" | "assistantTasks" | "localTests">;
+export type InFlight = Pick<DrainView, "runs" | "assistantTasks" | "localTests" | "imageBuilds" | "assistantActions">;
+
+const IN_FLIGHT: readonly (keyof InFlight)[] = ["runs", "assistantTasks", "localTests", "imageBuilds", "assistantActions"];
 
 /** Why the next Run waits while the factory drains, as each Order's conversation says. */
 export const DRAIN_WAIT = "The factory restarts once the work in flight finishes, so the Order's next Run waits until it is back.";
@@ -42,6 +48,8 @@ export function drainText(drain: DrainView): string {
     ...(drain.runs > 0 ? [plural(drain.runs, "Run")] : []),
     ...(drain.assistantTasks > 0 ? [plural(drain.assistantTasks, "Assistant Task")] : []),
     ...(drain.localTests > 0 ? [`${drain.localTests === 1 ? "a local tests run" : `${drain.localTests} local tests runs`}`] : []),
+    ...(drain.imageBuilds > 0 ? [plural(drain.imageBuilds, "sandbox image build")] : []),
+    ...(drain.assistantActions > 0 ? [plural(drain.assistantActions, "approved Assistant action")] : []),
   ];
   const list = waiting.length <= 1 ? waiting.join("") : `${waiting.slice(0, -1).join(", ")} and ${waiting.at(-1)}`;
   return `Waiting for ${list} to finish, then the factory restarts.`;
@@ -69,9 +77,9 @@ export function createDrain(host: DrainHost) {
     if (!drain || drain.restarting) return;
     const inFlight = host.inFlight();
     const counts = { ...drain, ...inFlight };
-    const idle = inFlight.runs === 0 && inFlight.assistantTasks === 0 && inFlight.localTests === 0;
+    const idle = IN_FLIGHT.every((key) => inFlight[key] === 0);
     const next: DrainView = idle ? { ...counts, restarting: true } : counts;
-    if (next.runs === drain.runs && next.assistantTasks === drain.assistantTasks && next.localTests === drain.localTests && !idle) return;
+    if (!idle && IN_FLIGHT.every((key) => next[key] === drain![key])) return;
     drain = next;
     await changed();
     if (idle) {

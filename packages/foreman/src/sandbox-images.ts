@@ -195,6 +195,9 @@ export function createSandboxImages(host: SandboxImagesHost) {
   const rereads = new Set<string>();
   /** Work waiting for a repo's image (the local tests), run once the repo may start Runs again. */
   const waiters = new Map<string, (() => Promise<void>)[]>();
+  /** Builds in flight (the Base image's and repos'), so a drain waits for them. Never checkpointed. */
+  const inFlight = new Set<number>();
+  let builds = 0;
   /** Each repo's Warm inputs' contents as last read, by blob id, so an unchanged input isn't read again before every Run. */
   const warmContents = new Map<string, Map<string, string>>();
 
@@ -246,10 +249,17 @@ export function createSandboxImages(host: SandboxImagesHost) {
   function build(): void {
     base = { state: "building" };
     changed();
+    const build = ++builds;
+    inFlight.add(build);
     void host.images
       .ensureBase()
       .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: BASE_IMAGE_REPOSITORY, error: errorText(error), logTail: "" }))
-      .then((result) => host.serially(() => built(result)))
+      .then((result) =>
+        host.serially(() => {
+          inFlight.delete(build);
+          return built(result);
+        }),
+      )
       .catch((error: unknown) => console.error("Foreman could not take the sandbox base image's build", error));
   }
 
@@ -334,10 +344,17 @@ export function createSandboxImages(host: SandboxImagesHost) {
     const { targetRepo } = request;
     const key = keyOf(request);
     repos.set(targetRepo, { state: "building", key });
+    const build = ++builds;
+    inFlight.add(build);
     void host.images
       .ensureRepo(request, ...(options.rebuild ? [{ rebuild: true }] : []))
       .catch((error: unknown): SandboxImageBuild => ({ ok: false, image: targetRepo, error: errorText(error), logTail: "" }))
-      .then((result) => host.serially(() => repoBuilt(targetRepo, dockerfileHash(request.dockerfile), key, result)))
+      .then((result) =>
+        host.serially(() => {
+          inFlight.delete(build);
+          return repoBuilt(targetRepo, dockerfileHash(request.dockerfile), key, result);
+        }),
+      )
       .catch((error: unknown) => console.error(`Foreman could not take ${targetRepo}'s Repo image build`, error));
   }
 
@@ -590,6 +607,10 @@ export function createSandboxImages(host: SandboxImagesHost) {
   }
 
   return {
+    /** How many image builds are running now. */
+    buildsInFlight(): number {
+      return inFlight.size;
+    },
     /**
      * At the Foreman's start (in recovery, before any Run starts): with
      * FACTORY_SANDBOX_IMAGE, that; with a failed build's item still open,

@@ -503,6 +503,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       runs: [...orders.values()].reduce((count, order) => count + order.runs.filter((run) => run.status === "Running").length, 0),
       assistantTasks: assistantTasks.tasks().filter((task) => task.status === "Working").length,
       localTests: mergeGate.imagesInUse().length,
+      imageBuilds: sandboxImages.buildsInFlight(),
+      assistantActions: assistantTasks.carryingOut(),
     }),
     ...(options.exitForRestart !== undefined && { exitForRestart: options.exitForRestart }),
     resume: async () => {

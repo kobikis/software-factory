@@ -227,6 +227,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     resolve: approvals.resolve,
     /** Closes as Withdrawn the open proposals of calls to an MCP connection's tools (or one tool's) that can no longer be made. */
     withdrawMcp: approvals.withdrawMcp,
+    carryingOut: approvals.carryingOut,
     /** What to keep across a restart: every Task, and what each one proposed. */
     snapshot(): AssistantTasksState {
       return { tasks: [...tasks.values()], proposed: approvals.snapshot() };

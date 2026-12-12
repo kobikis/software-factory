@@ -160,6 +160,8 @@ function checkSuggestion(value: unknown): AssistantOrderSuggestion | undefined {
 export function createAssistantApprovals(host: AssistantApprovalsHost) {
   /** Ids each Task already proposed, so a repeat opens nothing. */
   const proposed = new Map<string, Set<string>>();
+  /** The approved actions being carried out now, by Inbox item id, so a drain waits for them. Never checkpointed. */
+  const carrying = new Set<string>();
 
   async function change(taskId: string, itemId: string, update: Partial<AssistantApprovalView>): Promise<void> {
     const task = host.task(taskId);
@@ -185,27 +187,30 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
 
   /** Tells the Assistant the owner's decision, outside the Foreman's queue: carrying an action out can take a while. */
   function tellAssistant(item: AssistantActionItem, approved: boolean): void {
+    if (approved) carrying.add(item.id);
     void host.assistant
       .decideAction({ actionId: item.actionId, approved })
       .catch((error: unknown) => ({ performed: false, detail: `Couldn't reach the Assistant: ${errorText(error)}` }))
       .then((outcome) => {
         if (!approved) return;
-        return host.serially(() =>
-          change(item.taskId, item.id, { status: outcome.performed ? "Done" : "Failed", detail: outcome.detail }),
-        );
+        return host.serially(() => {
+          carrying.delete(item.id);
+          return change(item.taskId, item.id, { status: outcome.performed ? "Done" : "Failed", detail: outcome.detail });
+        });
       })
       .catch((error: unknown) => console.error("Foreman could not record what came of an Assistant action", error));
   }
 
   /** Records what the gateway said of an approved GitHub write: the link, why not, or that no answer came. */
   function recordGitHubOutcome(item: AssistantActionItem, outcome: AssistantActionOutcome): Promise<void> {
-    return host.serially(() =>
-      change(item.taskId, item.id, {
+    return host.serially(() => {
+      carrying.delete(item.id);
+      return change(item.taskId, item.id, {
         status: outcome.performed ? "Done" : outcome.unknown === true ? "Unknown" : "Failed",
         detail: outcome.detail,
         ...(outcome.performed && typeof outcome.url === "string" && isGitHubLink(outcome.url) && { url: outcome.url }),
-      }),
-    );
+      });
+    });
   }
 
   /**
@@ -217,6 +222,7 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
    */
   function writeToGitHub(item: AssistantActionItem, write: AssistantGitHubWrite): void {
     const fail = (what: string) => (error: unknown) => console.error(`Foreman could not record ${what} of an approved GitHub write`, error);
+    carrying.add(item.id);
     void host
       .serially(async () => {})
       .then(() => host.assistant.writeGitHub({ writeId: item.id, write }, (late) => void recordGitHubOutcome(item, late).catch(fail("the late answer"))))
@@ -227,7 +233,10 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
 
   /** Records what the gateway said of an approved MCP call: the tool's answer, why not, or that no answer came. */
   function recordMcpOutcome(item: AssistantActionItem, outcome: AssistantActionOutcome): Promise<void> {
-    return host.serially(() => change(item.taskId, item.id, { status: outcome.performed ? "Done" : outcome.unknown === true ? "Unknown" : "Failed", detail: outcome.detail }));
+    return host.serially(() => {
+      carrying.delete(item.id);
+      return change(item.taskId, item.id, { status: outcome.performed ? "Done" : outcome.unknown === true ? "Unknown" : "Failed", detail: outcome.detail });
+    });
   }
 
   /**
@@ -239,6 +248,7 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
    */
   function callMcp(item: AssistantActionItem, call: AssistantMcpCall): void {
     const fail = (what: string) => (error: unknown) => console.error(`Foreman could not record ${what} of an approved MCP call`, error);
+    carrying.add(item.id);
     void host
       .serially(async () => {})
       .then(() => host.assistant.callMcpTool({ callId: item.id, taskId: item.taskId, call }, (late) => void recordMcpOutcome(item, late).catch(fail("the late answer"))))
@@ -287,6 +297,10 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
     /** What to keep across a restart: what each Task already proposed, so a repeat still opens nothing. */
     snapshot(): readonly (readonly [string, readonly string[]])[] {
       return [...proposed].map(([taskId, keys]) => [taskId, [...keys]]);
+    },
+    /** How many approved actions are being carried out now (a GitHub write being posted, an MCP call being made, …). */
+    carryingOut(): number {
+      return carrying.size;
     },
     restore(state: readonly (readonly [string, readonly string[]])[]): void {
       for (const [taskId, keys] of state) proposed.set(taskId, new Set(keys));
