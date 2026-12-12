@@ -70,6 +70,7 @@ import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
 import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check";
 import { carriedAgentSettings } from "./agent-mode";
+import { drainExitFromEnv } from "./agent-mode-changes";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -408,6 +409,8 @@ export function getForeman(): Foreman {
   if (brainStore instanceof InMemoryBrainStore) world.brain = brainStore;
   const carried = carriedAgentSettings();
   const imageOverride = sandboxImageOverride();
+  // Restart when idle: under the always-on service a drain ends with an exit launchd restarts on; elsewhere it is refused.
+  const exitForRestart = drainExitFromEnv(process.env);
   holder.__softwareFactoryForeman = createForeman(
     {
       ...fakes,
@@ -447,6 +450,7 @@ export function getForeman(): Foreman {
       supervisor: supervisorOptions(),
       timeZone: hostTimeZone(),
       ...(carried !== undefined && { carriedSettings: carried }),
+      ...(exitForRestart !== undefined && { exitForRestart }),
     },
   );
   return holder.__softwareFactoryForeman;

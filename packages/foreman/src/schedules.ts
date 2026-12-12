@@ -74,6 +74,11 @@ export interface SchedulesHost extends Pick<ForemanContext, "now" | "emit" | "se
   readonly timeZone: string;
   /** Starts a schedule's run as an ordinary Assistant Task; returns its id. */
   startTask(request: ScheduledTaskRequest): Promise<string>;
+  /**
+   * False while no Assistant Task may start (the factory drains): a run that
+   * falls due then waits, unchanged, for `resume` or the restart. Always true when not given.
+   */
+  mayStart?(): boolean;
 }
 
 /** The most schedules the owner keeps at once, so nothing floods the Assistant. */
@@ -143,6 +148,7 @@ export function createSchedules(host: SchedulesHost) {
     const due = await host.serially(async () => {
       const schedule = schedules.get(id);
       if (schedule?.status !== "Active" || schedule.nextRunAt !== dueAt) return undefined;
+      if (host.mayStart?.() === false) return undefined;
       const now = host.clock.now();
       if (now.getTime() < Date.parse(dueAt)) {
         arm(schedule);
@@ -331,6 +337,10 @@ export function createSchedules(host: SchedulesHost) {
       arm(approved);
       await changed(approved, "approved");
       return { ok: true };
+    },
+    /** Tasks may start again (a drain was cancelled): each Active schedule's timer is set again, so a run that waited starts now. */
+    resume(): void {
+      for (const schedule of schedules.values()) arm(schedule);
     },
     /** Every schedule, in the order they were made. */
     all(): readonly ScheduleView[] {

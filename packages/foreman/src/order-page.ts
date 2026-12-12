@@ -56,7 +56,7 @@ const stepLabel = (step: Step): string => (step === "Done" ? "Done" : ORDER_PHAS
  * Verifying, Merge Gate, then Done or Abandoned. Ticketing and a pause for
  * answers count as Building, the Retro as Done. The current step says what
  * holds the Order: its own hold, its queue, or what holds every new Run
- * (`newRuns`, from `newRunsStatus`: Coding Hours, a plan limit, the monthly ceiling).
+ * (`newRuns`, from `newRunsStatus`: a drain, Coding Hours, a plan limit, the monthly ceiling).
  */
 export function orderPhaseSteps(order: OrderView, newRuns?: NewRunsStatus): PhaseStep[] {
   const onboarded = order.phase === "Onboarding" || order.runs.some((run) => run.role === ONBOARDING_ROLE && run.ticketId === undefined);
@@ -91,6 +91,8 @@ function furthestStep(order: OrderView): Step {
 
 function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
   if (order.phase === "Retro") return "Retro";
+  // The factory restarts when idle: every Order says so first, whatever else holds it.
+  if (newRuns?.state === "Draining") return newRuns.text;
   if (order.hold?.reason === "OrderCap") return "On hold at its cap";
   if (order.hold?.reason === "PlanLimit") return "On hold: plan limit";
   if (order.hold?.reason === "ClaudeAccount") return "On hold: Claude account";
