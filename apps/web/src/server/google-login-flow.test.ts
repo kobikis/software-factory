@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { FakeGoogle, type FakeGoogleAccount } from "./fake-google";
 import { finishGoogleLogin, GOOGLE_LOGIN_COOKIE, startGoogleLogin, type GoogleLoginContext } from "./google-login-flow";
-import { OWNER_SESSION_COOKIE, ownerSessionValue } from "./owner-auth";
+import { ownerSessionValue } from "@software-factory/foreman/owner-session";
+import { OWNER_SESSION_COOKIE } from "./owner-auth";
 
 // The sign-in flow end to end, on the in-process fake Google the e2e tests use:
 // start → Google's consent → callback. Each refusal is a callback that must

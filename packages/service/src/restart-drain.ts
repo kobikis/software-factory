@@ -1,5 +1,6 @@
-import { createHmac } from "node:crypto";
 import { networkInterfaces } from "node:os";
+import { drainText, type DrainView } from "@software-factory/foreman/client";
+import { ownerSessionValue } from "@software-factory/foreman/owner-session";
 import { selectBindAddress, type NetworkInterfaces } from "./bind-address.ts";
 
 /**
@@ -15,11 +16,6 @@ export type DrainRequestResult = { readonly ok: true; readonly message: string }
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** The owner's session cookie value, as apps/web's owner-auth makes it: an HMAC keyed by the token, never the token. */
-export function ownerSessionCookie(token: string): string {
-  return createHmac("sha256", token).update("software-factory owner session v1").digest("hex");
-}
-
 /** The `KEY=value` lines of the owner's env file (shell syntax, as run.sh sources it): quotes and `export ` dropped, comments skipped. */
 export function envFileValues(text: string): Record<string, string> {
   const values: Record<string, string> = {};
@@ -31,26 +27,6 @@ export function envFileValues(text: string): Record<string, string> {
     values[match[1]!] = quoted ? quoted[2]! : raw;
   }
   return values;
-}
-
-interface DrainView {
-  readonly runs: number;
-  readonly assistantTasks: number;
-  readonly localTests: number;
-  readonly restarting?: true;
-}
-
-function count(n: number, noun: string, nouns = `${noun}s`): string {
-  return `${n} ${n === 1 ? noun : nouns}`;
-}
-
-function waitingFor(drain: DrainView): string {
-  const parts = [
-    ...(drain.runs > 0 ? [count(drain.runs, "Run")] : []),
-    ...(drain.assistantTasks > 0 ? [count(drain.assistantTasks, "Assistant Task")] : []),
-    ...(drain.localTests > 0 ? [count(drain.localTests, "local tests run")] : []),
-  ];
-  return parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
 /** Sends Drain (or CancelDrain) to the factory on this Mac and says what came of it. Never throws. */
@@ -67,8 +43,9 @@ export async function requestDrain(
   try {
     response = await (options.fetch ?? fetch)(`${url}/api/commands`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(token && { Cookie: `sf_owner=${ownerSessionCookie(token)}` }) },
-      body: JSON.stringify({ type: options.cancel ? "CancelDrain" : "Drain", from: "ui" }),
+      headers: { "Content-Type": "application/json", ...(token && { Cookie: `sf_owner=${ownerSessionValue(token)}` }) },
+      // Its own origin, which Drain and CancelDrain take beside the web UI's: the owner's CLI on this Mac.
+      body: JSON.stringify({ type: options.cancel ? "CancelDrain" : "Drain", from: "cli" }),
     });
   } catch (error) {
     return { ok: false, error: `Couldn't reach the factory at ${url}: ${error instanceof Error ? error.message : String(error)}` };
@@ -82,9 +59,7 @@ export async function requestDrain(
   if (answer.ok !== true) return { ok: false, error: typeof answer.error === "string" ? answer.error : `The factory at ${url} answered ${response.status}.` };
   if (options.cancel) return { ok: true, message: "Restart cancelled: work starts again." };
   const drain = answer.drain;
-  if (!drain || drain.restarting) return { ok: true, message: "Nothing is at work, so the factory restarts now. It is back in about 10 seconds." };
-  return {
-    ok: true,
-    message: `The factory restarts once the work in flight is done (${waitingFor(drain)}). No new work starts meanwhile. Cancel with npm run restart:drain -- --cancel.`,
-  };
+  if (drain === undefined) return { ok: true, message: "The factory took the restart." };
+  // What the Restart section on Factory settings says, word for word.
+  return { ok: true, message: drain.restarting ? drainText(drain) : `${drainText(drain)} No new work starts meanwhile. Cancel with npm run restart:drain -- --cancel.` };
 }

@@ -8,7 +8,8 @@
     "./fakes": "./src/fakes/index.ts",
     "./fake-oauth": "./src/fakes/fake-oauth-server.ts",
     "./testing": "./src/testing/index.ts",
-    "./finish-check-hook-script": "./src/finish-check-hook-script.ts"
+    "./finish-check-hook-script": "./src/finish-check-hook-script.ts",
+    "./owner-session": "./src/owner-session.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

@@ -261,5 +261,6 @@ export {
 export { MCP_CONNECTION_NAME_LIMIT, MCP_HEADER_NAME_LIMIT } from "./mcp-connections.ts";
 
 export { drainText } from "./drain.ts";
+export type { DrainView } from "./drain.ts";
 export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
 export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";

@@ -356,19 +356,27 @@ export interface UpdateSettings {
 }
 
 /**
+ * Where a restart may be asked for: the web UI (Factory settings → Restart),
+ * or `cli`, the owner's `npm run restart:drain` on the factory's Mac, which
+ * posts to the local API logged in with the owner's session. Never Slack or
+ * Telegram.
+ */
+export type DrainOrigin = Surface | "cli";
+
+/**
  * Restart when idle (spec #175 change 9): no new Run or Assistant Task
  * starts, and once none is at work the factory exits for launchd to start it
- * again. Only the web UI sends it (Factory settings, `npm run restart:drain`).
+ * again. Only the web UI and the CLI send it.
  */
 export interface Drain {
   readonly type: "Drain";
-  readonly from: Surface;
+  readonly from: DrainOrigin;
 }
 
-/** Lifts a drain that hasn't restarted yet: work starts again. Only the web UI sends it. */
+/** Lifts a drain that hasn't restarted yet: work starts again. Only the web UI and the CLI send it. */
 export interface CancelDrain {
   readonly type: "CancelDrain";
-  readonly from: Surface;
+  readonly from: DrainOrigin;
 }
 
 export interface CommandRefusal {

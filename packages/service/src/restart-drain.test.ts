@@ -57,7 +57,7 @@ const token = () => randomBytes(32).toString("hex");
 
 describe("restart:drain", () => {
   it("sends Drain to the local API as the owner, and says what the factory waits for", async () => {
-    const api = await factoryApi({ ok: true, drain: { since: "2026-12-12T10:00:00.000Z", runs: 2, assistantTasks: 1, localTests: 0 } });
+    const api = await factoryApi({ ok: true, drain: { since: "2026-12-12T10:00:00.000Z", runs: 2, assistantTasks: 1, localTests: 0, imageBuilds: 0, assistantActions: 0 } });
     const owner = token();
 
     const result = await requestDrain({ FACTORY_PORT: String(api.port), FACTORY_OWNER_TOKEN: owner });
@@ -69,21 +69,21 @@ describe("restart:drain", () => {
         // The owner's session cookie: an HMAC keyed by the token, never the token itself.
         cookie: `sf_owner=${createHmac("sha256", owner).update("software-factory owner session v1").digest("hex")}`,
         contentType: "application/json",
-        body: { type: "Drain", from: "ui" },
+        body: { type: "Drain", from: "cli" },
       },
     ]);
     expect(result).toEqual({
       ok: true,
-      message: "The factory restarts once the work in flight is done (2 Runs and 1 Assistant Task). No new work starts meanwhile. Cancel with npm run restart:drain -- --cancel.",
+      message: "Waiting for 2 Runs and 1 Assistant Task to finish, then the factory restarts. No new work starts meanwhile. Cancel with npm run restart:drain -- --cancel.",
     });
   });
 
   it("says the factory restarts now when nothing is at work", async () => {
-    const api = await factoryApi({ ok: true, drain: { since: "2026-12-12T10:00:00.000Z", runs: 0, assistantTasks: 0, localTests: 0, restarting: true } });
+    const api = await factoryApi({ ok: true, drain: { since: "2026-12-12T10:00:00.000Z", runs: 0, assistantTasks: 0, localTests: 0, imageBuilds: 0, assistantActions: 0, restarting: true } });
 
     expect(await requestDrain({ FACTORY_PORT: String(api.port) })).toEqual({
       ok: true,
-      message: "Nothing is at work, so the factory restarts now. It is back in about 10 seconds.",
+      message: "Restarting: nothing is at work. The factory is back in about 10 seconds.",
     });
     // No token (loopback with canned agents): no cookie.
     expect(api.received[0]?.cookie).toBeUndefined();
@@ -93,7 +93,7 @@ describe("restart:drain", () => {
     const api = await factoryApi({ ok: true });
 
     expect(await requestDrain({ FACTORY_PORT: String(api.port) }, { cancel: true })).toEqual({ ok: true, message: "Restart cancelled: work starts again." });
-    expect(api.received[0]?.body).toEqual({ type: "CancelDrain", from: "ui" });
+    expect(api.received[0]?.body).toEqual({ type: "CancelDrain", from: "cli" });
   });
 
   it("passes on the factory's refusal", async () => {
@@ -132,7 +132,7 @@ describe("the env file restart:drain reads", () => {
 
 describe("npm run restart:drain", () => {
   it("reads the owner's env file (SF_ENV_FILE) for the port and token, sends Drain, and prints what it waits for", async () => {
-    const api = await factoryApi({ ok: true, drain: { since: "2026-12-12T10:00:00.000Z", runs: 1, assistantTasks: 0, localTests: 0 } });
+    const api = await factoryApi({ ok: true, drain: { since: "2026-12-12T10:00:00.000Z", runs: 1, assistantTasks: 0, localTests: 0, imageBuilds: 0, assistantActions: 0 } });
     const home = mkdtempSync(join(tmpdir(), "sf-restart-drain-"));
     const owner = token();
     const envFile = join(home, "env");
@@ -145,8 +145,8 @@ describe("npm run restart:drain", () => {
         env: { ...process.env, HOME: home, SF_ENV_FILE: envFile, FACTORY_PORT: "1", FACTORY_OWNER_TOKEN: "" },
       });
 
-      expect(stdout.trim()).toBe("The factory restarts once the work in flight is done (1 Run). No new work starts meanwhile. Cancel with npm run restart:drain -- --cancel.");
-      expect(api.received).toMatchObject([{ url: "/api/commands", body: { type: "Drain", from: "ui" }, cookie: `sf_owner=${createHmac("sha256", owner).update("software-factory owner session v1").digest("hex")}` }]);
+      expect(stdout.trim()).toBe("Waiting for 1 Run to finish, then the factory restarts. No new work starts meanwhile. Cancel with npm run restart:drain -- --cancel.");
+      expect(api.received).toMatchObject([{ url: "/api/commands", body: { type: "Drain", from: "cli" }, cookie: `sf_owner=${createHmac("sha256", owner).update("software-factory owner session v1").digest("hex")}` }]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

@@ -1,4 +1,4 @@
-import type { CancelDrain, CommandResult, Drain } from "./commands.ts";
+import type { CancelDrain, CommandResult, Drain, DrainOrigin } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import { plural } from "./text.ts";
 
@@ -65,6 +65,9 @@ export interface DrainHost {
   resume(): Promise<void>;
 }
 
+/** Where a drain may come from: the web UI, or the owner's CLI on the Mac. */
+const MAY_DRAIN: readonly DrainOrigin[] = ["ui", "cli"];
+
 export function createDrain(host: DrainHost) {
   let drain: DrainView | undefined;
 
@@ -102,7 +105,7 @@ export function createDrain(host: DrainHost) {
     },
     settle,
     async start(command: Drain): Promise<CommandResult<Drain>> {
-      if (command.from !== "ui") return { ok: false, error: "Only the web UI can restart the factory." };
+      if (!MAY_DRAIN.includes(command.from)) return { ok: false, error: "Only the web UI or npm run restart:drain on the Mac can restart the factory." };
       if (!host.exitForRestart) return { ok: false, error: DRAIN_UNAVAILABLE };
       if (!drain) {
         drain = { since: host.now(), ...host.inFlight() };
@@ -112,7 +115,7 @@ export function createDrain(host: DrainHost) {
       return { ok: true, drain };
     },
     async cancel(command: CancelDrain): Promise<CommandResult<CancelDrain>> {
-      if (command.from !== "ui") return { ok: false, error: "Only the web UI can cancel a restart." };
+      if (!MAY_DRAIN.includes(command.from)) return { ok: false, error: "Only the web UI or npm run restart:drain on the Mac can cancel a restart." };
       if (!drain) return { ok: true };
       if (drain.restarting) return { ok: false, error: "The factory is already restarting." };
       drain = undefined;

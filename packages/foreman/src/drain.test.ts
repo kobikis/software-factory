@@ -256,11 +256,14 @@ describe("who may drain", () => {
     expect(foreman.drain()).toBeUndefined();
   });
 
-  it("takes a drain only from the web UI", async () => {
+  it("takes a drain only from the web UI or the Mac's own npm run restart:drain", async () => {
     const { foreman, exits } = await factory();
-    expect(await foreman.execute({ type: "Drain", from: "slack" })).toEqual({ ok: false, error: "Only the web UI can restart the factory." });
+    expect(await foreman.execute({ type: "Drain", from: "slack" })).toEqual({ ok: false, error: "Only the web UI or npm run restart:drain on the Mac can restart the factory." });
     expect(await foreman.execute({ type: "Drain", from: "telegram" })).toMatchObject({ ok: false });
     expect(exits).toEqual([]);
+
+    expect(await foreman.execute({ type: "Drain", from: "cli" })).toMatchObject({ ok: true, drain: { restarting: true } });
+    expect(exits).toEqual([1]);
   });
 });
 
