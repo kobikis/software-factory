@@ -1431,7 +1431,7 @@ export const CANNED_SPEC = [
   "- [ ] An end-to-end test covers the main path",
 ].join("\n");
 
-/** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
+/** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out; one of its edges comes from touches. */
 export const CANNED_TICKETS = [
   {
     key: "T1",
@@ -1440,6 +1440,7 @@ export const CANNED_TICKETS = [
     roles: ["backend"],
     risk: "low",
     areas: ["api"],
+    touches: ["src/server/**"],
     blockedBy: [],
   },
   {
@@ -1449,6 +1450,7 @@ export const CANNED_TICKETS = [
     roles: ["frontend"],
     risk: "low",
     areas: ["ui"],
+    touches: ["src/screens/main/**"],
     blockedBy: ["T1"],
   },
   {
@@ -1458,6 +1460,7 @@ export const CANNED_TICKETS = [
     roles: ["backend", "data"],
     risk: "low",
     areas: ["data"],
+    touches: ["src/settings/**", "CLAUDE.md"],
     blockedBy: ["T1"],
   },
   {
@@ -1467,7 +1470,9 @@ export const CANNED_TICKETS = [
     roles: ["frontend"],
     risk: "low",
     areas: ["ui"],
-    blockedBy: ["T2", "T3"],
+    // It waits for "Saved settings" because both touch CLAUDE.md, an edge the Foreman adds.
+    touches: ["e2e/**", "CLAUDE.md"],
+    blockedBy: ["T2"],
   },
 ] as const;
 
