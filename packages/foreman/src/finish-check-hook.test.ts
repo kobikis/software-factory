@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, type DiffCheckRules } from "./diff-check.ts";
 import { checkDiff } from "./diff-check-patterns.ts";
 import { passDiffArgs, passHistoryArgs } from "./pass-diff.ts";
+import type { FinishCheck } from "./ports/index.ts";
 import {
   FINISH_CHECK_BASE_BRANCH_VAR,
   FINISH_CHECK_COMMAND_VAR,
@@ -90,7 +91,13 @@ function stop(options: StopOptions = {}) {
   }
   const result = spawnSync(process.execPath, [script], { input: JSON.stringify(input), env, encoding: "utf8", timeout: 20_000 });
   const decision = result.stdout.trim() === "" ? undefined : (JSON.parse(result.stdout) as { decision?: string; reason?: string });
-  return { status: result.status, decision, report: parseFinishCheckReport(result.stderr) };
+  const parsed = parseFinishCheckReport(result.stderr);
+  if (parsed === undefined) return { status: result.status, decision, report: parsed };
+  // Every report says how long the hook's checks took; the tests below compare the rest.
+  const { durationMs, ...report } = parsed;
+  expect(durationMs).toEqual(expect.any(Number));
+  expect(durationMs).toBeGreaterThanOrEqual(0);
+  return { status: result.status, decision, report: report as FinishCheck, durationMs: durationMs! };
 }
 
 describe("the finish-check Stop hook", { timeout: 30_000 }, () => {
@@ -100,6 +107,13 @@ describe("the finish-check Stop hook", { timeout: 30_000 }, () => {
     expect(outcome.status).toBe(0);
     expect(outcome.decision).toBeUndefined();
     expect(outcome.report).toEqual({ outcome: "passed", command: "echo all 12 tests passed" });
+  });
+
+  it("reports how long its checks took, so the time report needn't estimate it", () => {
+    const outcome = stop({ command: "sleep 1 && echo passed" });
+
+    expect(outcome.report).toMatchObject({ outcome: "passed" });
+    expect(outcome.durationMs).toBeGreaterThanOrEqual(900);
   });
 
   it("runs the tests in the repo the agent works in", () => {
@@ -513,7 +527,7 @@ describe("the finish-check hook on a tree it already tested", { timeout: 30_000 
       encoding: "utf8",
     });
 
-    expect(parseFinishCheckReport(outcome.stderr)).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String) });
+    expect(parseFinishCheckReport(outcome.stderr)).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String), durationMs: expect.any(Number) });
     expect(spawnSync("test", ["-f", join(other, RAN)]).status).toBe(0);
   });
 

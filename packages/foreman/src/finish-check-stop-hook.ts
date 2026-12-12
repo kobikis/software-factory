@@ -92,8 +92,12 @@ function readStdin(): Promise<string> {
   });
 }
 
+/** When this stop's checks started, for the report's `durationMs`. */
+let checksStarted: number | undefined;
+
 function report(check: FinishCheck): void {
-  process.stderr.write(FINISH_CHECK_REPORT_PREFIX + JSON.stringify(check) + "\n");
+  const timed = checksStarted === undefined ? check : { ...check, durationMs: Date.now() - checksStarted };
+  process.stderr.write(FINISH_CHECK_REPORT_PREFIX + JSON.stringify(timed) + "\n");
 }
 
 function block(reason: string): void {
@@ -396,6 +400,7 @@ async function main(): Promise<void> {
   const message = finalMessage(input);
   if (!message.includes(COMPLETE)) return;
   const cwd = input.cwd || process.cwd();
+  checksStarted = Date.now();
   const turn = startTurn(input);
 
   // 1. The cheap checks: a finding continues the turn, and the tests wait for the next stop.

@@ -110,7 +110,7 @@ describe("replay: a first stop with a `# noqa`", { timeout: 60_000 }, () => {
     });
     expect(JSON.parse(blocked.stdout).reason).toContain("`pipeline.py` line 1: a new suppression (`# noqa`).");
     expect(parseFinishCheckReport(blocked.stderr)).toMatchObject({ outcome: "failed", foundBeforeTests: ["diffCheck"], continuation: 1 });
-    expect(parseFinishCheckReport(passed.stderr)).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String) });
+    expect(parseFinishCheckReport(passed.stderr)).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String), durationMs: expect.any(Number) });
     expect(testRuns()).toBe(1);
     expect(end.type).toBe("RunFinished");
     // A clean Diff check: the Foreman sends the work to its Reviewers, with no second Implementer Run.
@@ -197,8 +197,8 @@ describe("replay: an evidence-map-only pass after a passing run", { timeout: 60_
       return { stop: stopHook(invocation, false, { message, session: "session-2", sandbox: "sandbox-2", cwd: worktree }), message, commits: [] };
     });
 
-    expect(reported).toEqual({ outcome: "passed", command: TESTS, tree: expect.stringMatching(/^[0-9a-f]{40}$/) });
-    expect(second.checks).toEqual([{ outcome: "passed", command: TESTS, tree: reported.tree, unchangedSince: "2026-12-11T17:02:00.000Z" }]);
+    expect(reported).toEqual({ outcome: "passed", command: TESTS, tree: expect.stringMatching(/^[0-9a-f]{40}$/), durationMs: expect.any(Number) });
+    expect(second.checks).toEqual([{ outcome: "passed", command: TESTS, tree: reported.tree, unchangedSince: "2026-12-11T17:02:00.000Z", durationMs: expect.any(Number) }]);
     expect(testRuns()).toBe(1);
     expect(second.events.find((event) => event.type === "RunFinished")).toBeDefined();
     expect(sandbox.invocations).toHaveLength(2);

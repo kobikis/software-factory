@@ -13,8 +13,9 @@ export interface OrderTimeReport {
   /** Run time by Role, in the order each first started: "backend", "backend review", "security Lens", "pm". */
   readonly runTime: readonly { readonly label: string; readonly ms: number }[];
   /**
-   * Time in finish checks: from a Run's last activity before each check's
-   * result to that result, since the hook reports only when it is done.
+   * Time in finish checks: each check's own `durationMs`, as the hook
+   * measured it; for a report without one (an older hook), from the Run's last
+   * activity before the check's result to that result.
    */
   readonly finishCheckMs: number;
   /** Time on hold: at its cap, at Claude's plan limit, or on Claude's account. */
@@ -65,9 +66,14 @@ export function orderTimeReport(order: Pick<OrderView, "id" | "createdAt" | "run
         break;
       case "RunProgressed": {
         if (runId === undefined) break;
-        const activity = record.payload.activity as { readonly kind?: unknown } | undefined;
+        const activity = record.payload.activity as { readonly kind?: unknown; readonly check?: { readonly durationMs?: unknown } } | undefined;
         const before = lastActivity.get(runId);
-        if (activity?.kind === "finishCheck" && before !== undefined) finishCheckMs += Math.max(0, at - before);
+        if (activity?.kind === "finishCheck") {
+          // The hook's own measure; a report from a hook that didn't measure is estimated from the Run's last activity.
+          const measured = activity.check?.durationMs;
+          if (typeof measured === "number" && Number.isFinite(measured)) finishCheckMs += Math.max(0, measured);
+          else if (before !== undefined) finishCheckMs += Math.max(0, at - before);
+        }
         lastActivity.set(runId, at);
         break;
       }
@@ -163,7 +169,7 @@ export function timeReportLines(report: OrderTimeReport): string[] {
     ["Waiting on you", report.waitingOnOwnerMs],
   ];
   return [
-    "The categories overlap: a Run that waits on you counts as Run time and as time waiting on you. Finish checks are timed from the Run's last activity before each check to its result.",
+    "The categories overlap: a Run that waits on you counts as Run time and as time waiting on you. Finish checks are timed by the finish-check hook (from the Run's last activity before each check to its result, for a check the hook didn't time).",
     "",
     "| Where | Time |",
     "| --- | --- |",

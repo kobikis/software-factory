@@ -79,7 +79,7 @@ describe("where an Order's time went", () => {
 
   it("is a table for the Dossier", () => {
     expect(timeReportLines(report)).toEqual([
-      "The categories overlap: a Run that waits on you counts as Run time and as time waiting on you. Finish checks are timed from the Run's last activity before each check to its result.",
+      "The categories overlap: a Run that waits on you counts as Run time and as time waiting on you. Finish checks are timed by the finish-check hook (from the Run's last activity before each check to its result, for a check the hook didn't time).",
       "",
       "| Where | Time |",
       "| --- | --- |",
@@ -92,5 +92,22 @@ describe("where an Order's time went", () => {
       "| Held (cap, plan limit, Claude account) | 2h 0m |",
       "| Waiting on you | 2h 33m |",
     ]);
+  });
+});
+
+describe("finish-check time", () => {
+  it("is the hook's own measure when its report carries one, and estimated from the Run's last activity only when it doesn't", () => {
+    const records: EventRecord[] = [
+      row("10:00", "RunStarted", { runId: "run-2", ticketId: "7" }),
+      row("10:10", "RunProgressed", { runId: "run-2" }, { activity: { kind: "text", text: "Done.", at: at("10:10") } }),
+      // The agent finished its turn at 10:10, but the hook's checks took 3 minutes of the 10.
+      row("10:20", "RunProgressed", { runId: "run-2" }, { activity: { kind: "finishCheck", check: { outcome: "failed", durationMs: 3 * MINUTE }, at: at("10:20") } }),
+      row("10:25", "RunProgressed", { runId: "run-2" }, { activity: { kind: "toolCall", name: "Edit", args: "x", at: at("10:25") } }),
+      // An older hook's report, without a measure: estimated, 5 minutes.
+      row("10:30", "RunProgressed", { runId: "run-2" }, { activity: { kind: "finishCheck", check: { outcome: "passed" }, at: at("10:30") } }),
+      row("10:31", "RunFinished", { runId: "run-2" }),
+    ];
+
+    expect(orderTimeReport({ id: ORDER, createdAt: at("10:00"), runs: RUNS }, records, at("11:00")).finishCheckMs).toBe(8 * MINUTE);
   });
 });

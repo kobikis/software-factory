@@ -301,6 +301,8 @@ export interface FinishCheck {
   readonly foundBeforeTests?: readonly FinishCheckStage[];
   /** Why a check was skipped. */
   readonly reason?: string;
+  /** How long the hook's checks took, in milliseconds, as it measured them (hooks from before it measured send none). */
+  readonly durationMs?: number;
 }
 
 /** A check the finish-check hook makes before the tests (finish-check-stop-hook.ts). */
