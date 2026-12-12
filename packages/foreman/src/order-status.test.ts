@@ -80,7 +80,14 @@ describe("an Order's status at a glance", () => {
     expect(status()).toEqual({
       now: [expect.objectContaining({ runId: "run-4", ticketId: t1, forMs: 12 * MINUTE })],
       waitingOnYou: [
-        { itemId: cap.id, kind: "Order cap", title: "Continue past the $20.00 cap? Add a dark mode toggle", since: "2026-12-04T10:00:00.000Z", forMs: 12 * MINUTE },
+        {
+          itemId: cap.id,
+          kind: "Order cap",
+          title: "Continue past the $20.00 cap? Add a dark mode toggle",
+          blocks: "Order held at its $20.00 cap",
+          since: "2026-12-04T10:00:00.000Z",
+          forMs: 12 * MINUTE,
+        },
       ],
       next: [{ ticketId: t2, title: "Persist the choice", state: "Ready", blockedOn: "Held: the Order is on hold at its cap" }],
     });
@@ -96,7 +103,9 @@ describe("an Order's status at a glance", () => {
 
     expect(status()).toEqual({
       now: [],
-      waitingOnYou: [{ itemId: failed.id, kind: "Failed Ticket", title: failed.title, since: failed.openedAt, forMs: 10 * MINUTE }],
+      waitingOnYou: [
+        { itemId: failed.id, kind: "Failed Ticket", title: failed.title, blocks: `Ticket #${t1} stopped after 3 attempts`, since: failed.openedAt, forMs: 10 * MINUTE },
+      ],
       next: [{ ticketId: t2, title: "Persist the choice", state: "Blocked", blockedOn: `Waits for #${t1} (failed)` }],
     });
   });
@@ -166,7 +175,7 @@ describe("the Assistant's order_status", () => {
 
     expect(latest).toBe(orderStatusText(order(), status()));
     expect(byId).toBe(latest);
-    expect(latest).toContain("Waiting on you:\n- Question: ");
+    expect(latest).toMatch(/Waiting on you:\n- Question: .+ \(waiting 4m; Order paused until you answer; \/inbox\?item=/);
     expect((await ports.eventLog.read()).length).toBe(events);
     expect(JSON.stringify(await ports.stateStore.load())).toBe(checkpoint);
     expect(JSON.stringify(foreman.inbox())).toBe(inbox);

@@ -1,5 +1,6 @@
 import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
+import { orderBlockedNotice } from "./order-blocked.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { durationText, orderRuns } from "./order-page.ts";
@@ -42,6 +43,8 @@ export interface StatusWait {
   /** "Question", "Order cap", "Failed Ticket", … (INBOX_KIND_LABELS), or "Grilling". */
   readonly kind: string;
   readonly title: string;
+  /** Set on an item that stops the Order on the owner (a Question, its cap, a Failed Ticket): why, as the phone notice says it (order-blocked.ts). */
+  readonly blocks?: string;
   /** ISO-8601: since when it waits. */
   readonly since: string;
   readonly forMs: number;
@@ -99,7 +102,8 @@ export function orderStatus(order: OrderView, inbox: readonly InboxItem[], now: 
     if (message?.round) waits.push({ kind: "Grilling", title: `Answer the PM's grilling round ${message.round.number}`, ...since(message.at) });
   }
   for (const item of orderInboxItems(order, inbox)) {
-    waits.push({ itemId: item.id, kind: INBOX_KIND_LABELS[item.kind], title: item.title, ...since(item.openedAt) });
+    const blocks = orderBlockedNotice(item)?.reason;
+    waits.push({ itemId: item.id, kind: INBOX_KIND_LABELS[item.kind], title: item.title, ...(blocks !== undefined && { blocks }), ...since(item.openedAt) });
   }
   const next = order.tickets
     .filter((ticket) => QUEUED.has(ticket.state))
@@ -158,7 +162,7 @@ export function orderStatusText(order: OrderView, status: OrderStatus): string {
   lines.push(
     ...listed(
       status.waitingOnYou.map(
-        (wait) => `${wait.kind}: ${wait.title} (waiting ${durationText(wait.forMs)}; ${wait.itemId === undefined ? `answer on /orders/${order.id}` : `/inbox?item=${encodeURIComponent(wait.itemId)}`})`,
+        (wait) => `${wait.kind}: ${wait.title} (waiting ${durationText(wait.forMs)}; ${wait.blocks === undefined ? "" : `${wait.blocks}; `}${wait.itemId === undefined ? `answer on /orders/${order.id}` : `/inbox?item=${encodeURIComponent(wait.itemId)}`})`,
       ),
       "Nothing.",
     ),

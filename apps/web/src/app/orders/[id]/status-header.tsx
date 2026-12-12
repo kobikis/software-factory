@@ -38,6 +38,7 @@ export function StatusHeader({ order }: { order: OrderView }) {
           <li key={wait.itemId ?? wait.kind}>
             <WaitLink wait={wait} />
             <span className="text-muted-foreground"> · waiting {durationText(wait.forMs)}</span>
+            {wait.blocks && <span className="text-needs-you"> · {wait.blocks}</span>}
           </li>
         ))}
       </Column>
