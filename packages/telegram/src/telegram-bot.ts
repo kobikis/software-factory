@@ -2,8 +2,12 @@ import {
   INBOX_OUTCOME_WORDS,
   isSettledApproval,
   isTelegramDecidable,
+  ORDER_BLOCKED_DELAY_MS,
+  orderBlockedNotice,
   scheduleWords,
   SKILL_CHANGE_VERBS,
+  systemClock,
+  type Clock,
   type AssistantActionItem,
   type ForemanEvent,
   type InboxItem,
@@ -11,6 +15,7 @@ import {
   type ScheduleChange,
   type ScheduleItem,
   type SurfaceForeman,
+  type Timer,
 } from "@software-factory/foreman";
 import { TelegramBot, TelegramUnreachable, withoutTokens, type TelegramBotApi, type TelegramCallbackQuery, type TelegramMessage, type TelegramUpdate } from "./bot-api.ts";
 import { startTelegramPolling } from "./polling.ts";
@@ -21,6 +26,7 @@ import {
   renderAssistantRefusal,
   renderDecidedProposal,
   renderNotice,
+  renderOrderBlocked,
   renderProposal,
   renderScheduleChanged,
   renderScheduleChangeRefusal,
@@ -61,6 +67,10 @@ export interface TelegramBotOptions {
   readonly pollWait?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** How long to wait before sending a message again when Telegram couldn't be reached; tests pass 0. */
   readonly retryDelayMs?: number;
+  /** The factory UI's address, e.g. `https://factory.tail1234.ts.net`, for the link in an Order-blocked notice. */
+  readonly uiUrl?: string;
+  /** Times the minute an Order-blocked notice waits; tests pass the Foreman's fake clock. */
+  readonly clock?: Pick<Clock, "setTimer">;
 }
 
 /** How long the bot waits before trying a message again. */
@@ -92,7 +102,8 @@ const SKILL_CHANGE = new RegExp(String.raw`^\s*\/?skills?(?:@\w+)?\s+(?:${SKILL_
  * The factory's Telegram bot (README "Telegram"): an Assistant-only Surface
  * (ADR-0005) on long polling. In the paired owner's private chat, plain
  * messages are Assistant Tasks, and the Assistant's answers, digest, urgent
- * news and proposals (with Approve and Reject buttons) come back there.
+ * news and proposals (with Approve and Reject buttons) come back there, as
+ * does a notice of each Inbox item that stops an Order (decided elsewhere).
  * Anyone else, and any group, gets a neutral refusal, starts nothing, and the
  * owner hears who (an UnknownSender Inbox item; never what they said). It
  * holds no rules of its own beyond who may talk to it.
@@ -104,6 +115,9 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
   /** Which message shows each open proposal, so a decision anywhere takes its buttons away. */
   const proposals = new Map<string, { readonly chatId: string; readonly messageId: number }>();
   let stopped = false;
+  const clock = options.clock ?? systemClock;
+  /** Order-blocked notices waiting out their minute, by Inbox item. */
+  const blocking = new Map<string, Timer>();
 
   const owner = () => {
     const id = options.owner()?.trim();
@@ -313,13 +327,45 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     }
   }
 
+  /**
+   * An item that stops an Order (a Question, an OrderCap or a FailedTicket)
+   * reaches the owner's phone as one notice, a minute after it opens, unless
+   * it was resolved meanwhile. Timed here, as the event arrives, so the
+   * minute starts when the item opened.
+   */
+  function watchBlocking(event: ForemanEvent): void {
+    if (event.type === "InboxItemResolved") {
+      blocking.get(event.item.id)?.cancel();
+      blocking.delete(event.item.id);
+      return;
+    }
+    if (event.type !== "InboxItemOpened" || blocking.has(event.item.id)) return;
+    const notice = orderBlockedNotice(event.item);
+    if (notice === undefined) return;
+    blocking.set(
+      notice.itemId,
+      clock.setTimer(ORDER_BLOCKED_DELAY_MS, () => {
+        blocking.delete(notice.itemId);
+        if (stopped || !foreman.inbox().some((item) => item.id === notice.itemId)) return;
+        queue(async () => {
+          const ownerId = owner();
+          if (ownerId !== undefined) await send(ownerId, renderOrderBlocked(notice, options.uiUrl), "an Order-blocked notice");
+        });
+      }),
+    );
+  }
+
   // Events render one at a time, in the order the Foreman emitted them, so the chat reads in order.
   let rendering: Promise<void> = Promise.resolve();
-  const unsubscribe = foreman.subscribe((event) => {
+  function queue(task: () => Promise<void>): void {
     rendering = rendering
-      .then(() => render(event))
+      .then(task)
       // The Foreman doesn't wait for Surfaces; a failed message must not reach it.
       .catch((error: unknown) => log(`The Telegram bot couldn't send an update: ${withoutTokens(error instanceof Error ? error.message : String(error))}`));
+  }
+  const unsubscribe = foreman.subscribe((event) => {
+    watchBlocking(event);
+    queue(() => render(event));
   });
 
   const polling = startTelegramPolling({
@@ -336,6 +382,8 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     async stop() {
       stopped = true;
       unsubscribe();
+      for (const timer of blocking.values()) timer.cancel();
+      blocking.clear();
       await polling.stop();
       await rendering;
     },
