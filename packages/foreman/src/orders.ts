@@ -227,8 +227,12 @@ export interface TicketView {
   readonly areas?: readonly TicketArea[];
   /** The Lenses its work goes through, and why, once it was first reviewed (see lenses.ts). */
   readonly lenses?: readonly RoutedLens[];
-  /** Ids of the Tickets that block this one. */
+  /** Repo-relative paths or globs the PM expects it to touch (see touches.ts). */
+  readonly touches?: readonly string[];
+  /** Ids of the Tickets that block this one: the PM's blockers and the ones its touches added. */
   readonly blockedBy: readonly string[];
+  /** The blockers its touches added, each with why, e.g. "both touch CLAUDE.md". */
+  readonly sequencedAfter?: readonly { readonly ticketId: string; readonly reason: string }[];
   readonly state: TicketProgress;
   /**
    * The Ticket's latest Implementer Run, once it has been dispatched. Each

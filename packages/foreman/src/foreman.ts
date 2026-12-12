@@ -134,6 +134,7 @@ import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
+import { derivedEdges, SHARED_FILES } from "./touches.ts";
 import { createVerifying } from "./verifying.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
 import { telegramRefusal } from "./telegram-scope.ts";
@@ -205,8 +206,11 @@ function specPrompt(order: OrderView): string {
 const TICKET_FORMAT: readonly string[] = [
   "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
   `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. And name the areas it touches, any of: ${TICKET_AREAS.join(", ")}. They choose its security, privacy and doubt Lenses.`,
+  "Name the paths each Ticket will touch in \"touches\": repo-relative paths or globs (* stays within a folder, ** crosses folders). " +
+    "Tickets whose touches overlap are built one after another, in the order you list them, so they never conflict when they land; Tickets that touch nothing in common run side by side. " +
+    `Always list these shared files when a Ticket edits them: ${SHARED_FILES.join(", ")}.`,
   "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
-  '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "blockedBy": ["keys of earlier Tickets"]}.',
+  '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "touches": ["src/cart/**", "CLAUDE.md"], "blockedBy": ["keys of earlier Tickets"]}.',
 ];
 
 /** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
@@ -1718,9 +1722,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const ids = new Map<string, string>();
     const tickets: TicketView[] = [];
+    const derived = derivedEdges(proposal.tickets);
     try {
       for (const proposed of proposal.tickets) {
-        const blockedBy = proposed.blockedBy.map((key) => ids.get(key)!);
+        const sequencedAfter = derived.get(proposed.key)!.map((edge) => ({ ticketId: ids.get(edge.after)!, reason: edge.reason }));
+        const blockedBy = [...proposed.blockedBy.map((key) => ids.get(key)!), ...sequencedAfter.map((edge) => edge.ticketId)];
         const ticket = await trackerOf(order).createTicket({
           title: proposed.title,
           body: proposed.body,
@@ -1735,7 +1741,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           roles: proposed.roles,
           risk: proposed.risk,
           areas: proposed.areas,
+          ...(proposed.touches.length > 0 ? { touches: proposed.touches } : {}),
           blockedBy,
+          ...(sequencedAfter.length > 0 ? { sequencedAfter } : {}),
           state: "Blocked",
         });
       }
