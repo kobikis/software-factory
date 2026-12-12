@@ -24,8 +24,9 @@ async function grillToSpecGate(page: Page) {
   await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 }
 
+/** A Ticket's card on the Tickets tab (not its line in the status at the top). */
 function ticket(page: Page, title: string) {
-  return page.getByRole("listitem").filter({ hasText: title });
+  return page.getByRole("listitem", { name: /^Ticket #\d+$/ }).filter({ hasText: title });
 }
 
 test("approving the spec cuts Tickets, and the Order detail shows them built across the Frontier, live", async ({

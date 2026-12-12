@@ -96,7 +96,8 @@ test("the status at the top says what works now, what waits on you and what is n
   // Building: a Ticket Run works now, the Tickets after it wait for their blockers, and a Ticket's Question waits on the owner.
   await expect(status.getByRole("list", { name: "Now" })).toContainText(/Ticket #\d+ · \w+/);
   await expect(status.getByRole("list", { name: "Next" })).toContainText(/#\d+ .+ · Waits for #\d+ \(/);
-  await expect(waiting.getByRole("link", { name: /^Question: / })).toHaveAttribute("href", /^\/inbox\?item=/);
+  // "Saved settings" asks once its blockers have landed, a few canned Runs later.
+  await expect(waiting.getByRole("link", { name: /^Question: / })).toHaveAttribute("href", /^\/inbox\?item=/, { timeout: 30_000 });
   await expectAccessibleInBothThemes(page);
 });
 
