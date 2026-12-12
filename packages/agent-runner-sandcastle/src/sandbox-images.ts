@@ -21,6 +21,7 @@ import {
   shortFormProblem,
   warmInputPath,
 } from "@software-factory/foreman";
+import { finishCheckHookScript } from "@software-factory/foreman/finish-check-hook-script";
 import { hostAgentUser, type AgentUser } from "./sandbox-hardening.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -32,6 +33,20 @@ type Env = Readonly<Record<string, string | undefined>>;
  */
 export function baseDockerfile(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "sandbox", "Dockerfile");
+}
+
+/**
+ * Where the Base image's build context holds the finish-check hook, which its
+ * Dockerfile copies to FINISH_CHECK_HOOK_PATH. No copy of it is kept with the
+ * Dockerfile: each build bundles it from the Foreman's own source.
+ */
+export const BASE_CONTEXT_HOOK = "finish-check.mjs";
+
+/** The finish-check hook bundled from the Foreman's source, once per process: the source doesn't change under a running factory. */
+let bundledHook: string | undefined;
+function bundledFinishCheckHook(): string {
+  bundledHook ??= finishCheckHookScript();
+  return bundledHook;
 }
 
 /**
@@ -168,6 +183,8 @@ export interface DockerSandboxImagesOptions {
   readonly dataDir: string;
   /** The Base image's definition. Default: the factory's own `sandbox/Dockerfile`. */
   readonly dockerfile?: string;
+  /** The finish-check hook the Base image's build context gets. Default: bundled from the Foreman's source (`finishCheckHookScript`). */
+  readonly finishCheckHook?: () => string;
   /** The docker command. Default: `docker` on PATH; tests stand in a fake one. */
   readonly docker?: string;
   /** The environment `docker` is given what it needs from (BUILD_ENV_NAMES). Default: the process's. */
@@ -207,10 +224,11 @@ export class DockerSandboxImages implements SandboxImages {
     return join(this.#options.dataDir, "sandbox-images");
   }
 
-  /** The Base image's tag for the definition as it is now. */
+  /** The Base image's tag for the definition as it is now: its Dockerfile, the finish-check hook it copies in, and the agent's uid and gid. */
   async baseImage(): Promise<string> {
     const dockerfile = await readFile(this.#dockerfile(), "utf8");
-    const hash = createHash("sha256").update(`${dockerfile}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n`).digest("hex");
+    const hook = createHash("sha256").update(this.#finishCheckHook()).digest("hex");
+    const hash = createHash("sha256").update(`${dockerfile}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\nFINISH_CHECK_HOOK=${hook}\n`).digest("hex");
     return `${BASE_IMAGE_REPOSITORY}:${hash.slice(0, 12)}`;
   }
 
@@ -225,7 +243,7 @@ export class DockerSandboxImages implements SandboxImages {
       try {
         image = await this.baseImage();
         if (await this.#exists(image)) return { ok: true, image };
-        return await this.#build(image, await readFile(this.#dockerfile(), "utf8"), "base");
+        return await this.#build(image, await readFile(this.#dockerfile(), "utf8"), "base", [], [{ path: BASE_CONTEXT_HOOK, content: this.#finishCheckHook() }]);
       } catch (error) {
         return { ok: false, image, error: couldNotStart(error), logTail: "", notStarted: true };
       }
@@ -345,6 +363,10 @@ export class DockerSandboxImages implements SandboxImages {
 
   #dockerfile(): string {
     return this.#options.dockerfile ?? baseDockerfile();
+  }
+
+  #finishCheckHook(): string {
+    return this.#options.finishCheckHook?.() ?? bundledFinishCheckHook();
   }
 
   #serially<T>(task: () => Promise<T>): Promise<T> {

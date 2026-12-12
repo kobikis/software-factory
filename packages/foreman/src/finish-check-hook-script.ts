@@ -15,15 +15,17 @@ import { fileURLToPath } from "node:url";
  * scope that returns its exports, in dependency order; its imports from this
  * package read those, and its `node:` imports are hoisted to the top.
  *
- * Reads the source from disk, so it is for tests and the script that writes
- * the Base image's Dockerfile (`npm run sandbox:hook`), never for the
- * factory itself: the package's index doesn't export it.
+ * Reads the source from disk (beside this file), so the package's index
+ * doesn't export it: the docker adapter (agent-runner-sandcastle's
+ * sandbox-images.ts) imports it by its subpath and bundles the hook into the
+ * Base image's build context each time it builds that image, with the hook's
+ * contents in the image's tag. No copy of the bundle is checked in.
  */
 export function finishCheckHookScript(): string {
   const bundled = bundle(HOOK_ENTRY);
   return [
     "// The Software Factory's finish check: a Claude Code Stop hook. Installed by the sandbox image; don't edit.",
-    `// Bundled from packages/foreman/src/${HOOK_ENTRY} and the modules it imports; \`npm run sandbox:hook\` writes it again.`,
+    `// Bundled from packages/foreman/src/${HOOK_ENTRY} and the modules it imports when the factory builds its Base image.`,
     ...bundled.nodeImports.map((specifier) => `import * as ${nodeAlias(specifier)} from "${specifier}";`),
     "",
     bundled.modules.join("\n\n"),

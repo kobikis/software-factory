@@ -17,7 +17,6 @@
     "test:e2e": "playwright test",
     "dev": "npm run dev --workspace @software-factory/web",
     "allowed-install-scripts": "node scripts/allowed-install-scripts.ts",
-    "sandbox:hook": "node scripts/write-finish-check-hook.ts",
     "service:install": "packages/service/bin/install.sh",
     "service:uninstall": "packages/service/bin/uninstall.sh",
     "restart:drain": "node packages/service/src/cli.ts restart-drain"

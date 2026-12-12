@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { shortFormProblem } from "@software-factory/foreman";
-import { DockerSandboxImages } from "./sandbox-images.ts";
+import { finishCheckHookScript } from "@software-factory/foreman/finish-check-hook-script";
+import { BASE_CONTEXT_HOOK, DockerSandboxImages } from "./sandbox-images.ts";
 
 /** Built at run time, so no secret-shaped literal sits in the source. */
 const PLANTED = {
@@ -15,6 +16,8 @@ const PLANTED = {
 };
 
 const DOCKERFILE = "FROM node:22-bookworm\nARG AGENT_UID=1000\nARG AGENT_GID=1000\nRUN echo hello\n";
+/** The finish-check hook the Base image's context gets in these tests. */
+const HOOK = "// The finish-check hook.\n";
 
 /**
  * A fake `docker` command: a shell script that records each call's
@@ -105,6 +108,8 @@ function images(docker: ReturnType<typeof fakeDocker>, timeoutMs?: number) {
     docker: docker.command,
     agentUser: { uid: 501, gid: 20 },
     env: { PATH: process.env.PATH, HOME: "/Users/owner", DOCKER_HOST: "unix:///Users/owner/.docker/run/docker.sock", ...PLANTED },
+    // A hook of its own, so the tags pinned below don't follow the real hook's source.
+    finishCheckHook: () => HOOK,
     ...(timeoutMs !== undefined && { timeoutMs }),
   });
   return { adapter, dockerfile, dataDir };
@@ -126,7 +131,20 @@ describe("DockerSandboxImages, the Base image", () => {
     expect(await otherUser.baseImage()).not.toBe(tag);
   });
 
-  it("builds it with BuildKit, the agent's uid and gid, from a context holding only the Dockerfile, when no image has its hash", async () => {
+  it("is tagged by the finish-check hook it gets too, so a change to the hook's source builds a new one", async () => {
+    const docker = fakeDocker();
+    const { dockerfile, dataDir } = images(docker);
+    const adapter = (hook?: string) =>
+      new DockerSandboxImages({ dataDir, dockerfile, docker: docker.command, agentUser: { uid: 501, gid: 20 }, ...(hook !== undefined && { finishCheckHook: () => hook }) });
+
+    // By default, bundled from the Foreman's own source: no checked-in copy.
+    const bundled = await adapter().baseImage();
+
+    expect(await adapter(finishCheckHookScript()).baseImage()).toBe(bundled);
+    expect(await adapter(`${finishCheckHookScript()}// changed\n`).baseImage()).not.toBe(bundled);
+  });
+
+  it("builds it with BuildKit, the agent's uid and gid, from a context holding only the Dockerfile and the finish-check hook, when no image has its hash", async () => {
     const docker = fakeDocker();
     const { adapter } = images(docker);
     const tag = await adapter.baseImage();
@@ -136,7 +154,8 @@ describe("DockerSandboxImages, the Base image", () => {
 
     const [build] = docker.builds();
     expect(build!.args.slice(0, 9)).toEqual(["build", "--progress=plain", "-t", tag, "--build-arg", "AGENT_UID=501", "--build-arg", "AGENT_GID=20", "-f"]);
-    expect(build!.context).toEqual(["Dockerfile"]);
+    expect(build!.context).toEqual(["Dockerfile", BASE_CONTEXT_HOOK]);
+    expect(readFileSync(join(build!.contextDir, BASE_CONTEXT_HOOK), "utf8")).toBe(HOOK);
     expect(build!.env).toMatch(/^DOCKER_BUILDKIT=1$/m);
     expect(build!.env).toMatch(/^DOCKER_HOST=unix:\/\/\/Users\/owner\/\.docker\/run\/docker\.sock$/m);
     expect(await adapter.builtBase()).toBe(tag);
@@ -605,7 +624,8 @@ describe("DockerSandboxImages, a repo image built warm (the Run Recipe's Warm st
 
   it("without a Warm step, is tagged exactly as before Warm existed", async () => {
     const { adapter, request } = await withBase();
-    expect(await adapter.repoImage(request)).toBe("sandcastle:kobikis-turncall-9be9bb97b15b");
+    // Pinned: the hash has nothing of Warm without one. (It moved once, when the Base image's tag took in the finish-check hook.)
+    expect(await adapter.repoImage(request)).toBe("sandcastle:kobikis-turncall-18aa4a6bb328");
   });
 
   it("is a new tag when an input's content changes, and the same tag when nothing does", async () => {
