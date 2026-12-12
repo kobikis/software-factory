@@ -58,7 +58,7 @@ import {
   RUN_FAILED_STEP_WORDS,
   CLAUDE_ACCOUNT_REFUSAL_WORDS,
 } from "./inbox.ts";
-import { landTicketRun } from "./integration.ts";
+import { createLanding } from "./landing.ts";
 import { createEvidenceChecks } from "./evidence-checks.ts";
 import { describeEvidenceMap } from "./evidence-map.ts";
 import { integrationBranchOf } from "./branches.ts";
@@ -873,7 +873,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function startImplementerPass(order: OrderView, tracked: Ticket, pass: ImplementerPass): Promise<string | undefined> {
     const { roles } = order.tickets.find((candidate) => candidate.id === tracked.id)!;
     const request = implementerPassRequest(roles, tracked.id, await implementerPassPrompt(tracked, roles, pass), order.integrationBranch);
-    return startTicketPass(order, request, { role: request.role, ticketId: tracked.id }, tracked);
+    // A conflict pass starts with the Integration Branch's merge in progress (see landing.ts).
+    const conflict = pass.conflict;
+    return startTicketPass(
+      order,
+      { ...request, ...(conflict !== undefined && { mergeAtStart: conflict.integrationBranch }) },
+      { role: request.role, ticketId: tracked.id, ...(conflict !== undefined && { conflicts: conflict.paths }) },
+      tracked,
+    );
   }
 
   /**
@@ -935,7 +942,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startPass: startImplementerPass,
     changeTicket,
     failRun,
-    land: landTicket,
+    land: (order, ticketId, implementerRunId, branch, summary) => landing.land(order, ticketId, implementerRunId, branch, summary),
+  });
+
+  const landing = createLanding({
+    ...context,
+    repo: ports.repo,
+    trackerOf,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    startPass: startImplementerPass,
+    changeTicket,
+    failRun,
+    complete: completeTicket,
   });
 
   const evidenceChecks = createEvidenceChecks({
@@ -960,6 +978,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     async clean(order, runId, ticketId, branch, summary, again) {
       const proven = await evidenceChecks.implementerFinished(order, runId, ticketId, summary, again);
       if (proven === undefined) return;
+      // Reviewers see the work as it would land: refreshed on the Integration Branch, or a conflict pass first.
+      if (!(await landing.beforeReview(orders.get(order.id)!, ticketId, runId, branch))) return;
       await reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, branch, proven);
     },
   });
@@ -1454,27 +1474,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "RunFinished", at: now(), order: finished, runId });
     passSummaries.set(`${order.id}#${ticketId}`, { runId, summary });
     await diffChecks.finished(finished, finished.runs.find((run) => run.id === runId)!, event.branch, summary);
-  }
-
-  /**
-   * The Ticket's Reviewers passed: its branch lands on the Order's Integration
-   * Branch, and then the Ticket is done. If the branch can't land, its
-   * Implementer Run fails instead.
-   */
-  async function landTicket(
-    order: OrderView,
-    ticketId: string,
-    implementerRunId: string,
-    branch: string | undefined,
-    summary: string,
-  ): Promise<void> {
-    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    const landing = await landTicketRun(ports.repo, order, ticket, branch);
-    if (!landing.landed) {
-      await failRun(implementerRunId, landing.reason);
-      return;
-    }
-    await completeTicket(orders.get(order.id)!, ticketId, summary, landing.commits);
   }
 
   /**
@@ -2118,11 +2117,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * went down, held (an Order cap, the monthly ceiling) or about to start: its
    * latest Run finished and nothing has started since. An Implementer pass's
    * finish (the Diff check, evidence check and Reviewers that follow it), or
-   * its review round's (a contradicted Reviewer asked again, the round's end).
+   * its review round's (a contradicted Reviewer asked again, the round's end),
+   * or its due conflict pass (see landing.ts).
    * Undefined when there is none, or the Foreman can't take it again.
    */
-  function heldStep(order: OrderView, ticket: TicketView): { readonly kind: "pass"; readonly run: RunView; readonly summary: string } | { readonly kind: "review" } | undefined {
+  function heldStep(
+    order: OrderView,
+    ticket: TicketView,
+  ): { readonly kind: "pass"; readonly run: RunView; readonly summary: string } | { readonly kind: "review" } | { readonly kind: "conflict" } | undefined {
     if (ticket.state !== "Running" && ticket.state !== "InReview") return undefined;
+    if (ticket.conflict !== undefined) return { kind: "conflict" };
     const runs = order.runs.filter((run) => run.ticketId === ticket.id);
     if (runs.some((run) => run.status === "Running" || run.status === "WaitingOnOwner")) return undefined;
     const latest = runs.at(-1);
@@ -2146,6 +2150,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         continue;
       }
       const step = heldStep(order, ticket);
+      if (step?.kind === "conflict") await landing.resume(orderId, ticket.id);
       if (step?.kind === "pass") await diffChecks.finished(order, step.run, step.run.branch, step.summary, true);
     }
   }

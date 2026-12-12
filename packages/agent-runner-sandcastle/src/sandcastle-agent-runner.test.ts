@@ -157,6 +157,20 @@ describe("SandcastleAgentRunner", () => {
     });
   });
 
+  it("starts a conflict pass's first turn with the Integration Branch's merge in progress, and no later turn", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const request: RunRequest = { ...PM_REQUEST, role: "backend", ticketId: "12", mergeAtStart: "factory/order-0c9e4f7a/integration" };
+    const { runId } = await runner.startRun(request, onEvent);
+    const first = await sandbox.next();
+    expect(first.invocation.mergeAtStart).toBe("factory/order-0c9e4f7a/integration");
+    first.stream(line.init("s"), line.result({ text: "Which side wins?", sessionId: "s" })).exit();
+    await reported("RunAsked");
+
+    await runner.resumeRun(runId, "Keep both.");
+
+    expect((await sandbox.next()).invocation.mergeAtStart).toBeUndefined();
+  });
+
   it("only continues a Run that finished", async () => {
     const { sandbox, runner, onEvent, reported } = harness();
     const { runId } = await runner.startRun(PM_REQUEST, onEvent);

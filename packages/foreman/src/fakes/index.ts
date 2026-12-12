@@ -327,6 +327,22 @@ export class InMemoryRepo implements Repo {
     return this.#merge(targetRepo, { from: this.defaultBranch, into, message });
   }
 
+  async refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome> {
+    this.#tip(targetRepo, branch);
+    return this.#merge(targetRepo, { from: onto, into: branch, message });
+  }
+
+  /**
+   * Stands in for an agent's resolved merge in a conflict pass: commits
+   * `files` (the resolution, path to whole content) on `branch` as a merge
+   * commit whose second parent is `from`'s tip. Returns the sha.
+   */
+  resolveMerge(targetRepo: string, branch: string, from: string, subject: string, files: Readonly<Record<string, string>>): string {
+    const sha = this.#add(targetRepo, subject, [this.#tip(targetRepo, branch), this.#tip(targetRepo, from)], files);
+    this.#repo(targetRepo).branches.set(branch, sha);
+    return sha;
+  }
+
   /**
    * Lands `branch` on the default branch, as the host does when a pull request
    * from it is merged. A branch this repo doesn't have (e.g. an Onboarding
@@ -1773,6 +1789,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
     const files: Record<string, string> = { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` };
     if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/package.json`] = '{ "private": true }\n';
+    // A conflict pass concludes the merge it started with, its work in the merge commit.
+    if (request.mergeAtStart !== undefined) {
+      const merged = this.#repo.resolveMerge(request.targetRepo, branch, request.mergeAtStart, `Merge ${request.mergeAtStart}`, files);
+      return { branch, commits: [merged] };
+    }
     const sha = await this.#repo.commit(request.targetRepo, branch, `Canned work on Ticket #${ticketId}`, files, request.baseBranch);
     return { branch, commits: [sha] };
   }

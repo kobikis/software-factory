@@ -116,6 +116,41 @@ async function hostGit(cwd: string, args: readonly string[]): Promise<string> {
 }
 
 /**
+ * The host hook a conflict pass's worktree starts with (Sandcastle's
+ * `onWorktreeReady`, run by the shell in the worktree before the sandbox and
+ * the agent start): `git merge --no-commit` of `branch`, the Order's
+ * Integration Branch, with any conflicts left in place for the agent. It
+ * succeeds on a clean merge (staged, not committed) and on a conflicted one,
+ * leaves a merge already in progress (a kept worktree) alone, and fails when
+ * the merge can't start at all, which fails the turn before its agent starts.
+ */
+export function conflictMergeCommand(branch: string): string {
+  const ref = shellQuote(`refs/heads/${branch}`);
+  return [
+    "git rev-parse -q --verify MERGE_HEAD >/dev/null",
+    `git -c user.name='Software Factory' -c user.email=factory@software-factory.invalid merge --no-commit --no-ff ${ref}`,
+    'test -n "$(git diff --name-only --diff-filter=U)"',
+  ].join(" || ");
+}
+
+/**
+ * The commits of a conflict pass's turn that are its own: those on `branch`
+ * that `merged` (the branch its merge brought in) doesn't have. The merge
+ * makes `merged`'s commits reachable from the Run's branch, and Sandcastle
+ * lists every commit that became reachable.
+ */
+async function ownCommits(
+  git: (cwd: string, args: readonly string[]) => Promise<string>,
+  cwd: string,
+  branch: string,
+  merged: string,
+  commits: readonly string[],
+): Promise<readonly string[]> {
+  const own = new Set((await git(cwd, ["rev-list", `refs/heads/${branch}`, "--not", `refs/heads/${merged}`, "--"])).split("\n").filter((sha) => sha !== ""));
+  return commits.filter((sha) => own.has(sha));
+}
+
+/**
  * Removes a closed sandbox's worktree from the host clone, as Sandcastle's
  * own tidy-up would: only when it's clean (Sandcastle keeps uncommitted work).
  * Unlike Sandcastle's, it never fails. While another sandbox runs on the
@@ -440,6 +475,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
           ...(invocation.baseBranch !== undefined && { baseBranch: invocation.baseBranch }),
         },
         ...(invocation.resumeSession !== undefined && { resumeSession: invocation.resumeSession }),
+        ...(invocation.mergeAtStart !== undefined && {
+          hooks: { host: { onWorktreeReady: [{ command: conflictMergeCommand(invocation.mergeAtStart) }] } },
+        }),
         idleTimeoutSeconds: options.idleTimeoutSeconds ?? 20 * 60,
         signal: invocation.signal,
         name: invocation.branch,
@@ -467,7 +505,11 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       lock.release();
     }
     const sessionId = result.iterations.at(-1)?.sessionId;
-    const commits = result.commits.map((commit) => commit.sha);
+    const reported = result.commits.map((commit) => commit.sha);
+    const commits =
+      invocation.mergeAtStart === undefined || reported.length === 0
+        ? reported
+        : await ownCommits(options.git ?? hostGit, cwd, invocation.branch, invocation.mergeAtStart, reported);
     // A Run kept to some paths is judged on what its commits changed.
     const changedFiles =
       invocation.editablePaths === undefined ? undefined : commits.length === 0 ? [] : await (options.changedFiles ?? gitChangedFiles)(cwd, commits);

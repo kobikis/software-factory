@@ -207,6 +207,14 @@ export interface RunRequest {
    * the prompt. None: the Run gets no library Skills.
    */
   readonly skills?: readonly DeliveredSkill[];
+  /**
+   * A conflict pass's: the branch (the Order's Integration Branch) the runner
+   * merges into the Run's branch with `git merge --no-commit` once its
+   * worktree is made, before the agent's first turn, conflicts left in place
+   * for the agent to resolve and commit. Commits that come only from this
+   * branch aren't the Run's: the runner leaves them out of `RunFinished.commits`.
+   */
+  readonly mergeAtStart?: string;
 }
 
 /** What a resumed turn gets besides the owner's reply. */
