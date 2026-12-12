@@ -202,4 +202,35 @@ describe("Lenses", () => {
     expect(await comments()).toContain("security Lens added: vendor/manifest.txt changed (deps)");
     expect(await comments()).toContainEqual(expect.stringContaining("names an unknown area, billing"));
   });
+
+  it("a Ticket that changes the Run Recipe's surface gets the docs Lens, read-only, judging the repo's docs, with its reason on the Ticket", async () => {
+    const { ports, ticket, implement, reviewers, comments } = await building({ risk: "low" });
+    const recipe = (await ports.repoHost.readFile(TARGET_REPO, ONBOARDING_FILES.runRecipe)) ?? "";
+    ports.repoHost.writeFile(
+      TARGET_REPO,
+      ONBOARDING_FILES.runRecipe,
+      `${recipe}\n\n## Docs\n\n- changelog: docs/changelog.mdx\n- docs: docs/**/*.mdx, README.md\n- surface: src/turncall/api/**\n- apidocs: docs/api/**\n`,
+    );
+
+    await implement("Added noise suppression.", { "src/turncall/api/v1/schemas/agents.py": "noise_suppression: bool" });
+
+    // An API file is the api area's too, so the security Lens comes with it.
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "docs", "security"]);
+    const docs = reviewers().docs!;
+    expect(docs.request).toMatchObject({ role: "docs", readOnly: true });
+    expect(docs.request.prompt).toContain("You are the docs Lens of Ticket");
+    expect(docs.request.prompt).toContain("user-visible change");
+    expect(docs.request.prompt).toContain("Don't ask for a changelog entry");
+    expect(ticket().lenses).toContainEqual({ lens: "docs", reason: "src/turncall/api/v1/schemas/agents.py changed (surface)", fromChanges: true });
+    expect(await comments()).toContainEqual(expect.stringContaining("docs Lens added: src/turncall/api/v1/schemas/agents.py changed (surface)"));
+    expect(await comments()).toContainEqual(expect.stringContaining("line 4: apidocs isn't a Docs setting"));
+  });
+
+  it("a repo without a Docs section never gets the docs Lens, whatever the Ticket changes", async () => {
+    const { implement, reviewers } = await building({ risk: "low", areas: ["ui"] });
+
+    await implement("Styled the form.", { "src/form.tsx": "<form/>", "src/api/users.ts": "users" });
+
+    expect(Object.keys(reviewers())).not.toContain("docs");
+  });
 });

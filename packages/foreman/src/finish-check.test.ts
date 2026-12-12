@@ -62,6 +62,12 @@ describe("the finish check", () => {
     expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720, failedFirstCommand: "npm test -- --only-failures" });
   });
 
+  it("runs the Run Recipe's generated-doc checks after the tests, so a stale generated doc keeps the Implementer working", async () => {
+    const { request } = await building(`${WITH_TESTS}\n\n## Docs\n\n- docs: docs/**\n- generated: make check-openapi\n`);
+
+    expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test && make check-openapi", timeoutSeconds: 720 });
+  });
+
   it("says on the Ticket and to the Reviewers when the tests passed earlier on the same files and didn't run again", async () => {
     const { ports, request, comments } = await building();
     await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...PASSED, unchangedSince: "2026-12-04T09:41:00.000Z" } });

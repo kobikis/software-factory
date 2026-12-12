@@ -144,7 +144,7 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
     `Use "scope": "repo" for a lesson about ${order.targetRepo} alone: the owner gets it as a pull request against the repo's agent instructions (${AGENT_INSTRUCTIONS.join(" or ")}). Add "path": "<a markdown file in the repo>", e.g. "CODING_STANDARDS.md", to target another file instead.`,
     'Use "scope": "factory" for a lesson about how the factory works across repos: it is kept in the Brain, and only the agents it is aimed at read it. Aim it with "audience" and "areas":',
     '<brain-proposal>{"kind": "lesson", "scope": "factory", "title": "…", "text": "markdown", "audience": ["implementer", "backend"], "areas": ["auth"]}</brain-proposal>',
-    `- "audience": who reads it, any of ${LESSON_AUDIENCES.join(", ")}. A kind of Run (pm, implementer, reviewer, verifier) reaches every Run of that kind; a Role (backend, frontend, data, devops) reaches that Role's Implementers and Reviewers; a Lens (security, privacy, doubt) reaches that Lens. Leave it out for everyone.`,
+    `- "audience": who reads it, any of ${LESSON_AUDIENCES.join(", ")}. A kind of Run (pm, implementer, reviewer, verifier) reaches every Run of that kind; a Role (backend, frontend, data, devops) reaches that Role's Implementers and Reviewers; a Lens (security, privacy, doubt, docs) reaches that Lens. Leave it out for everyone.`,
     `- "areas": which areas of code it applies to, any of ${LESSON_AREAS.join(", ")}. A Run on a Ticket reads it only if the Ticket touches one of them. Leave it out for all.`,
     "The owner approves or rejects each one.",
     "",

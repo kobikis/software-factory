@@ -65,11 +65,11 @@ The one-time preparation that makes a repo a Target Repo. It is approved by the 
 _Avoid_: Setup, init, bootstrap
 
 **Run Recipe**:
-A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests (its Test section, with an optional Test (failed first)). It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths, and its optional Warm and Warm inputs sections build the repo's dependencies into its Repo image. Like the Test section, every section is read from the default branch, so a Ticket can't loosen its own checks.
+A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests (its Test section, with an optional Test (failed first)). It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths, its optional Warm and Warm inputs sections build the repo's dependencies into its Repo image, and its optional Docs section says where the repo's changelog and user docs are, which paths are its user-visible surface, and which commands check its generated docs. Like the Test section, every section is read from the default branch, so a Ticket can't loosen its own checks.
 _Avoid_: Start script, dev setup
 
 **Finish check**:
-The Target Repo's tests, run inside the sandbox when an Implementer says its Ticket is done, after the Diff check and the evidence map check, which the hook makes first so a finding is fixed in the same turn. While a check finds something or the tests fail, the agent keeps working, up to twice per turn; then the attempt fails if the tests still fail.
+The Target Repo's tests (then its Run Recipe's generated-doc checks, if it names any), run inside the sandbox when an Implementer says its Ticket is done, after the Diff check and the evidence map check, which the hook makes first so a finding is fixed in the same turn. While a check finds something or the tests fail, the agent keeps working, up to twice per turn; then the attempt fails if the tests still fail.
 _Avoid_: Completion gate, pre-commit check
 
 **Test (failed first)**:
@@ -139,8 +139,11 @@ A read-only agent that judges an Implementer's work on a Ticket before it lands:
 _Avoid_: QA agent
 
 **Lens**:
-A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion) or doubt (tries to prove each of the Implementer's claims false). The PM's risk and areas pick them, and the files a pass actually changed can add one the PM didn't predict.
+A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion), doubt (tries to prove each of the Implementer's claims false) or docs (every user-visible change is explained in the repo's user docs; only in a repo whose Run Recipe names them). The PM's risk and areas pick them, and the files a pass actually changed can add one the PM didn't predict.
 _Avoid_: Specialist reviewer, audit agent
+
+**Changelog entry**:
+The one entry an Order adds to its Target Repo's changelog, written by a changelog Run on the Integration Branch after the last Ticket lands and before Verifying, when the Run Recipe's Docs section names a changelog. Once per Order, never per Ticket; a failed one leaves the entry missing without holding the Order up.
 
 **Verifier**:
 A read-only agent that runs an Order's Holdout Scenarios against its result.

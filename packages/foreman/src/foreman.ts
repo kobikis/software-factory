@@ -148,6 +148,7 @@ import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
 import { derivedEdges, SHARED_FILES } from "./touches.ts";
 import { createVerifying } from "./verifying.ts";
+import { createChangelog } from "./changelog.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
 import { telegramRefusal } from "./telegram-scope.ts";
 import { errorText } from "./text.ts";
@@ -217,7 +218,7 @@ function specPrompt(order: OrderView): string {
 /** How a Ticketing Run gives its Tickets: Roles, risk and areas for each, as JSON. */
 const TICKET_FORMAT: readonly string[] = [
   "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
-  `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. And name the areas it touches, any of: ${TICKET_AREAS.join(", ")}. They choose its security, privacy and doubt Lenses.`,
+  `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. And name the areas it touches, any of: ${TICKET_AREAS.join(", ")}. They choose its security, privacy and doubt Lenses, and in a repo whose Run Recipe names its docs, api and ui choose the docs Lens.`,
   "Name the paths each Ticket will touch in \"touches\": repo-relative paths or globs (* stays within a folder, ** crosses folders). " +
     "Tickets whose touches overlap are built one after another, in the order you list them, so they never conflict when they land; Tickets that touch nothing in common run side by side. " +
     `Always list these shared files when a Ticket edits them: ${SHARED_FILES.join(", ")}.`,
@@ -1199,6 +1200,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     reachedMergeGate: (orderId) => mergeGate.prepare(orderId),
   });
 
+  /** The Order's one changelog entry, written before its first Verifying round (#196). */
+  const changelog = createChangelog({
+    ...context,
+    ports,
+    async startRun(order, request) {
+      const started = await launchRun(orders.get(order.id)!, request, {}, "implementer");
+      if (!started) return undefined;
+      const runId = started.runs.at(-1)!.id;
+      await emit({ type: "RunStarted", at: now(), order: started, runId });
+      return runId;
+    },
+    verify: (orderId) => budget.startWhenAllowed(orders.get(orderId)!, () => holdout.startRound(orderId)),
+  });
+
   const mergeGate = createMergeGate({
     ...context,
     ports,
@@ -1350,6 +1365,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await holdout.finishRound(order.id, run.id, summary);
           return;
         }
+        if (changelog.owns(finished, run.id)) {
+          await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
+          await changelog.finished(order.id, run.id, event.branch, event.commits);
+          return;
+        }
         if (onboarding.owns(run.id)) {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
           await onboarding.runFinished(finished, event);
@@ -1485,6 +1505,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await onboarding.restart(current);
     } else if (retro.owns(run.id)) {
       await retro.restart(orderId, run.id);
+    } else if (changelog.owns(current, run.id)) {
+      await changelog.restart(orderId);
     } else {
       const step = pmSteps.get(run.id);
       if (step !== undefined) await startPmStepAgain(orderId, step, feedback.get(run.id));
@@ -1577,6 +1599,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const ticket = failed.tickets.find((candidate) => candidate.id === run.ticketId);
     if (!ticket && holdout.verifies(failed, runId)) {
       await holdout.runFailed(order.id, runId, reason, options);
+      return;
+    }
+    if (!ticket && changelog.owns(failed, runId)) {
+      await changelog.failed(order.id, runId, reason);
       return;
     }
     if (!ticket) {
@@ -1888,7 +1914,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await reconcile();
   }
 
-  /** When every Ticket of a building Order is done, the Order moves to Verifying. */
+  /** When every Ticket of a building Order is done, the Order moves to Verifying: its changelog entry first, if it writes one, then the Verifier. */
   async function verifyIfAllDone(orderId: string): Promise<void> {
     const done = orders.get(orderId)!;
     if (done.phase !== "Building" && done.phase !== "Paused") return;
@@ -1896,7 +1922,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const verifying = save({ ...done, phase: "Verifying" });
     await emit({ type: "OrderPhaseChanged", at: now(), order: verifying });
     await post(verifying, { author: "Factory", text: `All ${done.tickets.length} Tickets are done.` });
-    await budget.startWhenAllowed(orders.get(orderId)!, () => holdout.startRound(orderId));
+    await budget.startWhenAllowed(orders.get(orderId)!, async () => {
+      if (!(await changelog.start(orderId))) await holdout.startRound(orderId);
+    });
   }
 
   /**
@@ -2328,6 +2356,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       }
       case "Verifying":
+        if (await changelog.recover(orderId)) return;
         await holdout.recover(orderId);
         return;
       case "MergeGate":

@@ -397,6 +397,8 @@ uv run pytest -q --last-failed
 
 The Foreman reads the section from the Target Repo's default branch for every Implementer Run (each later pass after review findings too) and passes it as `RunRequest.finishCheck`. A Ticket's own branch can't change or switch off its check. Reviewer, Verifier, PM and Onboarding Runs are never checked. A repo whose Run Recipe has no Test section (or one that says None) skips the check: the Order page's Runs tab and a Ticket comment say so.
 
+**Generated docs.** When the Run Recipe has a `## Docs` section with `generated` commands (see "Docs and the changelog"), the finish check runs them after the tests, each only once everything before it passed: the command becomes `<test> && <generated> && …`, with a part that isn't one simple command (a multi-line script, `;`, a pipe, a comment) in its own subshell. A stale generated doc (an `openapi.json` not regenerated, say) then fails the check with its command's output, and the agent regenerates it before it stops. The Test section's time limit covers them all; a recipe with `generated` commands and no Test section runs those alone, within the default limit. Only the finish check runs them: the merge Gate's local tests run the Test command alone. `finishCheckCommand()` in `packages/foreman/src/run-recipe-docs.ts` builds the command, so the hook itself is unchanged.
+
 **A repo with no tests yet.** Onboarding leaves the Test section out when the repo has no tests. The Foreman reads the Run Recipe on the Onboarding branch itself (or on the default branch, when the Run changed nothing), and if it has no runnable Test section (none, or one that says None), the Onboarding item (and its pull request or Delivered branch) tells you: "No tests yet, so there's no Test section; the factory will propose one once there are tests." The Onboarding Run is asked to end with a `<no-tests/>` mark in that case, but the mark is only a hint, used when the Run Recipe can't be read. Once an Order's work adds a test command, the Retro proposes the section (see "Retro"). When you approve that proposal and merge its pull request, later Implementer Runs on the repo get a real finish check.
 
 **The hook.** The sandbox Base image (`packages/agent-runner-sandcastle/sandbox/Dockerfile`, which every repo's image is built on) installs a Claude Code Stop hook as root: the script at `/opt/factory/finish-check.mjs` and its entry in Claude Code's managed settings, `/etc/claude-code/managed-settings.json`. Hooks in managed settings can't be turned off by a repo's own `.claude/settings.json` (not even with `disableAllHooks`), which user-level settings could be, and the agent user can't edit root's files. The runner passes the test command in Claude Code's environment (`FACTORY_FINISH_CHECK_COMMAND`, `FACTORY_FINISH_CHECK_TIMEOUT_SECONDS`) and runs Claude Code with `--include-hook-events`. When the agent ends its turn with `<promise>COMPLETE</promise>`, the hook runs the tests in the repo:
@@ -498,11 +500,12 @@ Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches.
 
 **Risk and areas.** The to-tickets PM rates each Ticket's `risk` (`low`, `medium`, `high`) and names the `areas` it touches (any of `auth`, `data`, `api`, `infra`, `deps`, `ui`) in its JSON. A Ticket without them is medium risk, touching no named area; an unknown value is refused like an unknown Role. Both are kept on the Ticket (`TicketView.risk`, `.areas`) and shown on its card in the Order page's Tickets tab.
 
-**The three Lenses** (`LENS_PACKS` in `packages/foreman/src/roles.ts`, beside `ROLE_PACKS`), each a read-only Reviewer Run with its own review focus:
+**The four Lenses** (`LENS_PACKS` in `packages/foreman/src/roles.ts`, beside `ROLE_PACKS`), each a read-only Reviewer Run with its own review focus:
 
 - **security**: what an attacker could now do. Runs for medium or high risk, or for auth, api, infra or deps.
 - **privacy**: collection, logs, third parties, retention and deletion. Runs for data.
 - **doubt**: takes each claim in the Implementer's summary (and its evidence map; see "Evidence maps") and tries to prove it false. Runs for high risk.
+- **docs**: is every user-visible change in the Ticket (config fields and their defaults, warnings, errors, events, provider options, endpoints, screens) explained in the repo's user docs, accurately and where a reader would look? It never asks for a changelog entry, which the Order writes once (see "Docs and the changelog"). Runs only in a repo whose Run Recipe's `## Docs` section names `docs` paths: for the api or ui areas, or, re-routed from the changed files, for a change on the section's `surface` paths ("docs Lens added: src/app/api/v1/schemas/agents.py changed (surface)").
 
 **Re-routing from facts.** When an Implementer's pass finishes, the factory reads every file the commits of its attempt changed so far (`Repo.changedFiles`), maps them to areas and adds any Lens the PM didn't predict, saying why in a Ticket comment, for example "security Lens added: package.json changed (deps)". Paths never add doubt, which is about risk. If the changed files can't be read, the Lenses come from the risk and areas alone, and a Ticket comment says so. A Lens once chosen stays for the Ticket's later rounds. The default paths (`DEFAULT_AREA_GLOBS` in `packages/foreman/src/lenses.ts`) cover auth modules, sessions and secrets; migrations, SQL, models and databases; API routes, handlers and schemas; the infra paths devops may change; dependency manifests and lockfiles; and UI components and styles. A Target Repo overrides an area's paths in its Run Recipe's `## Diff check` section, read from the default branch so a Ticket can't change its own routing, one line per area, globs comma separated, or `none` to map the area to nothing:
 
@@ -517,6 +520,30 @@ Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches.
 A line naming an unknown area, or giving no paths, leaves that area at its defaults, and a Ticket comment says so. Routing is one pure function, `routeLenses(risk, areas, changed paths, area globs)`, which returns each Lens with its reason.
 
 **Same flow as Role Reviewers.** Lenses start with the Role Reviewers, in parallel, on the reviewer model, read-only, with the same `<verdict>` format. Any of them requesting changes sends the work back to a new Implementer pass with its findings ("The security Lens's findings"), within the same round limit (`maxReviewRounds`); the work lands only when every Role Reviewer and every Lens passes. A Lens whose sandbox fails to start starts again on its own, like a Reviewer. Each Lens Run is labelled by its Lens (`RunView.lens`): "Ticket #3 · security Lens" in the Runs tab, "The security Lens passed this Ticket" on the Ticket. A Ticket with neither Roles nor Lenses lands without review.
+
+### Docs and the changelog
+
+Reviewers and Lenses judge code against the Ticket, and the Verifier runs Holdout Scenarios, so nothing used to ask whether an Order's docs and changelog matched what it built (#196). A Target Repo says where its docs are in an optional `## Docs` section of its Run Recipe, read on the default branch like the rest of the recipe:
+
+```md
+## Docs
+
+- changelog: docs/changelog.mdx (under "Unreleased")
+- docs: docs/**/*.mdx, README.md
+- surface: src/app/api/**, src/app/domain/models.py
+- generated: make check-openapi check-docs-nav
+```
+
+- `changelog`: the one file the Order's entry goes in, then (optionally) where in it new entries go, which the changelog Run is told as written.
+- `docs`: globs of the user docs, which the docs Lens and the Verifier read.
+- `surface`: globs of the paths whose change is user-visible. A Ticket whose changed files touch them gets the docs Lens.
+- `generated`: commands that fail when a generated doc is stale, one per line (several `generated` lines run in order). They run in the finish check after the tests (see "Finish check").
+
+Keys may be in bold or backticks, paths in backticks, comma separated; prose lines are skipped. `docsSection()` in `packages/foreman/src/run-recipe-docs.ts` reads it. A bullet it can't read (an unknown key, a path outside the repo, a changelog glob, an empty value, a second changelog) is left out and the rest still counts; the Ticket's first review comments why, line by line, beside the Diff check's area problems. A repo without the section behaves as before: no docs Lens, no changelog step, no generated commands, no docs check for the Verifier.
+
+**The Order's changelog entry.** When the Order's last Ticket lands and the recipe names a `changelog`, the Order moves to Verifying, and before the first Verifying round one `changelog` Run (the implementer's model and budget; no finish check, no Diff check) writes the Order's entry. It works on its own branch from the Integration Branch and may change only the changelog: its `RunRequest.editablePaths` is that one path, so the runner fails a Run whose commits touch anything else. Its prompt has the Order's spec, its Tickets and the commits they landed, and asks for one entry in the file's existing style and sections, for users, not about refactors or the factory. When it finishes, its branch is merged onto the Integration Branch ("The changelog entry is on the Integration Branch, in docs/changelog.mdx."), so the entry is part of the PR the merge Gate shows, and the Verifier starts. It is written once per Order, not per Ticket, so parallel Tickets never conflict on the file; a later Verifying round, after fix Tickets, writes no second entry. A Run that fails, stalls, finishes without a commit, or whose branch can't land never holds the Order up: the conversation says "The Order has no changelog entry in docs/changelog.mdx: …", and Verifying starts all the same. The step's state is `OrderView.changelog` (`path`, `runId`, `state`: `writing`, `written` or `missing`, and why). A changelog Run cut off by the plan limit, Claude's account or a restart starts again from scratch; after a restart the Verifier waits while it still works (`packages/foreman/src/changelog.ts`).
+
+**The Verifier's docs check.** With a `## Docs` section, the Verifier's prompt gains one standing check: read the user docs and the Order's changelog entry and judge whether they describe what the Order built, as observed. A gap in a behaviour a scenario exercises fails that scenario, with a fix saying what the docs must say, so it goes through the same fix Tickets as any other failure.
 
 ### Evidence maps
 

@@ -487,6 +487,9 @@ describe("what an Order waits on", () => {
     expect(orderWaitingOn(order({ phase: "Verifying", runs: [run({ role: "verifier" })] }), []).reason).toBe(
       "The Verifier is working. The next decision is the Merge Gate.",
     );
+    expect(orderWaitingOn(order({ phase: "Verifying", runs: [run({ role: "changelog" })] }), []).reason).toBe(
+      "The changelog Run is working. The next decision is the Merge Gate.",
+    );
   });
 
   it("says why a queued Order waits, and that the merge Gate waits for its Checks", () => {

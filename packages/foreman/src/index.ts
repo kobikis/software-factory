@@ -302,6 +302,8 @@ export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, orderBran
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
 export { warmInputPath, warmStep } from "./run-recipe.ts";
 export type { WarmStep } from "./run-recipe.ts";
+export { docsSection, finishCheckCommand } from "./run-recipe-docs.ts";
+export type { DocsSection, DocsSectionRead } from "./run-recipe-docs.ts";
 export { checkDiffWith, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, MAX_SCANNED_LINE, testsToRemove } from "./diff-check.ts";
 export { checkDiff, PATTERN_SCAN_TIMEOUT_MS, scanPatternsOffThread } from "./diff-check-patterns.ts";
 export type * from "./diff-check.ts";

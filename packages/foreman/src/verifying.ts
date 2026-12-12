@@ -21,6 +21,7 @@ import type { HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
 import { bootSteps } from "./run-recipe.ts";
+import { docsSection } from "./run-recipe-docs.ts";
 import { evidenceByScenario } from "./evidence.ts";
 import type { EvidenceFile, ForemanPorts, RunRequest } from "./ports/index.ts";
 import type { ModelRole } from "./settings.ts";
@@ -168,7 +169,7 @@ export function createVerifying(deps: VerifyingDeps) {
     }
     const runId = await deps.startRun(order, {
       role: VERIFIER_ROLE,
-      prompt: verifierPrompt(order, scenarios, number, steps),
+      prompt: verifierPrompt(order, scenarios, number, steps, docsSection(recipe).docs),
       collectsEvidence: true,
       ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
     });

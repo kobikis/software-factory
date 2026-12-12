@@ -101,7 +101,7 @@ describe("Retro", () => {
     const { prompt } = lastRunOf(context, orderId).request;
 
     expect(prompt).toContain('"audience": ["implementer", "backend"], "areas": ["auth"]');
-    expect(prompt).toContain("pm, implementer, reviewer, verifier, backend, frontend, data, devops, security, privacy, doubt, everyone");
+    expect(prompt).toContain("pm, implementer, reviewer, verifier, backend, frontend, data, devops, security, privacy, doubt, docs, everyone");
     expect(prompt).toContain("auth, data, api, infra, deps, ui, all");
   });
 
