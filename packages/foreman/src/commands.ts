@@ -2,6 +2,7 @@ import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
 import type { McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
 import type { SlackThread, Surface } from "./orders.ts";
+import type { DrainView } from "./drain.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import type { SettingsChange } from "./settings.ts";
 
@@ -28,7 +29,9 @@ export type ForemanCommand =
   | PauseAssistantMemory
   | ClearAssistantActivity
   | RebuildSandboxImage
-  | McpConnectionCommand;
+  | McpConnectionCommand
+  | Drain
+  | CancelDrain;
 
 /**
  * The owner's MCP connection commands (ADR-0017). Only the UI's Assistant
@@ -346,6 +349,22 @@ export interface UpdateSettings {
   readonly from: Surface;
 }
 
+/**
+ * Restart when idle (spec #175 change 9): no new Run or Assistant Task
+ * starts, and once none is at work the factory exits for launchd to start it
+ * again. Only the web UI sends it (Factory settings, `npm run restart:drain`).
+ */
+export interface Drain {
+  readonly type: "Drain";
+  readonly from: Surface;
+}
+
+/** Lifts a drain that hasn't restarted yet: work starts again. Only the web UI sends it. */
+export interface CancelDrain {
+  readonly type: "CancelDrain";
+  readonly from: Surface;
+}
+
 export interface CommandRefusal {
   readonly ok: false;
   readonly error: string;
@@ -356,8 +375,10 @@ export interface CommandRefusal {
  * factory-wide; an Inbox item may or may not belong to an Order.
  */
 export type CommandResult<C extends ForemanCommand = ForemanCommand> =
-  | (C extends UpdateSettings | RebuildSandboxImage
+  | (C extends UpdateSettings | RebuildSandboxImage | CancelDrain
       ? { readonly ok: true }
+      : C extends Drain
+        ? { readonly ok: true; readonly drain: DrainView }
       : C extends ResolveInboxItem
         ? { readonly ok: true; readonly orderId?: string }
         : C extends StartAssistantTask

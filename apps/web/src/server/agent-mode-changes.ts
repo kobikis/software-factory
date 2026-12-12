@@ -257,3 +257,34 @@ export class LaunchdServiceController implements ServiceController {
     setTimeout(() => process.kill(process.pid, "SIGTERM"), 500).unref();
   }
 }
+
+/**
+ * The code the factory exits with to restart once a drain finds nothing at
+ * work (Factory settings → Restart when idle, `npm run restart:drain`).
+ * The LaunchAgent's `KeepAlive` is `true`, so launchd starts the factory
+ * again whatever the code; a non-zero one (EX_TEMPFAIL) would also restart
+ * under `KeepAlive: { SuccessfulExit: false }`, and says in the log that the
+ * exit was meant.
+ */
+export const RESTART_EXIT_CODE = 75;
+
+/**
+ * The exit the Foreman calls once a drain finds nothing at work: under the
+ * service, `exit(RESTART_EXIT_CODE)` a moment later, so the reply that set it
+ * off is sent first. Undefined outside the service, where nothing would start
+ * the factory again, so the Foreman refuses a drain. With
+ * FACTORY_FAKE_SERVICE=1 (e2e) it only says so in the log.
+ */
+export function drainExitFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  exit: (code: number) => void = (code) => process.exit(code),
+): (() => void) | undefined {
+  if (env.FACTORY_FAKE_SERVICE === "1") {
+    return () => console.log("software-factory: the drain is done; FACTORY_FAKE_SERVICE is set, so nothing exits.");
+  }
+  if (!isUnderService(env)) return undefined;
+  return () => {
+    console.log(`software-factory: restarting when idle: nothing is at work, so it exits (${RESTART_EXIT_CODE}) and launchd starts it again.`);
+    setTimeout(() => exit(RESTART_EXIT_CODE), 500).unref();
+  };
+}

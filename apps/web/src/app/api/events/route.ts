@@ -36,6 +36,8 @@ export function GET(request: Request): Response {
         mcpConnections: foreman.mcpConnections(),
         // Only the Assistant's word for it: connected, demo or not connected (ADR-0004).
         assistantConnectors: foreman.assistantConnectors(),
+        // The restart the owner asked for when idle, while it waits.
+        drain: foreman.drain(),
       };
       send(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
       const unsubscribe = foreman.subscribe((event) => send(`data: ${JSON.stringify(event)}\n\n`));

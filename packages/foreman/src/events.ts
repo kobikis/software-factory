@@ -2,6 +2,7 @@ import type { AssistantNotice } from "./assistant-heartbeat.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { ConnectionChangeReason, ConnectionView } from "./connections.ts";
 import type { CostReport } from "./costs.ts";
+import type { DrainView } from "./drain.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
@@ -53,7 +54,8 @@ export type ForemanEvent =
   | AssistantActivityCleared
   | McpConnectionChanged
   | McpConnectionRemoved
-  | SandboxImageChanged;
+  | SandboxImageChanged
+  | DrainChanged;
 
 /**
  * What changed an MCP connection: the owner added, edited, turned on or off, switched or reviewed a tool, or changed
@@ -116,6 +118,19 @@ export interface SandboxImageChanged {
   readonly at: string;
   /** The repo whose image changed; none when it was the Base image. */
   readonly targetRepo?: string;
+  readonly order?: undefined;
+}
+
+/**
+ * The owner asked the factory to restart when idle (Drain), or cancelled it,
+ * or what it waits for changed, or nothing is left and it restarts. Without
+ * `drain` the factory no longer drains.
+ */
+export interface DrainChanged {
+  readonly type: "DrainChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly drain?: DrainView;
   readonly order?: undefined;
 }
 

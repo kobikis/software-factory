@@ -29,6 +29,12 @@ describe.skipIf(process.platform !== "darwin")("renderLaunchAgent", () => {
     expect(plist.ThrottleInterval).toBeGreaterThanOrEqual(10);
   });
 
+  it("restarts it on any exit code, so a drain's exit (75, apps/web RESTART_EXIT_CODE) brings it back", () => {
+    const plist = parsePlist(renderLaunchAgent(options));
+    // `KeepAlive: true` restarts on every exit; a dict with `SuccessfulExit` would restart only on some.
+    expect(plist.KeepAlive).toBe(true);
+  });
+
   it("runs the production server with the owner's tool PATH and logs to one file", () => {
     const plist = parsePlist(renderLaunchAgent(options));
     expect(plist).toMatchObject({
